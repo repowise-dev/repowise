@@ -149,23 +149,16 @@ class Caller(Evaluator):
         receivers = env.at.receivers
         values = [r for r in receivers if r is not None and r[0] != "o"]
         extending: list[list[Hit]] = []
-        for r in receivers:
-            if r is None:
-                continue
-            hits = self.statics(r, name)[0] if r[0] == "o" else self.index.members(r, name).hits
+        for r in filter(None, receivers):
+            hits, types = self._within(r, name)
             extending.append([h for h in hits if h.member.decl.receiver is not None])
-            if r[0] == "o":
-                hits, types = self.statics(r, name)
-                yield self._scoped(hits, env)
-                for info in types:
-                    yield from self.constructed(info, env)
-            else:
-                yield self._scoped(hits, env)
+            yield self._scoped(hits, env)
+            for info in types:
+                yield from self.constructed(info, env)
         # Any extension may be written for a receiver nobody could type.
         untyped = [None] * (None in receivers)
         for hits in filter(None, extending):
-            for r in values + untyped:
-                yield self._extending(hits, r, env)
+            yield from (self._extending(hits, r, env) for r in values + untyped)
         levels = self.kt.names.levels(name, env.at, self.index)
         # What a receiver in scope is given comes before a function without one.
         for r in values:
@@ -175,6 +168,10 @@ class Caller(Evaluator):
             for r in untyped:
                 yield self._extending([Hit(m, {}, 0) for m in level.members], r, env)
             yield from self._made(level, env)
+
+    def _within(self, r: Any, name: str) -> tuple[Sequence[Hit], Sequence[TypeInfo]]:
+        """The members and the types that the receiver *r* has as *name*."""
+        return self.statics(r, name) if r[0] == "o" else (self.index.members(r, name).hits, ())
 
     def _made(self, level: Level, env: Env) -> Iterator[Scoped]:
         """The functions without a receiver and the constructors of one *level*."""
@@ -198,20 +195,26 @@ class Caller(Evaluator):
             yield self._extending(local.hits, t, env)
         elif found and _extends(self.type_of(local)):
             yield Scoped(values=(Held(self.type_of(local)),))
-        values = [r for r in env.at.receivers if r is not None and r[0] != "o"]
-        for r in env.at.receivers:
-            if r is not None and r[0] == "o":
+        yield from self._in_scope_on(t, name, env)
+        for level in self.kt.names.levels(name, env.at, self.index):
+            scoped = self._extending([Hit(m, {}, 0) for m in level.members], t, env)
+            unread = (Held(None),) if level.unread else ()
+            yield scoped._replace(values=unread, outside=level.outside)
+
+    def _in_scope_on(self, t: Type, name: str, env: Env) -> Iterator[Scoped]:
+        """What the receivers in scope declare as extensions *name* of a *t*."""
+        receivers = [r for r in env.at.receivers if r is not None]
+        for r in receivers:
+            if r[0] == "o":
                 yield self._extending(self.statics(r, name)[0], t, env)
-        for r in values:
+        for r in receivers:
+            if r[0] == "o":
+                continue
             hits = self.index.members(r, name).hits
             held = [self._value_of(h) for h in hits if h.member.is_value]
             yield self._extending(hits, t, env)._replace(
                 values=[v for v in held if _extends(v.type)]
             )
-        for level in self.kt.names.levels(name, env.at, self.index):
-            scoped = self._extending([Hit(m, {}, 0) for m in level.members], t, env)
-            unread = (Held(None),) if level.unread else ()
-            yield scoped._replace(values=unread, outside=level.outside)
 
     def _scoped(self, hits: Iterable[Hit], env: Env) -> Scoped:
         """The functions of *hits* that extend nothing, and what its properties hold."""
@@ -305,10 +308,12 @@ class Caller(Evaluator):
     ) -> tuple[bool, Type]:
         """Answers the call with the first of *scopes* that takes *args*: whether one
         did, and what it gives. *strict*: something nobody read may have the name too, so
-        a lone function that does not take them is not what is meant."""
+        a lone function or value that does not take them is not what is meant."""
         misfits: dict[str | None, Target] = {}
         #: Those of them that at least take this many arguments, by these names.
         near: list[Target] = []
+        #: Values a call can run, but not with these arguments.
+        refused: list[Held] = []
         #: Whether a value of the name has a type nobody could say.
         unread = False
         for scope in scopes:
@@ -326,11 +331,14 @@ class Caller(Evaluator):
             done, given = self._run_other(scope, site, args, env, wanted)
             if done:
                 return True, given
+            refused += [v for v in scope.values if self.index.function_type(v.type) is not None]
         if unread:
             return self.invoked(None, site, args, env)
-        if not misfits or strict:
+        if strict or not (misfits or refused):
             return False, None
-        return True, self._misfit(misfits, near, site, args)
+        if refused and not misfits:
+            return self.invoked(refused[0].type, site, args, env, wanted, refused[0].symbol)
+        return True, self._misfit(misfits, [] if refused else near, site, args)
 
     def _run_other(
         self, scope: Scoped, site: int | None, args: list[Given], env: Env, wanted: Type
@@ -338,7 +346,9 @@ class Caller(Evaluator):
         """Answers the call with what *scope* holds besides functions."""
         for value in scope.values:
             if value.type is not None:
-                done, given = self.invoked(value.type, site, args, env, wanted, value.symbol)
+                done, given = self.invoked(
+                    value.type, site, args, env, wanted, value.symbol, exact=True
+                )
                 if done:
                     return True, given
         if scope.sam is not None and (made := self._sam(scope.sam, site, args)) is not None:
@@ -378,15 +388,21 @@ class Caller(Evaluator):
         env: Env,
         wanted: Type = None,
         symbol: str | None = None,
+        *,
+        exact: bool = False,
     ) -> tuple[bool, Type]:
         """A call of a value of the type *t*, which runs its ``invoke``. That of a
-        function is no declaration, so the call reaches the property *symbol* holding it."""
+        function is no declaration, so the call reaches the property *symbol* holding it.
+        *exact*: something else may have the name, so the arguments have to fit."""
         if t is None:
             self.settle(args)
             self.answer(site, Answer(unknown="value"))
             return True, None
         if t[0] == "f":
-            params = t[1] or ()
+            if exact and not self.chooser.takes(t, args):
+                return False, None
+            # Called like an extension it leaves the receiver out.
+            params = (t[1] or ())[max(len(t[1] or ()) - len(args), 0) if t[3] else 0 :]
             for i, arg in enumerate(args):
                 if arg.open is not None:
                     self.open_type(arg.open, params[i] if i < len(params) else None)
@@ -399,7 +415,7 @@ class Caller(Evaluator):
         scopes = [_operators(scope) for scope in self.on(t, "invoke", env)]
         if not any(scope.targets for scope in scopes):
             return False, None
-        return self.run(scopes, site, args, (), env, wanted)
+        return self.run(scopes, site, args, (), env, wanted, strict=exact)
 
     def _sam(self, info: TypeInfo, site: int | None, args: list[Given]) -> Type:
         """``Runnable { }``: the interface stands for what a lambda is made into."""

@@ -14,6 +14,12 @@ from ..type_engine.languages.kotlin.frontend import kotlin_engine
 from ..type_engine.neighbours import neighbour_header
 
 
+#: The rank in its module of a source set that a file may see, but nothing read says so.
+_UNREAD_SET = 30
+#: More than any rank in one module.
+_MODULE = 100
+
+
 class KotlinTypes:
     def _kotlin_engine(self) -> TypeEngine:
         """The engine that answers every Kotlin call (``_LanguageCallStrategies.engine``)."""
@@ -44,12 +50,25 @@ class KotlinTypes:
 
     def _kotlin_rank(self, importer: str, candidate: str, is_expect: bool) -> int | None:
         """How directly *importer* sees a declaration of *candidate*, None for not at all.
-        Of two it sees equally, production code comes before a test's."""
+
+        Its own module comes first, then those its build script names. A set it may see by
+        an edge nobody could read comes last in its module, and tests come after everything
+        for production code.
+        """
         if not self._in_reach_of_build(importer, candidate):  # type: ignore[attr-defined]
             return None
         graph = self._get_source_set_graph()  # type: ignore[attr-defined]
         rank = declaration_rank(importer, candidate, is_expect, graph)
-        return None if rank is None else 2 * rank + (path_origin(candidate) != "production")
+        if rank is None:
+            scope = graph.scope(importer, candidate)
+            if scope is None or not scope[0].may_see(scope[1], scope[2]):
+                return None
+            rank = _UNREAD_SET
+        test = path_origin(candidate) != "production"
+        far = graph.module_distance(importer, candidate)
+        if test and path_origin(importer) == "production":
+            far += 3
+        return far * _MODULE + 2 * rank + test
 
 
 def _java_header(parsed: ParsedFile, space: str) -> Header:

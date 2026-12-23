@@ -146,17 +146,20 @@ class Names:
             near = [it for it in near if self._is_beside(path, it)]
         if near:
             yield _level(near)
-        stars = [m.decl.value[1] for m in index.exported(path, "*") if m.decl.value]
-        held = []
-        for star in stars:
-            if star != space and star not in DEFAULT_SPACES:
-                held += self._seen(declared.get(star, ()), path, index, imported=True)
-                held += self._inside(star, name, path, index)
-        if held:
+        if held := self._starred(name, path, space, index):
             yield _level(held)
         default = [it for s in DEFAULT_SPACES if s != space for it in declared.get(s, ())]
         if default:
             yield _level(default)
+
+    def _starred(self, name: str, path: str, space: str, index: Index) -> list[Any]:
+        """What the ``import a.b.*`` lines of the file *path* give as *name*."""
+        declared, held = self.declared(name, index), []
+        for star in (m.decl.value[1] for m in index.exported(path, "*") if m.decl.value):
+            if star != space and star not in DEFAULT_SPACES:
+                held += self._seen(declared.get(star, ()), path, index, imported=True)
+                held += self._inside(star, name, path, index)
+        return held
 
     def _seen(self, held: Iterable[Any], path: str, index: Index, *, imported: bool) -> list[Any]:
         """Those of *held*, declared outside types, that the file *path* can mean."""

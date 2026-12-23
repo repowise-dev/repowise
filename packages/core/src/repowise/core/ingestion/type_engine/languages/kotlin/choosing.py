@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...facts import REST, Param
 from ...index import Index, MemberInfo, TypeInfo
@@ -122,6 +122,20 @@ class Chooser:
         if placed is None and not _REPEATS.isdisjoint(member.decl.mods):
             placed = place(self._defaulted(member, params), args)
         return placed
+
+    def takes(self, function: Any, args: Sequence[Given]) -> bool:
+        """Whether a value of the type *function* is called with *args*. One that is
+        written like an extension has its receiver in front of them or as the first."""
+        params = function[1]
+        if params is None:
+            return True
+        missing = len(params) - len(args)
+        if missing not in (0, 1 if function[3] else 0):
+            return False
+        return all(
+            arg.label is None and arg.mode != SPREAD and self._score(arg, to) is not None
+            for arg, to in zip(args, params[missing:], strict=True)
+        )
 
     def _fit(self, target: Target, args: Sequence[Given], targs: tuple[Type, ...]) -> Fit | None:
         member, own, params = target.member, target.owner, target.params

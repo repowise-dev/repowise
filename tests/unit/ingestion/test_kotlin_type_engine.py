@@ -440,3 +440,136 @@ def test_a_written_type_means_the_local_class_of_its_own_function() -> None:
             f"        }}\n        val i: Item = Item()\n        i.«{number + 2}»go()\n    }}\n"
         )
     assert _one(text + "}\n") == {"1": "A.go", "2": "B.go", "3": "A.go", "4": "B.go"}
+
+
+def _in_sets(root: Path, script: str, files: dict[str, str]) -> dict[str, str]:
+    (root / "build.gradle.kts").write_text(script)
+    return _ask({f"src/{name}/kotlin/f.kt": f"package app\n{t}" for name, t in files.items()}, root)
+
+
+def test_a_set_nothing_places_may_see_the_only_declaration(tmp_path: Path) -> None:
+    """``createSourceSet`` is a helper of the project, so what unixMain depends on is unread."""
+    files = {
+        "commonMain": "fun c() {}\n",
+        "nativeMain": "internal fun e() {}\n",
+        "nonJsMain": "",
+        "unixMain": "fun u() {}\nfun go() {\n    «1»e()\n    «2»c()\n}\n",
+        "appleMain": "fun go2() { «3»u() }\n",
+    }
+    script = 'kotlin { sourceSets { createSourceSet("unixMain", parent = nativeMain)\n'
+    script += "unixMain.dependsOn(nonJsMain) } }\n"
+    assert _in_sets(tmp_path, script, files) == {"1": "e", "2": "c", "3": "u"}
+
+
+def test_a_set_the_template_places_elsewhere_is_not_seen(tmp_path: Path) -> None:
+    files = {"commonMain": "", "appleMain": "fun a() {}\n", "linuxMain": "fun go() { «1»a() }\n"}
+    assert _in_sets(tmp_path, "", files) == {"1": "?name"}
+
+
+def test_two_unplaced_sets_that_declare_a_name_leave_it_open(tmp_path: Path) -> None:
+    files = {
+        "commonMain": "",
+        "oneMain": "fun a() {}\n",
+        "twoMain": "fun a() {}\n",
+        "linuxMain": "fun go() { «1»a() }\n",
+    }
+    assert _in_sets(tmp_path, "", files) == {"1": "?overload"}
+
+
+_SERVICE = "package app\nclass Service\nfun Any.configure() {}\nfun help() {}\n"
+_USES = "package app\nfun go(s: Any) {\n    s.«1»configure()\n    «2»Service()\n    «3»help()\n}\n"
+
+
+def _modules_asked(root: Path, uses: str) -> set[str]:
+    """The modules whose declarations the calls of the file *uses* run."""
+    files = {f"{m}/src/main/kotlin/S.kt": _SERVICE for m in ("one", "two", "lib/three")}
+    parsed = _parsed({**files, uses: _USES}, root)
+    resolver = CallResolver(parsed, {path: set() for path in parsed}, repo_path=root)
+    answers = resolver._engine_for(uses).answers(uses)
+    symbols = {s for a in answers.values() for s in (*a.symbols, *a.candidates)}
+    assert len(answers) == 3 and len(symbols) % 3 == 0
+    return {s.partition("/src/")[0] for s in symbols}
+
+
+def test_of_two_modules_with_one_name_a_file_means_its_own(tmp_path: Path) -> None:
+    assert _modules_asked(tmp_path, "one/src/test/kotlin/T.kt") == {"one"}
+
+
+@pytest.mark.parametrize("named", ['project(":lib:three")', "projects.lib.three"])
+def test_then_the_module_its_build_script_names(tmp_path: Path, named: str) -> None:
+    (tmp_path / "use").mkdir()
+    (tmp_path / "use/build.gradle.kts").write_text(f"dependencies {{ implementation({named}) }}\n")
+    assert _modules_asked(tmp_path, "use/src/main/kotlin/U.kt") == {"lib/three"}
+
+
+def test_modules_nobody_names_stay_open(tmp_path: Path) -> None:
+    assert _modules_asked(tmp_path, "use/src/main/kotlin/U.kt") == {"one", "two", "lib/three"}
+
+
+_CTX = "class Ctx\nclass Act { operator fun invoke(n: Int) {} }\n"
+
+
+@pytest.mark.parametrize(
+    ("held", "function", "call", "expected"),
+    [
+        ("(Int) -> String", "fun act(a: String, b: String) {}", 'act("x", "y")', "act"),
+        ("(Int) -> String", "fun act(a: String) {}", 'act("x")', "act"),
+        ("(Int) -> String", "fun act(a: Int) {}", "act(1)", "K.act"),
+        ("Act", "fun K.act(s: String) {}", 'act("a")', "act"),
+        ("Act", "fun K.act(s: String) {}", "act(1)", "Act.invoke"),
+    ],
+)
+def test_a_property_is_called_only_with_what_it_takes(
+    held: str, function: str, call: str, expected: str
+) -> None:
+    text = f"{_CTX}class K {{\n    val act: {held} = TODO()\n    fun go() {{ «1»{call} }}\n}}\n{function}\n"
+    assert _one(text) == {"1": expected}
+
+
+def test_a_property_called_on_a_receiver_takes_the_arguments_behind_it() -> None:
+    text = (
+        'class Ctx\nclass K {\n    val act: Ctx.(List<String>) -> String = { "" }\n'
+        "    fun go(c: Ctx, l: List<String>) {\n        «1»act { it }\n        «2»act(c, l)\n"
+        "        c.«3»act(l)\n    }\n}\nfun K.act(f: (Int) -> Unit) {}\n"
+    )
+    assert _one(text) == {"1": "act", "2": "K.act", "3": "K.act"}
+
+
+def test_a_reference_to_a_nested_class_is_its_constructor() -> None:
+    text = (
+        "sealed interface St { data class Success(val x: Int) : St }\n"
+        "fun use(f: (Int) -> St) {}\nfun go() { use(St::«1»Success) }\n"
+    )
+    assert _one(text) == {"1": "St.Success"}
+
+
+# Cut down from a real file: the grammar ends the class at its first line.
+_CLOSED_EARLY = """open class MordantHelpFormatter(
+        return verticalLayout {
+    override fun normalizeParameter(name: String): String = "<${name.lowercase()}>"
+    override fun styleUsageTitle(title: String): String = theme.style("warning")(title)
+    override fun styleOptionalUsageParameter(parameter: String): String {
+        return theme.style("muted")(parameter)
+    }
+
+    override fun styleMetavar(metavar: String): String {
+        return (theme.style("warning") + theme.style("muted"))(metavar)
+    }
+
+    override fun renderDefinitionTerm(row: DefinitionRow): Widget {
+        val termPrefix = when {
+            row.marker.isNullOrEmpty() -> "  "
+            else -> row.marker + "  ".drop(row.marker!!.length).ifEmpty { " " }
+        }
+        return Text(termPrefix + row.term, whitespace = Whitespace.PRE_WRAP)
+    }
+}
+"""
+
+
+def test_functions_behind_a_class_the_grammar_closed_early_are_its_members() -> None:
+    files = {
+        "app/page.kt": _CLOSED_EARLY,
+        "app/use.kt": 'fun go(p: MordantHelpFormatter) { p.«1»styleUsageTitle("") }\n',
+    }
+    assert _ask(files) == {"1": "styleUsageTitle"}

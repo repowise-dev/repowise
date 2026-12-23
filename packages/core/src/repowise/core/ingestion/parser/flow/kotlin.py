@@ -94,6 +94,8 @@ class KotlinFile:
         self.empty: int | None = None
         self.calls: list[CallSite] = []
         self.imports: list[Member] = []
+        #: The type a broken file declared last, and the column it starts in.
+        self.last: tuple[_Open, int] | None = None
 
     def facts(self) -> FlowFacts:
         types = tuple(t.decl._replace(members=tuple(t.members)) for t in self.types)
@@ -121,11 +123,13 @@ class KotlinFile:
         for part in node.children:
             match part.type:
                 case "function_declaration":
-                    self._function(part, held)
+                    self._function(part, self._holder(part, held))
                 case "property_declaration":
                     self._property(part, held)
                 case "class_declaration" | "object_declaration" | "companion_object":
-                    self._type(part, held, None, held.reader)
+                    made = self._type(part, held, None, held.reader)
+                    if held.number == 0 and node.has_error:
+                        self.last = (made, part.start_point[1])
                 case "secondary_constructor":
                     self._constructor(part, held)
                 case "anonymous_initializer":
@@ -145,6 +149,17 @@ class KotlinFile:
                 case _:
                     if part.is_named and part.type != "file_annotation":
                         statements.append(part)
+
+    def _holder(self, function: Any, held: _Open) -> _Open:
+        """What declares *function*. Where the grammar closed a class too early, the rest of
+        its functions stand in the file, still indented behind it."""
+        if held.number != 0 or self.last is None:
+            return held
+        around, column = self.last
+        if function.start_point[1] > column:
+            return around
+        self.last = None
+        return held
 
     def _type(
         self, node: Any, around: _Open, given: str | None, reader: KotlinBody | None

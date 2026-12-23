@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import replace
+from itertools import chain
 from typing import TYPE_CHECKING, Any
 
 from ...evaluate import OUTSIDE, Answer, LimitError
@@ -540,6 +541,11 @@ class KotlinReader(Caller):
         if t is None or t[0] == "x":
             self.answer(site, OUTSIDE if t is not None else Answer(unknown="receiver"))
             return None
+        if isinstance(on, TypeName):
+            inside = self.statics(t, name)[1]
+            made = self._first_targets(s for i in inside for s in self.constructed(i, env))
+            if made:
+                return self._ref_to(made, None, site, wanted)
         #: What it is called on where that is its first parameter.
         first = t if isinstance(on, TypeName) and self.instance(on) != t else None
         for hit in self.index.members(t, name).hits:
@@ -714,7 +720,8 @@ class KotlinReader(Caller):
             scopes = self.constructed(info, env) if info is not None else ()
             return self.run(scopes, site, args, given, env, wanted)
         if (t := self.type_of(local)) is not None:
-            return self.invoked(t, site, args, env, wanted)
+            held = Scoped(values=(Held(t),))
+            return self.run(chain((held,), self.free(name, env)), site, args, given, env, wanted)
         # A function of the name is more likely than a value of an unread type.
         return self._after_value(self.free(name, env), site, args, given, env, wanted)
 
