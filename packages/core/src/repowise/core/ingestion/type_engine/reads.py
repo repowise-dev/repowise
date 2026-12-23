@@ -8,6 +8,8 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 =================================  ======================================================
 ``("type", simple name)``          a type of that name, wherever it could be declared
 ``("scope", path)``                that file's namespaces, usings, aliases or imports
+``("impl", head)``                 the ``impl`` blocks for a type written with that name
+``("derived", head)``              the types that write a base of that name
 ``("ns", name)``                   whether that namespace exists
 ``("project", home)``              the projects that project references
 ``("export", path, name)``         what that file declares as *name* outside any type

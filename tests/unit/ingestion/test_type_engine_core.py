@@ -239,3 +239,24 @@ def test_an_alias_keeps_its_place_among_the_types_of_a_file() -> None:
     inner = _info(index, "Inner")
     assert inner.outer is _info(index, "Outer")
     assert inner.fragments[0].line == 3
+
+
+def test_what_extends_a_type_is_found_by_the_name_it_writes() -> None:
+    index = _index(
+        TypeDecl("Order", "class", bases=(_named("Base"), ("arr", _named("int")))),
+        TypeDecl("impl Order", "impl", target=_named("Order"), bases=(_named("Show"),)),
+        TypeDecl("impl T", "impl", tparams=("T",), target=_named("T")),
+        TypeDecl("impl []", "impl", target=("arr", _named("Order"))),
+    )
+    assert [info.name for info in index.impls("Order")] == ["impl Order"]
+    assert [info.name for info in index.impls("*")] == ["impl T"]
+    assert [info.name for info in index.impls("[]")] == ["impl []"]
+    assert not index.impls("Base")
+    assert [info.name for info in index.derived("Base")] == ["Order"]
+    assert [info.name for info in index.derived("Show")] == ["impl Order"]
+
+
+def test_the_names_the_repo_can_call_are_those_a_call_writes() -> None:
+    index = _index(members=(Member("Save()", "function"),))
+    index.lang.called = lambda name: name.removesuffix("()").lower()  # type: ignore[method-assign]
+    assert index.own_names() == {"save"}

@@ -70,7 +70,9 @@ class TypeEngine:
         answer = self.answers(file_path).get(call.start_byte, _NOT_READ)
         if answer.candidates or answer.unknown in _UNDECIDED:
             return True
-        return answer.unknown is not None and call.target_name in self._names
+        return (
+            answer.unknown is not None and self.index.lang.called(call.target_name) in self._names
+        )
 
     @cached_property
     def _names(self) -> frozenset[str]:

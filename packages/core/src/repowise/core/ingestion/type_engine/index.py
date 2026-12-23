@@ -130,6 +130,14 @@ class Members(NamedTuple):
     sure: int = 0
 
 
+def head(ref: TRef, tparams: Sequence[str] = ()) -> str:
+    """The name a written type is found by: its own, ``[]`` for an array, ``*`` for one of
+    *tparams* and for a form that names no type."""
+    if ref is not None and ref[0] == "n" and ref[1] not in tparams:
+        return str(ref[1])
+    return "[]" if ref is not None and ref[0] == "arr" else "*"
+
+
 class Index:
     def __init__(self, lang: FrontEnd, log: ReadLog) -> None:
         self.lang = lang
@@ -138,6 +146,9 @@ class Index:
         #: Every type of a simple name and arity, nested ones too.
         self.named: dict[tuple[str, int], list[TypeInfo]] = {}
         self._library_names: set[str] | None = None
+        #: By :func:`head` of what each extends, made when first asked for.
+        self._impls: dict[str, list[TypeInfo]] | None = None
+        self._derived: dict[str, list[TypeInfo]] | None = None
         self._aliases: dict[tuple[str, str], set[TypeDecl]] = {}
         self._extensions: dict[str, list[MemberInfo]] = {}
         #: The members outside any type, by file and name.
@@ -282,12 +293,12 @@ class Index:
         return info.members.get(name, ())
 
     def own_names(self) -> frozenset[str]:
-        """The names of what the repo's own code can call."""
+        """The names of what the repo's own code can call, as a call writes them."""
         own = [info for info in self.types.values() if not info.library]
         members = [(name, held) for info in own for name, held in info.members.items()]
         members += [(name, held) for (_, name), held in self._modules.items()]
         functions = {name for name, held in members if held[0].is_function and not held[0].library}
-        return frozenset(functions | {info.name for info in own})
+        return frozenset(map(self.lang.called, functions | {info.name for info in own}))
 
     def exported(self, path: str, name: str) -> Sequence[MemberInfo]:
         """What the file *path* declares as *name* outside any type, in source order. A
@@ -316,6 +327,29 @@ class Index:
         """Every type of that name, for the front end to choose from."""
         self.log.ask(("type", name))
         return self.named.get((name, arity), [])
+
+    def impls(self, name: str) -> Sequence[TypeInfo]:
+        """The ``impl`` declarations whose target has the :func:`head` *name*, as written:
+        the front end resolves the target to know which type it is."""
+        self.log.ask(("impl", name))
+        if self._impls is None:
+            self._impls = self._by_head(lambda decl: (decl.target,) if decl.kind == "impl" else ())
+        return self._impls.get(name, ())
+
+    def derived(self, name: str) -> Sequence[TypeInfo]:
+        """The types with a base that has the :func:`head` *name*, as written."""
+        self.log.ask(("derived", name))
+        if self._derived is None:
+            self._derived = self._by_head(lambda decl: decl.bases)
+        return self._derived.get(name, ())
+
+    def _by_head(self, refs: Callable[[TypeDecl], Iterable[TRef]]) -> dict[str, list[TypeInfo]]:
+        found: dict[str, list[TypeInfo]] = {}
+        for info in self.types.values():
+            heads = {head(ref, f.decl.tparams) for f in info.fragments for ref in refs(f.decl)}
+            for name in heads:
+                found.setdefault(name, []).append(info)
+        return found
 
     def library_has(self, name: str) -> bool:
         """Whether the library has a type *name*, with any number of parameters."""
