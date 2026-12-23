@@ -56,6 +56,8 @@ class Answer:
     unknown: str | None = None
     #: What a refused choice was between.
     candidates: tuple[str, ...] = ()
+    #: The name it calls, where any function of the repo with it may be the one.
+    named: str | None = None
     #: The full names of the one callee outside the repo, where the language gives them.
     outside: tuple[str, ...] = ()
 

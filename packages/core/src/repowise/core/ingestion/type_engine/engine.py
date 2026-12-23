@@ -64,6 +64,15 @@ class TypeEngine:
     def refused(self, file_path: str, call: CallSite) -> tuple[str, ...]:
         return self._answer(file_path, call).candidates
 
+    def refused_name(self, file_path: str, call: CallSite) -> str | None:
+        """The name of the functions any of which *call* may run."""
+        answer = self._answer(file_path, call)
+        if answer is _NOT_READ and self.index.lang.by_name and call.edge_type == "calls":
+            name: str | None = call.target_name
+        else:
+            name = answer.named
+        return name if name in self._names else None
+
     def undecided(self, file_path: str, call: CallSite) -> bool:
         """Whether *call* may run something of the repo: it was weighed between some of
         its symbols or never read, or it is not known and one of them has its name."""

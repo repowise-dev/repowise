@@ -437,7 +437,8 @@ def _declared_modifiers(def_node: Node, node_types: frozenset[str], src: str) ->
         if node.child_count == 0:
             text = _node_text(node, src).strip()
             keyword = not node.is_named or "modifier" in node.type
-            if keyword and text.isidentifier():
+            # A keyword the language lists itself may hold a ``_`` (GDScript ``class_name``).
+            if keyword and (text.isalpha() or text in node_types):
                 words.append(sys.intern(text.lower()))
             continue
         stack.extend(reversed(node.children))

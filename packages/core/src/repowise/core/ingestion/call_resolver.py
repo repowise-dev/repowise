@@ -436,6 +436,8 @@ class CallResolver(
         self.external_call_failures = 0
         # {caller: what its refused calls may run}, for the file resolved last.
         self.refused_callees: dict[str, set[str]] = {}
+        # {caller: names of which its calls may run any function}, for the same file.
+        self.refused_names: dict[str, set[str]] = {}
         #: Calls of the file resolved last that an engine could not decide, by caller.
         self.undecided_calls: Counter[str] = Counter()
         # {type symbol id: parent type symbol ids}, from the caller's already
@@ -1218,6 +1220,7 @@ class CallResolver(
         self._site_memo.clear()
         engine = self._engine_for(file_path)
         self.refused_callees = {}
+        self.refused_names = {}
         self.undecided_calls = Counter()
 
         for call in calls:
@@ -1238,6 +1241,8 @@ class CallResolver(
                     self.undecided_calls[caller] += 1
                     if refused := engine.refused(file_path, call):
                         self.refused_callees.setdefault(caller, set()).update(refused)
+                if not hits and (name := engine.refused_name(file_path, call)) is not None:
+                    self.refused_names.setdefault(call.caller_symbol_id or "", set()).add(name)
             else:
                 call = self._typed_arguments(file_path, call)
                 hit = self._tiered_call(file_path, call)

@@ -25,6 +25,7 @@ MODULE = "<module>"
 
 class Python:
     root = builtin("builtins.object")
+    by_name = False
 
     def __init__(self, modules: Modules) -> None:
         self._modules = modules

@@ -287,6 +287,7 @@ class DeadCodeAnalyzer:
         self._overload_units: dict[str, list[str]] | None = None
         # {member: callers of a call it may be the target of}, built on first use.
         self._possible_callers: dict[str, set[str]] | None = None
+        self._possible_callers_by_name: dict[tuple[str, str], set[str]] = {}
         # Repo annotation classes that register what they annotate, built on first use.
         self._meta_annotations: MetaAnnotations | None = None
 
@@ -918,7 +919,17 @@ class DeadCodeAnalyzer:
             for caller, callees in self.graph.nodes(data="refused_callees"):
                 for callee in callees or ():
                     self._possible_callers.setdefault(callee, set()).add(caller)
-        return self._possible_callers.get(node, set())
+            for caller, names in self.graph.nodes(data="refused_names"):
+                language = self.graph.nodes[caller].get("language")
+                for name in names or ():
+                    self._possible_callers_by_name.setdefault((language, name), set()).add(caller)
+        callers = self._possible_callers.get(node, set())
+        data = self.graph.nodes[node]
+        if self._possible_callers_by_name and data.get("kind") in ("function", "method"):
+            named = (data.get("language"), data.get("name"))
+            by_name = self._possible_callers_by_name.get(named, set())
+            return callers | by_name if callers else by_name
+        return callers
 
     def _callers_of(self, member: str) -> set[str]:
         """Every symbol that calls *member* or may call it."""

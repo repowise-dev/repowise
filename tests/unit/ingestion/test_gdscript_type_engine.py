@@ -100,11 +100,16 @@ def _edges(builder: GraphBuilder, *types: str) -> set[tuple[str, str, str]]:
     return {(u, v, d["edge_type"]) for u, v, d in edges if d["edge_type"] in types}
 
 
+def _findings(root: Path, builder: GraphBuilder) -> list[Any]:
+    return (
+        DeadCodeAnalyzer(builder.graph(), {}, dict(builder._parsed_files), repo_root=root)
+        .analyze()
+        .findings
+    )
+
+
 def _dead(root: Path, builder: GraphBuilder) -> set[str]:
-    report = DeadCodeAnalyzer(
-        builder.graph(), {}, dict(builder._parsed_files), repo_root=root
-    ).analyze()
-    return {f.symbol_name or f.file_path for f in report.findings}
+    return {f.symbol_name or f.file_path for f in _findings(root, builder)}
 
 
 def test_names(ask) -> None:
@@ -398,3 +403,43 @@ def test_the_order_of_files_changes_nothing(tmp_path: Path) -> None:
         shuffled: list[tuple[str, Any]] = list(files.items())
         random.Random(seed).shuffle(shuffled)
         assert _edges(_build(tmp_path, dict(shuffled)), *kinds) == first
+
+
+def _unused_updates(root: Path, use: str, count: int = 6) -> int:
+    """How many of *count* classes' ``update`` dead code reports, beside the script *use*."""
+    files = {
+        f"unit{i}.gd": f"class_name Unit{i}\nfunc update(): pass\nfunc _spare(): pass\n"
+        for i in range(count)
+    }
+    files |= {f"twin{i}.gd": "class_name Twin\nfunc other(): pass\n" for i in range(2)}
+    files["use.gd"] = use
+    found = [f.symbol_name for f in _findings(root, _build(root, files)) if "unit" in f.file_path]
+    # The rest of each class is still judged.
+    assert found.count("_spare") == count
+    return found.count("update")
+
+
+def test_no_function_is_unused_for_a_call_on_more_types_than_edges_are_drawn_to(
+    tmp_path: Path,
+) -> None:
+    kinds = "".join(
+        f"\t{'if' if i == 0 else 'elif'} a == {i}:\n\t\tx = Unit{i}.new()\n" for i in range(6)
+    )
+    use = f"extends Node\nfunc _ready(a):\n\tvar x = null\n{kinds}\tx.update()\n"
+    assert _unused_updates(tmp_path / "called", use) == 0
+    assert _unused_updates(tmp_path / "not", "extends Node\nfunc _ready(): pass\n") == 6
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "extends Node\nfunc _ready(x):\n\tx.update()\n",
+        "extends Node\nfunc _ready(x):\n\tx.hit.connect(x.update)\n",
+        # Two scripts are called Twin, so what it inherits is not known.
+        "extends Twin\nfunc _ready():\n\tupdate()\n",
+        "extends Twin\nfunc update():\n\tsuper()\n",
+    ],
+    ids=["called", "handed-over", "inherited", "super"],
+)
+def test_no_function_is_unused_for_a_call_on_something_unknown(tmp_path: Path, use: str) -> None:
+    assert _unused_updates(tmp_path, use, count=300) == 0

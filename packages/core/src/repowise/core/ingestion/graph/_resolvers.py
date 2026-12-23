@@ -781,6 +781,7 @@ class ResolveMixin:
             for caller, callees in resolver.refused_callees.items():
                 if caller in self._graph:
                     self._graph.nodes[caller]["refused_callees"] = sorted(callees)
+            self._keep_refused_names(resolver)
             for caller, count in resolver.undecided_calls.items():
                 if caller in self._graph:
                     self._graph.nodes[caller]["undecided_calls"] = count
@@ -1016,8 +1017,17 @@ class ResolveMixin:
             )
             if resolved is None:
                 return []
+            self._keep_refused_names(resolver)
             out.append((resolved, allowed_kinds))
         return out
+
+    def _keep_refused_names(self, resolver: Any) -> None:
+        """Note on each caller of the file resolved last the names it may run any
+        function of. The functions themselves would be one entry per pair."""
+        for caller, names in resolver.refused_names.items():
+            if caller in self._graph:
+                node = self._graph.nodes[caller]
+                node["refused_names"] = sorted(names.union(node.get("refused_names", ())))
 
     def _add_reference_edge(
         self, source: str, target: str, rc: Any, hint_source: str | None = None

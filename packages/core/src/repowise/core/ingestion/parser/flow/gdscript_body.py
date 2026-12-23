@@ -551,6 +551,8 @@ def _operator(node: Any) -> str:
 def _within(state: State, before: Iterable[str]) -> State:
     """*state* without the locals that are not among the names *before*."""
     kept = set(before)
+    if state.names.keys() <= kept:
+        return state
     names = {
         name: ids
         for name, ids in state.names.items()

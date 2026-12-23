@@ -50,6 +50,11 @@ class CallEngine(Protocol):
         """The repo symbols one of which *call* runs, where nothing settles which."""
         ...
 
+    def refused_name(self, file_path: str, call: CallSite) -> str | None:
+        """The name *call* writes, where nothing more is known: any function of the
+        language that has it may run."""
+        ...
+
     def undecided(self, file_path: str, call: CallSite) -> bool:
         """Whether *call* may reach the repo and the engine could not say where, for want
         of a certain choice or because the code is too large."""
