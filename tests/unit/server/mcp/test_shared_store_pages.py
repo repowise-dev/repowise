@@ -76,7 +76,7 @@ async def test_two_repositories_with_one_page_id_each_read_their_own(
     assert await _attach_page_excerpts(hits, ctx) == 0  # none left without its text
     assert all("own text" in h["excerpt"] for h in hits)
 
-    expanded = await expand_via_parent_page(hits, "explain the architecture of pkg", ctx)
+    expanded = await expand_via_parent_page(hits, "explain the architecture of pkg", ctx, setup_mcp)
     assert "own summary of pkg" in [h["summary"] for h in expanded]
     assert not any("other" in h["summary"] for h in expanded)
 
