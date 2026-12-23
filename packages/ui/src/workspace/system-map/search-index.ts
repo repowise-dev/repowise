@@ -8,6 +8,7 @@
 
 import Fuse from "fuse.js";
 import type { SystemGraph, WorkspaceContractLinkEntry } from "@repowise-dev/types";
+import { routeName } from "./link-evidence";
 import { serviceResolver, type ServiceResolver } from "./system-map-model";
 import { compareServices, focusService, openContainer, type MapViewState } from "./view-state";
 
@@ -33,6 +34,8 @@ export type SearchHit =
       consumer: string | null;
       /** Other calling services beyond `consumer`. */
       otherConsumers: number;
+      /** The file the query matched when it is not in the route's own name. */
+      matchedFile: string | null;
     };
 
 interface Entry {
@@ -92,50 +95,62 @@ function onMap(resolve: ServiceResolver, known: ReadonlySet<string>) {
   };
 }
 
-/** Services, then groups, best match first in each. */
+const words = (query: string) => query.toLowerCase().split(/\s+/).filter(Boolean);
+const holds = (text: string, terms: readonly string[]) => terms.every((t) => text.toLowerCase().includes(t));
+
+/** Services, then groups, best match first in each. A near spelling counts only when nothing holds the words as typed. */
 export function searchMap(index: MapSearchIndex, query: string, limit = SEARCH_LIMIT): SearchHit[] {
   const q = query.trim();
   if (q.length < SEARCH_MIN_CHARS) return [];
-  const services = index.services.search(q, { limit }).map(({ item }) => ({ kind: "service" as const, ...item }));
-  const groups = index.groups.search(q, { limit }).map(({ item }) => ({ kind: "group" as const, ...item }));
-  return [...services, ...groups];
+  const services = index.services.search(q).map(({ item }) => ({ kind: "service" as const, ...item }));
+  const groups = index.groups.search(q).map(({ item }) => ({ kind: "group" as const, ...item }));
+  const terms = words(q);
+  const asTyped = (hit: { id: string; label: string; detail?: string }) => holds(`${hit.label} ${hit.id} ${hit.detail ?? ""}`, terms);
+  const exact = services.some(asTyped) || groups.some(asTyped);
+  const kept = <T extends { id: string; label: string }>(hits: T[]) => (exact ? hits.filter(asTyped) : hits).slice(0, limit);
+  return [...kept(services), ...kept(groups)];
 }
 
 /**
- * Route hits from contract links: one per (route, providing service), most
- * calling links first. The top caller is the service with the most links to
+ * Route hits from contract links: one per (route, providing service), routes
+ * whose name holds the query first, then most calling links. The loader also
+ * matches files, so a hit by its file says which one. The top caller is the service with the most links to
  * it, ties by id; a caller inside the provider's own service is not one, and
  * a side that resolves to no service on the map is dropped.
  */
 export function routeHits(
   links: readonly SystemMapRouteLink[],
   resolve: MapSearchIndex["resolve"],
+  query = "",
   limit = SEARCH_LIMIT,
 ): SearchHit[] {
-  const routes = new Map<string, { link: SystemMapRouteLink; provider: string; callers: Map<string, number>; links: number }>();
+  const terms = words(query);
+  const routes = new Map<string, { link: SystemMapRouteLink; provider: string; named: boolean; file: string | null; callers: Map<string, number>; links: number }>();
   for (const link of links) {
     const provider = resolve(link.provider_repo, link.provider_file);
     if (!provider) continue;
     const key = `${link.contract_id}\u0000${provider}`;
-    const row = routes.get(key) ?? { link, provider, callers: new Map<string, number>(), links: 0 };
+    const row = routes.get(key) ?? { link, provider, named: holds(link.contract_id, terms), file: null, callers: new Map<string, number>(), links: 0 };
     routes.set(key, row);
     row.links += 1;
+    if (!row.named) row.file ??= [link.consumer_file, link.provider_file].find((f) => terms.some((t) => holds(f, [t]))) ?? null;
     const consumer = resolve(link.consumer_repo, link.consumer_file);
     if (consumer && consumer !== provider) row.callers.set(consumer, (row.callers.get(consumer) ?? 0) + 1);
   }
   return [...routes.entries()]
-    .sort(([ka, a], [kb, b]) => b.links - a.links || (ka < kb ? -1 : 1))
+    .sort(([ka, a], [kb, b]) => Number(b.named) - Number(a.named) || b.links - a.links || (ka < kb ? -1 : 1))
     .slice(0, limit)
     .map(([key, r]) => {
       const callers = [...r.callers.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
       return {
         kind: "route" as const,
         id: key,
-        label: r.link.contract_id,
+        label: routeName(r.link.contract_id),
         contractType: r.link.contract_type,
         provider: r.provider,
         consumer: callers[0]?.[0] ?? null,
         otherConsumers: Math.max(callers.length - 1, 0),
+        matchedFile: r.file,
       };
     });
 }

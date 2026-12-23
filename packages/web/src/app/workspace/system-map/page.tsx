@@ -15,6 +15,7 @@ import {
   type SystemPageState,
 } from "@repowise-dev/ui/workspace/system-map";
 import { ApiError } from "@repowise-dev/ui/shared/api-error";
+import { CommandLine } from "@repowise-dev/ui/shared/command-line";
 import { EmptyState } from "@repowise-dev/ui/shared/empty-state";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { Skeleton } from "@repowise-dev/ui/ui/skeleton";
@@ -85,7 +86,9 @@ export default function SystemMapPage() {
       ) : error ? (
         <ApiError title={t("failed")} message={error instanceof Error ? error.message : undefined} />
       ) : !graph?.nodes.length ? (
-        <EmptyState icon={<Waypoints />} title={t("empty")} />
+        <EmptyState icon={<Waypoints />} title={t("empty")} description={t("emptyHint")}>
+          <CommandLine command="repowise update --workspace" />
+        </EmptyState>
       ) : (
         <SystemPage
           graph={graph}

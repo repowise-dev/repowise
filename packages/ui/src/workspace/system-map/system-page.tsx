@@ -85,6 +85,8 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
   const width = useWidth(root);
   const view = useMemo(() => buildSystemView(graph), [graph]);
   const drawing = useMemo(() => drawSystem(view, width), [view, width]);
+  // On a phone the screen is the reason, not the number of parts.
+  const tooNarrow = useMemo(() => !drawing && width < ASSUMED_WIDTH && drawSystem(view, ASSUMED_WIDTH) !== null, [drawing, view, width]);
 
   const part = state.part ? view.byId.get(state.part) : undefined;
   const system = state.system ? view.systemById.get(state.system) : undefined;
@@ -176,7 +178,7 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
       )}
       {!drawing && !part && !system && (
         <>
-          {view.links.length > 0 && <p className={NOTE}>{copy.tooLarge}</p>}
+          {view.links.length > 0 && <p className={NOTE}>{tooNarrow ? copy.tooNarrow : copy.tooLarge}</p>}
           {view.systems.some((s) => s.parts.length > 1) && (
             <SystemsTable systems={view.systems.filter((s) => s.parts.length > 1)} onOpen={openSystem} copy={copy} />
           )}
@@ -204,12 +206,14 @@ function Gaps({ view, evidence, copy }: { view: SystemView; evidence: GraphEvide
   const { packagesOnly, notFound } = useMemo(() => unlinkedParts(view), [view]);
   // The parts nothing links to are named above; the notice keeps the other reasons.
   const reasons = evidence?.reasons.filter((r) => r.code !== "isolated_services" || !notFound.length) ?? [];
+  const said = (r: GraphEvidence["reasons"][number]) =>
+    r.code === "repos_without_contracts" && r.subjects.length ? copy.nothingRead(nameList(r.subjects, view, copy)) : r.message;
   const names = (parts: SystemPart[]) => nameList(parts.map((p) => p.id), view, copy);
   return (
     <div className="flex flex-col gap-1">
       {notFound.length > 0 && <p className={NOTE}>{copy.notFound(names(notFound))}</p>}
       {packagesOnly.length > 0 && <p className={NOTE}>{copy.packagesOnly(names(packagesOnly))}</p>}
-      <SystemMapEvidenceNotice evidence={evidence && { ...evidence, summary: reasons.map((r) => r.message).join("; ") }} partialLabel={copy.evidencePartial} insufficientLabel={copy.evidenceInsufficient} />
+      <SystemMapEvidenceNotice evidence={evidence && { ...evidence, summary: reasons.map(said).join("; ") }} partialLabel={copy.evidencePartial} insufficientLabel={copy.evidenceInsufficient} />
     </div>
   );
 }

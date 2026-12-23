@@ -4,6 +4,7 @@ import { WHOLE_SYSTEM, parseSystemPage, writeSystemPage } from "../../src/worksp
 import { SYSTEM_PAGE_COPY } from "../../src/workspace/system-map/page-copy";
 import { linkWords, neighbourWords, providesWords } from "../../src/workspace/system-map/link-words";
 import { BOX_HEIGHT, BOX_WIDTH, layoutSystem, type LayoutLine } from "../../src/workspace/system-map/system-layout";
+import { buildSearchIndex, routeHits, searchMap } from "../../src/workspace/system-map/search-index";
 import { answersFor, buildSystemView, neighbours, unlinkedParts } from "../../src/workspace/system-map/system-view";
 import { makeSyntheticSystemGraph } from "./fixtures/synthetic-system-graph";
 
@@ -183,5 +184,26 @@ describe("system page URL", () => {
     writeSystemPage(params, { part: "a", with: "b", system: null });
     expect(params.toString()).toBe("theme=dark&node=a&with=b");
     expect(parse(params.toString())).toEqual({ part: "a", with: "b", system: null });
+  });
+});
+
+describe("search", () => {
+  const nodes = ["carts", "catalogue", "front-end"].map((id) => node(id));
+  const index = buildSearchIndex({ nodes, groups: [] });
+
+  it("leaves near spellings out when a name holds the words as typed", () => {
+    expect(searchMap(index, "cart").map((h) => h.id)).toEqual(["carts"]);
+    expect(searchMap(index, "catalouge").map((h) => h.id)).toEqual(["catalogue"]);
+  });
+
+  it("names a route as the evidence does, routes that hold the words first, and the file behind any other", () => {
+    const link = (contract_id: string, provider_repo: string) => ({
+      contract_id, contract_type: "http", provider_repo, provider_file: "api.go", consumer_repo: "front-end", consumer_file: "api/cart/index.js",
+    });
+    const hits = routeHits([link("http::GET::/catalogue/{param}", "catalogue"), link("http::DELETE::/carts/{param}", "carts")], index.resolve, "cart");
+    expect(hits).toEqual([
+      expect.objectContaining({ label: "DELETE /carts/{param}", matchedFile: null }),
+      expect.objectContaining({ label: "GET /catalogue/{param}", matchedFile: "api/cart/index.js" }),
+    ]);
   });
 });

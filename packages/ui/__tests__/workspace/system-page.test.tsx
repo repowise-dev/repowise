@@ -144,4 +144,18 @@ describe("system page", () => {
     expect(await screen.findByText(/received in/)).toHaveTextContent("received in orders/read.py");
     expect(screen.getByText(/sent from/)).toHaveTextContent("sent from cart/send.py");
   });
+
+  it("blames the screen, not the parts, when only a phone cannot hold the drawing", () => {
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(358);
+    mount();
+    expect(screen.getByText(/needs a wider screen/)).toBeTruthy();
+    expect(screen.queryByText(/Too many parts/)).toBeNull();
+    width.mockRestore();
+  });
+
+  it("names the repositories nothing was found in", () => {
+    const reason = { code: "repos_without_contracts", state: "partial", message: "server words", subjects: ["docs"] };
+    mount({ evidence: { state: "partial", summary: "server words", reasons: [reason] } as unknown as SystemPageProps["evidence"] });
+    expect(screen.getByText("Nothing that calls or is called was found in docs.")).toBeTruthy();
+  });
 });

@@ -10,7 +10,6 @@
 import type { ElementType } from "react";
 import type { ServiceLinkEntry } from "@repowise-dev/types/workspace";
 import { FilePath } from "../../shared/file-path";
-import { parseContractId } from "../contract-facts";
 import { linkStrategyCopy, strategyNeedsCheck } from "../link-provenance";
 import { routeTitle, type ContractRef } from "./link-evidence";
 import { formatNumber } from "../../lib/format";
@@ -25,15 +24,9 @@ export interface RouteRowProps {
 
 const MONO = "font-mono text-xs text-[var(--color-text-secondary)]";
 
-/** "GET /carts/{id}": the contract as a reader names it, not its stored id. */
-function routeName(contractId: string): string {
-  const { method, label } = parseContractId(contractId);
-  return method ? `${method === "*" ? "ANY" : method} ${label}` : label;
-}
-
 function Title({ row, contractHref, LinkComponent }: RouteRowProps) {
   const l = row.link;
-  const title = l ? routeName(l.contract_id) : routeTitle(row);
+  const title = routeTitle(row);
   if (!l || !contractHref) return <span className="font-mono text-xs [overflow-wrap:anywhere]">{title}</span>;
   const A = LinkComponent ?? "a";
   return (

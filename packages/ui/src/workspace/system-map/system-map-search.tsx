@@ -16,7 +16,7 @@ import { cn } from "../../lib/cn";
 
 type SearchCopy = Pick<
   SystemPageCopy,
-  "searchLabel" | "searchServices" | "searchGroups" | "searchRoutes" | "searchNone" | "searchRoutesLoading" | "routeCallers" | "routeProvider" | "partCount"
+  "searchLabel" | "searchServices" | "searchGroups" | "searchRoutes" | "searchNone" | "searchRoutesLoading" | "routeCallers" | "routeProvider" | "routeFile" | "partCount"
 >;
 
 export interface SystemMapSearchProps {
@@ -36,7 +36,8 @@ const SECTIONS: { kind: SearchHit["kind"]; title: (c: SearchCopy) => string }[] 
 function hitDetail(hit: SearchHit, copy: SearchCopy, name: (id: string) => string): string {
   if (hit.kind === "service") return hit.detail;
   if (hit.kind === "group") return copy.partCount(hit.parts);
-  return hit.consumer ? copy.routeCallers(name(hit.consumer), hit.otherConsumers) : copy.routeProvider(name(hit.provider));
+  const ends = hit.consumer ? copy.routeCallers(name(hit.consumer), hit.otherConsumers) : copy.routeProvider(name(hit.provider));
+  return hit.matchedFile ? copy.routeFile(ends, hit.matchedFile) : ends;
 }
 
 export function SystemMapSearch({ search, inputRef, copy, name }: SystemMapSearchProps) {

@@ -49,6 +49,8 @@ export const SYSTEM_PAGE_COPY = {
   searchRoutesLoading: "Searching routes",
   routeCallers: (consumer: string, others: number) => (others > 0 ? `${consumer} and ${formatNumber(others)} more call it` : `${consumer} calls it`),
   routeProvider: (provider: string) => `served by ${provider}`,
+  /** A route found by a file at one of its ends, not by its own name. */
+  routeFile: (ends: string, file: string) => `${ends}, found in ${file}`,
 
   /** The words before each end's file in an evidence row: the consumer's, then the provider's. */
   ends: (kind: string): readonly [string, string] => ENDS[kind] ?? ["called from", "served by"],
@@ -70,6 +72,7 @@ export const SYSTEM_PAGE_COPY = {
   colData: "Data and queues",
   colChange: "If it changes",
   tooLarge: "Too many parts and connections to draw at a readable size. Open a system or a part to see what surrounds it.",
+  tooNarrow: "The drawing needs a wider screen. Open a part to see what surrounds it.",
   moreNames: (n: number) => `and ${formatNumber(n)} more`,
   showAll: (n: number) => `Show all ${formatNumber(n)}`,
   showMore: (n: number) => `Show ${formatNumber(n)} more`,
@@ -88,6 +91,7 @@ export const SYSTEM_PAGE_COPY = {
   provided: (type: string, n: number) => plural(n, ...(PROVIDED[type] ?? ["other contract", "other contracts"])),
 
   notFound: (names: string) => `No connection found yet for ${names}. This is a gap in what was read, not proof that nothing calls it.`,
+  nothingRead: (repos: string) => `nothing that calls or is called was found in ${repos}`,
   packagesOnly: (names: string) => `Linked only as packages: ${names}.`,
   gone: (id: string) => `${id} is not on this map any more.`,
   exact: "Matched",

@@ -17,6 +17,7 @@ export interface SystemMapNavCopy {
   routeCallers: (consumer: string, others: number) => string;
   /** Under a route hit nobody else calls: the provider alone. */
   routeProvider: (provider: string) => string;
+  routeFile: (ends: string, file: string) => string;
   displayLabel: string;
   displayMap: string;
   displayList: string;
@@ -60,6 +61,7 @@ export const DEFAULT_NAV_COPY: SystemMapNavCopy = {
   searchRoutesLoading: "Searching routes",
   routeCallers: (consumer, others) => (others > 0 ? `${consumer} and ${others} more call it` : `${consumer} calls it`),
   routeProvider: (provider) => `served by ${provider}`,
+  routeFile: (ends: string, file: string) => `${ends}, found in ${file}`,
   displayLabel: "Display",
   displayMap: "Map",
   displayList: "List",

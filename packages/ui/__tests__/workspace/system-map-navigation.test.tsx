@@ -139,7 +139,7 @@ describe("a pick is a level change", () => {
       open: ["tag:ordering"],
       focus: null,
     });
-    const route = { kind: "route" as const, id: "r", label: "GET /orders", contractType: "http", provider: "ordering.api", otherConsumers: 0 };
+    const route = { kind: "route" as const, id: "r", label: "GET /orders", contractType: "http", provider: "ordering.api", otherConsumers: 0, matchedFile: null };
     expect(pickToView(ESTATE_VIEW, { ...route, consumer: "webapp" }).between).toEqual({ a: "webapp", b: "ordering.api" });
     expect(pickToView(ESTATE_VIEW, { ...route, consumer: null })).toMatchObject({ focus: "ordering.api", between: null });
   });

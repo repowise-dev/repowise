@@ -24,6 +24,7 @@ export function useSystemPageCopy(): SystemPageCopy {
     const phrases: Pick<SystemPageCopy, PhraseKey> = {
       routeCallers: (consumer, others) => (others > 0 ? t("routeCallers", { consumer, others }) : t("routeCaller", { consumer })),
       routeProvider: (provider) => t("routeProvider", { provider }),
+      routeFile: (ends, file) => t("routeFile", { ends, file }),
       ends: (kind) => {
         const of = kind === "event" || kind === "db" ? kind : "calls";
         return [t(`ends.${of}.consumer`), t(`ends.${of}.provider`)];
@@ -43,6 +44,7 @@ export function useSystemPageCopy(): SystemPageCopy {
       inRepo: (repo) => t("inRepo", { repo }),
       provided: (type, n) => t(`provided.${PROVIDED.has(type) ? type : "other"}`, { n }),
       notFound: (names) => t("notFound", { names }),
+      nothingRead: (repos) => t("nothingRead", { repos }),
       packagesOnly: (names) => t("packagesOnly", { names }),
       gone: (id) => t("gone", { id }),
       importsFrom: (names) => t("importsFrom", { names }),
