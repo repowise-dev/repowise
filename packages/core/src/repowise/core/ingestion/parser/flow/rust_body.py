@@ -19,7 +19,8 @@ for what is inside it. The forms Rust has of its own (a *path* as in
 
 A pattern::
 
-    ("bind", name, pattern or None)        ("or", patterns)     ("slice", patterns)
+    ("bind", name, pattern or None)        ("or", patterns)
+    ("slice", patterns)                    a part of it may be ("rest", name): ``name @ ..``
     ("row", path or None, patterns, rest)  a tuple, or a tuple struct; *rest*: where ``..``
                                            stands, None without one
     ("fields", path, ((field, pattern), ...))                   None binds nothing
@@ -79,7 +80,7 @@ _KEEPS_VALUE = frozenset({"vec", "dbg"})
 
 class BodyReader(SyntaxReader):
     """Reads the expressions of one member. *declare* takes the block nodes that hold
-    items and gives the name of their scope."""
+    items and gives the name of their scope, which is open while the block is read."""
 
     def __init__(self, source: bytes, declare: Callable[[BodyReader, list[Any]], Any]) -> None:
         super().__init__(source)
@@ -260,7 +261,12 @@ class BodyReader(SyntaxReader):
     def _block(self, node: Any) -> Expr:
         inside = named(node)
         items = [c for c in inside if c.type in ITEMS]
-        scope = self._declare(self, items) if items else None
+        if items:
+            with self._declare(self, items) as scope:
+                return self._statements(inside, scope)
+        return self._statements(inside, None)
+
+    def _statements(self, inside: list[Any], scope: str | None) -> Expr:
         statements: list[Expr] = []
         value: Expr = None
         for at, child in enumerate(inside):
@@ -360,6 +366,8 @@ class BodyReader(SyntaxReader):
                 return self.pattern(inside[-1]) if inside else None
             case "captured_pattern":
                 inside = named(node)
+                if inside[-1].type == "remaining_field_pattern":
+                    return ("rest", self.text(inside[0]))
                 return ("bind", self.text(inside[0]), self.pattern(inside[-1]))
             case "or_pattern":
                 return ("or", tuple(map(self.pattern, named(node))))

@@ -319,11 +319,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     # the module tree, types a local or parameter, and walks a `self.field`
     # receiver through the struct's field declarations. A chained call is
     # resolved by its inner call's return type or not at all.
-    "rust": _LanguageCallStrategies(
-        member=("_resolve_rust_module_path",),
-        member_fallback=_TYPED_RECEIVER,
-        chain_bare_fallback=False,
-    ),
+    "rust": _LanguageCallStrategies(engine="_rust_engine"),
     "cpp": _CPP_STRATEGIES,
     "c": _CPP_STRATEGIES,
     # Pascal types a field, parameter or local (``FToast: TToast``); a typed

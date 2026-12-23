@@ -1,0 +1,89 @@
+"""How the Rust files of a repo make up modules and crates, for the type engine."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Mapping
+from functools import cached_property
+from typing import TYPE_CHECKING
+
+from ..models import ParsedFile
+from ..parser.flow import library_header
+from ..resolvers.rust import _crate_root_file, _probe_rust_path, _rust_module_dir
+from ..type_engine.languages.rust.frontend import rust_engine
+
+if TYPE_CHECKING:
+    from ..call_language_strategies import CallEngine
+
+
+class RustCrates:
+    """What the import resolver found, asked by module instead of by import."""
+
+    def __init__(
+        self, files: Mapping[str, ParsedFile], sources: Callable[[], Mapping[str, str]]
+    ) -> None:
+        self._files = files
+        #: The source directory of each crate of the repo, by the name code calls it.
+        self._sources = sources
+
+    @cached_property
+    def _children(self) -> dict[str, dict[str, str]]:
+        """The files of the modules each file declares, by name."""
+        return {
+            path: {
+                held.module_path: held.resolved_file
+                for held in parsed.imports
+                if held.is_module_declaration and held.resolved_file in self._files
+            }
+            for path, parsed in sorted(self._files.items())
+            if parsed.file_info.language == "rust"
+        }
+
+    @cached_property
+    def _parents(self) -> dict[str, str]:
+        found: dict[str, str] = {}
+        # A file two roots declare belongs to the library: ``lib.rs`` sorts before ``main.rs``.
+        for path, children in self._children.items():
+            for child in children.values():
+                if child != path:
+                    found.setdefault(child, path)
+        return found
+
+    @cached_property
+    def _paths(self) -> frozenset[str]:
+        return frozenset(self._children)
+
+    def child(self, path: str, name: str) -> str | None:
+        found = self._children.get(path, {}).get(name)
+        found = found or _probe_rust_path(_rust_module_dir(path), [name], self._paths)
+        return found if found != path else None
+
+    def parent(self, path: str) -> str | None:
+        return self._parents.get(path)
+
+    def crate(self, name: str) -> str | None:
+        source = self._sources().get(name)
+        return _crate_root_file(source, self._files) if source is not None else None
+
+    def files(self, root: str) -> Iterator[str]:
+        pending, seen = [root], {root}
+        while pending:
+            path = pending.pop()
+            yield path
+            inner = set(self._children.get(path, {}).values()) - seen
+            seen |= inner
+            pending += sorted(inner)
+
+
+class RustScopes:
+    def _rust_engine(self) -> CallEngine:
+        """The engine that answers every Rust call (``_LanguageCallStrategies.engine``)."""
+        files: Mapping[str, ParsedFile] = self._parsed_files  # type: ignore[attr-defined]
+        return rust_engine(
+            library_header("rust", "rs"),
+            (
+                (path, parsed.flow)
+                for path, parsed in files.items()
+                if parsed.file_info.language == "rust" and parsed.flow is not None
+            ),
+            RustCrates(files, self._get_rust_crate_src),  # type: ignore[attr-defined]
+        )

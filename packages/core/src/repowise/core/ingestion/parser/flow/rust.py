@@ -24,6 +24,8 @@ members of kind ``assoc``, so that ``Iterator<Item = T>`` is a type with one arg
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from ...type_engine.facts import Body, Bound, Expr, FlowFacts, Header, Member, Param, TRef, TypeDecl
@@ -80,12 +82,18 @@ class _File:
         made = self._modules[len(self._types) - 1] = _Module(len(self._types) - 1)
         return made
 
-    def block(self, reader: BodyReader, items: list[Any]) -> str:
-        """Declares the *items* of a block in a scope of its own and gives its name."""
+    @contextmanager
+    def block(self, reader: BodyReader, items: list[Any]) -> Iterator[str]:
+        """Declares the *items* of a block in a scope of its own and gives its name. The
+        blocks in this one are read inside it."""
         around = self._inside
         name = around.unique(f"{{{self._function}}}")
-        self.items(reader, items, self._open(name, around))
-        return name
+        self._inside = self._open(name, around)
+        try:
+            self.items(reader, items, self._inside)
+            yield name
+        finally:
+            self._inside = around
 
     def items(self, reader: BodyReader, nodes: list[Any], module: _Module) -> None:
         outer, self._inside = self._inside, module

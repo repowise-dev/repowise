@@ -93,6 +93,7 @@ from .java import _JAVA_TYPE_PARAMETERS, JavaTypeVisibility, _header_type_parame
 from .python import PythonReturnTypes
 from .ranges import RangeVariableTypes, _is_its_own_container  # noqa: F401
 from .rust import RustReturnTypes
+from .rust_scope import RustScopes
 
 # Languages whose extensions the extension index holds, keyed on the type extended.
 # Pascal's are ``class``/``record helper for T`` methods.
@@ -403,6 +404,7 @@ class ReceiverTypingMixin(
     PythonReturnTypes,
     GoReturnTypes,
     RustReturnTypes,
+    RustScopes,
     RangeVariableTypes,
     CallbackParameterTypes,
     FrameworkReceiverTypes,

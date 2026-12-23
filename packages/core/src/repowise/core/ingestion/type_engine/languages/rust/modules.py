@@ -10,7 +10,7 @@ A *scope* is ``(file, key)``: the file's own module, or the inline module or blo
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any, Protocol
 
 from ...frontend import LIBRARY, Place
@@ -44,6 +44,9 @@ class Crates(Protocol):
 
     def crate(self, name: str) -> str | None:
         """The root file of the crate of the repo that code calls *name*."""
+
+    def files(self, root: str) -> Iterable[str]:
+        """Every file of the crate *root* is the root of."""
 
 
 class Modules:
@@ -335,34 +338,16 @@ class Modules:
 
     def _exported_macro(self, root: Scope, name: str) -> Item:
         """The one macro *name* of a crate: ``#[macro_use]`` and ``#[macro_export]`` lift
-        it out of the module it is written in."""
+        it out of the file it is written in. One in an inline module is not looked for."""
 
         def compute() -> Item:
-            found: set[Item] = set()
-            pending, seen = [root], {root}
-            while pending:
-                scope = pending.pop()
-                found.update(
-                    ("macro", m.id) for m in self._members(scope, name) if m.decl.kind == "macro"
-                )
-                for inner in self._children(scope):
-                    if inner not in seen:
-                        seen.add(inner)
-                        pending.append(inner)
-            return next(iter(found)) if len(found) == 1 else None
+            self._index.log.ask(("crate_files", root[0]))
+            found = {
+                m.id
+                for path in self._crates.files(root[0])
+                for m in self._index.exported(path, name)
+                if m.decl.kind == "macro"
+            }
+            return ("macro", found.pop()) if len(found) == 1 else None
 
-        return self._index.answer(("macro", *root, name), compute, None)
-
-    def _children(self, scope: Scope) -> tuple[Scope, ...]:
-        """The modules declared directly in *scope*, those in blocks left out."""
-
-        def compute() -> tuple[Scope, ...]:
-            if scope[1] is None:
-                held = self._index.module_members(scope[0])
-            else:
-                members = self._index.types[scope[1]].members
-                held = [m for same in members.values() for m in same]
-            items = (self._item(scope, m, TYPES) for m in held if m.decl.kind in ("mod", "module"))
-            return tuple(item[1:] for item in items if item is not None)  # type: ignore[misc]
-
-        return self._index.answer(("children", *scope), compute, ())
+        return self._index.answer(("macro", root[0], name), compute, None)
