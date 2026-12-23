@@ -229,3 +229,30 @@ def test_a_type_of_an_unseen_project_does_not_hide_a_namespace(tmp_path: Path) -
         ("disk/Disk.cs::Disk::Go", "disk/Texts.cs::Disk::Title"),
         ("app/App.cs::App::Go", "ftp/Texts.cs::Texts::Name"),
     }
+
+
+@pytest.mark.parametrize("reference", ["", '<ProjectReference Include="../other/other.csproj"/>'])
+def test_a_namespace_of_an_unseen_project_does_not_hide_an_imported_type(
+    tmp_path: Path, reference: str
+) -> None:
+    project = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup>{}</ItemGroup></Project>'
+    files = {
+        "other/other.csproj": project.format(""),
+        "other/Late.cs": "namespace Store.Texts;\npublic static class Late { }\n",
+        "disk/disk.csproj": project.format(reference),
+        "disk/Texts.cs": (
+            "namespace Store.Disk.General;\n"
+            "static class Texts { public static void Title() { } }\n"
+        ),
+        "disk/Disk.cs": (
+            "using Store.Disk.General;\nnamespace Store.Disk;\n"
+            "class Drive {\n  void Go() { Texts.Title(); }\n}\n"
+        ),
+    }
+    calls = [
+        target
+        for _, target, kind in _analyzed(tmp_path, files).graph.edges(data="edge_type")
+        if kind == "calls"
+    ]
+    # With the reference, ``Store.Texts`` is met first, and the file does not compile.
+    assert calls == ([] if reference else ["disk/Texts.cs::Texts::Title"])
