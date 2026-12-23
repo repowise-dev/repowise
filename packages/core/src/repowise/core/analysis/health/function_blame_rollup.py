@@ -48,6 +48,14 @@ CommitEntry = tuple[str, int, int, list[str]]
 CommitSpan = tuple[int, int, frozenset[str]]
 
 
+def has_blame_index(meta: dict) -> bool:
+    """Whether :func:`build_function_blame_rows` can read rows for this file."""
+    return any(
+        isinstance(idx := meta.get(key), BlameIndex) and idx.lines
+        for key in ("blame_index", "commit_set_blame", "history_blame_index")
+    )
+
+
 def build_function_blame_rows(
     walked: list[tuple[Any, Any]],
     git_meta_map: dict[str, dict],

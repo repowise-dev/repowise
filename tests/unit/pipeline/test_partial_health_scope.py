@@ -201,3 +201,49 @@ def test_the_walk_reaches_the_sinks_of_every_rescored_loop_owner(monkeypatch) ->
     assert [f.file_path for f in health.findings] == ["owner.py"]
     # Facts only for the re-scored files: the writer replaces no others.
     assert [r["symbol_id"] for r in health.function_facts] == ["changed.py::f", "owner.py::f"]
+
+
+def _full_history_run(monkeypatch, *, health: bool, analyze):
+    """``run_partial_analysis`` on one changed file after a full git walk."""
+    from types import SimpleNamespace
+
+    import networkx as nx
+
+    from repowise.core.pipeline.incremental import analysis
+
+    class FakeAnalyzer:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def analyze(self, config=None, **kwargs):
+            return analyze()
+
+        def analyze_function_blame(self, config=None):
+            return [{"file_path": "unchanged.py"}]
+
+    monkeypatch.setattr("repowise.core.analysis.health.HealthAnalyzer", FakeAnalyzer)
+    monkeypatch.setattr("repowise.core.analysis.communities.file_community_labels", lambda _b: {})
+    parsed = [SimpleNamespace(file_info=SimpleNamespace(path="a.py", language="python"))]
+    diffs = [SimpleNamespace(path="a.py", status="modified")]
+    builder = SimpleNamespace(graph=lambda: nx.DiGraph(), community_detection=lambda: {})
+    report, _ = analysis.run_partial_analysis(
+        ".", builder, {}, parsed, diffs, dead_code=False, health=health, full_git_history=True
+    )
+    return report
+
+
+def test_a_full_history_walk_does_not_revive_the_skipped_health_pass(monkeypatch) -> None:
+    """``health=False`` means a caller re-scores every file; only blame is refreshed."""
+
+    ran: list[bool] = []
+    report = _full_history_run(monkeypatch, health=False, analyze=lambda: ran.append(True))
+    assert not ran
+    assert report.function_blame_rows == [{"file_path": "unchanged.py"}]
+
+
+def test_a_failed_health_pass_keeps_the_refreshed_blame(monkeypatch) -> None:
+    def analyze():
+        raise RuntimeError("boom")
+
+    report = _full_history_run(monkeypatch, health=True, analyze=analyze)
+    assert report.function_blame_rows == [{"file_path": "unchanged.py"}]

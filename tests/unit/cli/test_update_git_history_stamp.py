@@ -84,6 +84,8 @@ def _indexed_functions(tmp_path: Path, *, fast: bool = False) -> tuple[Path, str
     git("config", "commit.gpgsign", "false")
     (repo / "a.py").write_text("def changed(value):\n    return value + 1\n")
     (repo / "b.py").write_text("def untouched(value):\n    return value * 2\n")
+    # One commit is under the blame floor, so its rows are history-only.
+    (repo / "c.py").write_text("def once(value):\n    return value\n")
     git("add", ".")
     git("commit", "-m", "initial functions")
     # FULL-tier blame is retained only after five commits touch a file.
@@ -157,7 +159,7 @@ def test_history_rewalk_restores_all_git_rows_without_source_changes(
     repo, head = _indexed_functions(tmp_path)
     expected = _git_table_rows(repo, clear=True)
     assert all(expected.values())
-    assert len(expected["git_function_blame"]) == 2
+    assert len(expected["git_function_blame"]) == 3
     assert not any(_git_table_rows(repo).values())
     _current(
         repo,

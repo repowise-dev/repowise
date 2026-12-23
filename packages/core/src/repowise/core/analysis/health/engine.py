@@ -548,13 +548,12 @@ class HealthAnalyzer:
         the native walker/cache and configured vocabulary, but do not run
         biomarkers, duplication or refactoring for that wider population.
         """
+        from .function_blame_rollup import has_blame_index
+
         targets = [
             pf
             for pf in self._target_files(None)
-            if isinstance(
-                (self.git_meta_map.get(pf.file_info.path) or {}).get("blame_index"),
-                BlameIndex,
-            )
+            if has_blame_index(self.git_meta_map.get(pf.file_info.path) or {})
         ]
         if not targets:
             return []

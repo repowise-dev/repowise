@@ -108,6 +108,7 @@ def run_partial_analysis(
     # The full file-list is needed because duplication is cross-file —
     # but only files in ``changed_paths`` produce new findings/metrics.
     partial_health_report = None
+    function_blame_rows: list[dict] = []
     if health or full_git_history:
         if timings is not None:
             timings.start("analysis.health")
@@ -145,7 +146,9 @@ def run_partial_analysis(
                 )
                 & parsed_paths
             ) - _performance_changed
-            _health_scope = _health_changed | _performance_changed | _sink_files
+            _health_scope = (
+                _health_changed | _performance_changed | _sink_files if health else set()
+            )
             _health_analyzer = HealthAnalyzer(
                 graph_builder.graph(),
                 git_meta_map=git_meta_map,
@@ -166,6 +169,12 @@ def run_partial_analysis(
                 _analyzer_config = _performance_only_config(
                     _analyzer_config, (_performance_changed | _sink_files) - _health_changed
                 )
+            if full_git_history:
+                # Before the health pass and on its own: a failure of either keeps the other.
+                try:
+                    function_blame_rows = _health_analyzer.analyze_function_blame(_analyzer_config)
+                except Exception as exc:
+                    log(f"[yellow]Function blame rollup skipped: {exc}[/yellow]")
             if _health_scope:
                 partial_health_report = _health_analyzer.analyze(
                     _analyzer_config,
@@ -233,19 +242,17 @@ def run_partial_analysis(
                     f"[cyan]{len(_performance_changed)} performance-affected[/cyan], "
                     f"[yellow]{len(partial_health_report.findings)} findings[/yellow]"
                 )
-            if full_git_history:
-                from repowise.core.analysis.health.models import HealthReport
-
-                if partial_health_report is None:
-                    partial_health_report = HealthReport(repo_id="", analyzed_at=datetime.now(UTC))
-                partial_health_report.function_blame_rows = _health_analyzer.analyze_function_blame(
-                    _analyzer_config
-                )
         except Exception as exc:
             log(f"[yellow]Health analysis skipped: {exc}[/yellow]")
         finally:
             if timings is not None:
                 timings.stop("analysis.health")
+    if function_blame_rows:
+        from repowise.core.analysis.health.models import HealthReport
+
+        if partial_health_report is None:
+            partial_health_report = HealthReport(repo_id="", analyzed_at=datetime.now(UTC))
+        partial_health_report.function_blame_rows = function_blame_rows
 
     # Run dead-code analysis up front so both branches can persist its
     # results. Previously this sat below the ``if index_only``
