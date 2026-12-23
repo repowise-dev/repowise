@@ -1,0 +1,562 @@
+"""What the types of a Swift program are: extensions, protocols and associated types.
+
+An extension is a declaration of its own whose type parameters stand for those of the
+type it extends, so that its ``where`` clause holds for them alone. A protocol has
+``Self`` and its associated types as type parameters: seen from a type that conforms,
+each is ``("p", type, None, name)`` until :meth:`Program.reduced` says what that is.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Sequence
+from typing import TYPE_CHECKING, Any
+
+from ....parser.flow.swift import EQUAL
+from ...facts import TRef
+from ...frontend import Place
+from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
+from ...relate import Relations
+from ...types import Type, parameters_in, parts, rebuilt, substitute
+from .known import ERROR, is_optional, library_key
+from .names import Names
+
+if TYPE_CHECKING:
+    from .reading import SwiftReader
+
+_NOTHING = Ancestors((), False)
+#: How often one associated type may lead to another.
+_MAX_STEPS = 12
+
+
+def is_part(t: Type) -> bool:
+    """Whether *t* holds an associated type or a literal."""
+    return t is not None and (t[0] in ("p", "l") or any(map(is_part, parts(t))))
+
+
+class Program:
+    def __init__(
+        self, index: Index, names: Names, reader: Callable[[MemberInfo], SwiftReader]
+    ) -> None:
+        self.index = index
+        self.names = names
+        self._reader = reader
+        self._steps = 0
+
+    # -- Extensions --------------------------------------------------------
+
+    def extended(self, info: TypeInfo) -> Type:
+        """The type the extension *info* is written for."""
+
+        def compute() -> Type:
+            self.index.log.ask(info.asked)
+            path, line, decl = info.fragments[0]
+            return self.index.resolve(decl.target, Place(path, line, "", info.outer))
+
+        return self.index.answer(("sw extended", info.key), compute, None)
+
+    def _extensions(self, name: str, fits: Callable[[Type], bool]) -> list[TypeInfo]:
+        """The extensions of a type called *name*, or of an alias of it."""
+        names = [name]
+        for info in self.index.derived(name):
+            if info.kind == "typealias" and info.name not in names:
+                names.append(info.name)
+        held = (info for one in names for info in self.index.impls(one))
+        return [info for info in held if fits(self.extended(info))]
+
+    def extensions(self, info: TypeInfo) -> Sequence[TypeInfo]:
+        def compute() -> tuple[TypeInfo, ...]:
+            key = info.key
+            return tuple(self._extensions(info.name, lambda t: t is not None and t[1] == key))
+
+        return self.index.answer(("sw extensions", info.key), compute, ())
+
+    def _of_outside(self, name: str) -> Sequence[TypeInfo]:
+        """The extensions of a type nobody read."""
+        last = name.rpartition(".")[2]
+
+        def fits(t: Type) -> bool:
+            return t is not None and t[0] == "x" and t[1].rpartition(".")[2] == last
+
+        return self.index.answer(
+            ("sw outside", last), lambda: tuple(self._extensions(last, fits)), ()
+        )
+
+    def parameters(self, info: TypeInfo) -> tuple[Type, ...]:
+        """The type parameters of *info*, those of the types around it in front."""
+        if info.kind == "impl":
+            target = self.index.info(self.extended(info))
+            held = self.index.parameters(target) if target is not None else ()
+            return tuple(("v", info.key, p[2]) for p in held if p is not None)
+        if info.outer is None:
+            return info.params
+        return self.index.parameters(info.outer) + info.params
+
+    def itself(self, owner: TypeInfo | None) -> Type:
+        """What ``self`` is in a member of *owner*."""
+        if owner is None or owner.kind == "package":
+            return None
+
+        def compute() -> Type:
+            if owner.kind == "protocol":
+                return ("v", owner.key, "Self")
+            if owner.kind != "impl":
+                return self.index.instance(owner)
+            target = self.extended(owner)
+            info = self.index.info(target)
+            if target is None or info is None:
+                return target
+            if info.kind == "protocol":
+                return ("v", owner.key, "Self")
+            own = self.index.parameters(owner)
+            return ("c", info.key, tuple(self._fixed(p) or p for p in own))
+
+        return self.index.answer(("sw self", owner.key), compute, None)
+
+    def _fixed(self, parameter: Type) -> Type:
+        """What a ``where`` clause sets *parameter* equal to."""
+        if parameter is None:
+            return None
+        _, owner, name = parameter
+        held = self.index.bounds(("v", owner, EQUAL + name))
+        return held[0] if held else None
+
+    def protocol_of(self, owner: str) -> TypeInfo | None:
+        """The protocol whose own body or extension has the key *owner*."""
+        info = self.index.types.get(owner)
+        if info is not None and info.kind == "impl":
+            info = self.index.info(self.extended(info))
+        return info if info is not None and info.kind == "protocol" else None
+
+    # -- Names of types ----------------------------------------------------
+
+    def named(self, ref: tuple[Any, ...], at: Place) -> Type:
+        _, name, written, before = ref
+        targs = tuple([self.index.resolve(arg, at) for arg in written]) if written else ()
+        if before is None:
+            return self.simple(name, targs, at)
+        if before[0] == "n" and before[3] is None:
+            module = before[1]
+            if module == "Swift" or module in self.names.modules:
+                around = self.simple(module, (), at)
+                if around is None or around[0] == "x":
+                    return self._top(name, targs, at)
+        around = self.index.resolve(before, at)
+        if around is None:
+            return None
+        if around[0] == "x":
+            return ("x", f"{around[1]}.{name}", targs)
+        return self.inside(around, name, targs)
+
+    def simple(self, name: str, targs: tuple[Type, ...], at: Place) -> Type:
+        """The type a *name* without a dot means at *at*."""
+        if name in at.params:
+            held = at.params[name]
+            return self._fixed(held) or held
+        if name == "Self":
+            return self.itself(at.owner)
+        owner = at.owner
+        while owner is not None and owner.kind != "package":
+            found, t = self._around(owner, name, targs)
+            if found:
+                return t
+            owner = owner.outer
+        return self._top(name, targs, at)
+
+    def _around(self, owner: TypeInfo, name: str, targs: tuple[Type, ...]) -> tuple[bool, Type]:
+        """Whether *name* is a type parameter of *owner*, itself, or a type inside it."""
+        for p in self.index.parameters(owner) if owner.kind == "impl" else ():
+            if p is not None and p[2] == name:
+                return True, self._fixed(p) or p
+        t = self.itself(owner)
+        target = self.index.info(self.extended(owner)) if owner.kind == "impl" else owner
+        if target is None:
+            return False, None
+        if target.name == name and target.kind != "protocol":
+            return True, self.applied(target, targs) if targs else t
+        own = self._nested(target, name)
+        if own is not None:
+            return True, self.expanded(own, targs, t)
+        held = self.inside(t, name, targs, own=False)
+        return held is not None, held
+
+    def _nested(self, info: TypeInfo, name: str) -> TypeInfo | None:
+        """The type *name* that *info* or an extension of it declares."""
+        self.index.log.ask(("type", name))
+        for around in (info, *self.extensions(info)):
+            for arity in range(4) if around.nested else ():
+                if (found := around.nested.get((name, arity))) is not None:
+                    return found
+        return None
+
+    def inside(self, t: Type, name: str, targs: tuple[Type, ...], *, own: bool = True) -> Type:
+        """The type ``t.name``: one *t* or what it derives from declares, or an associated
+        type."""
+        info = self.index.info(t)
+        found = self._nested(info, name) if info is not None and own else None
+        if found is not None:
+            return self.expanded(found, targs, t)
+        for at, above, _ in self.index.ancestors(t).chain:
+            if above is None:
+                continue
+            if above.kind == "protocol" and any(p is not None and p[2] == name for p in above.params):
+                return self.associated(t, name)
+            for arity in range(4) if above.nested else ():
+                if (held := above.nested.get((name, arity))) is not None:
+                    return self.expanded(held, targs, at)
+        return None
+
+    def _top(self, name: str, targs: tuple[Type, ...], at: Place) -> Type:
+        held = self.names.types(name, at, self.index)
+        if len(held) == 1:
+            return self.expanded(held[0], targs, None)
+        return None if held else ("x", name, targs)
+
+    def expanded(self, info: TypeInfo, targs: tuple[Type, ...], around: Type) -> Type:
+        """*info* with the type arguments *targs*, or what the ``typealias`` stands for.
+        *around* is the type it was found in."""
+        if info.kind != "typealias":
+            return self.applied(info, targs, around)
+
+        def compute() -> Type:
+            self.index.log.ask(info.asked)
+            path, line, decl = info.fragments[0]
+            params = {p[2]: p for p in info.params if p is not None}
+            return self.index.resolve(decl.target, Place(path, line, "", info.outer, params))
+
+        target: Type = self.index.answer(("sw alias", info.key), compute, None)
+        fixed = dict(zip(info.params, targs or (None,) * len(info.params), strict=False))
+        return self.reduced(substitute(target, {**fixed, **self._bindings(info.outer, around)}))
+
+    def _bindings(self, outer: TypeInfo | None, around: Type) -> dict[Any, Type]:
+        if outer is None or around is None:
+            return {}
+        if around[0] in ("v", "p") and self.protocol_of(outer.key) is not None:
+            return {
+                p: around if p[2] == "Self" else ("p", around, None, p[2])
+                for p in self.index.parameters(outer)
+                if p is not None
+            }
+        return dict(zip(self.index.parameters(outer), around[2], strict=False)) if around[0] == "c" else {}
+
+    def applied(self, info: TypeInfo, targs: tuple[Type, ...], around: Type = None) -> Type:
+        params = self.index.parameters(info)
+        if info.kind == "protocol":
+            # The associated types it is written with; ``Self`` is not one of them.
+            given: tuple[Type, ...] = (None, *targs)[: len(params)]
+            return ("c", info.key, given + (None,) * (len(params) - len(given)))
+        outer = len(params) - len(info.params)
+        before = tuple(around[2][:outer]) if around is not None and around[0] == "c" else ()
+        before = before if len(before) == outer else params[:outer]
+        own = targs if len(targs) == len(info.params) else (None,) * len(info.params)
+        return ("c", info.key, before + own)
+
+    # -- What a type derives from ------------------------------------------
+
+    def conforming(self, protocol: Type, on: Type) -> Type:
+        """*protocol* as *on* conforms to it."""
+        info = self.index.info(protocol)
+        if protocol is None or info is None:
+            return protocol
+        given = [
+            held if held is not None or p is None else ("p", on, None, p[2])
+            for held, p in zip(protocol[2], info.params, strict=False)
+        ]
+        return ("c", info.key, (on, *given[1:]))
+
+    def limits(self, t: Any) -> tuple[Type, ...]:
+        """What the type parameter or the associated type *t* is declared to be."""
+        if t[0] == "v":
+            _, owner, name = t
+            held = self.index.bounds(t)
+            info = self.index.types.get(owner)
+            if info is not None and info.kind == "impl":
+                target = self.index.info(self.extended(info))
+                if target is not None:
+                    held += self.index.bounds(("v", target.key, name))
+            return held
+        base, name = t[1], t[3]
+        if base is not None and base[0] == "v":
+            held = self.index.bounds(("v", base[1], f"{base[2]}.{name}"))
+        else:
+            held = ()
+        for _, info, _ in self.index.ancestors(base).chain:
+            if info is not None and info.kind == "protocol":
+                held += tuple(
+                    substitute(limit, {p: self._seen_as(p, base) for p in info.params})
+                    for limit in self.index.bounds(("v", info.key, name))
+                )
+        return tuple(dict.fromkeys(held))
+
+    @staticmethod
+    def _seen_as(p: Any, on: Type) -> Type:
+        return on if p[2] == "Self" else ("p", on, None, p[2])
+
+    def ancestors(self, t: Type) -> Ancestors | None:
+        if t is None:
+            return None
+        match t[0]:
+            case "c":
+                info = self.index.info(t)
+                if info is not None and info.kind == "impl":
+                    return self.index.ancestors(self.itself(info))
+                return self._line([(t, 0)], t)
+            case "v" | "p":
+                start: list[tuple[Type, int]] = [(limit, 0) for limit in self.limits(t)]
+                own = self.protocol_of(t[1]) if t[0] == "v" and t[2] == "Self" else None
+                if own is not None:
+                    given = tuple(
+                        t if p[2] == "Self" else self._fixed(q := ("v", t[1], p[2])) or q
+                        for p in own.params
+                        if p is not None
+                    )
+                    start.insert(0, (("c", own.key, given), 0))
+                return self._line(start, t)
+            case "i":
+                return self._line([(part, 0) for part in t[1]], t)
+            case "x":
+                chain = [Ancestor(t, None, 0)]
+                chain += [Ancestor(t, info, 0) for info in self._of_outside(t[1])]
+                return Ancestors(tuple(chain), True, gap=0)
+            case "l":
+                return self.index.ancestors(t[1])
+        return _NOTHING
+
+    def _line(self, level: list[tuple[Type, int]], on: Type) -> Ancestors:
+        """The types of *level* and what they derive from, each with its extensions:
+        classes first, then protocols, the nearest first."""
+        concrete = on is not None and on[0] == "c" and not self._is_protocol(on)
+        chain: list[Ancestor] = []
+        protocols: list[tuple[Type, int]] = []
+        seen: set[Any] = set()
+        unseen = unknown = False
+        while level or protocols:
+            if not level:
+                level = [protocols.pop(0)]
+            t, depth = level.pop(0)
+            if t is None or t[0] not in ("c", "x"):
+                unseen, unknown = unseen or t is None, unknown or t is None
+                continue
+            is_protocol = self._is_protocol(t)
+            if t[1] in seen:
+                continue
+            if is_protocol and (chain and not level and False):
+                continue
+            seen.add(t[1])
+            info = self.index.info(t)
+            if info is None:
+                unseen = True
+                chain.append(Ancestor(t, None, depth))
+                chain += [Ancestor(t, e, depth) for e in self._of_outside(t[1])]
+                continue
+            if is_protocol:
+                t = self.conforming(t, on)
+            own = [Ancestor(t, info, depth)]
+            behind = 1 if is_protocol else 0
+            held = [Ancestor(t, e, depth + behind) for e in self.extensions(info)]
+            # A type is asked for what it has, which hides what a protocol only requires.
+            chain += held + own if is_protocol and concrete else own + held
+            for part in own + held:
+                assert part.info is not None
+                fixed = self.index.bindings(part.info, t) if t is not None else {}
+                for base in self.index.bases(part.info):
+                    above = (substitute(base, fixed), depth + 1 + behind)
+                    if self._is_protocol(base):
+                        protocols.append(above)
+                    else:
+                        level.append(above)
+        return Ancestors(tuple(chain), unseen, unknown, 0 if unseen else None)
+
+    def _is_protocol(self, t: Type) -> bool:
+        info = self.index.types.get(t[1]) if t is not None and t[0] == "c" else None
+        return info is not None and info.kind == "protocol"
+
+    # -- Associated types --------------------------------------------------
+
+    def reduced(self, t: Type) -> Type:
+        """*t* with every associated type in it that can be told, and every literal as the
+        type it has by itself."""
+        if not is_part(t):
+            return t
+        assert t is not None
+        if t[0] == "l":
+            return self.reduced(t[1])
+        if t[0] == "p":
+            return self.associated(self.reduced(t[1]), t[3])
+        return rebuilt(t, self.reduced)
+
+    def associated(self, on: Type, name: str) -> Type:
+        """The associated type *name* of *on*."""
+        if on is None or on[0] in ("x", "t", "f", "n", "y"):
+            return None
+        if self._steps > _MAX_STEPS:
+            return None
+        self._steps += 1
+        try:
+            return self.index.answer(
+                ("sw associated", on, name), lambda: self._associated(on, name), None
+            )
+        finally:
+            self._steps -= 1
+
+    def _associated(self, on: Any, name: str) -> Type:
+        if on[0] == "v":
+            _, owner, own = on
+            protocol = self.protocol_of(owner) if own == "Self" else None
+            if protocol is not None and any(p is not None and p[2] == name for p in protocol.params):
+                p: Type = ("v", owner, name)
+                return self._fixed(p) or p
+            path = name if own == "Self" else f"{own}.{name}"
+            fixed = self.index.bounds(("v", owner, EQUAL + path))
+            return fixed[0] if fixed else self._said_above(on, name) or ("p", on, None, name)
+        if on[0] in ("p", "i"):
+            return self._said_above(on, name) or ("p", on, None, name)
+        info = self.index.info(on)
+        if info is None:
+            return None
+        if info.kind == "protocol":
+            names = [p[2] if p is not None else None for p in info.params]
+            return on[2][names.index(name)] if name in names else None
+        generic = self.index.instance(info)
+        held = self.index.answer(
+            ("sw witness", info.key, name), lambda: self._witness(generic, info, name), None
+        )
+        return self.reduced(substitute(held, self.index.bindings(info, on)))
+
+    def _said_above(self, on: Type, name: str) -> Type:
+        """What a protocol above *on* fixes the associated type *name* to."""
+        for t, info, _ in self.index.ancestors(on).chain:
+            if info is None or t is None or info.kind != "protocol":
+                continue
+            held = self.index.bounds(("v", info.key, EQUAL + name))
+            if held:
+                found = self.reduced(substitute(held[0], self.index.bindings(info, t)))
+                if found != ("p", on, None, name):
+                    return found
+        return None
+
+    def _witness(self, t: Type, info: TypeInfo, name: str) -> Type:
+        """What the declarations of *info* make the associated type *name*."""
+        own = self._nested(info, name)
+        if own is not None:
+            return self.expanded(own, (), t)
+        for p in self.index.parameters(info):
+            if p is not None and p[2] == name:
+                return p
+        chain = self.index.ancestors(t).chain
+        for at, above, _ in chain:
+            for arity in range(2) if above is not None and above.nested else ():
+                assert above is not None
+                if (held := above.nested.get((name, arity))) is not None:
+                    return self.expanded(held, (), at)
+        said = self._said_above(t, name)
+        if said is not None:
+            return said
+        protocols = [
+            (at, above)
+            for at, above, _ in chain
+            if above is not None and above.kind == "protocol"
+            if any(p is not None and p[2] == name for p in above.params)
+        ]
+        for ask in (self._by_member, self._by_equation, self._by_default):
+            for at, above in protocols:
+                found = ask(t, at, above, name)
+                if found is not None:
+                    return found
+        return None
+
+    def _by_member(self, t: Type, _at: Type, protocol: TypeInfo, name: str) -> Type:
+        """From the member that does what *protocol* requires with it."""
+        wanted: Type = ("v", protocol.key, name)
+        relations = Relations(self.index, ())
+        for required in self._mentioning(protocol, wanted):
+            for hit in self.index.members(t, required.name).hits:
+                made = hit.member
+                if made.owner is None or self.protocol_of(made.owner.key) is not None:
+                    continue
+                if len(made.decl.params) != len(required.decl.params):
+                    continue
+                if [p.name for p in made.decl.params] != [p.name for p in required.decl.params]:
+                    continue
+                bound: dict[Any, Type] = {}
+                asked, given = self.index.signature(required), self.index.signature(made)
+                pairs = [*zip(asked.params, given.params, strict=True)]
+                pairs.append((asked.ret, substitute(self.returned(made), hit.bindings)))
+                for one, other in pairs:
+                    if is_optional(one) and not is_optional(other):
+                        one = one[2][0] if one is not None else None
+                    relations.unify(one, other, protocol.key, bound)
+                if bound.get(wanted) is not None:
+                    return bound[wanted]
+        return None
+
+    def _mentioning(self, protocol: TypeInfo, wanted: Type) -> Iterator[MemberInfo]:
+        for name in protocol.members:
+            for member in self.index.own(protocol, name):
+                asked = self.index.signature(member)
+                if any(wanted in parameters_in(p) for p in (*asked.params, asked.ret)):
+                    yield member
+
+    def _by_equation(self, t: Type, at: Type, protocol: TypeInfo, name: str) -> Type:
+        """From ``where Iterator.Element == Element`` on *protocol*."""
+        for fragment in protocol.fragments:
+            for bound in fragment.decl.bounds:
+                if not bound.param.startswith(EQUAL) or bound.type != ("n", name, (), None):
+                    continue
+                found = t
+                for part in bound.param[1:].split("."):
+                    found = self.associated(found, part)
+                if found is not None and found != ("p", t, None, name):
+                    return found
+        return None
+
+    def _by_default(self, t: Type, at: Type, protocol: TypeInfo, name: str) -> Type:
+        held = self.index.bounds(("v", protocol.key, f"?{name}"))
+        return substitute(held[0], self.index.bindings(protocol, at)) if held and at else None
+
+    def element(self, t: Type) -> Type:
+        """What a loop over a *t* gives."""
+        return self.associated(t, "Element")
+
+    # -- What members hold -------------------------------------------------
+
+    def returned(self, member: MemberInfo) -> Type:
+        """What a function gives or a property holds, read from its value where no type is
+        written."""
+        if member.decl.ret is not None or member.decl.value is None:
+            return self.index.signature(member).ret
+        return self.index.answer(
+            ("sw value", member.id), lambda: self._reader(member).inferred(), None
+        )
+
+    def keeps(self, info: TypeInfo, t: Type, relations: Relations) -> bool:
+        """Whether *t* is what the ``where`` clause of the extension *info* asks for."""
+        if t is None or info.kind != "impl":
+            return True
+        fixed = self.index.bindings(info, t) if t[0] == "c" else {}
+        return self.satisfied(info.key, info.fragments[0].decl.bounds, fixed, relations)
+
+    def satisfied(self, owner: str, bounds: Any, fixed: Any, relations: Relations) -> bool:
+        for name in {bound.param for bound in bounds}:
+            path = name.removeprefix(EQUAL).split(".")
+            t = fixed.get(("v", owner, path[0])) or fixed.get(("v", owner, "Self"))
+            if t is None:
+                continue
+            for part in path if ("v", owner, path[0]) not in fixed else path[1:]:
+                t = self.associated(t, part) if part != "Self" else t
+            t = self.reduced(t)
+            for wanted in self.index.bounds(("v", owner, name)):
+                wanted = self.reduced(substitute(wanted, fixed))
+                if t is None or wanted is None:
+                    continue
+                if relations.converts(t, wanted) is None:
+                    return False
+                if name.startswith(EQUAL) and relations.converts(wanted, t) is None:
+                    return False
+        return True
+
+
+def library_type(name: str) -> TRef:
+    return ("n", name, (), None)
+
+
+__all__ = ["ERROR", "Program", "is_part", "library_key"]

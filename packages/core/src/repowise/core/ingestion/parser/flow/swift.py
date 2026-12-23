@@ -1,0 +1,558 @@
+"""Swift declarations as type-engine facts. Bodies are read by :mod:`.swift_body`.
+
+What a file declares outside any type is one type of the kind ``package``, the first of
+its header, and its imports are the header's members. An extension is a type of the kind
+``impl`` with the type it extends as its target. A protocol has its own type parameters:
+``Self``, then its associated types. The name of a parameter is its argument label. A
+property whose type is not written holds the expression that says it as its ``value``.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable
+from typing import Any
+
+from ...lang_helpers.swift import is_displaced
+from ...models import CallSite
+from ...type_engine.facts import Body, Bound, Expr, FlowFacts, Header, Member, Param, TRef, TypeDecl
+from .swift_body import (
+    TYPE_NODES,
+    VOID,
+    SwiftBody,
+    bindings,
+    child,
+    library_type,
+    named,
+    parameters_of,
+    simple,
+    text,
+    type_ref,
+    written_type,
+)
+from .symbols import SymbolIds
+
+#: The type that holds what a file declares outside any type.
+FILE = "<file>"
+INIT = "init"
+SUBSCRIPT = "subscript"
+#: The modes of a parameter: ``T...``, ``inout T`` and ``@autoclosure () -> T``.
+VARIADIC = "..."
+INOUT = "inout"
+AUTOCLOSURE = "auto"
+#: What stands in front of the name a constraint sets equal to its type.
+EQUAL = "="
+
+_FUNCTIONS = frozenset(
+    {
+        "function_declaration",
+        "protocol_function_declaration",
+        "init_declaration",
+        "deinit_declaration",
+        "subscript_declaration",
+    }
+)
+_PROPERTIES = frozenset({"property_declaration", "protocol_property_declaration"})
+_TYPES = frozenset({"class_declaration", "protocol_declaration", "typealias_declaration"})
+_SELF: TRef = ("n", "Self", (), None)
+
+
+def lower_swift(root: Any, _source: bytes, ids: SymbolIds) -> FlowFacts:
+    file = SwiftFile(ids)
+    try:
+        file.read(root)
+    finally:
+        ids.calls = file.calls
+    return file.facts()
+
+
+def _modifiers(node: Any) -> tuple[str, ...]:
+    held = child(node, "modifiers")
+    words = text(held).split() if held is not None else []
+    made = [w.partition("(")[0] for w in words if w[:1].isalpha()]
+    if "class" in made:
+        made.append("static")
+    if child(node, "async") is not None:
+        made.append("async")
+    return tuple(dict.fromkeys(made))
+
+
+class _Open:
+    """A type while its members are read."""
+
+    def __init__(self, decl: TypeDecl, number: int) -> None:
+        self.decl = decl
+        self.number = number
+        self.members: list[Member] = []
+
+
+class SwiftFile:
+    def __init__(self, ids: SymbolIds) -> None:
+        self.ids = ids
+        self.types: list[_Open] = []
+        self.bodies: list[Body] = []
+        self.empty: int | None = None
+        self.calls: list[CallSite] = []
+        self.imports: list[Member] = []
+        self._extended: Counter[str] = Counter()
+        #: The types around the body that is read, for one declared inside it.
+        self._around: list[_Open] = []
+
+    def facts(self) -> FlowFacts:
+        types = tuple(t.decl._replace(members=tuple(t.members)) for t in self.types)
+        return FlowFacts(Header(types, tuple(self.imports)), tuple(self.bodies))
+
+    def read(self, root: Any) -> None:
+        file = self._open(TypeDecl(FILE, "package"))
+        statements = self._declarations(root, file)
+        if statements:
+            self._keep(file, Member("<script>", "script"), lambda r: _plain(r.statements(statements)))
+
+    def _open(self, decl: TypeDecl) -> _Open:
+        held = _Open(decl, len(self.types))
+        self.types.append(held)
+        return held
+
+    # -- Types -------------------------------------------------------------
+
+    def _declarations(self, node: Any, held: _Open) -> list[Any]:
+        """What *node*, a file or the body of a type, declares. The rest is given back."""
+        rest: list[Any] = []
+        for part in node.children:
+            if part.type in _FUNCTIONS:
+                self._function(part, held)
+            elif part.type in _PROPERTIES:
+                self._property(part, held)
+            elif part.type in _TYPES:
+                self._type(part, held)
+            elif part.type == "enum_entry":
+                self._cases(part, held)
+            elif part.type == "import_declaration":
+                self._import(part)
+            elif part.type == "ERROR":
+                rest += self._declarations(part, held)
+            elif part.is_named and part.type not in _SKIPPED:
+                rest.append(part)
+        return rest
+
+    def local_type(self, node: Any) -> None:
+        """A type declared inside a body. Its members do not see the names of the body."""
+        self._type(node, self.types[0], local=True)
+
+    def _type(self, node: Any, around: _Open, *, local: bool = False) -> None:
+        kind = _kind(node)
+        at = child(node, "type_identifier")
+        target: TRef = None
+        if kind == "impl":
+            target = type_ref(child(node, "user_type", *TYPE_NODES))
+            shown = target[1] if target is not None and target[0] == "n" else "?"
+            name = f"<{shown}#{self._extended[shown]}>"
+            self._extended[shown] += 1
+            at = _last_name(child(node, "user_type"))
+        elif at is None:
+            return
+        else:
+            name = simple(at)
+        if kind == "typealias":
+            target = type_ref(next((c for c in reversed(node.children) if c.type in TYPE_NODES), None))
+        names, bounds = type_parameters(node)
+        body = child(node, "class_body", "enum_class_body", "protocol_body")
+        if kind == "protocol":
+            names, bounds = self._associated(node, body, bounds)
+        mods = _modifiers(node)
+        held = self._open(
+            TypeDecl(
+                name,
+                kind,
+                f"local {node.start_point[0]}" if local else "",
+                names,
+                bounds=bounds,
+                bases=(target,) if kind == "typealias" else _bases(node),
+                outer=around.number if around.number else None,
+                mods=(*mods, "local") if local else mods,
+                symbol_id=self.ids.at(node, text(at)) if at is not None else None,
+                line=node.start_point[0] + 1,
+                target=target,
+            )
+        )
+        if body is None:
+            return
+        statements = self._declarations(body, held)
+        if statements:
+            self._keep(
+                held, Member("<body>", "script"), lambda r: _plain(r.statements(statements))
+            )
+        if kind == "struct" and not any(m.name == INIT for m in held.members):
+            held.members.append(_memberwise(held.members))
+
+    @staticmethod
+    def _associated(
+        node: Any, body: Any, bounds: tuple[Bound, ...]
+    ) -> tuple[tuple[str, ...], tuple[Bound, ...]]:
+        """The parameters of the protocol *node*, those it writes behind its name first."""
+        listed = child(node, "type_parameters")
+        primary = [
+            simple(child(p, "type_identifier"))
+            for p in (listed.children if listed is not None else ())
+            if p.type == "type_parameter"
+        ]
+        names, said = ["Self", *primary], list(bounds)
+        for part in body.children if body is not None else ():
+            if part.type != "associatedtype_declaration":
+                continue
+            name = simple(child(part, "type_identifier"))
+            if name not in names:
+                names.append(name)
+            behind = False
+            for held in part.children:
+                behind = behind or held.type == "="
+                if held.type in TYPE_NODES:
+                    # What it is where nothing else says so.
+                    said.append(Bound(f"?{name}" if behind else name, type_ref(held)))
+            said += constraints(part)
+        return tuple(names), tuple(said)
+
+    def _import(self, node: Any) -> None:
+        held = [simple(c) for c in named(child(node, "identifier") or node)]
+        if held:
+            mods = ("exported",) if "@_exported" in text(child(node, "modifiers")) else ()
+            self.imports.append(Member(held[0], "import", mods=mods))
+
+    # -- Members -----------------------------------------------------------
+
+    def _keep(self, held: _Open, member: Member, read: Any) -> None:
+        """Add *member* to *held* with the body that *read* reads. One that calls nothing
+        has the empty body, so an edit of a body alone never changes what others see."""
+        reader = SwiftBody(self)
+        root = read(reader)
+        if root is not None and reader.sites:
+            self.bodies.append(Body(root, tuple(reader.sites)))
+            member = member._replace(body=len(self.bodies) - 1)
+        else:
+            if self.empty is None:
+                self.empty = len(self.bodies)
+                self.bodies.append(Body(None))
+            member = member._replace(body=self.empty)
+        held.members.append(member)
+
+    def function(self, node: Any) -> Member:
+        """The function *node* declares, without its body."""
+        names, bounds = type_parameters(node)
+        params = tuple(_parameter(p, d) for p, d in parameters_of(node))
+        mods = _modifiers(node)
+        line = node.start_point[0] + 1
+        if node.type == "init_declaration":
+            made: TRef = ("opt", _SELF) if child(node, "?") is not None else _SELF
+            return Member(INIT, "constructor", params, names, bounds, made, mods, line=line)
+        returned = VOID
+        behind = False
+        for part in node.children:
+            behind = behind or part.type == "->"
+            if behind and part.type in TYPE_NODES:
+                returned = type_ref(part)
+                break
+        if node.type == "subscript_declaration":
+            symbol = self.ids.at(node, SUBSCRIPT)
+            return Member(SUBSCRIPT, SUBSCRIPT, params, names, bounds, returned, mods, None, symbol, line)
+        at = child(node, "simple_identifier")
+        if node.type == "protocol_function_declaration":
+            mods = (*mods, "abstract")
+        return Member(
+            simple(at) if at is not None else "",
+            "function",
+            params,
+            names,
+            bounds,
+            returned,
+            mods,
+            symbol_id=self.ids.at(node, text(at)) if at is not None else None,
+            line=line,
+        )
+
+    def _function(self, node: Any, held: _Open) -> None:
+        if node.type == "deinit_declaration":
+            self._keep(held, Member("deinit", "deinit"), lambda r: _plain(r.body(child(node, "function_body"))))
+            return
+        self._keep(held, self.function(node), lambda r: r.function(node))
+        for inside in _displaced(node):
+            self._function(inside, held)
+
+    def _property(self, node: Any, held: _Open) -> None:
+        mods = _modifiers(node)
+        if held.number == 0:
+            mods = (*mods, "static")
+        if node.type == "protocol_property_declaration":
+            name = simple(child(child(node, "pattern"), "simple_identifier"))
+            held.members.append(
+                Member(name, "property", ret=written_type(node), mods=(*mods, "abstract"))
+            )
+            return
+        for pattern, written, value, block in bindings(node):
+            at = child(pattern, "simple_identifier")
+            if at is None:
+                self._taken_apart(pattern, value, held, mods)
+                continue
+            computes = block is not None and block.type == "computed_property"
+            own = (*mods, "computed") if computes else mods
+            reader = SwiftBody(self)
+            read = reader.read(value)
+            member = Member(
+                simple(at),
+                "property",
+                ret=written,
+                mods=(*own, "set") if value is not None else own,
+                line=node.start_point[0] + 1,
+                value=outline(read) if written is None else None,
+            )
+            parts = [("return", read)] if read is not None else []
+            if block is not None:
+                parts.append(reader.accessors(block))
+            root = _plain(parts[0] if len(parts) == 1 else ("block", tuple(parts)))
+            self._keep(held, member, _given(reader, root))
+
+    def _taken_apart(self, pattern: Any, value: Any, held: _Open, mods: tuple[str, ...]) -> None:
+        """``let (a, b) = value`` outside a body."""
+        reader = SwiftBody(self)
+        read = reader.read(value)
+        names = [simple(c) for p in named(pattern) for c in p.children if c.type == "simple_identifier"]
+        for i, name in enumerate(names):
+            part = ("member", outline(read), str(i), (), None)
+            held.members.append(Member(name, "property", mods=mods, value=part))
+        self._keep(held, Member("<let>", "script"), _given(reader, _plain(read)))
+
+    def _cases(self, node: Any, held: _Open) -> None:
+        """The cases of an ``enum``. A call of one runs no function."""
+        name = ""
+        for part in node.children:
+            if part.type == "simple_identifier":
+                name = simple(part)
+                held.members.append(Member(name, "property", ret=_SELF, mods=("static", "case")))
+            elif part.type == "enum_type_parameters" and name:
+                held.members[-1] = Member(name, "case", _case_values(part), ret=_SELF, mods=("static",))
+
+
+_SKIPPED = frozenset(
+    {
+        "comment",
+        "multiline_comment",
+        "directive",
+        "diagnostic",
+        "shebang_line",
+        "modifiers",
+        "associatedtype_declaration",
+        "macro_declaration",
+        "operator_declaration",
+        "precedence_group_declaration",
+        "type_parameters",
+        "type_constraints",
+        "inheritance_specifier",
+        "simple_identifier",
+        "type_identifier",
+        "user_type",
+        "macro_invocation",
+    }
+)
+
+
+def _plain(root: Expr) -> Expr:
+    """*root* as the body of something without parameters."""
+    return ("func", (), (), root) if root is not None else None
+
+
+def _given(reader: SwiftBody, root: Expr) -> Any:
+    """What :meth:`SwiftFile._keep` asks for where *root* was read before."""
+
+    def read(kept: SwiftBody) -> Expr:
+        kept.sites = reader.sites
+        return root
+
+    return read
+
+
+def _displaced(node: Any) -> Iterable[Any]:
+    """The members of the type that a lost brace put inside the function *node*."""
+    if not node.has_error:
+        return
+    pending = list(node.children)
+    while pending:
+        at = pending.pop(0)
+        if at.type in _FUNCTIONS and is_displaced(at):
+            yield at
+        elif at.type not in _TYPES:
+            pending = [*at.children, *pending]
+
+
+def _kind(node: Any) -> str:
+    if node.type == "protocol_declaration":
+        return "protocol"
+    if node.type == "typealias_declaration":
+        return "typealias"
+    word = next((c.type for c in node.children if c.type in _KINDS), "class")
+    return "impl" if word == "extension" else word
+
+
+_KINDS = frozenset({"class", "struct", "enum", "actor", "extension"})
+
+
+def _last_name(node: Any) -> Any:
+    held = [c for c in node.children if c.type == "type_identifier"] if node is not None else []
+    return held[-1] if held else None
+
+
+def _bases(node: Any) -> tuple[TRef, ...]:
+    held = (c for c in node.children if c.type == "inheritance_specifier")
+    bases: list[TRef] = []
+    for specifier in held:
+        ref = type_ref(child(specifier, *TYPE_NODES))
+        if ref is not None and ref[0] == "all":
+            bases += ref[1]
+        elif ref is not None and ref != ("unread",):
+            bases.append(ref)
+    return tuple(bases)
+
+
+def type_parameters(node: Any) -> tuple[tuple[str, ...], tuple[Bound, ...]]:
+    """The names and the bounds of the type parameters *node* declares."""
+    names: list[str] = []
+    bounds: list[Bound] = []
+    declared = child(node, "type_parameters")
+    for param in declared.children if declared is not None else ():
+        if param.type != "type_parameter":
+            continue
+        at = child(param, "type_identifier")
+        if at is None:
+            inside = child(param, "type_parameter_pack")
+            at = _last_name(child(inside, "user_type")) if inside is not None else None
+        if at is None:
+            continue
+        names.append(simple(at))
+        limit = type_ref(child(param, *TYPE_NODES))
+        if limit is not None:
+            bounds.append(Bound(names[-1], limit))
+    return tuple(names), (*bounds, *constraints(node))
+
+
+def constraints(node: Any) -> list[Bound]:
+    """What the ``where`` clause of *node* says. ``T.Element == X`` is a bound of the
+    parameter ``=T.Element``."""
+    made: list[Bound] = []
+    clause = child(node, "type_constraints")
+    for part in clause.children if clause is not None else ():
+        held = part.children[0] if part.type == "type_constraint" and part.children else None
+        if held is None:
+            continue
+        names = [simple(c) for c in named(child(held, "identifier") or held)]
+        path = ".".join(names[1:] if names[:1] == ["Self"] and len(names) > 1 else names)
+        written = type_ref(next((c for c in reversed(held.children) if c.type in TYPE_NODES), None))
+        equal = EQUAL if held.type == "equality_constraint" else ""
+        made.append(Bound(equal + path, written))
+    return made
+
+
+def _parameter(node: Any, default: Any) -> Param:
+    names = [c for c in node.children if c.type == "simple_identifier"]
+    written = next((c for c in node.children if c.type in TYPE_NODES), None)
+    ref = type_ref(written)
+    modifiers = text(child(node, "parameter_modifiers"))
+    after = node.next_sibling
+    mode = None
+    if any(c.type == "..." for c in node.children) or (after is not None and after.type == "..."):
+        mode = VARIADIC
+    elif "@autoclosure" in modifiers and ref is not None and ref[0] == "fn":
+        mode, ref = AUTOCLOSURE, ref[2]
+    elif "inout" in modifiers:
+        mode = INOUT
+    return Param(simple(names[0]) if names else "_", ref, mode, ("null",) if default else None)
+
+
+def _memberwise(members: list[Member]) -> Member:
+    """The initializer a ``struct`` has that writes none."""
+    params = tuple(
+        Param(m.name, m.ret, None, ("null",) if "set" in m.mods else None)
+        for m in members
+        if m.kind == "property" and not {"static", "computed"} & set(m.mods)
+    )
+    return Member(INIT, "constructor", params, ret=_SELF, mods=("memberwise",))
+
+
+def _case_values(node: Any) -> tuple[Param, ...]:
+    made: list[Param] = []
+    label = "_"
+    behind = False
+    for part in node.children:
+        if part.type == "simple_identifier" and not behind:
+            label = simple(part)
+        elif part.type in TYPE_NODES:
+            made.append(Param(label, type_ref(part)))
+            label = "_"
+        elif part.type == "=":
+            behind = True
+            made[-1:] = [p._replace(default=("null",)) for p in made[-1:]]
+        elif part.type == ",":
+            behind = False
+    return tuple(made)
+
+
+def outline(expr: Expr) -> Expr:
+    """*expr* as other files see it: without the places of its calls, and without the
+    closures it hands over, whose bodies say nothing about its type."""
+    if expr is None:
+        return None
+    form = expr[0]
+    if form in ("name", "dot"):
+        return (*expr[:3], None)
+    if form == "member":
+        return ("member", outline(expr[1]), *expr[2:4], None)
+    if form == "type":
+        return expr[:2]
+    if form == "call":
+        args = tuple((label, mode, _handed_over(value)) for label, mode, value in expr[2])
+        return ("call", outline(expr[1]), args)
+    if form == "index":
+        return ("index", outline(expr[1]), ())
+    if form in ("unwrap", "chain", "typeof"):
+        return (form, outline(expr[1]))
+    if form in ("coalesce", "compare"):
+        return (form, outline(expr[1]), outline(expr[2]))
+    if form == "op":
+        return ("op", expr[1], outline(expr[2]), outline(expr[3]))
+    if form == "choice":
+        return ("choice", None, tuple(map(outline, expr[2])))
+    if form == "as":
+        return ("as", None, *expr[2:])
+    if form == "typed":
+        return ("typed", (), expr[2])
+    if form == "str":
+        return ("str", ())
+    if form == "tuple":
+        return ("tuple", tuple(map(outline, expr[1])), expr[2])
+    if form == "items":
+        # The first ones say what it holds. A table of thousands is not kept twice.
+        return ("items", tuple(map(outline, expr[1][:4])))
+    if form == "pairs":
+        return ("pairs", tuple((outline(k), outline(v)) for k, v in expr[1][:4]))
+    if form == "lambda":
+        return ("lambda", expr[1], _sites_out(expr[2]), *expr[3:])
+    return expr if form in ("lit", "num", "null", "this", "base", "keypath") else None
+
+
+def _handed_over(value: Expr) -> Expr:
+    if value is not None and value[0] == "lambda":
+        return ("lambda", value[1], None, True, False, None)
+    return outline(value)
+
+
+def _sites_out(expr: Any) -> Any:
+    """*expr* with no site in it."""
+    if not isinstance(expr, tuple):
+        return expr
+    if expr and expr[0] in ("name", "dot") and len(expr) == 4 and isinstance(expr[1], str):
+        return (*expr[:3], None)
+    if expr and expr[0] == "member" and len(expr) == 5:
+        return ("member", _sites_out(expr[1]), *expr[2:4], None)
+    if expr and expr[0] == "type" and len(expr) == 3:
+        return expr[:2]
+    return tuple(map(_sites_out, expr))
+
+
+__all__ = ["AUTOCLOSURE", "EQUAL", "FILE", "INIT", "INOUT", "VARIADIC", "library_type", "lower_swift"]

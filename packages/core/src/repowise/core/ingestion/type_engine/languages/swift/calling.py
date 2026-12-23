@@ -1,0 +1,418 @@
+"""What a Swift name or call reaches.
+
+A call is tried on one :class:`Level` after the other, the nearest scope first: local
+functions, the members of the types around, then what the module and its imports declare.
+The first level with a function that takes the arguments answers it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator, Sequence
+from functools import cached_property
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from ....parser.flow.swift import INIT
+from ...evaluate import OUTSIDE, Answer
+from ...facts import Expr
+from ...index import Index, MemberInfo, TypeInfo
+from ...types import NULL, Type, substitute
+from ...values import Deferred, Group, Hit, Namespace, TypeName, Value
+from ...walk import Env, Walker
+from .choosing import Chooser, Fit, Given
+from .known import is_optional, optional, stripped
+from .program import Program
+from .relations import SwiftRelations, starts_with_dot
+
+if TYPE_CHECKING:
+    from .choosing import Param
+
+__all__ = ["Caller", "Level", "Param"]
+
+#: The kinds of a member that a call runs.
+_RUN = frozenset({"function", "case", "constructor"})
+
+
+class Level(NamedTuple):
+    """What a called name means in one scope."""
+
+    hits: Sequence[Hit] = ()
+    #: The value of a variable or property of that name, in a tuple of one.
+    values: tuple[Type, ...] = ()
+    #: The type of that name, which a call makes one of.
+    type: Type = None
+
+
+class Caller(Walker):
+    def __init__(self, index: Index, member: MemberInfo, program: Program) -> None:
+        super().__init__(index, member)
+        self.program = program
+        self.path = member.place.path
+        self.waits = False
+
+    @cached_property
+    def relations(self) -> SwiftRelations:  # type: ignore[override]
+        rigid = {p[1] for p in self.member.place.params.values() if p is not None}
+        owner = self.member.place.owner
+        while owner is not None:
+            rigid.add(owner.key)
+            owner = owner.outer
+        made = SwiftRelations(self.index, rigid)
+        made.program = self.program
+        return made
+
+    @cached_property
+    def chooser(self) -> Chooser:
+        return Chooser(self.relations, self.program, self)  # type: ignore[arg-type]
+
+    # -- Members -----------------------------------------------------------
+
+    def is_visible(self, member: MemberInfo) -> bool:
+        return self.program.names.sees(self.path, member) is not None
+
+    def members(self, t: Type, name: str) -> list[Hit]:
+        """The members *name* a *t* has, those of its value where it may be missing."""
+        if t is None:
+            return []
+        hits = [h for h in self.index.members(t, name).hits if self.is_visible(h.member)]
+        if not hits and is_optional(t):
+            return self.members(t[2][0], name)
+        return hits
+
+    def held(self, hit: Hit) -> Type:
+        """What the property *hit* holds."""
+        t = self.program.returned(hit.member)
+        return self.program.reduced(substitute(t, hit.bindings))
+
+    def function_value(self, hit: Hit) -> Type:
+        """The function *hit* as a value."""
+        params = self.index.signature(hit.member).params
+        given = tuple(self.program.reduced(substitute(p, hit.bindings)) for p in params)
+        return ("f", given, self.held(hit), False, None)
+
+    def has_static(self, t: Type, name: str) -> bool | None:
+        """Whether ``.name`` can stand for a *t*, None where nobody can tell."""
+        if t is None or t[0] not in ("c", "v", "p", "i"):
+            return None if t is None or t[0] == "x" else False
+        if self.index.members(t, name).hits or name == INIT:
+            return True
+        chain = self.index.ancestors(t)
+        library = any(info is not None and info.library for _, info, _ in chain.chain)
+        return None if chain.unseen or library else False
+
+    def select(self, receiver: Value, name: str, env: Env) -> Value:
+        """What ``receiver.name`` is, read as a value."""
+        if isinstance(receiver, Namespace):
+            return self._global(name, env)
+        if isinstance(receiver, TypeName):
+            if name == "self":
+                return ("y", receiver.type) if receiver.type is not None else None
+            inner = self.program.inside(receiver.type, name, ()) if receiver.type else None
+            if inner is not None and name[:1].isupper():
+                return TypeName(inner)
+            return self._member(receiver.type, name) or self._given_static(receiver.type, name)
+        t = self.type_of(receiver)
+        if name == "self":
+            return t
+        if t is not None and t[0] == "y":
+            return self.select(TypeName(t[1]), name, env)
+        t = stripped(t) if t is not None and not self.members(t, name) else t
+        if t is not None and t[0] == "t":
+            return self._element(t, name)
+        return self._member(t, name) or self._given(t, name)
+
+    def _member(self, t: Type, name: str) -> Value:
+        hits = self.members(t, name)
+        for hit in hits:
+            if hit.member.is_value:
+                return self.held(hit)
+        run = tuple(h for h in hits if h.member.decl.kind in _RUN)
+        return Group(name, run, t) if run else None
+
+    @staticmethod
+    def _element(t: Any, name: str) -> Type:
+        if name.isdigit():
+            return t[1][int(name)] if int(name) < len(t[1]) else None
+        names = t[2] or ()
+        return t[1][names.index(name)] if name in names else None
+
+    def _given(self, t: Type, name: str) -> Type:
+        """What every ``enum`` with a raw type has without writing it."""
+        info = self.index.info(t)
+        if info is None or info.kind != "enum" or name != "rawValue":
+            return None
+        bases = self.index.bases(info)
+        return bases[0] if bases else None
+
+    def _given_static(self, t: Type, name: str) -> Type:
+        info = self.index.info(t)
+        if info is None or info.kind != "enum" or name != "allCases":
+            return None
+        return self.index.resolve(("n", "Array", (("n", "Self", (), None),), None), self._inside(info))
+
+    def _inside(self, info: TypeInfo) -> Any:
+        path, line, _ = info.fragments[0]
+        return self.index._inside(info, path, line)
+
+    # -- Names -------------------------------------------------------------
+
+    def is_static(self) -> bool:
+        return "static" in self.member.decl.mods
+
+    def _around(self, env: Env) -> Iterator[Type]:
+        """The types around, the innermost first."""
+        owner = env.at.owner
+        while owner is not None and owner.kind != "package":
+            yield self.program.itself(owner)
+            owner = owner.outer
+
+    def _global(self, name: str, env: Env) -> Value:
+        for _, member in self.program.names.members(name, self.path, self.index):
+            if member.is_value:
+                return self.program.returned(member)
+            return Group(name, (Hit(member, {}, 0),))
+        t = self.index.resolve(("n", name, (), None), env.at)
+        if t is None:
+            return None
+        if t[0] != "x":
+            return TypeName(t)
+        if name in self.program.names.modules:
+            return Namespace(name)
+        return TypeName(t) if name[:1].isupper() else None
+
+    def found_name(self, name: str, env: Env) -> Value:
+        """What a free *name* that is no variable is."""
+        for t in self._around(env):
+            found = self._member(t, name)
+            if found is not None:
+                return found
+            if self.members(t, name):
+                return None
+        return self._global(name, env)
+
+    def levels(self, name: str, env: Env) -> Iterator[Level]:
+        """What a call of *name* without a receiver may run."""
+        found, value = env.find(name)
+        if found:
+            if isinstance(value, Group):
+                yield Level(value.hits)
+            else:
+                yield Level(values=(self.type_of(value),))
+        for t in self._around(env):
+            yield self._level(self.members(t, name))
+        ranked = self.program.names.members(name, self.path, self.index)
+        yield self._level([Hit(m, {}, rank) for rank, m in ranked])
+        made = self.index.resolve(("n", name, (), None), env.at)
+        if made is not None and (made[0] != "x" or name[:1].isupper()):
+            yield Level(type=made)
+
+    def _level(self, hits: Iterable[Hit]) -> Level:
+        hits = list(hits)
+        values = tuple(self.held(h) for h in hits if h.member.is_value)[:1]
+        return Level([h for h in hits if h.member.decl.kind in _RUN], values)
+
+    # -- Calls -------------------------------------------------------------
+
+    def arguments_of(self, written: Iterable[Any], env: Env) -> list[Given]:
+        given: list[Given] = []
+        for label, mode, expr in written:
+            if is_open_form(expr):
+                given.append(Given(label, mode, None, Deferred(expr, env)))
+                continue
+            value = self.read(expr, env)
+            functions = value.hits if isinstance(value, Group) else ()
+            t = None if functions else self.type_of(value)
+            given.append(Given(label, mode, t, None, functions))
+        return given
+
+    def run(
+        self,
+        levels: Iterable[Level],
+        name: str,
+        site: int | None,
+        args: list[Given],
+        env: Env,
+        wanted: Type = None,
+        *,
+        by_member: bool = False,
+    ) -> Type:
+        """Answers a call of *name* with the first of *levels* that takes *args*."""
+        misfits: list[Hit] = []
+        unread = False
+        for level in levels:
+            if level.hits:
+                self.spend(len(level.hits))
+                fits = self.chooser.fitting(level.hits, args, (), wanted)
+                if fits:
+                    return self.settled(self._best(fits, args), site, args)
+                misfits += level.hits
+            for t in level.values:
+                done, gives = self._run_value(t, site, args, env, wanted)
+                if done:
+                    return gives
+                unread = unread or t is None
+            if level.type is not None and not misfits:
+                return self.construct(level.type, site, args, env, wanted)
+        if unread:
+            # A closure somebody else wrote runs, whatever it is.
+            self.settle(args)
+            self.answer(site, OUTSIDE)
+            return None
+        return self._misfit(name, misfits, site, args, by_member)
+
+    def _best(self, fits: list[Fit], args: list[Given]) -> list[Fit]:
+        return self.chooser.best(fits, args, waits=self.waits)
+
+    def _run_value(
+        self, t: Type, site: int | None, args: list[Given], env: Env, wanted: Type
+    ) -> tuple[bool, Type]:
+        """A call of a value of the type *t*. That of a closure runs no declaration."""
+        t = stripped(t)
+        if t is None:
+            return False, None
+        if t[0] == "f":
+            params = t[1] or ()
+            for i, arg in enumerate(args):
+                if arg.open is not None:
+                    self.open_type(arg.open, params[i] if i < len(params) else None)
+            self.answer(site, OUTSIDE)
+            return True, t[2]
+        if t[0] == "y":
+            return True, self.construct(t[1], site, args, env, wanted)
+        hits = [h for h in self.members(t, "callAsFunction") if h.member.is_function]
+        fits = self.chooser.fitting(hits, args, (), wanted) if hits else []
+        if fits:
+            return True, self.settled(self._best(fits, args), site, args)
+        return False, None
+
+    def _misfit(
+        self, name: str, misfits: list[Hit], site: int | None, args: list[Given], by_member: bool
+    ) -> Type:
+        """Answers a call that no function of the *name* takes."""
+        self.settle(args)
+        own = [h for h in misfits if not h.member.library]
+        near = [h for h in own if self.chooser.placed(h.member, args) is not None]
+        symbols = tuple(dict.fromkeys(h.member.decl.symbol_id for h in near))
+        if len(symbols) == 1 and symbols[0] is not None:
+            # Nothing else has the labels, so an argument was read wrong.
+            self.answer(site, Answer(symbols))
+            return self.held(near[0])
+        if not self.index.runs_own(name) or (misfits and not own):
+            self.answer(site, OUTSIDE)
+            return None
+        between = tuple(s for h in own if (s := h.member.decl.symbol_id) is not None)
+        reason = "overload" if between else "member" if by_member else "name"
+        self.answer(site, Answer(unknown=reason, candidates=tuple(dict.fromkeys(between))))
+        return None
+
+    def settle(self, args: Sequence[Given], wanted: Sequence[Type] = ()) -> None:
+        """Read the arguments left open, now that what each goes to is known."""
+        for i, arg in enumerate(args):
+            if arg.open is not None:
+                self.open_type(arg.open, wanted[i] if i < len(wanted) else None)
+
+    def settled(self, best: list[Fit], site: int | None, args: list[Given]) -> Type:
+        first, *others = best
+        self._answer_members(site, (fit.member for fit in best))
+        agreed = [
+            t if all(other.wanted[i] == t for other in others) else None
+            for i, t in enumerate(first.wanted)
+        ]
+        self.settle(args, agreed)
+        return first.ret if all(other.ret == first.ret for other in others) else None
+
+    def _answer_members(
+        self, site: int | None, members: Iterable[MemberInfo], closed: bool = True
+    ) -> None:
+        """A case of an ``enum`` runs no function, so it is as good as outside."""
+        found = tuple(m for m in members if m.decl.kind != "case")
+        super()._answer_members(site, found, closed)
+
+    # -- Construction ------------------------------------------------------
+
+    def construct(
+        self, t: Type, site: int | None, args: list[Given], env: Env, wanted: Type = None
+    ) -> Type:
+        """A call of the name of the type *t*, which runs an initializer of it."""
+        if t is None:
+            self.settle(args)
+            self.answer(site, Answer(unknown="name"))
+            return None
+        info = self.index.info(t)
+        generic = t
+        if info is not None and info.params and t[0] == "c" and None in t[2]:
+            # What the call or its place says of the type parameters is read off them.
+            generic = ("c", t[1], tuple(self._own(t, info)))
+        hits = [h for h in self.members(generic, INIT) if h.member.decl.kind == "constructor"]
+        fits = self.chooser.fitting(hits, args, (), stripped(wanted), t[1] if info else None)
+        best = self._best(fits, args) if fits else []
+        made = [fit.member for fit in best] or [h.member for h in hits]
+        self.answer(site, self._made_by(t, info, made, bool(best)))
+        if not best:
+            self.settle(args)
+            return t
+        gives = self.settled(best, None, args)
+        if gives is None or stripped(gives) is None or stripped(gives)[1:2] != t[1:2]:
+            gives = optional(t) if is_optional(gives) else t
+        return gives
+
+    def _own(self, t: Any, info: TypeInfo) -> Iterator[Type]:
+        for held, p in zip(t[2], self.index.parameters(info), strict=False):
+            yield p if held is None else held
+
+    def _made_by(
+        self, t: Any, info: TypeInfo | None, made: list[MemberInfo], certain: bool
+    ) -> Answer:
+        """What a construction reaches: the type itself, which stands for all of its
+        initializers, or the extension of an outside type that declares the one."""
+        if info is not None and not info.library:
+            return Answer((info.symbol_id,)) if info.symbol_id else Answer(unknown="no_symbol")
+        if t[0] in ("v", "p"):
+            owners = {self._declaring(m) for m in made}
+            symbols = tuple(s for s in owners if s is not None)
+            return Answer(symbols) if len(symbols) == 1 else OUTSIDE if not symbols else Answer(unknown="overload", candidates=symbols)
+        own = tuple(dict.fromkeys(m.owner.symbol_id for m in made if not m.library and m.owner))
+        if not certain or not own or any(m.library for m in made):
+            return OUTSIDE
+        return Answer((own[0],)) if len(own) == 1 and own[0] else Answer(unknown="overload")
+
+    def _declaring(self, member: MemberInfo) -> str | None:
+        """The symbol of the type *member* is declared in or for."""
+        owner = member.owner
+        if owner is not None and owner.kind == "impl":
+            owner = self.index.info(self.program.extended(owner)) or owner
+        return owner.symbol_id if owner is not None and not owner.library else None
+
+    # -- Open arguments ----------------------------------------------------
+
+    def open_type(self, value: Deferred, wanted: Type) -> Type:
+        raise NotImplementedError
+
+    def trial(self, value: Deferred, function: Any) -> Type:
+        """What a closure gives as *function*, kept off the record."""
+        recording, self._recording = self._recording, False
+        try:
+            return self.open_type(value, function)
+        finally:
+            self._recording = recording
+
+
+def is_open_form(expr: Expr) -> bool:
+    """Whether the type of *expr* comes from where it goes."""
+    if expr is None:
+        return False
+    form = expr[0]
+    if form in ("lambda", "keypath"):
+        return True
+    if form in ("member", "call", "index", "chain", "unwrap", "dot"):
+        return starts_with_dot(expr)
+    if form in ("items", "tuple"):
+        return any(map(is_open_form, expr[1]))
+    if form == "pairs":
+        return any(is_open_form(k) or is_open_form(v) for k, v in expr[1])
+    if form == "choice":
+        return any(map(is_open_form, expr[2]))
+    return form == "coalesce" and is_open_form(expr[2])
+
+
+def is_null(t: Type) -> bool:
+    return t == NULL

@@ -1,0 +1,422 @@
+"""Which of the functions of one name a Swift call runs.
+
+The labels of the arguments come first, then each argument has to convert, then the more
+specific function wins. Where two still differ in something nobody could read, both stay
+and the call is refused.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from ....parser.flow.swift import INOUT, VARIADIC
+from ....parser.flow.swift_body import BY_REFERENCE, TRAILING
+from ...facts import Param
+from ...index import MemberInfo
+from ...relate import FREE, SAME, Bindings
+from ...types import Type, agrees, erase, mentions, substitute
+from ...values import Deferred, Hit
+from .known import VOID, is_optional, stripped
+from .relations import SwiftRelations, starts_with_dot
+
+if TYPE_CHECKING:
+    from .program import Program
+    from .reading import SwiftReader
+
+
+class Given(NamedTuple):
+    """One argument of a call."""
+
+    label: str | None
+    mode: str | None
+    type: Type
+    #: What its parameter types: a closure or a ``.name``.
+    open: Deferred | None = None
+    #: The functions a name handed over may mean.
+    functions: tuple[Hit, ...] = ()
+
+
+@dataclass(slots=True)
+class Fit:
+    """A function that takes the arguments."""
+
+    hit: Hit
+    #: Per argument, the type of the parameter it goes to, and how far from it it is.
+    wanted: list[Type]
+    scores: list[int]
+    ret: Type
+    #: How many parameters no argument went to, and whether one took several.
+    unfilled: int
+    spread: bool
+    #: Whether some argument fits only as far as anybody knows.
+    maybe: bool
+
+    @property
+    def member(self) -> MemberInfo:
+        return self.hit.member
+
+
+class Chooser:
+    def __init__(self, relations: SwiftRelations, program: Program, reader: SwiftReader) -> None:
+        self._relate = relations
+        self._index = relations.index
+        self._program = program
+        self._reader = reader
+
+    def placed(self, member: MemberInfo, args: Sequence[Given]) -> list[int] | None:
+        return place(member.decl.params, args)
+
+    def fitting(
+        self,
+        hits: Sequence[Hit],
+        args: Sequence[Given],
+        targs: tuple[Type, ...],
+        wanted: Type = None,
+        made: str | None = None,
+    ) -> list[Fit]:
+        """Those of *hits* that take *args*. *made*: the key of the type a constructor
+        makes, whose type parameters the call fixes too."""
+        return [
+            fit for hit in hits if (fit := self._fit(hit, args, targs, wanted, made)) is not None
+        ]
+
+    # -- Does it take the arguments ----------------------------------------
+
+    def _fit(
+        self,
+        hit: Hit,
+        args: Sequence[Given],
+        targs: tuple[Type, ...],
+        wanted: Type,
+        made: str | None,
+    ) -> Fit | None:
+        member = hit.member
+        params = member.decl.params
+        placed = place(params, args)
+        if placed is None or not self._handed_over(params, placed, args):
+            return None
+        signature = self._index.signature(member)
+        fixed = hit.bindings
+        asked = [self._seen(signature.params[i], fixed) for i in placed]
+        owners = (member.id,) if made is None else (member.id, made)
+        bound: Bindings = {}
+        if targs and len(targs) == len(member.params):
+            bound = dict(zip(member.params, targs, strict=True))
+        for arg, to in zip(args, asked, strict=True):
+            if arg.open is None and not arg.functions:
+                self._unify(to, arg.type, owners, bound)
+        ret = self._seen(self._program.returned(member), fixed)
+        if wanted is not None:
+            said: Bindings = {}
+            self._unify(ret, wanted, owners, said)
+            for p, t in said.items():
+                bound.setdefault(p, t)
+        scores = self._scores(args, asked, owners, bound)
+        if scores is None or not self._keeps_bounds(member, fixed, bound):
+            return None
+        unfilled = len(params) - len(set(placed))
+        return Fit(
+            hit,
+            [self._program.reduced(substitute(t, bound)) for t in asked],
+            scores,
+            self._closed(ret, bound, owners),
+            unfilled,
+            any(params[i].mode == VARIADIC for i in placed),
+            FREE in scores,
+        )
+
+    @staticmethod
+    def _handed_over(params: Sequence[Param], placed: list[int], args: Sequence[Given]) -> bool:
+        """Whether just what goes to an ``inout`` parameter is written with ``&``."""
+        return all(
+            (params[i].mode == INOUT) == (arg.mode == BY_REFERENCE)
+            or (arg.mode == BY_REFERENCE and "Pointer" in str(params[i].type))
+            for i, arg in zip(placed, args, strict=True)
+        )
+
+    def _seen(self, t: Type, fixed: Any) -> Type:
+        return self._program.reduced(substitute(t, fixed)) if fixed else t
+
+    def _unify(self, p: Type, a: Type, owners: tuple[str, ...], bound: Bindings) -> None:
+        for owner in owners:
+            self._relate.unify(p, a, owner, bound)
+
+    def _closed(self, t: Type, bound: Bindings, owners: tuple[str, ...]) -> Type:
+        t = substitute(t, bound)
+        for owner in owners:
+            t = erase(t, owner)
+        return self._program.reduced(t)
+
+    def _scores(
+        self, args: Sequence[Given], asked: list[Type], owners: tuple[str, ...], bound: Bindings
+    ) -> list[int] | None:
+        scores = [SAME] * len(args)
+        for i, arg in enumerate(args):
+            if arg.open is not None or arg.functions:
+                continue
+            score = self._relate.converts(arg.type, self._to(asked[i], bound, owners))
+            if score is None:
+                return None
+            scores[i] = score
+        for i, arg in enumerate(args):
+            if arg.open is None and not arg.functions:
+                continue
+            opened = self._open_score(arg, asked[i], owners, bound)
+            if opened is None:
+                return None
+            scores[i] = opened
+        return scores
+
+    def _to(self, t: Type, bound: Bindings, owners: tuple[str, ...]) -> Type:
+        t = substitute(t, bound)
+        for owner in owners:
+            t = erase(t, owner)
+        return self._program.reduced(t)
+
+    def _open_score(
+        self, arg: Given, asked: Type, owners: tuple[str, ...], bound: Bindings
+    ) -> int | None:
+        to = stripped(self._to(asked, bound, owners))
+        function = self._index.function_type(to) if to is not None else None
+        if arg.functions:
+            return self._function_score(arg, asked, to, function, owners, bound)
+        assert arg.open is not None
+        expr = arg.open.expr
+        if expr[0] not in ("lambda", "keypath"):
+            return self._place_score(expr, to)
+        if function is None:
+            if to is None or to[0] in ("x", "v", "p") or expr[0] == "keypath":
+                return FREE
+            return None
+        names = expr[1] if expr[0] == "lambda" else (("$0", None),)
+        if not takes_names(function, len(names)):
+            return None
+        written = stripped(asked)
+        result = self._index.function_type(substitute(written, bound)) if written else None
+        if result is None or result[2] is None or not any(mentions(result[2], o) for o in owners):
+            return SAME
+        gives = self._reader.trial(arg.open, function)
+        self._unify(result[2], gives, owners, bound)
+        return SAME
+
+    def _function_score(
+        self,
+        arg: Given,
+        asked: Type,
+        to: Type,
+        function: Any,
+        owners: tuple[str, ...],
+        bound: Bindings,
+    ) -> int | None:
+        """How well one of the functions of a name goes where *asked* is wanted."""
+        if function is None:
+            return FREE if to is None or to[0] in ("x", "v", "p") else None
+        for hit in arg.functions:
+            t = self._reader.function_value(hit)
+            if t is not None and (function[1] is None or len(t[1]) == len(function[1])):
+                self._unify(stripped(asked), t, owners, bound)
+                return SAME
+        return None
+
+    def _place_score(self, expr: Any, to: Type) -> int | None:
+        """Whether a *to* can be what ``.name`` or ``[.name]`` stands for."""
+        if to is None:
+            return FREE
+        if not starts_with_dot(expr):
+            return FREE
+        root = expr
+        while root[0] != "dot":
+            root = root[1]
+        found = self._reader.has_static(to, root[1])
+        return FREE if found is None else SAME if found else None
+
+    def _keeps_bounds(self, member: MemberInfo, fixed: Any, bound: Bindings) -> bool:
+        owner = member.owner
+        if not self._program.satisfied(
+            member.id, member.decl.bounds, {**fixed, **bound}, self._relate
+        ):
+            return False
+        if owner is None or owner.kind != "impl":
+            return True
+        return self._program.satisfied(
+            owner.key, owner.fragments[0].decl.bounds, fixed, self._relate
+        )
+
+    # -- Which is better ---------------------------------------------------
+
+    def best(self, fits: list[Fit], args: Sequence[Given], *, waits: bool) -> list[Fit]:
+        """Those of *fits* no other one is better than."""
+        if len(fits) < 2:
+            return fits
+        fits = self._not_overridden(fits)
+        left = [f for f in fits if not any(o is not f and self._better(o, f, args) for o in fits)]
+        left = left or fits
+        if len(left) > 1:
+            left = [f for f in left if ("async" in f.member.decl.mods) == waits] or left
+        if len(left) > 1 and len({self._written(f) for f in left}) == 1:
+            # The arms of an ``#if``: the last one asks for nothing special.
+            return left[-1:]
+        return left
+
+    @staticmethod
+    def _written(fit: Fit) -> Any:
+        decl, owner = fit.member.decl, fit.member.owner
+        around = owner.fragments[0].decl if owner is not None else None
+        where = (around.name if around.kind != "impl" else around.target) if around else None
+        return fit.member.place.path, where, decl.params, decl.ret, decl.bounds
+
+    @staticmethod
+    def _not_overridden(fits: list[Fit]) -> list[Fit]:
+        """*fits* without a member that a nearer one with the same parameters stands for."""
+        kept: list[Fit] = []
+        for fit in sorted(fits, key=lambda f: f.hit.depth):
+            names = [p.name for p in fit.member.decl.params]
+            if not any(
+                fit.hit.depth > k.hit.depth
+                and names == [p.name for p in k.member.decl.params]
+                and all(map(agrees, k.wanted, fit.wanted))
+                and ("async" in k.member.decl.mods) == ("async" in fit.member.decl.mods)
+                for k in kept
+            ):
+                kept.append(fit)
+        return kept
+
+    def _better(self, a: Fit, b: Fit, args: Sequence[Given]) -> bool:
+        won = False
+        for i, arg in enumerate(args):
+            way = self._nearer(a, b, i, arg)
+            if way < 0:
+                return False
+            won = won or way > 0
+        if won:
+            return True
+        one, two = a.member.decl, b.member.decl
+        if bool(one.tparams) != bool(two.tparams):
+            return not one.tparams
+        if a.spread != b.spread:
+            return not a.spread
+        if a.unfilled != b.unfilled:
+            return a.unfilled < b.unfilled
+        if len(one.bounds) != len(two.bounds):
+            return len(one.bounds) > len(two.bounds)
+        limits = self._constraints(a.member), self._constraints(b.member)
+        if limits[0] != limits[1]:
+            return limits[0] > limits[1]
+        return a.hit.depth < b.hit.depth
+
+    @staticmethod
+    def _constraints(member: MemberInfo) -> int:
+        """How much the extension around *member* asks for."""
+        owner = member.owner
+        return len(owner.fragments[0].decl.bounds) if owner is not None else 0
+
+    def _nearer(self, a: Fit, b: Fit, i: int, arg: Given) -> int:
+        """1 where *a* asks for a more specific type of the argument *i*, -1 where it does
+        not or nobody can tell."""
+        p, q = a.wanted[i], b.wanted[i]
+        if p == q:
+            return 0
+        if p is None or q is None:
+            return 0 if arg.type is None else int(q is None) - int(p is None)
+        if agrees(p, q):
+            return 0
+        if arg.open is not None or arg.functions:
+            return (a.scores[i] < b.scores[i]) - (a.scores[i] > b.scores[i])
+        if arg.type is None:
+            return -1
+        near, far = a.scores[i], b.scores[i]
+        if SAME in (near, far) and near != far:
+            return 1 if near == SAME else -1
+        up, down = self._relate.converts(p, q), self._relate.converts(q, p)
+        if up is not None and down is None:
+            return 1
+        if down is not None and up is None:
+            return -1
+        return (near < far) - (near > far)
+
+
+def takes_names(function: Any, count: int) -> bool:
+    """Whether a closure with *count* parameters goes as *function*. A tuple may be taken
+    apart."""
+    params = function[1]
+    if params is None or len(params) == count:
+        return True
+    if len(params) == 1:
+        only = params[0]
+        return only is None or only[0] in ("v", "p", "x") or (only[0] == "t" and len(only[1]) == count)
+    return params == () and count == 0
+
+
+def _is_closure(param: Param) -> bool:
+    """Whether *param* may take a closure behind the parentheses: a type that is only
+    named may be an alias of a function."""
+    ref = param.type
+    while ref is not None and ref[0] == "opt":
+        ref = ref[1]
+    if ref is None or ref[0] == "fn":
+        return True
+    return ref[0] == "n" and ref[3] is None and ref[1] not in _NO_CLOSURE
+
+
+_NO_CLOSURE = frozenset(
+    {"Int", "String", "Bool", "Double", "Float", "Character", "Data", "URL", "Substring"}
+    | {f"{sign}Int{size}" for sign in ("", "U") for size in ("8", "16", "32", "64")}
+)
+
+
+def place(params: Sequence[Param], args: Sequence[Given]) -> list[int] | None:
+    """The parameter each argument goes to, None where a label or the count does not fit.
+    Arguments stand in the order of the parameters."""
+    placed: list[int] = []
+    at = 0
+    listed = [arg for arg in args if arg.mode != TRAILING]
+    for i, arg in enumerate(listed):
+        label = arg.label or "_"
+        if i and arg.label is None and placed and params[placed[-1]].mode == VARIADIC:
+            placed.append(placed[-1])
+            continue
+        while at < len(params) and params[at].name != label:
+            if not _may_be_left_out(params[at]):
+                return None
+            at += 1
+        if at == len(params):
+            return None
+        placed.append(at)
+        at += 1
+    closures = args[len(listed) :]
+    if not closures:
+        return placed if all(map(_may_be_left_out, params[at:])) else None
+    behind = _place_closures(params, at, closures)
+    return placed + behind if behind is not None else None
+
+
+def _place_closures(params: Sequence[Param], at: int, closures: Sequence[Given]) -> list[int] | None:
+    """The parameters of the *closures* behind the parentheses: the first one goes to the
+    first that takes a closure, the others by their labels."""
+    for first in range(at, len(params)):
+        if _is_closure(params[first]):
+            placed, to = [first], first + 1
+            for other in closures[1:]:
+                while to < len(params) and params[to].name != (other.label or "_"):
+                    if not _may_be_left_out(params[to]):
+                        break
+                    to += 1
+                if to == len(params) or params[to].name != (other.label or "_"):
+                    break
+                placed.append(to)
+                to += 1
+            else:
+                if all(map(_may_be_left_out, params[to:])):
+                    return placed
+        if not _may_be_left_out(params[first]):
+            return None
+    return None
+
+
+def _may_be_left_out(param: Param) -> bool:
+    return param.default is not None or param.mode == VARIADIC
+
+
+__all__ = ["VOID", "Chooser", "Fit", "Given", "is_optional", "place"]

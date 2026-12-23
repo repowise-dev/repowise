@@ -91,6 +91,7 @@ from .php import PhpTypes
 from .python import PythonTypes
 from .ranges import RangeVariableTypes, _is_its_own_container  # noqa: F401
 from .rust_scope import RustScopes
+from .swift import SwiftTypes
 
 # Languages whose extensions the extension index holds, keyed on the type extended.
 # Pascal's are ``class``/``record helper for T`` methods.
@@ -361,6 +362,7 @@ class ReceiverTypingMixin(
     PhpTypes,
     GoReturnTypes,
     RustScopes,
+    SwiftTypes,
     RangeVariableTypes,
     CallbackParameterTypes,
     CppFieldOwners,

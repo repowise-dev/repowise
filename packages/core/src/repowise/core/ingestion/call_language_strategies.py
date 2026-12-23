@@ -315,7 +315,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     # resolved by its inner call's return type or not at all: on pub its bare
     # name bound `File(p).statSync()` and `.then()` to repo functions. The
     # flag reaches chains only, since no Dart member call has a bare twin.
-    "swift": _LanguageCallStrategies(member_fallback=_TYPED_RECEIVER),
+    "swift": _LanguageCallStrategies(engine="_swift_engine"),
     "dart": _LanguageCallStrategies(
         constructor=("_resolve_dart_named_constructor",),
         member_fallback=_TYPED_RECEIVER,
