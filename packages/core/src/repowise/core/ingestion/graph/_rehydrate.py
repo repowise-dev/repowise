@@ -19,6 +19,7 @@ the originally-built graph (proven in ``tests/unit/ingestion``).
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -73,10 +74,11 @@ def _restore_spawn_lines(graph: Any, parsed: Any) -> None:
     """
     module = module_symbol_id(parsed.file_info.path)
     for call in parsed.calls:
-        caller = call.caller_symbol_id or module
-        if not call.spawned or caller not in graph:
+        if not call.spawned:
             continue
-        for callee, data in graph[caller].items():
+        # A class body's call to its own method starts at the module symbol.
+        sources = [s for s in dict.fromkeys((call.caller_symbol_id or module, module)) if s in graph]
+        for callee, data in chain.from_iterable(graph[source].items() for source in sources):
             if (
                 data.get("edge_type") == "calls"
                 and call.line in (data.get("call_lines") or ())
