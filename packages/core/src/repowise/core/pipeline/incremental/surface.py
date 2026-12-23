@@ -100,6 +100,8 @@ class PatchPlan:
     ``retyped`` are the Go types an edit declared, dropped or embedded
     differently, with the types they embed: a chain through one spells only its
     fields, which the saved field records name.
+    ``value_members`` are the functions of objects and of other functions an edit added
+    or removed: only a file without kept typed reads is reached by such a name.
     ``widest_name`` is, for an edit that reaches too far, the name most of the
     reached files spell; the reason never holds it, as it is the user's code.
     """
@@ -121,6 +123,7 @@ class PatchPlan:
     roots_changed: frozenset[str] = frozenset()
     declarations: frozenset[tuple[Any, ...]] = frozenset()
     retyped: frozenset[str] = frozenset()
+    value_members: frozenset[str] = frozenset()
     widest_name: str | None = None
 
 
@@ -532,6 +535,7 @@ def plan_patch(
         import_names=keys.import_names,
         switched=keys.switched,
         retyped=keys.retyped,
+        value_members=keys.value_members,
         roots_changed=roots_changed,
         declarations=_changed_declarations(surface_edits),
     )

@@ -93,9 +93,10 @@ def test_return_type_chain_retargets_to_declared_type(
     before = control.resolve_file(path, [call])
     after = treatment.resolve_file(path, [call])
 
-    # C# has an engine, which types every chain itself.
-    origin = "type_engine" if language == "csharp" else "return_type_"
-    assert language == "csharp" or not any(edge.origin.startswith(origin) for edge in before)
+    # An engine types every chain itself.
+    typed = language in ("csharp", "typescript")
+    origin = "type_engine" if typed else "return_type_"
+    assert typed or not any(edge.origin.startswith(origin) for edge in before)
     assert len(after) == 1
     assert after[0].callee_id.endswith(f"::{expected_type}::{outer}")
     assert after[0].origin.startswith(origin)
@@ -218,7 +219,7 @@ def test_unbound_global_return_type_preserves_legacy_fallback(
 
 def test_only_audited_lanes_are_enabled_by_default() -> None:
     assert (
-        frozenset({"apex", "cpp", "dart", "go", "java", "typescript"})
+        frozenset({"apex", "cpp", "dart", "go", "java"})
         == PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES
     )
 

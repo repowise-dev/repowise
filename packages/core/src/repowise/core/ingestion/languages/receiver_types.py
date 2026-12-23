@@ -99,34 +99,6 @@ _NEWLINE = re.compile(r"\n")
 
 
 
-# TypeScript annotates after the name: parameters, fields, ``const x: T``. An
-# optional or definite marker (``x?: T``, ``x!: T``) still leaves a ``T``. The
-# type is bare or generic and must be followed by a closer at once, which
-# refuses a union (``T | null``), an array (``T[]``), a qualified name and a
-# function type. A ternary's ``a ? b : C`` is refused by the lookbehinds.
-_TS_NAME = r"[a-z_$][\w$]*"
-_TS_TYPE = r"[A-Z][\w$]*(?:<(?:[^<>]|<[^<>]*>)*>)?"
-_TS_ANNOTATED = re.compile(
-    rf"(?<![\w$.?])(?<!\?\s)(?P<name>{_TS_NAME})\s*[?!]?\s*:\s*(?P<type>{_TS_TYPE})"
-    rf"\s*(?=(?P<closer>[=;,)\n]))"
-)
-
-# An accessibility modifier makes a constructor parameter a field of its class
-# as well (``constructor(private readonly svc: Svc)``). ``_TS_ANNOTATED`` still
-# reads the same text as the parameter.
-_TS_PARAMETER_PROPERTY = re.compile(
-    rf"(?<![\w$.])(?P<member>private|protected|public|readonly)\s+(?:readonly\s+)?"
-    rf"(?P<name>{_TS_NAME})\s*[?!]?\s*:\s*(?P<type>{_TS_TYPE})\s*(?=[=,)])"
-)
-
-# ``x = new T(...)``, declared or assigned, a field initialiser included. The
-# ``=`` is the closer, so at class scope it is a field. Refuses a chain as
-# ``_KT_CONSTRUCTED`` does: ``new Builder().build()`` is not a ``Builder``.
-_TS_CONSTRUCTED = re.compile(
-    rf"(?<![\w$.])(?P<name>{_TS_NAME})\s*(?P<closer>=)\s*new\s+(?P<type>[A-Z][\w$]*)\s*"
-    r"(?:<(?:[^<>]|<[^<>]*>)*>)?\s*\((?![^()]*\)\s*\.)"
-)
-
 # Go writes the name before the type. A type may be lowercase (unexported);
 # that is safe only because ``builtin_types`` carries every predeclared
 # identifier, so ``string`` and ``error`` are refused downstream. A method's
@@ -391,7 +363,6 @@ _GO_FAMILY = (_GO_PARAM, _GO_SHORT_DECL, _GO_VAR_DECL, _GO_FIELD, _GO_EMBEDDED_F
 _KT_FAMILY = (_KT_ANNOTATED, _KT_CONSTRUCTED, _KT_CONSTRUCTED_LAMBDA)
 _SWIFT_FAMILY = (_SWIFT_ANNOTATED, _SWIFT_CONSTRUCTED)
 _DART_FAMILY = (_DART_TYPED, _DART_CONSTRUCTED)
-_TS_FAMILY = (_TS_ANNOTATED, _TS_PARAMETER_PROPERTY, _TS_CONSTRUCTED)
 
 _LANGUAGE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
     # Apex declares Java's way (``Foo foo``) and has no ``var``.
@@ -410,7 +381,6 @@ _LANGUAGE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
     "kotlin": _KT_FAMILY,
     "pascal": (_PASCAL_DECLARATION,),
     "swift": _SWIFT_FAMILY,
-    "typescript": _TS_FAMILY,
 }
 
 RECEIVER_TYPE_LANGUAGES = frozenset(_LANGUAGE_PATTERNS)
@@ -434,48 +404,6 @@ EXTERNAL_TYPE_LANGUAGES = frozenset({"java"})
 _MARKED_BUILTIN_LANGUAGES = EXTERNAL_TYPE_LANGUAGES | {"kotlin", "apex", "pascal"}
 _EXTERNAL_TYPE = "external:"
 _LOCAL_NAME = re.compile(r"(?<![\w.])[a-z_]\w*")
-
-# The TypeScript shapes that bind a name, typed or not. Every identifier in a
-# destructuring pattern counts, a renamed key included; a parameter's type
-# annotation and default do not. Ceiling: a parameter list holding
-# parentheses (a default that calls, a function type) is not read.
-_TS_IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
-_TS_ASSIGNMENT = (
-    r"(?m)^[ \t]*(?P<name>[A-Za-z_$][\w$]*)\s*"
-    r"(?:[-+*/%|&^]|\*\*|\?\?|\|\||&&|<<|>>>?)?{guard}=(?![=>])"
-)
-_TS_STATEMENTS = (
-    re.compile(r"(?<![\w$.])(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)"),
-    re.compile(r"(?<![\w$.])(?:function\*?|class)\s+(?P<name>[A-Za-z_$][\w$]*)"),
-    # A lone arrow parameter; ``): Foo =>`` is a return type, not one.
-    re.compile(r"(?<![\w$.:])(?<!:\s)(?P<name>[A-Za-z_$][\w$]*)\s*=>"),
-)
-#: An assignment at the start of a statement, plain or compound. In a file that may hold JSX,
-#: ``cols={cols}`` on a line of its own is an attribute of a JSX element, not an assignment: a
-#: plain ``=`` that follows the name with no space and opens a string, a brace or a template is
-#: the attribute's. Ceiling: there, an assignment written so (``x={}``) is not read as one. The
-#: syntax tree that tells an attribute is gone when the call resolver reads the text, and a
-#: parsed file keeps no place of one, so the text alone is asked. A file the parser read with
-#: the plain TypeScript grammar holds no JSX, and reads every assignment.
-_TS_BINDINGS = (
-    *_TS_STATEMENTS,
-    re.compile(_TS_ASSIGNMENT.format(guard=r"(?!(?<=[\w$])=[\"'{`])")),
-)
-_TS_BINDINGS_NO_JSX = (*_TS_STATEMENTS, re.compile(_TS_ASSIGNMENT.format(guard="")))
-_TS_TARGET_LISTS = (
-    # Lazy, so a pattern ends at its own bracket, not at one lines later.
-    re.compile(
-        r"(?<![\w$.])(?:const|let|var)\s*(?P<lhs>\{[^;=]*?\}|\[[^;=]*?\])\s*(?:=|of\b|in\b)"
-    ),
-    # A parameter list: a function, a method, an arrow, a catch clause. Not
-    # one after a colon: ``cb: (x: T) => void`` is a function type.
-    re.compile(
-        r"(?<!:)(?<!:\s)(?P<head>[\w$]*)\s*(?P<lhs>\([^()]*\))\s*(?::[^=;{}()]*?)?\s*(?:=>|\{)"
-    ),
-)
-# Heads whose parenthesised part is a condition, not a parameter list.
-_TS_CONDITION_HEADS = frozenset({"if", "for", "while", "switch", "with", "return", "await"})
-
 
 def _named_bindings(patterns: Iterable[re.Pattern[str]], cleaned: str) -> set[tuple[int, str]]:
     """``(offset, name)`` for each pattern's ``name`` group."""
@@ -519,9 +447,6 @@ def _listed_bindings(
     found: set[tuple[int, str]] = set()
     for pattern in patterns:
         for match in pattern.finditer(cleaned):
-            # Only TypeScript's lists carry a ``head`` to refuse.
-            if match.groupdict().get("head") in _TS_CONDITION_HEADS:
-                continue
             offset = match.start("lhs")
             for name in identifier.finditer(_without_annotations(match.group("lhs"))):
                 found.add((offset + name.start(), name.group()))
@@ -529,11 +454,6 @@ def _listed_bindings(
 
 
 
-
-# The languages ``scan_bindings`` reads: only there can a scope be shown not
-# to bind a name. JavaScript binds with TypeScript's shapes, less annotations.
-BINDING_LANGUAGES = frozenset({"javascript", "typescript"})
-_BINDING_SCAN_AS = {"javascript": "typescript"}
 
 # Names a body binds whatever their type: an untyped local, a loop variable, a
 # lambda or closure parameter. The scan sees only some of them, so these never
@@ -595,34 +515,24 @@ _LOCAL_NAME_SHAPES: dict[str, tuple[tuple[re.Pattern[str], ...], ...]] = {
 }
 
 
-def scan_bindings(text: str, language: str, *, jsx: bool = True) -> tuple[tuple[int, str], ...]:
-    """Every ``(line, name)`` *text* binds, in line order. *jsx*: the parser read the file with a JSX grammar."""
-    found = scan_binding_positions(text, language, jsx=jsx)
+def scan_bindings(text: str, language: str) -> tuple[tuple[int, str], ...]:
+    """Every ``(line, name)`` *text* binds, in line order."""
+    found = scan_binding_positions(text, language)
     return tuple(sorted({(line, name) for line, _, name in found}))
 
 
-def scan_binding_positions(
-    text: str, language: str, *, jsx: bool = True
-) -> tuple[tuple[int, int, str], ...]:
+def scan_binding_positions(text: str, language: str) -> tuple[tuple[int, int, str], ...]:
     """Every ``(line, column, name)`` *text* binds, in order.
-
-    *jsx*: the parser read the file with a JSX grammar; where it did not, an attribute-shaped
-    line is an assignment.
 
     Ceiling: a block comment earlier on the same line shifts the column, since
     comments are blanked without keeping their width.
     """
     local = _LOCAL_NAME_SHAPES.get(language)
-    if language not in BINDING_LANGUAGES and local is None:
+    if local is None:
         return ()
-    language = _BINDING_SCAN_AS.get(language, language)
     cleaned = _without_comments(text, language)
     starts = [0, *(newline.end() for newline in _NEWLINE.finditer(cleaned))]
-    if local is not None:
-        found = _named_bindings(local[0], cleaned) | _listed_bindings(local[1], _LOCAL_NAME, cleaned)
-    else:
-        found = _named_bindings(_TS_BINDINGS if jsx else _TS_BINDINGS_NO_JSX, cleaned)
-        found |= _listed_bindings(_TS_TARGET_LISTS, _TS_IDENTIFIER, cleaned)
+    found = _named_bindings(local[0], cleaned) | _listed_bindings(local[1], _LOCAL_NAME, cleaned)
     positions = set()
     for offset, name in found:
         line = bisect_right(starts, offset)
@@ -632,7 +542,7 @@ def scan_binding_positions(
 
 # Languages where a parameter or local hides a bare call of its name from every
 # repo symbol of that name. Swift and Dart read their own shapes below.
-CALL_SHADOW_LANGUAGES = BINDING_LANGUAGES | {"dart", "swift"}
+CALL_SHADOW_LANGUAGES = frozenset({"dart", "swift"})
 
 # Kotlin properties that hold a function: `onClick: () -> Unit`,
 # `r: Call.() -> T`, `val f = { .. }`. Ceiling: a class type with
@@ -790,8 +700,6 @@ def scan_call_shadows(text: str, language: str) -> tuple[tuple[int, str], ...]:
 
     Everything ``scan_bindings`` reads; Swift and Dart add their declared parameters.
     """
-    if language in BINDING_LANGUAGES:
-        return scan_bindings(text, language)
     if language not in CALL_SHADOW_LANGUAGES:
         return ()
     cleaned = _without_comments(text, language)
@@ -819,63 +727,6 @@ def dart_named_constructors(body: str, class_name: str) -> frozenset[str]:
     return frozenset(declared.findall(_without_comments(body, "dart")))
 
 
-# What a scope binds beyond its positional bindings. A TypeScript/JavaScript
-# ``function`` declaration is hoisted, so it binds from the top of its scope
-# whatever its line.
-_HOISTED = {"typescript": re.compile(r"(?<![\w$.])function\*?\s+(?P<name>[A-Za-z_$][\w$]*)")}
-
-
-class ScopeMarks(NamedTuple):
-    """The names a scope hoists, in line order.
-
-    A hoisted entry is ``(line, name, brace depth)``: a declaration hoists
-    only into the function whose body holds it directly, one brace below the
-    line that function starts on (``line_depths``, indexed by line). A block
-    declaration is block-scoped in a module, so it hoists nowhere.
-    """
-
-    hoisted: tuple[tuple[int, str, int], ...]
-    line_depths: tuple[int, ...]
-
-
-def _brace_depths(cleaned: str) -> tuple[list[int], list[int]]:
-    """Brace depth at every offset of *cleaned*, and at each line's first character."""
-    at: list[int] = []
-    lines = [0]
-    depth = 0
-    seen_code = False
-    for ch in cleaned:
-        at.append(depth)
-        if ch == "\n":
-            lines.append(depth)
-            seen_code = False
-            continue
-        if not seen_code and not ch.isspace():
-            lines[-1] = depth
-            seen_code = True
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth = max(depth - 1, 0)
-    return at, lines
-
-
-def scan_scope_marks(text: str, language: str) -> ScopeMarks:
-    """The hoisted names *text* declares."""
-    language = _BINDING_SCAN_AS.get(language, language)
-    hoisted = _HOISTED.get(language)
-    if hoisted is None:
-        return ScopeMarks((), ())
-    cleaned = _without_comments(text, language)
-    starts = [0, *(newline.end() for newline in _NEWLINE.finditer(cleaned))]
-    at, line_depths = _brace_depths(cleaned)
-    found = {
-        (bisect_right(starts, match.start("name")), match.group("name"), at[match.start()])
-        for match in hoisted.finditer(cleaned)
-    }
-    return ScopeMarks(tuple(sorted(found)), (0, *line_depths))
-
-
 def names_in_span(
     bindings: tuple[tuple[int, str], ...],
     start_line: int,
@@ -895,7 +746,6 @@ _LANGUAGE_BLOCK_COMMENTS: dict[str, re.Pattern[str]] = {
     # `{ ... }` and `(* ... *)`, compiler directives included: prose in either
     # writes `Name: Type` as often as code does.
     "pascal": re.compile(r"\{[^}]*\}|\(\*.*?\*\)", re.DOTALL),
-    "typescript": _BLOCK_COMMENT,
 }
 
 _LANGUAGE_COMMENTS: dict[str, re.Pattern[str]] = {
@@ -908,7 +758,6 @@ _LANGUAGE_COMMENTS: dict[str, re.Pattern[str]] = {
     "kotlin": _LINE_COMMENT,
     "pascal": _LINE_COMMENT,
     "swift": _LINE_COMMENT,
-    "typescript": _LINE_COMMENT,
 }
 
 # Mask Pascal comments and strings together so quotes inside comments stay inert.
@@ -966,7 +815,6 @@ _LANGUAGE_FIELD_CLOSERS: dict[str, frozenset[str]] = {
     "csharp": frozenset({";", "=", "{"}),
     "kotlin": frozenset({"=", "\n", ",", ")"}),
     "swift": frozenset({"=", "\n", "{"}),
-    "typescript": frozenset({";", "=", "\n"}),
 }
 
 
@@ -1103,71 +951,6 @@ def _in_type_body(cleaned: str, type_header: re.Pattern[str]) -> Callable[[int],
 
 
 # Only complete, single-line strings mask parentheses; unmatched regex quotes do not.
-_TS_PARENTHESIS = re.compile(r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`|[()]''')
-_TS_TYPE_HEADER = re.compile(
-    r"(?:\binterface\s+[A-Za-z_$][\w$]*|\btype\s+[A-Za-z_$][\w$]*[^=]*=|(?:<|\bas)\s*$)"
-)
-_TS_ANNOTATION_HEADER = re.compile(r"(?:[A-Za-z_$][\w$]*\??|\))\s*:\s*$")
-_TS_NON_ANNOTATION = re.compile(
-    r"(?:\bcase\b|\bdefault\s*:|(?:^|[;{}])\s*[A-Za-z_$][\w$]*\s*:)", re.MULTILINE
-)
-
-
-def _inside_ts_type(cleaned: str) -> Callable[[int], bool]:
-    """Is an offset of *cleaned* inside a TypeScript interface, type alias, or type literal?
-
-    Interface, type alias, and inline object-type bodies declare type-level
-    property signatures rather than runtime variables or class fields. Any
-    brace opened by an interface, a type alias, or directly after a type
-    annotation (and any brace nested inside one) is a type construct.
-    """
-    offsets: list[int] = []
-    innermost: list[bool] = []
-    stack: list[tuple[bool, int]] = []
-    paren_offsets: list[int] = []
-    paren_depths: list[int] = []
-    parentheses = 0
-    for match in _TS_PARENTHESIS.finditer(cleaned):
-        token = match.group()
-        if token not in ("(", ")"):
-            continue
-        parentheses += 1 if token == "(" else -1
-        paren_offsets.append(match.start())
-        paren_depths.append(parentheses)
-
-    segment_start = 0
-    for match in _BRACE.finditer(cleaned):
-        offset, char = match.start(), match.group()
-        index = bisect_left(paren_offsets, offset) - 1
-        parentheses = paren_depths[index] if index >= 0 else 0
-        if char == "{":
-            segment = cleaned[segment_start : offset]
-            annotation = _TS_ANNOTATION_HEADER.search(segment)
-            # Only a parameter separator can make a line-start name an annotation.
-            is_type = bool(_TS_TYPE_HEADER.search(segment)) or (
-                annotation is not None
-                and (
-                    not _TS_NON_ANNOTATION.search(segment)
-                    or (
-                        parentheses > (stack[-1][1] if stack else 0)
-                        and segment[: annotation.start()].rstrip().endswith(("(", ","))
-                    )
-                )
-            )
-            stack.append((is_type or (bool(stack) and stack[-1][0]), parentheses))
-        elif char == "}" and stack:
-            stack.pop()
-        segment_start = offset + 1
-        offsets.append(offset)
-        innermost.append(stack[-1][0] if stack else False)
-
-    def inside(offset: int) -> bool:
-        index = bisect_left(offsets, offset) - 1
-        return index >= 0 and innermost[index]
-
-    return inside
-
-
 def _declaration_text(text: str, language: str) -> str:
     """*text* as declarations are read from it: Java with its strings blanked too.
 
@@ -1222,13 +1005,10 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
     resolved: dict[str, tuple[str | None, bool]] = {}
     found: list[Declaration] = []
     inside = _inside_parentheses(cleaned) if language in _PARAMETERS_AT_CLASS_SCOPE else None
-    inside_type = _inside_ts_type(cleaned) if language == "typescript" else None
     type_header = _TYPE_HEADERS.get(language)
     in_type_body = _in_type_body(cleaned, type_header) if type_header else None
     for pattern in patterns:
         for match in pattern.finditer(cleaned):
-            if inside_type is not None and inside_type(match.start()):
-                continue
             keeps = _MATCH_CHECKS.get(pattern)
             if keeps is not None and not keeps(cleaned, match):
                 continue
@@ -1719,18 +1499,11 @@ def types_in_span(
 def bound_types(
     declarations: Iterable[Declaration],
     bindings: Iterable[tuple[int, str]],
-    language: str,
-    *,
-    rebinding_refuses: bool = False,
 ) -> dict[str, str | None]:
-    """``{name: type}`` for one scope, read against every name it binds.
+    """``{name: type}`` for module scope, read against every name it binds.
 
-    In TypeScript a declaration must itself be a binding (``const``, ``let``,
-    a parameter, an assignment), which keeps an object literal's
-    ``key: Value`` from declaring ``key``. Under *rebinding_refuses* a name the
-    scope also binds untyped on another line maps to ``None``: asked of module
-    scope, where the rebinding can run anywhere before the call. A body keeps
-    its first reading, as ``types_in_span`` does.
+    A name the scope also binds untyped on another line maps to ``None``: the
+    rebinding can run anywhere before the call.
     """
     bound = set(bindings)
     types: dict[str, str | None] = {}
@@ -1738,12 +1511,9 @@ def bound_types(
     for declaration in declarations:
         if declaration.member:
             continue
-        spot = (declaration.line, declaration.name)
-        if language == "typescript" and spot not in bound:
-            continue
         _record(types, declaration)
-        typed.add(spot)
-    for spot in bound - typed if rebinding_refuses else ():
+        typed.add((declaration.line, declaration.name))
+    for spot in bound - typed:
         if spot[1] in types:
             types[spot[1]] = None
     return types

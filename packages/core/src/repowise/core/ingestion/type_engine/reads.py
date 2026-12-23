@@ -14,10 +14,12 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("ns", name)``                   whether that namespace exists
 ``("project", home)``              the projects that project references
 ``("export", path, name)``         what that file declares as *name* outside any type
+``("exporting", name)``             the files that declare that name outside any type
 ``("alias", path, name)``          what an alias of the file stands for, an answer
 ``("bases", type key)``            the type's written bases, and the answer made of them
 ``("bounds", owner, name)``        the bounds of one of its type parameters
 ``("member", type key, name)``     the members of that name the type itself declares
+``("names", type key)``             the names of all members the type itself declares
 ``("declaring", name)``             the types of the repo that declare a member of that name
 ``("callable", name)``              whether the repo has a function or type of that name
 ``("sig", member id)``             a member's resolved signature, an answer
@@ -27,6 +29,7 @@ a reader like a file: whoever is served from the cache logs the answer's own key
 ``("members", type, name)``        the members of a type and its ancestors, an answer
 ``("ext", name)``                  the extension members of that name
 ``("import", path, module)``       where that import of the file leads
+``("imports", path)``              where any import of the file leads
 ``("file", path)``                 whether the repo has that file, or a folder (``a/b/``)
 ``("file", "*/" + tail)``          the files whose path ends so
 ``("loader", member id)``          how a function loads by name what it gives, an answer
@@ -84,9 +87,9 @@ class ReadLog:
                     pending.append(reader)
         return files
 
-    def leaves(self, file: str) -> frozenset[Key]:
-        """The declarations the answers of *file* rest on, through every cached answer.
-        The library's own are left out: they only change with the engine."""
+    def leaves(self, file: str) -> tuple[Key, ...]:
+        """The declarations the answers of *file* rest on, each once, through every cached
+        answer. The library's own are left out: they only change with the engine."""
         # Answers can need each other in a circle, so each file follows them afresh.
         seen: set[Key] = set()
         found: list[Key] = []
@@ -100,7 +103,7 @@ class ReadLog:
                     pending.append(key)
                 elif not str(key[1]).startswith(LIBRARY):
                     found.append(key)
-        return frozenset(found)
+        return tuple(found)
 
 
 class NoLog(ReadLog):

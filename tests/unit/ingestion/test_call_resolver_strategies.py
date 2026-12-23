@@ -114,13 +114,13 @@ class TestUnpinnedStrategies:
         parsed = _parse_all(
             tmp_path,
             {
-                "lib.js": ("javascript", "function only_one_of_these() { return 1; }\n"),
-                "caller.js": ("javascript", "function run() { return only_one_of_these(); }\n"),
+                "lib.rb": ("ruby", "def only_one_of_these\n  1\nend\n"),
+                "caller.rb": ("ruby", "def run\n  only_one_of_these()\nend\n"),
             },
         )
         assert (
-            "caller.js::run",
-            "lib.js::only_one_of_these",
+            "caller.rb::run",
+            "lib.rb::only_one_of_these",
             0.50,
             "global_unique",
         ) in _edges(parsed, tmp_path)
@@ -3049,9 +3049,6 @@ _JS_TS = [("javascript", "js"), ("typescript", "ts")]
 
 class TestJsBareCallSkipsClassMembers:
     """A JS/TS bare ``foo()`` never names a class method: that needs ``this.``.
-
-    ``_file_symbols`` is flat and holds class members, so Tier 1 used to bind a
-    bare call to a same-named method ahead of the import tier.
     """
 
     @pytest.mark.parametrize(("lang", "ext"), _JS_TS)
@@ -3079,13 +3076,12 @@ class TestJsBareCallSkipsClassMembers:
             for src, callee, _, origin in _edges(parsed, tmp_path, {caller: {lib}, lib: set()})
             if src == f"{caller}::C::load"
         ]
-        assert edges == [(f"{lib}::getSettings", "import_scoped")]
+        assert edges == [(f"{lib}::getSettings", "type_engine")]
 
     @pytest.mark.parametrize(("lang", "ext"), _JS_TS)
     def test_a_method_alone_is_not_a_same_file_bare_call_target(
         self, tmp_path: Path, lang: str, ext: str
     ) -> None:
-        """Tier 1 declines; a later tier may still guess, but never as ``same_file``."""
         caller = f"b.{ext}"
         parsed = _parse_all(
             tmp_path,
@@ -3102,7 +3098,7 @@ class TestJsBareCallSkipsClassMembers:
         assert not [
             e
             for e in _edges(parsed, tmp_path)
-            if e[1] == f"{caller}::C::getSettings" and e[3] == "same_file"
+            if e[1] == f"{caller}::C::getSettings"
         ]
 
     @pytest.mark.parametrize(("lang", "ext"), _JS_TS)
@@ -3122,7 +3118,7 @@ class TestJsBareCallSkipsClassMembers:
                 ),
             },
         )
-        assert (f"{caller}::C::load", f"{caller}::helper", 0.95, "same_file") in _edges(
+        assert (f"{caller}::C::load", f"{caller}::helper", 0.93, "type_engine") in _edges(
             parsed, tmp_path
         )
 
@@ -3130,7 +3126,6 @@ class TestJsBareCallSkipsClassMembers:
     def test_a_top_level_function_beats_a_later_same_named_method(
         self, tmp_path: Path, lang: str, ext: str
     ) -> None:
-        """The flat index is last-wins; a bare call must still find the top level."""
         caller = f"b.{ext}"
         parsed = _parse_all(
             tmp_path,
@@ -3172,8 +3167,8 @@ class TestJsBareCallSkipsClassMembers:
         assert (
             f"{caller}::C::load",
             f"{caller}::C::getSettings",
-            0.95,
-            "self_scope",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path)
 
 

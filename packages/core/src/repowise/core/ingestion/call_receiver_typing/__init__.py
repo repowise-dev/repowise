@@ -9,11 +9,10 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, NamedTuple, TypeVar
+from typing import Any, TypeVar
 
 from ..lang_helpers.anonymous_classes import is_anonymous_member
 from ..languages.receiver_types import (
-    BINDING_LANGUAGES,
     CALL_SHADOW_LANGUAGES,
     CALL_TYPED_LANGUAGES,
     EXTERNAL_TYPE_LANGUAGES,
@@ -24,7 +23,6 @@ from ..languages.receiver_types import (
     DartCallback,
     Declaration,
     RangeScan,
-    ScopeMarks,
     bound_types,
     external_type_name,
     go_named_container,
@@ -37,15 +35,12 @@ from ..languages.receiver_types import (
     scan_call_assignments,
     scan_call_shadows,
     scan_declarations,
-    scan_scope_marks,
     types_by_class,
     types_in_span,
     unwrapped_names_in_span,
 )
 from ..models import (
-    JSX_GRAMMARS,
     CallSite,
-    NamedBinding,
     ParsedFile,
     Symbol,
 )
@@ -88,6 +83,7 @@ from .php import PhpTypes
 from .python import PythonTypes
 from .ranges import RangeVariableTypes, _is_its_own_container  # noqa: F401
 from .rust_scope import RustScopes
+from .typescript import TypeScriptTypes
 
 # Languages whose extensions the extension index holds, keyed on the type extended.
 # Pascal's are ``class``/``record helper for T`` methods.
@@ -110,11 +106,9 @@ _NOT_A_TYPE = frozenset(
 
 # Languages whose grammar mints ``a.b.c.m()`` with the dotted path as its
 # receiver, every segment after the head a field. Each maps to the name that
-# means the caller's own instance; TypeScript's ``self`` is a global, not
-# ``this``. Go has no such name: its receiver is a parameter, typed from the
+# means the caller's own instance. Go has no such name: its receiver is a parameter, typed from the
 # body, and a ``pkg.Var`` head types nothing, so it cannot pass for ``s.field``.
 _CHAIN_SELF: dict[str, str | None] = {
-    "typescript": "this",
     "go": None,
     "dart": "this",
     "java": "this",
@@ -137,11 +131,8 @@ def _awaited_type(raw: str, language: str | None) -> str:
 _T = TypeVar("_T", bound=tuple)
 
 
-class _Scope(NamedTuple):
-    """What one symbol's span binds."""
-
-    first_bound: dict[str, int]  # name -> first line a positional binding binds it
-    hoisted: frozenset[str]
+#: What one symbol's span binds: each name to the first line that binds it.
+_Scope = dict[str, int]
 
 
 def _in_lines(pairs: tuple[_T, ...], start: int, end: int) -> tuple[_T, ...]:
@@ -150,26 +141,12 @@ def _in_lines(pairs: tuple[_T, ...], start: int, end: int) -> tuple[_T, ...]:
     return pairs[lo : bisect_right(pairs, end, lo=lo, key=lambda pair: pair[0])]
 
 
-def _scope_of(symbol: Symbol, bindings: tuple[tuple[int, str], ...], marks: ScopeMarks) -> _Scope:
-    start, end, own = symbol.start_line, symbol.end_line, symbol.name
-    first_bound: dict[str, int] = {}
-    for line, name in _in_lines(bindings, start, end):
-        if name != own:
+def _scope_of(symbol: Symbol, bindings: tuple[tuple[int, str], ...]) -> _Scope:
+    first_bound: _Scope = {}
+    for line, name in _in_lines(bindings, symbol.start_line, symbol.end_line):
+        if name != symbol.name:
             first_bound.setdefault(name, line)
-    return _Scope(
-        first_bound,
-        frozenset(
-            name
-            for _, name, depth in _in_lines(marks.hoisted, start, end)
-            if name != own and depth == _body_depth(marks, start)
-        ),
-    )
-
-
-def _body_depth(marks: ScopeMarks, start_line: int) -> int:
-    """The brace depth of the statements directly in the body opening on *start_line*."""
-    depths = marks.line_depths
-    return (depths[start_line] if start_line < len(depths) else 0) + 1
+    return first_bound
 
 
 def _admits(symbol: Symbol, argument_count: int | None) -> bool:
@@ -280,6 +257,7 @@ class ReceiverTypingMixin(
     GDScriptTypes,
     PhpTypes,
     KotlinTypes,
+    TypeScriptTypes,
     GoReturnTypes,
     RustScopes,
     RangeVariableTypes,
@@ -722,8 +700,7 @@ class ReceiverTypingMixin(
                 return found
         if builtin_local:
             return declared, "body", file_path
-        type_name = self._module_receiver_type(file_path, caller_id, language, receiver_name)
-        return type_name, "body", file_path
+        return None, "body", file_path
 
     def _field_type(
         self, file_path: str, caller_id: str, language: str, name: str, builtin_local: bool
@@ -826,35 +803,14 @@ class ReceiverTypingMixin(
         _store_capped(self._declared_names, key, found, _BODY_TYPE_CACHE_ENTRIES)
         return found
 
-    def _module_receiver_type(
-        self,
-        file_path: str,
-        caller_id: str,
-        language: str,
-        receiver_name: str,
-    ) -> str | None:
-        """The type a module-scope declaration gives *receiver_name*, if unshadowed.
-
-        Asked only where a binding scan can prove the name is not a local:
-        every function enclosing the caller is checked, since a closure's
-        parameter shadows the module name just as the caller's own does.
-        """
-        if language not in BINDING_LANGUAGES:
-            return None
-        type_name = self._module_types_in(file_path, language).get(receiver_name)
-        if type_name is None or self._binds_locally(file_path, caller_id, language, receiver_name):
-            return None
-        return type_name
-
     def _shadowed_by_local(self, file_path: str, call: CallSite, caller_id: str) -> bool:
         """Is a bare call's name a parameter or local of the calling function?
 
         Then no module, import or repo-wide symbol of that name is the callee.
-        In the languages added for that question alone, a member call on its
-        bare fallback (`vm.onClick()`) is never the local.
+        A member call on its bare fallback (`vm.onClick()`) is never the local.
         """
         language = self._language_of(file_path) or ""
-        if call.receiver_name and language not in BINDING_LANGUAGES:
+        if call.receiver_name:
             return False
         return language in CALL_SHADOW_LANGUAGES and self._binds_locally(
             file_path, caller_id, language, call.target_name, call.line, call.start_byte or None
@@ -873,21 +829,12 @@ class ReceiverTypingMixin(
 
         Scopes are asked innermost first. When
         *through_line* is given only positional bindings at or before it count:
-        a callback's parameter further down cannot shadow a use above, while a
-        hoisted declaration binds its whole scope. *through_byte*, the use's
-        offset, applies the same rule within that line: in ``make({ id }, ({ id
-        }) => ...)`` the parameter is written after the first ``id`` and does
-        not hide it. When the scope first binds
-        *name* on the line an in-body import binds it (``const { f } =
-        require(...)``), *name* is the import's unless another binding of it,
-        at any other position from that line through *through_line*, shadows it.
+        a callback's parameter further down cannot shadow a use above.
+        *through_byte*, the use's offset, applies the same rule within that line:
+        a parameter written after the use does not hide it.
         """
-        binding = self._import_bindings.get(file_path, {}).get(name)
-        import_line = binding.line if binding is not None else None
         for scope in self._scope_chains(file_path, language).get(caller_id, ()):
-            if name in scope.hoisted:
-                return True
-            line = scope.first_bound.get(name)
+            line = scope.get(name)
             if line is None or (through_line is not None and line > through_line):
                 continue
             if (
@@ -896,9 +843,7 @@ class ReceiverTypingMixin(
                 and self._bound_only_after(file_path, language, name, line, through_byte)
             ):
                 continue
-            if binding is None or line != import_line or through_line is None:
-                return True
-            return self._rebinds_import(file_path, language, binding, through_line)
+            return True
         return False
 
     def _bound_only_after(
@@ -922,21 +867,6 @@ class ReceiverTypingMixin(
         ]
         return bool(columns) and min(columns) > use_column
 
-    def _rebinds_import(
-        self, file_path: str, language: str, binding: NamedBinding, through_line: int
-    ) -> bool:
-        """Is *binding*'s name bound anywhere but at the import itself, up to *through_line*?"""
-        line = binding.line or 0
-        line_text = self._text_of(file_path).split("\n", line)[line - 1]
-        positions = self._binding_positions_for(file_path, language)
-        for bound_line, column, bound in _in_lines(positions, line, through_line):
-            if bound != binding.local_name:
-                continue
-            # The scan counts characters, tree-sitter counts bytes.
-            if bound_line > line or len(line_text[:column].encode()) != binding.column:
-                return True
-        return False
-
     def _scope_chains(self, file_path: str, language: str) -> dict[str, tuple[_Scope, ...]]:
         """``{symbol_id: scopes}``, the symbol's own then each enclosing function's.
 
@@ -947,9 +877,7 @@ class ReceiverTypingMixin(
         if chains is not None:
             return chains
         parsed = self._parsed_files.get(file_path)
-        text = self._text_of(file_path)
-        bindings = self._call_shadows_for(file_path, language)
-        marks = scan_scope_marks(text, language)
+        bindings = scan_call_shadows(self._text_of(file_path), language)
         chains = {}
         open_functions: list[tuple[Symbol, _Scope]] = []
         symbols = sorted(
@@ -958,7 +886,7 @@ class ReceiverTypingMixin(
         for symbol in symbols:
             while open_functions and open_functions[-1][0].end_line < symbol.start_line:
                 open_functions.pop()
-            own = _scope_of(symbol, bindings, marks)
+            own = _scope_of(symbol, bindings)
             enclosing = tuple(
                 scope
                 for outer, scope in reversed(open_functions)
@@ -1521,13 +1449,6 @@ class ReceiverTypingMixin(
         declarations = self._declarations_for(file_path, language)
         if span is None:
             types = {}
-        elif language in BINDING_LANGUAGES:
-            start, end = span
-            types = bound_types(
-                (d for d in declarations if start <= d.line <= end),
-                (b for b in self._bindings_for(file_path, language) if start <= b[0] <= end),
-                language,
-            )
         else:
             types = types_in_span(declarations, *span)
             if language == "cpp" and None in types.values():
@@ -1773,8 +1694,6 @@ class ReceiverTypingMixin(
                 if at_module_scope(d.line, d.name)
             ),
             (b for b in self._bindings_for(file_path, language) if at_module_scope(*b)),
-            language,
-            rebinding_refuses=True,
         )
         _store_capped(self._module_types, file_path, types, _SOURCE_CACHE_FILES)
         return types
@@ -1863,26 +1782,11 @@ class ReceiverTypingMixin(
             _store_capped(self._bound_names, key, names, _BODY_TYPE_CACHE_ENTRIES)
         return names
 
-    def _call_shadows_for(self, file_path: str, language: str) -> tuple[tuple[int, str], ...]:
-        """The bindings that hide a bare call of their name, read off one file."""
-        if language in BINDING_LANGUAGES:
-            return self._bindings_for(file_path, language)
-        return scan_call_shadows(self._text_of(file_path), language)
-
-    def _read_as_jsx(self, file_path: str) -> bool:
-        """Whether the parser read the file with a grammar that holds JSX
-        (``ParsedFile.grammar_tag``). A file the parser did not read with a grammar is read as
-        holding no JSX."""
-        parsed = self._parsed_files.get(file_path)
-        return parsed is not None and parsed.grammar_tag in JSX_GRAMMARS
-
     def _bindings_for(self, file_path: str, language: str) -> tuple[tuple[int, str], ...]:
         """Every name one file binds, scanned once however many bodies ask."""
         found = self._bindings.get(file_path)
         if found is None:
-            found = scan_bindings(
-                self._text_of(file_path), language, jsx=self._read_as_jsx(file_path)
-            )
+            found = scan_bindings(self._text_of(file_path), language)
             _store_capped(self._bindings, file_path, found, _SOURCE_CACHE_FILES)
         return found
 
@@ -1892,9 +1796,7 @@ class ReceiverTypingMixin(
         """``_bindings_for`` with columns, scanned only for files that ask."""
         found = self._binding_positions.get(file_path)
         if found is None:
-            found = scan_binding_positions(
-                self._text_of(file_path), language, jsx=self._read_as_jsx(file_path)
-            )
+            found = scan_binding_positions(self._text_of(file_path), language)
             _store_capped(self._binding_positions, file_path, found, _SOURCE_CACHE_FILES)
         return found
 

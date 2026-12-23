@@ -31,14 +31,19 @@ _REACH_CHECKED = {"imports", "move_file"}
 #: Declaration changes the planner does not see, because no resolver reads them
 #: across files. One that starts to must also make the planner see it.
 _UNREAD = {
-    "javascript": {"field_type"},
     "c": {"return_type", "initialiser"},
     "cpp": {"initialiser"},
 }
 
 #: Languages whose engine reads what a function without a written return gives back
 #: from its body, for every file that calls it.
-_TYPED_FROM_BODIES = {"kotlin": {"body"}, "php": {"body"}, "python": {"body"}}
+_TYPED_FROM_BODIES = {
+    "kotlin": {"body"},
+    "php": {"body"},
+    "python": {"body"},
+    "typescript": {"body"},
+    "javascript": {"body"},
+}
 
 
 @pytest.fixture(autouse=True)

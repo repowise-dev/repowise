@@ -126,9 +126,9 @@ void handle(UserRepo repo) {     // parameter declares the type
 
 A typed origin shares its untyped twin's confidence, because the inferred
 type had to declare the method before any edge was emitted. Declaration
-scanning covers Java, Go, Swift, TypeScript and C++.
-C#, Python, PHP, GDScript, Rust and Kotlin calls, extension functions included, are answered by
-the type engine (`type_engine`), which types the whole expression. Other languages use the base
+scanning covers Java, Go, Swift and C++.
+C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript and JavaScript calls, extension functions
+included, are answered by the type engine (`type_engine`), which types the whole expression. Other languages use the base
 origins, and every edge names which one it used.
 
 ### Edge types
