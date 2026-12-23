@@ -176,11 +176,11 @@ class DefinitionReader(BodyReader):
         self._class(node, name)
         return ("new", ("class", ("own", name)), given)
 
-    def called(self, call: Any, name: str, at: int, line: int, owner: Any) -> None:
+    def called(self, call: Any, name: str, at: int, line: int, owner: str | None) -> None:
         file, written = self.file, call.children[-1]
         receiver = None
         if owner is not None:
-            receiver = text(owner).strip().lstrip("$")
+            receiver = owner.strip().lstrip("$")
             if receiver in ("self", "static"):
                 receiver = "this"
         file.calls[at] = CallSite(

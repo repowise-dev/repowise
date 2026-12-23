@@ -253,6 +253,8 @@ class PhpReader(Definitions):
     def _member(self, held: Type, name: str, receiver: Type = None) -> Type:
         """The values the member *name* may be: functions as themselves, anything else as
         what it holds."""
+        if held is not None and (held[0] == "c" or is_static(held)):
+            return self._one(held, name, receiver or held)
         on = self._on(held)
         if on is None:
             return None

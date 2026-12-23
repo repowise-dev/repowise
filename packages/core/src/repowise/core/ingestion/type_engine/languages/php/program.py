@@ -7,7 +7,7 @@ expression in the header of its file, evaluated once, on the first question.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from functools import cached_property
+from functools import cache, cached_property
 from typing import Any, NamedTuple
 
 from ...definitions import NEVER, arms, join
@@ -62,7 +62,7 @@ class Program:
     ) -> None:
         self.index = index
         #: Whether the file of that path is production code.
-        self._shipped = shipped
+        self._shipped = cache(shipped)
         #: What files of the repo declare that could not be read, by simple name.
         self._unread = unread
         #: The value of an expression in the header, read where the member stands.
@@ -85,15 +85,15 @@ class Program:
     ) -> Any:
         """The one of those *declared* in *space* that code at *at* means: that of its own
         file, else the only one that is production code. A test may load a stand-in."""
-        shipped = [one for one in declared if self._shipped(home(one))]
-        in_test = at is not None and not self._shipped(at.path)
-        if len(declared) > 1:
-            own = [one for one in declared if at is not None and home(one) == at.path]
-            declared = own or (declared if in_test else shipped)
-        elif not space and at is not None and not in_test:
+        if len(declared) == 1:
+            (one,) = declared
             # What a test declares may stand in for a class or function of PHP itself.
-            declared = shipped
-        return declared[0] if len(declared) == 1 else None
+            sure = space or at is None or self._shipped(home(one)) or not self._shipped(at.path)
+            return one if sure else None
+        own = [one for one in declared if at is not None and home(one) == at.path]
+        if not own and (at is None or self._shipped(at.path)):
+            own = [one for one in declared if self._shipped(home(one))]
+        return own[0] if len(own) == 1 else None
 
     def named(self, full: str, args: tuple[Type, ...], at: Place | None = None) -> Type:
         """The class of that full name as code at *at* means it, None for several or one
@@ -462,6 +462,10 @@ class Program:
             return False
         if is_both(held):
             return any(self.reaches(one, name, exact) for one in held[2])
+        key = ("reaches", held, name, exact)
+        return self.index.answer(key, lambda: self._reaches(held, name, exact), False)
+
+    def _reaches(self, held: Any, name: str, exact: bool) -> bool:
         magic = self.find(held, "__callstatic()" if exact else "__call()")
         if isinstance(magic, Found) and not isinstance(self.find(held, name), Found):
             return True

@@ -14,6 +14,10 @@ _TOKEN = re.compile(
     r"\s*(?:(?P<name>\\?[A-Za-z_][\w]*(?:[\\-][A-Za-z_][\w]*)*)|(?P<var>\$\w+)"
     r"|(?P<text>'[^'\n]*'|\"[^\"\n]*\"|-?\d[\d_.]*)|(?P<sign>\.\.\.|::|\[\]|[|&?<>(){}\[\],:=*]))"
 )
+_NAME = r"\s*(\\?[A-Za-z_]\w*(?:[\\-][A-Za-z_]\w*)*)"
+#: One name as a type, as most tags have it, with its variable or in front of prose.
+_NAME_OF = re.compile(rf"{_NAME}\s+\$(\w+)")
+_NAME_ALONE = re.compile(rf"{_NAME}(?=\s*\Z|\s+[A-Za-z])")
 _TEMPLATES = frozenset({"template", "template-covariant", "template-contravariant"})
 _USED = _TEMPLATES | frozenset(
     [
@@ -134,19 +138,32 @@ def _is_small(ref: TRef) -> bool:
     return False
 
 
-def _param(made: Doc, body: str, names: Names) -> None:
+def _named(body: str, names: Names) -> tuple[str | None, TRef]:
+    """The variable *body* starts with a type for, and that type."""
+    plain = _NAME_OF.match(body)
+    if plain is not None:
+        return plain[2], names.type(plain[1])
     types = _Types(body, names)
     t = types.read()
-    name = types.variable()
+    return types.variable(), t
+
+
+def _param(made: Doc, body: str, names: Names) -> None:
+    name, t = _named(body, names)
     if name is not None:
         made.params[name] = t
 
 
 def _return(made: Doc, body: str, names: Names) -> None:
-    made.ret = _Types(body, names).read()
+    plain = _NAME_ALONE.match(body)
+    made.ret = names.type(plain[1]) if plain is not None else _Types(body, names).read()
 
 
 def _var(made: Doc, body: str, names: Names) -> None:
+    plain = _NAME_ALONE.match(body)
+    if plain is not None:
+        made.var[""] = names.type(plain[1])
+        return
     types = _Types(body, names)
     first = None if types.value == "$this" else types.variable()
     t = types.read()
@@ -154,9 +171,7 @@ def _var(made: Doc, body: str, names: Names) -> None:
 
 
 def _property(made: Doc, body: str, names: Names) -> None:
-    types = _Types(body, names)
-    t = types.read()
-    name = types.variable()
+    name, t = _named(body, names)
     if name is not None:
         made.properties[name] = t
 

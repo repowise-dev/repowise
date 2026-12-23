@@ -43,6 +43,8 @@ _CLASS_TEXT = re.compile(r"\\{0,2}(?:[A-Z]\w*\\{1,2})+[A-Z]\w*")
 #: Functions whose calls are no edges and are not looked up.
 _BUILTINS = get_builtin_calls("php")
 _LOGICAL = frozenset({"&&", "and", "||", "or"})
+#: What every test has in it that says which class something is.
+_TELLS = re.compile(rb"instanceof|is_a|is_subclass_of|get_class|::\s*class", re.IGNORECASE)
 #: Operators that say something of their operands, or run only one of them.
 _TESTING = _LOGICAL | {"instanceof", "??"}
 #: After this many calls in a row, what they give is a definition of its own.
@@ -52,7 +54,10 @@ _MAX_SHAPE = 24
 
 
 def text(node: Any) -> str:
-    return str(node.text.decode("utf-8", "replace")) if node is not None else ""
+    if node is None:
+        return ""
+    written: str = node.text.decode("utf-8", "replace")
+    return written
 
 
 def named(node: Any) -> list[Any]:
@@ -267,8 +272,8 @@ class ExpressionReader:
     def anonymous_class(self, node: Any) -> Expr:
         raise NotImplementedError
 
-    def called(self, call: Any, name: str, at: int, line: int, owner: Any) -> None:
-        """A call was read: of *name*, which stands at byte *at*."""
+    def called(self, call: Any, name: str, at: int, line: int, owner: str | None) -> None:
+        """A call was read: of *name*, which stands at byte *at*, on what *owner* writes."""
 
     def assigned_property(self, owner: Any, name: str, number: int) -> None:
         """An object's property was assigned."""
@@ -452,12 +457,13 @@ class ExpressionReader:
             if at.type in _METHODS or at.type == "scoped_call_expression":
                 owner, name = member(at)
                 if name.type == "name":
-                    self.site(at, name, None, owner)
+                    self.site(at, name, None, text(owner))
             elif at.type == "function_call_expression" and at.children[0].type in _CLASS_NAMES:
                 self.site(at, at.children[0], None)
 
-    def site(self, call: Any, name: Any, target: Expr, owner: Any = None) -> None:
-        """Keep the *call* written with *name*, of a member of *owner*, and what it runs."""
+    def site(self, call: Any, name: Any, target: Expr, owner: str | None = None) -> None:
+        """Keep the *call* written with *name*, of a member of what *owner* writes, and
+        what it runs."""
         last = named(name)[-1] if name.type in ("qualified_name", "relative_name") else name
         at = last.start_byte
         if at in self.unit.sites:
@@ -538,7 +544,10 @@ class ExpressionReader:
     def _read_array_creation_expression(self, node: Any) -> Expr:
         entries: list[tuple[Any, Expr]] = []
         spread = False
-        for item in named(node):
+        items = named(node)
+        # Where nobody is told the keys, those that are written out need no reading.
+        unread = ("string", "integer") if len(items) > _MAX_SHAPE else ()
+        for item in items:
             inner = named(item)
             if not inner:
                 continue
@@ -546,11 +555,15 @@ class ExpressionReader:
                 spread = True
                 entries.append((None, ("each", self.read(named(inner[0])[0]))))
             elif len(inner) == 2:
-                entries.append((self._keyed(inner[0]), self.read(inner[1])))
+                key = None if inner[0].type in unread else self._keyed(inner[0])
+                entries.append((key, self.read(inner[1])))
             else:
                 entries.append((None, self.read(inner[0])))
-        plain = all(key is None or (key[0] == "lit" and len(key) > 2) for key, _ in entries)
-        if plain and not spread and len(entries) <= _MAX_SHAPE:
+        if (
+            not spread
+            and len(items) <= _MAX_SHAPE
+            and all(key is None or (key[0] == "lit" and len(key) > 2) for key, _ in entries)
+        ):
             keys = tuple(str(i) if key is None else key[2] for i, (key, _) in enumerate(entries))
             return ("shape", keys, tuple(value for _, value in entries))
         return ("list", tuple(dict.fromkeys(value for _, value in entries)))
@@ -560,14 +573,16 @@ class ExpressionReader:
     def _read_function_call_expression(self, node: Any) -> Expr:
         callee, written = node.children[0], node.children[-1]
         if callee.type in ("name", "qualified_name", "relative_name"):
-            target: Expr = ("func", self.names.functions(text(callee)))
+            name = text(callee)
+            target: Expr = ("func", self.names.functions(name))
             self.site(node, callee, target)
-            if text(callee).lower().lstrip("\\") == "get_called_class":
+            plain = name.lower().lstrip("\\")
+            if plain == "get_called_class":
                 return ("classof", ("class", self.names.type("static")))
         else:
-            target = self.read(callee)
+            target, plain = self.read(callee), ""
         made = self._called(target, written)
-        if text(callee).lower().lstrip("\\") == "extract" and b"EXTR_SKIP" not in written.text:
+        if plain == "extract" and b"EXTR_SKIP" not in written.text:
             self.forget_variables()
         return made
 
@@ -599,13 +614,18 @@ class ExpressionReader:
 
     def _method_call(self, node: Any, name: Any, owner: Expr) -> Expr:
         target: Expr = None
+        on = text(node.children[0])
         if name.type == "name":
             target = ("method", owner, f"{text(name).lower()}()")
-            self.site(node, name, target, node.children[0])
+            self.site(node, name, target, on)
         else:
             self.read(name)
         made = self._called(target, node.children[-1])
-        self._run(node, name, target)
+        own = on.lower() in _OWN
+        if own and target is not None:
+            self.unit.runs.add(target[2])
+        if self.ends:
+            self._run(node, name, target, own)
         return made
 
     def _owns(self, node: Any) -> None:
@@ -615,17 +635,10 @@ class ExpressionReader:
         if node.type == "variable_name":
             self.unit.owners.add(text(node))
 
-    def _run(self, node: Any, name: Any, target: Expr) -> None:
-        """A method ran, which may have written what is known of its object."""
-        owner = node.children[0]
-        own = (
-            text(owner).lower() in _OWN if owner.type in ("variable_name", *_CLASS_NAMES) else False
-        )
-        if own and target is not None:
-            self.unit.runs.add(target[2])
-        if not self.ends:
-            return
-        root = "$this" if own else path_of(owner)
+    def _run(self, node: Any, name: Any, target: Expr, own: bool) -> None:
+        """A method ran, which may have written what is known of its object. *own*: the
+        object the code around belongs to."""
+        root = "$this" if own else path_of(node.children[0])
         roots = (f"{root}.", "self::.") if own else (f"{root}.",)
         this = f"{root}.{text(name)}()"
         for path in [n for n in self.state.names if n.startswith(roots)]:
@@ -669,13 +682,14 @@ class ExpressionReader:
                 inner = named(arg)
                 label = text(arg.child_by_field_name("name")) or None
             value = inner[-1]
-            if value.type == "variadic_unpacking":
+            kind = value.type
+            if kind == "variadic_unpacking":
                 read.append(("...", self.read(named(value)[0])))
-            elif value.type in ("anonymous_function", "arrow_function"):
+            elif kind in ("anonymous_function", "arrow_function"):
                 closures.append((len(read), value))
                 read.append((label, None))
             else:
-                if value.type == "variable_name" and target and target[0] in ("func", "method"):
+                if kind == "variable_name" and target and target[0] in ("func", "method"):
                     self._hand(value, target, len(read), label)
                 read.append((label, self.read(value)))
         plain = tuple(read)
@@ -969,7 +983,10 @@ class ExpressionReader:
 
     def assumed(self, test: Any) -> tuple[State, State]:
         """The states behind *test*, which was read here: where it came out true and where
-        it came out false. Both at once, so that a nested test is read once."""
+        it came out false. Both at once, so that a nested test is read once. The first may
+        be the state before it, which nobody asks for again."""
+        if _TELLS.search(test.text) is None:
+            return self.state, self.state.copy()
         while test.type == "parenthesized_expression" and named(test):
             test = named(test)[0]
         if test.type == "unary_op_expression" and test.children[0].type == "!":

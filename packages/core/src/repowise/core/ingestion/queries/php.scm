@@ -23,14 +23,9 @@
   name: (name) @symbol.name
 ) @symbol.def
 
+; A method without a visibility is public
 (method_declaration
-  (visibility_modifier) @symbol.modifiers
-  name: (name) @symbol.name
-  parameters: (formal_parameters) @symbol.params
-) @symbol.def
-
-; Fallback: methods without explicit visibility (defaults to public in PHP)
-(method_declaration
+  (visibility_modifier)? @symbol.modifiers
   name: (name) @symbol.name
   parameters: (formal_parameters) @symbol.params
 ) @symbol.def

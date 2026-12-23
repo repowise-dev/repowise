@@ -31,6 +31,13 @@ _ASSIGNMENTS = frozenset(
     {"assignment_expression", "reference_assignment_expression", "augmented_assignment_expression"}
 )
 _CALLS = frozenset({"function_call_expression", "member_call_expression", "scoped_call_expression"})
+#: Statements and expressions that bind or unbind a variable.
+_BINDING = _ASSIGNMENTS | {
+    "foreach_statement",
+    "catch_clause",
+    "unset_statement",
+    "global_declaration",
+}
 _LOOPS = frozenset({"foreach_statement", "for_statement", "while_statement", "do_statement"})
 #: Assertions of test and guard libraries: where the class and the value stand.
 _ASSERTIONS = {"assertinstanceof": (0, 1), "isinstanceof": (1, 0)}
@@ -177,11 +184,13 @@ class BodyReader(ExpressionReader):
         pending = [node]
         while pending:
             at = pending.pop()
-            if at.type in _FUNCTIONS or at.type in _CLASSES:
+            kind = at.type
+            if kind in _FUNCTIONS or kind in _CLASSES:
                 continue
-            for target in _targets(at):
-                found.update(_paths(target))
-            if at.type in _LOOPS and at is not node:
+            if kind in _BINDING:
+                for target in _targets(at):
+                    found.update(_paths(target))
+            if kind in _LOOPS and at is not node:
                 found |= self._bound_in(at)
             elif at.named_child_count:
                 pending += at.named_children
