@@ -865,6 +865,25 @@ async def test_a_write_keeps_the_other_repositorys_views(async_session, change) 
     assert "actions" not in await _kinds_of(async_session, second)
 
 
+@pytest.mark.parametrize(("confidence", "kept"), [(0.5, True), (0.6, False)])
+async def test_only_a_changed_value_drops_the_views(async_session, confidence, kept) -> None:
+    """An index run sets every repository's decision scores again, mostly to what they were."""
+    first, second = await _two_repositories(async_session)
+    record = DecisionRecord(repository_id=first, title="Use SQLite", confidence=0.5)
+    async_session.add(record)
+    await async_session.commit()
+    await write_read_snapshots(async_session, first)
+    await async_session.commit()
+    other = await _kinds_of(async_session, second)
+
+    await async_session.refresh(record)
+    record.confidence = confidence
+    assert record in async_session.dirty
+    await async_session.commit()
+    assert ("actions" in await _kinds_of(async_session, first)) is kept
+    assert await _kinds_of(async_session, second) == other
+
+
 async def test_a_write_that_names_no_repository_drops_every_view(async_session) -> None:
     first, second = await _two_repositories(async_session)
     await async_session.execute(update(GraphEdge).values(edge_type="calls"))
