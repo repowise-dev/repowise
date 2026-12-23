@@ -9,9 +9,11 @@
 ``("u", members)``                      a union: flat, sorted, at most :data:`MAX_UNION`
 ``("a", elem)``                         an array
 ``("t", elems, names)``                 a tuple; a name is None where the element has none
-``("f", params, ret, receiver, decl)``  a function value, *params* None where they are
-                                        not known. *receiver*: its first parameter
-                                        is one. *decl*: the function it came from, or None
+``("f", params, ret, receiver, decl)``  a function value. *params* None: nothing is known
+                                        of them, not even that any would do, so it fits
+                                        many and is never the certain choice. *receiver*:
+                                        its first parameter is one. *decl*: the function
+                                        it came from, or None
 ``("y", type)``                         the class object of *type*, a value like any other
 ``("b", id, receiver, gives)``          a declared function, read through *receiver*.
                                         *gives*: what a decorator made it return, or None
@@ -154,7 +156,9 @@ def erase(t: Type, owner: str) -> Type:
 
 def is_open(t: Type) -> bool:
     """Whether *t* or a part of it is unknown."""
-    return t is None or (not _is_fixed(t) and any(map(is_open, parts(t))))
+    if t is None or (t[0] == "f" and t[1] is None):
+        return True
+    return not _is_fixed(t) and any(map(is_open, parts(t)))
 
 
 def agrees(a: Type, b: Type) -> bool:
@@ -165,6 +169,9 @@ def agrees(a: Type, b: Type) -> bool:
         return False
     if a[0] in ("c", "o", "x") and a[1] != b[1]:
         return False
+    if a[0] == "f":
+        pairs = paired(a, b)
+        return pairs is not None and all(agrees(x, y) for x, y in (*pairs, (a[2], b[2])))
     left, right = tuple(parts(a)), tuple(parts(b))
     return len(left) == len(right) and all(map(agrees, left, right))
 

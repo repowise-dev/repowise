@@ -7,7 +7,7 @@ so where candidates differ there the choice is refused, not guessed.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Protocol
 
@@ -397,23 +397,37 @@ class Overloads:
     ) -> Score | None:
         if not group.hits:
             return Score(FREE, open=True)
+        fits = self._fitting(group, function, bound, infer)
+        first = next(fits, None)
+        if first is None:
+            return None
+        params, id_, gives = first
+        if function[1] is None and any(other[-1] != gives for other in fits):
+            # Any of them may be the one that is meant.
+            return Score(1, open=True)
+        if infer:
+            self._relate.unify(function[2], gives, own, bound)
+            for wanted, taken in zip(takes(function, len(params)), params, strict=True):
+                self._relate.unify(wanted, erase(taken, id_), own, bound)
+        return Score(1, gives, is_open(gives))
+
+    def _fitting(
+        self, group: Group, function: tuple[Any, ...], bound: Bindings, infer: bool
+    ) -> Iterator[tuple[list[Type], str, Type]]:
+        """The functions of *group* that go as *function*: what each takes, its id, and
+        what it gives."""
         returns, void = substitute(function[2], bound), self._lang.void
         for hit in group.hits:
             params = self._own_params(hit, group)
-            given = takes(function, len(params))
-            if not self._can_take(hit, params, [substitute(p, bound) for p in given]):
+            given = [substitute(p, bound) for p in takes(function, len(params))]
+            if not self._can_take(hit, params, given):
                 continue
             gives = substitute(self._index.open_return(hit.member), hit.bindings)
             if gives is not None and returns is not None and gives == void and returns != void:
                 continue
-            if infer:
-                self._relate.unify(function[2], gives, own, bound)
-                for wanted, taken in zip(given, params, strict=True):
-                    self._relate.unify(wanted, erase(taken, hit.member.id), own, bound)
-            elif returns != void and self._relate.converts(gives, returns) is None:
+            if not infer and returns != void and self._relate.converts(gives, returns) is None:
                 continue
-            return Score(1, gives, is_open(gives))
-        return None
+            yield params, hit.member.id, gives
 
     def _own_params(self, hit: Hit, group: Group) -> list[Type]:
         """The parameters of *hit* a caller of *group* passes something for."""

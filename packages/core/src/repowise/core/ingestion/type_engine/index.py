@@ -160,7 +160,8 @@ class Index:
     # -- Building ----------------------------------------------------------
 
     def add_file(self, path: str, header: Header, home: str) -> list[MemberInfo]:
-        """Every member the file declares, those with a body in source order."""
+        """Every member the file declares, those with a body in source order. All files go
+        in before the first question: the answers to it are kept."""
         #: By position in the header, where an alias has a place too.
         held: dict[int, tuple[TypeInfo, int]] = {}
         added: list[MemberInfo] = []
@@ -347,7 +348,9 @@ class Index:
         return self._answers.get(("target", info.key), compute, None)
 
     def derived(self, name: str) -> Sequence[TypeInfo]:
-        """The types with a base that has the :func:`head` *name*, as written."""
+        """The types with a base that has the :func:`head` *name*, as written. An ``alias``
+        is one file's name for its target and has no base. A language whose aliases are
+        declarations (Rust's ``type Short = Base``) lowers them as types with one."""
         self.log.ask(("derived", name))
         if self._derived is None:
             self._derived = self._by_head(lambda decl: decl.bases)
