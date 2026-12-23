@@ -638,23 +638,32 @@ topics.«used»get(); topics.own.«through»two();
     }  # fmt: skip
 
 
-def test_functions_inside_a_function_call_each_other(one) -> None:
+def test_a_function_with_callbacks_inside_is_found_by_its_own_name(one) -> None:
     found = one("""
 export function useStore() {
-  function first() { list.forEach((x) => { log(() => x); }); «later»second(); }
-  function second() { list.map((x) => x); }
-  const third = () => { list.map((x) => x); };
-  «one»first();
-  return { first, second, third };
+  function first() { list.forEach((x) => { log(() => x); }); }
+  const second = () => { list.map((x) => x); };
+  «inside»first();
+  return { first, second };
 }
-const { first, third } = useStore();
-«two»first();
-«three»third();
+const { first, second } = useStore();
+«declared»first();
+«kept»second();
 """)
     assert found == {
-        "later": "useStore.second", "one": "useStore.first",
-        "two": "useStore.first", "three": "useStore.third",
+        "inside": "useStore.first", "declared": "useStore.first", "kept": "useStore.second",
     }  # fmt: skip
+
+
+def test_a_function_inside_another_sees_the_ones_written_after_it(one) -> None:
+    found = one("""
+export function useStore() {
+  function first() { «later»second(); }
+  function second() { «earlier»first(); }
+  return { first, second };
+}
+""")
+    assert found == {"later": "useStore.second", "earlier": "useStore.first"}
 
 
 def test_modules_that_export_each_other_are_each_looked_through_once(many) -> None:
