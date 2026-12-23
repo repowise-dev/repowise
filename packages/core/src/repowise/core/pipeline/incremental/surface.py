@@ -93,6 +93,8 @@ class PatchPlan:
     ``retyped`` are the Go types an edit declared, dropped or embedded
     differently, with the types they embed: a chain through one spells only its
     fields, which the saved field records name.
+    ``widest_name`` is, for an edit that reaches too far, the name most of the
+    reached files spell; the reason never holds it, as it is the user's code.
     """
 
     eligible: bool
@@ -111,6 +113,7 @@ class PatchPlan:
     switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
     roots_changed: frozenset[str] = frozenset()
     retyped: frozenset[str] = frozenset()
+    widest_name: str | None = None
 
 
 def is_inert(parsed: Any) -> bool:

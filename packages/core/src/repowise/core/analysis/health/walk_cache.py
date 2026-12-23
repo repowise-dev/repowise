@@ -39,6 +39,7 @@ _CACHE_VERSION = 2
 #: relative to ``repowise/core``.
 WALK_INPUTS: tuple[str, ...] = (
     "analysis/health/complexity/*.py",
+    "analysis/health/duplication/limits.py",
     "analysis/health/duplication/tokenizer.py",
     "analysis/symbol_body.py",
     "analysis/health/dataflow/**/*.py",

@@ -132,12 +132,16 @@ def go_file_facts(text: str) -> GoFileFacts:
 
 
 def package_variable_types(text: str) -> dict[str, str | None]:
-    """``{package variable: what types it}``, ``None`` where no walk can follow it."""
+    """``{package variable: what types it}``, ``None`` where no walk can follow it.
+
+    Without ``_``, which declares nothing another line can read.
+    """
     if "var" not in text:
         return {}
     return {
         name: None if spec is None else ".".join(part for part in (spec.chain or spec.written) if part)
         for name, spec in go_file_facts(text).variables.items()
+        if name != "_"
     }
 
 

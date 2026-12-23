@@ -177,6 +177,14 @@ def is_header_declaration(path: str | None, kind: str | None, language: str | No
     )
 
 
+def _is_python_inner(kind: str | None, language: str | None, parent_name: str | None) -> bool:
+    """Whether a Python class or function sits inside another definition, or a
+    method belongs to a class that a function defines (``make::Store``)."""
+    if language != "python" or not parent_name:
+        return False
+    return kind in ("class", "function") or "::" in parent_name
+
+
 def symbol_rank_key(
     query: str,
     *,
@@ -185,6 +193,7 @@ def symbol_rank_key(
     kind: str | None,
     path: str | None,
     language: str | None = None,
+    parent_name: str | None = None,
     centrality: float = 0.0,
     by_origin: bool = True,
 ) -> tuple:
@@ -192,10 +201,12 @@ def symbol_rank_key(
 
     Exact case, then exact name (a ``Class.method`` query matches the tail of
     a module-prefixed qualified name), then production code over test,
-    docs-example and other origins (``code_origin``), then kind (class >
-    interface > function > method > variable), then a C/C++ definition over
-    its header declaration, then file centrality, then the shorter path. Shared by every surface that picks among same-named symbols,
-    so they agree on which one a name means. ``by_origin=False`` puts kind
+    docs-example and other origins (``code_origin``), then what a Python file
+    defines at its top level over what a function or class in it does, then kind
+    (class > interface > function > method > variable), then a C/C++ definition
+    over its header declaration, then file centrality, then the shorter path.
+    Shared by every surface that picks among same-named symbols, so they agree
+    on which one a name means. ``by_origin=False`` puts kind
     before origin, for a search whose query asks for tests.
     """
     match = _names_query(query, name, qualified_name)
@@ -205,6 +216,7 @@ def symbol_rank_key(
         match is not True,
         match is None,
         not_production and by_origin,
+        _is_python_inner(kind, language, parent_name),
         _KIND_RANK.get(kind or "", _OTHER_KIND_RANK),
         not_production,
         is_header_declaration(path, kind, language),
@@ -243,6 +255,7 @@ def order_candidates(
                 kind=r.kind,
                 path=r.file_path,
                 language=r.language,
+                parent_name=r.parent_name,
             )
             if query
             else ()

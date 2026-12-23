@@ -51,10 +51,16 @@ from ..extractors.imports.scala import _scala_imports
 from ..extractors.imports.ts_js import _cjs_imports, _is_dynamic_esm_import
 from ..extractors.visibility import ts_export_aliases
 from ..lang_helpers.preproc_twins import outside_dropped, without_inactive_arm_twins
+from ..lang_helpers.python import is_local_definition
 from ..language_configs import LANGUAGE_CONFIGS, LanguageConfig
 from ..models import FileInfo, Import, ParsedFile, Symbol, compute_content_hash
 from ..parser_helpers import _collect_error_nodes, _run_query
-from ..python_local_refs import local_refs_from_tree, parse_python_module
+from ..python_local_refs import (
+    LocalDefinition,
+    local_ref_key,
+    local_refs_from_tree,
+    parse_python_module,
+)
 from ..python_registrars import registering_functions
 from ..salesforce_soql import apex_schema_refs
 from ..sfc_source import component_call_sites, prepare_source, scan
@@ -448,12 +454,29 @@ def _python_module_facts(src: str, symbols: list[Symbol]) -> tuple[frozenset[str
     if tree is None:
         return frozenset(), frozenset()
     nested_classes = {
-        (s.parent_name, s.name) for s in symbols if s.kind == "class" and s.parent_name
+        (s.parent_name, s.name)
+        for s in symbols
+        if s.kind == "class" and s.parent_name and not is_local_definition(s)
     }
     return (
-        local_refs_from_tree(tree, top_level_names, nested_classes),
+        local_refs_from_tree(tree, top_level_names, nested_classes, _local_definitions(symbols)),
         registering_functions(tree),
     )
+
+
+def _local_definitions(symbols: list[Symbol]) -> list[LocalDefinition]:
+    """What the functions of a Python file define, methods of local classes aside."""
+    found: list[LocalDefinition] = []
+    scope = (0, 0)
+    for symbol in sorted(symbols, key=lambda s: (s.start_line, -s.end_line)):
+        lines = (symbol.start_line, symbol.end_line)
+        if not is_local_definition(symbol):
+            if symbol.kind in ("function", "method"):
+                scope = lines
+        elif symbol.kind != "method":
+            key = local_ref_key(symbol.parent_name, symbol.name)
+            found.append(LocalDefinition(key, symbol.name, lines, scope))
+    return found
 
 
 def parse_file(file_info: FileInfo, source: bytes, macro_facts: Any = _REPO_FACTS) -> ParsedFile:

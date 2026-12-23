@@ -2348,3 +2348,67 @@ def test_java_type_names_follow_an_edit_elsewhere(
     stored.update(patched.external_call_sites)
     assert stored == full
     assert lost not in {s.module for s in full.get(file, ())}
+
+
+_PY_RETURNS = {
+    "pkg/__init__.py": "",
+    "pkg/red.py": "def paint():\n    return 1\n",
+    "pkg/blue.py": "def paint():\n    return 2\n",
+    "pkg/make.py": (
+        "class Shape:\n"
+        "    @classmethod\n"
+        "    def create(cls):\n"
+        "        return cls()\n\n"
+        "    def draw(self):\n"
+        "        return 1\n\n\n"
+        "class Tile(Shape):\n"
+        "    @classmethod\n"
+        "    def create(cls):\n"
+        "        return 0\n\n"
+        "    def draw(self):\n"
+        "        return 2\n\n\n"
+        "def load():\n"
+        "    from pkg import red as found\n\n"
+        "    return found\n"
+    ),
+    "use.py": (
+        "from pkg.make import Shape, Tile, load\n\n\n"
+        "def shape():\n    made = Shape.create()\n    made.draw()\n\n\n"
+        "def tile():\n    made = Tile.create()\n    made.draw()\n\n\n"
+        "def paint_all():\n    load().paint()\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["edit", "undo"])
+@pytest.mark.parametrize(
+    "swaps",
+    [
+        (("return cls()", "return None"),),
+        (("return cls()", "cls = object\n        return cls()"),),
+        (("return cls()", "return 1"), ("return 0", "return cls()")),
+        (("import red as", "import blue as"),),
+        (("return found", "return None"),),
+        (("return found", "found = 3\n    return found"),),
+        (("def load():", "found = 3\n\n\ndef load():"),),
+    ],
+    ids=["cls", "cls_rebound", "cls_moved", "module", "module_gone", "rebound", "rebound_above"],
+)
+def test_a_python_body_that_types_another_files_call_re_resolves_it(
+    tmp_path: Path, swaps: tuple[tuple[str, str], ...], back: bool
+) -> None:
+    made = _PY_RETURNS["pkg/make.py"]
+    changed = made
+    for old, new in swaps:
+        changed = changed.replace(old, new)
+    before, after = (changed, made)[:: 1 if back else -1]
+    tree = tmp_path / "tree"
+    _write(tree, {**_PY_RETURNS, "pkg/make.py": before})
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    was = _edges(_full(tree, tmp_path / "before"))
+    _write(tree, {"pkg/make.py": after})
+
+    patched = _patched(tree, seed)
+
+    _assert_equals_full(tree, patched, tmp_path)
+    assert _edges(patched) != was
