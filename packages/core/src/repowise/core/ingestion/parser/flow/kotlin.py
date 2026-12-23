@@ -433,6 +433,7 @@ class KotlinFile:
         written = child(node, "function_value_parameters")
         chained, block = child(node, "constructor_delegation_call"), child(node, "block")
         base = held.decl.bases[0] if held.decl.bases else None
+        called = held.decl.name.partition("<")[0]
 
         def body(reader: KotlinBody) -> Expr:
             read = list(self._defaults(written, reader))
@@ -454,7 +455,7 @@ class KotlinFile:
             parameters(written),
             ret=UNIT,
             mods=_modifiers(node),
-            symbol_id=self.ids.at(node, held.decl.name.partition("<")[0]),
+            symbol_id=self.ids.at(node, called) or self.ids.at(node, f"`{called}`"),
             line=node.start_point[0] + 1,
         )
         self._keep(held, made, body)

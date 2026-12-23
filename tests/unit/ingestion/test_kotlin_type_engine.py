@@ -340,3 +340,11 @@ def test_a_mock_has_the_type_it_stands_for() -> None:
         "        every { repo.«1»find(any()) } returns 2\n    }\n}\n"
     )
     assert found == {"1": "Repo.find"}
+
+
+def test_a_constructor_of_a_class_named_in_backticks_has_its_symbol() -> None:
+    found = _one(
+        "class `-Reader` {\n    constructor(root: Int) {\n    }\n}\n"
+        "fun f() {\n    «1»`-Reader`(1)\n}\n"
+    )
+    assert "Reader" in found["1"]
