@@ -121,6 +121,11 @@ class StorageMigrationRegistry:
         """The registered revisions as text, the same whatever order plugins loaded in."""
         return ";".join(f"{m.namespace}:{m.revision}:{m.checksum}" for m in self.revisions())
 
+    @property
+    def has_pending(self) -> bool:
+        """Whether a store opened in this process still has a revision to apply."""
+        return bool(self._pending)
+
     async def behind(self, conn: AsyncConnection) -> bool:
         """Whether a revision changed after it applied, or is unapplied and not known pending."""
         if not self._revisions:
