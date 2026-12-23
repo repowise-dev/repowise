@@ -339,7 +339,14 @@ def _extract_symbols(
         symbols = _dedupe_pascal_interface_symbols(symbols, node_types)
 
     if language in _TS_JS_LANGUAGES:
+        owner_of = {id(symbols[index]): owner for index, owner in assigned_owners.items()}
         symbols, node_types = _drop_repeated_properties(symbols, node_types)
+        # Those dropped moved the ones after them.
+        assigned_owners = {
+            index: owner_of[id(symbol)]
+            for index, symbol in enumerate(symbols)
+            if id(symbol) in owner_of
+        }
         symbols, node_types = _settle_assigned_functions(
             symbols, node_types, assigned_owners, file_info.path
         )
