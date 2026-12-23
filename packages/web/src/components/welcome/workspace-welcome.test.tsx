@@ -178,29 +178,6 @@ describe("WorkspaceWelcomeDialog", () => {
     }
   });
 
-  it("keeps waiting when only a member it cannot show was called", async () => {
-    vi.useFakeTimers();
-    try {
-      mocks.getWorkspaceSetup.mockResolvedValue({
-        repos: [member("payments-api", null), { ...member("ledger-worker", null), status: "unavailable" as const }],
-        essentials_done: 0,
-        open: 0,
-      });
-      mocks.getWorkspaceFirstCalls.mockResolvedValue({ "ledger-worker": "2026-11-20T10:00:00Z" });
-      wrap(<WorkspaceWelcomeDialog open onOpenChange={vi.fn()} facts={FACTS} />);
-      fireEvent.click(screen.getByRole("button", { name: "Next: your agent" }));
-      for (const ms of [10, FIRST_CALL_POLL_MS + 50, FIRST_CALL_POLL_MS + 50]) {
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(ms);
-        });
-      }
-      expect(screen.getByText("Waiting for its first call")).toBeTruthy();
-      expect(mocks.getWorkspaceFirstCalls).toHaveBeenCalledTimes(3);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("shows a member that becomes readable during the wait", async () => {
     vi.useFakeTimers();
     try {
@@ -227,34 +204,25 @@ describe("WorkspaceWelcomeDialog", () => {
     }
   });
 
-  it("looks once more for the missing rows when another member's call ends the wait", async () => {
+  it("asks for the setup once more, not at every check, while a called member stays unreadable", async () => {
     vi.useFakeTimers();
     try {
-      const setup = (status: "available" | "unavailable") => ({
-        repos: [member("payments-api", null), { ...member("web-checkout", null), status }],
+      mocks.getWorkspaceSetup.mockResolvedValue({
+        repos: [member("payments-api", null), { ...member("web-checkout", null), status: "unavailable" as const }],
         essentials_done: 0,
         open: 0,
       });
-      mocks.getWorkspaceSetup.mockResolvedValue(setup("unavailable"));
-      render(
-        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 60_000 }}>
-          <WorkspaceWelcomeDialog open onOpenChange={vi.fn()} facts={FACTS} />
-        </SWRConfig>,
-      );
+      mocks.getWorkspaceFirstCalls.mockResolvedValue({ "web-checkout": "2026-11-20T10:00:00Z" });
+      wrap(<WorkspaceWelcomeDialog open onOpenChange={vi.fn()} facts={FACTS} />);
       fireEvent.click(screen.getByRole("button", { name: "Next: your agent" }));
-      const wait = (ms: number) =>
-        act(async () => {
-          await vi.advanceTimersByTimeAsync(ms);
+      for (let i = 0; i < 12; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(FIRST_CALL_POLL_MS);
         });
-      await wait(10);
-      expect(screen.queryByText("web-checkout")).toBeNull();
-      mocks.getWorkspaceSetup.mockResolvedValue(setup("available"));
-      mocks.getWorkspaceFirstCalls.mockResolvedValue({ "payments-api": "2026-11-20T10:00:00Z" });
-      await wait(FIRST_CALL_POLL_MS + 50);
-      await wait(50);
-      expect(screen.getByText("web-checkout")).toBeTruthy();
-      await wait(FIRST_CALL_POLL_MS * 10);
+      }
       expect(mocks.getWorkspaceSetup).toHaveBeenCalledTimes(2);
+      expect(mocks.getWorkspaceFirstCalls.mock.calls.length).toBeGreaterThanOrEqual(12);
+      expect(screen.getByText("Waiting for its first call")).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }

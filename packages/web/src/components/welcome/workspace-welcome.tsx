@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useSearchParams } from "next/navigation";
-import useSWR from "swr";
+import useSWR, { type SWRConfiguration } from "swr";
 import { useFormatter, useTranslations } from "next-intl";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@repowise-dev/ui/ui/dialog";
 import { seriesColor } from "@repowise-dev/ui/shared/series";
@@ -29,6 +29,7 @@ import {
   MomentBand,
   MomentLabel,
 } from "@/components/layout/moment-shell";
+import { nextAsk, withFirstCalls, type FirstCalls } from "./first-call-wait";
 import { FIRST_CALL_POLL_MS, SIZE, StepFooter, advancesOnEnter } from "./welcome-dialog";
 import { CopyQuestion, TIPS_AFTER_MS } from "./welcome-step-agent";
 
@@ -192,44 +193,37 @@ export function WorkspaceWelcomeDialog({
   );
 }
 
-/** The members' setup while the dialog is open; while `watching` (step 2),
- *  it checks for the first call until one lands on any member. The full setup
- *  reads every member's index, so it is asked again only while a member has no
- *  row to show, which may since have become readable. */
+const NO_CALLS: FirstCalls = {};
+
+// SWR stops an interval on an error, so a failed answer is asked for again.
+const FIRST_CALLS_SWR: SWRConfiguration<FirstCalls> = {
+  revalidateOnFocus: false,
+  dedupingInterval: 0,
+  onErrorRetry: (_error, _key, _config, ask, opts) => void setTimeout(() => void ask(opts), FIRST_CALL_POLL_MS),
+};
+
+/** The members' setup while the dialog is open; while `watching` (step 2), it
+ *  waits for the first call, asking what `nextAsk` says. */
 function useWorkspaceFirstCall(open: boolean, watching: boolean) {
-  const [polling, setPolling] = useState(false);
-  const [missing, setMissing] = useState(false);
-  const { data: loaded, mutate: rereadSetup } = useSWR(open ? ["workspace-setup", "welcome"] : null, () => getWorkspaceSetup(), {
+  const [waiting, setWaiting] = useState(false);
+  const reread = useRef(new Set<string>());
+  const { data: loaded, mutate: readSetup } = useSWR(open ? ["workspace-setup", "welcome"] : null, () => getWorkspaceSetup(), {
     revalidateOnFocus: false,
     shouldRetryOnError: false,
-    refreshInterval: polling && missing ? FIRST_CALL_POLL_MS : 0,
   });
-  // SWR stops an interval on an error, so a failed answer is asked for again.
-  const { data: calls } = useSWR(
-    open ? ["workspace-first-calls", "welcome"] : null,
-    getWorkspaceFirstCalls,
-    {
-      revalidateOnFocus: false,
-      dedupingInterval: 0,
-      refreshInterval: polling ? FIRST_CALL_POLL_MS : 0,
-      onErrorRetry: (_error, _key, _config, ask, opts) => void setTimeout(() => void ask(opts), FIRST_CALL_POLL_MS),
-    },
-  );
-  const setup = useMemo(
-    () =>
-      loaded && calls
-        ? { ...loaded, repos: loaded.repos.map((r) => (r.status === "available" ? { ...r, first_call_at: r.first_call_at ?? calls[r.alias] ?? null } : r)) }
-        : loaded,
-    [loaded, calls],
-  );
-  const firstCall = firstWorkspaceCall(setup);
+  const { data: calls = NO_CALLS } = useSWR(open ? ["workspace-first-calls", "welcome"] : null, getWorkspaceFirstCalls, {
+    ...FIRST_CALLS_SWR,
+    refreshInterval: waiting ? FIRST_CALL_POLL_MS : 0,
+  });
   useEffect(() => {
-    // The call that ends the wait: the rows still missing get one last look.
-    if (polling && missing && watching && firstCall) void rereadSetup();
-    setPolling(watching && Boolean(setup) && !firstCall);
-    setMissing(Boolean(setup?.repos.some((r) => r.status !== "available")));
-  }, [watching, setup, firstCall, polling, missing, rereadSetup]);
-  return { setup: setup ?? null, firstCall };
+    const next = watching ? nextAsk(loaded, calls, reread.current) : null;
+    setWaiting(next !== null);
+    if (next !== "setup") return;
+    Object.keys(calls).forEach((alias) => reread.current.add(alias));
+    void readSetup();
+  }, [watching, loaded, calls, readSetup]);
+  const setup = useMemo(() => (loaded ? withFirstCalls(loaded, calls) : null), [loaded, calls]);
+  return { setup, firstCall: firstWorkspaceCall(setup) };
 }
 
 /** A step's title and lede in the band. */
