@@ -1,8 +1,9 @@
 """How much of a language's call graph rests on a guess.
 
-One rule, read two ways: the MCP tools attach it beside an empty callers
-list (from stored edges), and dead code reads it off the in-memory graph
-before calling a finding deletion-ready.
+Dead code reads it off the in-memory graph before calling a finding
+deletion-ready, and counts the calls left :data:`UNDECIDED` too. The MCP tools
+attach it beside an empty callers list from the stored edges, where a call
+without an edge leaves no trace: their share holds the guessed edges alone.
 """
 
 from __future__ import annotations
