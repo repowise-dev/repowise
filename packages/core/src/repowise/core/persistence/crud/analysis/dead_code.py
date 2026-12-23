@@ -130,27 +130,6 @@ def _new_rows(findings: list[Any], repository_id: str, *, null_lines_as_zero: bo
     return rows
 
 
-async def save_dead_code_findings(
-    session: AsyncSession,
-    repository_id: str,
-    findings: list[dict],
-) -> None:
-    """Persist dead code findings, replacing any existing open findings for the repo."""
-    await session.execute(
-        delete(DeadCodeFinding).where(
-            DeadCodeFinding.repository_id == repository_id,
-            DeadCodeFinding.status == "open",
-        )
-    )
-
-    null_lines_as_zero = await _lines_column_rejects_null(session)
-    for i in range(0, len(findings), _BATCH_SIZE):
-        batch = findings[i : i + _BATCH_SIZE]
-        session.add_all(_new_rows(batch, repository_id, null_lines_as_zero=null_lines_as_zero))
-        await session.flush()
-    await stamp_analysis_ran(session, repository_id, "dead_code")
-
-
 def _finding_identity(finding: Any) -> tuple:
     """The (file, kind, symbol) triple that makes two findings the same finding.
 
@@ -196,8 +175,8 @@ async def replace_dead_code_findings(
     to ``status == "open"``, so a dismissed or resolved row survives it, and
     any incoming finding matching such a row by (file, kind, symbol) is
     dropped rather than re-inserted as a fresh ``open`` duplicate. Without
-    that second half a repo-wide write would re-open every dismissal on every
-    update, which the old change-scoped write only did for changed files.
+    that second half every repo-wide write, a full run included, would re-open
+    every dismissal.
 
     There is no unique constraint on that triple (and ``symbol_name`` is
     nullable, so one would not bite without a functional index), hence
