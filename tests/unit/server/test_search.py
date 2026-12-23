@@ -60,7 +60,7 @@ async def test_semantic_search_with_data(client: AsyncClient, app) -> None:
 @pytest.mark.asyncio
 async def test_fulltext_search(client: AsyncClient, app) -> None:
     # Index a page in FTS
-    await app.state.fts.index(
+    await app.state.fts.for_repository("repo1").index(
         "file_page:src/main.py",
         "main.py",
         "Entry point for the application with routing logic",
@@ -98,7 +98,7 @@ async def test_fulltext_search_returns_document_section_rows(client: AsyncClient
             model_name="markdown",
             provider_name="template",
         )
-    await app.state.fts.index(
+    await app.state.fts.for_repository(repo["id"]).index(
         "document_section:docs/billing.md#refunds",
         "Billing > Refunds",
         "Refunds are issued to the original card within ten business days.",

@@ -941,6 +941,11 @@ async def init_db(engine: AsyncEngine) -> None:
 
     # After the core schema, each revision in its own transaction.
     complete = await storage_migrations.apply_pending(engine)
+    if sqlite:
+        from repowise.core.persistence.search import upgrade_page_fts
+
+        # Before the stamp: a stamped store returns above and would keep the old index.
+        complete = await upgrade_page_fts(engine) and complete
     if sqlite and complete:
         async with engine.begin() as conn:
             # Last, so the cookie read covers every statement above.

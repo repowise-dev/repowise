@@ -245,11 +245,11 @@ async def _vector_ids(store_dir: _DoctorPath) -> tuple[set[str], str | None]:
         await vs.close()
 
 
-async def _fts_ids(engine) -> set[str]:
+async def _fts_ids(engine, repo_id: str) -> set[str]:
     from repowise.core.persistence import FullTextSearch
 
     try:
-        return await FullTextSearch(engine).list_indexed_ids()
+        return await FullTextSearch(engine, repository_id=repo_id).list_indexed_ids()
     except Exception:
         return set()
 
@@ -278,7 +278,7 @@ async def _reconcile(
 
     store_dir = repowise_dir / VECTORS_DIRNAME
     vs_ids, vs_error = await _vector_ids(store_dir)
-    fts_ids = await _fts_ids(engine)
+    fts_ids = await _fts_ids(engine, repo.id)
     await engine.dispose()
     store_present = _store_present(store_dir)
     vectors_expected = store_present or _real_embedder_configured(repo_path)

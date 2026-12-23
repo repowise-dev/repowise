@@ -65,7 +65,7 @@ async def _build(path: Path) -> None:
             )
         )
         await session.commit()
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=_REPO)
     await fts.ensure_index()
     await fts.index(
         "file_page:svc.py",
@@ -218,7 +218,7 @@ async def test_default_writable_store_is_unchanged(store_path: Path) -> None:
     try:
         assert not is_read_only(engine)
         await init_db(engine)
-        fts = FullTextSearch(engine)
+        fts = FullTextSearch(engine, repository_id=_REPO)
         await fts.ensure_index()
         await fts.index(
             "file_page:b.py",
