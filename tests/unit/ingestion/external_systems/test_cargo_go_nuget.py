@@ -102,6 +102,23 @@ def test_go_module_does_not_take_another_ecosystems_boundary(tmp_path):
     assert [(r.display_name, r.io_kind) for r in go.parse(p, tmp_path)] == [("Sh", None)]
 
 
+def test_go_module_is_not_network_for_an_npm_or_python_name(tmp_path):
+    p = _write(
+        tmp_path,
+        "go.mod",
+        """
+module x
+
+require (
+    github.com/example/ws/v2 v2.0.0
+    github.com/example/request v1.0.0
+    google.golang.org/grpc v1.66.0
+)
+""",
+    )
+    assert [r.io_kind for r in go.parse(p, tmp_path)] == [None, None, "network"]
+
+
 def test_go_drops_local_path_replacements(tmp_path):
     p = _write(
         tmp_path,
