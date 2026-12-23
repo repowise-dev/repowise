@@ -16,7 +16,7 @@ from repowise.core.analysis.dead_code.ran_veto import (
     withheld,
 )
 from repowise.core.analysis.dead_code.serving import serialize_finding
-from repowise.core.persistence.crud import save_dead_code_findings, withhold_ran_findings
+from repowise.core.persistence.crud import replace_dead_code_findings, withhold_ran_findings
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     EvidenceErrorGroup,
@@ -164,7 +164,7 @@ def _columns(row: DeadCodeFinding) -> tuple:
 
 async def test_a_function_on_a_production_error_stack_is_withheld(async_session):
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(
+    await replace_dead_code_findings(
         async_session, repo.id, [_finding("a.py", "used", 1), _finding("a.py", "other", 9)]
     )
     untouched = _columns((await _stored(async_session, repo.id))["a.py:other"])
@@ -200,7 +200,7 @@ async def test_a_function_on_a_production_error_stack_is_withheld(async_session)
 
 async def test_only_a_leading_profile_at_the_current_body_withholds(async_session):
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(
+    await replace_dead_code_findings(
         async_session,
         repo.id,
         [
@@ -245,7 +245,7 @@ async def test_only_a_leading_profile_at_the_current_body_withholds(async_sessio
 
 async def test_a_class_and_a_file_whose_method_ran_are_withheld(async_session):
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(
+    await replace_dead_code_findings(
         async_session,
         repo.id,
         [_finding("b.py", None, None, kind="unreachable_file"), _finding("b.py", "Box", 3)],
@@ -268,7 +268,7 @@ async def test_a_class_and_a_file_whose_method_ran_are_withheld(async_session):
 
 async def test_without_execution_evidence_rows_are_untouched(async_session):
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(async_session, repo.id, [_finding("a.py", "f", 1)])
+    await replace_dead_code_findings(async_session, repo.id, [_finding("a.py", "f", 1)])
     before = _columns((await _stored(async_session, repo.id))["a.py:f"])
     async_session.add_all(
         [
@@ -285,7 +285,7 @@ async def test_without_execution_evidence_rows_are_untouched(async_session):
 
 async def test_overloads_on_one_line_leave_the_finding_alone(async_session):
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(async_session, repo.id, [_finding("A.java", "f", 4)])
+    await replace_dead_code_findings(async_session, repo.id, [_finding("A.java", "f", 4)])
     before = _columns((await _stored(async_session, repo.id))["A.java:f"])
     async_session.add_all(
         [
@@ -304,7 +304,7 @@ async def test_a_profile_rebuild_applies_the_rule(async_session):
     from repowise.core.evidence.hotness import refresh_symbol_hotness
 
     repo = await insert_repo(async_session)
-    await save_dead_code_findings(async_session, repo.id, [_finding("a.py", "f", 1)])
+    await replace_dead_code_findings(async_session, repo.id, [_finding("a.py", "f", 1)])
     async_session.add_all(
         [
             _node(repo.id, "a.py::f", "a.py", "f", 1),
