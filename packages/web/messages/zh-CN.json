@@ -3443,6 +3443,14 @@
     "dataNone": "未找到。",
     "importsFrom": "从 {names} 导入软件包。",
     "importedBy": "它的软件包被 {names} 导入。",
+    "unmatchedReason": {
+      "no_provider": "{n, number} 个指向此处未找到的路由",
+      "external_host": "{n, number} 个指向第三方主机",
+      "internal_only": "{n, number} 个在自身服务内部",
+      "unlinked": "{n, number} 个的提供方未能关联",
+      "ambiguous_provider": "{n, number} 个指向由多个仓库提供的路由",
+      "other": "{n, number} 个因其他原因"
+    },
     "unmatchedCalls": "另有 {n, number} 个调用在此工作区中没有匹配项：{reasons}。",
     "publishesTo": "发送 {what}",
     "readsFrom": "接收 {what}",
@@ -3463,6 +3471,7 @@
     "impactNone": "未找到依赖它的内容。未被读取的调用方不会显示在这里。",
     "impactCount": "可能影响 {n, number} 个部件。",
     "impactDirect": "直接",
+    "impactListed": "列表包含受影响最大的 {n, number} 个。",
     "impactSteps": "相隔 {n, number} 步",
     "evidenceLoading": "正在加载证据",
     "evidenceFailed": "无法加载证据。",

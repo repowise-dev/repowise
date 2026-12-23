@@ -3630,6 +3630,14 @@
     "dataNone": "None found.",
     "importsFrom": "Imports packages from {names}.",
     "importedBy": "Its packages are imported by {names}.",
+    "unmatchedReason": {
+      "no_provider": "{n, number} to a route not found here",
+      "external_host": "{n, number} to a third-party host",
+      "internal_only": "{n, number} inside its own service",
+      "unlinked": "{n, number} with a provider that did not link",
+      "ambiguous_provider": "{n, number} to a route several repositories serve",
+      "other": "{n, number} for another reason"
+    },
     "unmatchedCalls": "{n, plural, one {# more call} other {# more calls}} matched nothing in this workspace: {reasons}.",
     "publishesTo": "sends {what}",
     "readsFrom": "receives {what}",
@@ -3650,6 +3658,7 @@
     "impactNone": "Nothing found that depends on it. A caller that was not read would not show here.",
     "impactCount": "Can affect {n, plural, one {# part} other {# parts}}.",
     "impactDirect": "directly",
+    "impactListed": "The list holds the {n, number} most affected.",
     "impactSteps": "{n, plural, one {# step} other {# steps}} away",
     "evidenceLoading": "Loading the evidence",
     "evidenceFailed": "Could not load the evidence.",

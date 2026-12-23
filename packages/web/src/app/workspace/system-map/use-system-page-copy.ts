@@ -11,6 +11,7 @@ type PhraseKey = Exclude<keyof SystemPageCopy, PlainKey>;
 const PLAIN = (Object.keys(SYSTEM_PAGE_COPY) as (keyof SystemPageCopy)[]).filter(
   (key): key is PlainKey => typeof SYSTEM_PAGE_COPY[key] === "string",
 );
+const REASONS = new Set(["no_provider", "external_host", "internal_only", "unlinked", "ambiguous_provider"]);
 const UNITS = new Set(["http", "grpc", "socket", "event", "db"]);
 
 /** The system page's words from the catalog. */
@@ -36,6 +37,7 @@ export function useSystemPageCopy(): SystemPageCopy {
       gone: (id) => t("gone", { id }),
       importsFrom: (names) => t("importsFrom", { names }),
       importedBy: (names) => t("importedBy", { names }),
+      unmatchedReason: (reason, n) => t(`unmatchedReason.${REASONS.has(reason) ? reason : "other"}`, { n }),
       unmatchedCalls: (n, reasons) => t("unmatchedCalls", { n, reasons }),
       publishesTo: (what) => t("publishesTo", { what }),
       readsFrom: (what) => t("readsFrom", { what }),
@@ -46,6 +48,7 @@ export function useSystemPageCopy(): SystemPageCopy {
         return atLeast ? t("atLeast", { what }) : what;
       },
       impactCount: (n) => t("impactCount", { n }),
+      impactListed: (n) => t("impactListed", { n }),
       impactSteps: (n) => t("impactSteps", { n }),
       evidenceMore: (shown, total) => t("evidenceMore", { shown, total }),
       showPart: (name) => t("showPart", { name }),

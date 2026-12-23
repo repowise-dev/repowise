@@ -17,6 +17,14 @@ const UNIT: Record<string, [string, string]> = {
   db: ["table", "tables"],
 };
 
+const UNMATCHED_REASON: Record<string, string> = {
+  no_provider: "to a route not found here",
+  external_host: "to a third-party host",
+  internal_only: "inside its own service",
+  unlinked: "with a provider that did not link",
+  ambiguous_provider: "to a route several repositories serve",
+};
+
 export const SYSTEM_PAGE_COPY = {
   searchLabel: "Find a service, system or route",
   searchServices: "Services",
@@ -73,6 +81,8 @@ export const SYSTEM_PAGE_COPY = {
   dataNone: "None found.",
   importsFrom: (names: string) => `Imports packages from ${names}.`,
   importedBy: (names: string) => `Its packages are imported by ${names}.`,
+  /** One reason some calls matched nothing, after their count. */
+  unmatchedReason: (reason: string, n: number) => `${formatNumber(n)} ${UNMATCHED_REASON[reason] ?? "for another reason"}`,
   unmatchedCalls: (n: number, reasons: string) => `${plural(n, "more call")} matched nothing in this workspace: ${reasons}.`,
   publishesTo: (what: string) => `sends ${what}`,
   readsFrom: (what: string) => `receives ${what}`,
@@ -88,6 +98,7 @@ export const SYSTEM_PAGE_COPY = {
   impactUnknown: "Cannot tell. No link was found to or from this part, so what depends on it was not seen.",
   impactNone: "Nothing found that depends on it. A caller that was not read would not show here.",
   impactCount: (n: number) => `Can affect ${plural(n, "part")}.`,
+  impactListed: (n: number) => `The list holds the ${formatNumber(n)} most affected.`,
   impactDirect: "directly",
   impactSteps: (n: number) => `${plural(n, "step")} away`,
 

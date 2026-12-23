@@ -17,7 +17,7 @@ import { dataWords, linkWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
 import { buildPartPrompt } from "./part-prompt";
 import { MICRO_LABEL } from "./system-map-filters";
-import { serviceDiagnostics, serviceResolver, unmatchedReasonList } from "./system-map-model";
+import { serviceDiagnostics, serviceResolver } from "./system-map-model";
 import { RouteRow } from "./system-map-route-row";
 import { answersFor, type AnswerRow, type PartAnswers, type SystemPart, type SystemView } from "./system-view";
 import { useEdgeRoutes } from "./use-edge-routes";
@@ -51,6 +51,14 @@ export function nameList(ids: readonly string[], view: SystemView, copy: SystemP
   const names = ids.slice(0, limit).map((id) => view.byId.get(id)?.label ?? id);
   const rest = ids.length - names.length;
   return rest > 0 ? `${names.join(", ")} ${copy.moreNames(rest)}` : names.join(", ");
+}
+
+/** Why calls matched nothing, the most common reason first. */
+function reasonList(byReason: Record<string, number>, copy: SystemPageCopy): string {
+  return Object.entries(byReason)
+    .sort((a, b) => b[1] - a[1])
+    .map(([reason, n]) => copy.unmatchedReason(reason, n))
+    .join(", ");
 }
 
 export interface SystemAnswersProps extends SystemPageHost {
@@ -95,7 +103,7 @@ export function SystemAnswers(props: SystemAnswersProps) {
       <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-[1.3fr_1.3fr_1fr_1fr]">
         <Column title={copy.colCalledBy} empty={copy.calledByNone} copy={copy} rows={rows(answers.calledBy, links)} />
         <Column title={copy.colCalls} empty={copy.callsNone} copy={copy} rows={rows(answers.calls, links)}>
-          {unmatched.unmatched > 0 && <p className={NOTE}>{copy.unmatchedCalls(unmatched.unmatched, unmatchedReasonList(unmatched.unmatchedByReason))}</p>}
+          {unmatched.unmatched > 0 && <p className={NOTE}>{copy.unmatchedCalls(unmatched.unmatched, reasonList(unmatched.unmatchedByReason, copy))}</p>}
         </Column>
         <Column title={copy.colData} empty={copy.dataNone} copy={copy} rows={rows(answers.data, (r) => dataWords(r.link, part.id, copy))} />
         <ImpactColumn impact={impact} view={view} copy={copy} onShow={props.onShow} />
@@ -108,7 +116,9 @@ function PartHeader(props: SystemAnswersProps & { answers: PartAnswers; impact: 
   const { part, view, copy, repoHref, LinkComponent, onClear, answers, impact } = props;
   const home = repoHref?.(part.repo) ?? null;
   const A = LinkComponent ?? "a";
-  const facts = [part.kind, part.path ? `${part.repo}/${part.path}` : part.repo, part.provides > 0 && copy.serves(part.provides)];
+  // A repository that is one part already gives its name in the heading.
+  const where = part.path ? `${part.repo}/${part.path}` : part.repo !== part.name && part.repo;
+  const facts = [part.kind, where, part.provides > 0 && copy.serves(part.provides)];
   const packages = [
     answers.importsFrom.length > 0 && copy.importsFrom(nameList(answers.importsFrom, view, copy)),
     answers.importedBy.length > 0 && copy.importedBy(nameList(answers.importedBy, view, copy)),
@@ -241,12 +251,18 @@ function impactSentence(impact: Impact, copy: SystemPageCopy): string {
 
 function ImpactColumn({ impact, view, copy, onShow }: { impact: Impact; view: SystemView; copy: SystemPageCopy; onShow: (id: string) => void }) {
   const said = impactSentence(impact, copy);
-  const rows = (typeof impact === "string" ? [] : impact.impacted).map((n) => (
+  const listed = typeof impact === "string" ? [] : impact.impacted;
+  const total = typeof impact === "string" ? 0 : impact.total_impacted;
+  const rows = listed.map((n) => (
     <li key={n.id} className="py-2">
       <button type="button" onClick={() => onShow(n.id)} className={ROW_NAME}>
         <RowText name={view.byId.get(n.id)?.label ?? n.name} caption={n.distance === 1 ? copy.impactDirect : copy.impactSteps(n.distance)} />
       </button>
     </li>
   ));
-  return <Column title={copy.colChange} empty={said} lede={said} copy={copy} rows={rows} />;
+  return (
+    <Column title={copy.colChange} empty={said} lede={said} copy={copy} rows={rows}>
+      {total > rows.length && rows.length > 0 && <p className={NOTE}>{copy.impactListed(rows.length)}</p>}
+    </Column>
+  );
 }
