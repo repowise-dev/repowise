@@ -1259,14 +1259,15 @@ class CallResolver(
                 undecided.add(name, call.caller_symbol_id or "", call.line, why)
             for resolved in hits:
                 # Properties of the call syntax, not of whoever answered it.
-                resolved = replace(
-                    resolved,
-                    edge_type=call.edge_type,
-                    spawned=call.spawned,
-                    supplied_props=call.supplied_props,
-                )
+                syntax = (call.edge_type, call.spawned, call.supplied_props)
+                if syntax != (resolved.edge_type, resolved.spawned, resolved.supplied_props):
+                    resolved = replace(
+                        resolved, edge_type=syntax[0], spawned=syntax[1], supplied_props=syntax[2]
+                    )
                 results.extend(
-                    replace(resolved, callee_id=variant)
+                    resolved
+                    if variant == resolved.callee_id
+                    else replace(resolved, callee_id=variant)
                     for variant in self._build_variants(resolved, call)
                 )
 

@@ -86,6 +86,7 @@ from .cpp import CppFieldOwners, _CppFacts
 from .csharp import CSharpTypeVisibility
 from .go import GoReturnTypes
 from .java import _JAVA_TYPE_PARAMETERS, JavaTypeVisibility, _header_type_parameters  # noqa: F401
+from .php import PhpTypes
 from .python import PythonTypes
 from .ranges import RangeVariableTypes, _is_its_own_container  # noqa: F401
 from .rust import RustReturnTypes
@@ -369,6 +370,7 @@ class ReceiverTypingMixin(
     CSharpTypeVisibility,
     JavaTypeVisibility,
     PythonTypes,
+    PhpTypes,
     GoReturnTypes,
     RustReturnTypes,
     RangeVariableTypes,

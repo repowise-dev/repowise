@@ -508,7 +508,7 @@ The tiers, highest evidence first:
 | Confidence | Origins | Evidence |
 |:---:|---|---|
 | 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
-| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python) the types of the receiver and the arguments say what the call runs |
+| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP) the types of the receiver and the arguments say what the call runs |
 | 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
 | 0.88 | `package_alias`, `module_alias`, `crate_root`, `receiver_import`, `receiver_typed_import`, `receiver_field_import`, `receiver_extension_import`, `receiver_chain_import`, `return_type_import` | The receiver, chained field, returned type, or target resolved through an imported file or scoped alias |
 | 0.85 | `import_merged`, `same_target` | In *some* imported file, or some sibling translation unit; which one is unattributed |
@@ -530,7 +530,7 @@ auditable: an origin that cannot separate them cannot be measured.
 
 ### The type engine
 
-A language with an engine is not resolved by the tiers. C# and Python have one. The
+A language with an engine is not resolved by the tiers. C#, Python and PHP have one. The
 parser lowers each file to compact facts while the tree is open
 (`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
 
@@ -545,6 +545,8 @@ parser lowers each file to compact facts while the tree is open
 | `definitions.py` | Reads a body whose lowering already says which assignments reach each use of a name |
 | `languages/python/` | What only Python does: modules and star imports, the method resolution order, descriptors, decorators, generics, `isinstance` narrowing |
 | `stubs/python/` | Signatures of the standard library functions whose results repo code calls on |
+| `languages/php/` | What only PHP does: traits, `static`, PHPDoc generics and mixins, `instanceof` narrowing, Eloquent relations and factories |
+| `stubs/php/` | Signatures of the PHP core, Laravel, Symfony, Doctrine and PHPUnit members whose results repo code calls on |
 
 A call the engine cannot settle has no edge, and never falls back to a name
 match.
@@ -559,6 +561,17 @@ repo. It is left undecided instead where the repo itself may supply the member: 
 sets that attribute on an object that is not `self`, or a class of the repo that
 derives from the receiver's class declares it.
 
+PHP works the same way. It reads a written type and its PHPDoc together and takes the
+one that says more, but a docblock that contradicts the written type loses. Of several
+classes with one full name, the one in the calling file is meant. Failing that, code of the
+application gets the only one that is no test code. In every other case none is chosen, and
+`$object->$name()` gives no edge either. Laravel's global helpers (`app()`, `with()`) are
+known only where a `composer.json` of the repo names Laravel. A Laravel facade reaches the
+class behind it only through the `@method` lines of its docblock, which name no symbol, so a
+facade call has no edge. It is left undecided where the repo declares a member of that name.
+For PHP the lowering also records the calls themselves, so `queries/php.scm` has no call
+patterns.
+
 ### Open calls
 
 Every call ends as one of three things: an edge that is no guess, a call into a
@@ -571,7 +584,8 @@ record, which is not the same as having no open call.
 `OpenCalls(graph).reaching(symbol)` lists the open calls that could run a symbol. Dead
 code withholds `safe_to_delete` where there is one, and does not report a member that a
 refused overload may run. It also withholds what a file declares whose own calls could
-not all be read, one that does not parse in full for example. An open call is a reason to hold back, never proof of use.
+not all be read, one that does not parse in full for example. An open call is a reason to
+hold back, never proof of use.
 
 It cannot speak for a call the source does not write by name (`getattr(x, name)`), for
 code the parser gives no call sites (macro bodies, templates), or for a default import

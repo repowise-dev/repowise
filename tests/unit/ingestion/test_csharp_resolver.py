@@ -306,6 +306,7 @@ class TestProjectIndexCaching:
 
     def test_build_index_skips_unity_generated_dirs(self, tmp_path: Path) -> None:
         (tmp_path / "Game.csproj").write_text(_csproj())
+        (tmp_path / "ProjectSettings").mkdir()
         (tmp_path / "Assets" / "Scripts").mkdir(parents=True)
         (tmp_path / "Assets" / "Scripts" / "Player.cs").write_text(
             "namespace Game;\npublic class Player {}\n"
@@ -332,6 +333,24 @@ class TestProjectIndexCaching:
         assert "Ghost" not in index.type_map
         assert "TempFile" not in index.type_map
         assert "Exported" not in index.type_map
+
+    def test_build_index_reads_folders_named_like_unitys_elsewhere(self, tmp_path: Path) -> None:
+        for name in ("Library", "Logs", "Temp", "Builds"):
+            (tmp_path / "src" / name / "Core").mkdir(parents=True)
+            (tmp_path / "src" / name / "Core" / f"{name}.Core.csproj").write_text(_csproj())
+            (tmp_path / "src" / name / "Core" / "Code.cs").write_text(
+                f"namespace {name}.Core;\npublic class Of{name} {{}}\n"
+            )
+
+        index = build_index(tmp_path)
+
+        assert {proj.name for proj in index.projects.values()} == {
+            "Library.Core",
+            "Logs.Core",
+            "Temp.Core",
+            "Builds.Core",
+        }
+        assert {"OfLibrary", "OfLogs", "OfTemp", "OfBuilds"} <= index.type_map.keys()
 
 
 @pytest.mark.parametrize(

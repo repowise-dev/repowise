@@ -24,7 +24,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from repowise.core.fs_walk import glob_via
+from repowise.core.fs_walk import glob_via, is_unity_project_root
 from repowise.core.ids import ASSET_NODE_TYPE, UNREAD_USES_ATTR, framework_asset_id
 
 from .base import DetectionContext, FrameworkHandler, _add_edge_if_new
@@ -66,8 +66,6 @@ _BINARY_USE_RE = re.compile(rb"(?=\x00(.{16})\x03\x00\x00\x00)", re.DOTALL)
 
 def _project_roots(path_set: set[str], repo_path: Path) -> list[str]:
     """Repo-relative roots (``""`` is the repo) of the Unity projects holding C# files."""
-    from ..traverser import is_unity_project_root
-
     candidates: set[str] = set()
     for path in path_set:
         if not path.endswith(".cs"):
