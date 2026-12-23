@@ -229,41 +229,43 @@ class Program:
     ) -> T | None:
         """What *told* says of the first declaration *expr* names that it knows, and
         *foreign* of an import that leads to no module."""
-        if expr is None or hops > _MAX_HOPS:
+        at = self._leads_to(path, expr) if hops <= _MAX_HOPS else None
+        if at is None:
             return None
-        if expr[0] == "attr" and expr[1] is not None and expr[1][0] == "import" and expr[1][2] is None:
-            expr = ("import", expr[1][1], expr[2])
-        exported = expr[0] == "import"
-        if expr[0] == "global":
-            name = expr[1]
-        elif exported and expr[2] is not None:
-            self.index.log.ask(("import", path, expr[1]))
-            source, name = self.modules.target(path, expr[1]), expr[2]
-            if source is None:
-                return foreign(path, expr[1], name)
-            if source[0] != "m":
-                return None
-            path = source[1]
-        else:
-            return None
-        held = self._held(path, name, exported=exported)
+        place, module, name = at
+        if place is None:
+            return foreign(path, module, name)
+        held = self._held(place, name, exported=module != "")
         for member in held:
             if (found := told(member)) is not None:
                 return found
-            if member.decl.kind == "export" and member.decl.value is not None:
-                return self._named(path, _first(member.decl.value), told, foreign, hops + 1)
-        if held or not exported or name == "default":
+            if (shown := _shown(member)) is not None:
+                return self._named(place, shown, told, foreign, hops + 1)
+        if held or name == "default" or not module:
             return None
-        for around, module, source in self._stars(path):
-            if source is None:
-                found = foreign(around, module, name)
-            elif source[0] == "m" and self._held(source[1], name, exported=True):
-                found = self._named(around, ("import", module, name), told, foreign, hops + 1)
-            else:
-                continue
-            if found is not None:
-                return found
-        return None
+        shown = (
+            self._named(around, ("import", written, name), told, foreign, hops + 1)
+            for around, written, source in self._stars(place)
+            if source is None or (source[0] == "m" and self._held(source[1], name, exported=True))
+        )
+        return next((found for found in shown if found is not None), None)
+
+    def _leads_to(self, path: str, expr: Any) -> tuple[str | None, str, str] | None:
+        """``(file, module, name)`` that *expr* reads: without a module for a name of the
+        file *path* itself, without a file where the import leads to none."""
+        if expr is None:
+            return None
+        if expr[0] == "attr" and expr[1] is not None and expr[1][0] == "import" and expr[1][2] is None:
+            expr = ("import", expr[1][1], expr[2])
+        if expr[0] == "global":
+            return path, "", expr[1]
+        if expr[0] != "import" or expr[2] is None:
+            return None
+        self.index.log.ask(("import", path, expr[1]))
+        source: Any = self.modules.target(path, expr[1])
+        if source is not None and source[0] != "m":
+            return None
+        return source[1] if source is not None else None, expr[1], expr[2]
 
     # -- Types by name -----------------------------------------------------
 
@@ -561,6 +563,12 @@ def _first(held: Any) -> Expr:
     if held[0] == "slice":
         return ("slice", held[1], _first(held[2]))
     return held[1][0] if held[0] in ("any", "first", "merged") else None
+
+
+def _shown(member: MemberInfo) -> Expr:
+    """What ``export { a as b }`` shows as ``b``."""
+    value = member.decl.value
+    return _first(value) if member.decl.kind == "export" and value is not None else None
 
 
 def _made_with(held: Any) -> Any:
