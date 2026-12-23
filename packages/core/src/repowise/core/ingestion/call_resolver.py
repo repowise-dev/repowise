@@ -58,6 +58,7 @@ from .call_inheritance import (  # noqa: F401
     _extract_class_id,
     _is_super_call,
 )
+from .call_java_scope import JavaClassScopeMixin, _TypeBody
 
 # Re-exported: the strategy table is asserted on through this module.
 from .call_language_strategies import _LANGUAGE_CALL_STRATEGIES as _LANGUAGE_CALL_STRATEGIES
@@ -429,6 +430,7 @@ class CallResolver(
     InheritanceMixin,
     CppClassScopeMixin,
     CppConstructionMixin,
+    JavaClassScopeMixin,
     RustPathCallsMixin,
     ExternalCallsMixin,
 ):
@@ -485,6 +487,7 @@ class CallResolver(
             else return_type_chain_languages
         )
         self._ancestors: dict[str, tuple[str, ...]] = {}
+        self._java_type_bodies: dict[str, list[_TypeBody]] = {}
         # C++: {file: files its includes reach}, {class id: template parameter names}.
         self._cpp_include_closures: dict[str, frozenset[str]] = {}
         # The same for headers, with what every unit including them reaches.
@@ -2092,6 +2095,21 @@ class CallResolver(
         caller_id: str,
     ) -> ResolvedCall | None:
         """Resolve a free function call (no receiver)."""
+        if not self._is_java_bare_call(file_path, call):
+            return self._free_call_tiers(file_path, call, caller_id)
+        inherited = self._java_inherited_member(file_path, call, caller_id)
+        if inherited is not None:
+            return inherited
+        hit = self._free_call_tiers(file_path, call, caller_id)
+        return hit if hit is None or self._java_reaches(file_path, hit, caller_id) else None
+
+    def _free_call_tiers(
+        self,
+        file_path: str,
+        call: CallSite,
+        caller_id: str,
+    ) -> ResolvedCall | None:
+        """The first scope, file, import or repo-wide tier that answers a free call."""
         target_name = call.target_name
         # Every tier keys on the target name, so a name the repo declares
         # nowhere can only be matched under an import alias (2a below).
