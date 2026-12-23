@@ -53,6 +53,9 @@ _log = logging.getLogger("repowise.workspace.contracts")
 
 CONTRACTS_FILENAME = "contracts.json"
 
+#: ``repo_provenance`` key: "1" when the rows were read with wiki.db open.
+INDEXED_KEY = "indexed"
+
 #: Artifact schema version. Bumped to 2 when contracts gained ``symbol_id``,
 #: to 3 when providers gained a signature-derived ``schema``, to 4 when a
 #: package surface became a ``code`` contract, and to 5 when ASP.NET minimal
@@ -294,10 +297,6 @@ class ContractLink:
             # A store written before strategies existed: read its match_type.
             strategy=data.get("strategy") or legacy_strategy(match_type),
         )
-
-
-#: ``repo_provenance`` key: "1" when the rows were read with wiki.db open.
-INDEXED_KEY = "indexed"
 
 
 @dataclass
