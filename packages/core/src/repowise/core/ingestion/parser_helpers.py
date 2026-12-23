@@ -8,6 +8,9 @@ No imports from ``parser``, so there is no import cycle.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
+from functools import lru_cache
+from operator import itemgetter
 from pathlib import Path
 
 import structlog
@@ -132,10 +135,11 @@ def _append_cursor_captures(
 
     cursor = QueryCursor(query)  # type: ignore[call-arg]
     for match in cursor.matches(root_node):
-        if hasattr(match, "captures"):
+        if isinstance(match, tuple):
+            if len(match) == 2:
+                results.append(match[1])
+        elif hasattr(match, "captures"):
             results.append(match.captures)
-        elif isinstance(match, tuple) and len(match) == 2:
-            results.append(match[1])
 
 
 def _append_legacy_captures(
@@ -676,8 +680,13 @@ def _template_parameter_names(parameters: Node, src: str) -> list[str | None]:
     return names
 
 
+@lru_cache(maxsize=8)  # asked for every symbol of a file in turn
+def _module_of(file_path: str) -> str:
+    return Path(file_path).with_suffix("").as_posix().replace("/", ".")
+
+
 def _build_qualified_name(file_path: str, parent_name: str | None, name: str) -> str:
-    module = Path(file_path).with_suffix("").as_posix().replace("/", ".")
+    module = _module_of(file_path)
     if parent_name:
         return f"{module}.{parent_name.replace('::', '.')}.{name}"
     return f"{module}.{name}"
@@ -811,6 +820,12 @@ def _kotlin_receiver_fields(def_node: Node, params: list[Node], language: str, n
     return {"written_receiver": receiver[0], "extension_receiver": receiver[1]}
 
 
+# ``{`` and ``}`` delimit a C++ ``T{a, b}`` initializer list.
+_LIST_SIGNS = frozenset({"(", ")", ",", "[", "]", "{", "}"})
+# The argument lists a Kotlin trailing lambda can stand behind.
+_LAMBDA_FOLLOWS = frozenset({"value_arguments", "parenthesized_expression"})
+
+
 def _count_arguments(arg_node: Node) -> int:
     """Count the number of arguments in an argument/argument_list node.
 
@@ -822,17 +837,11 @@ def _count_arguments(arg_node: Node) -> int:
     if arg_node.type == "annotated_lambda":
         # Kotlin ``foo { .. }``: the lambda is the only argument.
         return 1
-    # ``{`` and ``}`` delimit a C++ ``T{a, b}`` initializer list.
-    skip_types = frozenset({"(", ")", ",", "[", "]", "{", "}"})
-    listed = sum(
-        1
-        for child in arg_node.children
-        if child.type not in skip_types and "comment" not in child.type
-    )
-    if arg_node.type in ("value_arguments", "parenthesized_expression"):
-        # What a Kotlin call has its arguments in.
-        listed += _kotlin_trailing_lambda(arg_node)
-    return listed
+    types = [child.type for child in arg_node.children]
+    listed = sum(1 for t in types if t not in _LIST_SIGNS and "comment" not in t)
+    if arg_node.type not in _LAMBDA_FOLLOWS:
+        return listed
+    return listed + _kotlin_trailing_lambda(arg_node)
 
 
 def _kotlin_trailing_lambda(arg_node: Node) -> int:
@@ -1277,17 +1286,19 @@ def _find_enclosing_symbol(
     line: int,
     symbol_ranges: list[tuple[int, int, str]],
 ) -> str | None:
-    """Find the innermost symbol whose line range contains *line*."""
+    """Find the innermost symbol whose line range contains *line*, the first of two equal ones.
+
+    *symbol_ranges* is sorted by start, so the nearest start above is asked first.
+    """
     best_id: str | None = None
     best_span = float("inf")
 
-    for start, end, sym_id in symbol_ranges:
-        if start > line:
-            break
-        if start <= line <= end:
-            span = end - start
-            if span < best_span:
-                best_span = span
-                best_id = sym_id
+    for at in range(bisect_right(symbol_ranges, line, key=itemgetter(0)) - 1, -1, -1):
+        start, end, sym_id = symbol_ranges[at]
+        if start < line - best_span:
+            break  # one that starts here and reaches *line* is longer
+        if end >= line and end - start <= best_span:
+            best_span = end - start
+            best_id = sym_id
 
     return best_id

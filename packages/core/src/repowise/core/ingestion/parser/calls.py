@@ -341,10 +341,11 @@ def _receiver_text(language: str, node: Node, src: str) -> str | None:
     names: a call, subscript or optional hop inside it types nothing, and
     dropping the site keeps it off the bare-call tiers.
     """
-    sibling = node.next_named_sibling
-    if language == "java" and node.type != "super" and getattr(sibling, "type", None) == "super":
-        # ``S.super.m()``: ``S`` qualifies the ``super`` its own pattern captures.
-        return None
+    if language == "java" and node.type != "super":
+        sibling = node.next_named_sibling
+        if sibling is not None and sibling.type == "super":
+            # ``S.super.m()``: ``S`` qualifies the ``super`` its own pattern captures.
+            return None
     if language == "kotlin" and node.type in _KOTLIN_STRING_LITERALS:
         return STRING_LITERAL_RECEIVER
     if language == "kotlin" and node.type == "super_expression":
@@ -358,18 +359,6 @@ def _receiver_text(language: str, node: Node, src: str) -> str | None:
         # ``a.b!!.c`` and ``a?.b`` name the same fields as ``a.b.c`` and ``a.b``.
         path = path.replace("!!", "").replace("?.", ".")
     return path if _DOTTED_PATH.fullmatch(path) else None
-
-
-def _normalize_php_receiver(text: str) -> str:
-    """Spell PHP's receiver the way the resolver's strategies expect.
-
-    `self::` and `static::` are the same dispatch as `$this`, and the self/this
-    strategy tests `in ("self", "this")` — so without this the whole implicit-
-    receiver population misses. `parent::` needs the heritage walk and is left
-    to miss rather than guessed at.
-    """
-    name = text.lstrip("$")
-    return "this" if name in ("self", "static") else name
 
 
 def _objc_call_target(
@@ -600,8 +589,8 @@ def _call_from_match(
         argument_count=argument_count,
         receiver_call=receiver_call,
         start_byte=target_nodes[0].start_byte,
-        argument_types=_argument_literal_types(arguments, src, language),
-        argument_names=_argument_names(arguments, src, language),
+        argument_types=_argument_literal_types(arguments, src, language) if arguments else None,
+        argument_names=_argument_names(arguments, src, language) if arguments else None,
         scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
         namespace=tcl_namespace,
         edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),
@@ -860,6 +849,4 @@ def _call_names(
         )
         if receiver_name is None:
             return None
-    if receiver_name and language == "php":
-        receiver_name = _normalize_php_receiver(receiver_name)
     return target_name, receiver_name

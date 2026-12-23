@@ -14,11 +14,12 @@ from typing import Any
 import structlog
 from tree_sitter import Parser
 
-from ...models import Symbol
+from ...models import CallSite, Symbol
 from ...type_engine.facts import FlowFacts, Header, pack
 from ...type_engine.limits import make_room
 from ..grammars import _get_language
 from .csharp import lower_csharp
+from .php import lower_php
 from .python import lower_python
 from .rust import lower_rust
 from .symbols import SymbolIds
@@ -29,6 +30,7 @@ _STUBS = Path(__file__).parents[2] / "type_engine" / "stubs"
 
 LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FlowFacts]] = {
     "csharp": lower_csharp,
+    "php": lower_php,
     "python": lower_python,
     "rust": lower_rust,
 }
@@ -41,20 +43,23 @@ def flow_facts(
     source: bytes,
     symbols: Iterable[Symbol],
     dropped: Iterable[Symbol],
-) -> bytes | None:
-    """The packed facts of one file, None where its language has no lowering.
+) -> tuple[bytes | None, list[CallSite]]:
+    """The packed facts of one file, None where its language has no lowering, and its
+    calls where the lowering reads those too (no query does then).
 
-    A file that cannot be lowered keeps its parse and loses only its facts.
+    A file that cannot be lowered keeps its parse and loses only its facts: without them
+    no call in it is resolved.
     """
     lower = LOWERERS.get(language)
     if lower is None:
-        return None
+        return None, []
     make_room()
+    ids = SymbolIds(symbols, dropped)
     try:
-        return pack(lower(root, source, SymbolIds(symbols, dropped)))
+        return pack(lower(root, source, ids)), ids.calls
     except Exception as exc:
         log.warning("flow_facts_failed", path=path, error=repr(exc))
-        return None
+        return None, ids.calls
 
 
 @lru_cache

@@ -835,8 +835,7 @@ class TestFieldTypedReceiver:
             "receiver_field_same_package",
         ) in _edges(parsed, tmp_path)
 
-    def test_two_nested_classes_sharing_a_name_type_no_field(self, tmp_path: Path) -> None:
-        """Both ``Holder.run`` bodies mint one id, so which class it is stays open."""
+    def test_two_nested_classes_sharing_a_name_type_their_own_field(self, tmp_path: Path) -> None:
         parsed = _parse_all(
             tmp_path,
             {
@@ -866,7 +865,11 @@ class TestFieldTypedReceiver:
                 ),
             },
         )
-        assert not [e for e in _edges(parsed, tmp_path) if e[3].startswith("receiver_field_")]
+        typed = [e[:2] for e in _edges(parsed, tmp_path) if e[3].startswith("receiver_field_")]
+        assert sorted(typed) == [
+            ("p/Pair.java::First::Holder::run", "p/Finder.java::Finder::find"),
+            ("p/Pair.java::Second::Holder::run", "p/Other.java::Other::find"),
+        ]
 
     def test_a_nested_class_reaches_an_inherited_method(self, tmp_path: Path) -> None:
         """The hierarchy is keyed on the nested class's own id, outer name and all."""

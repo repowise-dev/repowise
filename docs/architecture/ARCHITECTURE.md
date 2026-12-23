@@ -507,13 +507,13 @@ Java, Go, Kotlin and Swift.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
 An entry there can also name an `engine`, which then answers every call of its
-language in place of the tiers. C#, Python and Rust have one, the type engine
+language in place of the tiers. C#, Python, PHP and Rust have one, the type engine
 (`ingestion/type_engine/`): it types every expression of a method body from the
 facts the parser stored for the file, applies the language's own rules (overloads
-in C#, lookup and narrowing in Python, traits and inference in Rust), and stamps
-its edges `type_engine`. Where the rules of C# or Rust leave several members it
-makes no edge. A Python value that may be one of a few classes gets an edge to the
-method of each.
+in C#, lookup and narrowing in Python and PHP, traits and inference in Rust), and
+stamps its edges `type_engine`. Where the rules of C# or Rust leave several members
+it makes no edge. A Python or PHP value that may be one of a few classes gets an
+edge to the method of each.
 
 Call sites are extracted by tree-sitter for every AST-parsed language using
 per-language `.scm` query files. Results are stored as `CallSite` dataclasses and

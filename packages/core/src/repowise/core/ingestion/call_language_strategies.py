@@ -309,6 +309,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
         inherited_fields=True,
         engine="_csharp_engine",
     ),
+    "php": _LanguageCallStrategies(engine="_php_engine"),
     "python": _LanguageCallStrategies(engine="_python_engine"),
     # Swift and Dart register the fallback: neither has a package tier of its
     # own, so a typed receiver is looked for in the caller's file, in what the
@@ -1631,7 +1632,7 @@ class LanguageStrategiesMixin:
         """``new T(..)``: *type_id*'s constructors when it declares any, else the type."""
         symbol = self._symbols_by_id[type_id]
         path = self._symbol_paths_by_id[type_id]
-        target = self._file_methods.get(path, {}).get((symbol.name, symbol.name), type_id)
+        target = self._declares(type_id, symbol.name) or type_id
         if target == caller_id:
             return None
         if path == file_path:
