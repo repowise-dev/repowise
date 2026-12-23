@@ -269,7 +269,7 @@
       (float_literal) (generic_function) (if_expression) (index_expression) (integer_literal)
       (macro_invocation) (match_expression) (parenthesized_expression) (raw_string_literal)
       (scoped_identifier) (string_literal) (struct_expression) (try_expression)
-      (tuple_expression) (unsafe_block)
+      (tuple_expression) (unit_expression) (unsafe_block)
     ]
     field: (field_identifier) @call.target
   )

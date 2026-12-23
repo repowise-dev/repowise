@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from itertools import pairwise
 from typing import Any
 
 from ...type_engine.facts import Body, Bound, Expr, FlowFacts, Header, Member, Param, TRef, TypeDecl
@@ -34,6 +35,8 @@ from .rust_syntax import UNIT, future, named
 from .symbols import SymbolIds
 
 _STRUCTS = {"struct_item": "struct", "union_item": "struct"}
+#: What a type is written after among the tokens of a macro.
+_TYPE_WORDS = frozenset({"struct", "enum", "union"})
 
 
 def _with(mods: tuple[str, ...], borrowed: str | None) -> tuple[str, ...]:
@@ -148,6 +151,20 @@ class _File:
             with reader.parsed(b"", opened.end_byte, tree.children[-1].start_byte, b"") as root:
                 if root is not None:
                     self.items(reader, named(root), module)
+        self._written_types(reader, [c for tree in trees for c in tree.children], module)
+
+    def _written_types(self, reader: BodyReader, tokens: list[Any], module: _Module) -> None:
+        """The types a macro's arguments name in a form only the macro knows:
+        ``bitflags! { struct Flags: u8 { .. } }``. Their impls stand outside it."""
+        held = {m.name for m in module.members if m.kind == "type"}
+        for word, name in pairwise(tokens):
+            if word.type not in _TYPE_WORDS or name.type != "identifier":
+                continue
+            written = reader.text(name)
+            if written not in held:
+                held.add(written)
+                self._types.append(TypeDecl(written, "struct", outer=module.number))
+                module.members.append(Member(written, "type", value=(written, 0), mods=("pub",)))
 
     def _called_macro(self, reader: BodyReader, node: Any) -> Member:
         """A macro called where an item stands, as a constant without a name."""

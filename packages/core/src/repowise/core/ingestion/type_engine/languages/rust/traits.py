@@ -416,7 +416,11 @@ class Traits:
             found = self.items(last, name, method=True)
             if found:
                 return found, True
-        return (), last is not None and not is_variable(last) and last[0] != "p"
+        if last is None or is_variable(last) or last[0] == "p":
+            return (), False
+        # A pointer of a package nobody has read may lead to what it holds.
+        held = last[2] if last[0] == "x" else ()
+        return (), not any(self.methods(arg, name)[0] for arg in held)
 
     def in_scope(self, picks: tuple[Pick, ...], scope: Scope) -> tuple[Pick, ...]:
         """Those of *picks* whose trait has a name in *scope*, all where none has."""

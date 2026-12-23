@@ -7,7 +7,7 @@ after the others, which often say what a closure is given.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -38,6 +38,12 @@ _MACROS: dict[str, tuple[str, tuple[Type, ...]]] = {
 }
 _LEAVES = frozenset({"panic", "todo", "unimplemented", "unreachable", "bail", "compile_error"})
 _TEXT = frozenset({"concat", "stringify", "env", "include_str", "file", "module_path"})
+_STANDARD_MACROS = frozenset(_MACROS) | _LEAVES | _TEXT | {
+    "addr_of", "assert", "assert_eq", "assert_ne", "cfg", "column", "dbg", "debug_assert",
+    "debug_assert_eq", "debug_assert_ne", "eprint", "eprintln", "format_args", "include",
+    "include_bytes", "line", "matches", "option_env", "pin", "print", "println", "ready",
+    "thread_local", "try", "vec",
+}  # fmt: skip
 #: Library types that hold what ``?`` gives as their first argument.
 _TRIED = ("Option", "Result")
 
@@ -741,18 +747,19 @@ class RustReader:
         fitting = []
         for pick in callee.picks:
             params, ret = self._index.signature(pick.member)
+            fixed = {**dict.fromkeys(self._own_params(pick)), **pick.bindings}
             if "self" in pick.member.decl.mods and len(params) == len(given) + 1:
                 params = params[1:]
             ok = len(params) == len(given)
             for param, t in zip((*params, ret), (*given, wanted), strict=False):
-                ok = ok and self._takes(self._put(param, pick.bindings), t)
+                ok = ok and self._takes(self._put(param, fixed), t)
             if ok:
                 fitting.append(pick)
         exact = [p for p in fitting if not self._is_general(p)]
         if exact and all(t is not None and not is_variable(t) for t in given):
             fitting = exact
         if len({p.member.owner for p in fitting}) != 1:
-            return callee
+            return replace(callee, ret=self._shared_return(fitting or callee.picks))
         found = self._called(tuple(fitting), (), env)
         if len(found.params) == len(given) + 1:
             found.params = found.params[1:]
@@ -761,6 +768,21 @@ class RustReader:
         if wanted is not None:
             self._infer.unify(found.ret, wanted)
         return found
+
+    @staticmethod
+    def _own_params(pick: Pick) -> tuple[Any, ...]:
+        """The type parameters of the function of *pick* and of its impl."""
+        around = pick.member.owner
+        return (*pick.member.params, *(around.params if around is not None else ()))
+
+    def _shared_return(self, picks: Sequence[Pick]) -> Type:
+        """What every one of *picks* returns, None where they differ: each
+        ``Line::from(..)`` gives a ``Line``."""
+        found = set()
+        for pick in picks:
+            fixed = {**dict.fromkeys(self._own_params(pick)), **pick.bindings}
+            found.add(self._put(self._index.signature(pick.member)[1], fixed))
+        return found.pop() if len(found) == 1 else None
 
     def _is_general(self, pick: Pick) -> bool:
         """Whether *pick* is of an impl for any type."""
@@ -844,7 +866,7 @@ class RustReader:
         symbols = tuple(dict.fromkeys(m.decl.symbol_id for m in members))
         named = tuple(s for s in symbols if s is not None)
         impls = {m.owner.key if m.owner is not None else None for m in members}
-        if len(impls) > 1 and not self._same_impl(members):
+        if len(impls) > 1 and len(symbols) > 1 and not self._same_impl(members):
             self._answers[site] = Answer(unknown="overload", candidates=named)
         else:
             self._answers[site] = Answer(named) if named else Answer(unknown="no_symbol")
@@ -910,14 +932,15 @@ class RustReader:
         _, path, site, args = expr
         names = tuple(name for name, _ in path)
         found = self._modules.macro(names, self._modules.scope_of(env.at)) if names else None
-        member = self._index.member(found[1]) if found is not None else None
+        member = self._index.member(found[1]) if found and found[0] == "macro" else None
         if member is not None:
             symbol = member.decl.symbol_id
             self._answers[site] = Answer((symbol,)) if symbol else Answer(unknown="no_symbol")
             self._each(args, env)
             return None
-        self._answers[site] = OUTSIDE
         name = names[-1] if names else ""
+        known = found is not None or name in _STANDARD_MACROS
+        self._answers[site] = OUTSIDE if known else Answer(unknown="no_name")
         if name == "vec":
             elem = self._infer.fresh()
             whole = self._std("Vec", elem)

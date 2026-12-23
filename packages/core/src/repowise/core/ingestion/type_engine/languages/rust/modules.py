@@ -197,6 +197,9 @@ class Modules:
             # ``use {super::*, Kind::*}``: one glob may bring in what another starts with.
             for path, public in later:
                 first = self._through(tuple(found), scope, path[0], TYPES)
+                if first is None and self._is_block(scope):
+                    around = self._around(scope)
+                    first = self.named(around, path[0], TYPES) if around is not None else None
                 if first is not None:
                     found.append((self._walk(first, path[1:], TYPES, path), public))
                 else:
@@ -228,6 +231,8 @@ class Modules:
                 inside: Scope = target[1:]  # type: ignore[assignment]
                 private = inside in above
                 found = self._declared(inside, name, space, public=not private)
+                if found is None and space == MACROS and inside == self._root(inside[0]):
+                    found = self._exported_macro(inside, name)
                 if found is not None:
                     return found
                 pending += [t for t, public in self._globs(inside) if public or private]
@@ -352,19 +357,21 @@ class Modules:
     # -- Macros ------------------------------------------------------------
 
     def macro(self, path: tuple[str, ...], scope: Scope) -> Item:
-        """The macro *path* calls, None for one of the standard library or outside."""
+        """The macro *path* calls: ``("macro", id)``, or one outside."""
         name = path[-1]
         if len(path) > 1:
             root = path[0] if path[0] not in ("crate", "$crate") else None
             if root is None:
                 return self._exported_macro(self._root(scope[0]), name)
             held = self._crate(root)
-            return self._exported_macro(held[1:], name) if held else None  # type: ignore[arg-type]
+            if held is None:
+                return self.path(path, scope, MACROS)
+            return self._exported_macro(held[1:], name)  # type: ignore[arg-type]
         at: Scope | None = scope
         while at is not None:
             found = self._declared(at, name, MACROS)
             if found is not None:
-                return found if found[0] == "macro" else None
+                return found
             at = self._around(at) or self._parent(at)
         return self._exported_macro(self._root(scope[0]), name)
 

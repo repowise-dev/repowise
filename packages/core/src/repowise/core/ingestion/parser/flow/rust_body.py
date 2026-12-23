@@ -465,6 +465,9 @@ class BodyReader(SyntaxReader):
                     if child is not None and child.type == "assignment_expression":
                         # ``name = value`` names a hole of the format string.
                         child = child.child_by_field_name("right")
+                    if child is not None and child.type == "static_item":
+                        # ``thread_local!(static NAME: Type = value)``
+                        child = child.child_by_field_name("value")
                     if child is not None and child.type not in ITEMS:
                         found.append(self.read(child))
                 return found

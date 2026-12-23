@@ -537,3 +537,127 @@ use kinds::Color::Auto;
 fn run() { M::/*alias*/Auto(1); /*direct*/Auto(1); }
 """)
     assert found == {"alias": "kinds::Auto#in(Mode)@3", "direct": "kinds::Auto#in(Color)@2"}
+
+
+def test_every_impl_that_may_run_gives_the_same_type(asked: Asked) -> None:
+    found = asked("""pub struct Line;
+impl From<String> for Line { fn from(s: String) -> Self { Line } }
+impl From<u8> for Line { fn from(n: u8) -> Self { Line } }
+impl Line { pub fn style(self) -> Self { self } }
+fn run() { Line::/*open*/from(other::thing())./*known*/style(); }
+""")
+    assert found == {"open": "?overload", "known": "Line::style@4"}
+
+
+def test_the_parameter_of_an_impl_takes_any_type(asked: Asked) -> None:
+    found = asked("""use http::Request;
+pub struct Router;
+pub struct Stream;
+pub trait Service<R> { fn call(&self, r: R); }
+impl Service<Stream> for Router { fn call(&self, r: Stream) {} }
+impl<B> Service<Request<B>> for Router { fn call(&self, r: Request<B>) {} }
+fn run<T>(router: Router, req: Request<T>) { router./*generic*/call(req); }
+""")
+    assert found["generic"].endswith("@6")
+
+
+def test_twin_modules_of_one_name_are_one(asked: Asked) -> None:
+    found = asked("""#[cfg(feature = "alloc")]
+mod lazy {
+    pub struct Lazy;
+    impl Lazy { pub fn get(&self) { self./*first*/poll(); } fn poll(&self) {} }
+}
+#[cfg(not(feature = "alloc"))]
+mod lazy {
+    pub struct Lazy;
+    impl Lazy { pub fn get(&self) { self./*second*/poll(); } fn poll(&self) {} }
+}
+""")
+    assert {v.rpartition("@")[0] for v in found.values()} == {"Lazy::poll"}
+
+
+def test_an_enum_opened_inside_a_function(asked: Asked) -> None:
+    found = asked("""pub enum Theme { Auto(u8), Dark }
+fn read(s: &str) -> Theme {
+    use Theme::*;
+    match s { "auto" => /*opened*/Auto(1), _ => Dark }
+}
+""")
+    assert found == {"opened": "Auto@1"}
+
+
+def test_a_type_that_a_macro_declares_has_its_impls(asked: Asked) -> None:
+    found = asked("""bitflags! { pub struct Flags: u32 { const A = 1; } }
+define!(#[doc = "x"] pub struct Regex<A = u8>);
+impl Default for Flags { fn default() -> Self { Flags::A } }
+impl Regex<u8> { pub fn builder() -> u8 { 0 } }
+impl<A> Regex<A> { pub fn first(&self) -> &A { todo!() } }
+fn run(r: &Regex<u8>) {
+    Flags::/*trait*/default(); Regex::/*own*/builder(); r./*generic*/first();
+}
+""")
+    assert found == {
+        "trait": "Flags::default@3",
+        "own": "Regex::builder@4",
+        "generic": "Regex::first@5",
+    }
+
+
+def test_a_macro_nothing_declares_is_not_called_outside(asked: Asked) -> None:
+    found = asked(
+        {
+            "Cargo.toml": '[workspace]\nmembers = ["app", "kit"]\n',
+            "app/Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\n',
+            "app/src/lib.rs": "pub use kit::*;\n",
+            "app/tests/all.rs": "use app::shout;\nuse log::warn;\n"
+            "fn run() { /*reached*/shout!(1); /*package*/warn!(2); /*unknown*/whisper!(3); }\n",
+            "kit/Cargo.toml": '[package]\nname = "kit"\nversion = "0.1.0"\n',
+            "kit/src/lib.rs": "mod macros;\n",
+            "kit/src/macros.rs": "#[macro_export]\nmacro_rules! shout { ($e:expr) => { $e } }\n",
+        }
+    )
+    assert found["reached"].startswith("kit/src/macros.rs::shout")
+    assert found["package"] == "outside"
+    assert found["unknown"] == "?no_name"
+
+
+def test_a_static_in_a_macro_calls_what_makes_its_value(asked: Asked) -> None:
+    found = asked("""pub struct Latch;
+impl Latch { pub const fn new() -> Self { Latch } }
+fn run() { thread_local!(static LATCH: Latch = const { Latch::/*made*/new() }); }
+""")
+    assert found == {"made": "Latch::new@2"}
+
+
+def test_what_the_repo_may_give_an_outside_type_stays_open(asked: Asked) -> None:
+    found = asked("""use std::io::Read;
+use pack::{Outer, Wrapper};
+pub struct Bar;
+impl Bar { pub fn go(&self) {} }
+impl Read for Bar { fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> { Ok(0) } }
+pub trait Extra { fn extra(&self) {} }
+impl<T: Outer> Extra for T {}
+fn run<T: Outer>(mut bar: Bar, held: Wrapper<Bar>, t: T, other: pack::Thing) {
+    bar./*own*/read(&mut []);
+    held./*wrapped*/go();
+    t./*bound*/extra();
+    other./*foreign*/extra();
+}
+""")
+    assert found["own"] == "Bar::read@5"
+    assert found["wrapped"].startswith("?")
+    assert found["bound"].endswith("Extra::extra@6")
+    assert found["foreign"].endswith("Extra::extra@6")
+
+
+def test_nested_generics_and_macros_take_no_exponential_time(asked: Asked) -> None:
+    depth = 24
+    types = "Some(" * depth + "1" + ")" * depth
+    macros = "keep!(" * depth + "f()" + ")" * depth
+    closures = "".join(f"(|x{i}: u8| " for i in range(depth)) + "f()" + ")" * depth
+    chain = "a" + ".map(|v| v)" * 200
+    found = asked(
+        "macro_rules! keep { ($e:expr) => { $e } }\nfn f() -> u8 { 0 }\n"
+        f"fn run(a: Option<u8>) {{ let x = {types}; {macros}; {closures}; {chain}; /*last*/f(); }}\n"
+    )
+    assert found == {"last": "f@2"}
