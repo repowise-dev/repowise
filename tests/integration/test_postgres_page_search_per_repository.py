@@ -19,7 +19,7 @@ from repowise.core.persistence.database import get_session, init_db
 from repowise.core.persistence.search import FullTextSearch
 from repowise.core.persistence.vector_store import PgVectorStore
 from repowise.core.providers.embedding.base import MockEmbedder
-from tests.shared_pages import add_page, key_pages_by_repository
+from tests.shared_pages import add_page
 
 PG_URL = os.environ.get("REPOWISE_TEST_PG_URL")
 
@@ -43,7 +43,6 @@ async def shared():
         await conn.execute(text("CREATE SCHEMA public"))
         await conn.execute(text("CREATE EXTENSION vector"))
     await init_db(engine)
-    await key_pages_by_repository(engine)
     async with engine.begin() as conn:
         # The Alembic migration adds this column; init_db does not.
         await conn.execute(

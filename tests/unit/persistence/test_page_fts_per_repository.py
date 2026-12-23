@@ -20,7 +20,7 @@ from repowise.core.persistence.database import (
     init_db,
 )
 from repowise.core.persistence.search import PAGE_FTS_COLUMNS, FullTextSearch
-from tests.shared_pages import add_page, key_pages_by_repository
+from tests.shared_pages import add_page
 
 _README = "file_page:README.md"
 _BODY = {
@@ -57,7 +57,6 @@ async def store(tmp_path):
     """Repositories ``a`` and ``b``, each with its own README page and index row."""
     engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'shared.db').as_posix()}")
     await init_db(engine)
-    await key_pages_by_repository(engine)
     for repo_id, body in _BODY.items():
         await _execute(
             engine,

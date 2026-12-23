@@ -88,7 +88,7 @@ def _apply_page_upsert(
     created_at: datetime,
     updated_at: datetime,
     now: datetime,
-    snapshotted: list[tuple[str, str]] | None = None,
+    snapshotted: list[str] | None = None,
 ) -> Page:
     """Apply the insert / version-snapshot / idempotent-touch branch for one
     page against a PRE-RESOLVED ``existing`` row.
@@ -97,8 +97,7 @@ def _apply_page_upsert(
     callers share one implementation of the version semantics. Does NOT flush:
     the caller owns the flush (one per call for ``upsert_page``, one per batch
     for :func:`upsert_pages_from_generated`). A page that gets a new snapshot
-    has ``(page id, owning repository id)`` appended to *snapshotted*, so the
-    caller can trim its history.
+    has its id appended to *snapshotted*, so the caller can trim its history.
     """
     if existing is not None:
         # The page keeps the prose it already has (see
@@ -187,7 +186,7 @@ def _apply_page_upsert(
         )
         session.add(snapshot)
         if snapshotted is not None:
-            snapshotted.append((existing.id, existing.repository_id))
+            snapshotted.append(existing.id)
 
         # Update Page in place (preserves created_at)
         existing.page_type = page_type
@@ -290,10 +289,12 @@ async def upsert_page(
     now = _now_utc()
     meta_json = json.dumps(metadata or {})
 
-    existing_result = await session.execute(select(Page).where(Page.id == page_id))
-    existing = existing_result.scalar_one_or_none()
+    # A query, not ``get_page``: the session can still hold a row deleted in bulk.
+    existing = await session.scalar(
+        select(Page).where(Page.repository_id == repository_id, Page.id == page_id)
+    )
 
-    snapshotted: list[tuple[str, str]] = []
+    snapshotted: list[str] = []
     page = _apply_page_upsert(
         session,
         existing,
@@ -327,7 +328,7 @@ async def upsert_page(
         snapshotted=snapshotted,
     )
     await session.flush()
-    await _trim_snapshotted(session, snapshotted)
+    await _trim_snapshotted(session, repository_id, snapshotted)
     return page
 
 
@@ -510,23 +511,17 @@ async def prune_page_versions(
     return deleted
 
 
-async def _trim_snapshotted(session: AsyncSession, snapshotted: list[tuple[str, str]]) -> None:
-    """Hold each page that just took a snapshot to its owning repository's cap.
-
-    Page ids are global, so a write can resolve a page another repository
-    owns; the snapshot belongs to that owner and is trimmed by the owner's
-    cap, never by the writer's.
-    """
-    by_owner: dict[str, list[str]] = {}
-    for page_id, owner in snapshotted:
-        by_owner.setdefault(owner, []).append(page_id)
-    for owner, page_ids in by_owner.items():
-        local_path = (
-            await session.execute(select(Repository.local_path).where(Repository.id == owner))
-        ).scalar_one_or_none()
-        keep = page_versions_keep(local_path)
-        if keep is not None:
-            await prune_page_versions(session, owner, keep, page_ids=page_ids)
+async def _trim_snapshotted(
+    session: AsyncSession, repository_id: str, page_ids: list[str]
+) -> None:
+    """Hold each page that just took a snapshot to its repository's cap."""
+    if not page_ids:
+        return
+    keep = page_versions_keep(
+        await session.scalar(select(Repository.local_path).where(Repository.id == repository_id))
+    )
+    if keep is not None:
+        await prune_page_versions(session, repository_id, keep, page_ids=page_ids)
 
 
 async def page_versions_over_cap(session: AsyncSession, repository_id: str, keep: int) -> bool:
@@ -575,27 +570,24 @@ async def upsert_pages_from_generated(
     incremental sink) can call this.
 
     Assumes ``generated_pages`` carries no duplicate ``page_id`` (true by
-    construction: ids are deterministic, one page per target).
+    construction: ids are deterministic, one page per target). Returns the rows
+    in id order.
     """
-    pages = list(generated_pages)
+    # Rows are inserted in this order. One order for every run, so two writing
+    # the same pages at once wait for each other instead of deadlocking.
+    pages = sorted(generated_pages, key=lambda gp: gp.page_id)
     if not pages:
         return []
 
-    # Resolve all existing rows up front. page_id (== Page.id) is unique per
-    # page within the run and each row is resolved independently, so one SELECT
-    # is equivalent to the per-page loop's fresh SELECT-per-page. No repo filter
-    # here, matching ``upsert_page``'s ``WHERE Page.id == page_id``.
+    # page_id (== Page.id) is unique per page within the run and each row is
+    # resolved independently, so one SELECT is equivalent to the per-page
+    # loop's fresh SELECT-per-page.
     ids = [gp.page_id for gp in pages]
-    existing_by_id: dict[str, Page] = {}
-    for start in range(0, len(ids), _PAGE_SELECT_CHUNK):
-        chunk = ids[start : start + _PAGE_SELECT_CHUNK]
-        rows = (await session.execute(select(Page).where(Page.id.in_(chunk)))).scalars().all()
-        for row in rows:
-            existing_by_id[row.id] = row
+    existing_by_id = {row.id: row for row in await get_pages(session, repository_id, ids)}
 
     now = _now_utc()
     out: list[Page] = []
-    snapshotted: list[tuple[str, str]] = []
+    snapshotted: list[str] = []
     for gp in pages:
         out.append(
             _apply_page_upsert(
@@ -634,7 +626,7 @@ async def upsert_pages_from_generated(
             )
         )
     await session.flush()
-    await _trim_snapshotted(session, snapshotted)
+    await _trim_snapshotted(session, repository_id, snapshotted)
     return out
 
 

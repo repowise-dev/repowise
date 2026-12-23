@@ -645,7 +645,7 @@ async def test_resync_replaces_rows_already_loaded_in_the_session(tmp_path):
         assert loaded
         written, obsolete = await sync_document_sections_sql(session, "repo-1", tmp_path, parsed)
         await session.commit()
-        install = await session.get(Page, "document_section:docs/guide.md#install")
+        install = await session.get(Page, ("repo-1", "document_section:docs/guide.md#install"))
     assert obsolete == []
     assert {row.id for row in written} == {
         "document_section:docs/guide.md#guide",
@@ -657,7 +657,7 @@ async def test_resync_replaces_rows_already_loaded_in_the_session(tmp_path):
 
 @pytest.mark.asyncio
 async def test_two_repositories_in_one_database_can_share_a_section_heading(tmp_path):
-    """The second repository indexes and resyncs, and never touches the first one's rows."""
+    """Each repository keeps every section, and a resync of one never touches the other's."""
     engine, sf = await _section_db(tmp_path)
     second = tmp_path / "second"
     async with get_session(sf) as session:
@@ -675,17 +675,22 @@ async def test_two_repositories_in_one_database_can_share_a_section_heading(tmp_
 
     first_ids, _ = await sync("repo-1", tmp_path, _DOC)
     assert first_ids == {"document_section:README.md#guide", "document_section:README.md#install"}
-    # Every id taken, then one of its own, then that one edited.
-    assert await sync("repo-2", second, _DOC.replace("pip", "npm")) == (set(), [])
-    rollback = {"document_section:README.md#rollback"}
-    assert await sync("repo-2", second, _DOC + own) == (rollback, [])
-    assert await sync("repo-2", second, _DOC + own.replace("few", "couple of")) == (rollback, [])
+    # The same ids, then one of its own, then that one edited.
+    npm = _DOC.replace("pip", "npm")
+    all_ids = first_ids | {"document_section:README.md#rollback"}
+    assert await sync("repo-2", second, npm) == (first_ids, [])
+    assert await sync("repo-2", second, npm + own) == (all_ids, [])
+    assert await sync("repo-2", second, npm + own.replace("few", "couple of")) == (all_ids, [])
 
     async with get_session(sf) as session:
         rows = (await session.execute(select(Page))).scalars().all()
-    owners = {row.id: row.repository_id for row in rows}
-    assert owners == dict.fromkeys(first_ids, "repo-1") | dict.fromkeys(rollback, "repo-2")
-    assert any("pip" in row.content for row in rows if row.repository_id == "repo-1")
+    text = {repo_id: {r.id: r.content for r in rows if r.repository_id == repo_id}
+            for repo_id in ("repo-1", "repo-2")}
+    assert (set(text["repo-1"]), set(text["repo-2"])) == (first_ids, all_ids)
+    install = "document_section:README.md#install"
+    assert "pip" in text["repo-1"][install] and "npm" not in text["repo-1"][install]
+    assert "npm" in text["repo-2"][install] and "pip" not in text["repo-2"][install]
+    assert "couple of" in text["repo-2"]["document_section:README.md#rollback"]
     await engine.dispose()
 
 
