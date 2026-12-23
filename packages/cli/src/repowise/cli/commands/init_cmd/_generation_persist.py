@@ -10,7 +10,7 @@ a page is regenerated rather than skipped.
 
 :func:`run_generation_with_persistence` closes that gap with two cooperating
 mechanisms, both best-effort so neither can fail a generation run (a page the
-flush could not save is counted in a warning):
+flush could not save is counted in a notice):
 
 * **prior-page reuse** — every persisted page is loaded up front and handed to
   the generator, which skips the LLM call whenever a freshly rendered prompt
@@ -78,7 +78,6 @@ async def run_generation_with_persistence(
         upsert_pages_from_generated,
     )
     from repowise.core.pipeline import run_generation, timed
-    from repowise.core.pipeline.progress import emit_warning
 
     url = get_db_url_for_repo(repo_path)
     engine = create_engine(url)
@@ -191,12 +190,14 @@ async def run_generation_with_persistence(
             await engine.dispose()
         if unsaved := ready - saved:
             logger.warning("generation.pages_not_saved", pages=unsaved, error=first_error)
-            emit_warning(
-                progress,
-                f"{unsaved:,} generated page(s) were not saved to the database while pages "
-                f"were being written ({first_error or 'the writes took too long'}). A run "
-                "that finishes saves every page again at its end.",
-            )
+            if progress is not None:
+                # A warning would end the run degraded, and its last save writes these pages.
+                progress.on_message(
+                    "notice",
+                    f"{unsaved:,} generated page(s) were not saved to the database while pages "
+                    f"were being written ({first_error or 'the writes took too long'}). A run "
+                    "that finishes saves every page again at its end.",
+                )
 
     if saved:
         logger.info("generation.incremental_persist_done", pages_flushed=saved)
