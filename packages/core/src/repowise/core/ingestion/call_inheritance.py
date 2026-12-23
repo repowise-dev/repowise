@@ -232,9 +232,13 @@ class InheritanceMixin:
         """
         # The first separator ends the path, whatever the class is nested in.
         file_path, _, scope = class_id.partition("::")
-        if class_id not in self._namesakes:
-            scope = scope.rpartition("::")[2]
-        return self._file_methods.get(file_path, {}).get((scope, method_name))
+        methods = self._file_methods.get(file_path, {})
+        if class_id in self._namesakes and (own := methods.get((scope, method_name))):
+            return own
+        found = methods.get((scope.rpartition("::")[2], method_name))
+        # Of a class's namesake, unless no class is known to declare it.
+        other = class_id in self._namesakes and found in self._namesake_scopes
+        return None if other else found
 
     def _followed_parents(self, type_id: str) -> list[str]:
         """*type_id*'s resolved parents a walk follows, sorted."""

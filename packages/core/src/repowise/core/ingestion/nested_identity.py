@@ -185,11 +185,16 @@ def types_of_shared_names(symbols: Iterable[Symbol]) -> dict[str, str | None]:
 
 
 def declaring_types(symbols: Iterable[Symbol]) -> dict[str, str]:
-    """``{member id: type id}`` for the members :func:`members_of_shared_names` places."""
-    owners: dict[str, str | None] = {}
+    """``{member id: type id}`` for the members :func:`members_of_shared_names` places.
+
+    A C++ body outside its class is of unknown owner and shares the id of its
+    declaration, which names it. An id that two classes declare has none.
+    """
+    owners: dict[str, set[str]] = defaultdict(set)
     for member, owner in members_of_shared_names(symbols):
-        owners[member] = owner if owners.get(member, owner) == owner else None
-    return {member: owner for member, owner in owners.items() if owner is not None}
+        if owner is not None:
+            owners[member].add(owner)
+    return {member: types.pop() for member, types in owners.items() if len(types) == 1}
 
 
 def member_scopes(symbols: Iterable[Symbol]) -> dict[str, str]:

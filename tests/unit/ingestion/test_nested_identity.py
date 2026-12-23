@@ -265,3 +265,25 @@ def test_a_python_method_sees_neither_a_local_nor_a_nested_namesake(tmp_path: Pa
     calls = _edges(_graph(tmp_path, {"t.py": source}), "calls")
     assert {b for a, b in calls if a == "t.py::T::use"} <= {"t.py::C", "t.py::C::__init__"}
     assert calls
+
+
+@pytest.mark.parametrize("second", ["g", "f"], ids=["one declares it", "both declare it"])
+def test_a_body_outside_a_namesake_is_still_reached(tmp_path: Path, second: str) -> None:
+    source = (
+        "struct A {\n struct Inner {\n  void f();\n };\n"
+        " void go(Inner x) {\n  x.f();\n }\n};\n"
+        f"struct B {{\n struct Inner {{\n  void {second}();\n }};\n}};\n"
+        "void A::Inner::f() { }\n"
+    )
+    graph = _graph(tmp_path, {"f.cpp": source})
+    assert ("f.cpp::A::go", "f.cpp::Inner::f") in _edges(graph, "calls")
+    if second == "g":
+        assert ("f.cpp::A::Inner", "f.cpp::Inner::f") in _edges(graph, "has_method")
+
+
+def test_a_namesake_does_not_answer_for_the_other(tmp_path: Path) -> None:
+    source = (
+        "class A {\n static class Inner { }\n void go(Inner x) {\n  x.f();\n }\n}\n"
+        "class B {\n static class Inner {\n  void f() { }\n }\n}\n"
+    )
+    assert _edges(_graph(tmp_path, {"F.java": source}), "calls") == set()
