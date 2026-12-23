@@ -547,8 +547,7 @@ parser lowers each file to compact facts while the tree is open
 | `stubs/python/` | Signatures of the standard library functions whose results repo code calls on |
 
 A call the engine cannot settle has no edge, and never falls back to a name
-match. The members a refused overload was between are kept on the caller, so dead
-code does not report them as unused.
+match.
 
 Python has no overloads to choose between, but a name can hold one of several
 things. The call then gets an edge to each function it may run, up to four. A value
@@ -559,6 +558,23 @@ A call on an object of an installed package counts as known to run nothing of th
 repo. It is left undecided instead where the repo itself may supply the member: code
 sets that attribute on an object that is not `self`, or a class of the repo that
 derives from the receiver's class declares it.
+
+### Open calls
+
+Every call ends as one of three things: an edge that is no guess, a call into a
+package, or an open call. This holds for every language, with or without an engine.
+`ingestion/open_calls.py` keeps the open ones on the node of their file: the name,
+the caller, the first line, why there is no answer, and what the call may run where that is
+known. A guessed edge has an open call too. A file whose calls were not read has no
+record, which is not the same as having no open call.
+
+`OpenCalls(graph).reaching(symbol)` lists the open calls that could run a symbol. Dead
+code withholds `safe_to_delete` where there is one, and does not report a member that a
+refused overload may run. An open call is a reason to hold back, never proof of use.
+
+It cannot speak for a call the source does not write by name (`getattr(x, name)`), for
+code the parser gives no call sites (macro bodies, templates), or for a default import
+used under a name of its own.
 
 ### Receiver typing
 

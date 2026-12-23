@@ -116,6 +116,8 @@ from .models import (
     Symbol,
     symbol_id_language,
 )
+from .open_calls import OpenCallLog, Undecided
+from .resolution_basis import GUESSED_ORIGINS
 from .resolved_call import ResolvedCall
 from .resolvers.cpp import _HEADER_EXTS, _SOURCE_TU_EXTS
 from .resolvers.jvm_workspace import classify_jvm_import
@@ -434,10 +436,6 @@ class CallResolver(
         self._source_map = source_map
         # Calls whose package-call check raised (see ``resolve_file``).
         self.external_call_failures = 0
-        # {caller: what its refused calls may run}, for the file resolved last.
-        self.refused_callees: dict[str, set[str]] = {}
-        #: Calls of the file resolved last that an engine could not decide, by caller.
-        self.undecided_calls: Counter[str] = Counter()
         # {type symbol id: parent type symbol ids}, from the caller's already
         # resolved heritage. Absent when the resolver is built standalone, in
         # which case the inherited tier simply never fires.
@@ -1203,12 +1201,14 @@ class CallResolver(
         file_path: str,
         calls: list[CallSite],
         external: list[ExternalCallSite] | None = None,
+        undecided: OpenCallLog | None = None,
     ) -> list[ResolvedCall]:
         """Resolve all calls in a single file to symbol-level edges.
 
         With *external*, a call bound to no repo symbol whose callee an import
         provably binds to a package is appended there instead
-        (:meth:`_external_call_site`); it never becomes an edge.
+        (:meth:`_external_call_site`); it never becomes an edge. With *undecided*,
+        each call that has neither, or whose edge is a guess, is noted there.
 
         A language with an engine (:meth:`_engine_for`) is answered by it alone:
         its empty answer is final and never reaches the tiers.
@@ -1217,8 +1217,7 @@ class CallResolver(
         self._chain_inner_resolved.clear()
         self._site_memo.clear()
         engine = self._engine_for(file_path)
-        self.refused_callees = {}
-        self.undecided_calls = Counter()
+        renamed = self._renamed_imports(file_path) if undecided is not None else {}
 
         for call in calls:
             if not call.caller_symbol_id:
@@ -1226,21 +1225,22 @@ class CallResolver(
                 call = replace(call, caller_symbol_id=module_symbol_id(file_path))
 
             hits: tuple[ResolvedCall, ...]
+            site: ExternalCallSite | None = None
+            why: Undecided | None
             if engine is not None:
+                answered = engine.edges(file_path, call)
                 hits = tuple(
                     hit
-                    for hit in engine.edges(file_path, call)
+                    for hit in answered
                     # One definition of a shared id may run the other: no recursion.
                     if hit.callee_id != hit.caller_id or hit.callee_id not in self._shared_ids
                 )
-                if not hits and engine.undecided(file_path, call):
-                    caller = call.caller_symbol_id or ""
-                    self.undecided_calls[caller] += 1
-                    if refused := engine.refused(file_path, call):
-                        self.refused_callees.setdefault(caller, set()).update(refused)
+                why = engine.undecided(file_path, call)
+                if answered and not hits:
+                    why = Undecided("overload", tuple(h.callee_id for h in answered), closed=True)
             else:
                 call = self._typed_arguments(file_path, call)
-                hit = self._tiered_call(file_path, call)
+                hit, why = self._tiered_call(file_path, call)
                 hits = (hit,) if hit is not None else ()
 
             if not hits and external is not None:
@@ -1250,9 +1250,13 @@ class CallResolver(
                     # Counted, so the build's package calls are stored as incomplete.
                     self.external_call_failures += 1
                     log.debug("external_call_site_failed", path=file_path, error=repr(exc))
-                    site = None
                 if site is not None:
                     external.append(site)
+            if undecided is not None and why is not None and site is None:
+                name = call.target_name
+                if not (call.receiver_name or call.receiver_call):
+                    name = renamed.get(name, name)
+                undecided.add(name, call.caller_symbol_id or "", call.line, why)
             for resolved in hits:
                 # Properties of the call syntax, not of whoever answered it.
                 resolved = replace(
@@ -1268,12 +1272,32 @@ class CallResolver(
 
         return results
 
-    def _tiered_call(self, file_path: str, call: CallSite) -> ResolvedCall | None:
-        """The one callee the tiers bind *call* to, carried through to its body."""
-        resolved = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
-        if resolved:
-            resolved = self._cpp_type_name_callee(resolved, call)
-        return self._settle_callee(resolved, call) if resolved else None
+    def _renamed_imports(self, file_path: str) -> dict[str, str]:
+        """``{name in this file: name of the declaration}`` of what it imports renamed."""
+        parsed = self._parsed_files.get(file_path)
+        bound = {
+            binding.local_name: re.split(r"[.:\\/]", binding.exported_name or "")[-1]
+            for imp in (parsed.imports if parsed is not None else ())
+            for binding in imp.bindings
+        }
+        return {local: name for local, name in bound.items() if name not in ("", local)}
+
+    def _tiered_call(
+        self, file_path: str, call: CallSite
+    ) -> tuple[ResolvedCall | None, Undecided | None]:
+        """The one callee the tiers bind *call* to, carried through to its body, and why
+        that is not certain, if it is not."""
+        found = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
+        if found:
+            found = self._cpp_type_name_callee(found, call)
+        settled = self._settle_callee(found, call) if found else None
+        if settled is not None:
+            guessed = settled.origin in GUESSED_ORIGINS
+            return settled, Undecided("guess", (settled.callee_id,)) if guessed else None
+        owners = self._owned_members.get(found.callee_id) if found else None
+        if owners:
+            return None, Undecided("overload", tuple(sorted(owners)), closed=True)
+        return None, Undecided("unresolved")
 
     def _settle_callee(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """Carry *resolved* through prototypes, aliases and overload sets to its body.

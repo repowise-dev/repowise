@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from functools import cached_property
 from typing import Any
 
 import structlog
 
 from ..models import UNPLACED, CallSite
+from ..open_calls import Undecided
 from ..resolved_call import ResolvedCall
 from .evaluate import Answer
 from .facts import Body, Header, SiteKey, unpack_bodies, unpack_header
@@ -20,8 +20,6 @@ from .reads import Key, NoLog, ReadLog
 log = structlog.get_logger(__name__)
 
 _NOT_READ = Answer(unknown="too_large")
-#: Ways a call can end without the engine having made up its mind about it.
-_UNDECIDED = frozenset({"overload", "limit", "too_large", "error"})
 
 
 class TypeEngine:
@@ -61,18 +59,12 @@ class TypeEngine:
             for symbol in answer.symbols
         )
 
-    def refused(self, file_path: str, call: CallSite) -> tuple[str, ...]:
-        return self._answer(file_path, call).candidates
-
-    def undecided(self, file_path: str, call: CallSite) -> bool:
-        """Whether *call* may run something of the repo: it was weighed between some of
-        its symbols or never read, or it is not known and one of them has its name."""
+    def undecided(self, file_path: str, call: CallSite) -> Undecided | None:
+        """Why *call* has no answer, None for one that has and for one outside the repo."""
         answer = self._answer(file_path, call)
-        if answer.candidates or answer.unknown in _UNDECIDED:
-            return True
-        return (
-            answer.unknown is not None and self.index.lang.called(call.target_name) in self._names
-        )
+        if answer.unknown is None:
+            return None
+        return Undecided(answer.unknown, answer.candidates, answer.closed)
 
     def outside(self, file_path: str, call: CallSite) -> tuple[str, ...]:
         """The full names of what *call* runs outside the repo, none where that is not known."""
@@ -83,11 +75,6 @@ class TypeEngine:
         if key == UNPLACED:
             key = (call.caller_symbol_id or "", call.target_name)
         return self.answers(file_path).get(key, _NOT_READ)
-
-    @cached_property
-    def _names(self) -> frozenset[str]:
-        """The names of what the repo's own code can call."""
-        return self.index.own_names()
 
     def rests_on(self, file_path: str) -> frozenset[Key]:
         """The declarations what was answered for the file rests on (:mod:`.stored_reads`)."""

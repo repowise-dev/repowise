@@ -26,6 +26,7 @@ from repowise.core.ingestion.call_language_strategies import (
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.external_calls import ExternalCallSite
 from repowise.core.ingestion.models import CallSite, FileInfo, ParsedFile
+from repowise.core.ingestion.open_calls import Undecided
 from repowise.core.ingestion.parser import parse_file
 from repowise.core.ingestion.resolved_call import ResolvedCall
 from repowise.core.ingestion.symbol_identity import module_symbol_id
@@ -3678,11 +3679,8 @@ class _StubEngine:
             for callee in self.answers.get(call.target_name, ())
         )
 
-    def refused(self, file_path: str, call: CallSite) -> tuple[str, ...]:
-        return ()
-
-    def undecided(self, file_path: str, call: CallSite) -> bool:
-        return False
+    def undecided(self, file_path: str, call: CallSite) -> Undecided | None:
+        return None
 
     def outside(self, file_path: str, call: CallSite) -> tuple[str, ...]:
         return ("requests.get",)

@@ -21,10 +21,14 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ...code_origin import code_origin, path_origin
+from ...ingestion.symbol_identity import file_of_symbol
 from .risk_factors import REVIEW_ONLY_KINDS, SAFE_CONFIDENCE_THRESHOLD, path_risk_factors
+
+if TYPE_CHECKING:
+    from ...ingestion.open_calls import OpenCalls
 
 #: Above this share of guessed call edges, a language's graph in this repo is
 #: mostly name matches, so a missing edge says little. See the measurement in
@@ -41,6 +45,8 @@ class FindingView:
     confidence: float
     export_only: bool = False
     runs_at_load: bool = False
+    symbol_name: str | None = None
+    start_line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -58,10 +64,16 @@ class GateFacts:
     weak_languages: Mapping[str, str] = field(default_factory=dict)
     #: ``{file path: why a framework may load it by convention}``.
     convention_loaded: Mapping[str, str] = field(default_factory=dict)
+    #: ``{(file path, symbol name, first line): why an open call may run it}``.
+    maybe_called: Mapping[tuple[str, str, int | None], str] = field(default_factory=dict)
 
     @classmethod
     def from_graph(
-        cls, graph: Any, paths: Iterable[str], repo_root: Any | None = None
+        cls,
+        graph: Any,
+        paths: Iterable[str],
+        repo_root: Any | None = None,
+        open_calls: OpenCalls | None = None,
     ) -> GateFacts:
         """Facts for the files at *paths* (the findings still deletion-ready)."""
         file_languages = {
@@ -81,6 +93,7 @@ class GateFacts:
                 if repo_root is not None
                 else {}
             ),
+            maybe_called=_maybe_called(graph, file_languages, open_calls),
         )
 
 
@@ -154,6 +167,30 @@ def _convention_load_reason(view: FindingView, facts: GateFacts) -> str | None:
     return facts.convention_loaded.get(view.file_path)
 
 
+def _open_call_reason(view: FindingView, facts: GateFacts) -> str | None:
+    return facts.maybe_called.get((view.file_path, view.symbol_name or "", view.start_line))
+
+
+def _maybe_called(
+    graph: Any, paths: Iterable[str], open_calls: OpenCalls | None
+) -> dict[tuple[str, str, int | None], str]:
+    """The symbols of *paths* that a call the graph could not settle may run."""
+    found: dict[tuple[str, str, int | None], str] = {}
+    for path in paths if open_calls is not None else ():
+        for symbol in graph.successors(path) if path in graph else ():
+            node = graph.nodes[symbol]
+            for call in open_calls.reaching(symbol) if "name" in node else ():
+                # Code inside the symbol goes with it.
+                if call.caller == symbol or call.caller.startswith(f"{symbol}::"):
+                    continue
+                found[path, node["name"], node.get("start_line")] = (
+                    f"A call that could not be resolved may run it: '{call.name}' at "
+                    f"{file_of_symbol(call.caller)}:{call.line}"
+                )
+                break
+    return found
+
+
 #: Every reason a finding is never deletion-ready, in evidence order.
 _BLOCKERS: tuple[Blocker, ...] = (
     _base_reason,
@@ -162,6 +199,7 @@ _BLOCKERS: tuple[Blocker, ...] = (
     _load_time_reason,
     _convention_load_reason,
     _weak_language_reason,
+    _open_call_reason,
 )
 
 
@@ -226,13 +264,17 @@ def _weakness(language: str, support: str, share: float | None) -> str | None:
     if share > WEAK_GUESSED_SHARE:
         return (
             f"{share:.0%} of {language} call edges in this repository are name "
-            "matches or calls left undecided rather than resolved bindings, so no "
-            "reference is not proof of disuse"
+            "matches rather than resolved bindings, so no reference is not proof of disuse"
         )
     return None
 
 
-def apply_deletion_gate(findings: list[Any], graph: Any, repo_root: Any | None = None) -> list[Any]:
+def apply_deletion_gate(
+    findings: list[Any],
+    graph: Any,
+    repo_root: Any | None = None,
+    open_calls: OpenCalls | None = None,
+) -> list[Any]:
     """Withhold ``safe_to_delete`` from every finding a reason blocks.
 
     Each withheld finding gets the reasons as evidence lines. The repository
@@ -242,7 +284,7 @@ def apply_deletion_gate(findings: list[Any], graph: Any, repo_root: Any | None =
     ready = [f for f in findings if f.safe_to_delete]
     if not ready:
         return findings
-    facts = GateFacts.from_graph(graph, {f.file_path for f in ready}, repo_root)
+    facts = GateFacts.from_graph(graph, {f.file_path for f in ready}, repo_root, open_calls)
     for finding in ready:
         reasons = _blockers(_view_of(finding), facts)
         if reasons:
@@ -258,6 +300,8 @@ def _view_of(finding: Any) -> FindingView:
         confidence=finding.confidence,
         export_only=finding.export_only,
         runs_at_load=finding.runs_at_load,
+        symbol_name=finding.symbol_name,
+        start_line=finding.start_line,
     )
 
 
