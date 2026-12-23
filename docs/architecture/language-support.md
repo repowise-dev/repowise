@@ -508,7 +508,7 @@ The tiers, highest evidence first:
 | Confidence | Origins | Evidence |
 |:---:|---|---|
 | 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
-| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `receiver_framework_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#) the types of the receiver and the arguments leave one member |
+| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `receiver_framework_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Rust) the types of the receiver and the arguments leave one member |
 | 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `receiver_framework_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
 | 0.88 | `package_alias`, `module_alias`, `crate_root`, `receiver_import`, `receiver_typed_import`, `receiver_field_import`, `receiver_framework_import`, `receiver_extension_import`, `receiver_chain_import`, `return_type_import` | The receiver, chained field, returned type, or target resolved through an imported file or scoped alias |
 | 0.85 | `import_merged`, `same_target` | In *some* imported file, or some sibling translation unit; which one is unattributed |
@@ -531,7 +531,7 @@ auditable: an origin that cannot separate them cannot be measured.
 
 ### The type engine
 
-A language with an engine is not resolved by the tiers. C# is the first. The
+A language with an engine is not resolved by the tiers: C# and Rust. The
 parser lowers each file to compact facts while the tree is open
 (`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
 
@@ -540,9 +540,10 @@ parser lowers each file to compact facts while the tree is open
 | `facts.py` | The shapes a file is stored as: its header (types, members, imports) and its bodies |
 | `index.py` | The declared types of the repo, their bases, members and signatures, read on demand |
 | `overloads.py`, `relate.py` | Which member the arguments fit, by the language's conversions and tie-break rules |
-| `walk.py` | Types every expression of a body and answers each call in it |
+| `walk.py` | Types every expression of a C# body and answers each call in it |
 | `languages/csharp.py` | What only C# does: name lookup, `await`, `foreach`, tuples, target typing |
-| `stubs/csharp.cs` | Signatures of the framework types whose results repo code calls on |
+| `languages/rust/` | What only Rust does: modules and crates (`modules.py`), impls and traits (`traits.py`), types that later code decides (`inference.py`), and its own reading of a body (`reading.py`) |
+| `stubs/csharp.cs`, `stubs/rust.rs` | Signatures of the library types whose results repo code calls on |
 
 A call the engine cannot settle has no edge, and never falls back to a name
 match. The members a refused overload was between are kept on the caller, so dead

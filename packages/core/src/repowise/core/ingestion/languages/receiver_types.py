@@ -385,45 +385,6 @@ _CPP_CONSTRUCTED = re.compile(
 )
 
 
-# Rust annotates after the name: parameters, `let x: Foo`, closure parameters.
-# A path is kept only when it starts inside the crate (`crate::`, `self::`,
-# `super::`): `std::process::Child` bares to a `Child` the repo may also
-# declare. A borrow (`&Foo`, `&'a mut Foo`), a `Box<Foo>`, an `Arc<Foo>` and an
-# `Rc<Foo>` still reach `Foo` by auto-deref, so all are read through, and so is
-# a trait object or bound (`&dyn T`, `Box<dyn T + Send>`, `impl T`): a method
-# call on one names the trait's method. A bare `Foo` path
-# is still refused downstream when a `use` binds it outside the repo. A trait
-# object or bound is read only by a bare name the file declares or `use`s and
-# that is no standard trait (``_rust_file_names_trait``). Every wrapper is
-# marked ``shared``: ``RUST_SHARED_MEMBERS`` are the wrapper's own methods.
-_RUST_TYPE = r"(?:(?:crate|self|super)::(?:\w+::)*)?[A-Z]\w*"
-_RUST_STD_TRAITS = frozenset(
-    {
-        "Any", "AsMut", "AsRef", "Borrow", "BorrowMut", "BufRead", "Clone", "Debug", "Default",
-        "Deref", "DerefMut", "Display", "DoubleEndedIterator", "Drop", "Error",
-        "ExactSizeIterator", "Extend", "Fn", "FnMut", "FnOnce", "From", "FromIterator",
-        "Future", "Hash", "Hasher", "Into", "IntoIterator", "Iterator", "Ord", "PartialEq",
-        "PartialOrd", "Read", "Seek", "Send", "Sync", "ToOwned", "ToString", "TryFrom",
-        "TryInto", "Unpin", "Write"
-    }
-)  # fmt: skip
-_RUST_BOUNDS = r"(?:\s*\+\s*(?:'\w+|[A-Za-z_][\w:]*))*"
-_RUST_ANNOTATED = re.compile(
-    rf"(?<![\w.:'])(?P<name>[a-z_]\w*)\s*:\s*(?:&(?:'\w+\s+)?(?:mut\s+)?)?"
-    rf"(?P<box>(?P<shared>Box|Arc|Rc)<)?\s*(?:(?P<object>dyn|impl)\s+)?"
-    rf"(?P<type>{_RUST_TYPE}(?:<(?:[^<>]|<[^<>]*>)*>)?){_RUST_BOUNDS}(?(box)\s*>)"
-    rf"\s*(?=(?P<closer>[=,;)|]))"
-)
-
-# `let x = Foo::new(..)` and the other constructor-named associated functions,
-# the Rust spelling of `_KT_CONSTRUCTED`. A chain is refused as there
-# (`Foo::new().build()` is whatever `build` returns); a `?` is read through,
-# since it unwraps the `Result<Foo>` a fallible constructor returns.
-_RUST_CONSTRUCTED = re.compile(
-    rf"(?<![\w.])let\s+(?:mut\s+)?(?P<name>[a-z_]\w*)\s*=\s*(?P<type>{_RUST_TYPE})"
-    r"::(?:new|default|from|with_\w+)\s*\((?![^()]*\)\s*\??\s*\.)"
-)
-
 _C_FAMILY = (_TYPED_DECLARATION, _INFERRED_FROM_NEW)
 
 # Pascal names first: ``FToast: TToast;``, ``var A, B: TFoo;``, ``(const X: TBar)``.
@@ -483,7 +444,6 @@ _LANGUAGE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
     "kotlin": _KT_FAMILY,
     "pascal": (_PASCAL_DECLARATION,),
     "python": _PY_FAMILY,
-    "rust": (_RUST_ANNOTATED, _RUST_CONSTRUCTED),
     "swift": _SWIFT_FAMILY,
     "typescript": _TS_FAMILY,
 }
@@ -748,25 +708,6 @@ _LOCAL_NAME_SHAPES: dict[str, tuple[tuple[re.Pattern[str], ...], ...]] = {
         (re.compile(r"(?<![\w.])auto\s*&{0,2}\s*\[(?P<lhs>[\w\s,]*)\]"),),
     ),
     "java": _JAVA_LAMBDA,
-    # `let`, `for` and an `Option`/`Result` pattern rebind a name; a closure's
-    # list follows `(`, `,`, `=` or `move`, so a bit-or is no closure.
-    "rust": (
-        (
-            re.compile(r"(?<![\w.])let\s+(?:mut\s+)?(?P<name>[a-z_]\w*)\b"),
-            re.compile(r"\bfor\s+(?:mut\s+)?(?P<name>[a-z_]\w*)\s+in\b"),
-            re.compile(
-                r"\blet\s+(?:Some|Ok|Err)\(\s*(?:ref\s+)?(?:mut\s+)?(?P<name>[a-z_]\w*)\s*\)"
-            ),
-            re.compile(
-                r"\b(?:Some|Ok|Err)\(\s*(?:ref\s+)?(?:mut\s+)?(?P<name>[a-z_]\w*)\s*\)"
-                r"\s*(?:if\b[^\n]*)?=>"
-            ),
-        ),
-        (
-            re.compile(r"(?:(?<=[(,=])|\bmove)\s*\|(?P<lhs>[^|\n]*)\|"),
-            re.compile(r"\b(?:let|for)\s+\((?P<lhs>[^()=\n]*)\)"),
-        ),
-    ),
     "kotlin": (
         (
             re.compile(r"(?<![\w.])va[lr]\s+(?P<name>[a-z_]\w*)"),
@@ -1134,7 +1075,6 @@ _LANGUAGE_COMMENTS: dict[str, re.Pattern[str]] = {
     "java": _LINE_COMMENT,
     "kotlin": _LINE_COMMENT,
     "pascal": _LINE_COMMENT,
-    "rust": _LINE_COMMENT,
     "swift": _LINE_COMMENT,
     "python": _HASH_COMMENT,
     "typescript": _LINE_COMMENT,
@@ -1198,8 +1138,6 @@ _LANGUAGE_FIELD_CLOSERS: dict[str, frozenset[str]] = {
     "csharp": frozenset({";", "=", "{"}),
     "kotlin": frozenset({"=", "\n", ",", ")"}),
     "python": frozenset({"=", "\n"}),
-    # A struct field, ``name: Type,``: parameters and ``let`` sit in function spans.
-    "rust": frozenset({","}),
     "swift": frozenset({"=", "\n", "{"}),
     "typescript": frozenset({";", "=", "\n"}),
 }
@@ -1455,7 +1393,6 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
     # One file writes the same type name hundreds of times, and normalising it
     # walks the string character by character. Resolve each spelling once.
     resolved: dict[str, tuple[str | None, bool]] = {}
-    named_traits: dict[str, bool] = {}
     found: list[Declaration] = []
     inside = _inside_parentheses(cleaned) if language in _PARAMETERS_AT_CLASS_SCOPE else None
     inside_type = _inside_ts_type(cleaned) if language == "typescript" else None
@@ -1471,7 +1408,7 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
             if pattern in _GO_FIELD_PATTERNS and _in_nested_go_struct(cleaned, match.start("name")):
                 continue
             raw = match.group("type")
-            if not _reads_type(match, cleaned, named_traits):
+            if not _reads_type(match, cleaned):
                 continue
             if (
                 pattern in (_GO_FIELD, _PY_ANNOTATED, _PY_SELF_ANNOTATED)
@@ -1501,7 +1438,7 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
                 match.group("name").lower() if language == "pascal" else match.group("name"),
                 type_name,
                 closer,
-                unwrapped or bool(groups.get("shared")),
+                unwrapped,
                 bool(groups.get("member")),
             )
             if pattern is _CPP_DECLARATION:
@@ -1513,41 +1450,15 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
     return tuple(found)
 
 
-def _reads_type(match: re.Match[str], cleaned: str, named_traits: dict[str, bool]) -> bool:
+def _reads_type(match: re.Match[str], cleaned: str) -> bool:
     """May *match*'s type be read at all, before it is normalised?
 
-    A Rust trait object or bound only when the file names its trait
-    (``_rust_file_names_trait``, cached per file in *named_traits*); a Go
-    field of another package's generic type (``eng.Inner[Actual]``) never,
+    A Go field of another package's generic type (``eng.Inner[Actual]``) never,
     since a hop through its parameters is not read.
     """
     raw = match.group("type")
-    if match.re is _RUST_ANNOTATED and match.group("object"):
-        trait = strip_type_arguments(raw).strip()
-        if trait not in named_traits:
-            named_traits[trait] = _rust_file_names_trait(cleaned, trait)
-        return named_traits[trait]
     return not (
         match.re is _GO_FIELD and "." in raw and cleaned.startswith("[", match.end("type"))
-    )
-
-
-def _rust_file_names_trait(cleaned: str, trait: str) -> bool:
-    """Does the Rust file declare *trait* or ``use`` it by name?
-
-    A trait object or bound (``&dyn T``, ``impl T``) is read only then: a glob
-    (``use std::io::*``) or the prelude brings in ``Write`` and ``IsTerminal``
-    with no line naming them, and a path (``dyn a::T``) is not looked up by
-    its tail. A standard trait is refused even when named, since the repo's
-    own trait of the name is then out of scope. Ceiling: a trait reached
-    through a parent module's glob (``use super::*``) is not read.
-    """
-    if not trait.isidentifier() or trait in _RUST_STD_TRAITS:
-        return False
-    name = re.escape(trait)
-    return bool(
-        re.search(rf"\btrait\s+{name}\b", cleaned)
-        or re.search(rf"\buse\b[^;]*\b{name}\b[^;]*;", cleaned)
     )
 
 
@@ -1620,7 +1531,6 @@ class CallAssignment(NamedTuple):
     receiver: str | None
     target: str
     # Python ``x = await f()``: an ``async def`` yields its annotation only then.
-    # Rust ``let x = f()?``: a ``Result``/``Option`` yields its ``T`` only then.
     awaited: bool = False
 
 
@@ -1645,14 +1555,6 @@ _DART_CALL_ASSIGNMENT = re.compile(
     rf"(?<![\w.])(?:final|var|const)\s+(?P<name>[a-z_]\w*)\s*=\s*(?P<awaited>await\s+)?"
     rf"(?:(?:new|const)\s+)?{_CALL_HEAD}"
 )
-# ``let x = f(..)``, ``let x = T::f(..)?``, ``let x = y.f(..).unwrap()``: a
-# path head (``T::f``, ``crate::m::f``) is the receiver the call site carries.
-_RUST_CALL_ASSIGNMENT = re.compile(
-    r"(?<![\w.])let\s+(?:mut\s+)?(?P<name>[a-z_]\w*)\s*=\s*(?:(?P<receiver>[A-Za-z_]\w*"
-    r"(?:(?:::|\.)[A-Za-z_]\w*)*)(?:::|\.))?(?P<target>[A-Za-z_]\w*)\s*\("
-)
-# What unwraps the call's ``Result``/``Option`` and still ends the statement.
-_RUST_UNWRAP = re.compile(r"[ \t]*(?:\?|\.unwrap\(\)|\.expect\((?:[^()]|\([^()]*\))*\))")
 # ``auto x = f(..);``, ``const auto& x = ns::f(..);``, ``auto x = y->f(..);``.
 # A namespace or class qualifier is the call site's scope, not its receiver.
 # A template argument list (``f<T>(..)``) is no call site at all: such a
@@ -1673,7 +1575,6 @@ _CALL_ASSIGNMENT_PATTERNS: dict[str, re.Pattern[str]] = {
     "java": _JAVA_CALL_ASSIGNMENT,
     "kotlin": _KT_CALL_ASSIGNMENT,
     "python": _PY_CALL_ASSIGNMENT,
-    "rust": _RUST_CALL_ASSIGNMENT,
     "swift": _SWIFT_CALL_ASSIGNMENT,
 }
 
@@ -1683,15 +1584,14 @@ CALL_TYPED_LANGUAGES = frozenset(_CALL_ASSIGNMENT_PATTERNS)
 _QUOTES = frozenset("\"'`")
 _STATEMENT_ENDS = frozenset("\n;}")
 # A Python ``;`` may rebind the name later on the line, where no scan sees it.
-# Dart, Rust and C++ end a statement only at ``;``, so ``f()\n.g()`` is one statement.
+# Dart and C++ end a statement only at ``;``, so ``f()\n.g()`` is one statement.
 _LANGUAGE_STATEMENT_ENDS = {
     "python": frozenset("\n"),
     "cpp": frozenset(";"),
     "dart": frozenset(";"),
     "java": frozenset(";"),
-    "rust": frozenset(";"),
 }
-_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart", "java", "rust"})
+_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart", "java"})
 # Kotlin and Swift may carry a statement onto a line that starts with a member
 # access or an operator (``.f()``, ``?: x``, ``as T``, ``&& y``). Refused
 # wholesale: a new statement starting so only costs the local its type.
@@ -1999,15 +1899,6 @@ _MATCH_CHECKS: dict[re.Pattern[str], Callable[[str, re.Match[str]], bool]] = {
 }
 
 
-def _rust_call_ends(cleaned: str, opened: int) -> tuple[bool, bool]:
-    """``(ends, unwrapped)`` for the Rust call whose ``(`` ends just before *opened*."""
-    end = _call_end(cleaned, opened)
-    unwrap = _RUST_UNWRAP.match(cleaned, end) if end >= 0 else None
-    if unwrap is not None:
-        end = unwrap.end()
-    return _ends_statement(cleaned, end, "rust"), unwrap is not None
-
-
 def scan_call_assignments(text: str, language: str) -> tuple[CallAssignment, ...]:
     """Every local *text* declares from a single call, in line order.
 
@@ -2022,11 +1913,7 @@ def scan_call_assignments(text: str, language: str) -> tuple[CallAssignment, ...
     found: list[CallAssignment] = []
     for match in pattern.finditer(cleaned):
         awaited = bool(match.groupdict().get("awaited"))
-        if language == "rust":
-            ends, awaited = _rust_call_ends(cleaned, match.end())
-        else:
-            ends = _call_ends_statement(cleaned, match.end(), language, match.start())
-        if not ends:
+        if not _call_ends_statement(cleaned, match.end(), language, match.start()):
             continue
         found.append(
             CallAssignment(

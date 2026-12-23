@@ -2447,13 +2447,6 @@ _MODULE_ONLY_ALIAS_CASES = {
         "main.go",
         'package main\n\nimport "example.com/m/util"\n\nfunc run() int {\n\treturn util.Build()\n}\n',
     ),
-    "rust": (
-        "helpers/src/lib.rs",
-        "pub fn build() -> u8 { 1 }\n\npub struct Widget;\n\n"
-        "impl Widget {\n    pub fn build(&self) -> u8 { 2 }\n}\n",
-        "src/main.rs",
-        "extern crate helpers as h;\n\npub fn run() -> u8 {\n    h::build()\n}\n",
-    ),
     "swift": (
         "Util.swift",
         "func build() -> Int { return 1 }\n\nclass Widget {\n    func build() -> Int { return 2 }\n}\n",
@@ -3626,7 +3619,7 @@ class TestPythonLocalShadowsModuleClass:
         assert self._EDGE in self._edges_for(tmp_path, "def f():\n    C()\n")
 
 
-_PY_GO_RS = [
+_PY_GO = [
     (
         "python",
         "py",
@@ -3642,28 +3635,20 @@ _PY_GO_RS = [
         "S::walk",
         "walk",
     ),
-    (
-        "rust",
-        "rs",
-        "fn walk(n: i32) -> i32 { 0 }\n\nstruct T;\n\n"
-        "impl T {\n    fn walk(&self, n: i32) -> i32 { walk(n) }\n}\n",
-        "T::walk",
-        "walk",
-    ),
 ]
 
 
-class TestBareCallSkipsMembersPyGoRs:
-    """A Python/Go/Rust bare ``foo()`` never names a class method either.
+class TestBareCallSkipsMembersPyGo:
+    """A Python/Go bare ``foo()`` never names a class method either.
 
-    Python needs ``self.``, Go needs a receiver, Rust needs ``Self::`` or
-    ``self.``, so like JS/TS these languages consult the top-level table in
-    Tier 1 instead of the flat last-wins table, where a same-named method
-    declared after the top-level function would shadow it (or, as here,
-    swallow the call into the caller itself).
+    Python needs ``self.``, Go needs a receiver, so like JS/TS these
+    languages consult the top-level table in Tier 1 instead of the flat
+    last-wins table, where a same-named method declared after the top-level
+    function would shadow it (or, as here, swallow the call into the caller
+    itself).
     """
 
-    @pytest.mark.parametrize(("lang", "ext", "content", "caller", "callee"), _PY_GO_RS)
+    @pytest.mark.parametrize(("lang", "ext", "content", "caller", "callee"), _PY_GO)
     def test_a_bare_call_in_a_method_reaches_the_top_level_function(
         self, tmp_path: Path, lang: str, ext: str, content: str, caller: str, callee: str
     ) -> None:
@@ -3691,7 +3676,7 @@ class TestBareCallSkipsMembersPyGoRs:
             parsed, tmp_path
         )
 
-    @pytest.mark.parametrize(("lang", "ext"), [("python", "py"), ("go", "go"), ("rust", "rs")])
+    @pytest.mark.parametrize(("lang", "ext"), [("python", "py"), ("go", "go")])
     def test_a_method_calling_a_different_name_is_unchanged(
         self, tmp_path: Path, lang: str, ext: str
     ) -> None:
@@ -3707,12 +3692,6 @@ class TestBareCallSkipsMembersPyGoRs:
                 "func (s *S) walk(n int) int { return other(n) }\n",
                 "m.go::S::walk",
                 "m.go::other",
-            ),
-            "rust": (
-                "fn other(n: i32) -> i32 { 0 }\n\nstruct T;\n\n"
-                "impl T {\n    fn walk(&self, n: i32) -> i32 { other(n) }\n}\n",
-                "m.rs::T::walk",
-                "m.rs::other",
             ),
         }
         content, caller, callee = bodies[lang]

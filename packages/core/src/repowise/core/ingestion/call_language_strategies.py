@@ -318,10 +318,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     ),
     # JavaScript has no return types to type the inner call with, so a chain binds nothing.
     "javascript": _LanguageCallStrategies(chain_bare_fallback=False),
-    # Rust walks a module-path receiver (`crate::a::f()`, `super::f()`) down
-    # the module tree, types a local or parameter, and walks a `self.field`
-    # receiver through the struct's field declarations. A chained call is
-    # resolved by its inner call's return type or not at all.
+    # The type engine answers every Rust call: paths, methods and chains.
     "rust": _LanguageCallStrategies(engine="_rust_engine", follows_barrels=False),
     "cpp": _CPP_STRATEGIES,
     "c": _CPP_STRATEGIES,

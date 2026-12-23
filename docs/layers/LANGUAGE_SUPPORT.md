@@ -361,7 +361,7 @@ vocabulary, and every origin has exactly one confidence:
 | `receiver_extension_same_file` | 0.93 | Kotlin: an extension function in this file extends the receiver's type |
 | `receiver_chain_same_file` | 0.93 | Every hop of a chained field receiver resolves within this file |
 | `return_type_same_file` | 0.93 | The inner call's declared return type is a class in this file |
-| `type_engine` | 0.93 | C#: the types of the receiver and the arguments leave this one member. Where they leave several there is no edge |
+| `type_engine` | 0.93 | C# and Rust: the types of the receiver and the arguments leave this one member. Where they leave several there is no edge |
 | `same_package` | 0.90 | The target is in a sibling file that needs no import (Go, JVM) |
 | `import_scoped` | 0.90 | The name was imported from the file that defines it |
 | `receiver_same_package` | 0.90 | The receiver is a class in the same package (JVM) |
@@ -372,7 +372,7 @@ vocabulary, and every origin has exactly one confidence:
 | `self_inherited` | 0.90 | `self` / `this`, Python `cls` or `super()` names a method declared by exactly one ancestor, or in Python the first class in the MRO that declares it (a def under `if TYPE_CHECKING:` passed over) |
 | `enclosing_inherited` | 0.90 | A bare call names a method declared by exactly one ancestor |
 | `package_alias` | 0.88 | Go `pkg.Func`: the call is qualified by a package the repo declares, resolved across the whole package |
-| `module_alias` | 0.88 | The receiver is an imported module, or a Rust module path (`crate::index::open_ro()`, `super::f()`, a `mod` the file declares) walked down the module tree, with no `use` needed |
+| `module_alias` | 0.88 | The receiver is an imported module |
 | `crate_root` | 0.88 | The reference is scoped to its Rust crate |
 | `receiver_import` | 0.88 | The receiver's class was found in an imported file |
 | `receiver_typed_import` | 0.88 | The receiver's type was read off its declaration, then found in an imported file; or a Python local holds the module object a call returned |
