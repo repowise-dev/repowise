@@ -24,18 +24,18 @@ from pathlib import Path
 import structlog
 
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.code_digest import code_digest
 
 log = structlog.get_logger(__name__)
 
 _CACHE_FILENAME = "dead_code_token_cache.pkl"
-_HERE = Path(__file__).resolve().parent
 # Every module whose code decides a scan's result: the patterns and blanking
 # rules live in these.
 _SCAN_SOURCES = (
-    _HERE / "token_cache.py",
-    _HERE / "name_occurrences.py",
-    _HERE / "c_name_uses.py",
-    _HERE / "module_strings.py",
+    "analysis/dead_code/token_cache.py",
+    "analysis/dead_code/name_occurrences.py",
+    "analysis/dead_code/c_name_uses.py",
+    "analysis/dead_code/module_strings.py",
 )
 
 Tokens = frozenset
@@ -45,13 +45,9 @@ Tokens = frozenset
 def _fingerprint() -> str | None:
     """Digest of what decides a scan besides the bytes; ``None`` disables the cache."""
     try:
-        h = hashlib.sha256(sys.version.encode())
-        for source in _SCAN_SOURCES:
-            h.update(source.name.encode())
-            h.update(source.read_bytes())
-    except Exception:
+        return f"{sys.version}|{code_digest(*_SCAN_SOURCES)}"
+    except OSError:
         return None
-    return h.hexdigest()
 
 
 class TokenCache:

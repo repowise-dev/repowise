@@ -239,7 +239,7 @@ class CSharpScopes:
                 continue
             if symbol.language != "csharp":
                 if symbol.language in _DOTNET_LANGUAGES:
-                    yield RepoType(None, None)
+                    yield RepoType(None, None, name)
             elif (symbol.type_parameter_count or 0) == arity:
                 yield self._csharp_placed(symbol)
 
@@ -248,14 +248,15 @@ class CSharpScopes:
         spans = self._csharp_namespaces(self._symbol_paths_by_id[symbol.id])
         around = [name for start, end, name in spans if start <= symbol.start_line <= end]
         outer = next(self._csharp_types_around(outer_scope(symbol.id)), None)
-        return RepoType(around[-1] if around else "", outer.name if outer is not None else None)
+        owner = outer.name if outer is not None else None
+        return RepoType(around[-1] if around else "", owner, symbol.name)
 
     def _csharp_unindexed_types(self, name: str) -> Iterator[RepoType]:
         """One for each file declaring *name* that the index left out (generated, excluded)."""
         index: DotNetProjectIndex = self._dotnet_index
         for path in index.type_map.get(name, ()):
             if path.relative_to(index.repo_path).as_posix() not in self._parsed_files:
-                yield RepoType(None, None)
+                yield RepoType(None, None, name)
 
     def _csharp_project(self, file_path: str) -> ProjectImports:
         """What the file's project brings into scope, nothing for a file of no project."""

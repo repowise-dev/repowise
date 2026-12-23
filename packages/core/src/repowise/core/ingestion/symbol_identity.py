@@ -28,7 +28,8 @@ gains a discriminator:
   ``getTile``: only the const twin is suffixed, so the other keeps its id.
 - ``#<tag>(<predicate>)`` on the last segment: one build variant of a symbol
   declared once per configuration, ``lib.rs::f#cfg(not(unix))``. A call may
-  mean any variant.
+  mean any variant. A Rust item in a macro block carries the block's name,
+  ``lib.rs::f#cfg(cfg_rt!)``.
 - `` `<digits> `` on a type segment: the CLR generic arity that tells a C#
   ``IFoo<T>`` from a same-file ``IFoo``, ``IFoo.cs::IFoo`1``. Its members
   carry the suffix in ``parent_name`` and so in their own ids.
@@ -360,13 +361,24 @@ def _normalize_cfg_whitespace(predicate: str) -> str:
     return "".join(result)
 
 
+_RUST_MACRO_BLOCK = re.compile(r"\w+!")
+
+
 def _rust_cfg_predicate(symbol: Symbol) -> str | None:
-    """A Rust item's ``cfg(...)`` predicate with whitespace stripped, or None."""
+    """A Rust item's ``cfg(...)`` predicate with whitespace stripped, or None.
+
+    The macro blocks around it (``cfg_rt!``) count as conditions of their own:
+    ``cfg(all(cfg_rt!,unix))``.
+    """
+    conditions = [d for d in symbol.decorators if _RUST_MACRO_BLOCK.fullmatch(d)]
     for decorator in symbol.decorators:
         predicate = _normalize_cfg_whitespace(decorator)
         if predicate.startswith("cfg(") and predicate.endswith(")"):
-            return predicate
-    return None
+            conditions.append(predicate[4:-1])
+            break
+    if len(conditions) > 1:
+        return f"cfg(all({','.join(conditions)}))"
+    return f"cfg({conditions[0]})" if conditions else None
 
 
 # Which discriminator tells colliding members apart, per language. A build

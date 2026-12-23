@@ -20,30 +20,9 @@ import pytest
 from repowise.core.ingestion.models import Symbol
 from repowise.core.pipeline.incremental import build_repo_graph
 from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
-from tests.unit._graph_parity import PatchedRepo, parse_in_process
-
-
-def _write(root: Path, files: dict[str, str]) -> None:
-    for rel, text in files.items():
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-
-
-def _norm(value: Any) -> Any:
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return tuple(sorted((_norm(v) for v in value), key=repr))
-    if isinstance(value, dict):
-        return tuple(sorted((k, _norm(v)) for k, v in value.items()))
-    return value
-
-
-def _graph(graph_builder: Any) -> tuple[dict, dict]:
-    g = graph_builder.graph()
-    return (
-        {n: _norm(d) for n, d in g.nodes(data=True)},
-        {(u, v): _norm(d) for u, v, d in g.edges(data=True)},
-    )
+from tests.unit._graph_parity import PatchedRepo, parse_in_process, snapshot
+from tests.unit._graph_parity import graph_of as _graph
+from tests.unit._graph_parity import write_files as _write
 
 
 def _seed(graph_builder: Any) -> dict[str, list]:
@@ -53,11 +32,7 @@ def _seed(graph_builder: Any) -> dict[str, list]:
         graph_builder.import_resolutions,
         graph_builder._source_map,
     )
-    g = graph_builder.graph()
-    return {
-        "nodes": [(n, dict(d)) for n, d in g.nodes(data=True)],
-        "edges": [(u, v, dict(d)) for u, v, d in g.edges(data=True)],
-    }
+    return snapshot(graph_builder)
 
 
 def _index(tmp_path: Path, files: dict[str, str]) -> tuple[Path, dict[str, list]]:
@@ -721,6 +696,26 @@ def test_a_planner_failure_falls_back_to_the_full_build(
     assert not patched.patch_plan.eligible
     assert "patch planning failed" in (patched.patch_plan.reason or "")
     _assert_equals_full(tree, patched, tmp_path)
+
+
+def test_a_go_interface_assertion_re_resolves_no_other_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parse_in_process(monkeypatch)
+    head = "package app\n\ntype Named interface{ Name() string }\n\ntype T struct{}\n\nfunc (T) Name() string { return \"\" }\n\ntype Other interface{ Name() string }\n\n"
+    loop = "package app\n\nfunc Sum{0}(xs []int) int {{\n\tn := 0\n\tfor _, x := range xs {{\n\t\tn += len(xs) + weigh{0}(x)\n\t}}\n\treturn n\n}}\n\nfunc weigh{0}(x int) int {{ return x }}\n"
+    files = {
+        "go.mod": "module example.com/app\n\ngo 1.22\n",
+        "t.go": head + "var _ Named = T{}\n",
+        **{f"sum{i}.go": loop.format(i) for i in range(12)},
+    }
+    repo = PatchedRepo(tmp_path, files)
+
+    plan, wrong, _ = repo.update({**files, "t.go": head + "var _ Other = T{}\n"})
+
+    assert plan.eligible, plan.reason
+    assert list(plan.scope) == ["t.go"]
+    assert not wrong
 
 
 #: ``{language: (files, edited file)}``: the edited file calls through a member
