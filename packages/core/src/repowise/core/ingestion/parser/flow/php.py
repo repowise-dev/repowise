@@ -49,7 +49,7 @@ _VAGUE: frozenset[TRef] = frozenset({None, UNREAD, ("arr", None), ("n", "Generat
 
 
 def lower_php(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
-    file = _File(ids, source)
+    file = _File(ids, source.decode("utf-8", "replace"))
     try:
         file.read(root)
     finally:
@@ -85,11 +85,9 @@ class _Class:
 
 
 class _File:
-    def __init__(self, ids: SymbolIds, source: bytes) -> None:
+    def __init__(self, ids: SymbolIds, source: str) -> None:
         self.ids = ids
-        self.source = source.decode("utf-8", "replace")
-        #: Tells an anonymous class from the one at the same place of another file.
-        self.mark = f"{crc32(source):08x}"
+        self.source = source
         self.names = Names()
         self.types: list[TypeDecl] = []
         self.functions: dict[str, list[Member]] = {}
@@ -143,7 +141,8 @@ class DefinitionReader(BodyReader):
     def anonymous_class(self, node: Any) -> Expr:
         written = next((c for c in named(node) if c.type == "arguments"), None)
         given = self.arguments(written, None) if written is not None else ()
-        name = f"class@{self.file.mark}:{self.file.anonymous}"
+        # What it holds tells it from the one another file has at that place.
+        name = f"class@{crc32(node.text):08x}:{self.file.anonymous}"
         self.file.anonymous += 1
         self._class(node, name)
         return ("new", ("class", ("own", name)), given)
