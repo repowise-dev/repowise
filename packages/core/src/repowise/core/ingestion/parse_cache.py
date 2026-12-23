@@ -34,6 +34,7 @@ from typing import Any
 import structlog
 
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.code_digest import code_digest
 
 from . import models
 from .models import FileInfo, ParsedFile
@@ -80,8 +81,8 @@ def _models_schema_fingerprint(h: Any) -> None:
 def parser_fingerprint() -> str:
     """Fingerprint of everything that determines a ParsedFile besides bytes.
 
-    Hashes every ``.scm`` query source (extraction rules) and type-engine lowering, the field shape of
-    every cached dataclass in :mod:`.models` (so a ``ParsedFile`` schema change
+    Hashes every ``.scm`` query source (extraction rules), the lowering of the
+    type engine's facts, the field shape of every cached dataclass in :mod:`.models` (so a ``ParsedFile`` schema change
     self-invalidates), plus ``PARSER_SCHEMA_VERSION`` (Python-side extraction
     logic). Deliberately *not* the package ``__version__``: an unrelated release
     must not churn a user's whole parse cache. The schema version is bumped only
@@ -108,14 +109,23 @@ def parser_fingerprint() -> str:
     except Exception:
         h.update(b"grammars:unreadable")
     here = Path(__file__).parent
-    # The lowerings and the shapes they fill change what a parse stores, as a query does.
-    lowering = [here / "type_engine" / "facts.py", *sorted((here / "parser" / "flow").glob("*.py"))]
     try:
-        for source in [*sorted((here / "queries").glob("*.scm")), *lowering]:
+        for source in sorted((here / "queries").glob("*.scm")):
             h.update(source.name.encode())
             h.update(source.read_bytes())
     except Exception:
         h.update(b"queries:unreadable")
+    # The lowerings, the shapes they fill and their limits change what a parse stores.
+    try:
+        h.update(
+            code_digest(
+                "ingestion/parser/flow",
+                "ingestion/type_engine/facts.py",
+                "ingestion/type_engine/limits.py",
+            ).encode()
+        )
+    except Exception:
+        h.update(b"lowering:unreadable")
     return h.hexdigest()
 
 

@@ -142,13 +142,22 @@ def test_a_language_without_an_engine_stores_nothing() -> None:
     assert _parse("class A:\n    def f(self): g()\n", "python", "a.py").flow is None
 
 
-def test_a_changed_lowering_starts_a_new_parse_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    fingerprint = parse_cache.parser_fingerprint.__wrapped__
+@pytest.mark.parametrize("changed", ["csharp_body.py", "facts.py", "limits.py"])
+def test_a_changed_lowering_starts_a_new_parse_cache(
+    monkeypatch: pytest.MonkeyPatch, changed: str
+) -> None:
+    def fingerprint() -> str:
+        # Sources are read once per process.
+        parse_cache.code_digest.cache_clear()
+        return parse_cache.parser_fingerprint.__wrapped__()
+
     before = fingerprint()
-    read = parse_cache.Path.read_bytes
-    monkeypatch.setattr(
-        parse_cache.Path,
-        "read_bytes",
-        lambda p: read(p) + (b"#" if p.name == "csharp_body.py" else b""),
-    )
-    assert fingerprint() != before
+    with monkeypatch.context() as patch:
+        read = parse_cache.Path.read_bytes
+        patch.setattr(
+            parse_cache.Path,
+            "read_bytes",
+            lambda p: read(p) + (b"#" if p.name == changed else b""),
+        )
+        assert fingerprint() != before
+    assert fingerprint() == before

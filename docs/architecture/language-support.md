@@ -487,7 +487,7 @@ Registered today:
 |---|---|---|---|
 | Go | same-package | package call, package variable | typed receiver |
 | Java / Kotlin | JVM same-package (a type declared in two source roots means the one in the caller's own root, then its own module) | JVM receiver same-package | typed receiver |
-| C# / Python / Swift | — | — | typed receiver |
+| Python / Swift | — | — | typed receiver |
 | C / C++ | same build target | — | — |
 
 Rust's crate-root strategy is deliberately *not* in the dict: it runs for every
