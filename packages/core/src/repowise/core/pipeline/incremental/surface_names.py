@@ -25,7 +25,7 @@ from typing import Any
 from repowise.core.analysis.public_api import forwards
 from repowise.core.ingestion.call_receiver_typing._shared import _TYPE_KINDS
 
-from .written_imports import imports_spelled, written_texts
+from .written_imports import switched_bindings
 
 _WORD = re.compile(r"[A-Za-z_$][\w$]*")
 
@@ -54,6 +54,7 @@ class SurfaceKeys:
     site_names: frozenset[str] = frozenset()
     cross_names: frozenset[str] = frozenset()
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
+    switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
     retyped: frozenset[str] = frozenset()
 
 
@@ -75,12 +76,6 @@ def _name_facts(parsed: Any) -> set[tuple]:
     facts.update(("alias", key, value) for key, value in parsed.export_aliases.items())
     facts.update(("registrar", name) for name in parsed.registrars)
     facts.update(("heritage", rel.child_name, rel.parent_name) for rel in parsed.heritage)
-    # The imports a declaration's text goes through are part of what it says.
-    facts.update(
-        ("symbol", name, parent, parsed.file_info.language, imports)
-        for name, parent, text in written_texts(parsed)
-        if (imports := imports_spelled(text, parsed.imports))
-    )
     facts.update(("module", parsed.module_name) for _ in (0,) if parsed.module_name)
     for imp in parsed.imports:
         facts.add(
@@ -184,7 +179,7 @@ def _is_module_import(fact: tuple) -> bool:
 
 
 def _go_retyped(before: Any | None, after: Any | None) -> set[str]:
-    """The types a Go edit declares, drops or embeds differently, by name or by import.
+    """The types a Go edit declares, drops or embeds differently.
 
     A selector chain ``a.mid.item.run()`` passes through each hop's type and
     spells only its fields. A hop holds while its type is declared once in its
@@ -196,8 +191,7 @@ def _go_retyped(before: Any | None, after: Any | None) -> set[str]:
         types = [s for s in parsed.symbols if s.kind in _GO_TYPE_KINDS]
         declared = {(parsed.module_name, s.name, str(s.kind), s.signature) for s in types}
         return declared | {
-            (rel.child_name, rel.child_name, rel.parent_name, imports_spelled(rel.parent_name, parsed.imports))
-            for rel in parsed.heritage
+            (rel.child_name, rel.child_name, rel.parent_name) for rel in parsed.heritage
         }
 
     return {entry[1] for entry in entries(before) ^ entries(after)}
@@ -263,8 +257,8 @@ def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, 
             continue
         if fact[0] in ("module", "import") and language == "go":
             # A clause is read off the whole directory (:func:`_go_clause_names`),
-            # and an import is seen from outside only in a declaration's type,
-            # whose own fact holds it.
+            # and an import is seen from outside only in a declaration's type
+            # (``switched``).
             continue
         module_import_changed = module_import_changed or _is_module_import(fact)
         fact_names, through_importers = _fact_names(fact)
@@ -289,6 +283,7 @@ def surface_keys(
     importers_of: set[str] = set()
     module_imports_changed: set[str] = set()
     import_names: dict[str, frozenset[str]] = {}
+    switched: dict[str, tuple[tuple, tuple]] = {}
     retyped: set[str] = set()
     for path, (before, after) in surface_edits.items():
         edit_names, via_importers, module_import_changed, imported = _edit_names(before, after)
@@ -297,6 +292,8 @@ def surface_keys(
             retyped |= _go_retyped(before, after)
         if imported:
             import_names[path] = frozenset(imported)
+        if before is not None and after is not None and any(bindings := switched_bindings(before, after)):
+            switched[path] = bindings
         if (after or before).file_info.language in _INCLUDE_LANGUAGES:
             by_site = _site_bound_names(before, after) & edit_names
             site_names |= by_site
@@ -323,6 +320,7 @@ def surface_keys(
         site_names=frozenset(site_names - names - include_names),
         cross_names=frozenset(cross_names - names),
         import_names=tuple(sorted(import_names.items())),
+        switched=tuple(switched.items()),
         retyped=frozenset(_hierarchy(retyped, _class_index(parses)[1]) if retyped else ()),
     )
 

@@ -83,6 +83,8 @@ class PatchPlan:
     and only when the edit added or removed a symbol of that name
     (``cross_names``). ``import_names`` are, per edited file, the names only
     its own imports touched, which reach other files only if one imports it.
+    ``switched`` are, per edited file, the import bindings it lost and gained:
+    what it declares through one names another type with no letter changed.
     ``site_names`` are C/C++
     namespaces an edit opened or closed, which reach only a C/C++ file whose
     parsed sites name them. ``roots_changed`` are the repo's top-level names
@@ -106,6 +108,7 @@ class PatchPlan:
     site_names: frozenset[str] = frozenset()
     cross_names: frozenset[str] = frozenset()
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
+    switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
     roots_changed: frozenset[str] = frozenset()
     retyped: frozenset[str] = frozenset()
 
@@ -491,6 +494,7 @@ def plan_patch(
         site_names=keys.site_names,
         cross_names=keys.cross_names,
         import_names=keys.import_names,
+        switched=keys.switched,
         retyped=keys.retyped,
         roots_changed=roots_changed,
     )
