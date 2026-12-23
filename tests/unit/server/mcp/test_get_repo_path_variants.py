@@ -115,7 +115,7 @@ async def _store_at(root: Path, *rows: str):
 @pytest.mark.parametrize(
     ("stored", "lookups"),
     [
-        (["sub/.."], 0),  # another spelling of it
+        (["sub/.."], 1),  # another spelling of it goes through the lookup, which rewrites it
         (["."], 0),  # its own checkout: the workspace root's path is never looked up
         (["moved-from"], 1),  # a row naming another directory still goes through the lookup
         ([".", "copy"], 1),  # a split store is told apart by path
