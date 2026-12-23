@@ -838,7 +838,7 @@ pub trait Rep { fn rep(&self) {} }
 impl<T: std::error::Error> Rep for T {}
 impl Visit for A { fn visit(&self) {} }
 fn f<V: Visit>(a: A, d: D, p: Plain, e: Fail, o: other::Error, v: V) {
-    d./*inside*/made();
+    d./*inside*/made(); std::io::Error::last_os_error()./*standard*/rep();
     a./*macro*/gen(); C::/*derived*/builder(); p./*nothing*/missing();
     e./*blanket*/rep(); o./*foreign*/rep(); p./*lacks*/rep();
     v./*bound*/visit(); Visit::/*trait*/visit(&a); v./*unseen*/leave();

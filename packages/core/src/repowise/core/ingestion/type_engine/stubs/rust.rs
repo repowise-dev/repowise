@@ -601,6 +601,8 @@ mod btree_map {
 pub struct String;
 struct Utf8Error; struct FromUtf8Error; struct ParseIntError; struct ParseFloatError; struct TypeId;
 struct BorrowError;
+impl Error for Utf8Error {} impl Error for FromUtf8Error {} impl Error for ParseIntError {} impl Error for ParseFloatError {}
+impl Error for BorrowError {} impl Error for StripPrefixError {} impl Error for SystemTimeError {} impl<T> Error for PoisonError<T> {}
 impl Deref for String { type Target = str; }
 impl String {
     fn new() -> String; fn with_capacity(n: usize) -> String;
@@ -850,6 +852,7 @@ mod io {
     pub trait Seek { fn seek(&mut self, to: SeekFrom) -> Result<u64>; fn rewind(&mut self) -> Result<()>; }
     pub trait IsTerminal { fn is_terminal(&self) -> bool; }
     impl<T> IsTerminal for T {}
+    impl super::Error for Error {}
     impl Error {
         fn kind(&self) -> ErrorKind; fn new<E>(kind: ErrorKind, error: E) -> Error; fn other<E>(error: E) -> Error;
         fn last_os_error() -> Error; fn raw_os_error(&self) -> Option<i32>;
@@ -874,6 +877,7 @@ mod io {
 }
 mod fmt {
     pub struct Error; pub struct Formatter; pub struct Arguments; pub struct DebugStruct; pub struct DebugTuple; pub struct DebugList;
+    impl super::Error for Error {}
     pub type Result = super::Result<(), Error>;
     pub trait Display { fn fmt(&self, f: &mut Formatter) -> Result; }
     pub trait Debug { fn fmt(&self, f: &mut Formatter) -> Result; }
