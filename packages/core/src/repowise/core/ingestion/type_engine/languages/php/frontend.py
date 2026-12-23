@@ -21,7 +21,6 @@ from .values import MISSING, full_name
 class Php:
     #: No class is the base of every other, and no answer names this one.
     root: Type = ("c", "", ())
-    by_name = False
 
     def __init__(
         self, given: Magic, unread: frozenset[str], shipped: Callable[[str], bool]

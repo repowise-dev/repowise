@@ -15,6 +15,7 @@ from typing import Any, Protocol
 from repowise.core.ids import UNREAD_USES_ATTR
 
 from ..models import CONTAINMENT_EDGE_TYPES
+from ..open_calls import OPEN_CALLS_ATTR, unread
 from ..symbol_identity import module_symbol_id
 from ._passes import CO_CHANGES, LATE_IMPORT_HINTS, BuildMode, Reach, pass_of
 
@@ -34,7 +35,7 @@ _REBUILT_NODE_ATTRS = frozenset(
 # Stamped on a re-resolved file's own nodes by the type-reference pass, which
 # adds to whatever is there, and by the call pass.
 _SCOPE_REBUILT_NODE_ATTRS = frozenset(
-    {"local_type_uses", "refused_callees", "refused_names", "undecided_calls"}
+    {"local_type_uses", OPEN_CALLS_ATTR}
 )
 
 
@@ -53,7 +54,8 @@ def _seed_nodes(
         if gone or (node_id not in graph and owner in rescoped):
             dropped.add(node_id)
         elif node_id not in graph:
-            graph.add_node(node_id, **attrs)
+            # A file here has no parse this time, so its calls were not read.
+            graph.add_node(node_id, **unread(attrs))
         else:
             _fill_node_attrs(graph.nodes[node_id], attrs, node_id in rescoped or owner in rescoped)
     return dropped

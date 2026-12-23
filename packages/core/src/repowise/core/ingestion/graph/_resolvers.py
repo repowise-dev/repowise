@@ -24,6 +24,7 @@ from ..models import (
     CallSite,
     ParsedFile,
 )
+from ..open_calls import OpenCallLog, add_open_references, stamp_open_calls
 from ..resolution_containment import Failure, resolve_contained
 from ..resolved_call import ResolvedCall
 from ..symbol_identity import file_of_symbol, make_symbol_id, module_symbol_id
@@ -764,6 +765,7 @@ class ResolveMixin:
             progress.on_phase_start("graph.calls", len(files_with_calls))
         for path, parsed in files_with_calls:
             external: list[ExternalCallSite] = []
+            undecided = OpenCallLog()
             resolved = resolve_contained(
                 self.resolve_failures,
                 "calls",
@@ -772,19 +774,15 @@ class ResolveMixin:
                 path,
                 parsed.calls,
                 external,
+                undecided,
             )
             if resolved is None:
                 # The file's package calls are missing, so the stored set is incomplete.
                 resolver.external_call_failures += 1
             elif external:
                 external_sites[path] = external
-            for caller, callees in resolver.refused_callees.items():
-                if caller in self._graph:
-                    self._graph.nodes[caller]["refused_callees"] = sorted(callees)
-            self._keep_refused_names(resolver)
-            for caller, count in resolver.undecided_calls.items():
-                if caller in self._graph:
-                    self._graph.nodes[caller]["undecided_calls"] = count
+            if resolved is not None:
+                stamp_open_calls(self._graph, path, undecided.rows())
             # While the resolver's per-file caches still hold this file.
             self._add_external_refs(resolver, (path,), external_sites)
             for rc in _from_use_source(self._graph, resolved or ()):
@@ -849,7 +847,9 @@ class ResolveMixin:
                 progress.on_item_done("graph.calls")
 
         called = {path for path, _ in files_with_calls}
-        uncalled = (path for path, _ in self._scoped_items(scope) if path not in called)
+        uncalled = [path for path, _ in self._scoped_items(scope) if path not in called]
+        for path in uncalled:
+            stamp_open_calls(self._graph, path, ())
         self._add_external_refs(resolver, uncalled, external_sites)
         for path, _ in self._scoped_items(scope):
             if (row := resolver.engine_reads(path)) is not None:
@@ -987,9 +987,14 @@ class ResolveMixin:
         )
         failures: list[Failure] = []
         candidates = []
-        for resolved, allowed_kinds in self._resolve_reference_batches(
-            resolver, path, batches, failures
-        ):
+        # Where a bare name is a method, a function is handed over as often as it is called.
+        undecided = OpenCallLog() if bare_kinds is _QUALIFIED_REFERENCE_KINDS else None
+        resolved_batches = self._resolve_reference_batches(
+            resolver, path, batches, failures, undecided
+        )
+        if undecided is not None:
+            add_open_references(self._graph, path, undecided.rows())
+        for resolved, allowed_kinds in resolved_batches:
             for rc in resolved:
                 if rc.confidence < _MIN_REFERENCE_CONFIDENCE:
                     continue
@@ -1006,6 +1011,7 @@ class ResolveMixin:
         path: str,
         batches: Iterable[tuple[list[CallSite], frozenset[str]]],
         failures: list[Failure],
+        undecided: OpenCallLog | None = None,
     ) -> list[tuple[list[Any], frozenset[str]]]:
         """Every batch resolved, or none: a raise in one adds none of the file's edges."""
         out = []
@@ -1013,21 +1019,12 @@ class ResolveMixin:
             if not sites:
                 continue
             resolved = resolve_contained(
-                failures, "references", path, resolver.resolve_file, path, sites
+                failures, "references", path, resolver.resolve_file, path, sites, None, undecided
             )
             if resolved is None:
                 return []
-            self._keep_refused_names(resolver)
             out.append((resolved, allowed_kinds))
         return out
-
-    def _keep_refused_names(self, resolver: Any) -> None:
-        """Note on each caller of the file resolved last the names it may run any
-        function of. The functions themselves would be one entry per pair."""
-        for caller, names in resolver.refused_names.items():
-            if caller in self._graph:
-                node = self._graph.nodes[caller]
-                node["refused_names"] = sorted(names.union(node.get("refused_names", ())))
 
     def _add_reference_edge(
         self, source: str, target: str, rc: Any, hint_source: str | None = None

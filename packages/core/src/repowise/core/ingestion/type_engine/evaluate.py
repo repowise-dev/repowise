@@ -56,8 +56,8 @@ class Answer:
     unknown: str | None = None
     #: What a refused choice was between.
     candidates: tuple[str, ...] = ()
-    #: The name it calls, where any function of the repo with it may be the one.
-    named: str | None = None
+    #: Whether no other code of the repo can run. A type nobody read may have more members.
+    closed: bool = False
     #: The full names of the one callee outside the repo, where the language gives them.
     outside: tuple[str, ...] = ()
 
@@ -150,20 +150,25 @@ class Evaluator:
         if self._recording and site is not None:
             self.answers[site] = answer
 
-    def _answer_members(self, site: int | None, members: Iterable[MemberInfo]) -> None:
+    def _answer_members(
+        self, site: int | None, members: Iterable[MemberInfo], closed: bool = True
+    ) -> None:
         """Record which of *members* *site* runs: several that differ are a refusal."""
         found = tuple(members)
         if all(m.library for m in found):
             return self.answer(site, OUTSIDE)
-        self._answer_symbols(site, (None if m.library else m.decl.symbol_id for m in found))
+        self._answer_symbols(site, (None if m.library else m.decl.symbol_id for m in found), closed)
 
-    def _answer_symbols(self, site: int | None, symbols: Iterable[str | None]) -> None:
+    def _answer_symbols(
+        self, site: int | None, symbols: Iterable[str | None], closed: bool = True
+    ) -> None:
         distinct = tuple(dict.fromkeys(symbols))
         named = tuple(s for s in distinct if s is not None)
         if len(distinct) > 1:
-            self.answer(site, Answer(unknown="overload", candidates=named))
+            self.answer(site, Answer(unknown="overload", candidates=named, closed=closed))
         else:
-            self.answer(site, Answer(named) if named else Answer(unknown="no_symbol"))
+            none = Answer(unknown="no_symbol", closed=closed)
+            self.answer(site, Answer(named) if named else none)
 
     # -- Values --------------------------------------------------------------
 
@@ -568,7 +573,8 @@ class Evaluator:
         open_ = next((end for end in ends if end.unknown is not None), None)
         symbols = tuple(dict.fromkeys(s for end in ends for s in (*end.symbols, *end.candidates)))
         if open_ is not None:
-            self.answer(site, Answer(unknown=open_.unknown, candidates=symbols))
+            closed = all(end.closed for end in ends if end.unknown is not None)
+            self.answer(site, Answer(unknown=open_.unknown, candidates=symbols, closed=closed))
         else:
             self.answer(site, Answer(symbols))
         return union(given)
@@ -594,7 +600,7 @@ class Evaluator:
                 return self._unread_call(args)
         if choice is not None:
             self._settle(args, choice.wanted)
-            self._answer_members(site, choice.members)
+            self._answer_members(site, choice.members, closed=not group.unseen)
             ret: Type = choice.ret
             return ret
         if not group.hits and group.unseen:

@@ -39,7 +39,7 @@ from repowise.core.fts_query import meaningful_terms as _meaningful_terms
 from .batches import chunked
 from .database import ReadOnlyStoreError, hold_schema_lock, is_read_only
 from .information_floor import information_floor, meets_information_floor, substantive_text
-from .sql import file_is_read_only
+from .sql import begin_immediate, file_is_read_only
 
 
 @dataclass
@@ -539,9 +539,9 @@ class FullTextSearch:
             live_count,
         )
         async with self._engine.begin() as conn:
-            # The driver opens no transaction for DDL. Without one, a process
-            # killed after the DROP leaves an empty index that reads as current.
-            await conn.exec_driver_sql("BEGIN IMMEDIATE")
+            # Without one transaction, a process killed after the DROP leaves an
+            # empty index that reads as current.
+            await conn.run_sync(begin_immediate)
             if await _page_fts_columns(conn) == list(PAGE_FTS_COLUMNS):
                 return  # another process rebuilt it while this one waited
             await conn.execute(text("DROP TABLE page_fts"))

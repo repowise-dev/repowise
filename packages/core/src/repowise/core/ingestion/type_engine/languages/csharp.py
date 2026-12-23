@@ -94,7 +94,6 @@ class CSharp:
     truth: Type = _BOOL
     indexer = "this[]"
     adder = "Add"
-    by_name = False
 
     def __init__(
         self,

@@ -64,6 +64,7 @@ from ..symbol_identity import (
     base_symbol_id,
     id_segment_name,
     is_type_forward_declaration,
+    make_symbol_id,
     symbols_by_id,
 )
 from ..type_names import (
@@ -713,7 +714,7 @@ class ReceiverTypingMixin(
         caller_scope = base_symbol_id(caller_id).removeprefix(f"{file_path}::")
         sym_id = file_methods.get((f"{caller_scope}::{type_name}", call.target_name))
         if sym_id is None:
-            sym_id = file_methods.get(key)
+            sym_id = self._member_seen_from(file_path, caller_id, *key)
         if sym_id is not None:
             return sym_id, "same_file"
 
@@ -1493,12 +1494,14 @@ class ReceiverTypingMixin(
         A method id names only its own class (``path::Inner::m``) while a
         nested class's id also names the outer one (``path::Outer::Inner``),
         so the id prefix finds no nested class. The file's one type of that
-        name is the class; two of them leave the method id ambiguous, and a
-        method declared away from its type (a Go receiver, a C++ out-of-line
-        body) has none, so both keep the prefix.
+        name is the class, or the one whose lines hold the method. A method
+        declared away from its type (a Go receiver, a C++ out-of-line body)
+        has none, so it keeps the prefix.
         """
         caller = self._symbols_by_id.get(caller_id)
         file_path = self._symbol_paths_by_id.get(caller_id)
+        if file_path is not None and (scope := self._namesake_scopes.get(caller_id)):
+            return make_symbol_id(file_path, scope)
         if caller is not None and caller.parent_name and file_path is not None:
             class_id = self._only_type_in(file_path, caller.parent_name)
             if class_id is not None:

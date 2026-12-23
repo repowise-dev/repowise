@@ -116,6 +116,9 @@ from .models import (
     Symbol,
     symbol_id_language,
 )
+from .nested_identity import member_scopes, types_of_shared_names
+from .open_calls import OpenCallLog, Undecided
+from .resolution_basis import GUESSED_ORIGINS
 from .resolved_call import ResolvedCall
 from .resolvers.cpp import _HEADER_EXTS, _SOURCE_TU_EXTS
 from .resolvers.jvm_workspace import classify_jvm_import
@@ -434,12 +437,6 @@ class CallResolver(
         self._source_map = source_map
         # Calls whose package-call check raised (see ``resolve_file``).
         self.external_call_failures = 0
-        # {caller: what its refused calls may run}, for the file resolved last.
-        self.refused_callees: dict[str, set[str]] = {}
-        # {caller: names of which its calls may run any function}, for the same file.
-        self.refused_names: dict[str, set[str]] = {}
-        #: Calls of the file resolved last that an engine could not decide, by caller.
-        self.undecided_calls: Counter[str] = Counter()
         # {type symbol id: parent type symbol ids}, from the caller's already
         # resolved heritage. Absent when the resolver is built standalone, in
         # which case the inherited tier simply never fires.
@@ -499,6 +496,12 @@ class CallResolver(
 
         # Per-file method index: {file_path: {(class_name, method_name): symbol_id}}
         self._file_methods: dict[str, dict[tuple[str, str], str]] = {}
+        # Classes that share their name with another of their file, and the scope
+        # each of their members is indexed under besides the bare class name:
+        # ``A::Inner``, the class's own id after its file.
+        self._namesakes: dict[str, str | None] = {}  # {class id: the class around it}
+        self._nested_namesakes: dict[tuple[str, str], str] = {}  # {(class around it, name): id}
+        self._namesake_scopes: dict[str, str] = {}
 
         # Global method index: {(class_name, method_name): [(file_path, symbol_id)]}
         # in file-insertion order — replaces the trait-dispatch scan over
@@ -696,6 +699,7 @@ class CallResolver(
         file_syms: dict[str, str] = {}
         top_level: dict[str, str] = {}
         file_methods: dict[tuple[str, str], str] = {}
+        self._index_namesakes(parsed)
         representatives = self._index_overload_sets(parsed)
         binding_counts = Counter(sym.name for sym in parsed.symbols if sym.parent_name is None)
         # (alias symbol id, the bare name it aliases) — resolved against
@@ -740,7 +744,12 @@ class CallResolver(
                 and not (uncallable and sym.language in _PROPERTY_VARIABLE_LANGUAGES)
             ):
                 key = (sym.parent_name, sym.name)
-                file_methods[key] = index_id
+                scope = self._namesake_scopes.get(sym.id, sym.parent_name)
+                file_methods[(scope, sym.name)] = index_id
+                # A bare class name means the file's own before a nested one.
+                held = file_methods.get(key, "")
+                if scope == sym.parent_name or self._namesake_scopes.get(held) != sym.parent_name:
+                    file_methods[key] = index_id
                 self._global_methods[key].append((path, index_id))
 
             extended = self._extended_type_for_symbol(path, sym)
@@ -767,6 +776,45 @@ class CallResolver(
         self._file_symbols[path] = file_syms
         self._file_top_level[path] = top_level
         self._file_methods[path] = file_methods
+
+    def _index_namesakes(self, parsed: ParsedFile) -> None:
+        """Record which classes of the file share a name, and whose each of their members is."""
+        shared = types_of_shared_names(parsed.symbols)
+        if not shared:
+            return
+        self._namesakes.update(shared)
+        self._namesake_scopes.update(member_scopes(parsed.symbols))
+        for sym in parsed.symbols:
+            if (around := shared.get(sym.id)) is not None:
+                self._nested_namesakes[(around, sym.name)] = sym.id
+
+    def _class_scope(self, caller_id: str) -> str | None:
+        """The class *caller_id* is a member of, as ``_file_methods`` is keyed."""
+        return self._namesake_scopes.get(caller_id) or _extract_class_from_symbol_id(caller_id)
+
+    def _member_seen_from(
+        self, file_path: str, caller_id: str, class_name: str, name: str
+    ) -> str | None:
+        """The member *name* of the file's class *class_name*, the one nearest around the caller."""
+        nested = self._namesake_seen_from(file_path, caller_id, class_name)
+        if nested is not None:
+            return self._declares(nested, name)
+        return self._file_methods.get(file_path, {}).get((class_name, name))
+
+    def _namesake_seen_from(self, file_path: str, caller_id: str, name: str) -> str | None:
+        """The nested type *name* of a class around the caller, when the file has several.
+
+        Never in Python, whose methods do not see the names of their class body.
+        """
+        if not self._namesakes or self._language_of(file_path) == "python":
+            return None
+        class_id: str | None = self._caller_class_id(caller_id)
+        while class_id and class_id != file_path:
+            nested = self._nested_namesakes.get((class_id, name))
+            if nested is not None:
+                return nested
+            class_id = self._namesakes.get(class_id) or outer_scope(class_id)
+        return None
 
     def _extended_type_for_symbol(self, path: str, sym: Symbol) -> str | None:
         if sym.language == "pascal":
@@ -1205,12 +1253,14 @@ class CallResolver(
         file_path: str,
         calls: list[CallSite],
         external: list[ExternalCallSite] | None = None,
+        undecided: OpenCallLog | None = None,
     ) -> list[ResolvedCall]:
         """Resolve all calls in a single file to symbol-level edges.
 
         With *external*, a call bound to no repo symbol whose callee an import
         provably binds to a package is appended there instead
-        (:meth:`_external_call_site`); it never becomes an edge.
+        (:meth:`_external_call_site`); it never becomes an edge. With *undecided*,
+        each call that has neither, or whose edge is a guess, is noted there.
 
         A language with an engine (:meth:`_engine_for`) is answered by it alone:
         its empty answer is final and never reaches the tiers.
@@ -1219,9 +1269,7 @@ class CallResolver(
         self._chain_inner_resolved.clear()
         self._site_memo.clear()
         engine = self._engine_for(file_path)
-        self.refused_callees = {}
-        self.refused_names = {}
-        self.undecided_calls = Counter()
+        renamed = self._renamed_imports(file_path) if undecided is not None else {}
 
         for call in calls:
             if not call.caller_symbol_id:
@@ -1229,23 +1277,22 @@ class CallResolver(
                 call = replace(call, caller_symbol_id=module_symbol_id(file_path))
 
             hits: tuple[ResolvedCall, ...]
+            site: ExternalCallSite | None = None
+            why: Undecided | None
             if engine is not None:
+                answered = engine.edges(file_path, call)
                 hits = tuple(
                     hit
-                    for hit in engine.edges(file_path, call)
+                    for hit in answered
                     # One definition of a shared id may run the other: no recursion.
                     if hit.callee_id != hit.caller_id or hit.callee_id not in self._shared_ids
                 )
-                if not hits and engine.undecided(file_path, call):
-                    caller = call.caller_symbol_id or ""
-                    self.undecided_calls[caller] += 1
-                    if refused := engine.refused(file_path, call):
-                        self.refused_callees.setdefault(caller, set()).update(refused)
-                if not hits and (name := engine.refused_name(file_path, call)) is not None:
-                    self.refused_names.setdefault(call.caller_symbol_id or "", set()).add(name)
+                why = engine.undecided(file_path, call)
+                if answered and not hits:
+                    why = Undecided("overload", tuple(h.callee_id for h in answered), closed=True)
             else:
                 call = self._typed_arguments(file_path, call)
-                hit = self._tiered_call(file_path, call)
+                hit, why = self._tiered_call(file_path, call)
                 hits = (hit,) if hit is not None else ()
 
             if not hits and external is not None:
@@ -1255,9 +1302,13 @@ class CallResolver(
                     # Counted, so the build's package calls are stored as incomplete.
                     self.external_call_failures += 1
                     log.debug("external_call_site_failed", path=file_path, error=repr(exc))
-                    site = None
                 if site is not None:
                     external.append(site)
+            if undecided is not None and why is not None and site is None:
+                name = call.target_name
+                if not (call.receiver_name or call.receiver_call):
+                    name = renamed.get(name, name)
+                undecided.add(name, call.caller_symbol_id or "", call.line, why)
             for resolved in hits:
                 # Properties of the call syntax, not of whoever answered it.
                 syntax = (call.edge_type, call.spawned, call.supplied_props)
@@ -1274,12 +1325,32 @@ class CallResolver(
 
         return results
 
-    def _tiered_call(self, file_path: str, call: CallSite) -> ResolvedCall | None:
-        """The one callee the tiers bind *call* to, carried through to its body."""
-        resolved = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
-        if resolved:
-            resolved = self._cpp_type_name_callee(resolved, call)
-        return self._settle_callee(resolved, call) if resolved else None
+    def _renamed_imports(self, file_path: str) -> dict[str, str]:
+        """``{name in this file: name of the declaration}`` of what it imports renamed."""
+        parsed = self._parsed_files.get(file_path)
+        bound = {
+            binding.local_name: re.split(r"[.:\\/]", binding.exported_name or "")[-1]
+            for imp in (parsed.imports if parsed is not None else ())
+            for binding in imp.bindings
+        }
+        return {local: name for local, name in bound.items() if name not in ("", local)}
+
+    def _tiered_call(
+        self, file_path: str, call: CallSite
+    ) -> tuple[ResolvedCall | None, Undecided | None]:
+        """The one callee the tiers bind *call* to, carried through to its body, and why
+        that is not certain, if it is not."""
+        found = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
+        if found:
+            found = self._cpp_type_name_callee(found, call)
+        settled = self._settle_callee(found, call) if found else None
+        if settled is not None:
+            guessed = settled.origin in GUESSED_ORIGINS
+            return settled, Undecided("guess", (settled.callee_id,)) if guessed else None
+        owners = self._owned_members.get(found.callee_id) if found else None
+        if owners:
+            return None, Undecided("overload", tuple(sorted(owners)), closed=True)
+        return None, Undecided("unresolved")
 
     def _settle_callee(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """Carry *resolved* through prototypes, aliases and overload sets to its body.
@@ -1907,7 +1978,7 @@ class CallResolver(
         if call.receiver_name:
             return None
         methods = self._file_methods.get(file_path, {})
-        caller_class = _extract_class_from_symbol_id(caller_id)
+        caller_class = self._class_scope(caller_id)
         while caller_class:
             own = self._callable_or_none(methods.get((caller_class, call.target_name)))
             if own is not None and (not call.is_construction or self._is_constructible(own)):
@@ -1929,7 +2000,7 @@ class CallResolver(
         declares one, as ``new X(..)`` does within a single file; a construction
         never answers with a method.
         """
-        caller_class = _extract_class_from_symbol_id(caller_id)
+        caller_class = self._class_scope(caller_id)
         if not caller_class:
             return None
         name = call.target_name
@@ -2093,6 +2164,10 @@ class CallResolver(
         callee_id = table.get(file_path, {}).get(call.target_name)
         if call.is_construction:
             callee_id = self._constructed_in_file(file_path, call.target_name, callee_id)
+        if self._is_constructible(callee_id):
+            nested = self._namesake_seen_from(file_path, caller_id, call.target_name)
+            if nested is not None:
+                callee_id = self._declares(nested, call.target_name) or nested
         if callee_id is None or callee_id in self._non_callable_ids:
             return False, None
         if own is not None and own != callee_id and _rivals_a_class_method(callee_id):
@@ -2222,7 +2297,7 @@ class CallResolver(
         )
         if type_id is None:
             return None
-        return self._file_methods.get(file_path, {}).get((name, name), type_id)
+        return self._declares(type_id, name) or type_id
 
     def _is_anonymous_id(self, sym_id: str | None) -> bool:
         """Does *sym_id* name an anonymous class member?"""
@@ -2640,7 +2715,7 @@ class CallResolver(
 
         # The caller's own file first, ahead of the language strategies: a
         # private inner class here outranks a same-named package sibling.
-        own_file = self._file_methods.get(file_path, {}).get((receiver_name, method_name))
+        own_file = self._member_seen_from(file_path, caller_id, receiver_name, method_name)
         if own_file is not None and own_file != caller_id:
             return True, ResolvedCall(caller_id, own_file, 0.93, call.line, "receiver_same_file")
 
@@ -2811,7 +2886,7 @@ class CallResolver(
         """
         if not self._is_self_receiver(file_path, call.receiver_name):
             return None
-        caller_class = _extract_class_from_symbol_id(caller_id)
+        caller_class = self._class_scope(caller_id)
         if not caller_class:
             return None
         sym_id = self._file_methods.get(file_path, {}).get(

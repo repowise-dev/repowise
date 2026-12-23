@@ -25,6 +25,7 @@ from .languages.perl_packages import PerlImport, PerlPackageIndex
 from .languages.receiver_types import dart_named_constructors
 from .languages.tcl_sources import TclSourceIndex
 from .models import CallSite, NamedBinding, ParsedFile, Symbol
+from .open_calls import Undecided
 from .resolved_call import ResolvedCall
 from .resolvers.jvm_gradle import (
     SourceSetGraph,
@@ -46,18 +47,9 @@ class CallEngine(Protocol):
         """The repo symbols *call* reaches; empty when it leaves the repo or is not known."""
         ...
 
-    def refused(self, file_path: str, call: CallSite) -> tuple[str, ...]:
-        """The repo symbols one of which *call* runs, where nothing settles which."""
-        ...
-
-    def refused_name(self, file_path: str, call: CallSite) -> str | None:
-        """The name *call* writes, where nothing more is known: any function of the
-        language that has it may run."""
-        ...
-
-    def undecided(self, file_path: str, call: CallSite) -> bool:
-        """Whether *call* may reach the repo and the engine could not say where, for want
-        of a certain choice or because the code is too large."""
+    def undecided(self, file_path: str, call: CallSite) -> Undecided | None:
+        """Why *call* has no answer and what it may run, None where it has one or is known
+        to leave the repo."""
         ...
 
     def outside(self, file_path: str, call: CallSite) -> tuple[str, ...]:
@@ -1642,7 +1634,7 @@ class LanguageStrategiesMixin:
         """``new T(..)``: *type_id*'s constructors when it declares any, else the type."""
         symbol = self._symbols_by_id[type_id]
         path = self._symbol_paths_by_id[type_id]
-        target = self._file_methods.get(path, {}).get((symbol.name, symbol.name), type_id)
+        target = self._declares(type_id, symbol.name) or type_id
         if target == caller_id:
             return None
         if path == file_path:

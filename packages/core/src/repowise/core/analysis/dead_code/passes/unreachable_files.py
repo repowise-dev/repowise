@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ....code_origin import code_origin
+from ....ingestion.languages.families import calling_family
 from ....ingestion.languages.registry import REGISTRY
 from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
@@ -68,26 +69,6 @@ _WEAK_RESOLVER_LANGUAGES: frozenset[str] = frozenset(
 #: (Elixir ``defmodule``, Ruby ``module``). A type's name is
 #: ``clamp_named_types``' question, asked after the passes.
 _NAMED_DECLARATION_KINDS: frozenset[str] = frozenset({"module"})
-
-#: Languages that name each other's files: a C header in C++ or Objective-C,
-#: a TypeScript module in JavaScript or a component file, a Java class in
-#: Kotlin or Scala on the same JVM classpath.
-_LANGUAGE_FAMILY: dict[str, str] = {
-    "c": "cpp",
-    "objectivec": "cpp",
-    "kotlin": "java",
-    "scala": "java",
-    "javascript": "typescript",
-    "vue": "typescript",
-    "svelte": "typescript",
-    "astro": "typescript",
-    "arkts": "typescript",
-}
-
-
-def _family(language: str | None) -> str | None:
-    return _LANGUAGE_FAMILY.get(language or "", language)
-
 
 class UnreachableFilePass:
     """Scores each file the shared reachability predicate cannot reach."""
@@ -169,7 +150,7 @@ class UnreachableFilePass:
         if not candidates or not self.ctx._source_map:
             return {}
         wanted = {path: self._names_of(path) for path, _ in candidates}
-        languages = {path: _family(data.get("language")) for path, data in candidates}
+        languages = {path: calling_family(data.get("language") or "") for path, data in candidates}
         writers = occurrence_files(
             self.ctx._source_map, set().union(*wanted.values()), self._code_identifiers
         )
@@ -180,7 +161,7 @@ class UnreachableFilePass:
                 for name in names
                 for writer in writers.get(name, ())
                 if writer not in wanted
-                and _family(self.graph.nodes[writer].get("language")) == languages[path]
+                and calling_family(self.graph.nodes[writer].get("language") or "") == languages[path]
                 and self._is_production(writer)
             )
             if found:

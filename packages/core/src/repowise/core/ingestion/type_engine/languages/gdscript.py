@@ -58,7 +58,6 @@ def _script(path: str) -> Type:
 
 class GDScript:
     root = _engine("Object")
-    by_name = True
 
     def __init__(self, project: Project) -> None:
         self.project = project
@@ -222,15 +221,23 @@ class GDScriptReader(Definitions):
         try:
             t = self.value(expr[1] if handed else expr, env)
         except (LimitError, RecursionError):
-            return Answer(unknown="limit", named=_name_called(expr))
+            return Answer(unknown="limit")
         run = [arm for arm in arms(t) if arm != NULL]
         each = [self._runs(arm, handed) for arm in run]
         if not run or None in each:
-            return Answer(unknown="receiver", named=_name_called(expr))
+            return Answer(unknown="receiver", candidates=self._above_unknown(expr))
         targets = tuple(dict.fromkeys(symbol for one in each for symbol in one or ()))
         if len(targets) > _MAX_TARGETS:
             return Answer(unknown="dynamic", candidates=targets)
         return Answer(targets) if targets else OUTSIDE
+
+    def _above_unknown(self, expr: Any) -> tuple[str, ...]:
+        """What ``super()`` may run where the base is not known. The call writes no name."""
+        if expr is None or expr[0] != "attr" or expr[1] != ("super",):
+            return ()
+        owners = self.index.declaring(expr[2])
+        found = (m.decl.symbol_id for info in owners for m in self.index.own(info, expr[2]))
+        return tuple(symbol for symbol in found if symbol is not None)
 
     def _runs(self, t: Any, handed: bool) -> tuple[str, ...] | None:
         """The symbols a call of *t* runs, () for the engine's own; None for unknown."""
@@ -387,13 +394,6 @@ def _entry(on: Any, name: str) -> Type:
         "duplicate": on,
     }
     return gives.get(name)
-
-
-def _name_called(expr: Any) -> str | None:
-    """The name of the function a site calls or hands over."""
-    if expr is not None and expr[0] == "handed":
-        expr = expr[1]
-    return expr[-1] if expr is not None and expr[0] in ("attr", "free") else None
 
 
 def _known(t: Type) -> Type:

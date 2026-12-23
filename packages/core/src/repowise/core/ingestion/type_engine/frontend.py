@@ -58,8 +58,6 @@ class FrontEnd(Protocol):
     #: The members that ``x[i]`` and an element of a collection initializer call.
     indexer: str
     adder: str
-    #: Whether a call nobody read may run any function of its name.
-    by_name: bool
 
     def reader(self, index: Index, member: MemberInfo) -> BodyReader:
         """What reads the body of *member*: an :class:`~.evaluate.Evaluator` with the

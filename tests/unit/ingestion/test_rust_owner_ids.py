@@ -28,6 +28,7 @@ from repowise.core.ingestion.symbol_identity import (
 from repowise.server.mcp_server._enclosing import display_name
 from repowise.server.mcp_server._symbol_lookup import bare_name, symbol_id_variants
 from tests.unit._graph_parity import PatchedRepo, parse_in_process
+from tests.unit._open_calls import open_calls
 from tests.unit.ingestion.test_rust_cfg_variants import _ids, _parse
 
 _ERROR = """pub enum Error { Io, Text }
@@ -207,6 +208,9 @@ def test_a_call_that_names_no_impl_is_left_open(tmp_path: Path) -> None:
     assert not any(
         d.get("edge_type") == "calls" for *_, d in graph.out_edges("lib.rs::run", data=True)
     )
+    (call,) = open_calls(graph)
+    assert (call.name, call.reason, call.closed) == ("from", "overload", True)
+    assert len(call.candidates) == 2
 
 
 _FAN = """pub struct Fan;
