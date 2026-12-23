@@ -121,14 +121,16 @@ void handle(UserRepo repo) {     // parameter declares the type
 | Locals and parameters, including Go's method receiver | `var repo = new UserRepo()`, `func (s *Server) handle()` | 4 |
 | Fields of the enclosing class | `this.cache.evict(...)` | 4 |
 | Framework-retyped symbols | `@shared_task def add` makes `add` a `Task`, so `add.s()` is `Task::s` | 4 |
-| C# extension methods and Kotlin extension functions, via the type they extend or one of its ancestors | `items.Paged(10)`, `helper.logScreenView(name)` | 3 |
+| Kotlin extension functions, via the type they extend or one of its ancestors | `helper.logScreenView(name)` | 3 |
 | Dotted receivers typed hop by hop through declared fields, including Go package variables and the fields an embedded struct promotes | `this.a.b.m()`, `router.RouterGroupApp.System.InitBaseRouter()` | 2 |
 | The declared return type of an inner call | `repo.find(id).save()` | 4 |
 
 A typed origin shares its untyped twin's confidence, because the inferred
 type had to declare the method before any edge was emitted. Declaration
-scanning covers Java, C#, Python, Go, Kotlin, Swift, TypeScript, Rust and C++.
-Other languages use the base origins, and every edge names which one it used.
+scanning covers Java, Python, Go, Kotlin, Swift, TypeScript, Rust and C++.
+C# calls, extension methods included, are answered by the type engine
+(`type_engine`), which types the whole expression. Other languages use the base
+origins, and every edge names which one it used.
 
 ### Edge types
 
