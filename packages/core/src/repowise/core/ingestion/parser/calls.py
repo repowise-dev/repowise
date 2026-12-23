@@ -489,6 +489,8 @@ def _extract_calls(
     for capture_dict in matches:
         if "call.site" not in capture_dict:
             continue
+        if file_info.language == "swift" and swift.runs_optional_closure(capture_dict["call.site"][0]):
+            continue
         found = _call_from_match(
             capture_dict, config, file_info.language, src, call_builtins, scopes
         )

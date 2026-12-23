@@ -82,7 +82,10 @@ def is_displaced(node: Node) -> bool:
     ancestor = node.parent
     while ancestor is not None and ancestor.type not in _TYPES:
         if ancestor.type in CALLABLE_NODES or ancestor.type in _UNNAMED_BODIES:
-            return 0 < node.start_point[1] <= ancestor.start_point[1]
+            first = node  # its modifiers may stand in front of it
+            while (before := first.prev_sibling) and before.end_point[0] == node.start_point[0]:
+                first = before
+            return 0 < first.start_point[1] <= ancestor.start_point[1]
         ancestor = ancestor.parent
     return False
 
@@ -114,6 +117,7 @@ class Parameter(NamedTuple):
     type: str  # as written, without its default
     optional: bool  # has a default
     variadic: bool
+    autoclosure: bool = False  # takes the value a closure gives, never the closure
 
 
 _ATTRIBUTE = re.compile(r"@\w+(?:\([^()]*\))?\s*")
@@ -158,6 +162,7 @@ def parameters(signature: str) -> tuple[Parameter, ...] | None:
                 type_.removesuffix("...").strip(),
                 bool(default.strip()),
                 type_.endswith("..."),
+                "@autoclosure" in piece,
             )
         )
     return tuple(found)
@@ -244,6 +249,15 @@ def is_implicit_member(call: Node) -> bool:
     return callee.type == "prefix_expression" and callee.children[0].type == "."
 
 
+def runs_optional_closure(call: Node) -> bool:
+    """Is this ``f?(x)`` or ``self.f?(x)``? What may be missing is a value, never a function."""
+    callee = call.children[0]
+    own = callee.type == "simple_identifier" or (
+        callee.type == "navigation_expression" and callee.children[0].type == "self_expression"
+    )
+    return own and any(child.type == "?" for child in call.children)
+
+
 class Labels(NamedTuple):
     """The argument labels of one call: those in parentheses, then its trailing closures'."""
 
@@ -312,7 +326,8 @@ def _trailing_fit(left: Sequence[Parameter], closures: tuple[str | None, ...]) -
     first, *others = closures
     for at, parameter in enumerate(left):
         # The first closure drops its parameter's label; the ones after it keep theirs.
-        if (first is None or parameter.label == first) and may_be_closure(parameter.type):
+        takes = not parameter.autoclosure and may_be_closure(parameter.type)
+        if (first is None or parameter.label == first) and takes:
             end = _listed_end(left[at + 1 :], others)
             if end is not None and all(map(_may_be_left_out, left[at + 1 + end :])):
                 return True
