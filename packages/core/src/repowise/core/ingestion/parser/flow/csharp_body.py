@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from ...type_engine.facts import UNREAD, Bound, Expr, Member, Param, TRef, plain
+from ...type_engine.facts import REST, UNREAD, Bound, Expr, Member, Param, TRef, plain
 from ...type_engine.limits import MAX_NESTING
 
 _KEYWORD_TYPES = {
@@ -57,7 +57,7 @@ _WRAPPERS = frozenset(
         "global_statement",
     }
 )
-_PARAMETER_MODES = frozenset({"this", "out", "ref", "in", "params"})
+_PARAMETER_MODES = {w: w for w in ("this", "out", "ref", "in")} | {"params": REST}
 _LITERALS = {
     "string_literal": "String",
     "verbatim_string_literal": "String",
@@ -178,7 +178,7 @@ class SyntaxReader:
             if child.type == "parameter":
                 name = child.child_by_field_name("name")
                 words = [self.text(c) for c in child.children if c.type == "modifier"]
-                mode = next((w for w in words if w in _PARAMETER_MODES), None)
+                mode = next((_PARAMETER_MODES[w] for w in words if w in _PARAMETER_MODES), None)
                 optional = any(c.type == "=" for c in child.children)
                 read.append(
                     Param(
@@ -193,7 +193,7 @@ class SyntaxReader:
                 # The grammar leaves a ``params`` array as loose tokens of the list.
                 rest = [c for c in node.children[at + 1 :] if c.is_named and c.type not in _SKIPPED]
                 if len(rest) >= 2:
-                    read.append(Param(self.text(rest[-1]), self.type(rest[0]), "params"))
+                    read.append(Param(self.text(rest[-1]), self.type(rest[0]), REST))
                 break
         return tuple(read)
 

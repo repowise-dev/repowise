@@ -13,10 +13,10 @@ import pytest
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
-from repowise.core.ingestion.type_engine import walk
+from repowise.core.ingestion.type_engine import evaluate
 from repowise.core.ingestion.type_engine.engine import TypeEngine
 from repowise.core.ingestion.type_engine.facts import (
-    FileFacts,
+    FlowFacts,
     Header,
     Member,
     Param,
@@ -329,7 +329,7 @@ class B : A { void Other() { /*3*/Own(); } }""")
 def test_headers_read_together_share_their_parts_and_change_none() -> None:
     text = ("n", "string", (), None)
     first, second = (
-        pack(FileFacts(Header((), (Member("F", "method", params=(Param("p", text, None, d),)),))))
+        pack(FlowFacts(Header((), (Member("F", "method", params=(Param("p", text, None, d),)),))))
         for d in (("lit", 0), ("lit", False))
     )
     known: dict[Any, Any] = {}
@@ -492,7 +492,7 @@ def test_a_deeply_nested_type_is_resolved_once_per_level(
 
 def test_a_body_with_too_many_steps_loses_what_comes_after(monkeypatch: pytest.MonkeyPatch) -> None:
     """The comparisons of an overload choice are steps too."""
-    monkeypatch.setattr(walk, "MAX_STEPS", 60)
+    monkeypatch.setattr(evaluate, "MAX_STEPS", 60)
     many = " ".join(f"void V(N{n} x) {{}}" for n in range(50))
     types = " ".join(f"class N{n} {{}}" for n in range(50))
     text = f"class A {{ {many} void F() {{}} void Go() {{ /*a*/F(); /*b*/V(Z.Q()); /*c*/F(); }}"

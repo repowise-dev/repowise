@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Protocol
 
-from .facts import Param
+from .facts import REST, Param
 from .index import MemberInfo
 from .relate import FREE, SAME, Bindings, Relations
 from .types import NULL, Type, agrees, erase, is_open, mentions, parameters_in, substitute
@@ -98,11 +98,18 @@ class Overloads:
             return None
         if not extension:
             fitting = self._nearest(fitting)
-        best = _written_out(self._unbeaten(fitting, args) or fitting)
+        best = self._distinct(self._unbeaten(fitting, args) or fitting)
         wanted = tuple(
             _shared([erase(c.wanted[i], c.member.id) for c in best]) for i in range(len(args))
         )
         return Choice(tuple(c.member for c in best), wanted, _shared(list(map(self._ret, best))))
+
+    def _distinct(self, best: list[Candidate]) -> list[Candidate]:
+        """*best* without those that declare a function another of them is."""
+        if len(best) < 2:
+            return best
+        kept = self._lang.distinct([c.member for c in best])
+        return [c for c in best if c.member in kept]
 
     def _unbeaten(self, fitting: list[Candidate], args: Sequence[Argument]) -> list[Candidate]:
         """Those no other one is better than."""
@@ -129,7 +136,7 @@ class Overloads:
         above: set[str] = set()
         for c in fitting:
             if c.hit.depth == nearest and c.member.owner is not None:
-                chain = self._index.ancestors(c.member.owner.instance).chain
+                chain = self._index.ancestors(self._index.instance(c.member.owner)).chain
                 above.update(a.info.key for a in chain if a.info is not None)
         return [
             c
@@ -155,7 +162,7 @@ class Overloads:
         if placed is None:
             return None
         forms: tuple[bool, ...] = (False,)
-        if params and params[-1].mode == "params":
+        if params and params[-1].mode == REST:
             whole = len(args) == len(params) and len(params) - 1 in placed
             forms = (False, True) if whole else (True,)
         for spread in forms:
@@ -517,13 +524,6 @@ def _is_unknown(value: Value) -> bool:
     return not isinstance(value, (Group, Deferred)) and is_open(value_type(value))
 
 
-def _written_out(best: list[Candidate]) -> list[Candidate]:
-    """*best* without the bare declarations of a method split from its body."""
-    if len(best) < 2 or not all("partial" in c.member.decl.mods for c in best):
-        return best
-    return [c for c in best if c.member.decl.body is not None] or best[:1]
-
-
 def _shared(types: list[Type]) -> Type:
     """The type all of *types* are, else None."""
     return types[0] if types and all(t == types[0] for t in types) else None
@@ -532,8 +532,12 @@ def _shared(types: list[Type]) -> Type:
 def _place(params: tuple[Param, ...], args: Sequence[Argument]) -> list[int] | None:
     """The parameter each argument goes to, None when the count or a name does not fit."""
     last = len(params) - 1
-    rest = bool(params) and params[last].mode == "params"
-    names: Mapping[str, int] = {p.name: i for i, p in enumerate(params)}
+    rest = bool(params) and params[last].mode == REST
+    names: Mapping[str, int] = {}
+    if any(arg.label is not None for arg in args):
+        names = {p.name: i for i, p in enumerate(params)}
+    elif len(args) > len(params) and not rest:
+        return None
     placed: list[int] = []
     for i, arg in enumerate(args):
         if arg.label is not None:
@@ -548,7 +552,7 @@ def _place(params: tuple[Param, ...], args: Sequence[Argument]) -> list[int] | N
             return None
     filled = set(placed)
     for i, param in enumerate(params):
-        if i not in filled and param.default is None and param.mode != "params":
+        if i not in filled and param.default is None and param.mode != REST:
             return None
     return placed
 

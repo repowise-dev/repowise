@@ -7,7 +7,7 @@ from typing import Any
 
 from .frontend import UNDECIDED
 from .index import Ancestor, Index
-from .types import Type, agrees, erase, mentions
+from .types import Type, agrees, erase, mentions, union
 
 #: Scores of a conversion: 0 is the same type, a higher one is farther. ``FREE`` fits
 #: because nothing is known against it, and says nothing about the match.
@@ -51,6 +51,8 @@ class Relations:
         return self._from_parameter(a, p) if a[0] == "v" else self._by_form(a, p)
 
     def _by_form(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> int | None:
+        if a[0] == "u" or p[0] == "u":
+            return self._of_union(a, p)
         if a[0] == "f" or p[0] == "f":
             return self._functions(a, p)
         if a[0] == "t" and p[0] == "t":
@@ -62,6 +64,13 @@ class Relations:
         if a[0] == "t":
             return None
         return self._through_ancestors(a, p)
+
+    def _of_union(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> int | None:
+        """Every arm of *a* has to go, and it may go to any arm of *p*."""
+        if a[0] == "u":
+            return self._all(a[1], (p,) * len(a[1]))
+        scores = [score for arm in p[1] if (score := self.converts(a, arm)) is not None]
+        return min(scores) if scores else None
 
     def _all(self, given: tuple[Type, ...], wanted: tuple[Type, ...]) -> int | None:
         worst = SAME
@@ -104,13 +113,10 @@ class Relations:
         return None if self.converts(a, p) is None else 1
 
     def is_value_type(self, t: Type) -> bool:
-        info = self.index.info(t)
-        if info is not None:
-            return info.kind in ("struct", "enum") or "struct" in info.mods
-        return t is not None and t[0] == "t"
+        return self.lang.is_value_type(t, self.index)
 
     def _through_ancestors(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> int | None:
-        chain, unseen, unknown = self.index.ancestors(a)
+        chain, unseen, unknown, _ = self.index.ancestors(a)
         distance = self._upward(chain, p)
         if distance is not None:
             return distance
@@ -154,8 +160,7 @@ class Relations:
         for info, by_target in (*around, (self.index.info(p), True)):
             if info is None:
                 continue
-            self.index.log.ask(("member", info.key, "implicit"))
-            for member in info.members.get("implicit", ()):
+            for member in self.lang.conversions(info, self.index):
                 params, given = self.index.signature(member)
                 if not params or given is None or given[0] != p[0] or not same_name(given, p):
                     continue
@@ -184,11 +189,22 @@ class Relations:
             return
         if not mentions(p, owner):
             return
+        if p[0] == "u":
+            return self._unify_union(p, a, owner, bound)
         pairs = self._aligned(p, a)
         if pairs is None:
             return self._unify_functions(p, a, owner, bound)
         for wanted, given in pairs:
             self.unify(wanted, given, owner, bound)
+
+    def _unify_union(self, p: tuple[Any, ...], a: Type, owner: str, bound: Bindings) -> None:
+        """What the plain arms of *p* do not take goes to the one that is open."""
+        plain = [arm for arm in p[1] if not mentions(arm, owner)]
+        open_ = [arm for arm in p[1] if mentions(arm, owner)]
+        given = a[1] if a is not None and a[0] == "u" else (a,)
+        left = [arm for arm in given if arm not in plain]
+        if len(open_) == 1 and left:
+            self.unify(open_[0], union(left), owner, bound)
 
     def _aligned(self, p: tuple[Any, ...], a: tuple[Any, ...]) -> Iterable[Any] | None:
         """The parts of *p* beside those of *a* they stand for, None where *a* has none."""
