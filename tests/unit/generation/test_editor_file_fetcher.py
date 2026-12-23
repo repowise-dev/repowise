@@ -734,48 +734,6 @@ async def test_fetch_indexed_at_is_date_string(session, repo, tmp_path):
     assert re.match(r"^\d{4}-\d{2}-\d{2}$", data.indexed_at)
 
 
-async def test_fetch_indexed_commit_reports_stored_head_commit(session, tmp_path):
-    """The stamp must report the commit the index was built against.
-
-    Regression test for #1874: the stamp used to shell out for the live HEAD,
-    which drifts from the indexed commit (e.g. a rebase rewrites CLAUDE.md
-    with the then-current HEAD while the index underneath is unchanged).
-    """
-    stored_commit = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
-    repo = await upsert_repository(
-        session,
-        name="test-repo",
-        local_path="/tmp/test-repo",
-        url="",
-        head_commit=stored_commit,
-    )
-    await session.commit()
-
-    # tmp_path is not a git checkout, so any shell-out for live HEAD would
-    # return "" — the stamp must still carry the stored commit's short form.
-    fetcher = EditorFileDataFetcher(session, repo.id, tmp_path)
-    data = await fetcher.fetch()
-
-    assert data.indexed_commit == stored_commit[:7]
-
-
-async def test_fetch_indexed_commit_falls_back_to_live_head_when_stored_is_empty(session, tmp_path):
-    """Pre-backfill indexes (head_commit NULL) keep the legacy shell-out path."""
-    repo = await upsert_repository(
-        session,
-        name="test-repo",
-        local_path="/tmp/test-repo",
-        url="",
-    )
-    await session.commit()
-
-    fetcher = EditorFileDataFetcher(session, repo.id, tmp_path)
-    data = await fetcher.fetch()
-
-    # tmp_path is not a git checkout, so the fallback resolves to "".
-    assert data.indexed_commit == ""
-
-
 async def test_fetch_hotspots_skips_files_no_longer_in_the_checkout(session, repo, tmp_path):
     """A git_metadata row outlives its file when the prune refuses a run; the
     deleted file used to rank first in "files that need care" forever (#1929)."""
@@ -1066,3 +1024,19 @@ async def test_a_pinned_decision_is_listed_by_name(session, repo, tmp_path):
     data = await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()
 
     assert [d.title for d in data.decisions] == ["Keep sqlite"]
+
+
+async def test_a_new_indexed_commit_leaves_the_file_alone(session, tmp_path):
+    """Indexing another commit on the same day must not touch the tracked file."""
+    from repowise.core.generation.editor_files.claude_md import ClaudeMdGenerator
+
+    gen = ClaudeMdGenerator()
+    rendered = []
+    for sha in ("a" * 40, "b" * 40):
+        repo = await upsert_repository(
+            session, name="r", local_path=str(tmp_path), url="", head_commit=sha
+        )
+        await session.commit()
+        rendered.append(gen.render(await EditorFileDataFetcher(session, repo.id, tmp_path).fetch()))
+
+    assert rendered[0] == rendered[1]

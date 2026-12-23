@@ -9,7 +9,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
-import subprocess
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -118,14 +117,10 @@ class EditorFileDataFetcher:
 
         kg_layers, kg_tour = await self._get_kg_data()
 
-        # The stamp must report the commit the index was built against, not
-        # the live HEAD: a rebase fires the regeneration hook per replayed
-        # commit while the index underneath is unchanged, so a live-HEAD
-        # stamp walks forward on its own and silently misdates everything
-        # below it. Fall back to the shell-out only when the column is empty
-        # (pre-backfill indexes).
-        stored_commit = ((repo.head_commit or "")[:7]) if repo else ""
-        # The date likewise is the index's sync time, never the render time.
+        # No commit here: the file is tracked in git, so a SHA would change it on
+        # every indexed commit and conflict between branches. The MCP ``_meta``
+        # envelope reports the indexed commit instead.
+        # The date is the index's sync time, never the render time.
         synced_at = crud.index_synced_at(repo)
         from repowise.core.analysis.decisions.policy_store import layer_mode
 
@@ -137,7 +132,6 @@ class EditorFileDataFetcher:
         return EditorFileData(
             repo_name=repo_name,
             indexed_at=synced_at.strftime("%Y-%m-%d") if synced_at else "unknown",
-            indexed_commit=stored_commit or _get_head_short_sha(self._repo_path),
             architecture_summary=(
                 await self._get_architecture_summary() if "architecture" in s else ""
             ),
@@ -728,22 +722,6 @@ class EditorFileDataFetcher:
 # ------------------------------------------------------------------
 # Utility
 # ------------------------------------------------------------------
-
-
-def _get_head_short_sha(repo_path: Path) -> str:
-    """Return the short SHA of HEAD, or empty string if not a git repo."""
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=repo_path,
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            timeout=5,
-        )
-        return result.stdout.strip() if result.returncode == 0 else ""
-    except Exception:
-        return ""
 
 
 def _is_all_emphasis(paragraph: str) -> bool:

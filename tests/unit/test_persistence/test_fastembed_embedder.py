@@ -162,7 +162,6 @@ def test_doctor_prints_the_install_line_with_its_brackets(
 
     out = Console(record=True, width=200)
     monkeypatch.setattr(_render, "console", out)
-    monkeypatch.setattr(_render, "_advise_claude_md_stamp", lambda *_a: None)
     ctx = SimpleNamespace(repo_path=tmp_path, coord_drift_pct=None, coord_drift_color="", state={})
     row = _check(
         "Embedder",

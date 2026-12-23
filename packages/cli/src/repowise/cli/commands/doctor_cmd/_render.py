@@ -10,7 +10,6 @@ from repowise.cli.ui.brand import WARN
 
 from ._checks.context import CheckContext
 from ._types import DoctorCheck, _status_markup
-from .advisories import _advise_claude_md_stamp
 
 
 def render_checks(ctx: CheckContext, checks: list[DoctorCheck], all_ok: bool) -> None:
@@ -29,11 +28,6 @@ def render_checks(ctx: CheckContext, checks: list[DoctorCheck], all_ok: bool) ->
             detail = detail.replace(f"Drift={pct}", f"Drift=[{color}]{pct}[/{color}]")
         table.add_row(c.name, _status_markup(c.level), detail)
     console.print(table)
-
-    # CLAUDE.md freshness stamp: advisory, never fails the run. If editor-file
-    # regeneration stops, the stamp freezes while the index moves on and agents
-    # reading the stale "Last indexed" line distrust the tools.
-    _advise_claude_md_stamp(ctx.repo_path, ctx.state)
 
     warnings = sum(c.level == "warn" for c in checks)
     if all_ok and warnings:

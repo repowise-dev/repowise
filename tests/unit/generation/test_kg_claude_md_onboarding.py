@@ -61,7 +61,6 @@ class TestClaudeMdKGSection:
         return EditorFileData(
             repo_name="test",
             indexed_at="2026-05-25",
-            indexed_commit="abc123",
             architecture_summary="",
             **kwargs,
         )

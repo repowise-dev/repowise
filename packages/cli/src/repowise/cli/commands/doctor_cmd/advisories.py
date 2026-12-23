@@ -5,62 +5,6 @@ from __future__ import annotations
 from rich.table import Table
 
 from repowise.cli.helpers import console
-from repowise.core.git_sha import SHA_PREFIX_PATTERN
-
-
-def _claude_md_stamp_status(repo_path, state: dict) -> tuple[bool, str] | None:
-    """Compare the managed CLAUDE.md "Last indexed" commit to state.json.
-
-    Returns ``(ok, detail)`` or ``None`` to skip the check (no CLAUDE.md, no
-    stamp, or no synced commit yet). After any index/update the stamp and
-    ``state.json``'s ``last_sync_commit`` should agree; a mismatch means
-    editor-file regeneration stopped (e.g. the workspace-update refresh bug or
-    ``editor_files.claude_md`` disabled), so the injected "Last indexed" line is
-    stale and trains agents to distrust the index. Compared against the synced
-    commit, not live HEAD, so being a few commits behind HEAD is not flagged.
-    """
-    import re
-
-    claude_md = repo_path / ".claude" / "CLAUDE.md"
-    try:
-        text = claude_md.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    m = re.search(rf"Last indexed:.*?\(commit\s+({SHA_PREFIX_PATTERN})\)", text, re.I)
-    if not m:
-        # No stamp, or a too-short/abbreviated sha we can't compare safely.
-        return None
-    stamp = m.group(1).lower()
-    synced = ((state or {}).get("last_sync_commit") or "").lower()
-    if not synced:
-        return None
-    if synced.startswith(stamp) or stamp.startswith(synced):
-        return (True, f"in sync at {stamp}")
-    return (
-        False,
-        f"stamp {stamp} != index {synced[:8]} — run `repowise update` "
-        "or `repowise claude-md` to refresh",
-    )
-
-
-def _advise_claude_md_stamp(repo_path, state: dict) -> None:
-    """Print an advisory line when the CLAUDE.md stamp lags the index.
-
-    Advisory only (never flips the doctor's pass/fail): a stamp can briefly lag
-    when a commit lands mid-update, which self-heals on the next sync. Skipped
-    entirely when ``editor_files.claude_md`` is disabled, since there is nothing
-    to refresh and the advice would be un-actionable.
-    """
-    from repowise.cli.editor_integrations.claude import _claude_md_enabled
-
-    if not _claude_md_enabled(repo_path):
-        return
-    status = _claude_md_stamp_status(repo_path, state)
-    if status is None:
-        return
-    ok, detail = status
-    if not ok:
-        console.print(f"[yellow]CLAUDE.md stamp drift:[/yellow] {detail}")
 
 
 def _print_cli_version_status() -> None:
