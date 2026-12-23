@@ -6,11 +6,13 @@ import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from repowise.core.fs_walk import UnlistableDirectoryError
 from repowise.core.ingestion.traverser import FileTraverser
+from repowise.core.pipeline.phases.ingestion import _emit_traversal_summary
 
 obeys_modes = pytest.mark.skipif(
     os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0,
@@ -55,9 +57,18 @@ def test_a_tracked_folder_stops_the_walk_and_is_named(
     assert _walked(repo) == {"app.py", "billing/core/settle.py", "data/dump.py"}
 
 
-def test_an_untracked_folder_is_skipped(repo: Path, deny_listing: Callable) -> None:
+def test_an_untracked_folder_is_skipped_and_the_run_says_so(
+    repo: Path, deny_listing: Callable
+) -> None:
     deny_listing(repo / "data")
-    assert _walked(repo) == {"app.py", "billing/core/settle.py"}
+    traverser = FileTraverser(repo)
+    assert {info.path for info in traverser.traverse()} == {"app.py", "billing/core/settle.py"}
+
+    progress = Mock()
+    _emit_traversal_summary(progress, traverser.stats, included=2)
+    said = [c.args for c in progress.on_message.call_args_list if "Could not open" in c.args[1]]
+    assert [level for level, _ in said] == ["notice"]
+    assert "Could not open data," in said[0][1]
 
 
 @pytest.mark.parametrize("ignore_file", [".gitignore", ".repowiseIgnore"])

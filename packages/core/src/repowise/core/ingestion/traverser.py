@@ -154,6 +154,8 @@ class TraversalStats:
     skipped_repowise_output: int = 0
     skipped_submodule: int = 0
     skipped_nested_repo: int = 0
+    unlistable_dirs: list[str] = field(default_factory=list)
+    """Repo-relative folders git tracks nothing in that could not be listed."""
     lang_counts: dict[str, int] = field(default_factory=dict)
     nested_repo_paths: list[str] = field(default_factory=list)
     """Repo-relative paths of the nested git repos behind ``skipped_nested_repo``.
@@ -813,6 +815,8 @@ class FileTraverser:
             and not self._is_tracked(rel, is_dir=True)
         ):
             log.warning("Skipping unlistable untracked folder", path=rel, error=exc.strerror)
+            if rel not in self.stats.unlistable_dirs:
+                self.stats.unlistable_dirs.append(rel)
             return
         raise UnlistableDirectoryError(
             f"Cannot list the folder '{rel}' ({exc.strerror}), so its files would be read as "
