@@ -568,10 +568,34 @@ async def test_a_read_only_store_builds_and_writes_nothing(file_factory, tmp_pat
     assert await _actions_key(file_factory) is None
 
 
-async def test_a_workspace_read_with_the_cut_stores_nothing(file_factory) -> None:
+async def test_a_workspace_read_stores_the_view_without_the_cut(
+    file_factory, no_live_build
+) -> None:
+    """The overview reads every member through the cut; storing nothing there
+    rebuilt each member's view on every read until the next update."""
     rid = await _seeded(file_factory)
+    first = await _read_view(file_factory, rid, alias="member")
+    assert await _actions_key(file_factory) == actions_loader._KEY
+
+    no_live_build()
+    assert _wire(await _read_view(file_factory, rid, alias="member")) == _wire(first)
+
+
+async def test_a_workspace_read_the_cut_changes_builds_live_and_stores_nothing(
+    file_factory, monkeypatch
+) -> None:
+    rid = await _seeded(file_factory)
+
+    async def overstated(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(actions_loader, "_stored_dead_overstated", overstated)
     await _read_view(file_factory, rid, alias="member")
     assert await _actions_key(file_factory) is None
+
+    # Outside a workspace there is no cut to apply, so the miss still stores.
+    await _read_view(file_factory, rid)
+    assert await _actions_key(file_factory) == actions_loader._KEY
 
 
 async def test_a_claim_left_behind_is_a_miss_the_next_read_replaces(file_factory) -> None:

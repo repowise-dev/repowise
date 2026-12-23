@@ -165,7 +165,9 @@ Details in
 References from repo code into packages and the standard library are kept in
 the `external_call_sites` table, beside the graph, so no graph node, edge or
 metric depends on them. Each row has a file, line, enclosing symbol, the package
-it reaches, and a `kind`.
+it reaches, and a `kind`. The enclosing symbol is one the source declares, not a
+member a generator makes, except for a construction; a name in a Java type's
+header (annotations, `extends`, `implements`) is held by the type.
 
 | Language | Recorded | Bound by |
 |----------|----------|----------|
@@ -356,9 +358,10 @@ vocabulary, and every origin has exactly one confidence:
 | `receiver_field_same_file` | 0.93 | The receiver is a field whose type is a class in this file |
 | `receiver_framework_same_file` | 0.93 | A framework decorator retyped the receiver to a class in this file |
 | `scoped_name` | 0.93 | C/C++ `Qualifier::name()`: the call names its class directly, and that class declares the method |
-| `receiver_extension_same_file` | 0.93 | An extension method in this file extends the receiver's type |
+| `receiver_extension_same_file` | 0.93 | Kotlin: an extension function in this file extends the receiver's type |
 | `receiver_chain_same_file` | 0.93 | Every hop of a chained field receiver resolves within this file |
 | `return_type_same_file` | 0.93 | The inner call's declared return type is a class in this file |
+| `type_engine` | 0.93 | C#: the types of the receiver and the arguments leave this one member. Where they leave several there is no edge |
 | `same_package` | 0.90 | The target is in a sibling file that needs no import (Go, JVM) |
 | `import_scoped` | 0.90 | The name was imported from the file that defines it |
 | `receiver_same_package` | 0.90 | The receiver is a class in the same package (JVM) |
@@ -375,7 +378,7 @@ vocabulary, and every origin has exactly one confidence:
 | `receiver_typed_import` | 0.88 | The receiver's type was read off its declaration, then found in an imported file; or a Python local holds the module object a call returned |
 | `receiver_field_import` | 0.88 | The receiver is a field whose type was found in an imported file |
 | `receiver_framework_import` | 0.88 | A framework decorator retyped the receiver to a class in an imported file |
-| `receiver_extension_import` | 0.88 | An imported file extends the receiver's type with this method |
+| `receiver_extension_import` | 0.88 | Kotlin: an extension function in an imported file extends the receiver's type |
 | `receiver_chain_import` | 0.88 | A chained field receiver resolves through an imported type at its weakest hop |
 | `return_type_import` | 0.88 | The inner call's declared return type was found in an imported file; or a Python inner call returns an imported module object |
 | `import_merged` | 0.85 | The name is in one of the imported files, but the file is unattributed |
@@ -384,12 +387,12 @@ vocabulary, and every origin has exactly one confidence:
 | `receiver_typed_global` | 0.75 | The inferred type and method pair exists somewhere in the repo |
 | `receiver_field_global` | 0.75 | The field's type and method pair exists somewhere in the repo |
 | `receiver_framework_global` | 0.75 | The framework type and method pair exists somewhere in the repo |
-| `receiver_extension_global` | 0.75 | One extension method in the repo extends this type with this name |
+| `receiver_extension_global` | 0.75 | Kotlin: one extension function in the repo extends this type with this name |
 | `return_type_global` | 0.75 | The returned type and method pair exists somewhere in the repo |
 | `global_unique` | 0.50 | The name is unique repo-wide. **A guess, and labelled as one** |
 | `import_elsewhere` | 0.50 | Python: the name is imported only inside another function of the file, and that one import is read here. **A guess** |
 
-That is the complete vocabulary of 40. You can filter a graph by confidence, and
+That is the complete vocabulary of 41. You can filter a graph by confidence, and
 both the MCP tools and the web UI surface which origin produced an edge, so an
 agent reading an execution flow can tell a fact from an inference. How an
 agent should read each confidence band, receiver typing, execution-flow

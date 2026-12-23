@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 import posixpath
 from collections import Counter
-from typing import Any
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any, TypeVar
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +50,11 @@ _PER_DIRECTORY = 2
 
 #: An agent's own record waits for its commit to merge; it is not background.
 _PENDING_SOURCES = ("agent",)
+
+#: ``(hotspot, hotspot score, churn percentile)`` of a production file.
+Heat = tuple[bool, float, float]
+
+_T = TypeVar("_T")
 
 
 def _json_strings(raw: str | None) -> list[str]:
@@ -140,20 +146,93 @@ async def _evidence_strength(
             ).where(DecisionEvidence.decision_id.in_(ids[start : start + _PATH_CHUNK]))
         )
         for decision_id, source, rank, anchor in found.all():
-            rows.setdefault(decision_id, []).append((source, rank or 0, anchor))
-    strength: dict[str, tuple[int, int, int]] = {}
-    for rec in records:
-        own = rows.get(rec.id, [])
-        # A record written before its evidence rows still names its commits.
-        cited = {anchor for *_, anchor in own if anchor}
-        cited |= set(_json_strings(rec.evidence_commits_json))
-        anchors = len(cited)
-        strength[rec.id] = (
-            min(anchors, _EVIDENCE_CAP),
-            len({source for source, *_ in own}),
-            max((rank for _, rank, _ in own), default=rank_for_source(rec.source)),
+            rows.setdefault(decision_id, []).append((source, rank, anchor))
+    return {
+        rec.id: evidence_strength(
+            rows.get(rec.id, []), _json_strings(rec.evidence_commits_json), rec.source
         )
-    return strength
+        for rec in records
+    }
+
+
+def evidence_strength(
+    evidence: Iterable[tuple[str | None, int | None, str | None]],
+    commits: Iterable[str],
+    source: str | None,
+) -> tuple[int, int, int]:
+    """``(anchors, sources, authority)`` of one record, from plain values.
+
+    *evidence* holds its evidence rows as ``(source, source_rank, anchor)``,
+    the anchor being the row's commit, else its file. *commits* are the commits
+    the record itself names and *source* its own source, which stands in for
+    the authority when it has no evidence row.
+    """
+    own = [(src, rank or 0, anchor) for src, rank, anchor in evidence]
+    # A record written before its evidence rows still names its commits.
+    cited = {anchor for *_, anchor in own if anchor} | {c for c in commits if c}
+    return (
+        min(len(cited), _EVIDENCE_CAP),
+        len({src for src, *_ in own}),
+        max((rank for _, rank, _ in own), default=rank_for_source(source)),
+    )
+
+
+def file_heat_key(path: str, heat: Mapping[str, Heat]) -> tuple[bool, float, float, str]:
+    """Sort key putting the busiest production file first: hotspot, score, churn, then path."""
+    hot, score, churn = heat[path]
+    return (not hot, -score, -churn, path)
+
+
+def discovery_order_key(
+    *,
+    record_id: str,
+    rationale: str | None,
+    confidence: float | None,
+    strength: tuple[int, int, int],
+    busiest: str,
+    heat: Mapping[str, Heat],
+) -> tuple:
+    """Sort key of one background record, as :func:`background_records` orders them.
+
+    *strength* is its :func:`evidence_strength`, *busiest* its busiest
+    production file and *heat* the :data:`Heat` of production files.
+    """
+    anchors, sources, authority = strength
+    return (
+        not (rationale or "").strip(),
+        -anchors,
+        -sources,
+        -authority,
+        file_heat_key(busiest, heat),
+        -(confidence or 0.0),
+        record_id,
+    )
+
+
+def spread_by_directory(
+    ranked: Sequence[_T],
+    busiest: Callable[[_T], str],
+    limit: int,
+    per_directory: int = _PER_DIRECTORY,
+) -> list[_T]:
+    """The first *limit* of *ranked*, at most *per_directory* per directory while others remain.
+
+    The directory is that of each item's *busiest* file. Items held back fill
+    any room left, and the result keeps the ranked order.
+    """
+    chosen: set[int] = set()
+    seen: Counter[str] = Counter()
+    for i, item in enumerate(ranked):
+        if len(chosen) >= limit:
+            break
+        place = posixpath.dirname(busiest(item))
+        if seen[place] < per_directory:
+            seen[place] += 1
+            chosen.add(i)
+    room = max(limit - len(chosen), 0)
+    chosen.update([i for i in range(len(ranked)) if i not in chosen][:room])
+    # Back in rank order, so an item the spread held back keeps its place.
+    return [item for i, item in enumerate(ranked) if i in chosen]
 
 
 async def background_records(
@@ -170,7 +249,7 @@ async def background_records(
     rule with no stated why is rarely one an agent could break unknowingly (on
     a judged sample, 1 in 10 of those were real against 4 in 10 with one).
     Then independent commits or files, distinct sources and the best source's
-    rank (:func:`_evidence_strength`): a rule stated more than once is likelier
+    rank (:func:`evidence_strength`): a rule stated more than once is likelier
     a rule than a one-off change. Then its busiest such file (hotspot first,
     then hotspot score, then churn), then confidence, then id, so the order is
     total and an offset pages it. *files* are those files, busiest first.
@@ -200,29 +279,24 @@ async def background_records(
         session, repository_id, sorted({f for *_, files in records for f in files})
     )
 
-    def file_key(path: str) -> tuple[bool, float, float, str]:
-        hot, score, churn = heat[path]
-        return (not hot, -score, -churn, path)
-
     ranked = []
     for rec, meta, files in records:
-        busy = sorted((f for f in dict.fromkeys(files) if f in heat), key=file_key)
+        busy = sorted(
+            (f for f in dict.fromkeys(files) if f in heat), key=lambda f: file_heat_key(f, heat)
+        )
         if busy:
             ranked.append((rec, meta, busy))
     strength = await _evidence_strength(session, [rec for rec, *_ in ranked])
 
     def record_key(item: tuple[DecisionRecord, Any, list[str]]) -> tuple:
         rec, _meta, busy = item
-        anchors, sources, authority = strength[rec.id]
-        stated = bool((rec.rationale or "").strip())
-        return (
-            not stated,
-            -anchors,
-            -sources,
-            -authority,
-            file_key(busy[0]),
-            -(rec.confidence or 0.0),
-            rec.id,
+        return discovery_order_key(
+            record_id=rec.id,
+            rationale=rec.rationale,
+            confidence=rec.confidence,
+            strength=strength[rec.id],
+            busiest=busy[0],
+            heat=heat,
         )
 
     return sorted(ranked, key=record_key)
@@ -240,20 +314,7 @@ async def discovery_records(
     opens the record.
     """
     rows = await background_records(session, repository_id)
-    picked: list[tuple[DecisionRecord, Any, list[str]]] = []
-    seen: Counter[str] = Counter()
-    for row in rows:
-        if len(picked) >= limit:
-            break
-        place = posixpath.dirname(row[2][0])
-        if seen[place] < _PER_DIRECTORY:
-            seen[place] += 1
-            picked.append(row)
-    chosen = {rec.id for rec, *_ in picked}
-    room = max(limit - len(picked), 0)
-    chosen.update([rec.id for rec, *_ in rows if rec.id not in chosen][:room])
-    # Back in rank order, so a record the spread held back keeps its place.
-    picked = [row for row in rows if row[0].id in chosen]
+    picked = spread_by_directory(rows, lambda row: row[2][0], limit)
     return [
         {
             "id": rec.id,

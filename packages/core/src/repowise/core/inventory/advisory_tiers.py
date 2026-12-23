@@ -437,7 +437,11 @@ def _tier_all(joined: _Joined, calls: Sequence[Any]) -> list[TieredAdvisory]:
                 origins=joined.facts.origins,
                 call_sites_known=known,
             )
-            fix = pick_fixed(p.ecosystem, advisory.fixed, version) if version else None
+            fix = (
+                pick_fixed(p.ecosystem, advisory.fixed, version, package=p.pkg.name)
+                if version
+                else None
+            )
             out.append(
                 TieredAdvisory(p.ecosystem, p.pkg.name, advisory, affected, version, fix, tier)
             )
@@ -557,7 +561,11 @@ def check_package(
         if affected is False:
             continue
         found.append(
-            (advisory, affected, pick_fixed(eco, advisory.fixed, version) if version else None)
+            (
+                advisory,
+                affected,
+                pick_fixed(eco, advisory.fixed, version, package=pkg.name) if version else None,
+            )
         )
     verdict = "has_advisories" if found else "ok"
     return PackageCheck(eco, pkg.name, version, verdict, tuple(found))

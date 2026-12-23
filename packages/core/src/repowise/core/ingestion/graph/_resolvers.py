@@ -70,12 +70,16 @@ class ResolveMixin:
         import_targets: dict[str, set[str]],
         progress: Any | None = None,
         scope: frozenset[str] | None = None,
+        jvm_index: Any | None = None,
     ) -> None:
         """Resolve heritage relations and add EXTENDS/IMPLEMENTS edges."""
         from ..heritage_resolver import HeritageResolver
 
         resolver = HeritageResolver(
-            self._parsed_files, import_targets, import_maps=self._shared_import_maps()
+            self._parsed_files,
+            import_targets,
+            import_maps=self._shared_import_maps(),
+            jvm_index=jvm_index,
         )
         total_resolved = 0
 
@@ -765,6 +769,12 @@ class ResolveMixin:
                 resolver.external_call_failures += 1
             elif external:
                 external_sites[path] = external
+            for caller, callees in resolver.refused_callees.items():
+                if caller in self._graph:
+                    self._graph.nodes[caller]["refused_callees"] = sorted(callees)
+            for caller, count in resolver.undecided_calls.items():
+                if caller in self._graph:
+                    self._graph.nodes[caller]["undecided_calls"] = count
             # While the resolver's per-file caches still hold this file.
             self._add_external_refs(resolver, (path,), external_sites)
             for rc in resolved or ():

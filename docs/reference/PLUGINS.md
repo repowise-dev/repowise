@@ -129,8 +129,8 @@ plugins when it starts.
 ### Plugins from this repository
 
 Maintained here, under [`plugins/`](../../plugins/), each on its own version
-line and tested against every change to repowise. repowise-postgres and
-repowise-sentry need repowise 0.64 or later.
+line and tested against every change to repowise. repowise-postgres,
+repowise-sentry and repowise-documents need repowise 0.64 or later.
 
 #### Sentry
 
@@ -187,6 +187,27 @@ repowise sources sync --source linear
 
 Settings and how bugs are decided: its
 [README](../../plugins/repowise-linear/README.md).
+
+#### PDF and Word documents
+
+[repowise-documents](../../plugins/repowise-documents/) reads the text of
+`.pdf` and `.docx` files, so search and answers reach it with a section per
+PDF page or Word heading, cited by the original path (`docs/spec.pdf#page-2`).
+Without it those files are skipped. It needs no settings.
+
+```bash
+repowise plugins add documents
+repowise update
+```
+
+The update reads the PDF and Word files already in the repository, and later
+updates read one when it changes. Installing it is the opt-in: repowise reads no PDF or Word file until it is
+installed. To leave some out, exclude them (`*.pdf` in `exclude_patterns`),
+which applies before any text is read. A PDF is read up to its first 500
+pages, and a file over 10 MiB is skipped. A file that cannot be read gives an
+empty document and a warning naming it, and the run carries on. Scanned PDFs
+have no text layer and come out empty. The output format is in its
+[README](../../plugins/repowise-documents/README.md).
 
 ### GitHub and GitLab issues, built in
 
@@ -293,7 +314,7 @@ Ideas for a first plugin, and the smallest one written by hand.
 | Phase timings | `pipeline-hook` | Records when each index phase starts and ends and sends the timings to your metrics system |
 | Database statement statistics | `evidence-source` | Reads a database's statement statistics on a schedule and stores them as production `statement_stats` runs. For Postgres, use [`repowise-postgres`](#postgres) |
 | Production errors | `evidence-source` | Reads an error tracker's issues on a schedule and stores them as production `error_event` runs, each placed on the function that raised it. For Sentry, use [`repowise-sentry`](#sentry) |
-| Extract an unsupported document type | `document-extractors` | Converts a plugin-supported file type to Markdown for the existing ingestion path |
+| Extract an unsupported document type | `document-extractors` | Converts another file type (slides, spreadsheets, diagrams) to Markdown for the existing ingestion path. For PDF and Word, use [`repowise-documents`](#pdf-and-word-documents) |
 
 ### A complete example
 

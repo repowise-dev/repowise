@@ -113,7 +113,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -264,7 +265,8 @@
         "child_name": "TestFoo",
         "parent_name": "Test",
         "kind": "extends",
-        "line": 3
+        "line": 3,
+        "written": ""
       }
     ],
     "docstring": null,
@@ -1478,7 +1480,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,

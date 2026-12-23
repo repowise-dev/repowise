@@ -45,6 +45,7 @@ It is a recommendation, not a requirement. Nothing is wiped until you run it.
 - **`repowise health` lists git-history markers as context.** They still count in the score and the total. In `--format json`, `findings` holds code-shape findings and `history_context` holds the history markers, with the same row shape.
 - **Change summaries.** With a configured model, `update` summarises the newest 50 changes once, in the background. Set `changes.summaries: false` to send nothing.
 - **A repository-limited token reads only its repositories.** Routes and MCP tools that read the whole server or workspace (`repo="all"`, workspace chat, workspace-wide tools) need a token that covers every member. Adding or removing a provider API key needs a token without a repository limit.
+- **A keyless server keeps its web UI on this machine.** `repowise serve --host 0.0.0.0` with no API key keeps the web UI on 127.0.0.1, and a keyless server answers only requests that name it as `localhost` or an IP address. Keyless `repowise mcp` over HTTP serves this machine only. Set `REPOWISE_API_KEY` for remote use.
 - **Confirm a keyless endpoint from a repository's config once per machine.** A non-loopback `<provider>.base_url` in a repository's `.repowise/config.yaml` is used only once it is confirmed on that machine, for keyless providers such as Ollama and for the embedder too. Confirm it with `repowise config set <provider>.base_url <url>` in a terminal, in `repowise init` or in the web UI's settings. Endpoints set in the shell are unaffected.
 
 ### 0.64.0: one refresh on update

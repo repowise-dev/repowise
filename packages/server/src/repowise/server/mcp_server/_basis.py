@@ -7,8 +7,10 @@ has, and how large a share of them came from a strategy the resolution
 vocabulary ranks as a guess.
 
 The one thing the index cannot say is how many call sites the resolver failed
-to bind at all: no such count is persisted, and re-parsing on a tool path is
-not an option. The note text says so plainly rather than invent a rate.
+to bind or left undecided: no such count is persisted, and re-parsing on a tool
+path is not an option. The note text says so plainly rather than invent a rate.
+The share here is therefore at most the one dead code works with, which counts
+the undecided calls while the graph is in memory.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from repowise.core.ingestion.symbol_identity import SYMBOL_SEP
 from repowise.core.persistence.models import GraphEdge, GraphNode
 
 RESOLVED_NOTE = (
-    "Call sites the resolver could not bind are not counted, so an empty list "
+    "Call sites the resolver could not bind or decide are not counted, so an empty list "
     "means no resolved edge reaches this symbol, not proof that nothing calls it."
 )
 

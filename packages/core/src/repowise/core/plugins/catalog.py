@@ -2,7 +2,8 @@
 that suggests it, and how far this repository got connecting it.
 
 One entry per plugin maintained in this repository, or source built into
-repowise, that connects the running system (rung 5 of the setup ladder). Every
+repowise, that connects the running system (rung 5 of the setup ladder), plus
+the plugins that read file types repowise skips (``documents``). Every
 surface that names one reads :data:`CATALOG`, so its payoff line and commands
 are written once. A host may append entries of its own with the same fields.
 
@@ -76,7 +77,7 @@ class CatalogEntry:
 
 
 #: Every entry, in the order a rung lists them: error trackers, the database,
-#: the issue tracker, then the forge token.
+#: the issue tracker, the forge token, then the document reader.
 CATALOG: tuple[CatalogEntry, ...] = (
     CatalogEntry(
         id="sentry",
@@ -167,6 +168,24 @@ CATALOG: tuple[CatalogEntry, ...] = (
         mark="github",
         settings=("REPOWISE_PLUGIN_FORGE_TOKEN",),
         view="repo.commits",
+    ),
+    # Not a source: once installed, the next update reads PDF and Word files. No
+    # signal yet. Upgrade path: suggest it when traversal skips .pdf or .docx files.
+    CatalogEntry(
+        id="documents",
+        package="repowise-documents",
+        title="PDF and Word documents",
+        unlocks=(
+            "Search and answers read the text of PDF and Word files, a section per page "
+            "or heading, cited by the file's path."
+        ),
+        payoff="Add PDF and Word files so search and answers read their text.",
+        kinds=("document_section",),
+        signal=None,
+        verify="repowise update",
+        docs=f"{_DOCS}/plugins#pdf-and-word-documents",
+        mark="documents",
+        view="repo.files",
     ),
 )
 
@@ -268,7 +287,8 @@ class CatalogRow:
     #: (installed, it failed to load or waits on its storage), ``needs_settings`` (a
     #: required setting has no value), ``not_applicable`` (it has nothing to read
     #: here: the forge with no GitHub or GitLab remote), ``not_synced`` (ready, no
-    #: sync stored yet) or ``synced``.
+    #: sync stored yet) or ``synced`` (also a loaded plugin with no source, which
+    #: has nothing left to connect).
     state: str
     #: Why this repository suggests it; None when nothing does.
     signal: Signal | None = None
@@ -351,10 +371,14 @@ def _unregistered(item: CatalogEntry, signal: Signal | None, *, stored: bool) ->
         if stored:
             return CatalogRow(item, "synced", signal)
         return CatalogRow(item, "not_synced", signal, next_command=item.verify)
+    statuses = {r.status for r in load_plugins() if r.name == item.id}
     # Installed, yet it failed to load or waits on its storage: installing again
     # changes nothing, and `repowise plugins` names the reason.
-    if any(r.name == item.id and r.status != "loaded" for r in load_plugins()):
+    if statuses - {"loaded"}:
         return CatalogRow(item, "not_loaded", signal, next_command="repowise plugins")
+    # Loaded with no source of its name (a document reader): nothing left to connect.
+    if statuses:
+        return CatalogRow(item, "synced", signal)
     return CatalogRow(item, "not_installed", signal, next_command=_install_command(item))
 
 

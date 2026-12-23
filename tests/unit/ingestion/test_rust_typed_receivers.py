@@ -212,3 +212,93 @@ class TestCallTypedLocal:
         body = "    let b = make();\n    if let Some(b) = opt { b.build(); }\n    0"
         _call_typed_repo(tmp_path, body)
         assert not _resolves_to_builder(tmp_path)
+
+
+def _builder_chain_repo(root: Path, caller_body: str, *, ret_style: str = "&mut Self") -> None:
+    """Two builders sharing ``line_number`` and ``build``, with ``max_matches`` unique."""
+    (root / "Cargo.toml").write_text('[package]\nname = "demo"\nversion = "0.1.0"\n')
+    src = root / "src"
+    src.mkdir(parents=True, exist_ok=True)
+    (src / "lib.rs").write_text("pub mod search;\npub mod decoy;\npub mod app;\n")
+    (src / "search.rs").write_text(
+        "pub struct SearcherBuilder;\n"
+        "impl SearcherBuilder {\n"
+        "    pub fn new() -> SearcherBuilder { SearcherBuilder }\n"
+        f"    pub fn line_number(&mut self, yes: bool) -> {ret_style} {{ self }}\n"
+        f"    pub fn max_matches(&mut self, limit: usize) -> {ret_style} {{ self }}\n"
+        "    pub fn unknown(&mut self) -> ExternalThing { ExternalThing }\n"
+        "    pub fn build(&self) -> u32 { 0 }\n"
+        "}\n"
+    )
+    (src / "decoy.rs").write_text(
+        "pub struct OtherBuilder;\n"
+        "impl OtherBuilder {\n"
+        "    pub fn line_number(&mut self, yes: bool) -> &mut Self { self }\n"
+        "    pub fn build(&self) -> u32 { 1 }\n"
+        "}\n"
+    )
+    (src / "app.rs").write_text(
+        "use crate::search::SearcherBuilder;\n"
+        f"pub fn chain() -> u32 {{\n{caller_body}\n}}\n"
+    )
+
+
+class TestBuilderChain:
+    def test_chain_returning_mut_self(self, tmp_path: Path) -> None:
+        _builder_chain_repo(
+            tmp_path,
+            "    SearcherBuilder::new().line_number(true).max_matches(3).build()",
+            ret_style="&mut Self",
+        )
+        targets = _call_targets(_build(tmp_path), "src/app.rs::chain")
+        assert targets == {
+            "src/search.rs::SearcherBuilder::new",
+            "src/search.rs::SearcherBuilder::line_number",
+            "src/search.rs::SearcherBuilder::max_matches",
+            "src/search.rs::SearcherBuilder::build",
+        }
+
+    def test_chain_returning_mut_named_type(self, tmp_path: Path) -> None:
+        _builder_chain_repo(
+            tmp_path,
+            "    SearcherBuilder::new()\n"
+            "        .line_number(true)\n"
+            "        .max_matches(3)\n"
+            "        .build()",
+            ret_style="&mut SearcherBuilder",
+        )
+        targets = _call_targets(_build(tmp_path), "src/app.rs::chain")
+        assert targets == {
+            "src/search.rs::SearcherBuilder::new",
+            "src/search.rs::SearcherBuilder::line_number",
+            "src/search.rs::SearcherBuilder::max_matches",
+            "src/search.rs::SearcherBuilder::build",
+        }
+
+    def test_chain_returning_owned_type(self, tmp_path: Path) -> None:
+        _builder_chain_repo(
+            tmp_path,
+            "    SearcherBuilder::new().line_number(true).max_matches(3).build()",
+            ret_style="SearcherBuilder",
+        )
+        targets = _call_targets(_build(tmp_path), "src/app.rs::chain")
+        assert targets == {
+            "src/search.rs::SearcherBuilder::new",
+            "src/search.rs::SearcherBuilder::line_number",
+            "src/search.rs::SearcherBuilder::max_matches",
+            "src/search.rs::SearcherBuilder::build",
+        }
+
+    def test_chain_stops_at_unknown_return_type(self, tmp_path: Path) -> None:
+        _builder_chain_repo(
+            tmp_path,
+            "    SearcherBuilder::new().unknown().max_matches(3).build()",
+            ret_style="&mut Self",
+        )
+        targets = _call_targets(_build(tmp_path), "src/app.rs::chain")
+        assert "src/search.rs::SearcherBuilder::new" in targets
+        assert "src/search.rs::SearcherBuilder::unknown" in targets
+        assert "src/search.rs::SearcherBuilder::max_matches" not in targets
+        assert "src/search.rs::SearcherBuilder::build" not in targets
+        assert not any("OtherBuilder" in t for t in targets)
+

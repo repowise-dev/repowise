@@ -102,7 +102,7 @@ def test_a_view_without_a_summary_is_worded_by_core(canned, tmp_path: Path) -> N
     canned(view)
 
     out = _run(str(tmp_path)).output
-    assert out.startswith("1 thing worth doing in the week to Sep 28, the last indexed commit, 1 of them now.")
+    assert out.startswith("1 thing worth doing in the 7 days to Sep 28, the last indexed commit, 1 of them now.")
     assert status_cmd._next_actions_lines(view)[0].endswith("1 of them now.")
 
 
@@ -120,7 +120,7 @@ def test_groups_by_tier_under_the_status_sentence(canned, tmp_path: Path) -> Non
     assert out.startswith("Finish setup first\n  - Add a test coverage report\n")
     assert out.count("Add a test coverage report") == 1
     assert "Improve what Repowise" not in out
-    sentence = "2 things worth doing in the week to Sep 28, the last indexed commit"
+    sentence = "2 things worth doing in the 7 days to Sep 28, the last indexed commit"
     assert out.index("Add a test coverage report") < out.index(sentence)
     assert "1 of them now" in out
     assert out.index(sentence) < out.index("Now") < out.index("Worth planning")
@@ -141,14 +141,14 @@ def test_falls_back_to_the_quarter_when_the_week_holds_no_work(canned, tmp_path:
     )
 
     out = _run(str(tmp_path)).output
-    assert out.startswith("1 thing worth doing this quarter.")
+    assert out.startswith("1 thing worth doing in the 90 days to Sep 28, the last indexed commit.")
     assert "Delete 9 unused symbols" in out
 
     # Asking for the week by name keeps it, and the sentence points at the quarter.
     out = _run(str(tmp_path), "--horizon", "week").output
     assert out.startswith("Finish setup first")
-    assert "\nNothing needs you in the week to Sep 28" in out
-    assert "1 thing is worth planning this quarter." in out
+    assert "\nNothing needs you in the 7 days to Sep 28" in out
+    assert "1 thing is worth planning over 90 days." in out
     assert "Delete 9 unused symbols" not in out
 
 
@@ -225,7 +225,7 @@ def test_status_carries_a_next_block_and_json_counts() -> None:
     )
 
     lines = status_cmd._next_actions_lines(view)
-    assert lines[0].endswith("1 thing is worth planning this quarter. 1 setup step to finish.")
+    assert lines[0].endswith("1 thing is worth planning over 90 days. 1 setup step to finish.")
     assert "src/big.py" in lines[1]
     assert status_cmd._next_actions_lines(None) == []
 
@@ -555,15 +555,9 @@ def test_status_offers_the_agent_pass_once(tmp_path: Path) -> None:
     ("calls", "scope", "title", "command"),
     [
         (0, None, "Connect your coding agent", "$ repowise agents add"),
-        (
-            2,
-            {"content_provenance": "template"},
-            "Write the docs with a model",
-            "$ repowise generate --dry-run",
-        ),
         (2, {"content_provenance": "none"}, "Build the documentation", "$ repowise update --full"),
     ],
-    ids=["no-agent-call", "built-from-code", "index-only"],
+    ids=["no-agent-call", "index-only"],
 )
 def test_the_onboarding_step_leads_by_name(
     canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, calls, scope, title, command
@@ -579,10 +573,10 @@ def test_the_onboarding_step_leads_by_name(
     assert out.index(command) < out.index("1 thing worth doing")
 
 
-def test_the_docs_step_that_leads_is_not_listed_again(
+def test_a_keyless_index_is_not_asked_to_write_the_docs_first(
     canned, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Pricing the docs leads; the docs row it stands for is not listed a second time."""
+    """Pages built from code are a finished setup: the model offer is a listed row, not a lead."""
     import repowise.core.index_scope as index_scope
 
     monkeypatch.setattr(
@@ -595,17 +589,15 @@ def test_the_docs_step_that_leads_is_not_listed_again(
         rule="docs_model_ready",
         command="repowise generate --provider claude_cli",
     )
-    rows = [docs, _action(1, "improve_signal", "Add a test coverage report")]
-    rows += [_action(i, "plan", f"Task number {i}") for i in range(2, 9)]
-    canned(_view(rows, rows))
+    docs["rung"] = 7
+    work = [_action(1, "act_now", "Rotate the key in `src/settings.py`"), docs]
+    canned(_view(work, work, setup={"agent_calls": 2, "completed": False}))
 
-    out = _run(str(tmp_path)).output
-    assert out.startswith("Finish setup first\n  - Write the docs with a model\n")
-    assert out.count("Write the docs with a model") == 1
-    assert "$ repowise generate --dry-run" in out
-    assert "--provider claude_cli" not in out
-    # The header counts the docs row, so the footer counts the step that stands for it.
-    assert "Showing 6 of 9. --all shows up to 20." in out
+    out = _run(str(tmp_path), "--all").output
+    assert not out.startswith("Finish setup first")
+    assert "repowise generate --dry-run" not in out
+    # A tuning row alone never offers the setup pass.
+    assert "repowise next --prompt setup" not in out
 
 
 def test_nothing_leads_once_setup_is_done(canned, tmp_path: Path) -> None:

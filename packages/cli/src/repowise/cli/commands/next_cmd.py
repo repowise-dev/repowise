@@ -106,12 +106,16 @@ def next_pointer(root: Path) -> dict[str, str | None] | None:
     full read (seconds on a large repo: every setup fact, the agent CLI
     probe), too slow for one closing line.
     """
-    from repowise.core.analysis.actions.setup import onboarding_step_at
+    from repowise.core.analysis.actions.setup import _EXPLORE, counted_stage, onboarding_step_at
 
     try:
         step = onboarding_step_at(root, configured=lambda: _connected_agents(root))
     except Exception:  # one closing line never fails a command that already stored its data
         return None
+    # An optional upgrade (writing the docs with a model) is not where a
+    # finished setup points: a keyless index is set up, so the list comes next.
+    if step.stage != "explore" and not counted_stage(step.stage):
+        step = _EXPLORE
     return {"title": step.title, "impact": step.impact, "command": step.command or None}
 
 
@@ -319,25 +323,28 @@ def _render_setup(rows: list[dict[str, Any]], tune: int) -> None:
         )
 
 
-#: The ranked row each onboarding stage stands for: writing the docs leads with
-#: pricing them (``generate --dry-run``), the row runs the model.
-_STAGE_ROWS = {"write_docs": "docs_model_ready"}
-
-
 def _led_row(actions: list[dict[str, Any]], lead: dict[str, Any] | None) -> dict[str, Any] | None:
-    """The listed row *lead* covers: the row itself, or the one its onboarding step stands for."""
+    """The listed row *lead* is, when the list opens with one of its own rows.
+
+    No onboarding stage stands for a ranked row: the one that did, writing the
+    docs with a model, is an optional upgrade and never leads.
+    """
     if lead is None:
         return None
-    rule = _STAGE_ROWS.get(lead.get("stage", ""))
-    return next((a for a in actions if a is lead or (rule and a["rule"] == rule)), None)
+    return next((a for a in actions if a is lead), None)
 
 
 def _offers_setup_prompt(view: dict[str, Any], listed: list[dict[str, Any]]) -> bool:
     """A setup row is on screen and the person has neither dismissed nor finished the pass."""
+    from repowise.core.analysis.actions.model import RUNGS
+
     setup = view.get("setup") or {}
     if setup.get("dismissed") or setup.get("completed"):
         return False
-    return any(a.get("tier") == "improve_signal" for a in listed)
+    # Tuning rows (a model for a keyless index among them) are not setup to finish.
+    return any(
+        a.get("tier") == "improve_signal" and a.get("rung") != RUNGS["depth"] for a in listed
+    )
 
 
 def _render_footer(

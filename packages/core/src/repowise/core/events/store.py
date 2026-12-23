@@ -807,7 +807,16 @@ async def list_events(
 
     query = select(EngineEventRecord).where(EngineEventRecord.repository_id == repository_id)
     if since is not None:
-        query = query.where(EngineEventRecord.occurred_at >= since)
+        # SQLite drops the offset when binding a datetime. Compare UTC clock times.
+        try:
+            since_utc = _aware(since).astimezone(UTC)
+        except OverflowError:
+            # A cutoff beyond the last representable UTC date excludes every row.
+            # A cutoff before the first date needs no lower bound.
+            if since.year == datetime.max.year:
+                return []
+        else:
+            query = query.where(EngineEventRecord.occurred_at >= since_utc)
     if kinds:
         query = query.where(EngineEventRecord.kind.in_(list(kinds)))
     if commit is not None:

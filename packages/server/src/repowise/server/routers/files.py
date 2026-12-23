@@ -50,6 +50,7 @@ from repowise.server.routers.code_health import (
 from repowise.server.routers.git import _hotspot_from_row
 from repowise.server.schemas.files import PinDocResponse
 from repowise.server.schemas.git import file_attribution_fields
+from repowise.server.services.document_symbols import DOCUMENT_SYMBOL_LIMIT, load_document_symbols
 
 router = APIRouter(
     prefix="/api/repos",
@@ -648,9 +649,12 @@ async def file_detail(
         for f in serve_findings(dead_rows, **cross_repo_cut_inputs(request, repo_id))
     ]
 
+    document_symbols = await load_document_symbols(session, repo_id, repo.local_path, file_path)
     return {
         "file_path": file_path,
         "wiki_page": wiki_page,
+        "document_symbols": document_symbols[:DOCUMENT_SYMBOL_LIMIT],
+        "document_symbol_count": len(document_symbols),
         "health": health,
         "git": git,
         "coverage": coverage,

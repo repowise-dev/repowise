@@ -92,12 +92,15 @@ async def _add_stale_row_currency(
 async def _why_health_dashboard(repo: str | None) -> dict:
     """Mode 1: no query — return the decision health dashboard."""
     from repowise.core.persistence.crud import get_decision_health_summary
+    from repowise.core.persistence.crud.authority import count_decisions_by_lane
 
     ctx = await _resolve_repo_context(repo)
     collector = OmissionCollector("get_why", repo_root=ctx.path)
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
         health = await get_decision_health_summary(session, repository.id)
+        # The count every surface quotes, not a tally of this summary's lanes.
+        lanes = await count_decisions_by_lane(session, repository.id)
 
         stale = health["stale_decisions"]
         proposed = health["proposed_awaiting_review"]
@@ -108,8 +111,8 @@ async def _why_health_dashboard(repo: str | None) -> dict:
         result_data = {
             "mode": "health",
             "summary": (
-                f"{health['summary'].get('active', 0)} active · "
-                f"{health['summary'].get('stale', 0)} stale · "
+                f"{lanes['in_force']} in force · "
+                f"{lanes['needs_review']} need review · "
                 f"{len(proposed)} proposed · "
                 f"{len(ungoverned)} ungoverned hotspots"
             ),

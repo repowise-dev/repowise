@@ -17,7 +17,13 @@ from xml.etree import ElementTree as ET
 
 import structlog
 
-from ..resolvers.dotnet.msbuild import CENTRAL_PACKAGES, SharedProps, package_versions, parse_csproj
+from ..resolvers.dotnet.msbuild import (
+    BUILD_PROPS,
+    CENTRAL_PACKAGES,
+    SharedProps,
+    package_versions,
+    parse_csproj,
+)
 from .base import ExternalSystemRecord
 from .classifier import classify, display_name_for
 from .io_kind import classify_io_kind
@@ -26,6 +32,7 @@ log = structlog.get_logger(__name__)
 
 # .csproj filenames are repo-specific; the discovery layer matches "*.csproj".
 filenames: tuple[str, ...] = ("packages.config", CENTRAL_PACKAGES)
+version_inputs: tuple[str, ...] = (BUILD_PROPS,)
 ecosystem: str = "nuget"
 
 

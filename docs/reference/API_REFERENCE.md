@@ -161,8 +161,16 @@ bearer. Without one, the UI's server uses `REPOWISE_API_KEY`.
 "Local" means a loopback peer address, not `REPOWISE_HOST`. An unknown peer is
 remote, and `Forwarded`/`X-Forwarded-For` headers are not trusted. A same-host
 reverse proxy makes every peer loopback, so that setup needs the key.
-`repowise serve --host 0.0.0.0` without a key prints a warning at startup and
-remote requests are refused as above.
+`repowise serve --host 0.0.0.0` without a key prints a warning at startup,
+remote requests are refused as above, and the web UI listens on 127.0.0.1
+only, since it passes every request on to the API from loopback.
+
+A keyless server answers only a `Host` (and `X-Forwarded-Host`, which the web
+UI sets) of `localhost` or an IP address, so open the UI at
+`localhost` or `127.0.0.1`. Any other name needs the key, `*.localhost` and
+`localhost.` included, and so does a request with no `Host`. The MCP HTTP
+transports apply the same rule without a key, and also refuse a browser
+`Origin` that is not on loopback.
 
 ### 2.3 Which endpoints enforce it
 
@@ -374,6 +382,12 @@ an omitted `url` or `default_branch` keeps its stored value, as with `PATCH`. A
 new row fills omitted values from git (the remote url without credentials, and
 the default branch), else `""` and `"main"`. Each index replaces both with what
 git reports.
+
+The `settings` object of `POST /api/repos` and `PATCH /api/repos/{id}` accepts
+`exclude_patterns` and `wiki_style`, which are written to the repo's
+`.repowise/config.yaml`. The server-owned keys a `GET` returns
+(`analysis_ran_at`, `unindexed_submodules`, `tech_stack`) are ignored if sent,
+and any other key is a `422`.
 
 ### 5.4 Pagination
 

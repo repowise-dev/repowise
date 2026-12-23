@@ -491,19 +491,25 @@ meaning is easy to get wrong:
 
 **Call resolution** is handled by the `CallResolver` module (`ingestion/call_resolver.py`),
 which runs after the static import graph is built. Every edge it emits is stamped
-with a `ResolutionOrigin`, a closed vocabulary of 40 values in
+with a `ResolutionOrigin`, a closed vocabulary of 41 values in
 `ingestion/models.py`, each carrying exactly one confidence, so the origin
 distribution and the confidence histogram are two views of the same data. The
 span runs from `same_file` and `self_scope` at 0.95, through import- and
 package-scoped origins at 0.88–0.90, down to `global_unique` at 0.50, a
 repo-wide name match, which the source comments label as a guess.
 
-Twelve of the 40 are **receiver-typing** origins: they resolve a call on a
+Twelve of the 41 are **receiver-typing** origins: they resolve a call on a
 variable by reading the variable's declaration (a local, a parameter, an
 enclosing class's field, or a type a framework decorator imposed), then resolving
-the method on that type. Registered for Java, C#, Python, Go, Kotlin and Swift.
+the method on that type. Registered for Java, Python, Go, Kotlin and Swift.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
+An entry there can also name an `engine`, which then answers every call of its
+language in place of the tiers. C# has one, the type engine
+(`ingestion/type_engine/`): it types every expression of a method body from the
+facts the parser stored for the file, applies the language's overload rules, and
+stamps its edges `type_engine`. Where the rules leave several members it makes
+no edge.
 
 Call sites are extracted by tree-sitter for every AST-parsed language using
 per-language `.scm` query files. Results are stored as `CallSite` dataclasses and

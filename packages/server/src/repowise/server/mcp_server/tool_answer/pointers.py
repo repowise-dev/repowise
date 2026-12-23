@@ -279,6 +279,7 @@ def anchor_names(
     files: set[str],
     located: set[str],
     read: Reader,
+    locate: Locator | None = None,
 ) -> dict[str, str]:
     """``{written name: "path:start-end"}`` for each name with exactly one definition.
 
@@ -289,6 +290,11 @@ def anchor_names(
     names than the one function of that name elsewhere. A name the
     reply already places, or whose line the live file does not confirm, is
     left out: a wrong line costs a Read, a missing one costs a Grep.
+
+    *locate* places a picked row; by default its line is confirmed in the live
+    file through *read*. A caller without a checkout passes its own (such as
+    the stored bounds, :func:`_indexed_span`). *rows* carry ``name``,
+    ``parent_name``, ``file_path``, ``start_line``, ``end_line`` and ``kind``.
     """
     by_name: dict[str, list] = {}
     for row in rows:
@@ -304,7 +310,7 @@ def anchor_names(
         if pick is None:
             continue
         tried += 1
-        span = _verified_span(pick, read, parses)
+        span = locate(pick) if locate else _verified_span(pick, read, parses)
         where = f"{pick.file_path}:{span[0]}-{span[1]}" if span else None
         if where and where not in anchors.values():
             anchors[written] = where

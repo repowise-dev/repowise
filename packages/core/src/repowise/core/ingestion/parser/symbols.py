@@ -25,10 +25,14 @@ from ..extractors import (
 )
 from ..extractors.cobol import cobol_condition_parent
 from ..extractors.synthetic_symbols import extract_synthetic_symbols
-from ..extractors.synthetic_symbols.csharp_extension_blocks import drop_extension_block_symbols
+from ..extractors.synthetic_symbols.csharp_extension_blocks import (
+    drop_extension_block_symbols,
+    rewrite_extension_block_members,
+)
 from ..extractors.tcl import is_tcl_switch_arm, tcl_proc_namespace
 from ..extractors.visibility import py_module_all_names, ts_deferred_export_names
 from ..lang_helpers.pascal import _inherit_pascal_declared_visibility, _pascal_visibility
+from ..lang_helpers.python import LOCAL, is_member, lexical_owner
 from ..lang_helpers.source_prep import cpp_class_head_macros
 from ..lang_helpers.ts_js import ts_assignment_owner, ts_assignment_runs_at_load
 from ..language_configs import LanguageConfig
@@ -425,7 +429,13 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         if language in _TS_JS_LANGUAGES
         else None
     )
-    spanned = _kind_and_end_line(def_node, name, export_type, object_owner is not None, file)
+    function_owner = lexical_owner(def_node) if language == "python" else None
+    nested_function = (
+        function_owner is not None and node_type == "function_definition" and not is_member(def_node)
+    )
+    spanned = _kind_and_end_line(
+        def_node, name, export_type, object_owner is not None or function_owner is not None, file
+    )
     if spanned is None:
         return None
     kind, end_line = spanned
@@ -441,7 +451,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         src,
     )
 
-    parent_name = object_owner or _resolve_parent_name(
+    parent_name = function_owner or object_owner or _resolve_parent_name(
         def_node,
         config,
         capture_dict.get("symbol.receiver", []),
@@ -472,7 +482,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         id=sym_id,
         name=name,
         qualified_name=_build_qualified_name(file_info.path, scope, name),
-        kind=_method_or_kind(kind, parent_name, def_node, language),  # type: ignore[arg-type]
+        kind=kind if nested_function else _method_or_kind(kind, parent_name, def_node, language),  # type: ignore[arg-type]
         signature=_normalize_newlines(
             build_signature(node_type, name, params_text, def_node, src, language=language)
         ) or "",
@@ -485,7 +495,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
             [m for m in modifier_texts if m.startswith("@")]
             + _attribute_decorators(def_node, language, src)
         ),
-        visibility=visibility,  # type: ignore[arg-type]
+        visibility="private" if function_owner else visibility,  # type: ignore[arg-type]
         is_async=_is_async_node(def_node, src, name),
         language=language,
         parent_name=parent_name,
@@ -500,6 +510,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         modifiers=(
             _declared_modifiers(def_node, config.modifier_node_types, src)
             + _cpp_member_qualifiers(def_node, language)
+            + ((LOCAL,) if function_owner and not nested_function else ())
         ),
     )
     return symbol, def_node
@@ -509,7 +520,7 @@ def _kind_and_end_line(
     def_node: Node,
     name: str,
     export_type: _CppExportType | None,
-    has_object_owner: bool,
+    has_lexical_owner: bool,
     file: _SymbolPass,
 ) -> tuple[str, int] | None:
     """``(kind, end_line)`` of a match, or None when it is not a symbol here."""
@@ -524,7 +535,7 @@ def _kind_and_end_line(
         # inside another method's body; ``_find_parent`` names it. So is a
         # member of a C++ class declared in a function body.
         keep_nested=(
-            has_object_owner
+            has_lexical_owner
             or in_anonymous_class(def_node, config.anonymous_class_types)
             or (language == "cpp" and cpp_local_type_member(def_node, config.parent_class_types))
         ),
@@ -802,6 +813,7 @@ def _finalize_symbols(
         existing = {(s.id, symbol_discriminator(s)) for s in symbols}
         symbols.extend(s for s in synthetic if (s.id, symbol_discriminator(s)) not in existing)
     if lang == "csharp":
+        symbols = rewrite_extension_block_members(symbols, root, src, file_info)
         # The grammar reads a C# 14 extension block as a constructor
         # named ``extension``; its members were added above instead.
         symbols = drop_extension_block_symbols(symbols, root, src)

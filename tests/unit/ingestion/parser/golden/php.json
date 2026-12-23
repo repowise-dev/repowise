@@ -113,7 +113,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "candidate_files": []
           }
         ],
         "is_reexport": false,
@@ -264,7 +265,8 @@
         "child_name": "AssertionsTest",
         "parent_name": "TestCase",
         "kind": "extends",
-        "line": 4
+        "line": 4,
+        "written": ""
       }
     ],
     "docstring": null,
