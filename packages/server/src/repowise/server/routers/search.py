@@ -11,12 +11,14 @@ import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy.exc import SQLAlchemyError
 
 from repowise.core.persistence.search import SearchResult
 from repowise.core.providers.embedding import store_has_semantic_vectors
 from repowise.server.deps import (
     get_fts,
     get_vector_store,
+    reachable_repo_ids,
     verify_api_key,
 )
 from repowise.server.schemas import SearchResultResponse
@@ -66,7 +68,22 @@ async def search(
         store; a repo with no vector store is searched by full text.
       - Workspace mode without ``repo_id``: fans out across every loaded
         repo's index and merges results by score.
+      - A caller limited to some repos, without ``repo_id``: the same merge
+        over one ``repo_id`` search per repo it may reach.
     """
+    if not repo_id and (reachable := await reachable_repo_ids(request)) is not None:
+        found: list[SearchResultResponse] = []
+        failed: list[SQLAlchemyError] = []
+        for rid in reachable:
+            try:
+                found += await search(request, query, search_type, limit, rid, fts, vector_store)
+            except SQLAlchemyError as exc:  # one broken store must not hide the others' results
+                logging.getLogger(__name__).warning("repo_search_failed: %s", rid, exc_info=True)
+                failed.append(exc)
+        if failed and len(failed) == len(reachable):
+            raise failed[0]
+        return sorted(found, key=lambda r: r.score, reverse=True)[:limit]
+
     if search_type == "fulltext" or not store_has_semantic_vectors(vector_store):
         results = await _fulltext(request, query, limit, repo_id=repo_id, primary_fts=fts)
     else:
