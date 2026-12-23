@@ -19,9 +19,17 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.ingestion.call_language_strategies import (
+    _LANGUAGE_CALL_STRATEGIES,
+    _LanguageCallStrategies,
+)
 from repowise.core.ingestion.call_resolver import CallResolver
-from repowise.core.ingestion.models import FileInfo, ParsedFile
+from repowise.core.ingestion.external_calls import ExternalCallSite
+from repowise.core.ingestion.models import CallSite, FileInfo, ParsedFile
+from repowise.core.ingestion.open_calls import Undecided
 from repowise.core.ingestion.parser import parse_file
+from repowise.core.ingestion.resolved_call import ResolvedCall
+from repowise.core.ingestion.symbol_identity import module_symbol_id
 
 
 def _file_info(rel: str, abs_: Path, lang: str) -> FileInfo:
@@ -99,20 +107,20 @@ class TestUnpinnedStrategies:
             "app.py::run",
             "app.py::User::save",
             0.93,
-            "receiver_same_file",
+            "type_engine",
         ) in _edges(parsed, tmp_path)
 
     def test_a_repo_wide_unique_name_resolves_as_a_guess(self, tmp_path: Path) -> None:
         parsed = _parse_all(
             tmp_path,
             {
-                "lib.py": ("python", "def only_one_of_these():\n    return 1\n"),
-                "caller.py": ("python", "def run():\n    return only_one_of_these()\n"),
+                "lib.js": ("javascript", "function only_one_of_these() { return 1; }\n"),
+                "caller.js": ("javascript", "function run() { return only_one_of_these(); }\n"),
             },
         )
         assert (
-            "caller.py::run",
-            "lib.py::only_one_of_these",
+            "caller.js::run",
+            "lib.js::only_one_of_these",
             0.50,
             "global_unique",
         ) in _edges(parsed, tmp_path)
@@ -140,8 +148,8 @@ class TestUnpinnedStrategies:
         assert (
             "caller.py::run",
             "models.py::build",
-            0.88,
-            "module_alias",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path)
 
     def test_jvm_bare_call_reaches_a_same_package_sibling(self, tmp_path: Path) -> None:
@@ -270,8 +278,6 @@ class TestLanguageDispatch:
     """Which language-specific strategies a file reaches, and which it does not."""
 
     def test_every_registered_strategy_exists(self) -> None:
-        from repowise.core.ingestion.call_resolver import _LANGUAGE_CALL_STRATEGIES
-
         for strategies in _LANGUAGE_CALL_STRATEGIES.values():
             for name in strategies.free + strategies.member:
                 assert callable(getattr(CallResolver, name, None)), name
@@ -403,8 +409,8 @@ class TestFieldTypedReceiver:
         assert (
             "Api.cs::Api::Run",
             "RouteFinder.cs::RouteFinder::Find",
-            0.75,
-            "receiver_field_global",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path)
 
     def test_a_local_shadowing_a_field_wins(self, tmp_path: Path) -> None:
@@ -432,10 +438,10 @@ class TestFieldTypedReceiver:
         assert (
             "Api.cs::Api::Run",
             "OtherFinder.cs::OtherFinder::Find",
-            0.75,
-            "receiver_typed_global",
+            0.93,
+            "type_engine",
         ) in edges
-        assert not [e for e in edges if e[3].startswith("receiver_field_")]
+        assert not [e for e in edges if e[1] == "RouteFinder.cs::RouteFinder::Find"]
 
     def test_a_field_whose_type_lacks_the_method_yields_no_edge(self, tmp_path: Path) -> None:
         """The validator is the whole safety argument for a text scan."""
@@ -479,12 +485,13 @@ class TestFieldTypedReceiver:
                 "Box.cs": ("csharp", "public class Box\n{\n    public void Add(int x) { }\n}\n"),
             },
         )
-        assert ("V.cs::V::Run", "Box.cs::Box::Add", 0.75, "receiver_field_global") in _edges(
+        assert ("V.cs::V::Run", "Box.cs::Box::Add", 0.93, "type_engine") in _edges(
             parsed, tmp_path
         )
 
-    def test_a_csharp_type_of_the_receiver_s_name_still_wins(self, tmp_path: Path) -> None:
-        """A static ``Rules.Add`` the repo declares is read before the property."""
+    def test_a_csharp_member_comes_before_a_type_of_its_name(self, tmp_path: Path) -> None:
+        """``Rules.Add`` in a class with a property ``Rules`` starts from the property,
+        whatever static class shares the name."""
         parsed = _parse_all(
             tmp_path,
             {
@@ -501,7 +508,7 @@ class TestFieldTypedReceiver:
             },
         )
         callees = {e[1] for e in _edges(parsed, tmp_path) if e[0] == "V.cs::V::Run"}
-        assert callees == {"Rules.cs::Rules::Add"}
+        assert callees == {"Box.cs::Box::Add"}
 
     def test_a_csharp_property_an_ancestor_declares(self, tmp_path: Path) -> None:
         parsed = _parse_all(
@@ -524,7 +531,7 @@ class TestFieldTypedReceiver:
         edges = [
             (rc.callee_id, rc.origin) for rc in resolver.resolve_file("V.cs", parsed["V.cs"].calls)
         ]
-        assert edges == [("Box.cs::Box::Add", "receiver_field_global")]
+        assert edges == [("Box.cs::Box::Add", "type_engine")]
 
     def test_a_capitalised_receiver_no_member_names_gets_no_edge(self, tmp_path: Path) -> None:
         """``Console.WriteLine`` is the BCL's, whatever repo class has a ``WriteLine``."""
@@ -750,14 +757,14 @@ class TestFieldTypedReceiver:
     ) -> None:
         """`{ api -> api.m() }` names the lambda's parameter, not the field.
 
-        Only the field origin is asserted: Java's same-file name tier still
+        Only the typed origins are asserted: Java's same-file name tier still
         binds `api.nothing()` by name alone, which is not this scope's doing.
         """
         edges = _edges(_parse_all(tmp_path, {rel: (lang, source)}), tmp_path)
         callers = {
             e[0].rsplit("::", 1)[-1]
             for e in edges
-            if e[1] == f"{rel}::Api::{method}" and e[3].startswith("receiver_field_")
+            if e[1] == f"{rel}::Api::{method}" and e[3].startswith(("receiver_field_", "type_engine"))
         }
         assert callers == {"a" if lang != "csharp" else "A"}
 
@@ -829,8 +836,7 @@ class TestFieldTypedReceiver:
             "receiver_field_same_package",
         ) in _edges(parsed, tmp_path)
 
-    def test_two_nested_classes_sharing_a_name_type_no_field(self, tmp_path: Path) -> None:
-        """Both ``Holder.run`` bodies mint one id, so which class it is stays open."""
+    def test_two_nested_classes_sharing_a_name_type_their_own_field(self, tmp_path: Path) -> None:
         parsed = _parse_all(
             tmp_path,
             {
@@ -860,7 +866,11 @@ class TestFieldTypedReceiver:
                 ),
             },
         )
-        assert not [e for e in _edges(parsed, tmp_path) if e[3].startswith("receiver_field_")]
+        typed = [e[:2] for e in _edges(parsed, tmp_path) if e[3].startswith("receiver_field_")]
+        assert sorted(typed) == [
+            ("p/Pair.java::First::Holder::run", "p/Finder.java::Finder::find"),
+            ("p/Pair.java::Second::Holder::run", "p/Other.java::Other::find"),
+        ]
 
     def test_a_nested_class_reaches_an_inherited_method(self, tmp_path: Path) -> None:
         """The hierarchy is keyed on the nested class's own id, outer name and all."""
@@ -890,7 +900,7 @@ class TestFieldTypedReceiver:
             (rc.caller_id, rc.callee_id, rc.origin)
             for rc in resolver.resolve_file("Token.cs", parsed["Token.cs"].calls)
         ]
-        assert ("Token.cs::Chars::Clear", "Base.cs::Base::Reset", "self_inherited") in edges
+        assert ("Token.cs::Chars::Clear", "Base.cs::Base::Reset", "type_engine") in edges
 
 
 _GO_DETECT = (
@@ -1075,9 +1085,9 @@ class TestGoCallTypedLocal:
 
 
 class TestPythonTypedReceiver:
-    """Python reaches the same strategy through its own declaration shapes."""
+    """A type is one the file can name: a class nobody imported is not guessed at."""
 
-    def test_a_constructed_local_types_its_receiver(self, tmp_path: Path) -> None:
+    def test_a_constructed_local_of_a_class_not_imported_types_nothing(self, tmp_path: Path) -> None:
         parsed = _parse_all(
             tmp_path,
             {
@@ -1091,14 +1101,9 @@ class TestPythonTypedReceiver:
                 ),
             },
         )
-        assert (
-            "run.py::run",
-            "graph.py::DependencyGraph::add_arc",
-            0.75,
-            "receiver_typed_global",
-        ) in _edges(parsed, tmp_path)
+        assert _edges(parsed, tmp_path) == []
 
-    def test_an_annotated_parameter_types_its_receiver(self, tmp_path: Path) -> None:
+    def test_an_annotation_naming_a_class_not_imported_types_nothing(self, tmp_path: Path) -> None:
         parsed = _parse_all(
             tmp_path,
             {
@@ -1112,12 +1117,7 @@ class TestPythonTypedReceiver:
                 ),
             },
         )
-        assert (
-            "run.py::run",
-            "graph.py::DependencyGraph::add_arc",
-            0.75,
-            "receiver_typed_global",
-        ) in _edges(parsed, tmp_path)
+        assert _edges(parsed, tmp_path) == []
 
     def test_a_python_class_attribute_never_types_a_bare_receiver(
         self, tmp_path: Path
@@ -1144,8 +1144,7 @@ class TestPythonTypedReceiver:
             },
         )
         edges = _edges(parsed, tmp_path)
-        assert not [e for e in edges if str(e[3]).startswith("receiver_field_")]
-        assert not [e for e in edges if str(e[3]).startswith("receiver_typed_")]
+        assert edges == []
 
 
 class TestRepoWideReceiverTier:
@@ -1228,7 +1227,7 @@ class TestRepoWideReceiverTier:
     def test_the_one_type_of_the_name_keeps_its_edge(self, tmp_path: Path) -> None:
         files = {"resizer/MainWindow.xaml.cs": self._RESIZER, self._CALLER: self._test()}
         assert self._resolved(tmp_path, files) == [
-            ("resizer/MainWindow.xaml.cs::MainWindow::Show", "receiver_typed_global")
+            ("resizer/MainWindow.xaml.cs::MainWindow::Show", "type_engine")
         ]
 
     def test_the_fragments_of_one_partial_type_count_once(self, tmp_path: Path) -> None:
@@ -1245,7 +1244,7 @@ class TestRepoWideReceiverTier:
         fragments = ("resizer/MainWindow.Crop.cs", "resizer/MainWindow.xaml.cs")
         assert self._resolved(
             tmp_path, files, partial_fragments={(f, "MainWindow"): fragments for f in fragments}
-        ) == [("resizer/MainWindow.xaml.cs::MainWindow::Show", "receiver_typed_global")]
+        ) == [("resizer/MainWindow.xaml.cs::MainWindow::Show", "type_engine")]
 
     def test_a_using_that_names_the_namespace_keeps_the_edge(self, tmp_path: Path) -> None:
         files = {
@@ -1255,7 +1254,7 @@ class TestRepoWideReceiverTier:
         }
         imports = {self._CALLER: {"ImageResizer.Views": "resizer/MainWindow.xaml.cs"}}
         assert self._resolved(tmp_path, files, imports=imports) == [
-            ("resizer/MainWindow.xaml.cs::MainWindow::Show", "receiver_typed_import")
+            ("resizer/MainWindow.xaml.cs::MainWindow::Show", "type_engine")
         ]
 
     def test_csharp_arity_tells_a_generic_from_its_plain_twin(self, tmp_path: Path) -> None:
@@ -1281,11 +1280,11 @@ class TestRepoWideReceiverTier:
             ),
         }
         assert self._resolved(tmp_path, files) == [
-            ("src/Policy.cs::Policy::Show", "receiver_typed_global"),
-            ("src/PolicyT.cs::Policy::Show", "receiver_typed_global"),
+            ("src/Policy.cs::Policy::Show", "type_engine"),
+            ("src/PolicyT.cs::Policy::Show", "type_engine"),
         ]
         assert self._resolved(tmp_path, files, "Handle") == [
-            ("src/Policy.cs::Policy::Handle", "receiver_global")
+            ("src/Policy.cs::Policy::Handle", "type_engine")
         ]
 
     def test_python_classes_sharing_a_name_give_no_edge(self, tmp_path: Path) -> None:
@@ -1334,8 +1333,8 @@ class TestImportedTypeThroughAReExport:
         assert (
             "app.py::run",
             "pkg/engine.py::Engine::render",
-            0.88,
-            "receiver_typed_import",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path)
 
     def test_a_bound_file_that_declares_the_pair_answers_directly(
@@ -1366,8 +1365,8 @@ class TestImportedTypeThroughAReExport:
         assert (
             "app.py::run",
             "pkg/engine.py::Engine::render",
-            0.88,
-            "receiver_typed_import",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path)
 
     def test_a_re_export_chain_does_not_invent_a_method(self, tmp_path: Path) -> None:
@@ -2400,8 +2399,8 @@ class TestOwnerAwareModuleTier:
         assert (
             "caller.py::run",
             "models.py::build",
-            0.88,
-            "module_alias",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path)
 
 
@@ -2533,8 +2532,8 @@ class TestModuleAliasReachesTopLevelOnly:
         assert (
             "Caller.cs::Caller::Run",
             "Shapes.cs::Shape::Make",
-            0.88,
-            "module_alias",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path, import_targets)
 
     def test_rebound_alias_is_not_redirected_to_original_definition(
@@ -2559,21 +2558,9 @@ class TestModuleAliasReachesTopLevelOnly:
 
         edges = _edges(parsed, tmp_path)
 
-        assert (
-            "mod.py::use_it",
-            "mod.py::wrapped",
-            0.95,
-            "same_file",
-        ) in edges
+        # What ``cache`` hands back is not known.
+        assert not [e for e in edges if e[0] == "mod.py::use_it"]
 
-        assert (
-            "mod.py::use_it",
-            "mod.py::_impl",
-            0.95,
-            "same_file",
-        ) not in edges
-
-    
     def test_chained_alias_redirects_to_final_definition(
         self, tmp_path: Path
     ) -> None:
@@ -2599,20 +2586,20 @@ class TestModuleAliasReachesTopLevelOnly:
         assert (
             "mod.py::use_it",
             "mod.py::real",
-            0.95,
-            "same_file",
+            0.93,
+            "type_engine",
         ) in edges
         assert (
             "mod.py::use_it",
             "mod.py::widget",
-            0.95,
-            "same_file",
+            0.93,
+            "type_engine",
         ) not in edges
         assert (
             "mod.py::use_it",
             "mod.py::s",
-            0.95,
-            "same_file",
+            0.93,
+            "type_engine",
         ) not in edges
 
 
@@ -2808,7 +2795,7 @@ class TestPythonRebindingOfADefinition:
         )
         factories = [s for s in parsed["mod.py"].symbols if s.name == "Factory"]
         assert [(s.kind, s.start_line) for s in factories] == [("class", 4)]
-        assert ("mod.py::use_it", "mod.py::Factory", 0.95, "same_file") in _edges(
+        assert ("mod.py::use_it", "mod.py::Factory", 0.93, "type_engine") in _edges(
             parsed, tmp_path
         )
 
@@ -2836,7 +2823,7 @@ class TestPythonNameAliasAssignment:
                 )
             },
         )
-        assert _edges(parsed, tmp_path) == [("mod.py::use_it", "mod.py::widget", 0.95, "same_file")]
+        assert _edges(parsed, tmp_path) == [("mod.py::use_it", "mod.py::widget", 0.93, "type_engine")]
 
     def test_a_chained_alias_resolves_every_target_and_the_middle_name_exists(
         self, tmp_path: Path
@@ -2863,9 +2850,9 @@ class TestPythonNameAliasAssignment:
 
         edges = _edges(parsed, tmp_path)
         assert edges == [
-            ("mod.py::use_it", "mod.py::widget", 0.95, "same_file"),
-            ("mod.py::use_it", "mod.py::widget", 0.95, "same_file"),
-            ("mod.py::use_it", "mod.py::widget", 0.95, "same_file"),
+            ("mod.py::use_it", "mod.py::widget", 0.93, "type_engine"),
+            ("mod.py::use_it", "mod.py::widget", 0.93, "type_engine"),
+            ("mod.py::use_it", "mod.py::widget", 0.93, "type_engine"),
         ]
 
     def test_a_non_name_right_hand_side_is_unaffected(self, tmp_path: Path) -> None:
@@ -2901,14 +2888,11 @@ class TestPythonNameAliasAssignment:
         assert attr_symbol.alias_of is None
 
         edges = _edges(parsed, tmp_path)
-        assert ("mod.py::use_it", "mod.py::s", 0.95, "same_file") in edges
-        assert ("attr.py::use_it", "attr.py::s", 0.95, "same_file") in edges
+        assert not [e for e in edges if e[0].endswith("::use_it")]
 
-    def test_class_alias_prefers_class_scoped_target_over_module_name(
+    def test_a_method_does_not_see_the_names_of_its_class(
         self, tmp_path: Path
     ) -> None:
-        from dataclasses import replace
-
         parsed = _parse_all(
             tmp_path,
             {
@@ -2920,6 +2904,7 @@ class TestPythonNameAliasAssignment:
                     "class C:\n"
                     "    def widget():\n"
                     "        pass\n"
+                    "    s = widget\n"
                     "\n"
                     "    def use_it():\n"
                     "        s()\n",
@@ -2927,36 +2912,7 @@ class TestPythonNameAliasAssignment:
             },
         )
 
-        # Python's symbol query intentionally excludes class-body assignments.
-        # Inject the equivalent alias to test resolver indexing in isolation.
-        pf = parsed["mod.py"]
-        class_widget = next(
-            sym for sym in pf.symbols if sym.id == "mod.py::C::widget"
-        )
-        pf.symbols.append(
-            replace(
-                class_widget,
-                id="mod.py::C::s::alias@100",
-                name="s",
-                qualified_name="mod.C.s",
-                alias_of="widget",
-            )
-        )
-
-        edges = _edges(parsed, tmp_path)
-
-        assert (
-            "mod.py::C::use_it",
-            "mod.py::C::widget",
-            0.95,
-            "same_file",
-        ) in edges
-        assert (
-            "mod.py::C::use_it",
-            "mod.py::widget",
-            0.95,
-            "same_file",
-        ) not in edges
+        assert _edges(parsed, tmp_path) == []
 
     def test_chained_alias_does_not_overwrite_real_definition(
         self, tmp_path: Path
@@ -2988,15 +2944,15 @@ class TestPythonNameAliasAssignment:
         assert (
             "mod.py::use_attributes",
             "mod.py::widget",
-            0.95,
-            "same_file",
+            0.93,
+            "type_engine",
         ) in edges
 
         assert (
             "mod.py::use_alias",
             "mod.py::widget",
-            0.95,
-            "same_file",
+            0.93,
+            "type_engine",
         ) in edges
 
         attributes_symbols = [
@@ -3051,10 +3007,10 @@ class TestPythonNameAliasAssignment:
             ("app.py::via_name", "pkg/_make.py::attrs"),
         }
 
-    def test_a_class_level_alias_of_an_imported_name_is_not_linked(
+    def test_a_class_level_alias_of_an_imported_name_is_followed(
         self, tmp_path: Path
     ) -> None:
-        """Only a module-level alias is linked; ``class C: s = attrs`` is left alone."""
+        """``C.s`` holds the imported function, which is what the call runs."""
         parsed = _parse_all(
             tmp_path,
             {
@@ -3073,7 +3029,7 @@ class TestPythonNameAliasAssignment:
                 "pkg/__init__.py": {"pkg._make": "pkg/_make.py"},
             },
         )
-        assert ("app.py::run", "pkg/_make.py::attrs") not in self._app_edges(parsed, tmp_path)
+        assert ("app.py::run", "pkg/_make.py::attrs") in self._app_edges(parsed, tmp_path)
 
     def test_an_alias_of_a_renamed_import_resolves_to_its_definition(
         self, tmp_path: Path
@@ -3087,10 +3043,7 @@ class TestPythonNameAliasAssignment:
         self, tmp_path: Path
     ) -> None:
         parsed = self._imported_alias_repo(tmp_path, "s = attrs()")
-        assert self._app_edges(parsed, tmp_path) == {
-            ("app.py::via_module", "pkg/__init__.py::s"),
-            ("app.py::via_name", "pkg/__init__.py::s"),
-        }
+        assert self._app_edges(parsed, tmp_path) == set()
 
     def test_an_alias_of_an_imported_module_is_left_alone(self, tmp_path: Path) -> None:
         parsed = _parse_all(
@@ -3582,7 +3535,7 @@ class TestPythonLocalShadowsModuleClass:
     names, so `C = make()` inside a function never shadowed `class C`.
     """
 
-    _EDGE = ("m.py::f", "m.py::C", 0.95, "same_file")
+    _EDGE = ("m.py::f", "m.py::C", 0.93, "type_engine")
 
     def _edges_for(self, tmp_path: Path, body: str) -> list[tuple[str, str, float, str]]:
         parsed = _parse_all(
@@ -3663,9 +3616,9 @@ class TestBareCallSkipsMembersPyGoRs:
     ) -> None:
         file = f"m.{ext}"
         parsed = _parse_all(tmp_path, {file: (lang, content)})
-        assert (f"{file}::{caller}", f"{file}::{callee}", 0.95, "same_file") in _edges(
-            parsed, tmp_path
-        )
+        assert (f"{file}::{caller}", f"{file}::{callee}") in [
+            e[:2] for e in _edges(parsed, tmp_path)
+        ]
 
     def test_a_self_call_still_reaches_the_method(self, tmp_path: Path) -> None:
         parsed = _parse_all(
@@ -3681,7 +3634,7 @@ class TestBareCallSkipsMembersPyGoRs:
                 ),
             },
         )
-        assert ("m.py::C::run", "m.py::C::walk", 0.95, "self_scope") in _edges(
+        assert ("m.py::C::run", "m.py::C::walk", 0.93, "type_engine") in _edges(
             parsed, tmp_path
         )
 
@@ -3711,4 +3664,162 @@ class TestBareCallSkipsMembersPyGoRs:
         }
         content, caller, callee = bodies[lang]
         parsed = _parse_all(tmp_path, {f"m.{ext}": (lang, content)})
-        assert (caller, callee, 0.95, "same_file") in _edges(parsed, tmp_path)
+        assert (caller, callee) in [e[:2] for e in _edges(parsed, tmp_path)]
+
+
+class _StubEngine:
+    """Answers each called name from a fixed table, and records what it was asked."""
+
+    def __init__(self, answers: dict[str, tuple[str, ...]]) -> None:
+        self.answers = answers
+        self.asked: list[str] = []
+
+    def edges(self, file_path: str, call: CallSite) -> tuple[ResolvedCall, ...]:
+        self.asked.append(call.target_name)
+        assert call.caller_symbol_id is not None
+        return tuple(
+            ResolvedCall(call.caller_symbol_id, callee, 0.8, call.line, "same_file")
+            for callee in self.answers.get(call.target_name, ())
+        )
+
+    def undecided(self, file_path: str, call: CallSite) -> Undecided | None:
+        return None
+
+    def outside(self, file_path: str, call: CallSite) -> tuple[str, ...]:
+        return ("requests.get",)
+
+
+class TestLanguageEngine:
+    """A language with an engine is answered by it alone; the shared steps still run."""
+
+    @staticmethod
+    def _with_requests(
+        parsed: dict[str, ParsedFile], tmp_path: Path
+    ) -> tuple[list[ResolvedCall], list[ExternalCallSite]]:
+        """Resolve ``a.py`` with its ``requests`` import bound to the package."""
+        for imp in parsed["a.py"].imports:
+            imp.resolved_file = "external:requests"
+            for binding in imp.bindings:
+                binding.source_file = "external:requests"
+        resolver = CallResolver(parsed, {"a.py": {"external:requests"}}, repo_path=str(tmp_path))
+        external: list[ExternalCallSite] = []
+        return resolver.resolve_file("a.py", parsed["a.py"].calls, external), external
+
+    @staticmethod
+    def _install(
+        monkeypatch: pytest.MonkeyPatch, language: str, answers: dict[str, tuple[str, ...]]
+    ) -> tuple[_StubEngine, list[str]]:
+        engine = _StubEngine(answers)
+        built: list[str] = []
+
+        def build(_resolver: CallResolver) -> _StubEngine:
+            built.append(language)
+            return engine
+
+        monkeypatch.setattr(CallResolver, "_stub_engine", build, raising=False)
+        monkeypatch.setitem(
+            _LANGUAGE_CALL_STRATEGIES,
+            language,
+            replace(
+                _LANGUAGE_CALL_STRATEGIES.get(language, _LanguageCallStrategies()),
+                engine="_stub_engine",
+            ),
+        )
+        return engine, built
+
+    def test_its_edges_win_and_it_is_built_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = "def helper():\n    pass\n\ndef other():\n    pass\n\ndef run():\n    helper()\n"
+        parsed = _parse_all(tmp_path, {"a.py": ("python", source), "b.py": ("python", source)})
+        assert ("a.py::run", "a.py::helper", 0.93, "type_engine") in _edges(parsed, tmp_path)
+
+        _engine, built = self._install(
+            monkeypatch, "python", {"helper": ("a.py::other", "b.py::other")}
+        )
+        assert _edges(parsed, tmp_path) == [
+            (f"{caller}::run", f"{callee}::other", 0.8, "same_file")
+            for caller in ("a.py", "b.py")
+            for callee in ("a.py", "b.py")
+        ]
+        assert built == ["python"]
+
+    def test_a_module_level_call_reaches_it_with_the_module_as_caller(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(tmp_path, {"a.py": ("python", "def helper():\n    pass\n\nhelper()\n")})
+        self._install(monkeypatch, "python", {"helper": ("a.py::helper",)})
+        assert _edges(parsed, tmp_path) == [
+            (module_symbol_id("a.py"), "a.py::helper", 0.8, "same_file")
+        ]
+
+    def test_an_empty_answer_goes_to_the_external_record_and_not_to_the_tiers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(
+            tmp_path,
+            {
+                "a.py": (
+                    "python",
+                    "import requests\n\n"
+                    "def helper():\n    pass\n\n"
+                    "def run():\n    helper()\n    requests.get('/x')\n",
+                )
+            },
+        )
+        engine, _built = self._install(monkeypatch, "python", {})
+        edges, external = self._with_requests(parsed, tmp_path)
+        assert edges == []
+        assert engine.asked == ["helper", "get"]
+        assert [site.line for site in external] == [8]
+
+    def test_an_answered_call_is_no_external_call(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(
+            tmp_path,
+            {"a.py": ("python", "import requests\n\ndef run():\n    requests.get('/x')\n")},
+        )
+        self._install(monkeypatch, "python", {"get": ("a.py::run",)})
+        edges, external = self._with_requests(parsed, tmp_path)
+        assert [edge.callee_id for edge in edges] == ["a.py::run"]
+        assert external == []
+
+    def test_what_the_call_syntax_says_is_stamped_on_its_edges(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(
+            tmp_path, {"a.py": ("python", "def helper():\n    pass\n\ndef run():\n    helper()\n")}
+        )
+        self._install(monkeypatch, "python", {"helper": ("a.py::helper",)})
+        call = replace(
+            parsed["a.py"].calls[0],
+            edge_type="references",
+            spawned=True,
+            supplied_props=frozenset({"title"}),
+        )
+        resolver = CallResolver(parsed, {"a.py": set()}, repo_path=str(tmp_path))
+        [edge] = resolver.resolve_file("a.py", [call])
+        assert (edge.edge_type, edge.spawned, edge.supplied_props) == (
+            "references",
+            True,
+            frozenset({"title"}),
+        )
+
+    def test_an_edge_fans_out_to_the_build_variants_of_its_callee(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(
+            tmp_path,
+            {
+                "a.rs": (
+                    "rust",
+                    "#[cfg(unix)]\nfn open() {}\n\n#[cfg(windows)]\nfn open() {}\n\n"
+                    "fn run() {\n    open();\n}\n",
+                )
+            },
+        )
+        tiered = {callee for _caller, callee, _conf, _origin in _edges(parsed, tmp_path)}
+        assert len(tiered) == 2
+        self._install(monkeypatch, "rust", {"open": (sorted(tiered)[0],)})
+        assert {callee for _caller, callee, _conf, _origin in _edges(parsed, tmp_path)} == tiered

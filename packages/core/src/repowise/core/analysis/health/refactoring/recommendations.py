@@ -38,6 +38,7 @@ from repowise.core.analysis.test_reachability import (
     rank_reaching,
 )
 from repowise.core.code_origin import ship_rank
+from repowise.core.ingestion.resolution_basis import RETIRED_GUESSES
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 from repowise.core.perf_measure import verify_measure
 from repowise.core.test_paths import is_test_support_path, names_test_for, paired_test_names
@@ -57,7 +58,7 @@ DEFAULT_TEST_LIMIT = 12
 # uncertainty over a whole step set. Two tables would be two policies.
 EFFORT_COST = {"S": 1.0, "M": 2.0, "L": 3.0, "XL": 5.0}
 CONFIDENCE_RISK = {"high": 0.0, "medium": 0.5, "low": 1.25}
-_WEAK_PROVENANCE = {"name-fallback", "global_unique", "import_elsewhere", "unknown"}
+_WEAK_PROVENANCE = RETIRED_GUESSES | {"name-fallback", "global_unique", "unknown"}
 
 
 def _loads_dict(value: Any) -> dict[str, Any]:

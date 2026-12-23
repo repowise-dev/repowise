@@ -52,7 +52,8 @@ the CLI's live path in `cli/commands/dead_code_cmd.py`.
    `hidden_below_threshold`. Init and update store at the `0.4` floor.
 4. Persistence replaces `open` rows only. Rows a user marked `acknowledged`,
    `resolved` or `false_positive` survive, and a new finding matching one by
-   (file, kind, symbol) is not re-inserted.
+   (file, kind, symbol) is not re-inserted. They also outlive their file: see
+   [absent files](code-health.md#rows-of-a-file-outside-the-index).
 5. Read time: `effective_safe_to_delete` re-derives safety. It only ever
    downgrades a stored flag, so rows written under older rules stay honest.
 
@@ -381,6 +382,9 @@ The code decides. Read the named modules when a list here disagrees.
 - **Weak resolution** (the `safe_to_delete` blocker). The language is unknown
   to the graph, its import support is not full, none of its call edges has a
   recorded resolution, or more than half of them are name matches.
+- **Open calls** (the `safe_to_delete` blocker). A call the graph could not
+  settle writes the symbol's name, or was refused between it and others. The
+  finding quotes the call. See `language-support.md`, "Open calls".
 - **Published libraries** (held at `0.30`). A packed .NET project or one with
   a `PublicAPI.Shipped.txt`. A project is packed when it opts into packing or
   inherits `IsPackable` true from its `Directory.Build.props`. A library is

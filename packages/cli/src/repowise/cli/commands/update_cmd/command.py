@@ -1218,7 +1218,7 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     run.scanner_changed = security_scanner_changed(state)
     if run.scanner_changed:
         console.print(
-            "[yellow]Security scanner changed since this index was scanned; rescanning.[/yellow]"
+            "[yellow]Security scanner changed since this index was scanned; " "rescanning.[/yellow]"
         )
     # Pages stale for reasons no commit explains; read only when git is current.
     if run.git_is_current:
@@ -2309,32 +2309,65 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     )
 
 
-def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePages) -> None:
-    from .deterministic import (
-        hydrate_symbol_complexity,
-        load_prior_page_ids,
-        persist_deterministic_pages,
-        with_stored_git_meta,
+def _load_backlog_inputs(run: UpdateRun) -> bool:
+    """Fill in stored facts for the files this run did not re-index.
+
+    A backlog render reaches pages far from the diff, so it needs every file's
+    complexity and Git history. False when the stored history is unreadable.
+    """
+    from .deterministic import hydrate_symbol_complexity, with_stored_git_meta
+
+    paths = [pf.file_info.path for pf in run.parsed_files]
+    hydrate_symbol_complexity(
+        run.repo_path,
+        run.parsed_files,
+        set(paths) - {fd.path for fd in run.file_diffs},
     )
+    complete_git_meta = with_stored_git_meta(run.repo_path, run.git_meta_map, paths)
+    if complete_git_meta is None:
+        run.degraded.append("Documentation backlog retained: stored Git history unreadable")
+        return False
+    run.render_git_meta = complete_git_meta
+    return True
+
+
+def _record_render_backlog(run: UpdateRun, out: _TemplatePages, *, clean: bool) -> None:
+    """Count the stale pages a budgeted render left for the next update."""
+    if "render_stale_ids" not in out.render_stats:
+        # Without the plan nothing can be rendered or marked stale, and the
+        # changed files' pages would silently keep last run's text while
+        # last_sync_commit advanced past them.
+        raise RuntimeError("Documentation render planning failed; completion was not recorded.")
+    stale_ids = out.render_stats["render_stale_ids"]
+    selected: set[str] = stale_ids if isinstance(stale_ids, set) else set()
+    backlog = len(selected - {p.page_id for p in out.pages})
+    out.render_stats["render_backlog"] = backlog
+    out.renderer_render_ok = backlog == 0 and clean
+    run.state["pending_render_pages"] = backlog
+    if not out.renderer_render_ok:
+        console.print(f"  Pages built from code still pending: {backlog}")
+
+
+def _record_full_render(run: UpdateRun, out: _TemplatePages, *, clean: bool) -> None:
+    """Judge an unbudgeted render, which clears the backlog when it succeeds."""
+    must_render = run.renderer_changed or run.wiki_rebuild or run.state.get("pending_render_pages")
+    out.renderer_render_ok = not must_render or (bool(out.pages) and clean)
+    if out.renderer_render_ok:
+        run.state.pop("pending_render_pages", None)
+
+
+def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePages) -> None:
+    from .deterministic import load_prior_page_ids, persist_deterministic_pages
 
     _stage(run, "generate")
-    if opts.render_budget is not None or run.state.get("pending_render_pages"):
-        paths = [pf.file_info.path for pf in run.parsed_files]
-        hydrate_symbol_complexity(
-            run.repo_path,
-            run.parsed_files,
-            set(paths) - {fd.path for fd in run.file_diffs},
-        )
-        complete_git_meta = with_stored_git_meta(run.repo_path, run.git_meta_map, paths)
-        if complete_git_meta is None:
-            run.degraded.append("Documentation backlog retained: stored Git history unreadable")
-            out.renderer_render_ok = False
-            return
-        run.render_git_meta = complete_git_meta
+    budgeted = opts.render_budget is not None
+    if (budgeted or run.state.get("pending_render_pages")) and not _load_backlog_inputs(run):
+        out.renderer_render_ok = False
+        return
     prior_ids = load_prior_page_ids(
         run.repo_path,
-        content_paths=run.affected.regenerate if opts.render_budget is None else (),
-        load_revisions=opts.render_budget is not None,
+        content_paths=() if budgeted else run.affected.regenerate,
+        load_revisions=budgeted,
     )
     full_scope = (
         run.full_generation or run.renderer_changed or bool(run.state.get("pending_render_pages"))
@@ -2344,29 +2377,12 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
     degraded_before_render = len(degraded)
     with timed(run.timings, "render"):
         out.pages = _render_template_page_set(opts, run, out, prior_ids, full_scope)
-    out.renderer_render_ok = not (
-        run.renderer_changed or run.wiki_rebuild or run.state.get("pending_render_pages")
-    ) or (bool(out.pages) and len(degraded) == degraded_before_render)
-    if opts.render_budget is not None:
-        if "render_stale_ids" not in out.render_stats:
-            # Without the plan nothing can be rendered or marked stale, and the
-            # changed files' pages would silently keep last run's text while
-            # last_sync_commit advanced past them.
-            raise RuntimeError("Documentation render planning failed; completion was not recorded.")
-        stale_ids = out.render_stats.get("render_stale_ids")
-        selected: set[str] = stale_ids if isinstance(stale_ids, set) else set()
-        out.render_stats["render_backlog"] = len(selected - {p.page_id for p in out.pages})
-        out.renderer_render_ok = (
-            out.render_stats["render_backlog"] == 0 and len(degraded) == degraded_before_render
-        )
-        run.state["pending_render_pages"] = out.render_stats["render_backlog"]
-        if not out.renderer_render_ok:
-            console.print(
-                f"  Pages built from code still pending: {out.render_stats.get('render_backlog', 0)}"
-            )
-    elif out.renderer_render_ok:
-        run.state.pop("pending_render_pages", None)
-    if run.config.generation_changed and len(degraded) > degraded_before_render:
+    clean = len(degraded) == degraded_before_render
+    if budgeted:
+        _record_render_backlog(run, out, clean=clean)
+    else:
+        _record_full_render(run, out, clean=clean)
+    if run.config.generation_changed and not clean:
         raise RuntimeError(
             "Configuration-driven page generation failed; the previous "
             "fingerprint was retained so the next update retries."
@@ -2379,7 +2395,7 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
                 repo_path=run.repo_path,
                 generated_pages=out.pages,
                 # Cascade-reached pages the render did not touch.
-                decay_paths=[] if opts.render_budget is not None else run.affected.decay_only,
+                decay_paths=[] if budgeted else run.affected.decay_only,
                 degraded=degraded,
             )
         console.print(

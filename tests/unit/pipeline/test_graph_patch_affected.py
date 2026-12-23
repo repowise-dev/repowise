@@ -17,31 +17,13 @@ from typing import Any
 
 import pytest
 
+from repowise.core.ingestion.models import Symbol
 from repowise.core.pipeline.incremental import build_repo_graph
+from repowise.core.pipeline.incremental.graph import _graph_update_decision
 from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
-
-
-def _write(root: Path, files: dict[str, str]) -> None:
-    for rel, text in files.items():
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-
-
-def _norm(value: Any) -> Any:
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return tuple(sorted((_norm(v) for v in value), key=repr))
-    if isinstance(value, dict):
-        return tuple(sorted((k, _norm(v)) for k, v in value.items()))
-    return value
-
-
-def _graph(graph_builder: Any) -> tuple[dict, dict]:
-    g = graph_builder.graph()
-    return (
-        {n: _norm(d) for n, d in g.nodes(data=True)},
-        {(u, v): _norm(d) for u, v, d in g.edges(data=True)},
-    )
+from tests.unit._graph_parity import PatchedRepo, parse_in_process, snapshot
+from tests.unit._graph_parity import graph_of as _graph
+from tests.unit._graph_parity import write_files as _write
 
 
 def _seed(graph_builder: Any) -> dict[str, list]:
@@ -50,12 +32,9 @@ def _seed(graph_builder: Any) -> dict[str, list]:
         graph_builder._parsed_files.values(),
         graph_builder.import_resolutions,
         graph_builder._source_map,
+        engine_reads=graph_builder.engine_reads,
     )
-    g = graph_builder.graph()
-    return {
-        "nodes": [(n, dict(d)) for n, d in g.nodes(data=True)],
-        "edges": [(u, v, dict(d)) for u, v, d in g.edges(data=True)],
-    }
+    return snapshot(graph_builder)
 
 
 def _index(tmp_path: Path, files: dict[str, str]) -> tuple[Path, dict[str, list]]:
@@ -279,6 +258,45 @@ def test_a_body_edit_that_retypes_a_field_reaches_its_chained_callers(
     _assert_equals_full(tree, patched, tmp_path)
 
 
+_GO_VARIANTS = {
+    "go.mod": "module example.com/x\n\ngo 1.21\n",
+    "ping_linux.go": "package x\n\nfunc Ping() {}\n",
+    "ping.go": "//go:build windows\n\npackage x\n\nfunc Ping() {}\n",
+    "table_linux.go": "package x\n\nfunc Table() {\n\tPing()\n}\n",
+    "other.go": "package x\n\nfunc Other() {}\n",
+}
+_GO_METHODS = {
+    "go.mod": "module example.com/x\n\ngo 1.21\n",
+    "store.go": "package x\n\ntype Store interface {\n\tGet() int\n\tPut(n int)\n}\n\ntype Disk struct{}\n",
+    "get.go": "//go:build linux\n\npackage x\n\nfunc (d *Disk) Get() int { return 1 }\n",
+    "put.go": "//go:build windows\n\npackage x\n\nfunc (d *Disk) Put(n int) {}\n",
+    "other.go": "package x\n\nfunc Other() {}\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("files", "path", "tag", "gained"),
+    [
+        # ``Table`` is built for Linux only, so it can now reach either ``Ping``.
+        pytest.param(_GO_VARIANTS, "ping.go", "!darwin", ("table_linux.go::Table", "ping.go::Ping"), id="call"),
+        # One build now holds both methods, so a call to ``Store.Put`` can run ``Disk.Put``.
+        pytest.param(_GO_METHODS, "put.go", "linux", ("store.go::Store::Put", "put.go::Disk::Put"), id="interface"),
+    ],
+)
+def test_a_changed_go_build_constraint_reaches_the_files_it_joins(
+    tmp_path: Path, files: dict[str, str], path: str, tag: str, gained: tuple[str, str]
+) -> None:
+    tree, seed = _index(tmp_path, files)
+    (tree / path).write_text(files[path].replace("windows", tag))
+
+    patched = _patch(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert gained not in {(u, v) for u, v, _ in seed["edges"]}
+    assert patched.graph().has_edge(*gained)
+    _assert_equals_full(tree, patched, tmp_path)
+
+
 def test_a_missing_field_record_falls_back(tmp_path: Path) -> None:
     tree = tmp_path / "repo"
     _write(tree, _FIELDS_PY)
@@ -299,7 +317,7 @@ def test_a_missing_field_record_falls_back(tmp_path: Path) -> None:
 
 
 _DISPATCH = {
-    "base.py": "from impl import Impl\n\nclass Base:\n    def render(self):\n        return Impl().render()\n",
+    "base.py": "from impl import Impl\n\nclass Base:\n    def render(self):\n        Impl().render()\n",
     "impl.py": "import base\n\nclass Impl(base.Base):\n    def render(self):\n        return 1\n",
     "noise.py": "def noise():\n    return 0\n",
 }
@@ -588,13 +606,11 @@ def test_shell_and_dockerfile_surface_changes_fall_back(tmp_path: Path, edit: An
 # --- the planner's pieces -------------------------------------------------
 
 
-def _sym(name: str, parent: str | None = None, kind: str = "function") -> Any:
-    return SimpleNamespace(
+def _sym(name: str, parent: str | None = None, kind: str = "function") -> Symbol:
+    return Symbol(
         id=f"f.py::{name}", name=name, qualified_name=name, kind=kind, signature=f"{name}()",
-        visibility="public", decorators=[], modifiers=[], parent_name=parent,
-        is_declaration=False, is_exported_symbol=True, is_async=False,
-        type_parameter_count=0, extension_receiver=None, written_receiver=None,
-        language="python",
+        start_line=1, end_line=2, docstring=None, parent_name=parent,
+        is_exported_symbol=True, language="python",
     )
 
 
@@ -704,6 +720,24 @@ def test_too_large_a_reach_is_refused() -> None:
     assert _scope_refusal({f"f{i}.py" for i in range(8)}, dict(list(files.items())[:10])) is None
 
 
+def test_a_refused_edit_names_the_word_that_widened_it_most(tmp_path: Path) -> None:
+    files = {f"app/m{i}.py": f"def go{i}(raw):\n    return clean(raw)\n" for i in range(30)}
+    # `slug` is an added name and an added file's stem: once a file, not twice.
+    files |= {f"app/n{i}.py": f"def other{i}(raw):\n    return slug(raw)\n" for i in range(20)}
+    files |= {"pkg/util.py": "def ping():\n    return 1\n"}
+    tree, seed = _index(tmp_path, files)
+    _edit(pkg__util_DOT_py="def clean(raw):\n    return raw\n\ndef slug(raw):\n    return raw\n")(tree)
+
+    (tree / "pkg" / "slug.py").write_text("def slug(raw):\n    return raw\n")
+
+    plan = _patch(tree, seed).patch_plan
+    decision = _graph_update_decision(enabled=True, seed_edges=seed, patch_plan=plan)
+
+    assert plan.reason.startswith("the edit reaches ")
+    assert "clean" not in decision["reason"]
+    assert decision["widest_name"] == "clean"
+
+
 def test_a_planner_failure_falls_back_to_the_full_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -721,3 +755,135 @@ def test_a_planner_failure_falls_back_to_the_full_build(
     assert not patched.patch_plan.eligible
     assert "patch planning failed" in (patched.patch_plan.reason or "")
     _assert_equals_full(tree, patched, tmp_path)
+
+
+_NAMED_TWICE = {
+    "file": "class make:\n    class Store:\n        def load(self):\n            return 1\n",
+    "function": "def make():\n    class Store:\n        def save(self):\n            return 1\n    return Store().save()\n",
+}
+
+
+@pytest.mark.parametrize("before", ["file", "function", "file+function", "function+file"])
+@pytest.mark.parametrize("after", ["file", "function", "file+function", "function+file"])
+def test_a_python_class_and_a_local_one_with_the_same_id(
+    before: str, after: str, tmp_path: Path
+) -> None:
+    def text(which: str) -> str:
+        return "\n\n".join(_NAMED_TWICE[part] for part in which.split("+"))
+
+    use = "from pkg.made import make\n\ndef run():\n    return make()\n"
+    tree, seed = _index(tmp_path, {**_PY, "pkg/made.py": text(before), "app/use.py": use})
+    (tree / "pkg/made.py").write_text(text(after) + "\nLAST = 1\n")
+    _assert_equals_full(tree, _patch(tree, seed), tmp_path)
+
+
+def test_a_go_interface_assertion_re_resolves_no_other_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parse_in_process(monkeypatch)
+    head = "package app\n\ntype Named interface{ Name() string }\n\ntype T struct{}\n\nfunc (T) Name() string { return \"\" }\n\ntype Other interface{ Name() string }\n\n"
+    loop = "package app\n\nfunc Sum{0}(xs []int) int {{\n\tn := 0\n\tfor _, x := range xs {{\n\t\tn += len(xs) + weigh{0}(x)\n\t}}\n\treturn n\n}}\n\nfunc weigh{0}(x int) int {{ return x }}\n"
+    files = {
+        "go.mod": "module example.com/app\n\ngo 1.22\n",
+        "t.go": head + "var _ Named = T{}\n",
+        **{f"sum{i}.go": loop.format(i) for i in range(12)},
+    }
+    repo = PatchedRepo(tmp_path, files)
+
+    plan, wrong, _ = repo.update({**files, "t.go": head + "var _ Other = T{}\n"})
+
+    assert plan.eligible, plan.reason
+    assert list(plan.scope) == ["t.go"]
+    assert not wrong
+
+
+#: ``{language: (files, edited file)}``: the edited file calls through a member
+#: its base class declares, whose type a third file of the package defines. ``@``
+#: is where the body edit goes.
+_SAME_PACKAGE = {
+    "csharp": (
+        {
+            "App.csproj": '<Project Sdk="Microsoft.NET.Sdk"></Project>\n',
+            "IConfig.cs": "namespace App;\npublic interface IConfig { void Build(); }\n",
+            "Base.cs": "namespace App;\npublic abstract class Base {\n    protected IConfig Config => null;\n}\n",
+            "Plan.cs": "namespace App;\npublic class Plan : Base {\n    public void Run() { @Config.Build(); }\n}\n",
+        },
+        "Plan.cs",
+    ),
+    "java": (
+        {
+            "src/app/Config.java": "package app;\npublic class Config { public void build() {} }\n",
+            "src/app/Base.java": "package app;\npublic abstract class Base {\n    protected Config config = null;\n}\n",
+            "src/app/Plan.java": "package app;\npublic class Plan extends Base {\n    public void run() { @config.build(); }\n}\n",
+        },
+        "src/app/Plan.java",
+    ),
+    "kotlin": (
+        {
+            "src/app/Config.kt": "package app\n\nclass Config {\n    fun build() {}\n}\n",
+            "src/app/Base.kt": "package app\n\nabstract class Base {\n    protected val config: Config = Config()\n}\n",
+            "src/app/Plan.kt": "package app\n\nclass Plan : Base() {\n    fun run() { @config.build() }\n}\n",
+        },
+        "src/app/Plan.kt",
+    ),
+    "scala": (
+        {
+            "src/app/Config.scala": "package app\n\nclass Config {\n  def build(): Unit = {}\n}\n",
+            "src/app/Base.scala": "package app\n\nabstract class Base {\n  protected val config: Config = new Config()\n}\n",
+            "src/app/Plan.scala": "package app\n\nclass Plan extends Base {\n  def run(): Unit = { @config.build() }\n}\n",
+        },
+        "src/app/Plan.scala",
+    ),
+    "swift": (
+        {
+            "Package.swift": '// swift-tools-version:5.5\nimport PackageDescription\nlet package = Package(name: "App", targets: [.target(name: "App")])\n',
+            "Sources/App/Config.swift": "class Config {\n    func build() {}\n}\n",
+            "Sources/App/Base.swift": "class Base {\n    let config: Config = Config()\n}\n",
+            "Sources/App/Plan.swift": "class Plan: Base {\n    func run() { @config.build() }\n}\n",
+        },
+        "Sources/App/Plan.swift",
+    ),
+    "php": (
+        {
+            "src/Config.php": "<?php\nnamespace App;\nclass Config { public function build() {} }\n",
+            "src/Base.php": "<?php\nnamespace App;\nabstract class Base {\n    protected Config $config;\n}\n",
+            "src/Plan.php": "<?php\nnamespace App;\nclass Plan extends Base {\n    public function run() { @$this->config->build(); }\n}\n",
+        },
+        "src/Plan.php",
+    ),
+    "go": (
+        {
+            "go.mod": "module example.com/app\n\ngo 1.22\n",
+            "config.go": "package app\n\ntype Config struct{}\n\nfunc (c *Config) Build() {}\n",
+            "base.go": "package app\n\ntype Base struct {\n\tconfig *Config\n}\n",
+            "plan.go": "package app\n\ntype Plan struct{ Base }\n\nfunc (p *Plan) Run() { @p.config.Build() }\n",
+        },
+        "plan.go",
+    ),
+}
+#: One statement per language that calls nothing.
+_BODY_EDIT = {
+    "java": "int n = 1; ",
+    "csharp": "int n = 1; ",
+    "php": "$n = 1; ",
+    "go": "n := 1; _ = n; ",
+    "swift": "let n = 1; ",
+}
+
+
+@pytest.mark.parametrize("language", _SAME_PACKAGE)
+def test_a_patch_reads_the_import_targets_a_full_build_does(
+    language: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A same-package edge is drawn after imports are read, so no resolver may count it as one."""
+    parse_in_process(monkeypatch)
+    files, edited = _SAME_PACKAGE[language]
+    first = {path: text.replace("@", "") for path, text in files.items()}
+    repo = PatchedRepo(tmp_path, first)
+
+    edit = files[edited].replace("@", _BODY_EDIT.get(language, "val n = 1; "))
+    plan, wrong, _ = repo.update({**first, edited: edit})
+
+    assert plan.eligible, plan.reason
+    assert not wrong
+    assert any("build" in target.lower() and source != target.partition("::")[0] for source, target in repo.full[1])

@@ -23,8 +23,10 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from ...code_origin import code_origin
+from ...ids import UNREAD_USES_ATTR
 from ...ingestion.languages.text_loads import PAGE_SUFFIXES
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
+from ...ingestion.open_calls import OpenCalls
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
 from ...ingestion.traverser import TEMPLATE_REASON
 from ..published_packages import PUBLISHED_ROOTS
@@ -36,6 +38,7 @@ from .c_name_uses import (
 )
 from .constants import (
     _DEFAULT_DYNAMIC_PATTERNS,
+    _OPEN_CALL_USE_LANGUAGES,
     _PREPROCESSED_LANGUAGES,
     never_flag_path,
 )
@@ -284,6 +287,8 @@ class DeadCodeAnalyzer:
         self._guard_cache: dict[str, list[tuple[str, str, str]]] = {}
         # {base id: overload member ids}, built on first use.
         self._overload_units: dict[str, list[str]] | None = None
+        # The calls left open that could run a symbol, built on first use.
+        self._open_calls: OpenCalls | None = None
         # Repo annotation classes that register what they annotate, built on first use.
         self._meta_annotations: MetaAnnotations | None = None
 
@@ -443,6 +448,7 @@ class DeadCodeAnalyzer:
         # out entirely, rather than being reported at a number it no longer
         # deserves.
         findings = self._clamp_for_unindexed_importers(findings)
+        findings = self._clamp_for_unread_uses(findings)
         templates = [p for p, why in self._unindexed_source_files if why == TEMPLATE_REASON]
         findings = clamp_template_scripts(findings, templates, self.graph, self._source_map)
         # Before the name search: an ``expect``'s own ``actual`` files write its
@@ -475,7 +481,7 @@ class DeadCodeAnalyzer:
         )
 
         findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
-        return apply_deletion_gate(findings, self.graph, self._repo_root)
+        return apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges."""
@@ -710,6 +716,18 @@ class DeadCodeAnalyzer:
             )
         return findings
 
+    def _clamp_for_unread_uses(
+        self, findings: list[DeadCodeFindingData]
+    ) -> list[DeadCodeFindingData]:
+        """Lower findings on a file whose uses outside source could not be checked."""
+        for finding in findings:
+            reason = self.graph.nodes.get(finding.file_path, {}).get(UNREAD_USES_ATTR)
+            if reason and finding.kind is not DeadCodeKind.UNUSED_INTERNAL:
+                finding.confidence = min(finding.confidence, IMPORTED_BY_UNREAD_FILE_CONFIDENCE)
+                finding.safe_to_delete = False
+                finding.evidence.append(reason)
+        return findings
+
     def _unindexed_path_import(self, path: str) -> str | None:
         """The module path an unread file writes to import *path*, if any.
 
@@ -791,14 +809,12 @@ class DeadCodeAnalyzer:
         )
 
     def _guarded_renders(self, pred_file: str) -> list[tuple[str, str, str]]:
-        """``extract_guarded_jsx_renders`` for *pred_file*, read and parsed at most once."""
+        """``guarded_jsx_renders`` for *pred_file*, read at most once."""
         if pred_file not in self._guard_cache:
-            from .jsx_prop_guards import extract_guarded_jsx_renders
+            from .jsx_prop_guards import guarded_jsx_renders
 
             src = self._read_file_text(pred_file)
-            self._guard_cache[pred_file] = (
-                extract_guarded_jsx_renders(pred_file, src) if src else []
-            )
+            self._guard_cache[pred_file] = guarded_jsx_renders(pred_file, src) if src else []
         return self._guard_cache[pred_file]
 
     def days_since(self, when: datetime) -> int:
@@ -856,13 +872,15 @@ class DeadCodeAnalyzer:
 
         A plain id names its set when the set's members carry discriminators,
         which is how a composed constructor id ``path::X::X`` still finds
-        ``X::X#0`` and ``X::X#2``.
+        ``X::X#0`` and ``X::X#2``. A member that kept the plain id is one of them.
         """
         if self._overload_units is None:
             self._overload_units = overload_sets(
                 n for n in self.graph.nodes if isinstance(n, str)
             )
-        return self._overload_units.get(base_symbol_id(node), [])
+        base = base_symbol_id(node)
+        members = self._overload_units.get(base, [])
+        return [base, *members] if members and self.graph.has_node(base) else members
 
     def _has_inbound_use(self, node: str, _visiting: frozenset[str] = frozenset()) -> bool:
         """Whether any reachability-use edge lands on *node* or its overload set."""
@@ -880,6 +898,8 @@ class DeadCodeAnalyzer:
         """
         if not self.graph.has_node(node):
             return False
+        if any(not self._is_self_use(caller, node) for caller in self._undecided_callers(node)):
+            return True
         visiting = _visiting | {node}
         for pred in self.graph.predecessors(node):
             if (
@@ -892,6 +912,27 @@ class DeadCodeAnalyzer:
             if pred != node and pred not in visiting and self._has_inbound_use(pred, visiting):
                 return True
         return False
+
+    def _undecided_callers(self, node: str) -> set[str]:
+        """The callers of a call left open between *node* and others: one of them runs."""
+        data = self.graph.nodes[node]
+        if data.get("language") in _OPEN_CALL_USE_LANGUAGES and data.get("kind") in ("function", "method"):
+            return {call.caller for call in self._open.reaching(node)}
+        return {call.caller for call in self._open.naming(node)}
+
+    @property
+    def _open(self) -> OpenCalls:
+        if self._open_calls is None:
+            self._open_calls = OpenCalls(self.graph)
+        return self._open_calls
+
+    def _callers_of(self, member: str) -> set[str]:
+        """Every symbol that calls *member* or may call it."""
+        return self._undecided_callers(member) | {
+            pred
+            for pred in self.graph.predecessors(member)
+            if self.graph.get_edge_data(pred, member, {}).get("edge_type") == "calls"
+        }
 
     def _is_self_use(self, pred: str, node: str) -> bool:
         """Whether *pred* sits inside *node*'s own span, so its edge is no outside use.

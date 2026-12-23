@@ -35,12 +35,16 @@ comment or a string literal. That errs toward "reachable", the safe direction
 for dead code, and matches how the dead-code analyzer's own unindexed-token
 prepass reads source.
 
-Ceiling: this emits *file*-level edges only. A ``class_name`` script's
-individual methods still read as uncalled to the unused-export pass, because
-``DamageEffect.new()`` gives the call resolver a receiver it cannot map to a
-class symbol, because GDScript's script-level class is a sibling of its methods, not
-their parent, so there is no ``(class, method)`` pair to look up. That is a
-call-graph problem, not a project-awareness one.
+These are *file*-level edges. Which function a call runs is the type engine's answer
+(``type_engine/languages/gdscript.py``).
+
+Attached scripts
+----------------
+
+A scene, a resource, an autoload or a ``preload`` names a script by its path, and the
+engine makes objects of its class: ``script = ExtResource("1")`` is how most classes of
+a game are used. The file edge is there already, and the last handler adds the one to
+the ``class_name`` symbol, which would otherwise read as a class nobody uses.
 
 Scene signal connections
 ------------------------
@@ -80,6 +84,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
+from ..languages.godot_project import script_class
+from ..languages.godot_scene import parse_scene, resolve_handler_node
 from ..symbol_identity import module_symbol_id
 from .base import (
     DetectionContext,
@@ -162,128 +168,22 @@ def _add_class_name_edges(
 # Scene signal connections
 # ---------------------------------------------------------------------------
 
-# `[ext_resource type="Script" path="res://x.gd" id="1_abc"]`, and Godot 3's
-# unquoted `id=1`. Read for the id, since the path itself is already an import.
-_EXT_RESOURCE_ID_RE = re.compile(
-    r"""^\[ext_resource\b[^\]]*?\bpath\s*=\s*(["'])(?P<path>.+?)\1[^\]]*?"""
-    r"""\bid\s*=\s*(?:(["'])(?P<qid>[^"']+)\3|(?P<bid>\d+))""",
-    re.MULTILINE,
-)
-
-# `[node name="Player" type="Area2D" parent="." instance=ExtResource("3")]`.
-# `parent` is absent on exactly one node per scene, the root.
-_NODE_RE = re.compile(r"^\[node\s+(?P<attrs>[^\]]*)\]", re.MULTILINE)
-
-# `[connection signal="pressed" from="Btn" to="." method="_on_pressed"]`
-_CONNECTION_RE = re.compile(r"^\[connection\s+(?P<attrs>[^\]]*)\]", re.MULTILINE)
-
-_ATTR_RE = re.compile(r"""(\w+)\s*=\s*(?:(["'])(.*?)\2|(\S+))""")
-
-# `script = ExtResource("2")` / Godot 3's `script = ExtResource( 2 )`, as a
-# property line under a node header.
-_SCRIPT_PROP_RE = re.compile(
-    r"""^script\s*=\s*ExtResource\(\s*(?:(["'])([^"']+)\1|(\d+))\s*\)""",
-    re.MULTILINE,
-)
-
-
-def _attrs(blob: str) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for m in _ATTR_RE.finditer(blob):
-        out[m.group(1)] = m.group(3) if m.group(3) is not None else (m.group(4) or "")
-    return out
-
-
-class _SceneNode:
-    """One ``[node]`` block: where it sits, and what script it runs."""
-
-    __slots__ = ("instance_id", "parent", "script_id")
-
-    def __init__(self, parent: str | None, script_id: str | None, instance_id: str | None):
-        self.parent = parent
-        self.script_id = script_id
-        self.instance_id = instance_id
-
-
-def parse_scene(text: str) -> tuple[dict[str, str], dict[str, _SceneNode], list[dict[str, str]]]:
-    """Return ``(ext_resource id -> path, node path -> node, connections)``.
-
-    Node paths are keyed the way ``[connection]`` writes them: ``"."`` is the
-    root, a child of the root is its bare name, and anything deeper is
-    slash-joined. That is the same spelling Godot uses, so no translation
-    happens at lookup time.
-    """
-    resources: dict[str, str] = {}
-    for m in _EXT_RESOURCE_ID_RE.finditer(text):
-        rid = m.group("qid") or m.group("bid")
-        if rid:
-            resources[rid] = m.group("path")
-
-    nodes: dict[str, _SceneNode] = {}
-    # A node's `script =` property sits on its own line *after* the header, so
-    # each block runs to the next header (of any kind) rather than to the next
-    # blank line: Godot writes other properties in between.
-    headers = list(_NODE_RE.finditer(text))
-    for i, m in enumerate(headers):
-        end = headers[i + 1].start() if i + 1 < len(headers) else len(text)
-        body = text[m.end() : end]
-        # A `[connection]` or `[sub_resource]` between two node headers ends
-        # this node's property block; anything after it belongs to neither.
-        cut = body.find("\n[")
-        if cut != -1:
-            body = body[:cut]
-        attrs = _attrs(m.group("attrs"))
-        name = attrs.get("name")
-        if not name:
+def _add_attached_class_edges(
+    graph: nx.DiGraph,
+    parsed_files: dict[str, Any],
+) -> int:
+    count = 0
+    for path, parsed in parsed_files.items():
+        if parsed.file_info.language not in ("gdscript", "godot_resource"):
             continue
-        parent = attrs.get("parent")
-        path = "." if parent is None else (name if parent == "." else f"{parent}/{name}")
-        script = _SCRIPT_PROP_RE.search(body)
-        script_id = (script.group(2) or script.group(3)) if script else None
-        instance = attrs.get("instance") or ""
-        inst_match = re.search(r"""ExtResource\(\s*["']?([^"')]+)["']?\s*\)""", instance)
-        nodes[path] = _SceneNode(parent, script_id, inst_match.group(1) if inst_match else None)
-
-    connections = [_attrs(m.group("attrs")) for m in _CONNECTION_RE.finditer(text)]
-    return resources, nodes, connections
-
-
-def _parent_path(path: str, nodes: dict[str, _SceneNode]) -> str | None:
-    """The path of *path*'s parent node, or None once past the root."""
-    if path == ".":
-        return None
-    node = nodes.get(path)
-    if node is None or node.parent is None:
-        return None
-    return "." if node.parent == "." else node.parent
-
-
-def resolve_handler_node(
-    to: str, nodes: dict[str, _SceneNode]
-) -> tuple[str | None, str]:
-    """Return ``(ext_resource id of the script that runs *to*, reason)``.
-
-    The reason is a short tag naming the refusal when the id is None, so a
-    caller counting refusals does not have to re-derive why.
-    """
-    path = "." if to in ("", ".") else to
-    if path not in nodes:
-        return None, "node_not_found"
-    seen: set[str] = set()
-    while path is not None and path not in seen:
-        seen.add(path)
-        node = nodes.get(path)
-        if node is None:
-            return None, "node_not_found"
-        if node.script_id is not None:
-            return node.script_id, "ok"
-        if node.instance_id is not None:
-            # The script lives in the instanced scene, which this file does
-            # not name. Climbing past it would attribute the handler to an
-            # ancestor that does not own it.
-            return None, "instanced_scene"
-        path = _parent_path(path, nodes)
-    return None, "no_script"
+        for held in parsed.imports:
+            target = parsed_files.get(held.resolved_file or "")
+            if target is None or target.file_info.language != "gdscript":
+                continue
+            symbol = script_class(target)
+            if symbol is not None and add_symbol_edge(graph, module_symbol_id(path), symbol.id):
+                count += 1
+    return count
 
 
 def _add_connection_edges(
@@ -359,6 +259,20 @@ class _GodotClassNameHandler:
         return _add_class_name_edges(graph, parsed_files, ctx)
 
 
+class _GodotAttachedClassHandler:
+    def detect(self, dctx: DetectionContext) -> bool:
+        return _has_gdscript(dctx.parsed_files)
+
+    def add_edges(
+        self,
+        graph: nx.DiGraph,
+        parsed_files: dict[str, Any],
+        ctx: ResolverContext,
+        path_set: set[str],
+    ) -> int:
+        return _add_attached_class_edges(graph, parsed_files)
+
+
 class _GodotSceneConnectionHandler:
     def detect(self, dctx: DetectionContext) -> bool:
         return _has_gdscript_or_csharp(dctx.parsed_files) and any(
@@ -378,4 +292,5 @@ class _GodotSceneConnectionHandler:
 HANDLERS: list[FrameworkHandler] = [
     _GodotClassNameHandler(),
     _GodotSceneConnectionHandler(),
+    _GodotAttachedClassHandler(),
 ]

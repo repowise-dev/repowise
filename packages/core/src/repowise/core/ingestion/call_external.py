@@ -17,7 +17,7 @@ A type a file names is held by the innermost symbol the source declares around
 its line, and a name in a Java type's header by that type. Ceilings: a construction
 is held by the generated member that starts on its line; a name on a line where a
 written member starts may be held by that member (in C#, also a type's header); of
-two types of one name declared on one line, a header name may be held by the other;
+two types of one name declared on one line, a header name may be held and bound as the other's;
 a name in a record's compact constructor written on the record's header line is held
 by the record.
 """
@@ -172,7 +172,11 @@ class ExternalCallsMixin:
         if found is None:
             return None
         binding, attributes = found
-        if self._binding_refused(file_path, binding, caller_id, language, call.line):
+        engine = self._engine_for(file_path)  # type: ignore[attr-defined]
+        if engine is not None:
+            if not self._runs_package(engine, file_path, call, binding, ecosystem):
+                return None
+        elif self._binding_refused(file_path, binding, caller_id, language, call.line):
             return None
         return _site(file_path, call.line, caller_id, ecosystem, binding, attributes)
 
@@ -279,11 +283,14 @@ class ExternalCallsMixin:
             if mention.kind in ("parameter", "variable"):
                 continue  # a declaration, read by the binder's scope check
             at = (mention.line, mention.kind == "new")
-            scope = _header_holder(mention, types) or scopes.get(at)
+            header = _header_holder(mention, types)
+            scope = header.id if header else scopes.get(at)
             if scope is None:
                 holders = ranges if at[1] else written
                 scope = scopes[at] = _find_enclosing_symbol(mention.line, holders) or module_id
-            read = binder.read_mention(self, file_path, scope, mention)
+            # Outside every body, a top-level type's supertype sees no member type (JLS 6.3).
+            top = header is not None and header.parent_name is None and mention.kind == "extends"
+            read = binder.read_mention(self, file_path, module_id if top else scope, mention)
             if read is not None:
                 kind = "type" if mention.kind == "member" else mention.kind
                 out.append(_type_site(file_path, mention.line, scope, ecosystem, *read, kind))
@@ -311,6 +318,15 @@ class ExternalCallsMixin:
         if not source.startswith(_EXTERNAL_PREFIX) or binding.member_of:
             return None
         return binding, attributes
+
+    def _runs_package(
+        self, engine: Any, file_path: str, call: CallSite, binding: NamedBinding, ecosystem: str
+    ) -> bool:
+        """Whether the engine finds that *call* runs something of the package *binding* names."""
+        module = (binding.source_file or "")[len(_EXTERNAL_PREFIX) :]
+        if self._names_repo_code(ecosystem, module):
+            return False
+        return any(f"{name}.".startswith(f"{module}.") for name in engine.outside(file_path, call))
 
     def _binding_refused(
         self, file_path: str, binding: NamedBinding, caller_id: str, language: str, line: int
@@ -515,12 +531,11 @@ def _site(
     )
 
 
-def _header_holder(mention: TypeMention, types: dict[str, list[Symbol]]) -> str | None:
+def _header_holder(mention: TypeMention, types: dict[str, list[Symbol]]) -> Symbol | None:
     if mention.header_of is None:
         return None
     # No type has the name of a type around it (JLS 8.1): name and line settle it.
-    held = symbol_at(types.get(mention.header_of, ()), mention.line)
-    return held.id if held else None
+    return symbol_at(types.get(mention.header_of, ()), mention.line)
 
 
 def _type_site(

@@ -17,7 +17,9 @@ import networkx as nx
 
 from repowise.cli.commands.update_cmd.command import _drop_from_decay
 from repowise.cli.commands.update_cmd.deterministic import (
+    load_file_page_render_keys,
     load_prior_page_ids,
+    load_spotlight_render_keys,
     with_stored_git_meta,
 )
 from repowise.core.ingestion.change_detector import AffectedPages, ChangeDetector, FileDiff
@@ -30,7 +32,15 @@ from repowise.core.persistence.crud import (
 from repowise.core.persistence.database import init_db, resolve_db_url
 
 
-def _seed(repo_path: Path, *, git_rows: list[dict], pages: list[tuple[str, str]]) -> None:
+def _seed(
+    repo_path: Path,
+    *,
+    git_rows: list[dict],
+    pages: list[tuple[str, str]],
+    other_pages: tuple[tuple[str, str], ...] = (),
+) -> None:
+    """Fill *repo_path*'s store; *other_pages* belong to a second repository in it."""
+
     async def _go() -> None:
         engine = create_engine(resolve_db_url(repo_path))
         try:
@@ -38,11 +48,15 @@ def _seed(repo_path: Path, *, git_rows: list[dict], pages: list[tuple[str, str]]
             async with get_session(create_session_factory(engine)) as session:
                 repo = await upsert_repository(session, name="r", local_path=str(repo_path))
                 await upsert_git_metadata_bulk(session, repo.id, git_rows)
-                for page_id, target in pages:
+                other = await upsert_repository(
+                    session, name="other", local_path=str(repo_path / "other")
+                )
+                rows = [(repo.id, *p) for p in pages] + [(other.id, *p) for p in other_pages]
+                for owner, page_id, target in rows:
                     await upsert_page(
                         session,
                         page_id=page_id,
-                        repository_id=repo.id,
+                        repository_id=owner,
                         page_type=page_id.split(":", 1)[0],
                         title=target,
                         content=f"body of {target}",
@@ -102,6 +116,20 @@ def test_prior_bodies_only_for_rerendered_files(tmp_path: Path) -> None:
     assert prior["file_page:a.py"].content == "body of a.py"
     assert prior["symbol_spotlight:a.py::f"].content == "body of a.py::f"
     assert prior["file_page:b.py"] is None
+
+
+def test_stored_pages_of_another_repository_are_left_out(tmp_path: Path) -> None:
+    own = [("file_page:a.py", "a.py"), ("symbol_spotlight:a.py::f", "a.py::f")]
+    _seed(
+        tmp_path,
+        git_rows=[],
+        pages=own,
+        other_pages=(("file_page:b.py", "b.py"), ("symbol_spotlight:b.py::g", "b.py::g")),
+    )
+
+    assert set(load_prior_page_ids(tmp_path)) == {page_id for page_id, _ in own}
+    assert set(load_file_page_render_keys(tmp_path)) == {"file_page:a.py"}
+    assert set(load_spotlight_render_keys(tmp_path)) == {"a.py"}
 
 
 def test_rerendered_page_is_not_decayed() -> None:

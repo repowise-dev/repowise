@@ -32,6 +32,22 @@ PR that touches the line.
 At release time, compare the recompute stamps against the previous tag and
 name the ones that moved in the changelog's version-stamps line.
 
+## Computed stamps
+
+Some stored results are keyed on a digest of the code that makes them, so
+nobody bumps anything. `core/code_digest.py` computes it from the source of the
+modules a caller names, with line endings normalized, so a checkout and a wheel
+of the same code agree.
+
+- `graph_fingerprint()` in `core/ingestion/graph_fingerprint.py` covers the
+  parser and every module that decides how files resolve to each other. It is
+  stored on the repository row and in the graph snapshot. When it moves, the
+  next `update` rebuilds the graph in full once and rewrites its edges. Parses
+  stay cached. A module that ingestion starts to import must be added to
+  `GRAPH_SOURCES`, and `tests/unit/test_code_digest.py` fails until it is.
+- The dead-code token cache and the doc-drift extraction cache name the few
+  modules their results depend on.
+
 ## Recompute stamps
 
 A bump makes every existing index redo work once, on the user's first
@@ -54,8 +70,8 @@ row has its own gate and moves alone; the test lists those by name.
 | `IDENTITY_VERSION` | `core/analysis/change_health/identity.py` | Hashed into every `chf_` id stored on commit-health rows, which are refilled when their analyzer version no longer matches. Coupled with the analyzer | The change-finding identity inputs change |
 | `SECURITY_SCANNER_VERSION` | `core/analysis/security/patterns.py` | `security_scanner_changed()` reads true, so the next `update` rescans every tracked file. A store with no stamp counts as changed | A pattern is added or removed, a severity changes, or a rule's precision changes |
 | `GIT_HISTORY_VERSION` | `core/ingestion/git_indexer/_constants.py` | `git_history_stale()` reads true, so the next `update` re-walks git history and rewrites the rows of files that did not change. A store with no stamp counts as stale. Also part of the event snapshot stamp | What the stored git rows hold changes: owners, top authors, bus factor, churn, blame owners |
-| `STORE_FORMAT_VERSION` | `core/upgrade/version.py` | The upgrade manager runs every migration in `core/upgrade/registry.py` between the stored and the current format | The on-disk store layout changes. Add the matching migration to the registry in the same commit |
-| `PARSER_SCHEMA_VERSION` | `core/upgrade/version.py` | Folded into the parse-cache fingerprint, so every file is re-parsed once and its call edges reconciled. Also part of the event snapshot stamp | Python-side extraction output changes. Grammar and query-file edits invalidate the cache on their own and need no bump |
+| `STORE_FORMAT_VERSION` | `core/upgrade/version.py` | The upgrade manager runs every migration in `core/upgrade/registry.py` between the stored and the current format. A migration marked `shared_store_only` is due only when the database holds more than one repository; every other store passes it with nothing to do | The on-disk store layout changes. Add the matching migration to the registry in the same commit |
+| `PARSER_SCHEMA_VERSION` | `core/upgrade/version.py` | Folded into the parse-cache fingerprint, so every file is re-parsed once and its call edges reconciled. Also part of the event snapshot stamp | Python-side extraction output changes. Grammar and query-file edits invalidate the cache on their own and need no bump, and so do resolver edits for the graph (see [Computed stamps](#computed-stamps)) |
 | `CONTRACTS_VERSION` | `core/workspace/contracts.py` | Stored per-repo contracts with another version are not reused, so they are re-extracted on the next update. Also feeds the route fingerprint and the event snapshot stamp | A contract extractor or matcher changes what it emits |
 | `ROUTE_TABLE_VERSION` | `core/workspace/repo_routes.py` | Changes the routes fingerprint, so each repo's route rows are rebuilt on the next update, even at the same commit. Its fingerprint is part of a route run's evidence key, so a route file added again after the rebuild joins afresh | The route module changes what a row holds |
 | `STATEMENT_SITES_VERSION` | `core/workspace/statement_sites.py` | Changes the sites fingerprint, so each repo's statement-site rows are rebuilt on the next update, even at the same commit. Its fingerprint is part of a statement or query-count run's evidence key, so such a file added again after the rebuild joins afresh | The statement-site module changes what a row holds |
@@ -89,6 +105,7 @@ instead and need no bump; the row says when they do not.
 | `_INDEX_VERSION` | `core/analysis/health/duplication/pair_index.py` | `duplication_pairs.pkl` is discarded and pairs are recomputed | The pair index changes shape or meaning |
 | `_CACHE_VERSION` | `core/ingestion/graph/_centrality_cache.py` | `centrality_cache.pkl` is discarded and centrality is rescored | The entry shape changes, or the scoring changes: the signature keys on graph structure only, so a warm cache would keep the old values |
 | `_CACHE_VERSION` | `core/pipeline/incremental/graph_seed.py` | `graph_seed_edges.pkl` is discarded | The seed snapshot changes shape |
+| `OPEN_CALLS_VERSION` | `core/ingestion/open_calls.py` | The open calls kept on a file's node count as unread until the graph is built again | What is recorded about a call without an answer changes |
 | `_WINDOW_CACHE_VERSION` | `core/ingestion/git_commit_index.py` | The commit window and deep-region caches are re-walked | The git log format or the record layout changes |
 | `_CACHE_VERSION` | `core/ingestion/git_indexer/fix_walk_cache.py` | `fix_walk_cache.json` is discarded | The cached fix walk changes shape |
 | `_CACHE_VERSION` | `core/ingestion/dynamic_hints/scan_cache.py` | `dynamic_hint_scans.json` is discarded and files are rescanned | The scan record changes shape |

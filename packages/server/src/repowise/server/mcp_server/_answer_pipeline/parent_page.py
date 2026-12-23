@@ -108,12 +108,13 @@ def _cluster_parents(top: list[dict]) -> tuple[dict[str, int], dict[str, set[str
     return imm_count, covers
 
 
-async def _concept_pages(ctx: Any, candidates: set[str]) -> list[Any]:
+async def _concept_pages(ctx: Any, repo_id: str, candidates: set[str]) -> list[Any]:
     """Concept/layer page rows whose target path is one of *candidates*."""
     async with get_session(ctx.session_factory) as session:
         return (
             await session.execute(
                 select(Page.target_path, Page.title, Page.summary, Page.page_type).where(
+                    Page.repository_id == repo_id,
                     Page.target_path.in_(candidates),
                     Page.page_type.in_(("module_page", "layer_page")),
                 )
@@ -179,7 +180,9 @@ def _lead_with_parent(hits: list[dict], winner: Any) -> list[dict]:
     return combined
 
 
-async def expand_via_parent_page(hits: list[dict], question: str, ctx: Any) -> list[dict]:
+async def expand_via_parent_page(
+    hits: list[dict], question: str, ctx: Any, repo_id: str
+) -> list[dict]:
     """Lead a subsystem-shaped question with the concept page for its subsystem.
 
     A tight structural cluster wins over the semantic guess. The page is
@@ -200,7 +203,7 @@ async def expand_via_parent_page(hits: list[dict], question: str, ctx: Any) -> l
     if not candidates:
         return hits
 
-    rows = await _concept_pages(ctx, candidates)
+    rows = await _concept_pages(ctx, repo_id, candidates)
     if not rows:
         return hits
     by_path = {r[0]: r for r in rows}

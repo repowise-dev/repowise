@@ -1764,7 +1764,42 @@ export REPOWISE_DB_URL="postgresql+asyncpg://user:pass@localhost:5432/repowise"
 repowise init
 ```
 
-`REPOWISE_DATABASE_URL` is an older alias. Alembic manages the schema.
+`REPOWISE_DATABASE_URL` is an older alias. Repowise creates the tables on first
+use and updates them at startup, so no migration job is needed.
+
+### Alembic migrations (optional)
+
+Beyond what startup creates, the migrations in `packages/core/alembic` add the
+`vector` extension, a `wiki_pages.embedding` column and some secondary indexes.
+A database that startup created has no Alembic history, so `alembic upgrade`
+stops before the first migration. If the message names another schema, correct the job's
+`DATABASE_URL` or `search_path` first. To bring the database under Alembic:
+
+1. Start your installed version once so the tables are current, then stop it and
+   back up the database, for example with `pg_dump -Fc`.
+2. Add what the first migration would have added:
+
+   ```sql
+   CREATE EXTENSION IF NOT EXISTS vector;
+   ALTER TABLE wiki_pages ADD COLUMN IF NOT EXISTS embedding vector(1536);
+   ```
+
+3. Check out the tag of your installed version and record its revision. A newer
+   checkout would mark migrations as done that never ran.
+
+   ```bash
+   git checkout v<installed version>
+   cd packages/core
+   export DATABASE_URL="postgresql+asyncpg://user:pass@localhost:5432/repowise"
+   alembic stamp head
+   alembic upgrade head   # changes nothing
+   ```
+
+Stamping skips the data migrations. One matters: findings stored before 0.53 can
+hold unmasked credentials, so clear them with the `UPDATE` in
+[`0077_clear_unmasked_credential_snippets.py`](../../packages/core/alembic/versions/0077_clear_unmasked_credential_snippets.py).
+The secondary indexes are optional and listed in
+[#3066](https://github.com/repowise-dev/repowise/issues/3066#issuecomment-6030852018).
 
 ### Keepalive and command timeout (opt-in)
 

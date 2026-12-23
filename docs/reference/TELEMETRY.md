@@ -92,6 +92,7 @@ command that refuses an id reports `<verb>_refused` (`merge_refused`).
 | `home_folder` | The path is the home folder, which cannot hold an index. |
 | `invalid_path` | The path given does not exist or is not a folder. |
 | `no_source_files` | The folder has no source files to index. |
+| `unlistable_folder` | A folder the index covers could not be listed, so the run stopped. |
 | `not_a_git_repository` | The folder is not a git repository. |
 | `no_provider_configured` | No LLM provider is configured for a step that needs one. |
 | `provider_extra_missing` | The provider's Python package is not installed. |

@@ -76,6 +76,20 @@ def blank_php_comments(text: str) -> str:
     )
 
 
+def _split_comments(text: str) -> tuple[str, str]:
+    """The code of *text* and its comments, one below the other."""
+    comments: list[str] = []
+
+    def blank(m: re.Match[str]) -> str:
+        found = m.group()
+        if found[0] in "'\"":
+            return found
+        comments.append(found)
+        return " "
+
+    return _STRING_OR_COMMENT_RE.sub(blank, text), "\n".join(comments)
+
+
 def file_namespace(text: str) -> str | None:
     """The one ``namespace`` a PHP file declares, or None.
 
@@ -205,13 +219,12 @@ def resolve_php_same_namespace_refs(
     # The index above needs every file; only source scanning narrows to the
     # changed files during a graph patch.
     scan = set(texts) if scan_paths is None else set(texts) & scan_paths
-    # Code first, so a name used in code gets its real hint. The second pass
-    # reads the raw text, comments included; ``emit_scope_edges`` skips any
-    # pair already linked, so it only adds files no code names.
-    code_texts = sorted((path, blank_php_comments(texts[path])) for path in scan)
+    # Code first, so a name used in code gets its real hint. ``emit_scope_edges``
+    # skips any pair already linked, so the comments only add files no code names.
+    split = sorted((path, *_split_comments(texts[path])) for path in scan)
     added = emit_scope_edges(
         graph,
-        code_texts,
+        [(path, code) for path, code, _ in split],
         plan,
         skip_names=frozenset(),
         ident_re=_NAME_RE,
@@ -219,7 +232,7 @@ def resolve_php_same_namespace_refs(
     )
     return added + emit_scope_edges(
         graph,
-        sorted((path, texts[path]) for path in scan),
+        [(path, comments) for path, _, comments in split],
         comment_plan,
         skip_names=frozenset(),
         ident_re=_NAME_RE,

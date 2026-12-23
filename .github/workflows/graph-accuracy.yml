@@ -1,0 +1,124 @@
+name: Graph accuracy
+
+# Grades the call graph of pinned repositories against compiler answer keys
+# (scripts/graph_accuracy/README.md). `pull_request`, never `pull_request_target`:
+# a pull request from a fork runs its own code here and must not see a secret.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      # GRAPH_SOURCES in ingestion/graph_fingerprint.py; a test keeps the two equal.
+      - "packages/core/src/repowise/core/ingestion/**"
+      - "packages/core/src/repowise/core/ingestion/resolvers/dotnet/_data/types.json.gz"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/csharp.cs"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/php/core.php"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/php/laravel.php"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/php/laravel_helpers.php"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/php/symfony.php"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/php/testing.php"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/abc.pyi"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/asyncio.pyi"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/builtins.pyi"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/collections.pyi"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/contextlib.pyi"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/copy.pyi"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/dataclasses.pyi"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/enum.pyi"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/functools.pyi"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/itertools.pyi"
+      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/typing.pyi"
+      - "packages/core/src/repowise/core/pipeline/incremental/**"
+      - "packages/core/src/repowise/core/pipeline/phases/ingestion.py"
+      - "packages/core/src/repowise/core/analysis/doc_drift/**"
+      - "packages/core/src/repowise/core/analysis/git_cli.py"
+      - "packages/core/src/repowise/core/analysis/public_api.py"
+      - "packages/core/src/repowise/core/analysis/published_packages.py"
+      - "packages/core/src/repowise/core/analysis/security_scan.py"
+      - "packages/core/src/repowise/core/analysis/test_selection.py"
+      - "packages/core/src/repowise/core/build_units/**"
+      - "packages/core/src/repowise/core/co_change.py"
+      - "packages/core/src/repowise/core/code_origin.py"
+      - "packages/core/src/repowise/core/dotnet_test_projects.py"
+      - "packages/core/src/repowise/core/entry_candidacy.py"
+      - "packages/core/src/repowise/core/exclusion.py"
+      - "packages/core/src/repowise/core/fs_walk.py"
+      - "packages/core/src/repowise/core/fsutils.py"
+      - "packages/core/src/repowise/core/ids.py"
+      - "packages/core/src/repowise/core/owned_paths.py"
+      - "packages/core/src/repowise/core/phpunit_roots.py"
+      - "packages/core/src/repowise/core/pyparse.py"
+      - "packages/core/src/repowise/core/pytest_roots.py"
+      - "packages/core/src/repowise/core/repo_config.py"
+      - "packages/core/src/repowise/core/support_paths.py"
+      - "packages/core/src/repowise/core/symbol_spans.py"
+      - "packages/core/src/repowise/core/test_paths.py"
+      - "!packages/core/src/repowise/core/ingestion/document_sections.py"
+      - "!packages/core/src/repowise/core/ingestion/git_commit_index.py"
+      - "!packages/core/src/repowise/core/ingestion/git_indexer/**"
+      - "scripts/graph_accuracy/**"
+      - "uv.lock"
+      - ".github/workflows/graph-accuracy.yml"
+  pull_request:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  graph-accuracy:
+    name: Graph accuracy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Look for the answer keys
+        id: keys
+        env:
+          # An https URL. A secret only: a log masks nothing else.
+          GRAPH_ACCURACY_KEYS: ${{ secrets.GRAPH_ACCURACY_KEYS }}
+        run: |
+          if [ -n "$GRAPH_ACCURACY_KEYS" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Graph accuracy skipped::GRAPH_ACCURACY_KEYS is not set, or this pull request comes from a fork. Nothing was graded."
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.keys.outputs.found == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        if: steps.keys.outputs.found == 'true'
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: "0.13.9"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          cache-suffix: py3.12
+
+      - name: Install dependencies
+        if: steps.keys.outputs.found == 'true'
+        run: uv sync --all-packages
+
+      - name: Restore the pinned repositories
+        if: steps.keys.outputs.found == 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/repowise-graph-accuracy/repos
+          key: graph-accuracy-${{ hashFiles('scripts/graph_accuracy/repos.toml') }}
+
+      - name: Grade the call graph
+        if: steps.keys.outputs.found == 'true'
+        env:
+          GRAPH_ACCURACY_KEYS: ${{ secrets.GRAPH_ACCURACY_KEYS }}
+        run: |
+          set -o pipefail
+          uv run python scripts/graph_accuracy/run.py | tee -a "$GITHUB_STEP_SUMMARY"

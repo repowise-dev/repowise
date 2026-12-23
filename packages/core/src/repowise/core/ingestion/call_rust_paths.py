@@ -167,13 +167,25 @@ class RustPathCallsMixin:
     def _rust_crate_dir(self, file_path: str) -> str:
         return _find_rust_crate_root_cached(file_path, self._rust_keys())
 
+    @staticmethod
+    def _is_rust_child_import(imp: object, name: str) -> bool:
+        """Whether *imp* declares child module *name* or re-exports it via ``pub extern crate``."""
+        if getattr(imp, "is_module_declaration", False) and getattr(imp, "module_path", None) == name:
+            return True
+        if getattr(imp, "is_reexport", False):
+            return any(
+                b.is_module_alias and b.local_name == name
+                for b in getattr(imp, "bindings", ())
+            )
+        return False
+
     def _rust_child_module(self, module: str, name: str) -> str | None:
         """The file of child module *name* of the module *module* defines."""
         parsed = self._parsed_files.get(module)  # type: ignore[attr-defined]
         if parsed is None or parsed.file_info.language != "rust":
             return None
         for imp in parsed.imports:
-            if imp.is_module_declaration and imp.module_path == name and imp.resolved_file:
+            if imp.resolved_file and self._is_rust_child_import(imp, name):
                 found = imp.resolved_file
                 return found if found in self._parsed_files and found != module else None  # type: ignore[attr-defined]
         found = _probe_rust_path(_rust_module_dir(module), [name], self._rust_keys())
