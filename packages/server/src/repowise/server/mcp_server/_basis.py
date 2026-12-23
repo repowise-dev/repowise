@@ -6,11 +6,10 @@ helpers attach the basis next to the zero: how many call edges the language
 has, and how large a share of them came from a strategy the resolution
 vocabulary ranks as a guess.
 
-The one thing the index cannot say is how many call sites the resolver failed
-to bind or left undecided: no such count is persisted, and re-parsing on a tool
-path is not an option. The note text says so plainly rather than invent a rate.
-The share here is therefore at most the one dead code works with, which counts
-the undecided calls while the graph is in memory.
+For one symbol the basis also says how many functions call its name where the
+resolver could not decide what runs (``open_calls``). That is a count of calls
+nobody could settle, never of callers: names collide. An index that recorded no
+such calls answers None, not zero.
 """
 
 from __future__ import annotations
@@ -29,7 +28,9 @@ from repowise.core.ingestion.languages.go_build_constraints import (
 )
 from repowise.core.ingestion.resolution_basis import guessed_share
 from repowise.core.ingestion.symbol_identity import SYMBOL_SEP
+from repowise.core.persistence.crud import StoredOpenCalls, load_open_calls
 from repowise.core.persistence.models import GraphEdge, GraphNode
+from repowise.server.mcp_server._graph_files import per_index
 
 RESOLVED_NOTE = (
     "Call sites the resolver could not bind or decide are not counted, so an empty list "
@@ -134,6 +135,40 @@ async def call_resolution_basis(
     """Basis for one language's empty call-graph list."""
     grouping = await _grouping(session, repo_id, cache_key)
     return _entry(language or "", grouping.get(language or "", {}))
+
+
+async def stored_open_calls(session: AsyncSession, repo_id: str) -> StoredOpenCalls:
+    """The calls this index could not decide, read once per index state."""
+    return await per_index(
+        session, repo_id, "open_calls", lambda: load_open_calls(session, repo_id)
+    )
+
+
+async def callers_basis(
+    session: AsyncSession, repo_id: str, node: GraphNode, *, cache_key: str
+) -> dict[str, Any]:
+    """Basis for *node*'s empty callers list: its language's, and the undecided calls of its name."""
+    basis = await call_resolution_basis(session, repo_id, node.language, cache_key=cache_key)
+    calls = await stored_open_calls(session, repo_id)
+    if not calls.recorded:
+        return basis
+    count = len({call.caller for call in calls.reaching(node)})
+    if count:
+        where = "1 function" if count == 1 else f"{count} functions"
+        note = (
+            f"Could not decide the calls to this name in {where}, "
+            "so an empty list is not proof that nothing calls it."
+        )
+    elif basis["resolved_call_edges"]:
+        note = (
+            "No undecided call has this name. A name built at run time and code outside "
+            "the index are not seen."
+        )
+    else:
+        return basis
+    if unread := len(calls.unread_files):
+        note += f" Calls in {unread} file{'s' if unread > 1 else ''} were not read in full."
+    return {**basis, "unresolved_call_sites": count, "note": note}
 
 
 def same_file_basis(users: int) -> dict[str, Any]:
