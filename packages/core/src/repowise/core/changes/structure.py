@@ -339,7 +339,17 @@ async def _callers_graph(session: Any, repo_id: str, paths: Sequence[str]) -> di
     from repowise.core.persistence.crud import get_call_edges_into_files
 
     found = await get_call_edges_into_files(session, repo_id, paths)
-    return {"links": [{"source": s, "target": t, "edge_type": "calls"} for s, t in found]}
+    return {
+        "links": [
+            {
+                "source": link.source,
+                "target": link.target,
+                "edge_type": link.edge_type,
+                "resolution_origin": link.origin,
+            }
+            for link in found
+        ]
+    }
 
 
 def _parsed_sides(

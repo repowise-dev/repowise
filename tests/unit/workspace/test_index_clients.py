@@ -27,9 +27,11 @@ import pytest
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.workspace.extractors.base import ScanContext
+from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.extractors.http.index_clients import extract_consumers
 from repowise.core.workspace.extractors.http.js_clients import JsClientsDialect
 from repowise.core.workspace.extractors.http.wrappers import confirm_wrappers
+from repowise.core.workspace.links_between import build_links_index, links_between
 from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX, ContractOrigin
 from repowise.core.workspace.repo_index import IndexedSymbol
 
@@ -391,8 +393,6 @@ class TestFallbackRemainsReachable:
     PLAIN = 'export async function go() {\n  return fetch("/legacy/ping");\n}\n'
 
     def _extract(self, tmp_path, *, index):
-        from repowise.core.workspace.extractors.http import HttpExtractor
-
         return HttpExtractor().extract(
             tmp_path,
             "frontend",
@@ -420,6 +420,37 @@ class TestFallbackRemainsReachable:
         finally:
             await index.close()
         assert "http::GET::/legacy/ping" in _ids(got)
+
+    async def test_a_dropped_repeat_leaves_the_link_without_a_line(self, tmp_path):
+        """The index reads ``apiGet`` at line 10; the ``axios.get`` of the same
+        route at line 50 is then dropped, so line 10 is not known to be the one."""
+        rows = [""] * 60
+        rows[0:3] = ["export async function apiGet(path: string) {", "  return fetch(path);", "}"]
+        rows[8:11] = ["export function list() {", '  return apiGet("/orders");', "}"]
+        rows[48:51] = ["export function again() {", '  return axios.get("/orders");', "}"]
+        path, source = "src/orders.ts", "\n".join(rows)
+        index = await make_repo_index(tmp_path, {path: _ingestion_symbols(path, source)}, alias="web")
+        try:
+            got = HttpExtractor().extract(
+                tmp_path, "web", None, files=[(path, ".ts", source)], repo_index=index
+            )
+        finally:
+            await index.close()
+        (stored,) = [c.to_dict() for c in got if c.contract_id == "http::GET::/orders"]
+        assert (stored["line"], stored["meta"][EXTRACTION_LAYER_KEY]) == (10, LAYER_INDEX)
+
+        nodes = [{"id": r, "repo": r, "service_path": None, "name": r} for r in ("web", "api")]
+        link = {
+            "contract_id": "http::GET::/orders",
+            "contract_type": "http",
+            "provider_repo": "api",
+            "provider_file": "api.go",
+            "consumer_repo": "web",
+            "consumer_file": path,
+        }
+        store = {"contracts": [stored], "contract_links": [link]}
+        (row,) = links_between(build_links_index({"nodes": nodes}, store), a="web", b="api")["links"]
+        assert row["consumer_line"] is None
 
     def test_a_language_with_no_sink_patterns_confirms_nothing(self):
         symbols = _symbols("src/main.go", "package main\n")
