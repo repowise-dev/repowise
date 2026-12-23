@@ -24,6 +24,7 @@ from .strings import (
     resolve_string,
     string_constants,
     syntax_for_suffix,
+    url_on_base,
 )
 
 if TYPE_CHECKING:
@@ -102,6 +103,8 @@ class FileStrings:
         text = resolve_string(expr, self.syntax)
         if text is None or "${" in text:
             text = resolve_string(expr, self.syntax, self.constants)
+            if text is not None:
+                text = url_on_base(text, self.syntax, self.constants, self.content)
         if self.settled:
             if text is None:
                 return self.settled.get(expr.strip())
