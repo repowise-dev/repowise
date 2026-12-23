@@ -86,6 +86,7 @@ from .call_overload_selection import (  # noqa: F401
     _takes,
     _unboxed_fit,
     _untyped_agree,
+    is_cpp_header,
 )
 from .call_receiver_typing import (
     _FUNCTION_KINDS,
@@ -94,21 +95,22 @@ from .call_receiver_typing import (
     ReceiverTypingMixin,
     _store_capped,
 )
+from .call_swift import SwiftCallsMixin
 from .decorator_names import is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
 from .lang_helpers.java_text_bodies import TextBody
+from .lang_helpers.preproc_twins import macro_calls_itself, macro_definitions
 from .lang_helpers.python import is_local_definition
 from .language_data import (
     get_builtin_methods,
     get_external_return_types,
 )
-from .languages.receiver_types import _is_java_array, external_type_name, holds_function
+from .languages.receiver_types import _is_java_array, holds_function
 from .models import (
     TS_JS_LANGUAGES,
     CallReceiver,
     CallSite,
-    Import,
     NamedBinding,
     ParsedFile,
     Symbol,
@@ -119,7 +121,6 @@ from .open_calls import OpenCallLog, Undecided
 from .resolution_basis import GUESSED_ORIGINS
 from .resolved_call import ResolvedCall
 from .resolvers.cpp import _HEADER_EXTS, _SOURCE_TU_EXTS
-from .resolvers.jvm_workspace import classify_jvm_import
 from .return_types import (
     declared_return_type,
     normalize_return_type,
@@ -135,7 +136,6 @@ from .symbol_identity import (
 from .type_names import (
     bare_type_name,
     builtin_type_spelling,
-    strip_type_arguments,
 )
 
 log = structlog.get_logger(__name__)
@@ -143,7 +143,7 @@ log = structlog.get_logger(__name__)
 # Languages with an implicit method receiver, where a bare ``foo()`` binds to
 # the caller's instance. Go, Python, PHP and JS/TS spell the receiver out, so a
 # bare call there is a free function and this tier would resolve it wrongly.
-_IMPLICIT_RECEIVER_LANGUAGES = frozenset({"java", "cpp", "kotlin", "apex", "pascal"})
+_IMPLICIT_RECEIVER_LANGUAGES = frozenset({"java", "cpp", "apex", "pascal"})
 
 # JS/TS (and the single-file components parsed as TypeScript): a member is only
 # reachable as ``this.foo()`` or ``obj.foo()``, so a bare ``foo()`` inside a
@@ -161,7 +161,7 @@ _BARE_CALL_TOP_LEVEL_FIRST_LANGUAGES = frozenset({"go"})
 #
 # C++ is absent because its heritage binds a qualified external parent to a
 # same-named local type, putting unrelated siblings in one hierarchy.
-_INHERITED_LANGUAGES = frozenset({"java", "kotlin", "typescript", "swift", "apex", "pascal"})
+_INHERITED_LANGUAGES = frozenset({"java", "typescript", "swift", "apex", "pascal"})
 
 # ``TFooHelper = class helper(TBaseHelper) for TFoo``: the helper and the type it extends.
 _PASCAL_HELPER = re.compile(
@@ -212,23 +212,6 @@ _PROPERTY_VARIABLE_LANGUAGES = frozenset({"kotlin", "swift"})
 _DATA_MEMBER_VARIABLE_LANGUAGES = frozenset({"csharp", "pascal", "vbnet"})
 
 
-# Kotlin's call operator: ``f(x)`` on a value is ``f.invoke(x)`` when its type
-# declares an ``operator fun invoke``.
-_INVOKE_OPERATOR = "invoke"
-_OPERATOR_MODIFIER = "operator"
-
-
-def _imports_a_library(imp: Import) -> bool:
-    """Does *imp* name a JVM library namespace the repository does not hold?"""
-    if classify_jvm_import(imp.module_path, kotlin=True) is None:
-        return False
-    return not imp.resolved_file or imp.resolved_file.startswith(_EXTERNAL_PREFIX)
-
-
-def _is_kotlin_alias(sym: Symbol | None) -> bool:
-    return sym is not None and sym.kind == "type_alias" and sym.language == "kotlin"
-
-
 def _is_data_member(sym: Symbol) -> bool:
     if sym.kind in _NON_CALLABLE_KINDS:
         return True
@@ -249,12 +232,12 @@ _EXTENSION_KINDS = frozenset({"impl"})
 # Languages admitted to the full return-type chain lane; each is admitted
 # explicitly, once measured.
 PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES: frozenset[str] = frozenset(
-    {"apex", "cpp", "dart", "go", "java", "kotlin", "typescript"}
+    {"apex", "cpp", "dart", "go", "java", "typescript"}
 )
 
 # Chain languages that type the inner call by the identity of the type it
 # returns (``_returned_type_id``); the rest read its type name.
-_RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go", "kotlin"})
+_RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go"})
 
 # Chain lanes that need a file or import/re-export identity for the head type:
 # a repository-global simple type name is not a language binding.
@@ -333,11 +316,6 @@ def _generator_template(path: str, parsed_files: Mapping[str, object]) -> bool:
     return stem.suffix == ".in" and str(file.with_name(stem.stem + file.suffix)) in parsed_files
 
 
-def is_cpp_header(path: str, language: str | None) -> bool:
-    """Is *path* a C/C++ header, compiled only inside the translation units that include it?"""
-    return language in C_LINKAGE_LANGUAGES and path.lower().endswith(_HEADER_EXTS)
-
-
 # A header's context is read off at most this many of its units, spread evenly
 # over them in path order. Ceiling: a widely included header's shared reach is
 # taken from the sample, since intersecting every unit's closure for every
@@ -392,6 +370,7 @@ class CallResolver(
     CppConstructionMixin,
     JavaClassScopeMixin,
     ExternalCallsMixin,
+    SwiftCallsMixin,
 ):
     """Resolve raw CallSites to symbol-level edges.
 
@@ -458,7 +437,7 @@ class CallResolver(
         self._cpp_context_closures: dict[str, frozenset[str]] = {}
         self._cpp_includer_map: dict[str, list[str]] | None = None
         self._cpp_included_aliases: dict[tuple[str, str, bool], tuple[str, str] | None] = {}
-        self._cpp_namespace_directives: dict[tuple[str, frozenset[str]], bool] = {}
+        self._cpp_namespace_directives: dict[tuple[str, str], bool] = {}
         self._cpp_template_names: dict[str, frozenset[str]] = {}
         self._cpp_namespace_blocks: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {}
         self._cpp_file_namespaces: dict[str, list[tuple[int, int, str]]] = {}
@@ -498,7 +477,7 @@ class CallResolver(
         # every file's method dict with one short-list lookup.
         self._global_methods: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
 
-        # Kotlin, Dart and Pascal extensions, keyed on the type they extend
+        # Dart and Pascal extensions, keyed on the type they extend
         # rather than on their holder: {(type, method): (file_path, symbol_id)}
         # and the per-file view of the same. Held apart from the method index
         # on purpose — merging them would leak their keys into the other tiers
@@ -551,8 +530,6 @@ class CallResolver(
         # kind question asked of it and the set is small.
         self._non_callable_ids: set[str] = set()
         self._callable_ids: set[str] = set()
-        # {Kotlin file: names it imports from a library namespace}
-        self._library_names: dict[str, frozenset[str]] = {}
         # {file: its lines}, the files read most recently; see ``_lines_of``.
         self._file_lines: dict[str, list[str]] = {}
         # C/C++ symbols with internal linkage; see ``_reachable_by_name``.
@@ -568,6 +545,15 @@ class CallResolver(
         # {C file: every file its written includes reach}; see ``_c_written_includes``.
         self._c_include_closure: dict[str, set[str]] = {}
         self._c_macro_files: dict[str, list[str]] | None = None
+        self._c_conditional_macros: dict[str, bool] = {}
+        self._c_include_macros: dict[str, frozenset[str]] = {}
+        # What a C or C++ file's includes answer, by the name called: every call
+        # of a name asks again, and the name may have thousands of definitions.
+        self._cpp_reachable: dict[tuple[str, str, str | None], dict[str, str]] = {}
+        self._cpp_declared_in_includes: dict[tuple[str, str], bool] = {}
+        self._c_prototype_bodies: dict[tuple[str, bool], tuple[str, ...]] = {}
+        self._cpp_takes: dict[tuple[str, int], bool] = {}
+        self._test_paths: dict[str, bool] = {}
 
         # Plain-name alias → the real symbol it stands for (``s`` in
         # ``s = widget``), same-file only. Populated by ``_index_file``,
@@ -617,6 +603,13 @@ class CallResolver(
         # reads the whole caller body. Cleared per file, like the chain memo.
         self._site_memo: dict[tuple[str, str, str], Any] = {}
         self._cpp_source_bytes: dict[str, bytes] = {}
+        self._swift_locals: dict[str, tuple[dict[str, list[Symbol]], dict[str, Symbol]]] = {}
+        self._swift_types: dict[str, list[Symbol]] | None = None
+        self._swift_by_name: dict[tuple[str | None, str], tuple[tuple[str, str], ...]] = {}
+        # {(file, type or None, name, labels): the functions such a call may run}
+        self._swift_taking: dict[tuple[Any, ...], list[str]] = {}
+        # What the last call may run where its labels leave several.
+        self._swift_tied: tuple[str, ...] = ()
         self._cpp_handles: dict[str, bool] = {}
         self._cpp_written_arguments: dict[tuple[str, str, str], str | None] = {}
 
@@ -805,9 +798,7 @@ class CallResolver(
     def _extended_type_for_symbol(self, path: str, sym: Symbol) -> str | None:
         if sym.language == "pascal":
             return self._pascal_extended_type(path, sym)
-        if sym.parent_name:
-            return self._dart_extended_type(sym)
-        return self._kotlin_extended_type(sym)
+        return self._dart_extended_type(sym)
 
     def _pascal_extended_type(self, path: str, sym: Symbol) -> str | None:
         """The type a Pascal ``class``/``record helper for T`` method extends.
@@ -843,21 +834,6 @@ class CallResolver(
         raw_type = after_on.strip().rstrip("?")
         bare = bare_type_name(raw_type) or raw_type
         return bare.rstrip("?") or None
-
-    def _kotlin_extended_type(self, sym: Symbol) -> str | None:
-        """The type a top-level Kotlin extension function extends, a library one included.
-
-        A library receiver is kept: Kotlin types a ``ByteArray`` or ``List``
-        receiver too, and only an extension can be the repo's callee.
-        A member extension is left out, since only its holder's scope sees it.
-
-        Ceiling: the key is the bare type, so ``List<String>.f`` and
-        ``List<Int>.f`` collide (and refuse as ambiguous), and ``Foo?`` keys as
-        ``Foo``. Keying on type arguments would need the receiver's too.
-        """
-        if sym.language != "kotlin" or sym.kind not in _FUNCTION_KINDS:
-            return None
-        return self._kotlin_receiver(sym)
 
     def _index_globally(self, path: str, sym: Symbol, index_id: str, uncallable: bool) -> None:
         if _has_internal_linkage(path, sym):
@@ -953,7 +929,8 @@ class CallResolver(
         C-family prototypes pair member by member (``_c_definition_of``).
         """
         redirects: dict[str, str] = {}
-        for decl_file, decl, decl_index in declarations:
+        wrappers = self._self_wrapping_macros(definitions)
+        for decl_file, decl, decl_index in [*declarations, *wrappers]:
             rows = definitions.get((decl.parent_name, decl.name), ())
             if decl.language in C_LINKAGE_LANGUAGES:
                 target = self._c_definition_of(decl_file, decl, decl_index, rows)
@@ -968,6 +945,25 @@ class CallResolver(
             if defined is not None:
                 redirects[decl_index] = defined
         return redirects
+
+    def _self_wrapping_macros(self, definitions: _Definitions) -> _Declarations:
+        """The C and C++ macros that call the function they are named after, out of *definitions*.
+
+        ``#define error(...) (error(__VA_ARGS__), -1)`` is one more declaration
+        of ``error``: its call is never expanded again. Only a name that also
+        has a body is read, which keeps source reads off every other macro.
+        """
+        wrappers: _Declarations = []
+        for name, defined_in in self._c_macro_definitions().items():
+            rows = definitions.get((None, name), [])
+            if len(rows) < 2:
+                continue
+            for row in list(rows):
+                path, index_id, sym = row
+                if path in defined_in and macro_calls_itself(self._lines_of(path), sym):
+                    wrappers.append((path, sym, index_id))
+                    rows.remove(row)
+        return wrappers
 
     def _defining_set(
         self, decl_file: str, parent: str | None, candidates: list[tuple[str, str]]
@@ -1004,6 +1000,9 @@ class CallResolver(
         Platform variants defining one signature in two files stay unlinked. A
         generator's template (``lexer.in.cc``) beside its output is no candidate.
         """
+        # ``struct buf`` and ``buf()`` live in two C name spaces: only a function defines one.
+        is_function = decl.kind in _FUNCTION_KINDS
+        rows = [row for row in rows if (row[2].kind in _FUNCTION_KINDS) == is_function]
         # A same-file definition shares the prototype's id: already defined.
         if any(sym.id == decl.id for _f, _i, sym in rows):
             return None
@@ -1076,7 +1075,10 @@ class CallResolver(
         return found
 
     def _is_test_code(self, path: str) -> bool:
-        return is_test_code(path, self._parsed_files.get(path))
+        found = self._test_paths.get(path)
+        if found is None:
+            found = self._test_paths[path] = is_test_code(path, self._parsed_files.get(path))
+        return found
 
     def _cpp_includers(self) -> dict[str, list[str]]:
         """``{file: the repository files whose import targets hold it}``, built once."""
@@ -1276,6 +1278,7 @@ class CallResolver(
             hits: tuple[ResolvedCall, ...]
             site: ExternalCallSite | None = None
             why: Undecided | None
+            library = False
             if engine is not None:
                 answered = engine.edges(file_path, call)
                 hits = tuple(
@@ -1289,11 +1292,15 @@ class CallResolver(
                 if answered and not hits:
                     why = Undecided("overload", tuple(h.callee_id for h in answered), closed=True)
             else:
-                call = self._typed_arguments(file_path, call)
-                hit, why = self._tiered_call(file_path, call)
+                library = self._names_c_library(file_path, call)
+                if library:
+                    hit, why = self._c_library_name_call(file_path, call)
+                else:
+                    call = self._typed_arguments(file_path, call)
+                    hit, why = self._tiered_call(file_path, call)
                 hits = (hit,) if hit is not None else ()
 
-            if not hits and external is not None:
+            if not hits and external is not None and not library:
                 try:
                     site = self._external_call_site(file_path, call)
                 except Exception as exc:  # a derived record never fails the graph
@@ -1342,14 +1349,27 @@ class CallResolver(
     ) -> tuple[ResolvedCall | None, Undecided | None]:
         """The one callee the tiers bind *call* to, carried through to its body, and why
         that is not certain, if it is not."""
-        found = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
+        if self._language_of(file_path) == "swift":
+            found = self._swift_call(file_path, call)
+        else:
+            found = self._overload_sibling_call(call) or self._resolve_one(file_path, call)
         if found:
             found = self._cpp_type_name_callee(found, call)
         settled = self._settle_callee(found, call) if found else None
         if settled is not None:
+            bodies = self._competing_definitions(file_path, settled.callee_id)
+            if len(bodies) > 1:
+                return None, Undecided("unresolved", bodies)
+            if bodies:
+                settled = replace(settled, callee_id=bodies[0])
+            if self._c_left_to_an_include(file_path, settled.callee_id):
+                return None, Undecided("unresolved", (settled.callee_id,))
             guessed = settled.origin in GUESSED_ORIGINS
             return settled, Undecided("guess", (settled.callee_id,)) if guessed else None
-        return None, Undecided("unresolved")
+        if self._swift_tied:
+            tied, self._swift_tied = self._swift_tied, ()
+            return None, Undecided("overload", tied)
+        return None, Undecided("unresolved", self._undecided_among(file_path, call))
 
     def _settle_callee(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """Carry *resolved* through prototypes, aliases and overload sets to its body.
@@ -1367,7 +1387,9 @@ class CallResolver(
         )
         if not member_paired:
             resolved = self._redirect_to_definition(resolved)
-        if resolved:
+        if resolved and callee is not None and callee.language == "swift":
+            resolved = self._swift_overload(resolved, call)
+        elif resolved:
             resolved = self._narrow_overload(resolved, call)
         return self._redirect_to_definition(resolved) if resolved else None
 
@@ -1455,40 +1477,13 @@ class CallResolver(
         returned = literal.group("type")
         return returned == type_name or type_name in self._ancestor_names(returned, "go")
 
-    def _through_kotlin_alias(
-        self, alias: Symbol, call: CallSite, caller_id: str
-    ) -> ResolvedCall | None:
-        """The repo class a Kotlin ``typealias`` names, as a call in its file would reach it."""
-        _, _, target = (alias.signature or "").partition(" = ")
-        head = strip_type_arguments(target).rstrip("? ").strip()
-        alias_file = self._symbol_paths_by_id.get(alias.id)
-        # A function type, a qualified (possibly external) name or the alias's own
-        # name gives no repo class to construct.
-        if alias_file is None or not head.isidentifier() or head == alias.name:
-            return None
-        hit = self._resolve_free_call(alias_file, replace(call, target_name=head), alias.id)
-        target_sym = self._symbols_by_id.get(hit.callee_id) if hit is not None else None
-        if target_sym is None or target_sym.kind != "class" or target_sym.name == alias.name:
-            return None
-        return replace(hit, caller_id=caller_id)
-
     def _resolve_bare_call(
         self,
         file_path: str,
         call: CallSite,
         caller_id: str,
     ) -> ResolvedCall | None:
-        """A receiver-less call, refused where it lands on an extension it has no receiver for.
-
-        A Kotlin ``typealias`` is followed to the class it names, resolved from
-        the alias's own file, and refused when that is not a repo class:
-        ``IOException(..)`` through ``actual typealias IOException =
-        java.io.IOException`` constructs the external type, which the alias is
-        not. Ceiling: a qualified target (``= app.data.Repo``) is refused too.
-        """
-        invoked = self._operator_invoke_call(file_path, call, caller_id)
-        if invoked is not None:
-            return invoked
+        """A receiver-less call, refused where it lands on a Kotlin extension it never imports."""
         hit = self._resolve_free_call(file_path, call, caller_id)
         if hit is not None and call.is_construction and not self._is_constructible(hit.callee_id):
             # ``new X(..)`` builds a type, never calls a method X.
@@ -1499,9 +1494,7 @@ class CallResolver(
             return None
         if self._cpp_names_repo_namespace(file_path, call):
             hit = self._cpp_namespace_function(file_path, call, caller_id, hit)
-        alias = self._symbols_by_id.get(hit.callee_id) if hit is not None else None
-        if _is_kotlin_alias(alias):
-            return self._through_kotlin_alias(alias, call, caller_id)
+        callee = self._symbols_by_id.get(hit.callee_id) if hit is not None else None
         if hit is not None and call.receiver_call is not None:
             # ``Path(p).resolve()``: a library call or a constructor returns a
             # value, and a value's method is never a module-level function of
@@ -1513,106 +1506,18 @@ class CallResolver(
             # type) too: ``http.FileServer(fs).ServeHTTP(w, r)`` is the
             # library handler's.
             go = self._language_of(file_path) == "go"
-            narrowed = alias is not None and (alias.kind == "function" or go)
-            owner = bare_type_name(alias.parent_name or "") if go and alias is not None else ""
+            narrowed = callee is not None and (callee.kind == "function" or go)
+            owner = bare_type_name(callee.parent_name or "") if go and callee is not None else ""
             if narrowed and not self._chain_from_repo_function(
                 file_path, call, caller_id, value_of=owner or None
             ):
                 return None
             return hit
-        if hit is None:
-            return hit
-        return None if self._lacks_extension_receiver(file_path, call, hit.callee_id) else hit
-
-    def _operator_invoke_call(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-    ) -> ResolvedCall | None:
-        """``useCase(args)`` on a Kotlin value whose type declares ``operator fun invoke``.
-
-        The name is typed as the receiver of ``useCase.invoke(args)``: a local,
-        a parameter, a property of the caller's class or of its file. A local or
-        parameter outranks every function of the name. A property does not
-        outrank a function its own scope declares (Kotlin prefers the function
-        at one level), so a member or top-level ``fun`` of the name leaves the
-        call to the function tiers. The operator may be inherited. A name no
-        declaration types, or a type with no such operator, falls through to
-        the function tiers too.
-        """
-        if not self._may_invoke(file_path, call):
+        if hit is None or (
+            callee is not None and callee.extension_receiver and hit.origin != "import_scoped"
+        ):
             return None
-        typed = self._invoked_value_type(file_path, call, caller_id)
-        if typed is None:
-            return None
-        type_name, scope, typing_file = typed
-        as_member = replace(call, receiver_name=call.target_name, target_name=_INVOKE_OPERATOR)
-        if "::" in type_name:
-            hit = self._call_typed_receiver(file_path, as_member, caller_id, type_name)
-            return hit if hit is not None and self._is_operator_invoke(hit.callee_id) else None
-        found = self._invoke_target(typing_file, as_member, caller_id, type_name)
-        if found is None:
-            return None
-        typed_call = self._field_typed_call if scope == "field" else self._body_typed_call
-        return typed_call(caller_id, found[0], found[1], call.line)
-
-    def _may_invoke(self, file_path: str, call: CallSite) -> bool:
-        """Is *call* a bare Kotlin call in a repo that declares some ``invoke`` method?"""
-        return (
-            call.receiver_call is None
-            and self._language_of(file_path) == "kotlin"
-            and _INVOKE_OPERATOR in self._method_names()
-        )
-
-    def _invoke_target(
-        self, typing_file: str, as_member: CallSite, caller_id: str, type_name: str
-    ) -> tuple[str, str] | None:
-        """``(operator invoke id, tier)`` *type_name* declares or inherits, if any."""
-        found = self._typed_receiver_target(
-            typing_file, as_member, caller_id, type_name
-        ) or self._inherited_typed_target(
-            typing_file, as_member, caller_id, id_segment_name(type_name)
-        )
-        return found if found is not None and self._is_operator_invoke(found[0]) else None
-
-    def _invoked_value_type(
-        self, file_path: str, call: CallSite, caller_id: str
-    ) -> tuple[str, str, str] | None:
-        """``(type, scope, typing file)`` of the value a bare Kotlin call names, if it may invoke.
-
-        None for an untyped or builtin-typed name, and for a property (not a
-        local or parameter) whose scope also declares a function of the name.
-        """
-        name = call.target_name
-        type_name, scope, typing_file = self._receiver_type_and_scope(
-            file_path, caller_id, "kotlin", name
-        )
-        if type_name is None:
-            type_name, scope = self._module_types_in(file_path, "kotlin").get(name), "module"
-        if type_name is None or external_type_name(type_name) is not None:
-            return None
-        if scope != "body" and self._function_in_scope(file_path, call, caller_id):
-            return None
-        return type_name, scope, typing_file
-
-    def _is_operator_invoke(self, sym_id: str) -> bool:
-        symbol = self._symbols_by_id.get(sym_id)
-        return (
-            symbol is not None
-            and symbol.name == _INVOKE_OPERATOR
-            and _OPERATOR_MODIFIER in symbol.modifiers
-        )
-
-    def _function_in_scope(self, file_path: str, call: CallSite, caller_id: str) -> bool:
-        """Does the caller's class, or its file at top level, declare a function *call* names?
-
-        A Kotlin ``val`` and ``fun`` of one name share an id; the id is callable
-        when the function is there.
-        """
-        own = self._enclosing_class_method(file_path, call, caller_id)
-        top = self._file_top_level.get(file_path, {}).get(call.target_name)
-        return any(sym_id in self._callable_ids for sym_id in (own, top) if sym_id is not None)
+        return hit
 
     def _resolve_return_typed_chain(
         self,
@@ -1651,15 +1556,7 @@ class CallResolver(
             if hit is not None:
                 tier = hit.origin.removeprefix("receiver_typed_")
                 return True, self._return_typed_call(caller_id, hit.callee_id, tier, call.line)
-            if language == "kotlin" and type_id is not None:
-                # A Kotlin extension function can add the method to the type the
-                # inner call returns; a member of the type still wins over it.
-                _, extension = self._extension_call(
-                    file_path, call, caller_id, self._symbols_by_id[type_id].name
-                )
-                if extension is not None:
-                    return True, extension
-        if language in ("dart", "kotlin"):
+        if language == "dart":
             # A type name read in the caller's file is not evidence, and an
             # inherited method or an extension is not a refusal: the bare name
             # keeps the site where the language allows one.
@@ -1900,7 +1797,7 @@ class CallResolver(
         as its own site on the chain's first line, so the hop below `inner` is
         that site's receiver. The nearest such site left of `call` is taken.
         """
-        if language not in ("apex", "cpp", "dart", "go", "java", "kotlin"):
+        if language not in ("apex", "cpp", "dart", "go", "java"):
             return None
         matches = self._chained_sites_for(file_path).get(
             (call.line, inner.receiver_name, inner.target_name)
@@ -2072,13 +1969,6 @@ class CallResolver(
             if sym_id is not None:
                 return ResolvedCall(caller_id, sym_id, 0.95, call.line, "enclosing_class")
 
-        # In a Kotlin extension a bare name is a member of the extended type
-        # first: it beats every package, import and repo-wide match below.
-        if declared and not call.receiver_name:
-            hit = self._extension_receiver_member_call(file_path, call, caller_id)
-            if hit is not None:
-                return hit
-
         # A language may see names no import mentions (a package sibling, a
         # C/C++ build target), and those beat the import and global tiers.
         if declared:
@@ -2102,9 +1992,7 @@ class CallResolver(
             and not binding.source_file.startswith(_EXTERNAL_PREFIX)
         ):
             return None
-        # A Kotlin import from a library namespace the repo does not hold
-        # (``import java.io.IOException``) binds the name just as surely.
-        if not declared or target_name in self._library_imported_names(file_path):
+        if not declared:
             return None
         handled, hit = self._named_import_call(file_path, call, caller_id, binding)
         if handled:
@@ -2187,9 +2075,9 @@ class CallResolver(
 
         Only where the site is written bare: the parser can lose a receiver or
         qualifier (``Outer.this.f()``, ``::f()``, ``a().f()``) that the source
-        line still shows. Not in Kotlin, where a lambda with a receiver
-        (``apply { f() }``) rebinds a bare name. Ceiling: a bare site on a line
-        that also writes the name qualified is taken as written bare.
+        line still shows, and in C++ where no free function of the name in
+        another namespace rivals it. Ceiling: a bare site on a line that also
+        writes the name qualified is taken as written bare.
         """
         if self._refuses_recursion(caller_id, caller_id, call):
             return False
@@ -2197,21 +2085,9 @@ class CallResolver(
             return False
         language = self._language_of(file_path) or ""
         caller = self._symbols_by_id[caller_id]
-        if self._language_rebinds(language, caller, call):
+        if language == "cpp" and self._namespace_rival(caller, call):
             return False
         return _written_bare(self._lines_of(file_path), caller, call)
-
-    def _language_rebinds(self, language: str, caller: Symbol, call: CallSite) -> bool:
-        """Does *language* let the caller's own bare name mean something else here?
-
-        A Kotlin lambda with a receiver, a C++ free function of the name in
-        another namespace.
-        """
-        if language == "kotlin":
-            return True
-        if language == "cpp":
-            return self._namespace_rival(caller, call)
-        return False
 
     def _site_shows_recursion(self, call: CallSite) -> bool:
         """Does a call whose arguments pick its own caller read as a call to itself?
@@ -2311,10 +2187,6 @@ class CallResolver(
     ) -> tuple[bool, ResolvedCall | None]:
         """2a: the specific imported name, binding-aware."""
         published = self._imported_symbol(binding, call.target_name, caller_id)
-        if published is not None and binding is not None and binding.candidate_files:
-            published = self._imported_extension_by_receiver(file_path, call, binding, published)
-            if published is None:
-                return True, None
         return self._scoped_import_result(caller_id, call.line, published)
 
     def _imported_symbol(
@@ -2412,28 +2284,6 @@ class CallResolver(
         if target_name in get_builtin_methods(self._language_of(file_path) or ""):
             return None
         return ResolvedCall(caller_id, sym_id, 0.85, call.line, "import_merged")
-
-    def _library_imported_names(self, file_path: str) -> frozenset[str]:
-        """The names a Kotlin file binds by importing a JVM library namespace.
-
-        A namespace ``classify_jvm_import`` knows (the JDK, the Kotlin stdlib,
-        ``kotlinx``, ``androidx``) counts unless the import resolved into the
-        repo, which may be that library. An aliased import binds the alias only.
-        """
-        names = self._library_names.get(file_path)
-        if names is not None:
-            return names
-        parsed = self._parsed_files.get(file_path)
-        kotlin = parsed is not None and parsed.file_info.language == "kotlin"
-        imports = parsed.imports if kotlin else ()
-        names = frozenset(
-            name
-            for imp in imports
-            if _imports_a_library(imp)
-            for name in imp.local_names or [bare_type_name(imp.module_path)]
-        ) - {"*"}
-        self._library_names[file_path] = names
-        return names
 
     def _repo_wide_free_call(
         self,
@@ -2634,8 +2484,8 @@ class CallResolver(
                     text = Path(parsed.file_info.abs_path).read_text("utf-8", errors="ignore")
                 except OSError:
                     continue
-                for match in _C_DEFINE_LINE.finditer(text):
-                    found[match.group(1)].append(path)
+                for name in macro_definitions(text):
+                    found[name].append(path)
             self._c_macro_files = found
         return self._c_macro_files
 
@@ -2999,6 +2849,7 @@ class CallResolver(
         self._declared_types[name] = found
         return found
 
+
 def _index_bare_name(
     sym: Symbol, index_id: str, file_syms: dict[str, str], top_level: dict[str, str]
 ) -> None:
@@ -3091,7 +2942,6 @@ def _declaration_pattern(name: str) -> re.Pattern[str]:
     return re.compile(rf"\b{re.escape(name)}\b\s*(?:<[^<>()]*>\s*)?[(:=]")
 
 
-_C_DEFINE_LINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)", re.MULTILINE)
 
 # An all-caps macro around a call (``FMT_POSIX_CALL(dup(fd))``) may rewrite it,
 # typically into ``::dup``.

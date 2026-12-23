@@ -1,8 +1,9 @@
 """Containers (deployables) on the zoom map.
 
 The roots are the C4 container roots, decided by core's
-:func:`assign_containers` over the same file paths the C4 view reads, so the
-zoom map and the container diagram name the same deployables. The tree's
+:func:`assign_containers` over the same declared manifests and file paths the
+C4 view reads, so the zoom map and the container diagram name the same
+deployables. The tree's
 layers are curated and cut across them, so a container is not one node: each
 file belongs to one container, and every card lists the containers its subtree
 spans (``ZoomNode.container_ids``) from ``technology.rollup_labels``.
@@ -102,6 +103,7 @@ def container_kind(packages: set[str], host_imports: bool, entry_kinds: set[str]
 
 
 def build_containers(
+    manifests: Iterable[str],
     paths: Iterable[str],
     leaves: Mapping[str, ZoomNode],
     *,
@@ -114,13 +116,15 @@ def build_containers(
 ) -> tuple[tuple[ZoomContainer, ...], dict[str, str]]:
     """The containers holding the tree's files, and each tree file's container id.
 
+    ``manifests`` are the paths external dependencies were declared in: most
+    formats (``go.mod``, ``pom.xml``, ``*.csproj``) are not indexed files.
     ``paths`` are every indexed file (manifests included, so a package with no
     declared dependency is still a root); ``leaves`` maps each file on the tree
     to its leaf, and ``labels`` a leaf id to its technologies. ``edges`` are the
     view's file edges, read for imports of an editor host API. ``checkout``
     names a container after its manifest when the repository is on disk.
     """
-    owner, manifests = assign_containers((), paths)
+    owner, roots = assign_containers(manifests, paths)
     owner = {path: root for path, root in owner.items() if path in leaves}
     packages, hosts, entries = _runtime_signals(owner, leaves, imports, edges, entry_points)
 
@@ -131,7 +135,7 @@ def build_containers(
     containers = tuple(
         ZoomContainer(
             id=container_id(root),
-            name=container_name(checkout_root, manifests.get(root, ())) or root or project_name,
+            name=container_name(checkout_root, roots.get(root, ())) or root or project_name,
             path=root,
             kind=container_kind(packages[root], root in hosts, entries[root]),
             technologies=top_labels(
