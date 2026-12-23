@@ -19,13 +19,15 @@ from ..langs import PYTHON
 from ..strings import PYTHON_SYNTAX, call_arguments
 from .client_calls import ClientCallMatch, consumer_contracts
 from .dialect import METHODS
+from .python_libraries import PYTHON_HTTP_LIBRARIES
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
     from ..base import ScanContext
 
-_CLIENT_MODULES = {"requests", "httpx"}
+_CLIENT_MODULES = tuple(lib.module for lib in PYTHON_HTTP_LIBRARIES if lib.module_verbs)
+_ALIAS_RE = re.compile(rf"\b(?:{'|'.join(_CLIENT_MODULES)})\s+as\b")
 # Match the whole receiver so a longer identifier or an attribute never
 # counts just because its last few characters spell a client name.
 _REQUESTS_RE = re.compile(rf"(?<![.\w])(\w+)\.({METHODS})\s*\(", re.IGNORECASE)
@@ -59,7 +61,7 @@ def _bindings(tree: ast.Module) -> Iterator[tuple[str, str | None]]:
 
 def _client_aliases(content: str) -> set[str]:
     """Only trust explicit module aliases with no competing binding in the file."""
-    if not re.search(r"\b(?:requests|httpx)\s+as\b", content):
+    if not _ALIAS_RE.search(content):
         return set()
     tree = parse_python_module(content)
     if tree is None:
@@ -102,7 +104,10 @@ def locust_calls(content: str) -> Iterator[ClientCallMatch]:
 class PythonClientsDialect:
     name = "python-clients"
     extensions = PYTHON
-    requires = ("requests", "httpx", "Requests", "Httpx", "REQUESTS", "HTTPX", "locust")
+    requires = (
+        *(s for m in _CLIENT_MODULES for s in (m, m.capitalize(), m.upper())),
+        "locust",
+    )
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
