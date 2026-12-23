@@ -24,6 +24,8 @@ from typing import Any
 
 from repowise.core.analysis.public_api import forwards
 
+from .written_imports import imports_spelled, written_texts
+
 _WORD = re.compile(r"[A-Za-z_$][\w$]*")
 
 # Members no call site spells: constructors run through the class name. A
@@ -69,6 +71,12 @@ def _name_facts(parsed: Any) -> set[tuple]:
     facts.update(("alias", key, value) for key, value in parsed.export_aliases.items())
     facts.update(("registrar", name) for name in parsed.registrars)
     facts.update(("heritage", rel.child_name, rel.parent_name) for rel in parsed.heritage)
+    # The imports a declaration's text goes through are part of what it says.
+    facts.update(
+        ("symbol", name, parent, parsed.file_info.language, imports)
+        for name, parent, text in written_texts(parsed)
+        if (imports := imports_spelled(text, parsed.imports))
+    )
     facts.update(("module", parsed.module_name) for _ in (0,) if parsed.module_name)
     for imp in parsed.imports:
         facts.add(
