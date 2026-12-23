@@ -826,11 +826,14 @@ _RECONCILE_LOGIC_VERSION = 1
 
 @functools.cache
 def _model_signature() -> str:
-    """What ``create_all`` and ``_reconcile_schema`` act on, as text.
+    """What ``init_db`` brings a store to, as text.
 
-    Tables, column names, types, lengths and nullability, and index names.
+    Tables, column names, types, lengths and nullability, index names, and the
+    full-text table, which no model declares.
     """
-    parts = [f"logic={_RECONCILE_LOGIC_VERSION}"]
+    from repowise.core.persistence.search import PAGE_FTS_DDL
+
+    parts = [f"logic={_RECONCILE_LOGIC_VERSION}", PAGE_FTS_DDL]
     for name in sorted(Base.metadata.tables):
         table = Base.metadata.tables[name]
         columns = sorted(

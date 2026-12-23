@@ -1,4 +1,4 @@
-"""Two repositories in one store keep their full-text rows apart (#2532, #6748).
+"""Two repositories in one store keep their full-text rows apart .
 
 A page id is ``<type>:<path>``, so every repository with a README holds the
 same one.
@@ -11,7 +11,7 @@ import logging
 import pytest
 from sqlalchemy import text
 
-from repowise.core.persistence import search
+from repowise.core.persistence import database, search
 from repowise.core.persistence.database import create_engine, init_db
 from repowise.core.persistence.search import PAGE_FTS_COLUMNS, FullTextSearch
 from tests.shared_pages import add_page, key_pages_by_repository
@@ -143,7 +143,7 @@ async def test_writes_deletes_and_listings_need_a_repository(store, call):
 
 
 async def _downgrade(engine) -> None:
-    """The index 0.65 leaves behind: one row for the id both repositories hold."""
+    """The store 0.65 leaves behind: one row for the id both repositories hold, stamped."""
     await _execute(engine, "DROP TABLE page_fts")
     await _execute(engine, _DDL_065)
     await _execute(
@@ -152,6 +152,13 @@ async def _downgrade(engine) -> None:
         id=_README,
         body=_BODY["b"],
     )
+    with pytest.MonkeyPatch.context() as old:
+        old.setattr(search, "PAGE_FTS_DDL", _DDL_065)
+        database._model_signature.cache_clear()
+        async with engine.begin() as conn:
+            _, cookie = await database._sqlite_stamp_state(conn)
+            await database._write_stamp(conn, database.schema_stamp(cookie))
+    database._model_signature.cache_clear()
 
 
 async def test_a_065_index_is_rebuilt_once_with_every_repositorys_pages(store, caplog):
@@ -159,6 +166,7 @@ async def test_a_065_index_is_rebuilt_once_with_every_repositorys_pages(store, c
 
     with caplog.at_level(logging.INFO, logger=search.__name__):
         await init_db(store)
+        assert await search.page_fts_state(store) is search.PageFtsState.PRESENT
         await init_db(store)
         await FullTextSearch(store).ensure_index()
 
