@@ -146,7 +146,7 @@ async def test_sink_failure_never_breaks_generation(repo_dir, monkeypatch):
 
 
 @pytest.mark.parametrize("unsaved", (0, 2))
-async def test_pages_that_were_not_saved_are_counted_in_a_warning(repo_dir, monkeypatch, unsaved):
+async def test_pages_that_were_not_saved_are_counted_in_a_notice(repo_dir, monkeypatch, unsaved):
     async def fake_run_generation(*, on_page_ready=None, **_kw):
         for page in [*(object() for _ in range(unsaved)), _page("delta")]:
             on_page_ready(page)
@@ -160,7 +160,7 @@ async def test_pages_that_were_not_saved_are_counted_in_a_warning(repo_dir, monk
         repo_path=repo_dir, repo_name=repo_dir.name, progress=progress
     )
 
-    assert [level for level, _ in messages] == ["warning"] * bool(unsaved)
+    assert [level for level, _ in messages] == ["notice"] * bool(unsaved)
     assert all(text.startswith("2 generated page(s) were not saved") for _, text in messages)
 
 
