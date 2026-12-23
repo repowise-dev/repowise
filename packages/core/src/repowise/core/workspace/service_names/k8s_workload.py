@@ -71,10 +71,13 @@ def _workload(doc: dict[str, Any]) -> Workload | None:
     main = containers[0]
     env = [e for e in _list(main.get("env")) if isinstance(e, dict)]
     ports = [p.get("containerPort") for p in _list(main.get("ports")) if isinstance(p, dict)]
-    names = (str(n or "") for n in (_dict(doc.get("metadata")).get("name"), main.get("name")))
+    image = _known_image(str(main.get("image") or ""))
+    name = _known(str(_dict(doc.get("metadata")).get("name") or ""))
+    if not name and not image:
+        return None  # its container's name (``main``, ``server``) says nothing by itself
     return Workload(
-        name=next((n for n in (_known(n) for n in names) if n), ""),
-        image=_known_image(str(main.get("image") or "")),
+        name=name or _known(str(main.get("name") or "")),
+        image=image,
         command=" ".join(map(str, _list(main.get("command")) + _list(main.get("args")))),
         schedule=str(schedule or ""),
         once=doc["kind"] == "Job",

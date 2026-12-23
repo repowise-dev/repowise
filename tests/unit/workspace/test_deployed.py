@@ -308,7 +308,7 @@ def test_a_templated_image_gives_no_name(tmp_path: Path) -> None:
     def chart(name: str, image: str) -> str:
         return (
             f"kind: Deployment\nmetadata:\n  name: {name}\nspec:\n  template:\n    spec:\n"
-            f"      containers:\n        - image: {image}\n"
+            f"      containers:\n        - name: main\n          image: {image}\n"
         )
 
     files = {
@@ -316,6 +316,13 @@ def test_a_templated_image_gives_no_name(tmp_path: Path) -> None:
             "a", "{{ .Values.repo }}/{{ .Values.name }}:{{ .Values.tag }}"
         ),
         "charts/x/templates/b.yaml": chart("b", '"{{ .Values.repo }}/rs-b:{{ .Values.tag }}"'),
+        # Only the container has a written name here.
+        "charts/x/templates/c.yaml": chart("{{ .Values.name }}", "{{ .Values.image }}"),
+        "charts/x/templates/d.yaml": chart("{{ .Values.name }}", "org/rs-d:1"),
     }
     found = _deployment(tmp_path, files)
-    assert [(w.name, w.image) for w in found.not_placed] == [("a", ""), ("b", "rs-b")]
+    assert [(w.name, w.image) for w in found.not_placed] == [
+        ("a", ""),
+        ("b", "rs-b"),
+        ("main", "org/rs-d:1"),
+    ]
