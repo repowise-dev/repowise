@@ -65,11 +65,10 @@ def resolve_rust_import(
 
     # #[path = "..."] attribute — resolve relative to importer
     if module_path.endswith(".rs"):
-        importer_dir = str(Path(importer_path).parent.as_posix())
-        candidate = f"{importer_dir}/{module_path}"
-        if candidate in ctx.path_set:
-            return candidate
-        return None
+        candidate = posixpath.normpath(
+            posixpath.join(posixpath.dirname(importer_path), module_path)
+        )
+        return candidate if candidate in ctx.path_set else None
 
     parts = module_path.split("::")
     if not parts:
@@ -154,7 +153,7 @@ def resolve_rust_import(
     # name (`use leviathan::engine` in `src/main.rs`), and the probe above
     # only tried the whole path, prefix included, as a module path.
     if ws_index is not None:
-        sibling_src = ws_index.lookup(prefix)
+        sibling_src = ws_index.lookup(prefix, importer_path)
         if sibling_src is not None:
             resolved = _probe_rust_path(sibling_src, parts[1:], frozen_path_set)
             if resolved is None and _reexport_depth == 0:

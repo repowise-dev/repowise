@@ -22,6 +22,7 @@ from .csharp import lower_csharp
 from .gdscript import lower_gdscript
 from .php import lower_php
 from .python import lower_python
+from .rust import lower_rust
 from .symbols import SymbolIds
 
 log = structlog.get_logger(__name__)
@@ -33,6 +34,7 @@ LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FlowFacts]] = {
     "gdscript": lower_gdscript,
     "php": lower_php,
     "python": lower_python,
+    "rust": lower_rust,
 }
 
 

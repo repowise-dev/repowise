@@ -195,7 +195,9 @@ def test_the_job_runs_for_every_source_the_graph_depends_on() -> None:
     paths = triggers["pull_request"]["paths"]
     assert paths == triggers["push"]["paths"]
     core = [p for p in paths if p.lstrip("!").startswith("packages/")]
+    # ``ingestion/**`` takes in the stubs and data files the digest has to name.
+    folders = tuple(f"{source}/" for source in GRAPH_SOURCES)
     assert core == [
-        *map(pattern, GRAPH_SOURCES),
+        *(pattern(source) for source in GRAPH_SOURCES if not source.startswith(folders)),
         *(f"!{pattern(source)}" for source in GRAPH_SOURCES_SKIPPED),
     ]

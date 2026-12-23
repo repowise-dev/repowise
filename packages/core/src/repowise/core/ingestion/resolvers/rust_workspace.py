@@ -5,7 +5,8 @@ A Cargo workspace declares member crates in the root ``Cargo.toml``::
     [workspace]
     members = ["crates/foo", "crates/bar"]
 
-Each member is a directory containing its own ``Cargo.toml`` with a
+The manifest may also sit below the repo root (``native/Cargo.toml``), and a
+repo may hold several. Each member is a directory containing its own ``Cargo.toml`` with a
 ``[package] name = "foo-thing"`` entry. Inside any sibling crate, a
 ``use foo_thing::baz`` should resolve to ``crates/foo/src/lib.rs``-rooted
 modules (Cargo replaces ``-`` with ``_`` for the import identifier).
@@ -16,11 +17,15 @@ The index is built lazily on first access via
 
 from __future__ import annotations
 
-import tomllib
+import posixpath
+from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 import structlog
+
+from ..workspace_members import read_toml_or_none
 
 log = structlog.get_logger(__name__)
 
@@ -51,6 +56,16 @@ class CargoCrate:
     # rather than by the package name (``lev-core`` with ``name = "leviathan"``
     # is ``use leviathan::...``).
     lib_name: str | None = None
+    #: The directory of ``[lib] path``, when set.
+    lib_dir: str | None = None
+    #: The directory of the workspace the crate was read from, "" at the repo root.
+    workspace: str = ""
+
+    @property
+    def source_dir(self) -> str:
+        """The directory of the library's root file. Ceiling: a root file that
+        ``[lib] path`` names neither ``lib.rs`` nor ``main.rs`` is not found there."""
+        return self.src_dir if self.lib_dir is None else self.lib_dir
 
     @property
     def import_names(self) -> tuple[str, ...]:
@@ -73,12 +88,40 @@ class CargoWorkspaceIndex:
     crates: tuple[CargoCrate, ...]
     workspace_dependencies: tuple[CargoDep, ...] = ()
 
-    def lookup(self, import_prefix: str) -> str | None:
-        """Find the src/ dir for a crate referenced as ``import_prefix::...``."""
+    def lookup(self, import_prefix: str, importer: str | None = None) -> str | None:
+        """Find the src/ dir for a crate referenced as ``import_prefix::...``, by the name
+        the crate of the file *importer* gives it (``tui = { package = "helix-tui" }``)."""
+        if importer is not None and self._renamed:
+            crate = self.lookup_crate_for_file(importer)
+            # A file beside ``src/`` is of the package at the root.
+            around = crate.src_dir if crate is not None else "src"
+            renamed = self._renamed.get((around, import_prefix))
+            if renamed is not None:
+                return self.sources.get(renamed)
+        return self.sources.get(import_prefix)
+
+    @cached_property
+    def _renamed(self) -> dict[tuple[str, str], str]:
+        """The import name of the package behind each dependency that a crate, told by its
+        src/ dir, calls by another name."""
+        return {
+            (crate.src_dir, dep.name.replace("-", "_")): dep.package.replace("-", "_")
+            for crate in self.crates
+            for dep in crate.dependencies
+            if dep.package != dep.name
+        }
+
+    @cached_property
+    def sources(self) -> dict[str, str]:
+        """The src/ dir of each crate by import name. The first crate wins inside a
+        workspace, and a name that two workspaces use is left out."""
+        found: dict[str, CargoCrate] = {}
+        shared: set[str] = set()
         for crate in self.crates:
-            if import_prefix in crate.import_names:
-                return crate.src_dir
-        return None
+            for name in crate.import_names:
+                if found.setdefault(name, crate).workspace != crate.workspace:
+                    shared.add(name)
+        return {name: crate.source_dir for name, crate in found.items() if name not in shared}
 
     def lookup_crate_for_file(self, file_path: str) -> CargoCrate | None:
         """Find the crate owning a given file path (longest prefix match)."""
@@ -187,6 +230,15 @@ def _parse_target_table(
     return tuple(paths)
 
 
+def _lib_dir(cargo_data: dict, member_rel: str) -> str | None:
+    """The directory of the file ``[lib] path`` names, or ``None``."""
+    lib_section = cargo_data.get("lib")
+    path = lib_section.get("path") if isinstance(lib_section, dict) else None
+    if not isinstance(path, str) or not path:
+        return None
+    return posixpath.dirname(posixpath.normpath(posixpath.join(member_rel, path)))
+
+
 def _lib_name(cargo_data: dict) -> str | None:
     """The ``[lib] name`` a manifest sets, or ``None``."""
     lib_section = cargo_data.get("lib")
@@ -213,122 +265,118 @@ def _build_cargo_workspace_index(ctx) -> CargoWorkspaceIndex | None:
     repo_path = getattr(ctx, "repo_path", None)
     if not repo_path:
         return None
-
-    root_toml = Path(repo_path) / "Cargo.toml"
-    if not root_toml.exists():
-        return None
-
-    try:
-        with open(root_toml, "rb") as f:
-            root_data = tomllib.load(f)
-    except (OSError, tomllib.TOMLDecodeError):
-        return None
-
-    workspace = root_data.get("workspace") or {}
-    members = workspace.get("members") or []
-    if not isinstance(members, list):
-        return None
-
-    crates: list[CargoCrate] = []
     repo = Path(repo_path).resolve()
 
-    # Single-crate repo with a [package] at the root: still index it.
-    # Raw workspace deps table for { workspace = true } inheritance
-    ws_deps_raw = workspace.get("dependencies", {})
-
-    root_pkg = root_data.get("package") or {}
-    if root_pkg.get("name"):
-        root_deps = _parse_deps(
-            {**root_data.get("dependencies", {}),
-             **root_data.get("dev-dependencies", {}),
-             **root_data.get("build-dependencies", {})},
-            Path(repo_path),
-            repo,
-            ws_deps=ws_deps_raw,
-        )
-        root_bins, root_roots = _parse_entry_targets(root_data, "", repo)
-        crates.append(CargoCrate(
-            name=str(root_pkg["name"]), src_dir="src",
-            dependencies=root_deps, bin_paths=root_bins,
-            reachability_root_paths=root_roots,
-            lib_name=_lib_name(root_data),
-        ))
-
-    # Parse workspace-level shared dependencies
-    ws_deps = _parse_deps(ws_deps_raw, Path(repo_path), repo)
-
-    # Parse exclude patterns
-    exclude_patterns = workspace.get("exclude", [])
-    excluded_paths: set[Path] = set()
-    for pattern in exclude_patterns:
-        if isinstance(pattern, str):
-            if pattern == ".":
-                excluded_paths.add(repo)
-            else:
-                excluded_paths.update(p.resolve() for p in repo.glob(pattern))
-
-    for member_pattern in members:
-        if not isinstance(member_pattern, str):
+    crates: list[CargoCrate] = []
+    ws_deps: list[CargoDep] = []
+    for root in _workspace_roots(ctx, repo):
+        data = read_toml_or_none(root / "Cargo.toml")
+        if data is None:
             continue
-        matched_paths = [repo] if member_pattern == "." else sorted(repo.glob(member_pattern))
-        if not matched_paths:
-            # Fallback to literal path for backward compat
-            matched_paths = [(repo / member_pattern).resolve()]
-        for member_path in matched_paths:
-            member_path = member_path.resolve()
-            if not member_path.is_dir():
-                continue
-            if member_path in excluded_paths:
-                continue
-            if member_path == repo and root_pkg.get("name"):
-                continue
-            try:
-                member_rel = member_path.relative_to(repo).as_posix()
-            except ValueError:
-                continue
-            member_toml = member_path / "Cargo.toml"
-            if not member_toml.exists():
-                continue
-            try:
-                with open(member_toml, "rb") as f:
-                    member_data = tomllib.load(f)
-            except (OSError, tomllib.TOMLDecodeError):
-                continue
-            pkg = member_data.get("package") or {}
-            name = pkg.get("name")
-            if not name:
-                continue
-            # Check if this is a proc-macro crate
-            lib_section = member_data.get("lib", {})
-            is_proc_macro = bool(
-                lib_section.get("proc-macro", False) or lib_section.get("proc_macro", False)
-            )
-            src_dir = f"{member_rel}/src" if member_rel else "src"
-            member_deps = _parse_deps(
-                {**member_data.get("dependencies", {}),
-                 **member_data.get("dev-dependencies", {}),
-                 **member_data.get("build-dependencies", {})},
-                member_path,
-                repo,
-                ws_deps=ws_deps_raw,
-            )
-            bin_paths, root_paths = _parse_entry_targets(member_data, member_rel, repo)
-            crates.append(CargoCrate(
-                name=str(name),
-                src_dir=src_dir,
-                dependencies=member_deps,
-                is_proc_macro=is_proc_macro,
-                bin_paths=bin_paths,
-                reachability_root_paths=root_paths,
-                lib_name=_lib_name(member_data),
-            ))
-
+        crates.extend(_workspace_crates(root, data, repo))
+        ws_deps.extend(_parse_deps(_workspace_table(data).get("dependencies", {}), root, repo))
     crates.extend(_discover_isolated_crates(ctx, repo, tuple(crates)))
 
     if not crates:
         return None
     log.debug("Built Cargo workspace index", crate_count=len(crates))
-    return CargoWorkspaceIndex(crates=tuple(crates), workspace_dependencies=ws_deps)
+    return CargoWorkspaceIndex(crates=tuple(crates), workspace_dependencies=tuple(ws_deps))
+
+
+def _workspace_roots(ctx, repo: Path) -> list[Path]:
+    """The repo root when it has a manifest, else the topmost manifest above each
+    ``.rs`` file (``native/Cargo.toml``)."""
+    if (repo / "Cargo.toml").is_file():
+        return [repo]
+    folders = {Path(p).parent for p in _rust_paths(ctx)}
+    above = {folder: folder.parents for folder in folders}
+    has_manifest = {
+        folder: (repo / folder / "Cargo.toml").is_file()
+        for folder in folders.union(*above.values())
+    }
+    topmost = {
+        next((f for f in reversed((folder, *parents)) if has_manifest[f]), None)
+        for folder, parents in above.items()
+    }
+    return sorted(repo / folder for folder in topmost if folder is not None)
+
+
+def _rust_paths(ctx) -> Iterator[str]:
+    return (p for p in getattr(ctx, "path_set", None) or () if p.endswith(".rs"))
+
+
+def _workspace_table(data: dict) -> dict:
+    return data.get("workspace") or {}
+
+
+def _workspace_crates(root: Path, data: dict, repo: Path) -> Iterator[CargoCrate]:
+    """The package of the manifest at *root* and the members it lists."""
+    workspace = _workspace_table(data)
+    ws_deps = workspace.get("dependencies", {})
+    own_package = bool((data.get("package") or {}).get("name"))
+    if own_package:
+        yield _read_crate(data, data["package"]["name"], root, root, repo, ws_deps)
+    for member in _member_dirs(root, workspace):
+        if member == root and own_package:
+            continue
+        member_data = read_toml_or_none(member / "Cargo.toml") if member.is_dir() else None
+        name = ((member_data or {}).get("package") or {}).get("name")
+        if member_data and name and member.is_relative_to(repo):
+            yield _read_crate(member_data, name, member, root, repo, ws_deps)
+
+
+def _member_dirs(root: Path, workspace: dict) -> Iterator[Path]:
+    """The directories ``[workspace] members`` names, less those it excludes."""
+    members = workspace.get("members") or []
+    if not isinstance(members, list):
+        return
+    excluded = {
+        path for pattern in workspace.get("exclude", []) for path in _matches(root, pattern)
+    }
+    for pattern in members:
+        # A literal path is kept for a pattern that matches nothing.
+        for path in _matches(root, pattern) or _literal(root, pattern):
+            if path not in excluded:
+                yield path
+
+
+def _matches(root: Path, pattern: object) -> list[Path]:
+    if not isinstance(pattern, str):
+        return []
+    return [root] if pattern == "." else [p.resolve() for p in sorted(root.glob(pattern))]
+
+
+def _literal(root: Path, pattern: object) -> list[Path]:
+    return [(root / pattern).resolve()] if isinstance(pattern, str) else []
+
+
+def _relative(path: Path, repo: Path) -> str:
+    """*path* from *repo*, "" for the repo itself."""
+    rel = path.relative_to(repo).as_posix()
+    return "" if rel == "." else rel
+
+
+def _read_crate(
+    data: dict, name: object, folder: Path, workspace: Path, repo: Path, ws_deps: dict
+) -> CargoCrate:
+    """The crate whose manifest *data* sits in *folder*."""
+    rel = _relative(folder, repo)
+    lib = data.get("lib")
+    lib = lib if isinstance(lib, dict) else {}
+    tables = ("dependencies", "dev-dependencies", "build-dependencies")
+    dependencies = {k: v for table in tables for k, v in data.get(table, {}).items()}
+    bin_paths, root_paths = _parse_entry_targets(data, rel, repo)
+    return CargoCrate(
+        name=str(name),
+        src_dir=f"{rel}/src" if rel else "src",
+        dependencies=_parse_deps(dependencies, folder, repo, ws_deps=ws_deps),
+        is_proc_macro=bool(lib.get("proc-macro") or lib.get("proc_macro")),
+        bin_paths=bin_paths,
+        reachability_root_paths=root_paths,
+        lib_name=_lib_name(data),
+        lib_dir=_lib_dir(data, rel),
+        workspace=_relative(workspace, repo),
+    )
 
 
 def _discover_isolated_crates(
@@ -351,12 +399,11 @@ def _discover_isolated_crates(
     ``crates/core/main.rs``) can walk up to a manifest an existing crate was
     already read from; that manifest adds nothing and is skipped.
     """
-    path_set = getattr(ctx, "path_set", None) or ()
     probe = CargoWorkspaceIndex(crates=existing)
     read_dirs = {(repo / crate.src_dir).parent for crate in existing}
     manifest_dirs: set[Path] = set()
-    for path in path_set:
-        if not path.endswith(".rs") or probe.lookup_crate_for_file(path) is not None:
+    for path in _rust_paths(ctx):
+        if probe.lookup_crate_for_file(path) is not None:
             continue
         current = (repo / path).parent
         while True:
@@ -370,36 +417,13 @@ def _discover_isolated_crates(
 
     crates: list[CargoCrate] = []
     for manifest_dir in sorted(manifest_dirs):
-        try:
-            with open(manifest_dir / "Cargo.toml", "rb") as f:
-                data = tomllib.load(f)
-        except (OSError, tomllib.TOMLDecodeError):
+        data = read_toml_or_none(manifest_dir / "Cargo.toml")
+        if data is None or not manifest_dir.is_relative_to(repo):
             continue
-        try:
-            member_rel = manifest_dir.relative_to(repo).as_posix()
-        except ValueError:
+        rel = _relative(manifest_dir, repo)
+        if not any(_parse_entry_targets(data, rel, repo)):
             continue
-        if member_rel == ".":
-            member_rel = ""
-        bin_paths, root_paths = _parse_entry_targets(data, member_rel, repo)
-        if not bin_paths and not root_paths:
-            continue
-        pkg_name = (data.get("package") or {}).get("name") or member_rel or "isolated"
-        own_workspace = data.get("workspace") or {}
-        deps = _parse_deps(
-            {**data.get("dependencies", {}),
-             **data.get("dev-dependencies", {}),
-             **data.get("build-dependencies", {})},
-            manifest_dir,
-            repo,
-            ws_deps=own_workspace.get("dependencies", {}),
-        )
-        crates.append(CargoCrate(
-            name=str(pkg_name),
-            src_dir=f"{member_rel}/src" if member_rel else "src",
-            dependencies=deps,
-            bin_paths=bin_paths,
-            reachability_root_paths=root_paths,
-            lib_name=_lib_name(data),
-        ))
+        name = (data.get("package") or {}).get("name") or rel or "isolated"
+        ws_deps = _workspace_table(data).get("dependencies", {})
+        crates.append(_read_crate(data, name, manifest_dir, repo, repo, ws_deps))
     return crates

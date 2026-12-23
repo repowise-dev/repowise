@@ -462,20 +462,22 @@ class Index:
 
     def bounds(self, parameter: tuple[Any, ...]) -> tuple[Type, ...]:
         """What the type parameter is declared to derive from."""
-        owner = parameter[1]
-        if owner not in self._bounded:
+        _, owner, name = parameter
+        written = [
+            (bound.type, at)
+            for bounds, at in self._bounded.get(owner, ())
+            for bound in bounds
+            if bound.param == name
+        ]
+        if not written:
             return ()
 
-        def compute() -> tuple[tuple[str, Type], ...]:
-            return tuple(
-                (bound.param, self.resolve(bound.type, at))
-                for bounds, at in self._bounded[owner]
-                for bound in bounds
-            )
+        def compute() -> tuple[Type, ...]:
+            read = (self.resolve(ref, at) for ref, at in written)
+            return tuple(t for t in read if t is not None)
 
-        none: tuple[tuple[str, Type], ...] = ()
-        held = self._answers.get(("bounds", owner), compute, none)
-        return tuple(t for name, t in held if name == parameter[2] and t is not None)
+        # Each on its own: that of one may name another (``S: Service, F: Fn(S::Error)``).
+        return self._answers.get(("bounds", owner, name), compute, ())
 
     def ancestors(self, t: Type) -> Ancestors:
         """*t* and everything it derives from, its type arguments carried along."""

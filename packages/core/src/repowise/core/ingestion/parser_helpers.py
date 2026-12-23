@@ -1271,6 +1271,17 @@ def _apex_literal_type(node: Node, src: str) -> str | None:
     return _APEX_LITERAL_TYPES.get(node.type)
 
 
+def _innermost_by_line(symbol_ranges: list[tuple[int, int, str]]) -> list[str | None]:
+    """:func:`_find_enclosing_symbol` of every line, for a file that asks often."""
+    held: list[str | None] = [None] * (max((r[1] for r in symbol_ranges), default=0) + 1)
+    # The widest first, so that the narrower ones and then the first of two win.
+    for start, end, sym_id in sorted(
+        reversed(symbol_ranges), key=lambda r: r[1] - r[0], reverse=True
+    ):
+        held[start : end + 1] = [sym_id] * (end + 1 - start)
+    return held
+
+
 def _find_enclosing_symbol(
     line: int,
     symbol_ranges: list[tuple[int, int, str]],

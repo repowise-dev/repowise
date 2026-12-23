@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -94,7 +94,6 @@ from .call_receiver_typing import (
     ReceiverTypingMixin,
     _store_capped,
 )
-from .call_rust_paths import RustPathCallsMixin
 from .decorator_names import is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
@@ -102,7 +101,6 @@ from .lang_helpers.java_text_bodies import TextBody
 from .lang_helpers.python import is_local_definition
 from .language_data import (
     get_builtin_methods,
-    get_external_receiver_types,
     get_external_return_types,
 )
 from .languages.receiver_types import _is_java_array, external_type_name, holds_function
@@ -152,12 +150,11 @@ _IMPLICIT_RECEIVER_LANGUAGES = frozenset({"java", "cpp", "kotlin", "apex", "pasc
 # class method never means a member of that class, whatever the file declares.
 _BARE_CALL_SKIPS_MEMBERS_LANGUAGES = TS_JS_LANGUAGES
 
-# Go and Rust share the shape: a bare ``foo()`` inside a method never means a
-# member either (Go needs a receiver, Rust needs ``Self::`` or ``self.``), so a
-# top-level symbol of the name beats a same-named member. Unlike the JS/TS set,
-# this is top-level-*first*, not top-level-only: a name with no top-level hit
-# still falls back to the flat table, the only place that holds it.
-_BARE_CALL_TOP_LEVEL_FIRST_LANGUAGES = frozenset({"go", "rust"})
+# In Go a bare ``foo()`` inside a method never means a member either (it needs a
+# receiver), so a top-level symbol of the name beats a same-named member. Unlike the
+# JS/TS set, this is top-level-*first*, not top-level-only: a name with no top-level
+# hit still falls back to the flat table, the only place that holds it.
+_BARE_CALL_TOP_LEVEL_FIRST_LANGUAGES = frozenset({"go"})
 
 # Languages where a call the caller's own class cannot answer is looked for on
 # its ancestors, for an explicit ``self``/``this`` receiver and an implicit one.
@@ -186,17 +183,11 @@ _LEXICAL_BARE_NAME_LANGUAGES = frozenset({"elixir", "fsharp", "apex"})
 # match landing in one of these is a namesake, not the callee.
 _NOT_CALLED_BY_SHIPPED_CODE = frozenset({"test", "tooling", "docs_example"})
 
-# Languages whose imports name what they bring into scope, so only wildcard
-# imports may merge an imported file's names: ``use a::{B, C}`` binds B and C,
-# never the rest of ``a``. Rust is not lexical above: its receiver-less call
-# sites are mostly chained method calls, which repo-wide uniqueness still serves.
-_NAMED_IMPORT_SCOPE_LANGUAGES = _LEXICAL_BARE_NAME_LANGUAGES | {"rust"}
-
 # Languages whose module-alias binding always names a module, so a call through
 # it reaches only top-level declarations. C, C++ and Ruby are absent
 # because their "alias" is an included file's stem, which a call can only match
 # by coinciding with a variable's name.
-_MODULE_ONLY_ALIAS_LANGUAGES = TS_JS_LANGUAGES | {"dart", "go", "rust", "swift"}
+_MODULE_ONLY_ALIAS_LANGUAGES = TS_JS_LANGUAGES | {"dart", "go", "swift"}
 
 # The sentinel an import that binds a whole module's public names carries.
 _WILDCARD_IMPORTED_NAMES = ["*"]
@@ -258,12 +249,12 @@ _EXTENSION_KINDS = frozenset({"impl"})
 # Languages admitted to the full return-type chain lane; each is admitted
 # explicitly, once measured.
 PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES: frozenset[str] = frozenset(
-    {"apex", "cpp", "dart", "go", "java", "kotlin", "rust", "typescript"}
+    {"apex", "cpp", "dart", "go", "java", "kotlin", "typescript"}
 )
 
 # Chain languages that type the inner call by the identity of the type it
 # returns (``_returned_type_id``); the rest read its type name.
-_RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go", "kotlin", "rust"})
+_RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go", "kotlin"})
 
 # Chain lanes that need a file or import/re-export identity for the head type:
 # a repository-global simple type name is not a language binding.
@@ -400,7 +391,6 @@ class CallResolver(
     CppClassScopeMixin,
     CppConstructionMixin,
     JavaClassScopeMixin,
-    RustPathCallsMixin,
     ExternalCallsMixin,
 ):
     """Resolve raw CallSites to symbol-level edges.
@@ -539,9 +529,6 @@ class CallResolver(
         # Build variants (``f#cfg(unix)``, ``f#cfg(not(unix))``) are not chosen by
         # arguments: a call means every one, so an edge fans out to each.
         self._variant_siblings: dict[str, tuple[str, ...]] = {}
-        # The Rust members a name is indexed for under one id: the trait impls
-        # or enums of a file that each declare it (``_owned_member``).
-        self._owned_members: dict[str, tuple[str, ...]] = {}
         # C++ const and non-const twins, each id mapped to the other.
         self._const_twins: dict[str, str] = {}
         self._symbols_by_id = symbols_by_id(
@@ -616,7 +603,6 @@ class CallResolver(
         self._merged_import_methods: dict[str, dict[tuple[str, str], str]] = {}
 
         self._init_receiver_typing_caches()
-        self._repo_rebound_names: dict[str, frozenset[str]] = {}
         # {file: {(line, receiver, target): the call it is chained onto}}, and
         # the chain links being typed right now, which a cycle would revisit.
         self._chained_sites: dict[str, dict[tuple[int, str | None, str], CallReceiver]] = {}
@@ -1152,6 +1138,17 @@ class CallResolver(
             resolved.origin,
         )
 
+    def _function_body(self, resolved: ResolvedCall) -> ResolvedCall | None:
+        """An engine's hit, led from a free function's declaration to its body.
+
+        The body may be in another language (Rust's ``extern "C"``). A method's
+        declaration is a trait's or an interface's own and stays the callee.
+        """
+        callee = self._symbols_by_id.get(resolved.callee_id)
+        if callee is None or not callee.is_declaration or callee.parent_name is not None:
+            return resolved
+        return self._redirect_to_definition(resolved)
+
     def _published(self, file_path: str, name: str, *, top_level: bool = False) -> str | None:
         """The symbol *file_path* publishes under *name*, or None.
 
@@ -1208,11 +1205,11 @@ class CallResolver(
         Every language but the lexically-scoped ones can use its whole import
         set: a name reaching this tier arrived through some import, and which
         directive carried it is not knowable from the resolved file alone. For
-        a language in ``_NAMED_IMPORT_SCOPE_LANGUAGES`` it is knowable and it
+        a language in ``_LEXICAL_BARE_NAME_LANGUAGES`` it is knowable and it
         matters, so only imports that bind a whole module's public names count.
         """
         targets = self._import_targets.get(file_path, set())
-        if self._language_of(file_path) not in _NAMED_IMPORT_SCOPE_LANGUAGES:
+        if self._language_of(file_path) not in _LEXICAL_BARE_NAME_LANGUAGES:
             return targets
         parsed = self._parsed_files.get(file_path)
         if parsed is None:
@@ -1283,9 +1280,10 @@ class CallResolver(
                 answered = engine.edges(file_path, call)
                 hits = tuple(
                     hit
-                    for hit in answered
+                    for hit in map(self._function_body, answered)
                     # One definition of a shared id may run the other: no recursion.
-                    if hit.callee_id != hit.caller_id or hit.callee_id not in self._shared_ids
+                    if hit is not None
+                    and (hit.callee_id != hit.caller_id or hit.callee_id not in self._shared_ids)
                 )
                 why = engine.undecided(file_path, call)
                 if answered and not hits:
@@ -1310,20 +1308,24 @@ class CallResolver(
                     name = renamed.get(name, name)
                 undecided.add(name, call.caller_symbol_id or "", call.line, why)
             for resolved in hits:
-                # Properties of the call syntax, not of whoever answered it.
-                syntax = (call.edge_type, call.spawned, call.supplied_props)
-                if syntax != (resolved.edge_type, resolved.spawned, resolved.supplied_props):
-                    resolved = replace(
-                        resolved, edge_type=syntax[0], spawned=syntax[1], supplied_props=syntax[2]
-                    )
-                results.extend(
-                    resolved
-                    if variant == resolved.callee_id
-                    else replace(resolved, callee_id=variant)
-                    for variant in self._build_variants(resolved, call)
-                )
+                results.extend(self._built_edges(resolved, call))
 
         return results
+
+    def _built_edges(self, resolved: ResolvedCall, call: CallSite) -> Iterator[ResolvedCall]:
+        """*resolved* as written at *call*, once per build variant of its callee."""
+        # Properties of the call syntax, not of whoever answered it.
+        carried = (call.edge_type, call.spawned, call.supplied_props)
+        if carried != (resolved.edge_type, resolved.spawned, resolved.supplied_props):
+            resolved = replace(
+                resolved,
+                edge_type=call.edge_type,
+                spawned=call.spawned,
+                supplied_props=call.supplied_props,
+            )
+        for variant in self._build_variants(resolved, call):
+            same = variant == resolved.callee_id
+            yield resolved if same else replace(resolved, callee_id=variant)
 
     def _renamed_imports(self, file_path: str) -> dict[str, str]:
         """``{name in this file: name of the declaration}`` of what it imports renamed."""
@@ -1347,9 +1349,6 @@ class CallResolver(
         if settled is not None:
             guessed = settled.origin in GUESSED_ORIGINS
             return settled, Undecided("guess", (settled.callee_id,)) if guessed else None
-        owners = self._owned_members.get(found.callee_id) if found else None
-        if owners:
-            return None, Undecided("overload", tuple(sorted(owners)), closed=True)
         return None, Undecided("unresolved")
 
     def _settle_callee(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
@@ -1660,7 +1659,7 @@ class CallResolver(
                 )
                 if extension is not None:
                     return True, extension
-        if language in ("dart", "kotlin", "rust"):
+        if language in ("dart", "kotlin"):
             # A type name read in the caller's file is not evidence, and an
             # inherited method or an extension is not a refusal: the bare name
             # keeps the site where the language allows one.
@@ -1901,7 +1900,7 @@ class CallResolver(
         as its own site on the chain's first line, so the hop below `inner` is
         that site's receiver. The nearest such site left of `call` is taken.
         """
-        if language not in ("apex", "cpp", "dart", "go", "java", "kotlin", "rust"):
+        if language not in ("apex", "cpp", "dart", "go", "java", "kotlin"):
             return None
         matches = self._chained_sites_for(file_path).get(
             (call.line, inner.receiver_name, inner.target_name)
@@ -2144,16 +2143,8 @@ class CallResolver(
         # ``_file_symbols`` is flat and holds class members, but a JS/TS bare
         # call can only name a top-level binding: a same-named method must not
         # shadow an import (or hide a top-level function declared before it).
-        # Go and Rust share the member rule but keep the flat table as a
-        # fallback for names no top-level symbol claims.
-        if language == "rust":
-            item = self._rust_block_call(file_path, call, caller_id)
-            if item is not None:
-                return True, (
-                    None
-                    if item == caller_id and not self._is_bare_recursion(file_path, call, caller_id)
-                    else ResolvedCall(caller_id, item, 0.95, call.line, "same_file")
-                )
+        # Go shares the member rule but keeps the flat table as a fallback for
+        # names no top-level symbol claims.
         if language in _BARE_CALL_SKIPS_MEMBERS_LANGUAGES or (
             language in _BARE_CALL_TOP_LEVEL_FIRST_LANGUAGES
             and call.target_name in self._file_top_level.get(file_path, {})
@@ -2177,25 +2168,8 @@ class CallResolver(
             return True, ResolvedCall(caller_id, own, 0.95, call.line, "enclosing_class")
         if callee_id != caller_id or self._bare_name_reaches_caller(file_path, call, own):
             return True, ResolvedCall(caller_id, callee_id, 0.95, call.line, "same_file")
-        # A method no bare name reaches here (Go, Rust) is not this call's target.
+        # A method no bare name reaches here (Go) is not this call's target.
         return False, None
-
-    def _rust_block_call(self, file_path: str, call: CallSite, caller_id: str) -> str | None:
-        """The inline block item a Rust call written bare names, else None.
-
-        Written bare on its line: a chained ``a().f()`` reaches here without
-        its receiver.
-        """
-        if call.receiver_name or call.scope_name:
-            return None
-        item = self._rust_block_item(file_path, call.line, call.target_name)
-        if (
-            item is None
-            or item in self._non_callable_ids
-            or not _called_bare_on_line(self._lines_of(file_path), call)
-        ):
-            return None
-        return item
 
     def _bare_name_reaches_caller(self, file_path: str, call: CallSite, own: str | None) -> bool:
         """Is a bare call the flat index answers with its own caller recursion?
@@ -2744,13 +2718,12 @@ class CallResolver(
     def _unindexed_callee_named(self, file_path: str, method_name: str) -> bool:
         """Whether a method ``_global_symbols`` leaves out can be the callee.
 
-        A Go interface method spec, a Rust trait's required method and a C++
-        pure virtual are what an interface-typed receiver (``x: &dyn Trait``)
-        binds to. A C++ declaration nothing defines is not, so only pure
-        virtual names are admitted there.
+        A Go interface method spec and a C++ pure virtual are what an
+        interface-typed receiver binds to. A C++ declaration nothing defines is
+        not, so only pure virtual names are admitted there.
         """
         language = self._language_of(file_path)
-        if language in ("go", "rust"):
+        if language == "go":
             return method_name in self._method_names()
         return language == "cpp" and method_name in self._pure_virtual_names()
 
@@ -2835,7 +2808,8 @@ class CallResolver(
 
         The receiver is a crate name, the target is a symbol in that crate's lib.rs.
         """
-        crate_src = self._get_rust_crate_src().get(call.receiver_name)
+        index = self._get_cargo_index()
+        crate_src = index.lookup(call.receiver_name) if index and call.receiver_name else None
         if not crate_src:
             return None
         for root_file in ("lib.rs", "main.rs"):
@@ -2868,8 +2842,6 @@ class CallResolver(
             return True, ResolvedCall(caller_id, sym_id, 0.93, call.line, "receiver_same_file")
         if tier == "import":
             return True, ResolvedCall(caller_id, sym_id, 0.88, call.line, "receiver_import")
-        if self._answers_for_a_foreign_type(file_path, receiver_name):
-            return True, None
         return True, ResolvedCall(caller_id, sym_id, 0.75, call.line, "receiver_global")
 
     def _self_scope_call(
@@ -3027,49 +2999,6 @@ class CallResolver(
         self._declared_types[name] = found
         return found
 
-    def _answers_for_a_foreign_type(self, file_path: str, receiver_name: str) -> bool:
-        """Is the repo-wide tier about to answer a call on a type we do not own?
-
-        Asked only of the ``global`` tier, which answers whenever the
-        repository declares one type of that name with the method. A
-        repository that writes ``impl Trait for Vec<Entity>`` declares a
-        ``Vec::new``, and without this every ``Vec::new()`` in the tree would
-        bind to it. The narrower tiers are grounded in the caller's own file or
-        its imports and are left alone.
-        """
-        if receiver_name not in get_external_receiver_types(self._language_of(file_path) or ""):
-            return False
-        return receiver_name not in self._names_rebound_from_a_repo_package(file_path)
-
-    def _names_rebound_from_a_repo_package(self, file_path: str) -> frozenset[str]:
-        """Names this file imports from one of the repository's own packages.
-
-        A file writing ``use my_crate::collections::HashMap`` means its own
-        ``HashMap``, so the refusal above must not fire; only the import list
-        separates that from ``use std::collections::HashMap``.
-
-        Read off the raw import statements because a rust import resolves to no
-        repository file, so ``_import_names`` cannot answer. A language with
-        ``external_receiver_types`` but no workspace index would refuse where
-        it should exempt.
-        """
-        cached = self._repo_rebound_names.get(file_path)
-        if cached is not None:
-            return cached
-
-        packages = self._get_rust_crate_src()  # keys are already `-`-normalised
-        found: set[str] = set()
-        parsed = self._parsed_files.get(file_path)
-        for imp in parsed.imports if parsed and packages else ():
-            head = imp.module_path.split("::")[0].replace("-", "_")
-            if head in packages:
-                found.update(n for n in (imp.local_names or ()) if n)
-
-        names = frozenset(found)
-        _store_capped(self._repo_rebound_names, file_path, names, _SOURCE_CACHE_FILES)
-        return names
-
-
 def _index_bare_name(
     sym: Symbol, index_id: str, file_syms: dict[str, str], top_level: dict[str, str]
 ) -> None:
@@ -3167,33 +3096,6 @@ _C_DEFINE_LINE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)", re.MULT
 # An all-caps macro around a call (``FMT_POSIX_CALL(dup(fd))``) may rewrite it,
 # typically into ``::dup``.
 _MACRO_OPENING = re.compile(r"\b[A-Z][A-Z0-9_]+\s*\([^()]*$")
-
-
-def _called_bare_on_line(lines: list[str], call: CallSite) -> bool:
-    """Does *call*'s line call its name with no receiver or path before it?
-
-    Char literals, strings and a trailing ``//`` comment are blanked first; a turbofish
-    (``bar::<Vec<u8>>()``) still reads as a call.
-    """
-    if not 0 < call.line <= len(lines):
-        return False
-    text = lines[call.line - 1]
-    for pattern, blank in (
-        (_CHAR_LITERAL, "' '"),
-        (_STRING_LITERAL, '""'),
-        (_RUST_LINE_COMMENT, ""),
-    ):
-        text = pattern.sub(blank, text)
-    called = re.compile(rf"\b{re.escape(call.target_name)}\b\s*(?:::\s*<|\()")
-    return any(
-        not text[: m.start()].rstrip().endswith((".", "::", "->")) for m in called.finditer(text)
-    )
-
-
-_STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"')
-_RUST_LINE_COMMENT = re.compile(r"//.*$")
-# A char literal, blanked first: ``'"'`` would otherwise open a string.
-_CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\])'")
 
 
 def _unqualified(before: str) -> bool:
