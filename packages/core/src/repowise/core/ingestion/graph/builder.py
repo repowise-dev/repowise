@@ -752,7 +752,7 @@ class GraphBuilder(
         # Go has no `implements` keyword; connect concrete types to the
         # interfaces their method set satisfies so interfaces reached only
         # through implementors are not flagged as dead exports.
-        if scope_set is None:
+        if run_global:
             self._resolve_go_interface_satisfaction(progress=progress)
 
         # --- Phase 3: Resolve symbol-level calls ---

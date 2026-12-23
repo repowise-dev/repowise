@@ -212,7 +212,7 @@ class ScopedBuildMixin:
     def _clear_global_pass_edges(self: _ScopedGraphHost) -> None:
         """Drop seeded edges the whole-graph passes of a refreshing patch re-derive.
 
-        Registration and override-dispatch edges are rebuilt by
+        Registration, override-dispatch and Go interface edges are rebuilt by
         :meth:`build`; framework and dynamic-hint edges by the synthetic edge
         passes that run after it. Removing them first leaves those passes the
         same graph a full build gives them. ``co_changes`` edges are set aside
@@ -229,7 +229,7 @@ class ScopedBuildMixin:
                 stashed.append((source, target, dict(data)))
                 stale.append((source, target))
             elif (
-                edge_type == "dispatches_to"
+                edge_type in {"dispatches_to", "method_implements"}
                 or edge_type in _FRAMEWORK_EDGE_TYPES
                 or is_dynamic_edge(edge_type)
                 or data.get("hint_source") == REGISTRATION_HINT
