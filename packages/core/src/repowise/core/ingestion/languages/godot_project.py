@@ -7,7 +7,7 @@ is known in its own project alone: one repo can hold many, and several declare a
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import NamedTuple
 
 from ..models import ParsedFile, Symbol
@@ -36,6 +36,15 @@ def script_symbol_id(parsed: ParsedFile) -> str:
     return symbol.id if symbol is not None else module_symbol_id(parsed.file_info.path)
 
 
+def project_folder_of(paths: Iterable[str]) -> Callable[[str], str]:
+    """Gives the project folder around a path, the repo's where no ``project.godot`` is."""
+    folders = sorted(
+        (path[: -len(_MANIFEST)] for path in paths if _is_manifest(path)),
+        key=lambda folder: (-len(folder), folder),
+    )
+    return lambda path: next((folder for folder in folders if path.startswith(folder)), "")
+
+
 class _Named(NamedTuple):
     #: By project folder and name, None where several scripts have it.
     scripts: dict[tuple[str, str], str | None]
@@ -47,17 +56,10 @@ class GodotProjects:
 
     def __init__(self, parsed_files: Mapping[str, ParsedFile]) -> None:
         self._files = parsed_files
-        self._folders = sorted(
-            (path[: -len(_MANIFEST)] for path in parsed_files if _is_manifest(path)),
-            key=lambda folder: (-len(folder), folder),
-        )
+        self._folder = project_folder_of(parsed_files)
         self._classes = self._collect_classes()
         self._autoloads = self._collect_autoloads()
         self._resources: dict[str, dict[str, str]] = {}
-
-    def _folder(self, path: str) -> str:
-        """The project folder around *path*, the repo's where no ``project.godot`` is."""
-        return next((folder for folder in self._folders if path.startswith(folder)), "")
 
     def _collect_classes(self) -> _Named:
         found: dict[tuple[str, str], str | None] = {}

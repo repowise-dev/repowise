@@ -18,6 +18,7 @@ from ..contract_methods import is_contract_method
 from ..decorator_rules import _declared_deliberately_unused, _is_framework_registered
 from ..entry_shape import _JS_FAMILY
 from ..finding_helpers import _symbol_span
+from ..godot_scripts import run_by_engine
 from ..models import DeadCodeFindingData, DeadCodeKind
 from ..risk_factors import path_risk_factors
 from ..symbol_rules import (
@@ -183,6 +184,8 @@ class UnusedInternalPass:
             node_data.get("language", "unknown"),
             modifiers=node_data.get("modifiers"),
         ) or _is_implicit_cpp_callee(node_data, sym_name):
+            return False
+        if run_by_engine(sym_name, self.ctx._parsed_files.get(node_data.get("file_path"))):
             return False
         if self.ctx._name_matches_dynamic(sym_name, dynamic_patterns):
             return False
