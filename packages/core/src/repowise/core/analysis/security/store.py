@@ -114,6 +114,7 @@ class SecurityScanner:
                         "commit_at": commit_at,
                         "detected_at": now,
                     },
+                    execution_options={"repository_id": self._repo_id},
                 )
                 inserted += max(result.rowcount or 0, 0)
             except Exception:
@@ -165,6 +166,7 @@ class SecurityScanner:
                         "AND COALESCE(commit_sha, '') = ''"
                     ),
                     params,
+                    execution_options={"repository_id": self._repo_id},
                 )
 
             now = datetime.now(UTC)
@@ -218,6 +220,7 @@ class SecurityScanner:
                         ":commit_sha, :commit_at, :detected_at)" + conflict_suffix
                     ),
                     deduped,
+                    execution_options={"repository_id": self._repo_id},
                 )
             from repowise.core.persistence.crud.repository import stamp_analysis_ran
 
