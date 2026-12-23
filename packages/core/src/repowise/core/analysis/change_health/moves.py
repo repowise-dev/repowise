@@ -19,8 +19,14 @@ from itertools import pairwise
 from types import MappingProxyType
 
 from ...ingestion.models import Symbol
-from ..health.duplication.limits import DuplicationLimits
-from ..symbol_body import BodyRow, body_digest, body_parts, file_body_rows, rows_between
+from ..symbol_body import (
+    BodyRow,
+    body_digest,
+    body_parts,
+    crowded_long_lines,
+    file_body_rows,
+    rows_between,
+)
 from .analyzer import language_of
 
 #: ``(path, symbol name)``.
@@ -107,10 +113,8 @@ class MoveMap:
 def symbol_bodies(path: str, raw: bytes, symbols: Iterable[Symbol]) -> list[SymbolBody]:
     """The normalized body of each named symbol in *path*, read from its *raw* bytes.
 
-    Line-bounded: symbols that start on one over-long line (a minified or
-    generated bundle) have no body. Each of them would take the token rows of
-    the whole line, so thousands of symbols would hold thousands of copies of
-    it. The other symbols of the file keep theirs.
+    Symbols that share one over-long line have no body (:func:`crowded_long_lines`).
+    The other symbols of the file keep theirs.
     """
     language = language_of(path)
     rows = file_body_rows(language, raw, path) if language else []
@@ -118,7 +122,7 @@ def symbol_bodies(path: str, raw: bytes, symbols: Iterable[Symbol]) -> list[Symb
         return []
     starts = [row[0] for row in rows]
     named = [symbol for symbol in symbols if is_body_symbol(symbol)]
-    shared = _crowded_long_lines(raw, named)
+    shared = crowded_long_lines(raw, (symbol.start_line for symbol in named))
     out: list[SymbolBody] = []
     for symbol in named:
         if symbol.start_line in shared:
@@ -127,17 +131,6 @@ def symbol_bodies(path: str, raw: bytes, symbols: Iterable[Symbol]) -> list[Symb
         if span:
             out.append(_body(symbol, path, raw, span))
     return out
-
-
-def _crowded_long_lines(raw: bytes, symbols: Sequence[Symbol]) -> frozenset[int]:
-    """Lines longer than the minified-line limit on which more than one of *symbols* starts."""
-    counts = Counter(symbol.start_line for symbol in symbols)
-    crowded = {line for line, count in counts.items() if count > 1}
-    if not crowded:
-        return frozenset()
-    limit = DuplicationLimits().minified_max_line_bytes
-    lines = raw.split(b"\n")
-    return frozenset(line for line in crowded if 0 < line <= len(lines) and len(lines[line - 1]) > limit)
 
 
 def is_body_symbol(symbol: Symbol) -> bool:

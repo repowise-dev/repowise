@@ -912,7 +912,7 @@ def _repeated_guards(
             # A guarded fill tests two values (``a == null && b != null``).
             repeats += _child_points(child, lmap, points) if in_run else 0
             in_run = True
-        elif child.type in breaks or _child_points(child, lmap, points) > 0:
+        elif in_run and (child.type in breaks or _child_points(child, lmap, points) > 0):
             in_run = False
     return repeats
 
