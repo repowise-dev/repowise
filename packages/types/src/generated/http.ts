@@ -6772,6 +6772,7 @@ export interface WorkspaceGraphEdge {
 export interface WorkspaceGraphEvidence {
   state: "measured" | "partial" | "insufficient";
   determined: boolean;
+  scored?: boolean;
   summary?: string;
   reasons?: WorkspaceEvidenceReason[];
   services?: number;

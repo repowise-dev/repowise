@@ -231,7 +231,7 @@ does with it:
 
 | Output | `insufficient` | `partial` |
 |--------|----------------|-----------|
-| Architecture metrics | Score, propagation cost, core size and cycle count are `None`, core members and roles empty; type `undetermined` | Figures computed, reasons attached |
+| Architecture metrics | Score, propagation cost, core size and cycle count are `None`, core members and roles empty; type `undetermined` | No score (`evidence.scored: false`). The other figures are computed, reasons attached |
 | Conformance, `workspace check` | `cycles_determined: false`; "dependency cycles not determined", exit 0 | "no dependency cycles among the edges detected (partial evidence)" |
 | Blast radius | `evidence` attached | `evidence` attached |
 | MCP `get_architecture`, `get_blast_radius`, `get_conformance`, REST | Carry the same `evidence` block | Same |

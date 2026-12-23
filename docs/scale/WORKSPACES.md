@@ -452,7 +452,7 @@ Architecture metrics give one read of the whole system: how coupled it is, where
   - **Shared**: many services depend on it, it depends on few.
   - **Control**: it depends on many, few depend on it.
   - **Peripheral**: lightly coupled both ways.
-- **Architecture score**: a 1-10 roll-up from propagation cost, core ratio, cycle count and rule violation count. Higher is better.
+- **Architecture score**: a 1-10 roll-up from propagation cost, core ratio, cycle count and rule violation count. Higher is better. It is given only when the evidence is `measured`: every repo that was read has a service, and every service takes part in a detected runtime dependency. On partial evidence the other figures stay, with the reasons, and the score is left out: a dependency that was not seen would lower it.
 
 ### Using it
 

@@ -434,7 +434,11 @@ def compute_architecture_metrics(
     # The true count, not the reporting cap: a workspace with 500 cycles must
     # not score the same as one with 50.
     _, cycle_count, cycle_count_capped = detect_cycles(graph)
-    score = architecture_score(propagation_cost, core_ratio, cycle_count, conformance_violations)
+    score = (
+        architecture_score(propagation_cost, core_ratio, cycle_count, conformance_violations)
+        if evidence.scored
+        else None
+    )
     architecture_type = (
         ARCH_CORE_PERIPHERY if core_ratio >= CORE_PERIPHERY_MIN_RATIO else ARCH_HIERARCHICAL
     )

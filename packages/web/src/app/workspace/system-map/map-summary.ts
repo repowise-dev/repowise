@@ -91,7 +91,7 @@ export function mapRibbon(
     },
     {
       label: t("ribbon.score"),
-      // Null when the graph's evidence is insufficient; the notice above the map says why.
+      // Null unless the graph's evidence is measured; the notice above the map says why.
       value: architecture?.score != null ? architecture.score.toFixed(1) : "–",
       sub:
         architecture?.propagation_cost_pct != null

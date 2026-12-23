@@ -36,7 +36,7 @@ async def get_architecture() -> dict[str, Any]:
     Workspace-only. Reports propagation cost (the share of other services the
     average service can reach transitively), the largest cyclic core, the
     core-periphery role breakdown, and a deterministic 1-10 architecture score
-    (higher = lower coupling, smaller core). Call to gauge overall system
+    (higher = lower coupling, smaller core; null on partial evidence). Call to gauge overall system
     structure before a cross-service refactor, or to compare against a prior
     snapshot. Structural edges only; co-change is excluded.
     """
@@ -109,7 +109,7 @@ def _summary(metrics: dict[str, Any], evidence: dict[str, Any]) -> str:
     """One sentence, which says "not determined" rather than score an unseen graph."""
     from repowise.core.workspace.cycles import cycle_total
 
-    if metrics.get("score") is None:
+    if evidence.get("determined") is False:
         return (
             f"Architecture not determined for {metrics.get('node_count', 0)} service(s): "
             f"{evidence.get('summary') or 'no dependency between services was detected'}. "
@@ -122,13 +122,14 @@ def _summary(metrics: dict[str, Any], evidence: dict[str, Any]) -> str:
         )
     else:
         core_phrase = "no cyclic core (acyclic structure)"
+    score = metrics.get("score")
     summary = (
-        f"Architecture score {metrics['score']}/10 "
-        f"({metrics.get('architecture_type', 'hierarchical')}): propagation cost "
+        ("Architecture not scored " if score is None else f"Architecture score {score}/10 ")
+        + f"({metrics.get('architecture_type', 'hierarchical')}): propagation cost "
         f"{metrics.get('propagation_cost_pct', 0)}%, {core_phrase}, "
         f"{cycle_total(metrics.get('cycle_count') or 0, bool(metrics.get('cycle_count_capped')))}"
         " dependency cycle(s)."
     )
     if evidence.get("state") == "partial":
-        summary += f" Partial evidence: {evidence.get('summary')}."
+        summary += f" No score is given on partial evidence: {evidence.get('summary')}."
     return summary

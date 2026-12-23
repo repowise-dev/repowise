@@ -65,7 +65,7 @@ def _architecture(ctx: WorkspaceReportContext, graph: Any) -> dict[str, Any]:
         graph, conformance_violations=len(violations), generated_at=graph.generated_at
     )
     data = metrics.to_dict()
-    if metrics.score is None:
+    if metrics.evidence is not None and not metrics.evidence.determined:
         return check(
             "architecture",
             reason=f"not determined: {ctx.evidence().summary}",
@@ -95,7 +95,8 @@ def _architecture(ctx: WorkspaceReportContext, graph: Any) -> dict[str, Any]:
         details.append(f"{metrics.conformance_violations} declared-rule violation(s)")
     return check(
         "architecture",
-        reason=f"{metrics.architecture_type}, scored {metrics.score:g} of 10"
+        reason=metrics.architecture_type
+        + (", not scored" if metrics.score is None else f", scored {metrics.score:g} of 10")
         + evidence_note(ctx.evidence()),
         score=metrics.score,
         details=details,

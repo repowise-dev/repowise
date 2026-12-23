@@ -283,13 +283,26 @@ def test_cochange_alone_is_not_evidence_of_structure():
     _assert_undetermined(m, "no_cross_service_edges")
 
 
-def test_build_references_only_are_scored_as_partial():
+def test_build_references_only_are_partial_and_get_no_score():
     m = compute_architecture_metrics(
         _graph(["A", "B", "C"], [_edge("A", "B", kind="package"), _edge("B", "C", kind="package")])
     )
-    assert m.score is not None
+    assert m.score is None
     assert m.evidence.state == "partial"
+    assert m.to_dict()["evidence"]["scored"] is False
     assert [r.code for r in m.evidence.reasons] == ["build_edges_only"]
+
+
+def test_an_unlinked_service_hides_the_score_and_keeps_cycles_and_roles():
+    linked = [_edge("A", "B"), _edge("B", "A")]
+    seen = compute_architecture_metrics(_graph(["A", "B"], linked))
+    m = compute_architecture_metrics(_graph(["A", "B", "alone"], linked))
+    assert seen.score is not None and seen.evidence.scored
+    assert m.score is None and not m.evidence.scored
+    assert (m.cycle_count, m.core_members) == (1, ["A", "B"])
+    assert m.propagation_cost is not None
+    assert m.architecture_type == ARCH_CORE_PERIPHERY
+    assert {r.id: r.role for r in m.roles}["A"] == ROLE_CORE
 
 
 def test_a_connected_graph_is_measured():

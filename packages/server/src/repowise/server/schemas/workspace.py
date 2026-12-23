@@ -517,6 +517,7 @@ class WorkspaceGraphEvidence(BaseModel):
 
     state: Literal["measured", "partial", "insufficient"]
     determined: bool
+    scored: bool = False
     summary: str = ""
     reasons: list[WorkspaceEvidenceReason] = []
     services: int = 0

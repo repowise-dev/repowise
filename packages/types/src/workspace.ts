@@ -409,6 +409,8 @@ export interface GraphEvidenceReason {
 export interface GraphEvidence {
   state: "measured" | "partial" | "insufficient";
   determined: boolean;
+  /** Whether one architecture score is given: only when the evidence is measured. */
+  scored?: boolean;
   /** The reasons as one sentence; empty when measured. */
   summary: string;
   reasons: GraphEvidenceReason[];
@@ -717,7 +719,8 @@ export interface NodeArchitectureRole {
 
 /**
  * The whole-workspace architecture-complexity metrics. Every measured figure
- * is `null` when `evidence` is insufficient: nothing seen is not a 10/10.
+ * is `null` when `evidence` is insufficient: nothing seen is not a 10/10. The
+ * `score` alone is also `null` when it is partial.
  */
 export interface ArchitectureMetrics {
   node_count: number;

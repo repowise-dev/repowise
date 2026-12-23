@@ -10,7 +10,8 @@ diagnostics, MCP and REST all say the same thing about the same artifact:
   edge joins any two. Scores, cycle verdicts and impact sets are not determined.
 * ``partial``: edges exist, but part of the estate is out of sight (only build
   references, services with no detected dependency, repos that yielded no
-  contracts). Figures are computed and carry the reasons beside them.
+  contracts). Cycles, roles and coupling are computed and carry the reasons
+  beside them. No single score is given: a call nobody saw would lower it.
 * ``measured``: every service takes part in a runtime dependency.
 
 Pure and I/O-free. Each rule is one entry in :data:`_RULES`, so a new kind of
@@ -65,8 +66,13 @@ class GraphEvidence:
 
     @property
     def determined(self) -> bool:
-        """False when a score, cycle verdict or impact set would be vacuous."""
+        """False when a cycle verdict, a role or an impact set would be vacuous."""
         return self.state != EVIDENCE_INSUFFICIENT
+
+    @property
+    def scored(self) -> bool:
+        """Whether one score may stand for the whole system: only when all of it was seen."""
+        return self.state == EVIDENCE_MEASURED
 
     @property
     def summary(self) -> str:
@@ -77,6 +83,7 @@ class GraphEvidence:
         return {
             "state": self.state,
             "determined": self.determined,
+            "scored": self.scored,
             "summary": self.summary,
             "reasons": [r.to_dict() for r in self.reasons],
             "services": self.services,

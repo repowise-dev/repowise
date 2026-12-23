@@ -1386,6 +1386,23 @@ class TestWorkspaceMetrics:
             root,
         )
 
+    def test_metrics_on_partial_evidence_show_cycles_and_no_score(self, runner, tmp_path):
+        from repowise.core.workspace.system_graph import (
+            SystemNode,
+            load_system_graph,
+            save_system_graph,
+        )
+
+        self._write(tmp_path, [("frontend", "db"), ("db", "frontend")], [])
+        graph = load_system_graph(tmp_path)
+        graph.nodes.append(SystemNode(id="alone", repo="alone", service_path=None, name="alone"))
+        save_system_graph(graph, tmp_path)
+        result = runner.invoke(cli, ["workspace", "metrics", str(tmp_path)])
+        assert result.exit_code == 0, result.output
+        assert "not scored" in result.output and "/ 10" not in result.output
+        assert "Dependency cycles" in result.output
+        assert "Service roles" in result.output
+
     def test_metrics_table_reports_core_and_violations(self, runner, tmp_path):
         self._write(
             tmp_path,

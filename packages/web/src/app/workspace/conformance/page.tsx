@@ -68,7 +68,7 @@ export default async function ConformancePage() {
   const cycles = report?.cycles ?? [];
   // Null when the graph's evidence is insufficient: a count of zero over a
   // graph with no edges would read as "no cycles", which nothing measured.
-  const undetermined = metrics != null && metrics.score === null;
+  const undetermined = metrics?.evidence?.determined === false;
   const cycleCount = metrics?.cycle_count ?? cycles.length;
   // The enumeration budget stopped the count, so it is a floor, not a total.
   const cycleCountCapped = metrics?.cycle_count_capped === true;
@@ -145,7 +145,8 @@ export default async function ConformancePage() {
           <p>{t("ledeNotDetermined", { reason: metrics?.evidence?.summary ?? "" })}</p>
         ) : metrics ? (
           <p>
-            {t("ledeSentence", {
+            {t(metrics.score === null ? "ledeNotScored" : "ledeSentence", {
+              reason: metrics.evidence?.summary ?? "",
               pct: fixed(metrics.propagation_cost_pct, 1),
               links: formatNumber(metrics.structural_edge_count),
               services: formatNumber(metrics.node_count),

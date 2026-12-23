@@ -163,7 +163,10 @@ export function DsmMatrixView({ matrix, metrics, onSelectCell }: DsmMatrixViewPr
         )}
         {metrics && metrics.score === null && (
           <span title={metrics.evidence?.summary ?? "Too little evidence to score"}>
-            score <strong style={{ color: "var(--color-text-secondary)" }}>not determined</strong>
+            score{" "}
+            <strong style={{ color: "var(--color-text-secondary)" }}>
+              {metrics.evidence?.state === "partial" ? "not given" : "not determined"}
+            </strong>
           </span>
         )}
         {metrics && metrics.score !== null && (
