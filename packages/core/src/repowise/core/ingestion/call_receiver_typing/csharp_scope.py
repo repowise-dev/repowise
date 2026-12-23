@@ -292,7 +292,7 @@ class CSharpScopes:
         """The engine that answers every C# call (``_LanguageCallStrategies.engine``)."""
         return TypeEngine(
             CSharp(self._csharp_file_scope, self._csharp_home, self._csharp_homes_seen_from),
-            library_header("csharp", "cs"),
+            library_header("csharp", "csharp.cs"),
             (
                 (path, parsed.flow)
                 for path, parsed in self._parsed_files.items()

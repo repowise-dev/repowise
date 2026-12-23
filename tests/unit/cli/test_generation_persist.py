@@ -145,6 +145,25 @@ async def test_sink_failure_never_breaks_generation(repo_dir, monkeypatch):
     assert "delta" in stored
 
 
+@pytest.mark.parametrize("unsaved", (0, 2))
+async def test_pages_that_were_not_saved_are_counted_in_a_notice(repo_dir, monkeypatch, unsaved):
+    async def fake_run_generation(*, on_page_ready=None, **_kw):
+        for page in [*(object() for _ in range(unsaved)), _page("delta")]:
+            on_page_ready(page)
+        return [_page("delta")]
+
+    monkeypatch.setattr("repowise.core.pipeline.run_generation", fake_run_generation)
+    messages: list[tuple[str, str]] = []
+    progress = SimpleNamespace(on_message=lambda level, text: messages.append((level, text)))
+
+    await run_generation_with_persistence(
+        repo_path=repo_dir, repo_name=repo_dir.name, progress=progress
+    )
+
+    assert [level for level, _ in messages] == ["notice"] * bool(unsaved)
+    assert all(text.startswith("2 generated page(s) were not saved") for _, text in messages)
+
+
 async def test_batched_flush_stores_every_page_and_times_the_drain(repo_dir, monkeypatch):
     """Pages queued faster than they are written go out in batches, none lost,
     and the drain after generation is recorded in the run's phase table."""

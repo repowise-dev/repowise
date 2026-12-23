@@ -222,7 +222,7 @@ namespaces = true
 # .NET reference-assembly type names, written by scripts/gen_dotnet_type_catalog.py.
 "repowise.core.ingestion.resolvers.dotnet" = ["_data/types.json.gz"]
 # Declarations of common library types, read by the type engine.
-"repowise.core.ingestion.type_engine" = ["stubs/*"]
+"repowise.core.ingestion.type_engine" = ["stubs/*", "stubs/*/*"]
 
 # ---------------------------------------------------------------------------
 # uv workspace (kept for local development)
@@ -265,7 +265,12 @@ line-length = 100
 # Language sample fixtures are analyzer *inputs*, not code we run. Several are
 # deliberately malformed (undefined names, unclosed file handles) because that is
 # exactly the finding the test asserts on. Linting them would fail forever.
-extend-exclude = ["tests/fixtures/lang_samples", "tests/fixtures/refactoring_corpus"]
+extend-exclude = [
+    "tests/fixtures/lang_samples",
+    "tests/fixtures/refactoring_corpus",
+    # Declarations the type engine reads, with special forms no module defines.
+    "packages/core/src/repowise/core/ingestion/type_engine/stubs",
+]
 
 [tool.ruff.lint]
 select = [

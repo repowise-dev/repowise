@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.lang_helpers.jvm_header import jvm_module_name
 from repowise.core.ingestion.source_mask import drop_jvm_comments
 
 
@@ -149,6 +150,57 @@ def test_a_scala_symbol_does_not_hide_a_comment() -> None:
     assert drop_jvm_comments("char a = '\\'', b = '\"'; // c\n") == (
         "char a = '\\'', b = '\"';  \n"
     )
+
+
+@pytest.mark.parametrize(
+    "imported",
+    [
+        "import com.shop.*;",
+        "import com.shop.{name};",
+        "import static com.shop.{name}.getLimit;",
+        "import static com.shop.{name}.*;",
+    ],
+)
+@pytest.mark.parametrize(
+    ("header", "name"),
+    [
+        ("", "FormatKt"),
+        ('@file:JvmName("Texts")\n', "Texts"),
+        ('@file:[JvmMultifileClass JvmName("Texts")]\n', "Texts"),
+        ('@file:[\n    JvmMultifileClass\n    JvmName("Texts")\n]\n', "Texts"),
+        ('@file:Suppress("X", "Y") @file:JvmName("Texts")\n', "Texts"),
+        ('@file:Suppress("X")\n\n@file:JvmName(name = "Texts")\n', "Texts"),
+    ],
+)
+def test_java_reaches_the_class_a_kotlin_file_is_named(
+    tmp_path: Path, header: str, name: str, imported: str
+) -> None:
+    files = {
+        "com/shop/Format.kt": f"{header}package com.shop\nval limit = 1\n",
+        "com/shop/Other.kt": "package com.shop\nval other = 1\n",
+        "app/Main.java": (
+            f"package app;\n{imported.format(name=name)}\n"
+            f"class Main {{ int x = {name}.getLimit(); }}\n"
+        ),
+    }
+    assert _linked(tmp_path, files, "app/Main.java") == {"com/shop/Format.kt"}
+
+
+def test_a_function_annotation_does_not_name_the_file(tmp_path: Path) -> None:
+    files = {
+        "com/shop/Format.kt": (
+            '@file:Suppress("X")\npackage com.shop\n@JvmName("Texts")\nfun pretty() = 1\n'
+        ),
+        "app/Main.java": "package app;\nimport com.shop.FormatKt;\nclass Main {}\n",
+    }
+    assert _linked(tmp_path, files, "app/Main.java") == {"com/shop/Format.kt"}
+
+
+@pytest.mark.parametrize(
+    ("body", "name"), [("val limit = 1", "com.shop.FormatKt"), ("class Format", "com.shop")]
+)
+def test_only_a_kotlin_file_with_top_level_members_has_a_file_class(body: str, name: str) -> None:
+    assert jvm_module_name("com/shop/Format.kt", f"package com.shop\n{body}\n") == name
 
 
 def test_a_package_word_in_a_comment_does_not_name_the_package(tmp_path: Path) -> None:

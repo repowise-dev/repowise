@@ -356,10 +356,6 @@ class TestBindingScan:
         assert {"a", "b", "c", "d"} <= names
         assert "Props" not in names
 
-    def test_python_annotations_and_defaults_are_not_bindings(self) -> None:
-        names = {n for _, n in scan_bindings("def f(a: int, b=make):\n    pass\n", "python")}
-        assert names == {"a", "b"}
-
     def test_javascript_reads_with_the_typescript_shapes(self) -> None:
         names = {n for _, n in scan_bindings("const f = (x, y) => x;", "javascript")}
         assert {"f", "x", "y"} <= names

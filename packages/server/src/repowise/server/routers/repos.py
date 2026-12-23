@@ -466,7 +466,7 @@ async def delete_repo(
     repo_fts = getattr(app_state, "workspace_fts", {}).get(repo_id) or fts
     if repo_fts is not None:
         try:
-            await repo_fts.delete_many(page_ids)
+            await repo_fts.for_repository(repo_id).delete_many(page_ids)
         except SQLAlchemyError:
             logger.warning("repo_fts_delete_failed", extra={"repo_id": repo_id}, exc_info=True)
 

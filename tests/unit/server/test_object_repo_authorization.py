@@ -189,11 +189,127 @@ async def test_pin_keeps_to_the_repository_in_its_path(
     grant({repos["alpha"]: BOTH})
     own = await client.post(f"/api/repos/{repos['alpha']}/files/a.py/pin-doc")
     assert own.status_code == 200
-    held_by_beta = await client.post(f"/api/repos/{repos['alpha']}/files/b.py/pin-doc")
-    assert held_by_beta.status_code == 409
+    same_id_as_beta = await client.post(f"/api/repos/{repos['alpha']}/files/b.py/pin-doc")
+    assert same_id_as_beta.status_code == 200
     in_beta = await client.post(f"/api/repos/{repos['beta']}/files/b.py/pin-doc")
     assert in_beta.status_code == 403
     await _assert_beta_unchanged(session_factory, repos["beta"])
+
+
+async def _page_in_both(session_factory, repos) -> None:
+    """Give beta a page under the id alpha's page has."""
+    async with session_factory() as session:
+        for content in ("beta v1", "beta v2"):
+            await crud.upsert_page(
+                session,
+                page_id=PAGE_A,
+                repository_id=repos["beta"],
+                page_type="file_page",
+                title="a.py",
+                content=content,
+                target_path="a.py",
+                source_hash=content,
+                model_name="m",
+                provider_name="p",
+            )
+        await session.commit()
+
+
+async def _notes(session_factory, repos) -> dict[str, str | None]:
+    async with session_factory() as session:
+        return {n: (await crud.get_page(session, r, PAGE_A)).human_notes for n, r in repos.items()}
+
+
+@pytest.mark.parametrize("route", ROUTES)
+async def test_page_id_two_repositories_hold_answers_409_with_both(
+    client, session_factory, repos, route
+) -> None:
+    await _page_in_both(session_factory, repos)
+    response = await _call(client, route, PAGE_A, None)
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert (detail["status"], detail["page_id"]) == ("ambiguous", PAGE_A)
+    assert {(c["repository_id"], c["name"]) for c in detail["candidates"]} == {
+        (repos["alpha"], "alpha"),
+        (repos["beta"], "beta"),
+    }
+    assert await _notes(session_factory, repos) == {"alpha": None, "beta": None}
+    async with session_factory() as session:
+        assert await session.scalar(select(func.count()).select_from(GenerationJob)) == 0
+
+
+@pytest.mark.parametrize("route", ROUTES)
+async def test_shared_page_id_is_not_ambiguous_to_a_caller_of_one_repository(
+    client, session_factory, repos, grant, route
+) -> None:
+    await _page_in_both(session_factory, repos)
+    grant({repos["alpha"]: BOTH})
+    response = await _call(client, route, PAGE_A, None)
+    assert response.status_code in (200, 202)
+    assert repos["beta"] not in response.text and "beta" not in response.text
+
+
+async def test_ambiguous_answer_names_only_repositories_the_caller_reaches(
+    client, session_factory, repos, grant, tmp_path
+) -> None:
+    await _page_in_both(session_factory, repos)
+    async with session_factory() as session:
+        gamma = Repository(name="gamma", url="", local_path=str(tmp_path / "g"))
+        session.add(gamma)
+        await session.commit()
+        repos = {**repos, "gamma": gamma.id}
+    async with session_factory() as session:
+        await crud.upsert_page(
+            session,
+            page_id=PAGE_A,
+            repository_id=repos["gamma"],
+            page_type="file_page",
+            title="a.py",
+            content="gamma",
+            target_path="a.py",
+            source_hash="g",
+            model_name="m",
+            provider_name="p",
+        )
+        await session.commit()
+    grant({repos["alpha"]: BOTH, repos["beta"]: BOTH})
+    response = await _call(client, "lookup", PAGE_A, None)
+    assert response.status_code == 409
+    assert {c["name"] for c in response.json()["detail"]["candidates"]} == {"alpha", "beta"}
+    assert "gamma" not in response.text and repos["gamma"] not in response.text
+
+
+@pytest.mark.parametrize("by", ("id", "name"))
+async def test_repo_id_picks_the_row_for_reads_and_writes(
+    client, session_factory, repos, by
+) -> None:
+    await _page_in_both(session_factory, repos)
+    for name, current, earlier in (("alpha", "v2", "v1"), ("beta", "beta v2", "beta v1")):
+        repo_id = repos[name] if by == "id" else name
+        for route in ("path", "lookup"):
+            body = (await _call(client, route, PAGE_A, repo_id)).json()
+            assert (body["repository_id"], body["content"]) == (repos[name], current)
+        versions = (await _call(client, "versions", PAGE_A, repo_id)).json()
+        assert [v["content"] for v in versions] == [earlier]
+    beta = repos["beta"] if by == "id" else "beta"
+    assert (await _call(client, "notes", PAGE_A, beta)).json()["human_notes"] == "note"
+    assert await _notes(session_factory, repos) == {"alpha": None, "beta": "note"}
+    assert (await _call(client, "regenerate", PAGE_A, beta)).status_code == 202
+    async with session_factory() as session:
+        jobs = (await session.scalars(select(GenerationJob.repository_id))).all()
+    assert jobs == [repos["beta"]]
+
+
+async def test_a_name_two_repositories_share_is_ambiguous(
+    client, session_factory, repos, tmp_path
+) -> None:
+    await _page_in_both(session_factory, repos)
+    async with session_factory() as session:
+        (await session.get(Repository, repos["beta"])).name = "alpha"
+        await session.commit()
+    response = await _call(client, "lookup", PAGE_A, "alpha")
+    assert response.status_code == 409
+    assert len(response.json()["detail"]["candidates"]) == 2
 
 
 async def _add(session_factory, row) -> str:
@@ -319,9 +435,10 @@ async def test_search_keeps_to_reachable_repositories(
                 provider_name="p",
             )
         await session.commit()
-    await app.state.fts.index(PAGE_A, "a.py", "some long text about the parser and also routing")
+    fts = {name: app.state.fts.for_repository(rid) for name, rid in repos.items()}
+    await fts["alpha"].index(PAGE_A, "a.py", "some long text about the parser and also routing")
     for name in ("beta1", "beta2"):
-        await app.state.fts.index(f"file_page:{name}.py", "routing", "routing routing")
+        await fts["beta"].index(f"file_page:{name}.py", "routing", "routing routing")
     if search_type == "semantic":
         # Each repository answers from its own store, as with ``repo_id``.
         embedder = MockEmbedder()
@@ -365,7 +482,8 @@ async def test_search_keeps_to_reachable_repositories(
 async def test_search_skips_a_broken_store_but_not_every_error(
     client, app, repos, grant, monkeypatch, broken, error
 ) -> None:
-    await app.state.fts.index(PAGE_A, "a.py", "some long text about routing")
+    alpha_fts = app.state.fts.for_repository(repos["alpha"])
+    await alpha_fts.index(PAGE_A, "a.py", "some long text about routing")
     real = app.state.fts.search
     bad = {repos[name] for name in broken}
 

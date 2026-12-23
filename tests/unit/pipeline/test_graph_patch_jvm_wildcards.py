@@ -92,3 +92,42 @@ def test_a_class_the_package_gains_renames_or_loses_reaches_its_importer(
         _plan, wrong, _moved = repo.update(step)
         assert not wrong
         assert _imported(repo) == imported
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("package com.shop", "package com.other"), ('JvmName("Texts")', 'JvmName("Strings")')],
+    ids=["package", "file class"],
+)
+@pytest.mark.parametrize("imported", ["com.shop.*", "com.shop.Texts"])
+def test_a_header_that_renames_a_file_reaches_its_importer(
+    tmp_path: Path, imported: str, before: str, after: str
+) -> None:
+    kotlin = "src/main/kotlin/com/shop/Format.kt"
+    files = {
+        kotlin: '@file:JvmName("Texts")\npackage com.shop\nval limit = 1\n',
+        "src/main/java/app/Main.java": (
+            f"package app;\nimport {imported};\nclass Main {{ int x = Texts.getLimit(); }}\n"
+        ),
+    }
+    repo = PatchedRepo(tmp_path, files)
+    assert _imported(repo) == {"Format"}
+    _plan, wrong, _moved = repo.update({**files, kotlin: files[kotlin].replace(before, after)})
+    assert not wrong
+    assert "Format" not in _imported(repo)
+
+
+@pytest.mark.parametrize(("extension", "end"), [("java", ";"), ("scala", "")])
+def test_a_file_that_moves_to_another_package_reaches_its_importer(
+    tmp_path: Path, extension: str, end: str
+) -> None:
+    rates = f"src/main/{extension}/com/shop/Rates.{extension}"
+    files = {
+        rates: f"package com.shop{end}\nclass Rates {{}}\n",
+        f"src/main/{extension}/app/Main.{extension}": (
+            f"package app{end}\nimport com.shop.Rates{end}\nclass Main {{}}\n"
+        ),
+    }
+    repo = PatchedRepo(tmp_path, files)
+    _plan, wrong, _moved = repo.update({**files, rates: files[rates].replace("shop", "other")})
+    assert not wrong

@@ -130,10 +130,15 @@ class Header(NamedTuple):
     members: tuple[Member, ...] = ()
 
 
+#: The start byte of the name at a site, or ``(symbol id, name)`` for a decorator of a
+#: symbol, whose place in the file nobody keeps.
+SiteKey = int | tuple[str, str]
+
+
 class Body(NamedTuple):
     root: Expr
-    #: ``(start byte, line)`` of the name at each site.
-    sites: tuple[tuple[int, int], ...] = ()
+    #: The key and the line of each site.
+    sites: tuple[tuple[SiteKey, int], ...] = ()
 
 
 class FlowFacts(NamedTuple):
@@ -149,9 +154,26 @@ def plain(value: Any) -> Any:
     return tuple([plain(v) if isinstance(v, tuple) else v for v in value])
 
 
+def _member_row(member: Member) -> tuple[Any, ...]:
+    row = member._replace(
+        params=tuple(map(tuple, member.params)), bounds=tuple(map(tuple, member.bounds))
+    )
+    return tuple(row)
+
+
+def _type_row(decl: TypeDecl) -> tuple[Any, ...]:
+    row = decl._replace(
+        bounds=tuple(map(tuple, decl.bounds)), members=tuple(map(_member_row, decl.members))
+    )
+    return tuple(row)
+
+
 def pack(facts: FlowFacts) -> bytes:
-    """*facts* as bytes, the header readable without the bodies."""
-    header = zlib.compress(pickle.dumps(plain(facts.header), 5), 1)
+    """*facts* as bytes, the header readable without the bodies. Its records are bare
+    tuples there, as :func:`plain` makes them, without a look into every expression."""
+    types, members = facts.header
+    rows = (tuple(map(_type_row, types)), tuple(map(_member_row, members)))
+    header = zlib.compress(pickle.dumps(rows, 5), 1)
     raw = pickle.dumps(tuple(map(tuple, facts.bodies)), 5)
     if len(raw) > MAX_BODY_BYTES:
         kept = [
@@ -182,16 +204,28 @@ def _type_of(row: tuple[Any, ...]) -> TypeDecl:
     )
 
 
-def _once(value: Any, known: dict[Any, Any]) -> Any:
-    """The one held value that is equal to *value* in type and all its parts."""
-    if isinstance(value, str):
-        return known.setdefault(value, value)
-    if not isinstance(value, tuple):
-        # ``1`` equals ``True``.
-        return known.setdefault((type(value), value), value)
-    # Its parts are held by now, so their ids stand for them.
-    value = tuple([v if v is None else _once(v, known) for v in value])
-    return known.setdefault(tuple(map(id, value)), value)
+def _once(value: tuple[Any, ...], known: dict[Any, Any]) -> tuple[Any, ...]:
+    """The one held tuple that is equal to *value* in type and all its parts."""
+    parts: list[Any] = []
+    # ``1`` equals ``True``, so a tuple with one of them inside goes by the ids of its
+    # parts. *known* has its own id too, for the tuples around it.
+    by_id = False
+    for part in value:
+        kind = type(part)
+        if kind is tuple:
+            part = _once(part, known)
+            by_id = by_id or id(part) in known
+        elif kind is bool or kind is float:
+            by_id = True
+        parts.append(part)
+    made = tuple(parts)
+    held: tuple[Any, ...]
+    if not by_id:
+        held = known.setdefault(made, made)
+    else:
+        held = known.setdefault((bool, *map(id, parts)), made)
+        known[id(held)] = True
+    return held
 
 
 def unpack_header(packed: bytes, known: dict[Any, Any] | None = None) -> Header:

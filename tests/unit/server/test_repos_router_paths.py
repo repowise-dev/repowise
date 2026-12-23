@@ -343,6 +343,7 @@ async def test_delete_workspace_repo_drops_routing_and_registry_row(
     await session.commit()
 
     repo_fts = SimpleNamespace(delete_many=AsyncMock())
+    repo_fts.for_repository = {repo_id: repo_fts}.__getitem__
     app.state.workspace_sessions = {repo_id: factory}
     app.state.workspace_fts = {repo_id: repo_fts}
     try:

@@ -362,3 +362,45 @@ def test_a_passed_function_with_several_fitting_overloads_binds_nothing() -> Non
     assert (score.open, score.gives, bound) == (True, None, {})
     score, bound = passed("h")
     assert (score.open, bound) == (False, {parameter: _of(index, "A")})
+
+
+class _AnyFunction(_AnyCall):
+    """``("fn", params, ret)`` too, and None is a type nobody read."""
+
+    def type_of(self, ref: Any, at: Place, index: Index) -> Type:
+        if ref[0] == "call_giving":
+            return super().type_of(ref, at, index)
+        taken = tuple(index.resolve(p, at) for p in ref[1])
+        return ("f", taken, index.resolve(ref[2], at), False, None)
+
+    def type_named(self, ref: tuple[Any, ...], at: Place, index: Index) -> Type:
+        return at.params.get(ref[1]) or super().type_named(ref, at, index)
+
+
+def test_no_overload_wins_over_one_whose_parameter_is_not_read() -> None:
+    a, b = _named("A"), _named("B")
+    default = ("name", "x", (), None)
+
+    def chosen(first: TRef, second: Param, *more: Param, tparams: tuple[str, ...] = ()) -> int:
+        takers = (
+            Member("take", "function", (Param("f", first),)),
+            Member("take", "function", (second, *more), tparams=tparams),
+        )
+        g = Member("g", "function", (Param("x", a),), ret=b)
+        index = Index(_AnyFunction(), ReadLog())
+        types = (_type("A"), _type("B", bases=("A",)))
+        index.add_file("a.x", Header(types, (*_MAIN, *takers, g)), "")
+        reader = _Reader(index, f=Group("g", (Hit(index.exported("a.x", "g")[0], {}, 0),)))
+        hits = tuple(Hit(m, {}, 0) for m in index.exported("a.x", "take"))
+        args = reader._arguments([(None, None, ("name", "f", (), None))], _Scope())
+        choice = reader.choose(hits, args, Group("take", hits))
+        assert choice is not None
+        return len(choice.members)
+
+    gives_a = Param("f", ("fn", (a,), a))
+    for unread in (("call_giving", "B"), ("call_giving", "A"), None):
+        assert chosen(unread, gives_a) == 2
+        assert chosen(unread, gives_a, Param("o", a, default=default)) == 2
+        generic = Param("f", ("fn", (_named("T"),), a))
+        assert chosen(unread, generic, tparams=("T",)) == 2
+    assert chosen(("fn", (a,), b), gives_a) == 1

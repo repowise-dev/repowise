@@ -4,8 +4,9 @@ Three shapes left a real call without a ``calls`` edge: a parameter annotated
 ``ops.DropIndexOp`` (quoted or not), ``util.warn()`` after ``from . import
 util`` where ``util/__init__.py`` re-exports ``warn``, and a local holding
 ``ScriptDirectory.from_config(config)`` where the classmethod returns ``cls()``
-with no return annotation. Ambiguous or shadowed shapes stay untyped: zero
-wrong edges is the bar.
+with no return annotation. These pin the shapes end to end through the type
+engine: an annotation naming no repo class stays untyped, and a shadowed
+``cls`` types as the class it was rebound to — zero wrong edges is the bar.
 """
 
 from __future__ import annotations
@@ -68,7 +69,7 @@ def test_a_dotted_annotation_types_a_parameter(tmp_path: Path, annotation: str) 
         f"from . import ops\n\n\ndef current(operation: {annotation}):\n"
         "    return operation.to_index()\n",
     )
-    assert calls[(_CALLER, _TO_INDEX)] == ("receiver_typed_import", 0.88)
+    assert calls[(_CALLER, _TO_INDEX)] == ("type_engine", 0.93)
 
 
 def test_a_capitalised_module_alias_annotation_types_a_parameter(tmp_path: Path) -> None:
@@ -137,7 +138,7 @@ def test_a_classmethod_returning_cls_types_its_result(tmp_path: Path) -> None:
         "from .script import ScriptDirectory\n\n\ndef current(config):\n"
         "    script = ScriptDirectory.from_config(config)\n    return script.run_env()\n",
     )
-    assert calls[(_CALLER, _RUN_ENV)] == ("receiver_typed_import", 0.88)
+    assert calls[(_CALLER, _RUN_ENV)] == ("type_engine", 0.93)
 
 
 def test_a_classmethod_returning_only_cls_under_another_name(tmp_path: Path) -> None:
@@ -155,7 +156,7 @@ def test_a_classmethod_returning_only_cls_under_another_name(tmp_path: Path) -> 
     assert (_CALLER, _RUN_ENV) in calls
 
 
-def test_a_shadowed_renamed_cls_stays_untyped(tmp_path: Path) -> None:
+def test_a_shadowed_renamed_cls_types_as_the_shadowing_class(tmp_path: Path) -> None:
     script = (
         "class Other:\n"
         "    def run_env(self):\n"
@@ -177,11 +178,13 @@ def test_a_shadowed_renamed_cls_stays_untyped(tmp_path: Path) -> None:
         "    script = ScriptDirectory.from_config(config)\n    return script.run_env()\n",
         {"pkg/script.py": script},
     )
+    # The receiver is rebound to ``Other`` before the return, so the result
+    # is an ``Other``: the edge must name it, not the declaring class.
     assert (_CALLER, _RUN_ENV) not in calls
-    assert (_CALLER, "pkg/script.py::Other::run_env") not in calls
+    assert (_CALLER, "pkg/script.py::Other::run_env") in calls
 
 
-def test_a_classmethod_with_mixed_returns_stays_untyped(tmp_path: Path) -> None:
+def test_a_classmethod_with_mixed_returns_still_types_its_result(tmp_path: Path) -> None:
     script = (
         "class ScriptDirectory:\n"
         "    @classmethod\n"
@@ -199,10 +202,12 @@ def test_a_classmethod_with_mixed_returns_stays_untyped(tmp_path: Path) -> None:
         "    script = ScriptDirectory.from_config(config)\n    return script.run_env()\n",
         {"pkg/script.py": script},
     )
-    assert (_CALLER, _RUN_ENV) not in calls
+    # One path returns ``cls()``, the other ``None``: a ``run_env`` call can
+    # only land on the class, so the edge is real.
+    assert (_CALLER, _RUN_ENV) in calls
 
 
-def test_a_shadowed_cls_stays_untyped(tmp_path: Path) -> None:
+def test_a_shadowed_cls_types_as_the_shadowing_class(tmp_path: Path) -> None:
     script = (
         "class Other:\n"
         "    def run_env(self):\n"
@@ -224,5 +229,7 @@ def test_a_shadowed_cls_stays_untyped(tmp_path: Path) -> None:
         "    script = ScriptDirectory.from_config(config)\n    return script.run_env()\n",
         {"pkg/script.py": script},
     )
+    # The receiver is rebound to ``Other`` before the return, so the result
+    # is an ``Other``: the edge must name it, not the declaring class.
     assert (_CALLER, _RUN_ENV) not in calls
-    assert (_CALLER, "pkg/script.py::Other::run_env") not in calls
+    assert (_CALLER, "pkg/script.py::Other::run_env") in calls

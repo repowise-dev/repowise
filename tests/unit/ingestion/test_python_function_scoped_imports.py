@@ -1,9 +1,5 @@
 """A Python import inside a function binds its names for that function only.
 
-Elsewhere in the file the one such import is still read, as a guess: the
-``import_elsewhere`` origin at 0.50, never for a parameter, and not at all where
-two function-local imports bind the name to different things.
-
 ``import pkg.mod`` binds ``pkg``: the module is reached as ``pkg.mod``, and the
 bare ``mod`` stays free for a parameter or local.
 """
@@ -43,20 +39,7 @@ def _edges(
 
 
 def _calls(tmp_path: Path, app: str) -> set[tuple[str, str]]:
-    """The call edges an import binds outright; guesses left out."""
-    return {
-        pair
-        for pair, data in _edges(tmp_path, app).items()
-        if data.get("resolution_origin") != "import_elsewhere"
-    }
-
-
-def _guesses(tmp_path: Path, app: str) -> dict[tuple[str, str], float]:
-    return {
-        pair: data["confidence"]
-        for pair, data in _edges(tmp_path, app).items()
-        if data.get("resolution_origin") == "import_elsewhere"
-    }
+    return set(_edges(tmp_path, app))
 
 
 @pytest.mark.parametrize(
@@ -129,18 +112,17 @@ def test_dotted_import_binds_the_dotted_path_not_the_last_name(tmp_path: Path) -
     assert _calls(tmp_path, app) == {("app.py::f", "pkg/mod.py::work")}
 
 
-def test_another_functions_import_is_read_as_a_guess_for_a_local(tmp_path: Path) -> None:
+def test_another_functions_import_is_not_a_guess_for_a_local(tmp_path: Path) -> None:
     app = (
         "def first():\n    from pkg import util\n    util.work()\n\n"
         "def second():\n    util = make()\n    util.work()\n"
     )
     assert _calls(tmp_path, app) == {("app.py::first", "pkg/util.py::work")}
-    assert _guesses(tmp_path, app) == {("app.py::second", "pkg/util.py::work"): 0.5}
 
 
-def test_another_functions_import_is_read_as_a_guess_for_a_bare_call(tmp_path: Path) -> None:
+def test_another_functions_import_is_not_a_guess_for_a_bare_call(tmp_path: Path) -> None:
     app = "def first():\n    from pkg.util import work\n    work()\n\ndef second():\n    work()\n"
-    assert _guesses(tmp_path, app) == {("app.py::second", "pkg/util.py::work"): 0.5}
+    assert _calls(tmp_path, app) == {("app.py::first", "pkg/util.py::work")}
 
 
 def test_no_guess_for_a_parameter(tmp_path: Path) -> None:
@@ -148,7 +130,7 @@ def test_no_guess_for_a_parameter(tmp_path: Path) -> None:
         "def first():\n    from pkg import util\n    util.work()\n\n"
         "def second(util):\n    util.work()\n"
     )
-    assert _guesses(tmp_path, app) == {}
+    assert _calls(tmp_path, app) == {("app.py::first", "pkg/util.py::work")}
 
 
 def test_no_guess_where_two_function_imports_disagree(tmp_path: Path) -> None:
@@ -161,7 +143,6 @@ def test_no_guess_where_two_function_imports_disagree(tmp_path: Path) -> None:
         ("app.py::first", "pkg/util.py::work"),
         ("app.py::second", "pkg/mod.py::work"),
     }
-    assert _guesses(tmp_path, app) == {}
 
 
 def test_heritage_reads_another_functions_import_as_a_guess(tmp_path: Path) -> None:
@@ -182,4 +163,4 @@ def test_no_guess_for_a_bare_call_to_a_parameter(tmp_path: Path) -> None:
         "def first():\n    from pkg.util import work\n    work()\n\n"
         "def second(work):\n    work()\n"
     )
-    assert _guesses(tmp_path, app) == {}
+    assert _calls(tmp_path, app) == {("app.py::first", "pkg/util.py::work")}

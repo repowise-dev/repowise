@@ -9,8 +9,10 @@ def node_text(node: Node | None, src: str) -> str:
     """Return the text of a tree-sitter *node*, or ``""`` if *node* is None."""
     if node is None:
         return ""
-    if node.text is not None:
-        return node.text.decode("utf-8", errors="replace")
+    # Each read of the attribute makes the bytes anew.
+    written = node.text
+    if written is not None:
+        return written.decode("utf-8", errors="replace")
     return src[node.start_byte : node.end_byte]
 
 
