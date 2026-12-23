@@ -162,11 +162,9 @@ class _File:
             for name in [node] if node.type in ("setter", "getter") else named(node):
                 reader.site(name, ("handed", ("free", text(name))))
         else:
-            for child in named(node):
-                if child.type in ("identifier", "parameters", "typed_parameter"):
-                    given = [child] if child.type == "identifier" else named(child)
-                    for param in given[:1]:
-                        reader.bind(text(param), ("type", ret) if ret is not None else None)
+            param = _set_parameter(node)
+            if param is not None:
+                reader.bind(text(param), ("type", ret) if ret is not None else None)
             reader.block(body)
         held.members.append(Member(f"<{variable}>", "accessor", body=self.keep(unit)))
 
@@ -254,3 +252,13 @@ def _marks(node: Any) -> tuple[str, ...]:
         if child.type == "annotations":
             exports = exports or any(text(a).startswith("@export") for a in named(child))
     return (*marks, "export") if exports else tuple(marks)
+
+
+def _set_parameter(accessor: Any) -> Any:
+    """The name ``set(value):`` gives the new value, None for ``get:``."""
+    for child in named(accessor):
+        if child.type == "identifier":
+            return child
+        if child.type in ("parameters", "typed_parameter"):
+            return next(iter(named(child)), None)
+    return None

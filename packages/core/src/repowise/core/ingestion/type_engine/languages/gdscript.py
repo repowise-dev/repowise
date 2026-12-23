@@ -321,28 +321,7 @@ class GDScriptReader(Definitions):
         if not t[1].startswith("."):
             # ``Vector2(1, 2)``. What another function of the engine gives is not kept.
             return t if t[1][:1].isupper() else None
-        on, name = t[2][0], t[1][1:]
-        if on is None:
-            return None
-        if on[0] == "a":
-            return on[1] if name in _ELEMENTS else on if name in _COPIES else None
-        if on[0] == "c":
-            return on if name == "duplicate" else None
-        if on[0] == "b" or on[1] == "Callable":
-            return _engine("Callable") if name in ("bind", "unbind") else None
-        if on[1] == _SCENE and name in ("instantiate", "instance") and on[2]:
-            return on[2][0]  # type: ignore[no-any-return]
-        if on[1] == "Dictionary" and len(on[2]) == 2:
-            key, value = on[2]
-            gives = {
-                "get": value,
-                "get_or_add": value,
-                "keys": ("a", key),
-                "values": ("a", value),
-                "duplicate": on,
-            }
-            return gives.get(name)
-        return None
+        return _member_gives(t[2][0], t[1][1:])
 
     def _read_resource(self, expr: Any, env: Frame, _wanted: Type) -> Type:
         kind, script = self._gd.project.resource(env.at.path, expr[1])
@@ -391,6 +370,34 @@ class GDScriptReader(Definitions):
         if t is not None and t[0] == "a":
             return t[1]  # type: ignore[no-any-return]
         return t[2][0] if _is_dictionary(t) else None  # type: ignore[index]
+
+
+def _member_gives(on: Type, name: str) -> Type:
+    """What the engine's function *name* gives when it is called on a value of *on*."""
+    if on is None:
+        return None
+    if on[0] == "a":
+        return on[1] if name in _ELEMENTS else on if name in _COPIES else None
+    if on[0] == "c":
+        return on if name == "duplicate" else None
+    if on[0] == "b" or on[1] == "Callable":
+        return _engine("Callable") if name in ("bind", "unbind") else None
+    if on[1] == _SCENE and name in ("instantiate", "instance") and on[2]:
+        return on[2][0]  # type: ignore[no-any-return]
+    return _entry(on, name) if _is_dictionary(on) else None
+
+
+def _entry(on: Any, name: str) -> Type:
+    """What the function *name* of a typed dictionary gives."""
+    key, value = on[2]
+    gives = {
+        "get": value,
+        "get_or_add": value,
+        "keys": ("a", key),
+        "values": ("a", value),
+        "duplicate": on,
+    }
+    return gives.get(name)
 
 
 def _known(t: Type) -> Type:
