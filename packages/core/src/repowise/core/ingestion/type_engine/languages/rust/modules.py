@@ -207,7 +207,7 @@ class Modules:
         )
         if first is None:
             return self.path(("::", *path), scope, space, use=True)
-        return self._walk(first, path[1:], space, path)
+        return self._walk(first, path[1:], space)
 
     def _globs(self, scope: Scope) -> tuple[tuple[Item, bool], ...]:
         """What each ``use a::*`` of *scope* names, and whether it is public."""
@@ -228,7 +228,7 @@ class Modules:
                     around = self._around(scope)
                     first = self.named(around, path[0], TYPES) if around is not None else None
                 if first is not None:
-                    found.append((self._walk(first, path[1:], TYPES, path), public))
+                    found.append((self._walk(first, path[1:], TYPES), public))
                 else:
                     found.append((self._from_crate(path, TYPES, scope[0]), public))
             # A name of a standard module that is not known to have it comes last.
@@ -321,7 +321,7 @@ class Modules:
                 found = self._prelude(first, TYPES)
             if found is None and first.islower():
                 return ("outside", "::".join(path))
-        return self._walk(found, rest, space, path)
+        return self._walk(found, rest, space)
 
     def _crate(self, name: str, path: str) -> Item:
         """The crate that the file *path* calls *name*."""
@@ -338,9 +338,9 @@ class Modules:
         root = self._crate(path[0], at)
         if root is None:
             return ("outside", "::".join(path))
-        return self._walk(root, path[1:], space, path)
+        return self._walk(root, path[1:], space)
 
-    def _walk(self, found: Item, rest: tuple[str, ...], space: str, path: tuple[str, ...]) -> Item:
+    def _walk(self, found: Item, rest: tuple[str, ...], space: str) -> Item:
         for at, name in enumerate(rest):
             if found is None:
                 return None
@@ -360,7 +360,10 @@ class Modules:
             elif found[0] == "type":
                 found = self._variant(found[1], name) if inside == space else None
             elif found[0] == "outside":
-                return ("outside", "::".join(path))
+                # ``use std::ops;`` and then ``ops::Deref``, which the signatures may have.
+                full = (*found[1].split("::"), *rest[at:])
+                known = self._standard(full[1:], space) if full[0] in _STANDARD else None
+                return known or ("outside", "::".join(full))
             else:
                 return None
         return found

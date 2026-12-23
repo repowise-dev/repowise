@@ -257,7 +257,8 @@ class RustReader:
         right = self._infer.known(right)
         simple = right is None or is_variable(right) or _is_primitive(right)
         if simple and (left is None or is_variable(left) or _is_primitive(left)):
-            return left if left is not None else right
+            # ``2.0 * x`` is what ``x`` is. Of anything else on the left nothing is known.
+            return right if left is None and expr[2] and expr[2][0] == "number" else left
         trait = self._traits.std(_OPERATORS.get(op, ""))
         has = self._traits.implements(left, trait, _operand(expr[3], right))
         return self._traits.project(left, has, "Output") if has is not None else None

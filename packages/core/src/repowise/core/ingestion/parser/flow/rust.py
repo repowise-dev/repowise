@@ -415,7 +415,8 @@ class _File:
             bases = reader.traits(named(written)) if written is not None else ()
             members, extra = self._members(reader, body, module)
             names += tuple(m.name for m in members if m.kind == "assoc")
-            bounds += extra
+            # ``trait A: B`` is ``where Self: B``, which reads ``Self`` as a base cannot.
+            bounds += (*extra, *(Bound("Self", base) for base in bases))
         elif kind == "enum":
             members = self._variants(reader, body)
         else:

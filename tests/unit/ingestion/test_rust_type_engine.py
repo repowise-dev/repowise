@@ -911,6 +911,47 @@ def test_items_in_the_branches_of_a_macro(asked: Asked) -> None:
         assert found == {"held": "src/unix.rs::g@1"}
 
 
+def test_an_associated_type_of_a_reference_and_of_its_type(asked: Asked) -> None:
+    found = asked("""pub trait Par { fn map(&self); }
+pub trait IntoPar { type Iter: Par; fn into_par(self) -> Self::Iter; }
+pub trait RefPar { type Iter: Par; fn par(&self) -> Self::Iter; }
+impl<I: ?Sized> RefPar for I where for<'a> &'a I: IntoPar {
+    type Iter = <&I as IntoPar>::Iter;
+    fn par(&self) -> Self::Iter { todo!() }
+}
+pub struct Own; impl Par for Own {
+    fn map(&self) {}
+}
+pub struct Ref; impl Par for Ref {}
+impl<T> IntoPar for Vec<T> { type Iter = Own; fn into_par(self) -> Own { Own } }
+impl<T> IntoPar for &Vec<T> { type Iter = Ref; fn into_par(self) -> Ref { Ref } }
+fn f(v: Vec<u8>) { v.par()./*shared*/map(); }
+""")
+    assert found["shared"] != "outside" and not found["shared"].startswith("?")
+
+
+def test_a_standard_module_brought_in_by_its_name(asked: Asked) -> None:
+    found = asked(
+        _AB
+        + """use std::{collections, ops};
+struct W(A);
+impl ops::Deref for W { type Target = A; fn deref(&self) -> &A { &self.0 } }
+fn f(w: W, m: collections::BTreeMap<u8, B>) { w./*deref*/g(); m[&1]./*held*/g(); }
+"""
+    )
+    assert found == {"deref": "A::g@2", "held": "B::g@4"}
+
+
+def test_a_trait_names_itself_in_what_it_requires(asked: Asked) -> None:
+    found = asked("""use std::ops::{BitAnd, Shr};
+pub trait Number { fn low(self) -> u32; }
+pub trait Whole: Number + BitAnd<Output = Self> + Shr<i32, Output = Self> {}
+fn f<W: Whole>(a: W, b: W) { (a & b)./*once*/low(); ((a & b) >> 2)./*twice*/low(); }
+fn g(n: i32) { (unknown() >> n)./*open*/low(); }
+""")
+    assert found == {"once": "Number::low@2", "twice": "Number::low@2", "open": "?receiver"}
+
+
 def test_a_boxed_function_and_a_later_value(asked: Asked) -> None:
     found = asked(
         _AB

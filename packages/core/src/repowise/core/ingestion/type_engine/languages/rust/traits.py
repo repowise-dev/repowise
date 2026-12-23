@@ -47,6 +47,12 @@ class Impl(NamedTuple):
     def is_blanket(self) -> bool:
         return self.target is not None and self.target[0] == "v"
 
+    def rivals(self, other: Impl) -> bool:
+        """Whether nothing tells this one from *other*, found before it, for one type. An
+        impl for ``&T`` is told from one for ``T`` by what a type leaves out."""
+        forms = {"&", "&mut", "*"}
+        return not self.is_blanket and self.info.mods & forms == other.info.mods & forms
+
 
 class Impls(NamedTuple):
     held: tuple[Impl, ...]
@@ -275,7 +281,8 @@ class Traits:
             at = self._completed(at, info, on)
             yield at
             fixed = self._bindings(info, at, on)
-            pending += [substitute(base, fixed) for base in self._index.bases(info)]
+            required = self._index.bounds(("v", info.key, "Self"))
+            pending += [substitute(base, fixed) for base in required]
 
     def _completed(self, trait: Type, info: TypeInfo, on: Type) -> Type:
         assert trait is not None
@@ -351,16 +358,19 @@ class Traits:
 
     def _by_impls(self, t: Type, key: str, given: Type) -> Type:
         found: Type = None
+        first: Impl | None = None
         for impl, fixed in self.ways(t, key):
-            if found is not None and (impl.is_blanket or not any(found[2])):
+            if found is not None and not any(found[2]):
                 break
+            if first is not None and not impl.rivals(first):
+                continue
             assert impl.trait is not None
             if given is not None and not self.match(impl.trait[2][0], given, impl.info.key, fixed):
                 continue
             trait = self.settled(substitute(self.trait_of(impl.info), fixed))
             assert trait is not None
             if found is None:
-                found = trait
+                found, first = trait, impl
             else:
                 same = (a if a == b else None for a, b in zip(found[2], trait[2], strict=True))
                 found = ("c", key, tuple(same))
@@ -390,9 +400,10 @@ class Traits:
             return ("p", base, trait, name)
         ways = self._having(base, key) if key is not None else self._impls(base).held
         known: Type = None
+        first: Impl | None = None
         for impl in ways:
-            if known is not None and impl.is_blanket:
-                break
+            if first is not None and not impl.rivals(first):
+                continue
             info = self._index.info(impl.trait)
             if info is None or not any(p is not None and p[2] == name for p in info.params):
                 continue
@@ -404,7 +415,7 @@ class Traits:
             if found is None or (known is not None and known != found):
                 # What several impls say differently, or one says unread, is left open.
                 return None
-            known = found
+            known, first = found, first or impl
         return known
 
     def _associated(self, trait: Type, key: str | None, name: str) -> Type:
