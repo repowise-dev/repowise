@@ -858,54 +858,60 @@ def _repos_not_compared(previous: ContractStore, current: ContractStore) -> set[
     return out
 
 
-def _pair_providers(
-    previous: ContractStore, current: ContractStore
-) -> list[tuple[str, Contract | None, Contract | None]]:
-    """``(normalized id, previous, current)`` for each provider of a compared repo.
+def _still_provided(
+    prev_providers: dict[tuple[_Owner, str], Contract], current: list[Contract]
+) -> dict[tuple[_Owner, str], Contract]:
+    """The current contract of each previous provider that still has one.
 
     Paired by repo, service and id. A provider is still the same one when its
     file now falls in another service (a manifest was added or removed), or when
     its service is gone and a new one in the repo serves the id (a renamed folder).
     """
-    skipped = _repos_not_compared(previous, current)
-    compared = [c for c in current.contracts if c.repo not in skipped]
-    prev_providers = _index_providers(previous.contracts)
-    curr_providers = _index_providers(compared)
-    # Providers under a (repo, service, id) the previous run did not have.
+    curr_providers = _index_providers(current)
     new_by_file: dict[tuple[str, str, str], Contract] = {}
     new_in_repo: dict[tuple[str, str], Contract] = {}
-    for c in compared:
+    for c in current:
         norm_id = normalize_contract_id(c.contract_id)
         if c.role == "provider" and ((c.repo, c.service), norm_id) not in prev_providers:
             new_by_file[(c.repo, c.file_path, norm_id)] = c
             new_in_repo[(c.repo, norm_id)] = c
-    services_left = {(c.repo, c.service) for c in compared}
+    services_left = {(c.repo, c.service) for c in current}
+
+    out: dict[tuple[_Owner, str], Contract] = {}
+    for key, prev_c in prev_providers.items():
+        owner, norm_id = key
+        found = curr_providers.get(key) or new_by_file.get((prev_c.repo, prev_c.file_path, norm_id))
+        if found is None and owner not in services_left:
+            found = new_in_repo.get((prev_c.repo, norm_id))
+        if found is not None:
+            out[key] = found
+    return out
+
+
+def _pair_providers(
+    previous: ContractStore, current: ContractStore
+) -> list[tuple[str, Contract | None, Contract | None]]:
+    """``(normalized id, previous, current)`` for each provider of a compared repo."""
+    skipped = _repos_not_compared(previous, current)
+    compared = [c for c in current.contracts if c.repo not in skipped]
+    prev_providers = _index_providers(previous.contracts)
+    still = _still_provided(prev_providers, compared)
+    paired = {id(c) for c in still.values()}
+    added = [(key, c) for key, c in _index_providers(compared).items() if id(c) not in paired]
     # An unread repo may still declare a shared resource it declared before.
-    declared = {norm_id for _, norm_id in curr_providers} | {
+    declared = {normalize_contract_id(c.contract_id) for c in compared if c.role == "provider"} | {
         norm_id for owner, norm_id in prev_providers if owner[0] in skipped
     }
 
-    pairs: list[tuple[str, Contract | None, Contract | None]] = []
-    for key, prev_c in prev_providers.items():
-        if prev_c.repo in skipped:
-            continue
-        owner, norm_id = key
-        curr_c = curr_providers.get(key) or new_by_file.get(
-            (prev_c.repo, prev_c.file_path, norm_id)
-        )
-        if curr_c is None and owner not in services_left:
-            curr_c = new_in_repo.get((prev_c.repo, norm_id))
+    def gone_but_shared(key: tuple[_Owner, str], prev_c: Contract) -> bool:
         shared = prev_c.contract_type in _SHARED_RESOURCE_TYPES
-        if curr_c is None and shared and norm_id in declared:
-            continue
-        pairs.append((norm_id, prev_c, curr_c))
-    paired = {id(curr_c) for _, _, curr_c in pairs}
-    pairs.extend(
-        (norm_id, None, curr_c)
-        for (_, norm_id), curr_c in curr_providers.items()
-        if id(curr_c) not in paired
-    )
-    return pairs
+        return shared and key not in still and key[1] in declared
+
+    return [
+        (key[1], prev_c, still.get(key))
+        for key, prev_c in prev_providers.items()
+        if prev_c.repo not in skipped and not gone_but_shared(key, prev_c)
+    ] + [(key[1], None, curr_c) for key, curr_c in added]
 
 
 def _resolve_impacted(
