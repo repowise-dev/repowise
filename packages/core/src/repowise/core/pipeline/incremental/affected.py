@@ -685,11 +685,17 @@ def _moved_imports(
         )
         if now != saved[2]
     }
-    # An edited file's saved imports cannot be told apart by their text. They only lead
-    # elsewhere when files came or went.
-    if plan.removed or any(path not in resolutions for path in plan.scope):
-        edited = [parsed_files[path] for path in plan.scope if path in parsed_files]
-        moved |= {("import", pf.file_info.path, imp.module_path) for pf in edited for imp in pf.imports}
+    # An edited file's saved imports cannot be told apart by their text, only the files
+    # they led to. One of them moves to a file that came, or away from one that went.
+    removed = set(plan.removed)
+    came = any(path not in resolutions for path in plan.scope)
+    for path in plan.scope if came or removed else ():
+        if path not in parsed_files:
+            continue
+        led = {t for saved in resolutions[path][1] for t in saved[2]} if path in resolutions else None
+        for imp, now in zip(parsed_files[path].imports, targets_of(path), strict=True):
+            if led is None or led & removed or not led.issuperset(now):
+                moved.add(("import", path, imp.module_path))
     return moved
 
 
@@ -708,6 +714,8 @@ def expand_scope(
     *resolutions* must cover every file outside ``plan.scope``. *engine_reads*
     is what the same build saved of its typed calls.
     """
+    from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT
+
     from .resolution_cache import GO_CONTAINER_FIELD
     from .surface import PatchPlan
     from .surface_names import _class_index, _hierarchy, _with_inherited_members
@@ -751,6 +759,8 @@ def expand_scope(
     scope |= _files_spelling(c_files, source_map, include_only, (), scope)
     scope |= _files_naming(others, include_only & plan.cross_names)
     scope |= _files_naming(parsed_files, plan.site_names)
+    unread = {p: pf for p, pf in parsed_files.items() if pf.file_info.language not in READS_KEPT}
+    scope |= _files_naming(unread, plan.value_members)
     changed = plan.declarations | _moved_imports(plan, rerouted, targets_of, resolutions, parsed_files)
     resting = _files_resting_on(parsed_files, engine_reads, changed, scope)
     if resting is None:
