@@ -430,6 +430,54 @@ def _python_requirements(base: Path, repo_path: Path) -> Iterator[tuple[str, str
                 yield _dist_key(record.name), record.version, record.declared_in
 
 
+_EDITABLE_FLAGS = ("-e ", "-e=", "--editable ", "--editable=")
+
+
+def _requirement_path_ref(line: str) -> str | None:
+    """The local path a requirements line installs, when it names one.
+
+    ``-e ../api``, ``--editable ../api`` and a bare ``../api`` all install a
+    local project; extras (``../api[dev]``) are not part of the path. Option
+    lines (``-r``, ``-c``, ``--index-url``) and URL or VCS references name
+    no workspace path.
+    """
+    ref = line
+    editable = False
+    for flag in _EDITABLE_FLAGS:
+        if ref.startswith(flag):
+            ref = ref[len(flag) :].strip()
+            editable = True
+            break
+    if not editable and ref.startswith("-"):
+        return None
+    ref = ref.split("[", 1)[0].strip()
+    if not ref or "://" in ref or ref.startswith(("git+", "svn+", "hg+", "bzr+")):
+        return None
+    if not editable and not (ref.startswith((".", "/", "\\")) or "/" in ref or "\\" in ref):
+        return None
+    return ref
+
+
+def _requirements_path_refs(base: Path) -> Iterator[tuple[str, str]]:
+    """``(path reference, manifest)`` for path lines in *base*'s requirements files."""
+    try:
+        filenames = sorted(f.name for f in base.iterdir() if f.is_file())
+    except OSError:
+        return
+    for filename in filenames:
+        if filename == "pyproject.toml" or not _is_python_manifest(filename):
+            continue
+        try:
+            text = (base / filename).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for raw in text.splitlines():
+            line = raw.split("#", 1)[0].strip()
+            ref = _requirement_path_ref(line)
+            if ref:
+                yield ref, filename
+
+
 def _scan_python(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
     """Path dependencies into a sibling, and requirements of a sibling's distribution.
 
@@ -437,7 +485,8 @@ def _scan_python(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
     optional dependencies, Poetry and its groups) and the ``requirements*.txt``
     beside it. Names compare in their PEP 503 spelling. A Poetry path
     dependency or a uv path source resolves by that path alone, as an npm
-    ``file:`` spec does.
+    ``file:`` spec does. A ``-e``/``--editable`` or bare relative path line in
+    a ``requirements*.txt`` resolves the same way.
     """
     for rel_dir in index.python_by_repo.get(alias, ()):
         base = repo_path / rel_dir
@@ -446,6 +495,12 @@ def _scan_python(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
         for name, ref in _python_path_sources(_load_toml(base / "pyproject.toml")):
             pathed.add(_dist_key(name))
             yield _path_dep(index, alias, base, ref, rel, "pip_path")
+        seen_refs: set[str] = set()
+        for ref, manifest in _requirements_path_refs(base):
+            if ref in seen_refs:
+                continue
+            seen_refs.add(ref)
+            yield _path_dep(index, alias, base, ref, manifest, "pip_path")
         for key, version, manifest in _python_requirements(base, repo_path):
             if key not in pathed:
                 yield _name_dep(index, alias, "pypi", key, version, manifest, "pip_package")

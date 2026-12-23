@@ -354,6 +354,45 @@ class TestPythonNames:
         _text(api / "requirements.txt", "git+https://example.com/lib.git#egg=lib\n")
         assert _deps({"git": git, "api": api}) == []
 
+    def test_editable_and_bare_path_lines_in_a_requirements_file_link_repos(self, tmp_path: Path) -> None:
+        lib, api = tmp_path / "lib", tmp_path / "api"
+        _text(lib / "pyproject.toml", '[project]\nname = "demo-api"\n')
+        _text(
+            api / "requirements-dev.txt",
+            "-e ../lib\n--editable ../lib\n../lib\n-r other.txt\n",  # duplicate ref keeps one dep
+        )
+        assert _deps({"lib": lib, "api": api}) == [
+            ("api", "lib", "requirements-dev.txt", "pip_path", "")
+        ]
+
+    def test_a_path_line_with_extras_ignores_the_extras(self, tmp_path: Path) -> None:
+        lib, api = tmp_path / "lib", tmp_path / "api"
+        _text(lib / "pyproject.toml", '[project]\nname = "lib"\n')
+        _text(api / "requirements.txt", "-e ../lib[dev]\n")
+        assert _deps({"lib": lib, "api": api}) == [
+            ("api", "lib", "requirements.txt", "pip_path", "")
+        ]
+
+    def test_non_path_requirements_lines_link_no_repo_by_path(self, tmp_path: Path) -> None:
+        lib, api = tmp_path / "lib", tmp_path / "api"
+        _text(lib / "pyproject.toml", '[project]\nname = "lib"\n')
+        _text(
+            api / "requirements.txt",
+            "-c constraints.txt\n"
+            "--index-url https://pypi.org/simple\n"
+            "git+https://example.com/lib.git#egg=lib\n"
+            "https://example.com/lib.tar.gz\n"
+            "flask\n",
+        )
+        assert [d for d in _deps({"lib": lib, "api": api}) if d.kind == "pip_path"] == []
+
+    def test_a_path_line_inside_the_same_repo_links_nothing(self, tmp_path: Path) -> None:
+        api = tmp_path / "api"
+        _text(api / "pyproject.toml", '[project]\nname = "api"\n')
+        _text(api / "sub" / "pyproject.toml", '[project]\nname = "api-sub"\n')
+        _text(api / "requirements.txt", "-e ./sub\n")
+        assert _deps({"api": api}) == []
+
     def test_a_poetry_group_path_dependency_resolves_by_path(self, tmp_path: Path) -> None:
         lib, api = tmp_path / "lib", tmp_path / "api"
         _text(lib / "pyproject.toml", '[project]\nname = "lib"\n')
