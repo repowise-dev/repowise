@@ -503,14 +503,14 @@ repo-wide name match, which the source comments label as a guess.
 Eight of the 36 are **receiver-typing** origins: they resolve a call on a
 variable by reading the variable's declaration (a local, a parameter, or
 an enclosing class's field), then resolving the method on that type. Registered for
-Java, Go, Kotlin and Swift.
+Java, Go and Swift.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
 An entry there can also name an `engine`, which then answers every call of its
-language in place of the tiers. C#, Python, PHP and GDScript have one, the type engine
+language in place of the tiers. C#, Python, PHP, GDScript and Kotlin have one, the type engine
 (`ingestion/type_engine/`): it types every expression of a method body from the
 facts the parser stored for the file, applies the language's own lookup rules, and
-stamps its edges `type_engine`. Where C#'s overload rules leave several members it
+stamps its edges `type_engine`. Where C#'s or Kotlin's overload rules leave several members it
 makes no edge. A Python or PHP value that may be one of a few classes gets an edge
 to the method of each.
 

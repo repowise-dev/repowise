@@ -486,7 +486,7 @@ Registered today:
 | Language | `free` | `member` | `member_fallback` |
 |---|---|---|---|
 | Go | same-package | package call, package variable | typed receiver |
-| Java / Kotlin | JVM same-package (a type declared in two source roots means the one in the caller's own root, then its own module) | JVM receiver same-package | typed receiver |
+| Java | JVM same-package (a type declared in two source roots means the one in the caller's own root, then its own module) | JVM receiver same-package | typed receiver |
 | Swift | — | — | typed receiver |
 | C / C++ | same build target | — | — |
 
@@ -508,7 +508,7 @@ The tiers, highest evidence first:
 | Confidence | Origins | Evidence |
 |:---:|---|---|
 | 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
-| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP) the types of the receiver and the arguments say what the call runs |
+| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP, GDScript, Kotlin) the types of the receiver and the arguments say what the call runs |
 | 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
 | 0.88 | `package_alias`, `module_alias`, `crate_root`, `receiver_import`, `receiver_typed_import`, `receiver_field_import`, `receiver_extension_import`, `receiver_chain_import`, `return_type_import` | The receiver, chained field, returned type, or target resolved through an imported file or scoped alias |
 | 0.85 | `import_merged`, `same_target` | In *some* imported file, or some sibling translation unit; which one is unattributed |
@@ -530,7 +530,7 @@ auditable: an origin that cannot separate them cannot be measured.
 
 ### The type engine
 
-A language with an engine is not resolved by the tiers. C#, Python, PHP and GDScript have one. The
+A language with an engine is not resolved by the tiers. C#, Python, PHP, GDScript and Kotlin have one. The
 parser lowers each file to compact facts while the tree is open
 (`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
 
@@ -546,6 +546,8 @@ parser lowers each file to compact facts while the tree is open
 | `languages/python/` | What only Python does: modules and star imports, the method resolution order, descriptors, decorators, generics, `isinstance` narrowing |
 | `stubs/python/` | Signatures of the standard library functions whose results repo code calls on |
 | `languages/gdscript.py` | What only GDScript does: a script as a class, `class_name`, autoloads, scenes, typed arrays, `is` narrowing |
+| `languages/kotlin/` | What only Kotlin does: the receivers of the lambdas around a call, extension functions, scope order, smart casts, operators, the generated members of data classes and enums, Java classes by their headers |
+| `stubs/kotlin/` | Signatures of the standard library and coroutine functions whose results or lambda receivers repo code calls on |
 | `languages/php/` | What only PHP does: traits, `static`, PHPDoc generics and mixins, `instanceof` narrowing, Eloquent relations and factories |
 | `stubs/php/` | Signatures of the PHP core, Laravel, Symfony, Doctrine and PHPUnit members whose results repo code calls on |
 
@@ -577,7 +579,16 @@ known only where a `composer.json` of the repo names Laravel. A Laravel facade r
 class behind it only through the `@method` lines of its docblock, which name no symbol, so a
 facade call has no edge. It is left undecided where the repo declares a member of that name.
 For PHP the lowering also records the calls themselves, so `queries/php.scm` has no call
-patterns.
+patterns. The same holds for Kotlin.
+
+In Kotlin a bare name is looked for in every scope around the call, innermost first: the
+locals, the receiver of each lambda, the class and its companion, then the imports, the
+package and the default imports. A member hides an extension. Inside a lambda handed to a
+function nobody can read, the receiver may supply any name, so the call is left undecided
+unless a nearer scope answers. A Java class is read by the names and the number of
+parameters of its methods, not by what they return, so `java.make().run()` is undecided. An
+operator (`a + b`, `a[i]`) types a value but is not recorded as a call. Overloads that
+differ only in whether a type is nullable are left undecided.
 
 ### Open calls
 
@@ -633,7 +644,7 @@ Two further sets gate the harder half:
   deliberately excluded even though its locals and parameters are typed: its
   package-level `var` is a wider scope than a field, and the shape is a rounding
   error of reachable calls.
-- **`_INHERITED_LANGUAGES`** = `{java, kotlin, typescript, swift, apex, pascal}`,
+- **`_INHERITED_LANGUAGES`** = `{java, typescript, swift, apex, pascal}`,
   see below.
 
 ### Inherited dispatch

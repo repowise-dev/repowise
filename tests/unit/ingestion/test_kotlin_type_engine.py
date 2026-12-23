@@ -330,3 +330,13 @@ def test_a_class_the_grammar_gives_up_in_keeps_what_was_read_and_may_have_more()
     found = _ask(files)
     assert found["1"].endswith("next")
     assert found["2"].startswith("?")
+
+
+def test_a_mock_has_the_type_it_stands_for() -> None:
+    found = _one(
+        "import io.mockk.every\nimport io.mockk.mockk\n"
+        "class Repo {\n    fun find(id: Int) = 1\n}\n"
+        "class T {\n    private val repo = mockk<Repo>()\n    fun t() {\n"
+        "        every { repo.«1»find(any()) } returns 2\n    }\n}\n"
+    )
+    assert found == {"1": "Repo.find"}
