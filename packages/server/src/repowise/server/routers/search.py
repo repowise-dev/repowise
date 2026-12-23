@@ -8,6 +8,7 @@ and vector store so a single query covers the whole workspace. Pass
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -38,6 +39,7 @@ def _to_response(r) -> SearchResultResponse:
         score=r.score,
         snippet=r.snippet,
         search_type=r.search_type,
+        repository_id=r.repository_id,
     )
 
 
@@ -138,6 +140,11 @@ async def _fulltext(request: Request, query: str, limit: int, *, repo_id, primar
 # ---------------------------------------------------------------------------
 
 
+def _held_by(repository_id: str | None, results: list[SearchResult]) -> list[SearchResult]:
+    """*results* naming their repository. A vector store belongs to one and does not know it."""
+    return [replace(r, repository_id=repository_id) for r in results]
+
+
 async def _semantic(request: Request, query: str, limit: int, *, repo_id, primary_vs):
     """Run a semantic search across the appropriate vector store(s)."""
     from repowise.server.search_helpers import resolve_repo_vector_store
@@ -154,19 +161,20 @@ async def _semantic(request: Request, query: str, limit: int, *, repo_id, primar
         # pages belong to another repo.
         if vs is None or not store_has_semantic_vectors(vs):
             return None
-        return await vs.search(query, limit=limit)
+        return _held_by(repo_id, await vs.search(query, limit=limit))
 
+    primary_id = getattr(request.app.state, "primary_vector_repo_id", None)
     if ws_config is None:
         # Single-repo mode. Startup resolves the primary store from the same
         # repo-local database used by `repowise serve`.
-        return await primary_vs.search(query, limit=limit)
+        return _held_by(primary_id, await primary_vs.search(query, limit=limit))
 
     # Fan-out: iterate over every workspace repo and try to load its
     # persisted vector store. Repos without one fall back to FTS so the
     # user still gets some signal.
     ws_root = getattr(request.app.state, "workspace_root", None)
     if ws_root is None:
-        return await primary_vs.search(query, limit=limit)
+        return _held_by(primary_id, await primary_vs.search(query, limit=limit))
     ws_root_path = Path(ws_root)
 
     all_results = []
@@ -216,11 +224,13 @@ async def _semantic(request: Request, query: str, limit: int, *, repo_id, primar
                 per_repo = await fts_inst.search(query, limit=limit, repository_id=rid)
             except Exception:
                 per_repo = []
-        all_results.extend(per_repo)
+        all_results.extend(_held_by(rid, per_repo))
 
-    unique_results: dict[str, SearchResult] = {}
+    # The same page id in two repositories is two pages.
+    unique_results: dict[tuple[str | None, str], SearchResult] = {}
     for r in all_results:
-        if r.page_id not in unique_results or r.score > unique_results[r.page_id].score:
-            unique_results[r.page_id] = r
+        key = (r.repository_id, r.page_id)
+        if key not in unique_results or r.score > unique_results[key].score:
+            unique_results[key] = r
     all_results = sorted(unique_results.values(), key=lambda r: r.score, reverse=True)
     return all_results[:limit]

@@ -7,6 +7,8 @@ from httpx import AsyncClient
 
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
+from repowise.core.persistence.vector_store import InMemoryVectorStore
+from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from tests.unit.server.conftest import create_test_repo
 
 
@@ -113,3 +115,39 @@ async def test_fulltext_search_returns_document_section_rows(client: AsyncClient
     assert rows[0]["title"] == "Billing > Refunds"
     assert rows[0]["page_type"] == "document_section"
     assert rows[0]["target_path"] == "docs/billing.md"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search_type", ["semantic", "fulltext"])
+async def test_workspace_search_keeps_one_page_id_of_two_repositories_apart(
+    client: AsyncClient, app, tmp_path, search_type: str
+) -> None:
+    """Every repository has a README, so the fan-out gets one id twice."""
+    bodies = {"r-a": "Queue workers for invoices", "r-b": "Queue dashboards for printers"}
+    app.state.workspace_root = str(tmp_path)
+    app.state.workspace_config = WorkspaceConfig(
+        repos=[RepoEntry(alias=rid, path=rid) for rid in bodies]
+    )
+    app.state.workspace_path_to_repo_id = {str((tmp_path / r).resolve()): r for r in bodies}
+    app.state.workspace_vector_stores = {}
+    app.state.workspace_fts = {}
+    for rid, body in bodies.items():
+        meta = {"title": "README", "page_type": "file_page", "target_path": "README.md"}
+        store = InMemoryVectorStore(app.state.vector_store._embedder)
+        await store.embed_and_upsert("file_page:README.md", body, {**meta, "content": body})
+        app.state.workspace_vector_stores[rid] = store
+        app.state.workspace_fts[rid] = app.state.fts
+        await app.state.fts.for_repository(rid).index(
+            "file_page:README.md", "README", body, summary="", target_path="README.md"
+        )
+
+    resp = await client.get("/api/search", params={"query": "queue", "search_type": search_type})
+
+    assert resp.status_code == 200
+    assert {h["repository_id"]: h["snippet"] for h in resp.json()} == bodies
+    assert [h["page_id"] for h in resp.json()] == ["file_page:README.md"] * 2
+
+    scoped = await client.get(
+        "/api/search", params={"query": "queue", "search_type": search_type, "repo_id": "r-b"}
+    )
+    assert [h["repository_id"] for h in scoped.json()] == ["r-b"]
