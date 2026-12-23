@@ -26,9 +26,9 @@ _MAJOR_VERSION = re.compile(r"[/.]v\d+$")
 # Kinds whose tables name no Go module, only other ecosystems' packages: Python's
 # ``sh`` runs commands, while Go's ``mvdan.cc/sh/v3`` parses shell scripts.
 _FOREIGN_IO_KINDS = frozenset({"filesystem", "subprocess"})
-# The network names in those tables that are Go modules. The rest (``ws``,
-# ``request``) are npm or Python packages that only share a Go module's last word.
-_GO_NETWORK_NAMES = frozenset({"grpc", "resty", "fasthttp"})
+# Names in those tables that are npm, Python or Dart packages. A Go module whose
+# last word happens to match one is not typed by it.
+_FOREIGN_NAMES = frozenset({"ws", "request", "databases", "drift"})
 
 
 def _single_line_form(
@@ -50,12 +50,10 @@ def _single_line_form(
 
 def _io_kind(short_name: str) -> str | None:
     """The boundary kind of a Go module, ignoring names seeded for other ecosystems."""
+    if short_name.lower() in _FOREIGN_NAMES:
+        return None
     kind = classify_io_kind(short_name)
-    if kind in _FOREIGN_IO_KINDS:
-        return None
-    if kind == "network" and short_name.lower() not in _GO_NETWORK_NAMES:
-        return None
-    return kind
+    return None if kind in _FOREIGN_IO_KINDS else kind
 
 
 def scan_go_mod(text: str) -> tuple[list[tuple[str, str, bool]], set[str]]:

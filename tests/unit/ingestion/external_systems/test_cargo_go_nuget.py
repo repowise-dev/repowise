@@ -119,6 +119,23 @@ require (
     assert [r.io_kind for r in go.parse(p, tmp_path)] == [None, None, "network"]
 
 
+def test_go_module_keeps_its_kind_for_a_name_go_also_uses(tmp_path):
+    p = _write(
+        tmp_path,
+        "go.mod",
+        """
+module x
+
+require (
+    github.com/carlmjohnson/requests v0.24.0
+    github.com/headzoo/surf v1.0.0
+    example.com/acme/databases v1.0.0
+)
+""",
+    )
+    assert [r.io_kind for r in go.parse(p, tmp_path)] == ["network", "network", None]
+
+
 def test_go_drops_local_path_replacements(tmp_path):
     p = _write(
         tmp_path,
