@@ -172,7 +172,7 @@ def test_every_block_leads_with_the_call_first_line(gen, sections):
     steer = _STEER_DEFERRED if isinstance(gen, ClaudeMdGenerator) else _STEER
     rendered = gen.render(_full_data(sections=sections))
     assert rendered.count(steer) == 1
-    body = rendered.split("Last indexed:", 1)[1].split("\n", 1)[1]
+    body = rendered.split("## Codebase Intelligence for", 1)[1].split("\n", 1)[1]
     assert body.lstrip("\n").startswith(steer)
 
 
@@ -264,15 +264,14 @@ def test_zero_accepted_decisions_and_no_health_drop_their_sections(gen):
 
 def test_no_git_renders_without_hotspots(gen):
     rendered = gen.render(_full_data(hotspots=[], sections=ALL_SECTIONS))
-    assert "Last indexed: 2026-10-19.\n" in rendered
     assert "### Files that need care" not in rendered
 
 
-def test_the_header_names_no_commit(gen):
-    """The file is tracked in git: a SHA would change it on every indexed commit."""
+def test_the_header_names_no_date_or_commit(gen):
+    """The file is often tracked in git: either would change it on every sync."""
     rendered = gen.render(_full_data())
-    assert "Last indexed: 2026-10-19.\n" in rendered
-    assert "(commit" not in rendered
+    assert "Last indexed" not in rendered
+    assert "2026-10-19" not in rendered
 
 
 def test_no_trailing_whitespace_in_any_section_mix(gen):
