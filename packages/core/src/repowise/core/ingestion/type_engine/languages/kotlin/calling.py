@@ -406,7 +406,9 @@ class Caller(Evaluator):
         if len(best) > 1:
             self._answer_members(site, (fit.target.member for fit in best))
             shared = [fit.wanted for fit in best]
-            agreed = [w[0] if all(x == w[0] for x in w) else None for w in zip(*shared, strict=True)]
+            agreed = [
+                w[0] if all(x == w[0] for x in w) else None for w in zip(*shared, strict=True)
+            ]
             if len(symbols) > 1:
                 self.settle(args, agreed)
                 given = [self._given_by(fit) for fit in best]
@@ -575,5 +577,3 @@ def _extends(t: Type) -> bool:
 
 def is_function(t: Type) -> bool:
     return t is None or t[0] == "f"
-
-

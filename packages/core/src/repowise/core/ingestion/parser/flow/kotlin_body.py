@@ -347,7 +347,9 @@ class KotlinBody:
             value, mode = inside[-1], None
             if value.type == "spread_expression":
                 value, mode = named(value)[-1], "*"
-            given.append((simple(inside[0]) if is_named else None, mode, self._argument(value, label)))
+            given.append(
+                (simple(inside[0]) if is_named else None, mode, self._argument(value, label))
+            )
         return tuple(given)
 
     def _argument(self, node: Any, label: str) -> Expr:
@@ -363,7 +365,11 @@ class KotlinBody:
         site = self.site(at, text(at), left, 1)
         name = simple(at)
         held = self._receiver(left)
-        return ("call", ("member", held, name, (), site), ((None, None, self._argument(right, name)),))
+        return (
+            "call",
+            ("member", held, name, (), site),
+            ((None, None, self._argument(right, name)),),
+        )
 
     def _callable_reference(self, node: Any) -> Expr:
         """``::f``, ``Foo<T>::f``, ``Foo::class``."""
@@ -719,9 +725,7 @@ def _is_prefixed(node: Any) -> bool:
 
 def _selects(node: Any) -> bool:
     """Whether *node* is ``a.b``, not ``a::b``."""
-    return node.children[-1].type == "identifier" and not any(
-        c.type == "::" for c in node.children
-    )
+    return node.children[-1].type == "identifier" and not any(c.type == "::" for c in node.children)
 
 
 def _has_arguments(call: Any) -> bool:

@@ -389,5 +389,3 @@ def _arguments_fit(a: tuple[Any, ...], p: tuple[Any, ...], relations: Relations)
 def is_inner(info: TypeInfo) -> bool:
     """Whether an instance of *info* holds one of the type around it."""
     return "inner" in info.mods or "local" in info.mods or info.name.startswith("<")
-
-

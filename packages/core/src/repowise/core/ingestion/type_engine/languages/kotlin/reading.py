@@ -673,9 +673,7 @@ class KotlinReader(Caller):
         """``fun show() { dialog.apply { show() } }`` hardly means itself."""
         for scope in scopes:
             yield scope._replace(
-                targets=[
-                    t for t in scope.targets if t.extends or t.member.id != self.member.id
-                ]
+                targets=[t for t in scope.targets if t.extends or t.member.id != self.member.id]
             )
 
     def _after_value(self, scopes: Iterable[Scoped], *call: Any) -> tuple[bool, Type]:
@@ -914,5 +912,3 @@ def _about(test: Expr, subject: Expr) -> Expr:
     if test is not None and test[0] == "is" and test[1] is None:
         return ("is", subject, *test[2:])
     return test
-
-

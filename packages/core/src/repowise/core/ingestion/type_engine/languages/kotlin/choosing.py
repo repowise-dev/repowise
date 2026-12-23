@@ -134,9 +134,7 @@ class Chooser:
         first: Type = None
         if target.extends:
             first, declared = declared[0], declared[1:]
-        holders = (
-            self._index.parameters(target.made) if target.made is not None else member.params
-        )
+        holders = self._index.parameters(target.made) if target.made is not None else member.params
         bound: Bindings = {}
         if targs:
             if len(targs) != len(holders):
@@ -386,5 +384,3 @@ def place(params: Sequence[Param], args: Sequence[Given]) -> list[int] | None:
         if i not in filled and param.default is None and param.mode != REST:
             return None
     return placed
-
-

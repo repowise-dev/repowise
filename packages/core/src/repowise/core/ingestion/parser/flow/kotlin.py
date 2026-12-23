@@ -65,9 +65,7 @@ def _modifiers(node: Any) -> tuple[str, ...]:
     """The keywords in front of a declaration, ``fun`` for a ``fun interface`` too."""
     held = child(node, "modifiers")
     words = [
-        text(c)
-        for c in (held.children if held is not None else ())
-        if c.type.endswith("modifier")
+        text(c) for c in (held.children if held is not None else ()) if c.type.endswith("modifier")
     ]
     if node.type == "class_declaration" and child(node, "fun") is not None:
         words.append("fun")

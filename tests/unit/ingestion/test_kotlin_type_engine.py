@@ -71,7 +71,7 @@ fun row(n: Int) {}
     ("body", "expected"),
     [
         ("table { «1»close() }", "Table.close"),
-        ("table { row { «1»cell(\"a\") } }", "Row.cell"),
+        ('table { row { «1»cell("a") } }', "Row.cell"),
         ("table { row { «1»close() } }", "Table.close"),
         ("table { «1»row(1) }", "row"),
         ("«1»close()", "close"),
@@ -87,7 +87,7 @@ def test_a_lambda_brings_the_receiver_its_function_declares(body: str, expected:
 
 
 def test_a_lambda_of_an_unread_function_reaches_no_member_by_its_name() -> None:
-    found = _one("import lib.build\n" + _HTML + "fun f() { build { «1»close(); «2»cell(\"a\") } }")
+    found = _one("import lib.build\n" + _HTML + 'fun f() { build { «1»close(); «2»cell("a") } }')
     assert found == {"1": "close", "2": "?receiver"}
 
 
@@ -115,7 +115,7 @@ fun Book.label(): String = name()
         ("s.items.first().«1»cost()", "Item.cost"),
         ("s.items.map { it.«1»cost() }", "Item.cost"),
         ("for (i in s.items) i.«1»cost()", "Item.cost"),
-        ("s.books[\"a\"]!!.«1»pages()", "Book.pages"),
+        ('s.books["a"]!!.«1»pages()', "Book.pages"),
         ("s.books.values.filter { it.«1»pages() > 1 }", "Book.pages"),
         ("for ((_, b) in s.books) b.«1»pages()", "Book.pages"),
         ("s.book().«1»pages()", "Book.pages"),
@@ -245,7 +245,7 @@ def test_only_an_operator_is_called_like_a_function() -> None:
 def test_generated_functions_have_their_own_symbols() -> None:
     found = _one(
         "data class P(val a: P?, val b: Int)\nenum class E { ONE; fun go() {} }\n"
-        "fun f(p: P) { p.«1»copy(b = 2); p.copy().a?.«2»copy(); E.«3»valueOf(\"ONE\").«4»go() }"
+        'fun f(p: P) { p.«1»copy(b = 2); p.copy().a?.«2»copy(); E.«3»valueOf("ONE").«4»go() }'
     )
     assert found == {"1": "P.copy", "2": "P.copy", "3": "E.valueOf", "4": "E.go"}
 
@@ -294,7 +294,7 @@ def test_a_java_class_is_called_by_its_header(tmp_path: Path) -> None:
     files = {
         "app/J.java": "package app;\npublic class J {\n"
         "    public static J make() { return new J(); }\n"
-        "    public String getName() { return \"\"; }\n"
+        '    public String getName() { return ""; }\n'
         "    public void go(Runnable r) {}\n"
         "}\n",
         "app/m.kt": "package app\nfun f() { J.«1»make(); J().«2»go { }; J().«3»getName() }\n",

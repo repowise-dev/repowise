@@ -154,9 +154,7 @@ class Names:
         if default:
             yield _level(default)
 
-    def _seen(
-        self, held: Iterable[Any], path: str, index: Index, *, imported: bool
-    ) -> list[Any]:
+    def _seen(self, held: Iterable[Any], path: str, index: Index, *, imported: bool) -> list[Any]:
         """Those of *held*, declared outside types, that the file *path* can mean."""
         seen = []
         for it in held:
@@ -223,9 +221,7 @@ class Names:
 
         def compute() -> tuple[Any, ...]:
             space, _, name = full.rpartition(".")
-            held = self._seen(
-                self.declared(name, index).get(space, ()), path, index, imported=True
-            )
+            held = self._seen(self.declared(name, index).get(space, ()), path, index, imported=True)
             return tuple(held or self._inside(space, name, path, index))
 
         return list(index.answer(("kt named", path, full), compute, ()))

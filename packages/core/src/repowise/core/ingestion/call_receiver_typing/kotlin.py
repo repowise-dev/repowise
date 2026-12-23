@@ -69,9 +69,7 @@ def _java_header(parsed: ParsedFile, space: str) -> Header:
         return member if known is None else member._replace(params=known)
 
     return Header(
-        tuple(
-            t._replace(space=space, members=tuple(map(counted, t.members))) for t in header.types
-        )
+        tuple(t._replace(space=space, members=tuple(map(counted, t.members))) for t in header.types)
     )
 
 

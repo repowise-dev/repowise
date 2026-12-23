@@ -34,7 +34,14 @@ def _type(name: str) -> tuple[Any, ...]:
 
 ANY, NOTHING, UNIT, BOOLEAN, CHAR, STRING = map(
     _type,
-    ("kotlin.Any", "kotlin.Nothing", "kotlin.Unit", "kotlin.Boolean", "kotlin.Char", "kotlin.String"),
+    (
+        "kotlin.Any",
+        "kotlin.Nothing",
+        "kotlin.Unit",
+        "kotlin.Boolean",
+        "kotlin.Char",
+        "kotlin.String",
+    ),
 )
 INT, LONG = _type("kotlin.Int"), _type("kotlin.Long")
 #: From the narrowest to the widest an operator gives.
@@ -43,7 +50,8 @@ NUMBERS: dict[Type, int] = {
     for width, name in enumerate(("Byte", "Short", "Int", "Long", "Float", "Double"))
 }
 UNSIGNED: dict[Type, int] = {
-    _type(f"kotlin.{name}"): width for width, name in enumerate(("UByte", "UShort", "UInt", "ULong"))
+    _type(f"kotlin.{name}"): width
+    for width, name in enumerate(("UByte", "UShort", "UInt", "ULong"))
 }
 #: Library types nothing can derive from.
 FINAL = frozenset(
