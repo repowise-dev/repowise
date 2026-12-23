@@ -240,16 +240,17 @@ async def _load_file_adjacency(session: Any, repo_id: str) -> dict[str, list[str
             GraphEdge.target_node_id,
             GraphEdge.edge_type,
             GraphEdge.confidence,
+            GraphEdge.resolution_origin,
         ).where(
             GraphEdge.repository_id == repo_id,
             GraphEdge.edge_type.in_(_FLOW_EDGE_TYPES),
         )
     )
     adj: dict[str, set[str]] = {}
-    for src, tgt, etype, conf in res.all():
+    for src, tgt, etype, conf, origin in res.all():
         src = file_of_symbol(src or "")
         tgt = file_of_symbol(tgt or "")
-        if not keep_projected_edge(src, tgt, etype, conf):
+        if not keep_projected_edge(src, tgt, etype, conf, origin):
             continue
         adj.setdefault(src, set()).add(tgt)
         adj.setdefault(tgt, set()).add(src)

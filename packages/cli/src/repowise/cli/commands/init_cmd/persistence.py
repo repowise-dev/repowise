@@ -417,7 +417,7 @@ async def persist_result(
                         session, persisted_repo_id, getattr(result, "parsed_files", None)
                     )
                 await persist_analysis(result, session, persisted_repo_id)
-        # Both re-read the working tree: minutes on a large repo.
+        # Both read every source file: minutes on a large repo.
         with substep(progress, "persist.sites"):
             with timed(timings, "persist.routes"):
                 await persist_routes(result, session, persisted_repo_id)

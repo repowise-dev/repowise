@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.pipeline.held_files import held_by_build
 from repowise.core.pipeline.index_persistence import (
     IndexWrite,
     apply_index_persistence,
@@ -27,7 +28,7 @@ from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
 from .health import persist_partial_health
 from .prune import REQUIRED_PRUNE_RETRY_STEPS, PruneHoldError, prune_deleted_files
-from .routes import held_files, refresh_routes, refresh_sites
+from .routes import refresh_routes, refresh_sites
 
 
 @dataclass(kw_only=True)
@@ -454,14 +455,21 @@ async def refresh_route_table(ctx: IncrementalPersist) -> None:
             ctx.repo_path,
             ctx.file_diffs,
             log=ctx.log,
-            held=held_files(ctx.graph_builder, ctx.source_map),
+            held=held_by_build(ctx.graph_builder, ctx.source_map),
         )
 
 
 async def refresh_statement_site_index(ctx: IncrementalPersist) -> None:
     # Like the route table: sites bind to the stored functions. Gated inside on the diff.
     with timed(ctx.timings, "persist.statement_sites"):
-        await refresh_sites(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs, log=ctx.log)
+        await refresh_sites(
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            log=ctx.log,
+            held=held_by_build(ctx.graph_builder, ctx.source_map),
+        )
 
 
 async def purge_retired_decisions(ctx: IncrementalPersist) -> None:

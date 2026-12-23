@@ -104,7 +104,6 @@ export {
   drawerHasSubject,
   selectionRepo,
   cyclePrompt,
-  type ContractRef,
   type SystemMapDrawerData,
   type SystemMapDrawerProps,
   type SystemMapPromptState,
@@ -152,12 +151,8 @@ export {
 export { useLevelLayout, type LevelLayout, type UseLevelLayoutArgs } from "./use-level-layout";
 export { LEVEL_NODE_SIZES, CONTAINER_PADDING, SYSTEM_MAP_NODE_SIZE, type LevelNodeSizes } from "./layout-scopes";
 export type { SystemMapPhase } from "./use-system-map-phases";
-export {
-  SystemMapRailPanel,
-  RailChip,
-  RailEyebrow,
-  type SystemMapRailPanelProps,
-} from "./system-map-rail";
+export { SystemMapRailPanel, type SystemMapRailPanelProps } from "./system-map-rail";
+export { RailChip, RailEyebrow } from "../rail-chip";
 export {
   SYSTEM_EDGE_KINDS,
   EDGE_KIND_ORDER,
@@ -209,15 +204,15 @@ export {
   planRoutes,
   routesLede,
   hiddenRoutesSentence,
-  type LinksBetweenOptions,
-  type LoadLinksBetween,
   type RoutesPlan,
 } from "./routes-between";
+export type { ContractRef, LinksBetweenOptions, LoadLinksBetween } from "./link-evidence";
 export { SystemMapRoutesPanel, type SystemMapRoutesPanelProps } from "./system-map-routes-panel";
 export { SystemMapBetweenControl, type SystemMapBetweenControlProps } from "./system-map-between-control";
 export { RouteRow } from "./system-map-route-row";
 export { buildPairAiPrompt, type BuildPairPromptOptions } from "./system-map-pair-prompt";
-export { useRoutesBetween, useEdgeRoutes, type RoutesBetweenState, type EdgeRoutes } from "./use-routes-between";
+export { useRoutesBetween, type RoutesBetweenState } from "./use-routes-between";
+export { useEdgeRoutes, type EdgeRoutes } from "./use-edge-routes";
 export { connectEdges, summarizeLinks, bandId, compareIds } from "./bands";
 export { DRAW_BUDGET, allocateSlots, capEdges, truncationReport, type BudgetContainer } from "./draw-budget";
 export {

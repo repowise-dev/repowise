@@ -7,7 +7,7 @@
 import type { ServiceLinkEntry } from "@repowise-dev/types/workspace";
 import { bulletList, joinSections, numbered, preamble, type AiPromptFlavor } from "../../health/ai-prompts/shared";
 import { SYSTEM_MAP_PREAMBLE, capped, matchedBy } from "./system-map-ai-prompt";
-import { routeTitle } from "./routes-between";
+import { routeTitle } from "./link-evidence";
 
 export interface BuildPairPromptOptions {
   a: { id: string; name: string };
