@@ -86,6 +86,7 @@ from .call_overload_selection import (  # noqa: F401
     _takes,
     _unboxed_fit,
     _untyped_agree,
+    is_cpp_header,
 )
 from .call_receiver_typing import (
     _FUNCTION_KINDS,
@@ -333,11 +334,6 @@ def _generator_template(path: str, parsed_files: Mapping[str, object]) -> bool:
     return stem.suffix == ".in" and str(file.with_name(stem.stem + file.suffix)) in parsed_files
 
 
-def is_cpp_header(path: str, language: str | None) -> bool:
-    """Is *path* a C/C++ header, compiled only inside the translation units that include it?"""
-    return language in C_LINKAGE_LANGUAGES and path.lower().endswith(_HEADER_EXTS)
-
-
 # A header's context is read off at most this many of its units, spread evenly
 # over them in path order. Ceiling: a widely included header's shared reach is
 # taken from the sample, since intersecting every unit's closure for every
@@ -568,6 +564,7 @@ class CallResolver(
         # {C file: every file its written includes reach}; see ``_c_written_includes``.
         self._c_include_closure: dict[str, set[str]] = {}
         self._c_macro_files: dict[str, list[str]] | None = None
+        self._c_conditional_macros: dict[str, bool] = {}
 
         # Plain-name alias → the real symbol it stands for (``s`` in
         # ``s = widget``), same-file only. Populated by ``_index_file``,
@@ -1321,7 +1318,7 @@ class CallResolver(
             else:
                 library = self._names_c_library(file_path, call)
                 if library:
-                    hit, why = self._c_library_name_call(file_path, call), None
+                    hit, why = self._c_library_name_call(file_path, call)
                 else:
                     call = self._typed_arguments(file_path, call)
                     hit, why = self._tiered_call(file_path, call)

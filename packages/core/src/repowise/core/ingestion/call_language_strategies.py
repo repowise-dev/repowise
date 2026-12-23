@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from .call_inheritance import _EXTERNAL_PREFIX
-from .call_overload_selection import C_LINKAGE_LANGUAGES
+from .call_overload_selection import C_LINKAGE_LANGUAGES, is_cpp_header
 from .call_receiver_typing import (
     _BODY_TYPE_CACHE_ENTRIES,
     _FUNCTION_KINDS,
@@ -22,6 +22,7 @@ from .call_receiver_typing import (
 )
 from .extractors.tcl import tcl_scope
 from .lang_helpers.kotlin_lambdas import in_lambda
+from .lang_helpers.preproc_twins import defined_under_condition
 from .language_data import get_builtin_calls
 from .languages.perl_packages import PerlImport, PerlPackageIndex
 from .languages.receiver_types import dart_named_constructors
@@ -1116,7 +1117,7 @@ class LanguageStrategiesMixin:
         if not _is_unqualified(call):
             return None
         hit = self._cpp_free_rival(file_path, call, caller_id)
-        if hit is None:
+        if hit is None or not self._cpp_includes_declaration(file_path, call.target_name):
             return None
         defines = self._c_macro_definitions().get(call.target_name, ())
         if len(defines) > 1:
@@ -1124,6 +1125,19 @@ class LanguageStrategiesMixin:
             if sum(path in reach for path in defines) > 1:
                 return None
         return hit
+
+    def _cpp_includes_declaration(self, file_path: str, name: str) -> bool:
+        """Does a written ``#include`` lead *file_path* to a declaration of *name*?
+
+        A type it uses widens the include closure too, and is no include. A
+        header may take names from the units that include it, so its closure stands.
+        """
+        if is_cpp_header(file_path, self._language_of(file_path)):
+            return True
+        declaring = {self._symbol_paths_by_id.get(s) for s in self._global_symbols.get(name, ())}
+        return file_path in declaring or not declaring.isdisjoint(
+            self._c_written_includes(file_path)
+        )
 
     def _names_c_library(self, file_path: str, call: CallSite) -> bool:
         """Is C or C++ *call* written with a name the language's own library has (``free(p)``)?"""
@@ -1134,19 +1148,39 @@ class LanguageStrategiesMixin:
             and _is_unqualified(call)
         )
 
-    def _c_library_name_call(self, file_path: str, call: CallSite) -> ResolvedCall | None:
+    def _c_library_name_call(
+        self, file_path: str, call: CallSite
+    ) -> tuple[ResolvedCall | None, Undecided | None]:
         """The repository's own ``assert`` or ``free``, where the caller's includes reach it.
 
-        Anything else is the library's, and is no open question.
+        Where only some builds define it, the call may be either's. Anything
+        else is the library's, and is no open question.
         """
         caller_id = call.caller_symbol_id
         assert caller_id is not None
         if call.target_name not in self._global_symbols or self._shadowed_by_local(
             file_path, call, caller_id
         ):
-            return None
+            return None, None
         hit = self._resolve_cpp_included_call(file_path, call, caller_id)
-        return self._settle_callee(hit, call) if hit is not None else None
+        if hit is None:
+            return None, None
+        if self._c_conditional_macro(hit.callee_id):
+            return None, Undecided("unresolved", (hit.callee_id,))
+        return self._settle_callee(hit, call), None
+
+    def _c_conditional_macro(self, sym_id: str) -> bool:
+        """Is *sym_id* a macro whose ``#define`` stands in an ``#if`` arm?"""
+        found = self._c_conditional_macros.get(sym_id)
+        if found is None:
+            path, symbol = self._symbol_paths_by_id[sym_id], self._symbols_by_id[sym_id]
+            found = path in self._c_macro_definitions().get(
+                symbol.name, ()
+            ) and defined_under_condition(
+                self._text_of(path).encode(), symbol.start_line, symbol.name
+            )
+            self._c_conditional_macros[sym_id] = found
+        return found
 
     def _undecided_among(self, file_path: str, call: CallSite) -> tuple[str, ...]:
         """The functions an unanswered C or C++ *call* may mean, by what its file includes."""

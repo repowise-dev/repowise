@@ -188,8 +188,7 @@ def _stem_fallback(module_path: str, importer_dir: str, ctx: ResolverContext) ->
     include with no extension (``<format>``, ``<QString>``) names that exact
     file or nothing in the repo.
     """
-    # An angle include can still arrive wrapped (``<core/Logger.hpp>``).
-    written = posixpath.normpath(module_path.strip("<>").replace("\\", "/").lower())
+    written = posixpath.normpath(module_path.replace("\\", "/").lower())
     if "/" in written:
         return _nearest_suffix_match(written, importer_dir, ctx)
     name = written
@@ -206,11 +205,12 @@ def _stem_fallback(module_path: str, importer_dir: str, ctx: ResolverContext) ->
 
 def resolve_cpp_import(module_path: str, importer_path: str, ctx: ResolverContext) -> str | None:
     """Resolve a C/C++ ``#include`` to a repo-relative file path."""
-    # The parser strips ``< >`` / ``" "`` wrappers before passing
-    # ``module_path``; we treat any path that lacks an absolute prefix as
-    # a quoted include and let the importer-relative join catch it. The
+    # An angle include arrives with its brackets on (``<assert.h>``); every
+    # step below reads the bare path. Any path that lacks an absolute prefix is
+    # a quoted include, which the importer-relative join catches. The
     # stdlib filter is conservative — bare names like ``vector`` resolve
     # to None which is what we want.
+    module_path = module_path.strip("<>")
     # Heuristic: if the raw text never collides with a repo file in
     # ``ctx.path_set`` AND it matches a stdlib name, treat as system.
     system_form = False

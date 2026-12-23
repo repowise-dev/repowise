@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
 _CALLABLE_KINDS = frozenset({"function", "method"})
 _DEFINE_LINE = re.compile(rb"[ \t]*#[ \t]*define\b")
+_UNSET_GUARD = re.compile(rb"\s*#[ \t]*if(?:ndef[ \t]+|[ \t]*![ \t]*defined[ \t]*\(?[ \t]*)(\w+)")
 _HEAD_COMMENT = re.compile(rb"/\*.*?\*/|//[^\n]*")
 
 
@@ -57,6 +58,30 @@ def _groups(source: bytes) -> list[_Group]:
     for match in _TOKEN_RE.finditer(source):
         scan.token(match)
     return scan.groups
+
+
+def defined_under_condition(source: bytes, line: int, name: str) -> bool:
+    """Is the ``#define`` of *name* on *line* one only some builds read?
+
+    An include guard is no condition, nor is ``#ifndef name``, the default a
+    file gives a macro nobody defined before it.
+    """
+    scan = _RecordingScan(source)
+    for match in _TOKEN_RE.finditer(source):
+        scan.token(match)
+    at = len(b"".join(source.splitlines(keepends=True)[: line - 1]))
+    for group in scan.groups:
+        arm = _arm_of(group, at)
+        if arm is None:
+            continue
+        unset = _UNSET_GUARD.match(group.arms[arm].head)
+        if unset is None:
+            return True
+        guard = unset.group(1)
+        own = re.compile(rb"\s*#[ \t]*define[ \t]+" + guard + rb"\b")
+        if guard != name.encode() and own.match(source, group.arms[arm].body_start) is None:
+            return True
+    return False
 
 
 def inactive_arm_twins(
