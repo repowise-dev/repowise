@@ -289,6 +289,7 @@ def _extract_symbols(
     file = _SymbolPass(config, file_info, src, cpp_exports, ts_deferred_exports, py_all_names)
     # TS/JS: index of each ``Foo.prototype.m = ...`` / ``Foo.m = ...`` symbol -> ``Foo``.
     assigned_owners: dict[int, str] = {}
+    # Rust: the type each trait method is written for, by ``id()`` of its symbol.
     for capture_dict in matches:
         built = _symbol_from_match(capture_dict, file)
         if built is None:

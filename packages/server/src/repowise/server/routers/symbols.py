@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +20,7 @@ from repowise.core.persistence.models import (
     WikiSymbol,
 )
 from repowise.core.persistence.sql import LIKE_ESCAPE, escape_like
-from repowise.server.deps import get_db_session, verify_api_key
+from repowise.server.deps import get_db_session, may_reach_object_repo, verify_api_key
 from repowise.server.schemas import Paginated, SymbolImportanceComponents, SymbolResponse
 from repowise.server.services.symbol_ranking import (
     compute_components,
@@ -514,11 +514,12 @@ async def lookup_by_name(
 @router.get("/{symbol_db_id}", response_model=SymbolResponse)
 async def get_symbol(
     symbol_db_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> SymbolResponse:
     """Get a single symbol by its database ID."""
 
     sym = await session.get(WikiSymbol, symbol_db_id)
-    if sym is None:
+    if sym is None or not await may_reach_object_repo(request, session, sym.repository_id):
         raise HTTPException(status_code=404, detail="Symbol not found")
     return SymbolResponse.from_orm(sym)

@@ -27,6 +27,7 @@ from .symbol_identity import (
     non_const_twin_ids,
     pair_overloads,
     split_symbol_id,
+    symbol_id_discriminator,
 )
 from .type_names import bare_type_name
 
@@ -827,6 +828,21 @@ class OverloadSelectionMixin:
             or not _could_recurse(caller, call.argument_count)
         )
 
+    def _owned_member(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
+        """Move an edge on a Rust name of several owners onto the one the call names.
+
+        ``Mode::Auto(1)`` names its enum. A call that names none runs the member
+        that has no owner, else it is left open: no edge.
+        """
+        members = self._owned_members.get(resolved.callee_id)
+        if members is None:
+            return resolved
+        named = bare_type_name((call.receiver_name or "").replace("::<", "<"))
+        for member in members:
+            if symbol_id_discriminator(member) == f"in({named})":
+                return replace(resolved, callee_id=member)
+        return None if resolved.callee_id in members else resolved
+
     def _narrow_overload(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """Move an edge on an overload set onto the member its arguments call.
 
@@ -835,6 +851,9 @@ class OverloadSelectionMixin:
         recursion only when the arguments pick it and the site reads as a call
         to itself; a fallback onto it is no edge.
         """
+        owned = self._owned_member(resolved, call)
+        if owned is None or owned is not resolved:
+            return owned
         partial = self._partial_constructor(resolved.callee_id, call)
         if partial is not None:
             return replace(resolved, callee_id=partial)

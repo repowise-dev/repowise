@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from repowise.core.analysis.health.coverage.model import FileCoverage
 from .._shared import _BATCH_SIZE
 from .health.exclude import _filter_excluded_paths, health_exclude_spec
+from .index_presence import on_indexed_file
 
 #: Ingest rows kept per repo for the coverage trend; older ones are pruned on write.
 #: One row per measured commit, so identical figures can repeat; the trend read
@@ -36,7 +37,10 @@ async def save_coverage_files(
     provenance: CoverageProvenance | None = None,
     ingested_at: datetime | None = None,
 ) -> None:
-    """Replace coverage rows for *repository_id* with *files*, and record the ingest.
+    """Replace the indexed files' coverage rows with *files*, and record the ingest.
+
+    A report made while a file is out of the index says nothing about that
+    file, so its row stays unless *files* names it.
 
     Mirrors the delete-then-insert pattern used by the health writers for the
     per-file rows; the ingest row is appended, with the repo-wide figures of
@@ -55,14 +59,19 @@ async def save_coverage_files(
 
     p = provenance or CoverageProvenance()
     at = ingested_at or _now_utc()
-    await session.execute(delete(CoverageFile).where(CoverageFile.repository_id == repository_id))
+    columns = [_row_columns(f) for f in files]
+    mine = CoverageFile.repository_id == repository_id
+    await session.execute(delete(CoverageFile).where(mine, on_indexed_file(CoverageFile)))
+    paths = [c["file_path"] for c in columns]
+    for i in range(0, len(paths), _BATCH_SIZE):
+        batch = CoverageFile.file_path.in_(paths[i : i + _BATCH_SIZE])
+        await session.execute(delete(CoverageFile).where(mine, batch))
     if await _ingest_is_single_row(session):
         await session.execute(
             delete(CoverageIngest).where(CoverageIngest.repository_id == repository_id)
         )
     await session.flush()
 
-    columns = [_row_columns(f) for f in files]
     await _record_ingest(
         session,
         repository_id,
@@ -301,7 +310,7 @@ async def load_coverage_for_repo(
     file_paths: list[str] | None = None,
     include_covered_lines: bool = True,
 ) -> list[Any]:
-    """Coverage rows for a repo, optionally scoped to *file_paths*.
+    """Coverage rows of the indexed files, optionally scoped to *file_paths*.
 
     ``include_covered_lines=False`` returns ``Row`` objects carrying every
     column except the per-line blobs. They are attribute-accessed exactly
@@ -313,7 +322,7 @@ async def load_coverage_for_repo(
         select(CoverageFile)
         if include_covered_lines
         else select(*_COVERAGE_SCALAR_COLUMNS)
-    ).where(CoverageFile.repository_id == repository_id)
+    ).where(CoverageFile.repository_id == repository_id, on_indexed_file(CoverageFile))
     if file_paths is not None:
         q = q.where(CoverageFile.file_path.in_(file_paths))
     result = await session.execute(q)
@@ -444,6 +453,7 @@ async def has_branch_lines(session: AsyncSession, repository_id: str) -> bool:
         select(CoverageFile.id)
         .where(
             CoverageFile.repository_id == repository_id,
+            on_indexed_file(CoverageFile),
             CoverageFile.branch_lines_json.is_not(None),
         )
         .limit(1)
@@ -452,7 +462,10 @@ async def has_branch_lines(session: AsyncSession, repository_id: str) -> bool:
 
 
 async def load_coverage_map(session: AsyncSession, repository_id: str) -> dict[str, dict]:
-    """Stored coverage in the shape ``HealthAnalyzer`` takes as ``coverage_map``."""
+    """Stored coverage in the shape ``HealthAnalyzer`` takes as ``coverage_map``.
+
+    Files outside the index too: one that returns this run is scored with it.
+    """
     from repowise.core.analysis.health.coverage.model import coverage_map_entry
 
     # Both line sets: per-function coverage divides covered by executable lines.

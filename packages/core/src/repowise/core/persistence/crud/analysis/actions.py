@@ -99,6 +99,7 @@ from ...read_snapshots import (
 from ._notes import KEEP, next_note
 from .dead_code import finding_origins
 from .fix_first import COUNTS_KIND, load_fix_first, write_fix_first_snapshot
+from .index_presence import on_indexed_file
 
 logger = logging.getLogger(__name__)
 
@@ -473,7 +474,7 @@ async def _coverage(session: AsyncSession, repo_id: str, head_sha: str | None) -
                 func.count(CoverageFile.id),
                 func.max(CoverageFile.ingested_at),
                 func.max(CoverageFile.ingested_commit_sha),
-            ).where(CoverageFile.repository_id == repo_id)
+            ).where(CoverageFile.repository_id == repo_id, on_indexed_file(CoverageFile))
         )
     ).one()
     partial = False
