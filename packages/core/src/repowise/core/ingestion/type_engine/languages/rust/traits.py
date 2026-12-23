@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from typing import NamedTuple
 
 from ...index import Index, MemberInfo, TypeInfo
-from ...types import Type, _rebuild, parts, substitute
+from ...types import Type, parts, rebuilt, substitute
 from .modules import TYPES, Modules, Scope
 
 Bindings = dict[Type, Type]
@@ -72,16 +72,6 @@ class Traits:
 
     # -- Impls -------------------------------------------------------------
 
-    def target(self, impl: TypeInfo) -> Type:
-        """What *impl* is written for."""
-
-        def compute() -> Type:
-            fragment = impl.fragments[0]
-            place = self._index._inside(impl, fragment.path, fragment.line)
-            return self._index.resolve(fragment.decl.target, place)
-
-        return self._index.answer(("target", impl.key), compute, None)
-
     def trait_of(self, impl: TypeInfo) -> Type:
         """The trait of *impl* with its associated types filled in."""
 
@@ -103,7 +93,7 @@ class Traits:
     def _impls(self, t: Type) -> tuple[Impl, ...]:
         """The impls that may be of *t*, whatever its arguments: its own, then blankets."""
         assert t is not None
-        kind = t[:2] if t[0] in ("c", "x") else (t[0],)
+        kind = _kind(t)
 
         def compute() -> tuple[Impl, ...]:
             names = []
@@ -116,7 +106,7 @@ class Traits:
             own: list[Impl] = []
             blanket: list[Impl] = []
             for info in (i for name in (*names, "*") for i in self._index.impls(name)):
-                target = self.target(info)
+                target = self._index.target(info)
                 if target is None:
                     continue
                 traited = any(f.decl.bases for f in info.fragments)
@@ -130,6 +120,34 @@ class Traits:
             return (*own, *blanket)
 
         return self._index.answer(("impls_of", *kind), compute, ())
+
+    def _declaring(self, t: Type, name: str) -> tuple[tuple[Impl, tuple[MemberInfo, ...]], ...]:
+        """The impls that may be of *t* and give it a *name*, with what they or their
+        trait declare under it."""
+        kind = _kind(t)
+
+        def compute() -> tuple[tuple[Impl, tuple[MemberInfo, ...]], ...]:
+            found = []
+            for impl in self._impls(t):
+                held = self._named(impl.info, name)
+                if not held and (info := self._index.info(impl.trait)) is not None:
+                    held = self._named(info, name)
+                if held:
+                    found.append((impl, held))
+            return tuple(found)
+
+        return self._index.answer(("declaring", *kind, name), compute, ())
+
+    def _named(self, info: TypeInfo, name: str) -> tuple[MemberInfo, ...]:
+        return tuple(m for m in self._index.own(info, name) if m.decl.kind != "assoc")
+
+    def _having(self, t: Type, trait: str) -> tuple[Impl, ...]:
+        """The impls of *trait* that may be of *t*."""
+
+        def compute() -> tuple[Impl, ...]:
+            return tuple(i for i in self._impls(t) if i.trait and i.trait[:2] == ("c", trait))
+
+        return self._index.answer(("having", *_kind(t), trait), compute, ())
 
     def _fits(self, impl: Impl, t: Type) -> Bindings | None:
         """What *impl*'s type parameters are for *t*, None where it is of another type."""
@@ -261,11 +279,10 @@ class Traits:
             for trait in self._traits_of(t):
                 if trait is not None and trait[0] == "c" and trait[1] == key:
                     return trait
-            for impl in self._impls(t):
-                if impl.trait is not None and impl.trait[:2] == ("c", key):
-                    fixed = self._fits(impl, t)
-                    if fixed is not None:
-                        return self.settled(substitute(impl.trait, fixed))
+            for impl in self._having(t, key):
+                fixed = self._fits(impl, t)
+                if fixed is not None:
+                    return self.settled(substitute(impl.trait, fixed))
             return None
         finally:
             self._depth -= 1
@@ -310,7 +327,7 @@ class Traits:
         if not _has_projection(t):
             return t
         assert t is not None
-        t = _rebuild(t, self.settled)
+        t = rebuilt(t, self.settled)
         if t is None or t[0] != "p" or self._depth >= _MAX_DEPTH:
             return t
         self._depth += 1
@@ -340,14 +357,11 @@ class Traits:
         inherent: list[Pick] = []
         specific: list[Pick] = []
         blanket: list[Pick] = []
-        for impl in self._impls(t):
-            held = [m for m in self._index.own(impl.info, name) if m.decl.kind != "assoc"]
-            info = self._index.info(impl.trait)
-            if not held and info is not None:
-                held = [m for m in self._index.own(info, name) if m.decl.kind != "assoc"]
-            fixed = self._fits(impl, t) if held else None
+        for impl, held in self._declaring(t, name):
+            fixed = self._fits(impl, t)
             if fixed is None:
                 continue
+            info = self._index.info(impl.trait)
             trait = self.settled(substitute(impl.trait, fixed))
             if info is not None:
                 fixed = {**fixed, **self._bindings(info, trait, t)}
@@ -358,8 +372,7 @@ class Traits:
             return tuple(inherent)
         for trait in self._traits_of(t):
             info = self._index.info(trait)
-            held = self._index.own(info, name) if info is not None else ()
-            held = [m for m in held if m.decl.kind != "assoc"]
+            held = self._named(info, name) if info is not None else ()
             if held and info is not None:
                 fixed = self._bindings(info, trait, t)
                 return tuple(Pick(m, fixed, trait, t) for m in held)
@@ -387,5 +400,13 @@ class Traits:
         return tuple(filter(visible, picks)) or picks
 
 
+def _kind(t: Type) -> tuple[str, ...]:
+    """What the impls of *t* are kept by: the type without its arguments, or its form."""
+    assert t is not None
+    return t[:2] if t[0] in ("c", "x") else (t[0],)
+
+
 def _has_projection(t: Type) -> bool:
-    return t is not None and (t[0] == "p" or any(map(_has_projection, parts(t))))
+    if t is None or t[0] == "v" or (t[0] in ("c", "x") and not t[2]):
+        return False
+    return t[0] == "p" or any(map(_has_projection, parts(t)))

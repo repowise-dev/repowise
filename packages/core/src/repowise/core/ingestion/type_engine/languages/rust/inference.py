@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ...types import NULL, Type, _rebuild, parts, substitute
+from ...types import NULL, Type, parts, rebuilt, substitute
 from .traits import Traits, is_variable
 
 
@@ -40,7 +40,7 @@ class Inference:
         if t is None:
             return self.fresh()
         if t[0] in ("c", "a", "t", "f") and any(True for _ in parts(t)):
-            return _rebuild(t, self.filled)
+            return rebuilt(t, self.filled)
         return t
 
     def needs(self, variable: Type, bound: Type) -> None:

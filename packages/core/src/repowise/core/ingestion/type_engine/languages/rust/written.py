@@ -77,7 +77,7 @@ class Written:
             return None
         if owner.kind == "trait":
             return ("v", owner.key, "Self")
-        return self._traits.target(owner) if owner.kind == "impl" else self._index.instance(owner)
+        return self._index.target(owner) if owner.kind == "impl" else self._index.instance(owner)
 
     def of_item(self, item: Item, args: tuple[TRef, ...], at: Place) -> Type:
         """The type *item* is when it is given *args*, None for one that is no type."""

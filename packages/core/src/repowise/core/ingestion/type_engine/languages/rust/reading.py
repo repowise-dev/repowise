@@ -760,7 +760,7 @@ class RustReader:
     def _same_impl(self, members: list[MemberInfo]) -> bool:
         """Whether *members* are of one impl, written once per build setting."""
         written = {
-            (self._traits.target(m.owner), self._traits.trait_of(m.owner))
+            (self._index.target(m.owner), self._traits.trait_of(m.owner))
             for m in members
             if m.owner is not None and m.owner.kind == "impl"
         }

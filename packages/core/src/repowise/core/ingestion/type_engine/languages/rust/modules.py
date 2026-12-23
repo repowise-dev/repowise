@@ -30,6 +30,7 @@ _SPACES = {
     "const": (VALUES,),
     "macro": (MACROS,),
 }
+_KEYWORDS = frozenset({"crate", "$crate", "self", "super", "::"})
 _STANDARD = frozenset({"std", "core", "alloc"})
 
 
@@ -181,17 +182,35 @@ class Modules:
         """What each ``use a::*`` of *scope* names, and whether it is public."""
 
         def compute() -> tuple[tuple[Item, bool], ...]:
-            return tuple(
-                (self.path(member.decl.value or (), scope, TYPES, use=True), "pub" in member.decl.mods)
-                for member in self._members(scope, "*")
-            )
+            found: list[tuple[Item, bool]] = []
+            later = []
+            for member in self._members(scope, "*"):
+                path, public = member.decl.value or ("",), "pub" in member.decl.mods
+                if path[0] in _KEYWORDS or self._declared(scope, path[0], TYPES) is not None:
+                    found.append((self.path(path, scope, TYPES, use=True), public))
+                else:
+                    later.append((path, public))
+            # ``use {super::*, Kind::*}``: one glob may bring in what another starts with.
+            for path, public in later:
+                first = self._through(tuple(found), scope, path[0], TYPES)
+                if first is not None:
+                    found.append((self._walk(first, path[1:], TYPES, path), public))
+                else:
+                    found.append((self._from_crate(path, TYPES), public))
+            return tuple(found)
 
         return self._index.answer(("globs", *scope), compute, ())
 
     def _through_globs(self, scope: Scope, name: str, space: str) -> Item:
+        return self._through(self._globs(scope), scope, name, space)
+
+    def _through(
+        self, globs: tuple[tuple[Item, bool], ...], scope: Scope, name: str, space: str
+    ) -> Item:
+        """*name* as *globs* bring it into *scope*."""
         above = set(self._ancestors(scope))
         seen: set[Item] = {("module", *scope)}
-        pending = [target for target, _ in self._globs(scope)]
+        pending = [target for target, _ in globs]
         while pending:
             target = pending.pop(0)
             if target is None or target in seen:

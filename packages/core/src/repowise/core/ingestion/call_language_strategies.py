@@ -94,6 +94,9 @@ class _LanguageCallStrategies:
     member_exclusive: bool = False
     free_exclusive: bool = False
     engine: str | None = None
+    #: Whether a call may be looked up through files that re-export names. An engine that
+    #: follows them itself saves the build that map.
+    follows_barrels: bool = True
 
 
 _NO_LANGUAGE_STRATEGIES = _LanguageCallStrategies()
@@ -319,7 +322,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     # the module tree, types a local or parameter, and walks a `self.field`
     # receiver through the struct's field declarations. A chained call is
     # resolved by its inner call's return type or not at all.
-    "rust": _LanguageCallStrategies(engine="_rust_engine"),
+    "rust": _LanguageCallStrategies(engine="_rust_engine", follows_barrels=False),
     "cpp": _CPP_STRATEGIES,
     "c": _CPP_STRATEGIES,
     # Pascal types a field, parameter or local (``FToast: TToast``); a typed
