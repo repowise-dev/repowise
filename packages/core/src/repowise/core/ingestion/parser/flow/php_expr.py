@@ -30,7 +30,9 @@ _LEAVES: dict[str, Expr] = {
 }
 #: Strings that may have expressions inside.
 _TEXTS = frozenset({"heredoc", "encapsed_string", "shell_command_expression"})
-_TRUTHS = frozenset(["==", "!=", "===", "!==", "<", ">", "<=", ">=", "<>", "&&", "||", "and", "or", "xor", "!"])
+_TRUTHS = frozenset(
+    ["==", "!=", "===", "!==", "<", ">", "<=", ">=", "<>", "&&", "||", "and", "or", "xor", "!"]
+)
 _CASTS = {"int": "int", "integer": "int", "string": "string", "bool": "bool", "float": "float"}
 #: Pieces of a string that are only text.
 _PLAIN = frozenset({"string_content", "escape_sequence"})
@@ -339,7 +341,9 @@ class ExpressionReader:
         if b"\\" not in node.text:
             return _STRING
         name = written_key(node)
-        return ("lit", "string", name) if name is not None and _CLASS_TEXT.fullmatch(name) else _STRING
+        return (
+            ("lit", "string", name) if name is not None and _CLASS_TEXT.fullmatch(name) else _STRING
+        )
 
     def _read_parenthesized_expression(self, node: Any) -> Expr:
         inner = named(node)
@@ -471,7 +475,9 @@ class ExpressionReader:
         return ("new", held, self.arguments(written, held) if written is not None else ())
 
     def _called(self, target: Expr, written: Any) -> Expr:
-        if written.end_byte - written.start_byte < _LONGEST_PLACEHOLDER and _is_placeholder(written):
+        if written.end_byte - written.start_byte < _LONGEST_PLACEHOLDER and _is_placeholder(
+            written
+        ):
             return target  # ``save(...)`` is the function itself
         return ("call", target, self.arguments(written, target))
 
@@ -522,7 +528,9 @@ class ExpressionReader:
         doc = read_doc(self.comment(node), self.names)
         params: list[TRef] = []
         for i, param in enumerate(named(node.child_by_field_name("parameters") or node)):
-            if node.child_by_field_name("parameters") is None or not param.type.endswith("parameter"):
+            if node.child_by_field_name("parameters") is None or not param.type.endswith(
+                "parameter"
+            ):
                 break
             name = variable(param.child_by_field_name("name")) or ""
             written = self.param_type(param, doc.params.get(name[1:]))
@@ -613,7 +621,9 @@ class ExpressionReader:
             made = ("sum", before, value)
         else:
             made = ("lit", "string" if op == ".=" else "int")
-        self.assign_quietly(left, made) if left.type == "subscript_expression" else self.assign(left, made)
+        self.assign_quietly(left, made) if left.type == "subscript_expression" else self.assign(
+            left, made
+        )
         return made
 
     def _read_binary_expression(self, node: Any) -> Expr:

@@ -16,7 +16,24 @@ _TOKEN = re.compile(
 )
 _TEMPLATES = frozenset({"template", "template-covariant", "template-contravariant"})
 _USED = _TEMPLATES | frozenset(
-    ["param", "return", "var", "property", "property-read", "property-write", "method", "mixin", "extends", "implements", "use", "template-extends", "template-implements", "template-use", "type", "import-type"]
+    [
+        "param",
+        "return",
+        "var",
+        "property",
+        "property-read",
+        "property-write",
+        "method",
+        "mixin",
+        "extends",
+        "implements",
+        "use",
+        "template-extends",
+        "template-implements",
+        "template-use",
+        "type",
+        "import-type",
+    ]
 )
 #: Whether a comment has any of them, before it is taken apart.
 _SAYS = re.compile(rf"@(?:(?:phpstan|psalm|phan)-)?(?:{'|'.join(sorted(_USED))})\b")
@@ -174,7 +191,8 @@ _READERS: dict[str, Any] = {
     "method": _method,
     "mixin": _mixin,
     **dict.fromkeys(
-        ["extends", "implements", "use", "template-extends", "template-implements", "template-use"], _base
+        ["extends", "implements", "use", "template-extends", "template-implements", "template-use"],
+        _base,
     ),
 }
 

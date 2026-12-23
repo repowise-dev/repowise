@@ -30,9 +30,7 @@ _FUNCTIONS = frozenset(
 _ASSIGNMENTS = frozenset(
     {"assignment_expression", "reference_assignment_expression", "augmented_assignment_expression"}
 )
-_CALLS = frozenset(
-    {"function_call_expression", "member_call_expression", "scoped_call_expression"}
-)
+_CALLS = frozenset({"function_call_expression", "member_call_expression", "scoped_call_expression"})
 _LOOPS = frozenset({"foreach_statement", "for_statement", "while_statement", "do_statement"})
 #: Assertions of test and guard libraries: where the class and the value stand.
 _ASSERTIONS = {"assertinstanceof": (0, 1), "isinstanceof": (1, 0)}
@@ -315,7 +313,9 @@ class BodyReader(ExpressionReader):
 
     def _asserted(self, call: Any) -> None:
         """Behind an assertion, what it asserts holds."""
-        name = text(call.children[0] if call.type == "function_call_expression" else member(call)[1])
+        name = text(
+            call.children[0] if call.type == "function_call_expression" else member(call)[1]
+        )
         name = name.lstrip("\\").lower()
         if name != "assert" and name not in _ASSERTIONS:
             return
@@ -375,7 +375,9 @@ class BodyReader(ExpressionReader):
             self.function.state = after
             return
         live = after.live
-        self._arm(after if live else self._interrupted(before, first), final.child_by_field_name("body"))
+        self._arm(
+            after if live else self._interrupted(before, first), final.child_by_field_name("body")
+        )
         self.state.live = self.state.live and live
 
     def _interrupted(self, before: State, first: int) -> State:
@@ -397,6 +399,12 @@ def _paths(target: Any) -> Iterator[str]:
         yield path
     elif target.type == "subscript_expression":
         yield from _paths(named(target)[0])
-    elif target.type in ("list_literal", "array_creation_expression", "by_ref", "pair", "array_element_initializer"):
+    elif target.type in (
+        "list_literal",
+        "array_creation_expression",
+        "by_ref",
+        "pair",
+        "array_element_initializer",
+    ):
         for inner in named(target):
             yield from _paths(inner)

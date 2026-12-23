@@ -80,7 +80,10 @@ class _Class:
             return member
         if "private" not in member.mods and "protected" not in member.mods:
             return member
-        values = [("null",) if member.name in self.bare else member.value, *(unit.slice(("use", (number,))) for unit, number in given)]
+        values = [
+            ("null",) if member.name in self.bare else member.value,
+            *(unit.slice(("use", (number,))) for unit, number in given),
+        ]
         return member._replace(value=("either", tuple(dict.fromkeys(values))))
 
 
@@ -227,7 +230,11 @@ class DefinitionReader(BodyReader):
             if rule.type == "use_as_clause" and len(inner) < 2:
                 continue  # another visibility
             name = inner[1] if rule.type == "use_as_clause" else method
-            source: Expr = ("alias", (owner,) if owner else tuple(used), f"{text(method).lower()}()")
+            source: Expr = (
+                "alias",
+                (owner,) if owner else tuple(used),
+                f"{text(method).lower()}()",
+            )
             held.members.append(Member(f"{text(name).lower()}()", "alias", value=source))
         return [_with_args(t, doc.bases) for t in used]
 
@@ -337,7 +344,9 @@ class DefinitionReader(BodyReader):
                 own = self._own_doc(param).var.get("")
                 kept = self.written_type(param.child_by_field_name("type"), own) if own else t
                 held.members.append(
-                    Member(name, "property", ret=kept, mods=_mods(param), line=param.start_point[0] + 1)
+                    Member(
+                        name, "property", ret=kept, mods=_mods(param), line=param.start_point[0] + 1
+                    )
                 )
             reader.bind(name, ("param", called, i))
         body = node.child_by_field_name("body")
@@ -376,10 +385,14 @@ def _with_args(base: TRef, documented: list[TRef]) -> TRef:
 
 def _documented(doc: Doc) -> list[Member]:
     """The members a docblock says the class has."""
-    made = [Member(f"${name}", "property", ret=t, mods=("doc",)) for name, t in doc.properties.items()]
+    made = [
+        Member(f"${name}", "property", ret=t, mods=("doc",)) for name, t in doc.properties.items()
+    ]
     made += [Member(MIXIN, "mixin", ret=t) for t in doc.mixins if t is not None]
     for method in doc.methods:
         params = tuple(Param(name, t) for name, t in method.params)
         mods = ("doc", "static") if method.static else ("doc",)
-        made.append(Member(f"{method.name.lower()}()", "function", params, ret=method.ret, mods=mods))
+        made.append(
+            Member(f"{method.name.lower()}()", "function", params, ret=method.ret, mods=mods)
+        )
     return made

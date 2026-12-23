@@ -288,13 +288,17 @@ class PhpReader(Definitions):
             t = self._program.chosen(found, chosen, target[2])
         if t is None or not mentions(t, member.id):
             return t
-        fixed = self._fixed_by(member, found.typed_fixed if found.typed else found.fixed, given, env, member.id)
+        fixed = self._fixed_by(
+            member, found.typed_fixed if found.typed else found.fixed, given, env, member.id
+        )
         # Without the argument it comes from, one arm of a union (``app()``) is not meant.
         left = NEVER if t[0] == "u" else None
         return substitute(
             t,
             {
-                p: (fixed[p] or self._program.seen(p)) if p in fixed else left or self._program.seen(p)
+                p: (fixed[p] or self._program.seen(p))
+                if p in fixed
+                else left or self._program.seen(p)
                 for p in parameters_in(t)
                 if p[1] == member.id
             },
@@ -392,13 +396,17 @@ class PhpReader(Definitions):
         return ("c", "~|Generator", (None, _element(t), None, None))
 
     def _read_item(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
-        key = expr[2][2] if expr[2] is not None and expr[2][0] == "lit" and len(expr[2]) > 2 else None
+        key = (
+            expr[2][2] if expr[2] is not None and expr[2][0] == "lit" and len(expr[2]) > 2 else None
+        )
         read: list[Type] = []
         for arm in arms(self.value(expr[1], env)):
             if arm is None:
                 return None
             if arm[0] == "t":
-                read += [arm[1][arm[2].index(key)]] if key in arm[2] else arm[1] if key is None else []
+                read += (
+                    [arm[1][arm[2].index(key)]] if key in arm[2] else arm[1] if key is None else []
+                )
             elif arm[0] == "a":
                 read.append(arm[1])
             elif arm[0] in ("c", "v"):
@@ -431,20 +439,19 @@ class PhpReader(Definitions):
     def _read_sum(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
         left, right = self.value(expr[1], env), self.value(expr[2], env)
         if any(is_array(a) for t in (left, right) for a in arms(t)):
-            return ("a", _element(join([self._program.element(left), self._program.element(right)])))
+            return (
+                "a",
+                _element(join([self._program.element(left), self._program.element(right)])),
+            )
         return scalar("int")
 
     # -- Tests -------------------------------------------------------------
 
     def narrowed(self, held: Type, test: Any, truth: bool, env: Frame) -> Type:
         """What *held* is behind ``instanceof`` with the class expression *test*."""
-        named = self.value(test, env)
-        wanted: list[Type] | None = []
-        for arm in arms(named):
-            if arm is None or arm[0] != "y" or arm[1] is None:
-                wanted = None
-                break
-            wanted.append(arm[1])
+        named = arms(self.value(test, env))
+        classes = [arm[1] if arm is not None and arm[0] == "y" else None for arm in named]
+        wanted = None if None in classes else classes
         found = self.tested(held, wanted, truth)
         one = truth and wanted and len(wanted) == 1 and is_object(held) and held != wanted[0]
         if one and wanted and found == wanted[0] and self.subclass(found, held) is False:

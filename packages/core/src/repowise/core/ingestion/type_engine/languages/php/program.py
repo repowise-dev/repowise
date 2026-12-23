@@ -184,7 +184,12 @@ class Program:
             for one in above.chain:
                 key = one.type[1] if one.type is not None else ""
                 held = found.get(key)
-                if held is None or (one.type is not None and held.type is not None and one.type[2] and not held.type[2]):
+                if held is None or (
+                    one.type is not None
+                    and held.type is not None
+                    and one.type[2]
+                    and not held.type[2]
+                ):
                     found[key] = one._replace(depth=one.depth + 1 if held is None else held.depth)
         chain = tuple(found.values())
         if gap is not None:
@@ -315,7 +320,12 @@ class Program:
             if "doc" in decl.mods:
                 documented = documented or found
                 continue
-            if place >= sure and owner.kind == "interface" and not owner.library and t[1] != owner.key:
+            if (
+                place >= sure
+                and owner.kind == "interface"
+                and not owner.library
+                and t[1] != owner.key
+            ):
                 # A parent nobody read implements it.
                 break
             if documented is not None:

@@ -8,18 +8,52 @@ from ...type_engine.facts import UNREAD, TRef
 
 _SCALARS = {
     **dict.fromkeys(
-        ["int", "integer", "positive-int", "negative-int", "non-negative-int", "non-positive-int", "non-zero-int", "int-mask", "int-mask-of"],
+        [
+            "int",
+            "integer",
+            "positive-int",
+            "negative-int",
+            "non-negative-int",
+            "non-positive-int",
+            "non-zero-int",
+            "int-mask",
+            "int-mask-of",
+        ],
         "int",
     ),
     **dict.fromkeys(["float", "double", "number", "numeric"], "float"),
     **dict.fromkeys(["bool", "boolean", "true", "false"], "bool"),
     **dict.fromkeys(
-        ["string", "non-empty-string", "numeric-string", "literal-string", "lowercase-string", "non-empty-lowercase-string", "non-falsy-string", "truthy-string", "callable-string", "array-key", "scalar", "resource", "enum-string", "trait-string", "key-of"],
+        [
+            "string",
+            "non-empty-string",
+            "numeric-string",
+            "literal-string",
+            "lowercase-string",
+            "non-empty-lowercase-string",
+            "non-falsy-string",
+            "truthy-string",
+            "callable-string",
+            "array-key",
+            "scalar",
+            "resource",
+            "enum-string",
+            "trait-string",
+            "key-of",
+        ],
         "string",
     ),
 }
 _LISTS = frozenset(
-    ["array", "list", "iterable", "non-empty-array", "non-empty-list", "associative-array", "callable-array"]
+    [
+        "array",
+        "list",
+        "iterable",
+        "non-empty-array",
+        "non-empty-list",
+        "associative-array",
+        "callable-array",
+    ]
 )
 _NOTHING = frozenset({"null", "void"})
 _ENDS = frozenset({"never", "never-return", "never-returns", "no-return", "noreturn"})
