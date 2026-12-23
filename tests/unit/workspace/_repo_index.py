@@ -132,8 +132,10 @@ async def store_units(repo: Path) -> None:
 
     from repowise.core.build_units.collect import collect_build_units
     from repowise.core.build_units.model import path_language
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
     from repowise.core.ingestion.resolvers.context import ResolverContext
     from repowise.core.persistence.crud.build_units import replace_build_units
+    from repowise.core.pipeline.persist.graph import stamp_edges_parser_fingerprint
 
     found = (p.relative_to(repo).as_posix() for p in repo.rglob("*") if p.is_file())
     paths = {rel for rel in found if not rel.startswith((".git/", ".repowise/"))}
@@ -155,5 +157,6 @@ async def store_units(repo: Path) -> None:
                 )
             )
         await replace_build_units(session, _REPO_ID, collect_build_units(ctx))
+        await stamp_edges_parser_fingerprint(session, _REPO_ID, graph_fingerprint())
         await session.commit()
     await engine.dispose()

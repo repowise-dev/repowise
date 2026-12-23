@@ -236,8 +236,9 @@ units. A repo with no service below its root is one service.
 - **Two package units on one root** (a Python server and its npm client) are
   told apart by the file's language. Of those with shipped code in their
   languages, the first by manifest name keeps the folder, and another with other
-  languages is named by its manifest path, `pyproject.toml`, and shown under its
-  package name. A unit with no such code adds nothing.
+  languages is named by its manifest path, `pyproject.toml`, and shown under the
+  last part of its package name, or the manifest path when another box has that
+  name. A unit with no such code adds nothing.
 - A folder with a **`Dockerfile` and shipped code** outside every package is a
   service.
 - A folder whose code is a test, an example, vendored or tooling
@@ -248,7 +249,10 @@ units. A repo with no service below its root is one service.
 A service's path is enough to place a file, so a stored system graph gives the
 same answer from its nodes alone. Rows that carry a service are stamped with
 `RepoServices.fingerprint()`: a manifest change that moves a service has them
-read again even when no source file changed.
+read again even when no source file changed. An index that could not be read, or
+that an older release wrote without units, says nothing about services: the repo
+keeps the ones its rows were placed in (`services_or_last`) until it is indexed
+again.
 
 Ceiling: a `package.json` or other manifest read only by the fallback shares its
 root's one unit, so its files are not told apart from another package's there.

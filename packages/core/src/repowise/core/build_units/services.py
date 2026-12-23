@@ -23,6 +23,8 @@ from __future__ import annotations
 import hashlib
 import json
 import posixpath
+import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -97,9 +99,14 @@ class RepoServices:
                 return folder
         return None
 
-    def name_of(self, service: str) -> str:
-        """What to call the service at *service*: its folder, or its package's name."""
-        return self.names.get(service) or posixpath.basename(service)
+    def name_of(self, service: str, repo: str = "") -> str:
+        """What to call the service at *service*: its folder, or its package's name.
+
+        A package named like its *repo* goes by its manifest, as the repo's own
+        box has that name.
+        """
+        name = self.names.get(service)
+        return service if name and name == repo else name or posixpath.basename(service)
 
     def fingerprint(self) -> str:
         """Changes when a file could be placed in another service."""
@@ -134,12 +141,22 @@ def services_from_units(
         secondary = _secondary(at_root, owned_files) if len(at_root) > 1 else []
         for unit in secondary:
             paths.add(unit.manifest)
-            names[unit.manifest] = unit.name
+            names[unit.manifest] = _short_name(unit.name)
             manifests[unit.manifest] = unit.manifest
         manifests[root] = min(u.manifest for u in at_root if u not in secondary)
     folders = {root for root in by_root if root}
     paths.update(d for d in dockerfile_folders(files) if not _inside(d, folders))
+    shown = Counter(names.get(p) or posixpath.basename(p) for p in paths)
+    names = {p: n if shown[n] == 1 else p for p, n in names.items()}
     return RepoServices(tuple(paths), names, manifests)
+
+
+def _short_name(package: str) -> str:
+    """The last part of a package's name, without a Go module's ``/v2``."""
+    parts = package.split("/")
+    if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]):
+        parts.pop()
+    return parts[-1]
 
 
 def services_of_index(index: BuildUnitIndex, files: Iterable[str]) -> RepoServices:

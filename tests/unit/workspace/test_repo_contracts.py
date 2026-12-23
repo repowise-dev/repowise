@@ -212,14 +212,19 @@ def test_a_manifest_edit_that_leaves_the_services_alone_reuses(mono: Path) -> No
     assert not _run(mono).extracted
 
 
-def test_an_index_from_before_units_were_stored_is_one_service(mono: Path) -> None:
+def test_an_index_from_before_units_were_stored_keeps_its_services(mono: Path) -> None:
+    _run(mono)
+    before = _services(mono)
     with closing(sqlite3.connect(mono / ".repowise" / "wiki.db")) as conn:
         for table in ("build_unit_files", "build_unit_deps", "build_units"):
             conn.execute(f"DROP TABLE {table}")
+        conn.execute("UPDATE repositories SET graph_edges_parser_fingerprint = 'older'")
         conn.commit()
 
+    (mono / "services" / "api" / "app.py").write_text(_ROUTE + "\n# note\n")
+    _commit(mono, "note")
     assert _run(mono).extracted
-    assert set(_services(mono).values()) == {None}
+    assert _services(mono) == before
 
     asyncio.run(store_units(mono))  # what the next update does
     assert _run(mono).extracted
