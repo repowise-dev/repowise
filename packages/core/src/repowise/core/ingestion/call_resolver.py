@@ -161,7 +161,7 @@ _BARE_CALL_TOP_LEVEL_FIRST_LANGUAGES = frozenset({"go"})
 #
 # C++ is absent because its heritage binds a qualified external parent to a
 # same-named local type, putting unrelated siblings in one hierarchy.
-_INHERITED_LANGUAGES = frozenset({"java", "kotlin", "typescript", "swift", "apex", "pascal"})
+_INHERITED_LANGUAGES = frozenset({"java", "kotlin", "swift", "apex", "pascal"})
 
 # ``TFooHelper = class helper(TBaseHelper) for TFoo``: the helper and the type it extends.
 _PASCAL_HELPER = re.compile(
@@ -249,7 +249,7 @@ _EXTENSION_KINDS = frozenset({"impl"})
 # Languages admitted to the full return-type chain lane; each is admitted
 # explicitly, once measured.
 PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES: frozenset[str] = frozenset(
-    {"apex", "cpp", "dart", "go", "java", "kotlin", "typescript"}
+    {"apex", "cpp", "dart", "go", "java", "kotlin"}
 )
 
 # Chain languages that type the inner call by the identity of the type it
@@ -261,7 +261,7 @@ _RETURNED_TYPE_ID_LANGUAGES = frozenset({"dart", "go", "kotlin"})
 # Links of one chain typed at once; a longer chain stops there rather than exhaust the stack.
 _CHAIN_DEPTH = 32
 
-_BOUND_CHAIN_LANGUAGES = frozenset({"java", "typescript", "go", "apex"})
+_BOUND_CHAIN_LANGUAGES = frozenset({"java", "go", "apex"})
 
 
 def _overload_return_types(
@@ -1695,8 +1695,6 @@ class CallResolver(
             # no extension methods, so a head type with no repository method,
             # declared here or not, leaves nothing for the bare name to find.
             return True
-        if language == "typescript":
-            return False
         return type_name in self._known_type_names
 
     def _lineage_is_in_repo(self, class_id: str) -> bool:

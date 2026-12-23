@@ -59,7 +59,7 @@ class CallEngine(Protocol):
         """The full names of what *call* runs outside the repo, none where not known."""
         ...
 
-    def rests_on(self, file_path: str) -> frozenset[tuple[Any, ...]]:
+    def rests_on(self, file_path: str) -> tuple[tuple[Any, ...], ...]:
         """The keys of the declarations what was answered for the file rests on."""
         ...
 
@@ -321,14 +321,9 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
         member_fallback=_TYPED_RECEIVER,
         member_bare_fallback=False,
     ),
-    # TypeScript's typed fallback also walks a dotted receiver's fields. A chained
-    # call is typed by its inner call's return type or not at all:
-    # ``db.selectFrom(t).execute()`` on a library builder is not the repo's ``execute``.
-    "typescript": _LanguageCallStrategies(
-        member_fallback=_TYPED_RECEIVER, chain_bare_fallback=False
-    ),
-    # JavaScript has no return types to type the inner call with, so a chain binds nothing.
-    "javascript": _LanguageCallStrategies(chain_bare_fallback=False),
+    # One engine for both: each imports the other's files.
+    "typescript": _LanguageCallStrategies(engine="_typescript_engine"),
+    "javascript": _LanguageCallStrategies(engine="_typescript_engine"),
     # The type engine answers every Rust call: paths, methods and chains.
     "rust": _LanguageCallStrategies(engine="_rust_engine", follows_barrels=False),
     "cpp": _CPP_STRATEGIES,
@@ -510,7 +505,7 @@ class LanguageStrategiesMixin:
             self._engines[name] = getattr(self, name)()
         return self._engines[name]
 
-    def engine_reads(self, file_path: str) -> frozenset[tuple[Any, ...]] | None:
+    def engine_reads(self, file_path: str) -> tuple[tuple[Any, ...], ...] | None:
         """What a file resolved here rests on, None where no update reads that."""
         if self._parsed_files[file_path].file_info.language not in READS_KEPT:
             return None

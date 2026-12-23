@@ -57,15 +57,19 @@ def is_member(node: Node) -> bool:
 
 
 def is_local_definition(symbol: Symbol) -> bool:
-    """Whether only the function around *symbol* can name it."""
+    """Whether only the function around *symbol*, in Python or JavaScript, can name it."""
     return is_local(vars(symbol))
 
 
 def is_local(symbol: Mapping[str, Any]) -> bool:
     """:func:`is_local_definition` for a symbol's attributes, as a graph node holds them."""
-    return symbol.get("language") == "python" and (
-        LOCAL in (symbol.get("modifiers") or ())
-        or (symbol.get("kind") == "function" and symbol.get("parent_name") is not None)
+    language = symbol.get("language")
+    if language in ("python", "typescript", "javascript") and LOCAL in (symbol.get("modifiers") or ()):
+        return True
+    return (
+        language == "python"
+        and symbol.get("kind") == "function"
+        and symbol.get("parent_name") is not None
     )
 
 

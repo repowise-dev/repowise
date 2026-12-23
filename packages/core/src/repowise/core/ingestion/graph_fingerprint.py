@@ -39,6 +39,8 @@ GRAPH_SOURCES = (
     "ingestion/type_engine/stubs/python/itertools.pyi",
     "ingestion/type_engine/stubs/python/typing.pyi",
     "ingestion/type_engine/stubs/rust.rs",
+    "ingestion/type_engine/stubs/typescript/es.d.ts",
+    "ingestion/type_engine/stubs/typescript/react.d.ts",
     # The planner: a graph patched under an older one may lack what it missed.
     "pipeline/incremental",
     "pipeline/phases/ingestion.py",

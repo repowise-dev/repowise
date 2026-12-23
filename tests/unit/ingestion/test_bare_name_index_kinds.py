@@ -165,6 +165,7 @@ class TestThePredicateStaysNarrow:
                 ),
                 "caller.ts": (
                     "typescript",
+                    "import { doThing } from './util';\n"
                     "export function run() {\n  return doThing();\n}\n",
                 ),
             },

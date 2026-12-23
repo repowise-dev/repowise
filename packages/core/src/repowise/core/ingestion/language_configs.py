@@ -168,6 +168,10 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
             # assignment never reads as a callable that hides the definitions
             # nested under it; the parser sets the kind.
             "assignment_expression": "constant",
+            # A function in an object, and ``export default () => {}``: value kinds for
+            # the same reason.
+            "pair": "constant",
+            "export_statement": "constant",
             # Overload signatures (the .scm keeps method ones to class bodies).
             "function_signature": "function",
             "method_signature": "method",
@@ -191,6 +195,8 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
             "lexical_declaration": "function",
             "variable_declarator": "constant",
             "assignment_expression": "constant",  # see typescript
+            "pair": "constant",
+            "export_statement": "constant",
         },
         import_node_types=["import_statement"],
         export_node_types=["export_statement"],

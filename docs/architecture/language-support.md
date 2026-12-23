@@ -508,7 +508,7 @@ The tiers, highest evidence first:
 | Confidence | Origins | Evidence |
 |:---:|---|---|
 | 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
-| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP, Rust) the types of the receiver and the arguments say what the call runs |
+| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP, Rust, TypeScript, JavaScript) the types of the receiver and the arguments say what the call runs |
 | 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
 | 0.88 | `package_alias`, `module_alias`, `crate_root`, `receiver_import`, `receiver_typed_import`, `receiver_field_import`, `receiver_extension_import`, `receiver_chain_import`, `return_type_import` | The receiver, chained field, returned type, or target resolved through an imported file or scoped alias |
 | 0.85 | `import_merged`, `same_target` | In *some* imported file, or some sibling translation unit; which one is unattributed |
@@ -530,7 +530,8 @@ auditable: an origin that cannot separate them cannot be measured.
 
 ### The type engine
 
-A language with an engine is not resolved by the tiers. C#, Python, PHP, GDScript and Rust have one. The
+A language with an engine is not resolved by the tiers. C#, Python, PHP, GDScript, Rust,
+TypeScript and JavaScript have one. The
 parser lowers each file to compact facts while the tree is open
 (`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
 
@@ -549,6 +550,8 @@ parser lowers each file to compact facts while the tree is open
 | `languages/gdscript.py` | What only GDScript does: a script as a class, `class_name`, autoloads, scenes, typed arrays, `is` narrowing |
 | `languages/php/` | What only PHP does: traits, `static`, PHPDoc generics and mixins, `instanceof` narrowing, Eloquent relations and factories |
 | `stubs/php/` | Signatures of the PHP core, Laravel, Symfony, Doctrine and PHPUnit members whose results repo code calls on |
+| `languages/typescript/` | What only TypeScript and JavaScript do: modules and re-exports, structural and computed types (`Pick`, mapped, conditional), generics solved from the arguments, type guards, declaration merging |
+| `stubs/typescript/` | Signatures of the built-in objects and of React's hooks |
 
 A call the engine cannot settle has no edge, and never falls back to a name
 match.
@@ -557,6 +560,12 @@ Python has no overloads to choose between, but a name can hold one of several
 things. The call then gets an edge to each function it may run, up to four. A value
 nobody can type (an argument without an annotation, an attribute set from outside,
 a class with an unread base) gives no edge.
+
+TypeScript and JavaScript are one program, as each imports the other's files. A
+JavaScript file's types are read from its JSDoc comments. An overloaded function has one
+body, so the call gets an edge to that body. A constant that holds the result of a
+package's function (`const run = promisify(exec)`) is the target of its own calls. A
+`.vue`, `.svelte`, `.astro` or `.ets` file still goes through the tiers.
 
 A class loaded by its name (`Cart = get_class("shop.cart", "Cart")`) is followed where
 the function hands back what `import_module`, Django's or Werkzeug's `import_string`,
@@ -634,7 +643,7 @@ Two further sets gate the harder half:
   deliberately excluded even though its locals and parameters are typed: its
   package-level `var` is a wider scope than a field, and the shape is a rounding
   error of reachable calls.
-- **`_INHERITED_LANGUAGES`** = `{java, kotlin, typescript, swift, apex, pascal}`,
+- **`_INHERITED_LANGUAGES`** = `{java, kotlin, swift, apex, pascal}`,
   see below.
 
 ### Inherited dispatch

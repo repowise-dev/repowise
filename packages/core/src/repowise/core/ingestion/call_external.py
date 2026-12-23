@@ -50,7 +50,6 @@ from .source_text import source_bytes
 from .symbol_identity import module_symbol_id
 from .type_names import strip_type_arguments
 
-_CONTAINER_KINDS = frozenset({"function", "method"})
 #: Specifier prefixes that are path aliases, never an npm package name.
 _ALIAS_PREFIXES = ("~", "#", "$", "/")
 #: ``<runner>.<method>(spec, ...)`` calls that replace *spec* for the whole file
@@ -173,10 +172,7 @@ class ExternalCallsMixin:
             return None
         binding, attributes = found
         engine = self._engine_for(file_path)  # type: ignore[attr-defined]
-        if engine is not None:
-            if not self._runs_package(engine, file_path, call, binding, ecosystem):
-                return None
-        elif self._binding_refused(file_path, binding, caller_id, language, call.line):
+        if not self._runs_package(engine, file_path, call, binding, ecosystem):
             return None
         return _site(file_path, call.line, caller_id, ecosystem, binding, attributes)
 
@@ -326,29 +322,9 @@ class ExternalCallsMixin:
         module = (binding.source_file or "")[len(_EXTERNAL_PREFIX) :]
         if self._names_repo_code(ecosystem, module):
             return False
-        return any(f"{name}.".startswith(f"{module}.") for name in engine.outside(file_path, call))
-
-    def _binding_refused(
-        self, file_path: str, binding: NamedBinding, caller_id: str, language: str, line: int
-    ) -> bool:
-        """Whether the binding may not be the package at this call, cheapest test first."""
-        ecosystem = EXTERNAL_CALL_ECOSYSTEMS[language]
-        module = (binding.source_file or "")[len(_EXTERNAL_PREFIX) :]
-        if self._names_repo_code(ecosystem, module):
-            return True
         if ecosystem == "npm" and self._mocked_away(file_path, module):
-            return True
-        head = binding.local_name.split(".", 1)[0]
-        # The file itself rebinds the name (``requests = Session()``), or two
-        # imports bind it (``try: import ujson as json`` / ``import json``).
-        if head in self._file_top_level.get(file_path, {}):  # type: ignore[attr-defined]
-            return True
-        if self._bound_twice(file_path, binding.local_name):
-            return True
-        # Last, as the costliest: the caller's own scopes rebinding the name.
-        if self._binds_locally(file_path, caller_id, language, head, line):  # type: ignore[attr-defined]
-            return True
-        return not self._binding_reaches(file_path, binding, caller_id)
+            return False
+        return any(f"{name}.".startswith(f"{module}.") for name in engine.outside(file_path, call))
 
     def _mocked_away(self, file_path: str, module: str) -> bool:
         """Whether a test runner replaces *module* with a mock in *file_path*."""
@@ -412,17 +388,6 @@ class ExternalCallsMixin:
             mocks = self._manual_mock_names = frozenset(names)
         return mocks
 
-    def _bound_twice(self, file_path: str, local_name: str) -> bool:
-        """Whether two imports of *file_path* bind *local_name* to different modules."""
-        parsed = self._parsed_files.get(file_path)  # type: ignore[attr-defined]
-        sources = {
-            b.source_file
-            for imp in (parsed.imports if parsed else ())
-            for b in imp.bindings
-            if b.local_name == local_name
-        }
-        return len(sources) > 1
-
     def _names_repo_code(self, ecosystem: str, module: str) -> bool:
         """Whether an unresolved specifier may still name the repo's own code.
 
@@ -461,24 +426,6 @@ class ExternalCallsMixin:
             binding, guessed = local
             return None if guessed else binding
         return self._import_bindings.get(file_path, {}).get(name)  # type: ignore[attr-defined]
-
-    def _binding_reaches(self, file_path: str, binding: NamedBinding, caller_id: str) -> bool:
-        """Whether a binding written inside a function body (``require`` in a
-        function) is in scope for *caller_id*: the caller is that function or
-        nested in it. A binding outside every function reaches the whole file."""
-        if binding.line is None:
-            return True
-        parsed = self._parsed_files.get(file_path)  # type: ignore[attr-defined]
-        holders = [
-            (s.start_line, s.end_line)
-            for s in (parsed.symbols if parsed else ())
-            if s.kind in _CONTAINER_KINDS and s.start_line <= binding.line <= s.end_line
-        ]
-        if not holders:
-            return True
-        start, end = max(holders)
-        span = self._spans_for(file_path).get(caller_id)  # type: ignore[attr-defined]
-        return span is not None and start <= span[0] and span[1] <= end
 
 
 def _call_end(data: bytes, pos: int) -> int:

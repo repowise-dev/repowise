@@ -323,6 +323,7 @@ def _dart_receiver_path(head: Node, target: Node, src: str) -> str | None:
 _PATH_RECEIVERS = frozenset(
     {
         ("typescript", "member_expression"),
+        ("javascript", "member_expression"),
         ("python", "attribute"),
         ("apex", "field_access"),
         ("java", "field_access"),
@@ -476,11 +477,15 @@ def _extract_calls(
         [
             (s.start_line, s.end_line, s.id)
             for s in symbols
-            if s.kind != "class" or not is_local_definition(s)
+            if not is_local_definition(s) or (s.kind != "class" and s.language == "python")
         ],
         key=lambda t: (t[0], -t[1]),
     )
-    nested = [(s.start_line, s.end_line) for s in symbols if is_local_definition(s)]
+    nested = [
+        (s.start_line, s.end_line)
+        for s in symbols
+        if s.language == "python" and is_local_definition(s)
+    ]
 
     # Each call as ``(site, call)``; see ``_fold_receiverless_twins``.
     calls: list[tuple[tuple[int, int, str], CallSite]] = []
@@ -572,13 +577,13 @@ def _call_from_match(
     scope_nodes = capture_dict.get("call.scope", [])
     line = site_node.start_point[0] + 1
     has_object = _OBJECT_TESTS.get(language)
+    unnamed = "call.object" in capture_dict or "call.receiver" in capture_dict
     # A Rust chain whose inner call has no name to give (``f()().m()``) has an object too.
     chained = receiver_call is not None if language == "rust" else bool(receiver_call_nodes)
     on_unnamed_object = (
-        has_object is not None
-        and receiver_name is None
+        receiver_name is None
         and not chained
-        and has_object(site_node)
+        and (unnamed or (has_object is not None and has_object(site_node)))
     )
     arguments, argument_count = _call_arguments(language, site_node, arg_nodes)
     call = CallSite(
@@ -802,6 +807,13 @@ def _rust_token_receiver(joint: Node) -> str | None:
     return "::".join(reversed(path)) or None
 
 
+#: The languages whose member calls keep a name that is a builtin's too.
+_OWN_METHODS = frozenset({"perl", "python", "typescript", "javascript"})
+#: The languages that keep a call on something without a name (``list[0].m()``), which
+#: their engine types.
+_KEEPS_UNNAMED = frozenset({"typescript", "javascript"})
+
+
 def _call_names(
     capture_dict: dict,
     site_node: Node,
@@ -822,14 +834,19 @@ def _call_names(
         )
         if target_name is None:
             return None
-    # A Perl or Python method named like a builtin (``$self->open()``,
-    # ``loader.all()``) is the receiver's own: only a receiver-less call can
-    # mean the builtin. Ceiling: other languages still drop it, until each
-    # one's builtin list is checked against its member calls.
+    # A method named like a builtin (``$self->open()``, ``loader.all()``) is the
+    # receiver's own: only a receiver-less call can mean the builtin. Ceiling:
+    # other languages still drop it, until each one's builtin list is checked
+    # against its member calls.
     # Rust's builtins are all macros, so only ``name!`` can mean one.
+    on_value = (
+        receiver_nodes or "call.object" in capture_dict or "call.receiver_call" in capture_dict
+    )
+    if "call.object" in capture_dict and language not in _KEEPS_UNNAMED:
+        return None  # the tiers would take it for a bare call
     if (
         target_name in call_builtins
-        and not (language in ("perl", "python") and receiver_nodes)
+        and not (language in _OWN_METHODS and on_value)
         and not (language == "rust" and site_node.type != "macro_invocation")
     ):
         return None
@@ -847,6 +864,6 @@ def _call_names(
             if language == "dart"
             else _receiver_text(language, receiver_nodes[0], src)
         )
-        if receiver_name is None:
+        if receiver_name is None and language not in _KEEPS_UNNAMED:
             return None
     return target_name, receiver_name
