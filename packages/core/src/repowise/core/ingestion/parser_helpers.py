@@ -444,7 +444,8 @@ def python_load_time_names(root: Node, src: str) -> frozenset[str]:
                 if kind in ("function_definition", "lambda")
                 else None
             )
-            stack.extend(c for c in node.children if body is None or c != body)
+            inner = node.named_children
+            stack += inner if body is None else [c for c in inner if c != body]
     return frozenset(names)
 
 

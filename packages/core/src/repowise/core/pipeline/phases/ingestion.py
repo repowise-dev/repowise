@@ -1205,7 +1205,11 @@ async def _run_ingestion(
         # beside these resolutions: an update would trust both.
         invalidate_seed_edge_cache(repo_path)
         save_resolutions(
-            repo_path / ".repowise", parsed_files, graph_builder.import_resolutions, source_map
+            repo_path / ".repowise",
+            parsed_files,
+            graph_builder.import_resolutions,
+            source_map,
+            engine_reads=graph_builder.engine_reads,
         )
     # Stack detection and framework edges fail separately: the stack also
     # feeds the persisted tech list and the editor files.

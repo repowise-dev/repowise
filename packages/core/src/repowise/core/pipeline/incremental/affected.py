@@ -11,7 +11,10 @@ changed by name. An unchanged file can only resolve differently when
 * it spells an identifier the edit touched, or one a re-export renames it to,
   or a file-name word of an added or removed file (type references look
   files up by stem);
-* it imports a file whose default export changed.
+* it imports a file whose default export changed;
+* its typed calls rest on a declaration the edit changed, or on one it now adds
+  where a name was looked for in vain: the last build saved what each file read
+  (:mod:`repowise.core.ingestion.type_engine.stored_reads`).
 
 Every such file is re-resolved. A file outside the patchable languages that
 would need re-resolving, or a scope too large to save time, sends the update
@@ -648,18 +651,62 @@ def _scope_refusal(scope: set[str], parsed_files: dict[str, Any]) -> str | None:
     return None
 
 
+def _files_resting_on(
+    parsed_files: dict[str, Any], packed: bytes | None, changed: Collection[tuple], skip: Collection[str]
+) -> set[str] | None:
+    """Files outside *skip* whose typed calls rest on a declaration in *changed*, or
+    ``None`` when the last build did not save what one of them read."""
+    from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, readers, unpack_rows
+
+    asked = {
+        path
+        for path, parsed in parsed_files.items()
+        if path not in skip and parsed.file_info.language in READS_KEPT
+    }
+    if not changed or not asked:
+        return set()
+    rows = unpack_rows(packed) if packed else {}
+    return readers(rows, changed) & asked if asked <= rows.keys() else None
+
+
+def _moved_imports(
+    plan: Any,
+    rerouted: Collection[str],
+    targets_of: Callable[[str], list[tuple[str, ...]]],
+    resolutions: dict[str, tuple],
+    parsed_files: dict[str, Any],
+) -> set[tuple[str, str, str]]:
+    """The keys of the imports that lead elsewhere though their text is the same."""
+    moved = {
+        ("import", path, imp.module_path)
+        for path in rerouted
+        for imp, now, saved in zip(
+            parsed_files[path].imports, targets_of(path), resolutions[path][1], strict=True
+        )
+        if now != saved[2]
+    }
+    # An edited file's saved imports cannot be told apart by their text. They only lead
+    # elsewhere when files came or went.
+    if plan.removed or any(path not in resolutions for path in plan.scope):
+        edited = [parsed_files[path] for path in plan.scope if path in parsed_files]
+        moved |= {("import", pf.file_info.path, imp.module_path) for pf in edited for imp in pf.imports}
+    return moved
+
+
 def expand_scope(
     graph_builder: Any,
     plan: Any,
     *,
     seed: dict[str, Any],
     resolutions: dict[str, tuple],
+    engine_reads: bytes | None = None,
 ) -> Any:
     """The refreshing *plan* with its scope widened to every file the edit reaches.
 
     Returns a refusing plan instead when that set includes a file the patch
     cannot re-resolve exactly or is too large to be worth patching.
-    *resolutions* must cover every file outside ``plan.scope``.
+    *resolutions* must cover every file outside ``plan.scope``. *engine_reads*
+    is what the same build saved of its typed calls.
     """
     from .resolution_cache import GO_CONTAINER_FIELD
     from .surface import PatchPlan
@@ -704,6 +751,11 @@ def expand_scope(
     scope |= _files_spelling(c_files, source_map, include_only, (), scope)
     scope |= _files_naming(others, include_only & plan.cross_names)
     scope |= _files_naming(parsed_files, plan.site_names)
+    changed = plan.declarations | _moved_imports(plan, rerouted, targets_of, resolutions, parsed_files)
+    resting = _files_resting_on(parsed_files, engine_reads, changed, scope)
+    if resting is None:
+        return PatchPlan(False, reason="no record of what typed calls were read from")
+    scope |= resting
     # An unedited file that resolves nothing has no edges to redo.
     scope = {path for path in scope if path in plan.scope or _resolvable(parsed_files[path])}
     reason = _scope_refusal(scope, parsed_files)

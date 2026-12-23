@@ -9,7 +9,7 @@ earns, so an agent or a reviewer can tell a fact from a guess.
 
 <p>
   <img src="https://img.shields.io/badge/18-edge_types-3178C6?style=flat-square&labelColor=0A0A0A" alt="18 edge types" />
-  <img src="https://img.shields.io/badge/41-resolution_origins-059669?style=flat-square&labelColor=0A0A0A" alt="41 resolution origins" />
+  <img src="https://img.shields.io/badge/36-resolution_origins-059669?style=flat-square&labelColor=0A0A0A" alt="36 resolution origins" />
   <img src="https://img.shields.io/badge/31-full--AST_languages-F59520?style=flat-square&labelColor=0A0A0A" alt="31 full-AST languages" />
   <img src="https://img.shields.io/badge/0-LLM_calls-1E293B?style=flat-square&labelColor=0A0A0A" alt="zero LLM calls" />
 </p>
@@ -49,7 +49,7 @@ An edge is two claims, made in two stages that fail in different ways:
 | Stage | What it does | Fails when | Costs you |
 |---|---|---|---|
 | Capture | A per-language tree-sitter query notices that a call was written | no query covers that call shape | recall: the edge does not exist |
-| Resolution | Turns the captured name and receiver into one declaration in one file; the 41 resolution origins live here | the receiver cannot be typed, or the name is ambiguous | precision if it guesses, recall if it declines |
+| Resolution | Turns the captured name and receiver into one declaration in one file; the 36 resolution origins live here | the receiver cannot be typed, or the name is ambiguous | precision if it guesses, recall if it declines |
 
 A missed capture is silent, so it is measured against a compiler. A bad
 resolution is visible, because the origin on the edge names the strategy, so a
@@ -82,10 +82,10 @@ features disagree about what counts as a dependency:
 ### Every edge says how it got there
 
 Each `calls` and `references` edge is stamped with a **resolution origin**: the
-named strategy that produced it. There are 41, from a closed vocabulary, and
+named strategy that produced it. There are 36, from a closed vocabulary, and
 each one carries exactly one confidence, so the origin distribution and the
-confidence histogram are two views of the same data. 19 are base origins
-(same file, own class, import, package, ancestor, repo-wide name); the other 22
+confidence histogram are two views of the same data. 18 are base origins
+(same file, own class, import, package, ancestor, repo-wide name); the other 18
 are [receiver-typing variants](#typing-the-receiver). Every origin, with its
 confidence and what it establishes, is in
 [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md#every-call-edge-says-how-it-was-resolved).
@@ -105,7 +105,7 @@ from "this shares a method name with something that breaks".
 
 ### Typing the receiver
 
-22 of the 41 origins read the receiver's declaration and resolve the method on
+18 of the 36 origins read the receiver's declaration and resolve the method on
 that type, instead of matching a bare method name.
 
 ```java
@@ -120,15 +120,14 @@ void handle(UserRepo repo) {     // parameter declares the type
 |---|---|:---:|
 | Locals and parameters, including Go's method receiver | `var repo = new UserRepo()`, `func (s *Server) handle()` | 4 |
 | Fields of the enclosing class | `this.cache.evict(...)` | 4 |
-| Framework-retyped symbols | `@shared_task def add` makes `add` a `Task`, so `add.s()` is `Task::s` | 4 |
 | Kotlin extension functions, via the type they extend or one of its ancestors | `helper.logScreenView(name)` | 3 |
 | Dotted receivers typed hop by hop through declared fields, including Go package variables and the fields an embedded struct promotes | `this.a.b.m()`, `router.RouterGroupApp.System.InitBaseRouter()` | 2 |
 | The declared return type of an inner call | `repo.find(id).save()` | 4 |
 
 A typed origin shares its untyped twin's confidence, because the inferred
 type had to declare the method before any edge was emitted. Declaration
-scanning covers Java, Python, Go, Kotlin, Swift, TypeScript, Rust and C++.
-C# calls, extension methods included, are answered by the type engine
+scanning covers Java, Go, Kotlin, Swift, TypeScript, Rust and C++.
+C# and Python calls, C# extension methods included, are answered by the type engine
 (`type_engine`), which types the whole expression. Other languages use the base
 origins, and every edge names which one it used.
 

@@ -12,13 +12,11 @@ from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
 
 from ..lang_helpers.anonymous_classes import is_anonymous_member
-from ..lang_helpers.python import is_local_definition, is_nested_function
 from ..languages.receiver_types import (
     BINDING_LANGUAGES,
     CALL_SHADOW_LANGUAGES,
     CALL_TYPED_LANGUAGES,
     EXTERNAL_TYPE_LANGUAGES,
-    FRAMEWORK_DECORATOR_LANGUAGES,
     IMPLICIT_FIELD_LANGUAGES,
     RANGE_LANGUAGES,
     RECEIVER_TYPE_LANGUAGES,
@@ -77,20 +75,18 @@ from ..type_names import (
 )
 
 # The rest of the call_* modules read these from here.
-from ._shared import (  # noqa: F401
+from ._shared import (
     _FUNCTION_KINDS,
     _SOURCE_CACHE_FILES,
     _TYPE_KINDS,
-    _is_module_level_function,
     _store_capped,
 )
 from .callbacks import CallbackParameterTypes, _TypedCallback
 from .cpp import CppFieldOwners, _CppFacts
 from .csharp import CSharpTypeVisibility
-from .framework import FrameworkReceiverTypes
 from .go import GoReturnTypes
 from .java import _JAVA_TYPE_PARAMETERS, JavaTypeVisibility, _header_type_parameters  # noqa: F401
-from .python import PythonReturnTypes
+from .python import PythonTypes
 from .ranges import RangeVariableTypes, _is_its_own_container  # noqa: F401
 from .rust import RustReturnTypes
 
@@ -163,7 +159,6 @@ _NOT_A_TYPE = frozenset(
 # ``this``. Go has no such name: its receiver is a parameter, typed from the
 # body, and a ``pkg.Var`` head types nothing, so it cannot pass for ``s.field``.
 _CHAIN_SELF: dict[str, str | None] = {
-    "python": "self",
     "typescript": "this",
     "go": None,
     "dart": "this",
@@ -190,11 +185,10 @@ _T = TypeVar("_T", bound=tuple)
 
 
 class _Scope(NamedTuple):
-    """What one symbol's span binds, including a Python closure's own rebinding."""
+    """What one symbol's span binds."""
 
     first_bound: dict[str, int]  # name -> first line a positional binding binds it
     hoisted: frozenset[str]
-    escaped: frozenset[str]
 
 
 def _in_lines(pairs: tuple[_T, ...], start: int, end: int) -> tuple[_T, ...]:
@@ -207,9 +201,7 @@ def _scope_of(symbol: Symbol, bindings: tuple[tuple[int, str], ...], marks: Scop
     start, end, own = symbol.start_line, symbol.end_line, symbol.name
     first_bound: dict[str, int] = {}
     for line, name in _in_lines(bindings, start, end):
-        # A closure's name is defined in its parent, so an own-name parameter
-        # or assignment here shadows that binding rather than declaring it.
-        if name != own or is_nested_function(symbol):
+        if name != own:
             first_bound.setdefault(name, line)
     return _Scope(
         first_bound,
@@ -218,7 +210,6 @@ def _scope_of(symbol: Symbol, bindings: tuple[tuple[int, str], ...], marks: Scop
             for _, name, depth in _in_lines(marks.hoisted, start, end)
             if name != own and depth == _body_depth(marks, start)
         ),
-        frozenset(name for _, name in _in_lines(marks.escaped, start, end)),
     )
 
 
@@ -374,38 +365,14 @@ def _kotlin_class_body_start(text: str, start_line: int, end_line: int) -> int:
     return end_line
 
 
-def _ends_the_statement(text: str, at: int) -> bool:
-    """Whether, from *at*, *text* holds nothing but one balanced ``(...)`` (it
-    may span lines) and then the end of the line or a comment."""
-    if text.startswith("(", at):
-        depth = 0
-        for index in range(at, len(text)):
-            char = text[index]
-            depth += {"(": 1, ")": -1}.get(char, 0)
-            if depth == 0:
-                at = index + 1
-                break
-        else:
-            return False
-    rest = text[at:].split("\n", 1)[0].strip()
-    return not rest or rest.startswith("#")
-
-
-def _rebinds_global(text: str, name: str) -> bool:
-    """Whether a ``global`` statement in Python *text* names *name*: a function
-    may rebind the module's name to anything."""
-    return re.search(rf"^\s*global\s+(?:\w+\s*,\s*)*{re.escape(name)}\b", text, re.M) is not None
-
-
 class ReceiverTypingMixin(
     CSharpTypeVisibility,
     JavaTypeVisibility,
-    PythonReturnTypes,
+    PythonTypes,
     GoReturnTypes,
     RustReturnTypes,
     RangeVariableTypes,
     CallbackParameterTypes,
-    FrameworkReceiverTypes,
     CppFieldOwners,
 ):
     """Typed-receiver and extension strategies, with the source caches they read."""
@@ -436,8 +403,6 @@ class ReceiverTypingMixin(
         # {file: {class_id: {field: container spelling}}}
         self._container_fields: dict[str, dict[str, dict[str, str | None]]] = {}
         self._module_types: dict[str, dict[str, str | None]] = {}
-        # {python function id: module file every return of it hands on, or None}
-        self._returned_modules: dict[str, str | None] = {}
         # {file: {type name: [type symbol ids]}}, built once on first use.
         self._type_ids: dict[str, dict[str, list[str]]] | None = None
         # {directory: its Go files}, built once on first use, as ``_type_ids``.
@@ -449,8 +414,6 @@ class ReceiverTypingMixin(
         self._bound_names: dict[tuple[str, str], frozenset[str]] = {}
         self._declared_names: dict[tuple[str, str], frozenset[str]] = {}
         self._scope_chain_cache: dict[str, dict[str, tuple[_Scope, ...]]] = {}
-        # {file: {name: type}} — module-level defs a framework decorator retyped.
-        self._framework_types: dict[str, dict[str, str]] = {}
         self._external_names: dict[str, frozenset[str]] = {}
         self._method_name_set: frozenset[str] | None = None
         # C++: {(file, class name): (header, class id) or None}, {declaration id: pure virtual}.
@@ -458,7 +421,6 @@ class ReceiverTypingMixin(
         self._cpp_type_aliases: dict[str, _CppFacts] = {}
         self._pure_virtuals: dict[str, bool] = {}
         self._pure_virtual_name_set: frozenset[str] | None = None
-        self._framework_name_set: frozenset[str] | None = None
 
     def _merged_extension_methods_for(self, file_path: str) -> dict[tuple[str, str], str]:
         """Merged ``{(extended type, method) → symbol_id}`` across imports.
@@ -669,11 +631,6 @@ class ReceiverTypingMixin(
         A Java name is read in the caller's scope (``_read_java_type``) unless
         it arrives already read, as a type id.
         """
-        if self._language_of(file_path) == "python":
-            _, local = self._python_local_named(file_path, type_name, caller_id, call.line)
-            if local is not None:
-                method = self._python_class_method(local, call.target_name)
-                return None if method is None else (method, "same_file")
         if self._language_of(file_path) == "java":
             type_name = self._read_java_type(file_path, caller_id, type_name)
             if "::" in type_name:
@@ -733,20 +690,9 @@ class ReceiverTypingMixin(
         type_name: str,
     ) -> tuple[str, str] | None:
         key = (type_name, call.target_name)
-        if self._language_of(file_path) == "python" and "." in type_name:
-            found = self._python_qualified_class(file_path, type_name)
-            if found is None:
-                return None
-            _, class_id, tier = found
-            sym_id = self._declares(class_id, call.target_name) or self._ancestor_method(
-                class_id, call.target_name, caller_id
-            )
-            return None if sym_id is None else (sym_id, tier)
-
         # An import statement binds the name outright, so it settles which type
-        # this is before any scope search. A Python import in a function binds
-        # there, and elsewhere only where every such import agrees.
-        bound = self._import_maps.source_at(file_path, type_name, call.line)
+        # this is before any scope search.
+        bound = self._import_names.get(file_path, {}).get(type_name)
         if bound is not None and not bound.startswith("external:"):
             sym_id = self._import_bound_method(file_path, bound, key)
             return None if sym_id is None else (sym_id, "import")
@@ -849,13 +795,8 @@ class ReceiverTypingMixin(
         sym_id, tier = self._typed_callee(found[0], caller_id), found[1]
         if sym_id is None:
             return None
-        if scope == "framework":
-            return self._framework_typed_call(caller_id, sym_id, tier, call.line)
         if scope == "field":
             return self._field_typed_call(caller_id, sym_id, tier, call.line)
-        if scope == "imported":
-            # The instance came in through an import, so the edge is an import's.
-            return self._body_typed_call(caller_id, sym_id, "import", call.line)
         return self._body_typed_call(caller_id, sym_id, tier, call.line)
 
     def _receiver_type_and_scope(
@@ -905,168 +846,8 @@ class ReceiverTypingMixin(
                 return found
         if builtin_local:
             return declared, "body", file_path
-        # Third scope: a module-level def a framework decorator turned into an
-        # instance, which is neither in the body nor a field.
-        if language in FRAMEWORK_DECORATOR_LANGUAGES:
-            type_name = self._framework_receiver_type(file_path, caller_id, language, receiver_name)
-            if type_name is not None:
-                return type_name, "framework", file_path
-        return self._module_scope_type(file_path, caller_id, language, receiver_name, line)
-
-    def _module_scope_type(
-        self, file_path: str, caller_id: str, language: str, receiver_name: str, line: int | None
-    ) -> tuple[str | None, str, str]:
-        """The type a module-scope declaration gives *receiver_name*: this file's
-        own, else in Python the instance an import binds it to (``imported``)."""
         type_name = self._module_receiver_type(file_path, caller_id, language, receiver_name)
-        if type_name is None and language == "python":
-            imported = self._imported_instance_type(file_path, caller_id, receiver_name, line)
-            if imported is not None:
-                return imported[0], "imported", imported[1]
         return type_name, "body", file_path
-
-    def _imported_instance_type(
-        self, file_path: str, caller_id: str, name: str, line: int | None
-    ) -> tuple[str, str, str] | None:
-        """The type of the module-level instance ``from pkg.loader import name``
-        binds, and the file declaring it: ``connection_loader =
-        PluginLoader(...)`` read in ``pkg/loader.py``, so
-        ``connection_loader.all()`` reaches ``PluginLoader.all``.
-
-        Only a name (aliased or not) this file binds once, at module scope, from a
-        repository file (or the package re-exporting it) that declares it once
-        at module scope and never rebinds it through ``global``. A name the
-        caller or this file binds itself refuses. Ceiling: Python only; a
-        chained ``loader.connection_loader.all()`` and JS/TS ``import {
-        client }`` stay unresolved until each gets its own precision check.
-        """
-        binding = self._imported_name_binding(file_path, caller_id, name, line)
-        if binding is None:
-            return None
-        exported = binding.exported_name or name
-        source = self._instance_file(binding.source_file or "", exported, file_path)
-        if source is None:
-            return None
-        type_name = self._module_types_in(source, "python").get(exported)
-        if type_name is None:
-            type_name = self._assigned_class(source, exported)
-        if type_name is None or _rebinds_global(self._text_of(source), exported):
-            return None
-        return type_name, source, exported
-
-    def _assigned_class(self, source: str, name: str) -> str | None:
-        """The class *source* assigns to *name*: an instance of it
-        (``cache_loader = _CacheLoader(...)``) or the class itself
-        (``chord = _chord``), when the class is declared in *source*. The scan
-        behind :meth:`_module_types_in` reads only a capitalised constructor.
-
-        Only when the file binds *name* once, at any indentation and by no
-        ``for``, ``as`` or import, at column 0, and the right side is the bare
-        class or one call of it with nothing after (``Cls().build()``, ``Cls()
-        if c else D()`` and ``Cls() or x`` are not the class's).
-        """
-        text = self._text_of(source)
-        word = re.escape(name)
-        binds = re.findall(rf"^[ \t]*{word}[ \t]*(?::[^=\n]+)?=(?!=)", text, re.M)
-        if len(binds) != 1 or re.search(
-            rf"\bas[ \t]+{word}\b|^[ \t]*for[ \t]+{word}\b|^[ \t]*(?:from|import)\b[^\n]*\b{word}\b",
-            text,
-            re.M,
-        ):
-            return None
-        match = re.search(rf"^{word}[ \t]*(?::[^=\n]+)?=[ \t]*([A-Za-z_]\w*)[ \t]*", text, re.M)
-        if match is None or not _ends_the_statement(text, match.end()):
-            return None
-        symbol = self._symbols_by_id.get(f"{source}::{match.group(1)}")
-        return match.group(1) if symbol is not None and symbol.kind == "class" else None
-
-    def _imported_class_member(
-        self, imported: tuple[str, str, str], call: CallSite, caller_id: str
-    ) -> ResolvedCall | None:
-        """The method *call* names on the class *imported* reads, declared or the
-        one its ancestors declare. Reached where the typed tier declines a
-        receiver by its spelling (``DNS_NAME.get_fqdn()``, ``D.unit_attname()``),
-        and only for a value its file builds from that class, never one an
-        annotation alone types (``current_app: FlaskProxy = LocalProxy(...)``)."""
-        type_name, source, exported = imported
-        if self._assigned_class(source, exported) != type_name:
-            return None
-        found = self._class_named(source, type_name, caller_id)
-        if found is None:
-            return None
-        class_id = found[1]
-        method = self._declares(class_id, call.target_name) or self._ancestor_method(
-            class_id, call.target_name, caller_id
-        )
-        if method is None or method == caller_id:
-            return None
-        return self._body_typed_call(caller_id, method, "import", call.line)
-
-    def _imported_name_ambiguous(self, file_path: str, name: str) -> bool:
-        """Whether *file_path* imports *name* more than once, or it or the file
-        the import reads rebinds it through ``global``."""
-        parsed = self._parsed_files.get(file_path)
-        imports = parsed.imports if parsed else ()
-        if sum(b.local_name == name for imp in imports for b in imp.bindings) != 1:
-            return True
-        if _rebinds_global(self._text_of(file_path), name):
-            return True
-        binding = self._import_bindings.get(file_path, {}).get(name)
-        source = binding.source_file if binding is not None else None
-        exported = (binding.exported_name if binding is not None else None) or name
-        return bool(source) and _rebinds_global(self._text_of(source), exported)
-
-    def _imports_a_module_value(self, file_path: str, name: str) -> bool:
-        """Whether *file_path*'s ``from x import name`` binds a value its repository
-        file assigns at module scope (an instance, a constant), not a module,
-        class or function: no symbol of that file is its attribute."""
-        binding = self._import_bindings.get(file_path, {}).get(name)
-        if binding is None or binding.is_module_alias or binding.source_file is None:
-            return False
-        exported = binding.exported_name or name
-        return self._instance_file(binding.source_file, exported, file_path) is not None
-
-    def _instance_file(self, source: str, exported: str, file_path: str) -> str | None:
-        """The repository file declaring *exported* at module scope, as an import
-        from *source* reads it (a package re-export followed), or None.
-
-        ``from . import cli`` binds the submodule ``cli.py``, even when that
-        module also declares a ``cli = Group()`` of its own, so it is none.
-        """
-        if posixpath.basename(source) == f"{exported}.py" or source.endswith(
-            f"{exported}/__init__.py"
-        ):
-            return None
-        if not self._module_value(source, exported):
-            source = self._barrel_origins.get(source, {}).get(exported) or ""
-        if source in ("", file_path) or not self._module_value(source, exported):
-            return None
-        return source
-
-    def _module_value(self, file_path: str, name: str) -> bool:
-        """Whether *file_path* assigns *name* at module scope (a variable or a
-        constant symbol), whatever its type."""
-        symbol = self._symbols_by_id.get(f"{file_path}::{name}")
-        return symbol is not None and symbol.kind in ("variable", "constant")
-
-    def _imported_name_binding(
-        self, file_path: str, caller_id: str, name: str, line: int | None
-    ) -> NamedBinding | None:
-        """The ``from x import name`` binding *name* reads at *line*: the file's
-        only import of the name, of a name (not a module), that neither the
-        caller, this file's module scope nor a ``global`` in this file rebinds."""
-        binding = self._import_bindings.get(file_path, {}).get(name)
-        if binding is None or binding.is_module_alias or binding.source_file is None:
-            return None
-        if self._imported_name_ambiguous(file_path, name):
-            return None
-        if self._import_maps.source_at(file_path, name, line) != binding.source_file:
-            return None
-        if name in self._module_types_in(file_path, "python"):
-            return None
-        if self._binds_locally(file_path, caller_id, "python", name):
-            return None
-        return binding
 
     def _field_type(
         self, file_path: str, caller_id: str, language: str, name: str, builtin_local: bool
@@ -1261,7 +1042,7 @@ class ReceiverTypingMixin(
     ) -> bool:
         """Does the caller, or a function enclosing it, bind *name* itself?
 
-        Scopes are asked innermost first, so a ``global`` stops the walk. When
+        Scopes are asked innermost first. When
         *through_line* is given only positional bindings at or before it count:
         a callback's parameter further down cannot shadow a use above, while a
         hoisted declaration binds its whole scope. *through_byte*, the use's
@@ -1275,8 +1056,6 @@ class ReceiverTypingMixin(
         binding = self._import_bindings.get(file_path, {}).get(name)
         import_line = binding.line if binding is not None else None
         for scope in self._scope_chains(file_path, language).get(caller_id, ()):
-            if name in scope.escaped:
-                return False
             if name in scope.hoisted:
                 return True
             line = scope.first_bound.get(name)
@@ -1347,28 +1126,10 @@ class ReceiverTypingMixin(
         symbols = sorted(
             parsed.symbols if parsed else (), key=lambda s: (s.start_line, -s.end_line)
         )
-        nested_spans: dict[str, list[tuple[int, int]]] = {}
-        for symbol in symbols:
-            if is_local_definition(symbol):
-                parent = f"{file_path}::{symbol.parent_name}"
-                nested_spans.setdefault(parent, []).append((symbol.start_line, symbol.end_line))
         for symbol in symbols:
             while open_functions and open_functions[-1][0].end_line < symbol.start_line:
                 open_functions.pop()
-            children = merge_spans(nested_spans.get(symbol.id, ()))
-            if children:
-                # What a local definition binds, its own name included, belongs to
-                # its symbol, not to the enclosing function's variables.
-                own_bindings = tuple(
-                    b for b in _in_lines(bindings, symbol.start_line, symbol.end_line)
-                    if not in_spans(children, b[0])
-                )
-                own_marks = marks._replace(
-                    escaped=tuple(m for m in marks.escaped if not in_spans(children, m[0]))
-                )
-                own = _scope_of(symbol, own_bindings, own_marks)
-            else:
-                own = _scope_of(symbol, bindings, marks)
+            own = _scope_of(symbol, bindings, marks)
             enclosing = tuple(
                 scope
                 for outer, scope in reversed(open_functions)
@@ -1389,7 +1150,7 @@ class ReceiverTypingMixin(
     ) -> ResolvedCall | None:
         """Resolve ``h.f1…fn.m()`` by typing ``h``, then each field in turn.
 
-        ``this`` (Python's ``self``) is the caller's own class. Every hop must name
+        ``this`` is the caller's own class. Every hop must name
         exactly one class, bound by an import or declared in the file that
         wrote the type, and the last class must itself declare the method: a
         field whose type is a union, a builtin, a bare type parameter or
@@ -1441,32 +1202,24 @@ class ReceiverTypingMixin(
             if symbol is None or symbol.kind not in _TYPE_KINDS:
                 return None
             return file_path, class_id, "same_file"
-        type_name, scope, typing_file = self._receiver_type_and_scope(
+        type_name, _, typing_file = self._receiver_type_and_scope(
             file_path, caller_id, language, head, line
         )
-        if type_name is not None and language == "python" and "::" in type_name:
-            return self._located(file_path, type_name)  # typed from a call
-        found = None if type_name is None else self._class_named(typing_file, type_name, caller_id)
-        if found is not None and scope == "imported":
-            return found[0], found[1], "import"
-        return found
+        return None if type_name is None else self._class_named(typing_file, type_name, caller_id)
 
     def _chain_hop(
         self, found: tuple[str, str, str], field: str, language: str
     ) -> tuple[str, str, str] | None:
         """The class *field* of *found*'s class holds, tiered by the weaker hop.
 
-        A Python field no assignment types may be a ``@property``, typed by its
-        getter's return annotation; a Dart one may be a getter, typed by its
-        declared return type.
+        A Dart field no assignment types may be a getter, typed by its declared
+        return type.
         """
         class_file, class_id, tier = found
         fields = self._field_types_in(class_file, language).get(class_id, {})
         if field in fields:
             type_name = fields[field]
             hop = None if type_name is None else self._class_named(class_file, type_name, class_id)
-        elif language == "python":
-            hop = self._located(class_file, self._property_type_id(class_file, class_id, field))
         elif language == "dart":
             hop = self._located(class_file, self._dart_getter_type_id(class_file, class_id, field))
         else:
@@ -1507,8 +1260,6 @@ class ReceiverTypingMixin(
         """
         if scope_id is not None and self._language_of(file_path) == "java":
             return self._java_class_named(file_path, scope_id, type_name)
-        if self._language_of(file_path) == "python" and "." in type_name:
-            return self._python_qualified_class(file_path, type_name)
         # A chain hop asks for the type by its written name, arity aside.
         type_name = id_segment_name(type_name)
         bound = self._import_names.get(file_path, {}).get(type_name)
@@ -1715,16 +1466,13 @@ class ReceiverTypingMixin(
         return types_in_span(declarations, start, end)
 
     def _capturing_function(self, caller_id: str) -> str | None:
-        """The function an anonymous class member *caller_id* is declared in, or a
-        Python closure or method of a local class.
+        """The function an anonymous class member *caller_id* is declared in.
 
         Found by walking up the member's id to the first symbol. A class there
         (a field initializer's anonymous class) or an overloaded function,
         whose id carries a signature the holder segment does not, answers None.
         """
         caller = self._symbols_by_id.get(caller_id)
-        if caller is not None and is_local_definition(caller):
-            return self._python_function_around(caller_id)
         if caller is None or not is_anonymous_member(caller):
             return None
         scope = _enclosing_id(caller_id)
@@ -1733,18 +1481,6 @@ class ReceiverTypingMixin(
             holder = self._symbols_by_id.get(scope)
             if holder is not None:
                 return scope if holder.kind in _FUNCTION_KINDS else None
-        return None
-
-    def _python_function_around(self, symbol_id: str) -> str | None:
-        """The function a Python local definition sits in, past the classes in
-        between: their names are not seen from inside a method."""
-        scope_id = _enclosing_id(symbol_id)
-        while (scope := self._symbols_by_id.get(scope_id)) is not None:
-            if scope.kind in _FUNCTION_KINDS:
-                return scope_id
-            if not is_local_definition(scope):
-                break
-            scope_id = _enclosing_id(scope_id)
         return None
 
     def _caller_class_id(self, caller_id: str) -> str:
@@ -1758,9 +1494,6 @@ class ReceiverTypingMixin(
         body) has none, so both keep the prefix.
         """
         caller = self._symbols_by_id.get(caller_id)
-        while caller is not None and is_nested_function(caller):
-            caller_id = _enclosing_id(caller_id)
-            caller = self._symbols_by_id.get(caller_id)
         file_path = self._symbol_paths_by_id.get(caller_id)
         if caller is not None and caller.parent_name and file_path is not None:
             class_id = self._only_type_in(file_path, caller.parent_name)
@@ -1961,7 +1694,7 @@ class ReceiverTypingMixin(
         if self._method_name_set is None:
             self._method_name_set = frozenset(
                 method for _, method in (*self._global_methods, *self._extension_methods)
-            ).union(self._python_local_methods)
+            )
         return self._method_name_set
 
     def _receiver_type_is_external(self, file_path: str, call: CallSite, caller_id: str) -> bool:
@@ -2080,7 +1813,7 @@ class ReceiverTypingMixin(
         that makes the name unanswerable, as for any declaration. A name a
         declaration already types keeps that reading untouched.
 
-        A Python or Rust name may be rebound (a Rust `let` shadows), so one the
+        A Rust name may be rebound (a `let` shadows), so one the
         body also binds other than by a call assignment is skipped, and one
         whose call assignments do not all yield a type is unanswerable. So is
         a C++ one: sibling blocks reuse a name, and the body is read as one
@@ -2107,7 +1840,7 @@ class ReceiverTypingMixin(
                 type_id = self._site_returned_type_id(file_path, site, assignment.awaited)
             if type_id is not None:
                 record_type(types, assignment.name, type_id)
-            elif language in ("cpp", "python", "rust"):
+            elif language in ("cpp", "rust"):
                 types[assignment.name] = None
 
     def _add_destructured_locals(
@@ -2195,8 +1928,7 @@ class ReceiverTypingMixin(
         # A repo-wide guess at the callee is not evidence of what it returns.
         if resolved is None or "global" in resolved.origin:
             return None
-        type_id = self._returned_type_id(resolved.callee_id, awaited, site.argument_count)
-        return self._python_built_class(file_path, site.receiver_name, resolved.callee_id, type_id)
+        return self._returned_type_id(resolved.callee_id, awaited, site.argument_count)
 
     def _returned_type_id(
         self, callee_id: str, awaited: bool = False, argument_count: int | None = None
@@ -2207,11 +1939,7 @@ class ReceiverTypingMixin(
         package the callee's file imports as ``pkg``; exactly one type there
         must carry the name. A slice, map or external type yields None.
 
-        A Python return annotation must be one bare class name, quoted or not,
-        read in the callee's file as a chain hop reads a field's type. A
-        property is read, not called, and an ``async def`` returns a coroutine
-        unless the call is *awaited*. A Rust call is *awaited* when a ``?`` or
-        ``.unwrap()`` unwraps it. Any other language's declared return type is
+        A Rust call is *awaited* when a ``?`` or ``.unwrap()`` unwraps it. Any other language's declared return type is
         read by ``_written_returned_class``. Overloads that disagree
         on what they return type nothing.
         """
@@ -2229,8 +1957,6 @@ class ReceiverTypingMixin(
             return None
         if symbol.language == "go":
             return self._go_returned_type_id(symbol, path)
-        if symbol.language == "python":
-            return self._python_call_returns(symbol, path, awaited)
         if symbol.language == "rust":
             return self._rust_returned_type_id(symbol, path, awaited)
         return self._written_returned_class(symbol, path, awaited)
@@ -2322,9 +2048,7 @@ class ReceiverTypingMixin(
         self, file_path: str, call: CallSite, caller_id: str, type_id: str
     ) -> ResolvedCall | None:
         """``_call_typed_receiver`` for a class: no package tier."""
-        local = is_local_definition(self._symbols_by_id[type_id])
-        find = self._python_class_method if local else self._declares
-        hit = self._located(file_path, find(type_id, call.target_name))
+        hit = self._located(file_path, self._declares(type_id, call.target_name))
         if hit is None or self._refuses_recursion(hit[1], caller_id, call):
             return None
         return self._body_typed_call(caller_id, hit[1], hit[2], call.line)

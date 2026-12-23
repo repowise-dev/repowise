@@ -96,6 +96,9 @@ class FrontEnd(Protocol):
         """What the declared *name* and a call of it have in common, for a language that
         keeps functions apart by name (``save()``) or ignores case."""
 
+    def spelled(self, info: TypeInfo) -> str:
+        """The name a type derived from *info* writes for it, as :func:`~.index.head` gives it."""
+
     # What a type declares
 
     def type_parameters(self, info: TypeInfo, index: Index) -> tuple[Type, ...]:

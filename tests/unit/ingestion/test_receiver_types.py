@@ -178,125 +178,6 @@ class TestCsharpShapes:
         assert fields(source, "csharp", []) == {}
 
 
-class TestPythonShapes:
-    """Python annotates after the name and constructs without a keyword.
-
-    Neither shape is ``T name``, so nothing the C family matches applies here.
-    """
-
-    def test_annotated_parameter(self) -> None:
-        body = "def run(self, crawler: Crawler):\n    crawler.stop()"
-        assert declared_types(body, "python")["crawler"] == "Crawler"
-
-    def test_annotated_assignment(self) -> None:
-        body = "def run():\n    record: LogRecord = caplog.records[0]"
-        assert declared_types(body, "python")["record"] == "LogRecord"
-
-    def test_construction(self) -> None:
-        body = "def run():\n    graph = DependencyGraph()\n    graph.add_arc(x)"
-        assert declared_types(body, "python")["graph"] == "DependencyGraph"
-
-    def test_a_parameter_in_a_multi_line_signature(self) -> None:
-        body = "def run(\n    self,\n    jar: CookieJar,\n): ..."
-        assert declared_types(body, "python")["jar"] == "CookieJar"
-
-
-class TestPythonRefusals:
-    """Prose is the false-positive source the C-family shape never had."""
-
-    def test_a_docstring_is_not_a_declaration(self) -> None:
-        """``context: The caller`` reads as an annotation until docstrings go."""
-        body = '''def run():
-    """Do the thing.
-
-    Args:
-        context: Crawler that owns this run.
-    """
-    context.stop()'''
-        assert "context" not in declared_types(body, "python")
-
-    def test_a_hash_comment_is_not_a_declaration(self) -> None:
-        body = "def run():\n    # loader: SpiderLoader once lived here\n    pass"
-        assert declared_types(body, "python") == {}
-
-    def test_a_generic_annotation_is_refused(self) -> None:
-        """``x: Optional[Crawler]`` is an Optional, not a Crawler.
-
-        Unwrapping the payload would type ``x`` as something it provably is
-        not, and the validator would happily accept the result.
-        """
-        body = "def run(a: Optional[Crawler], b: list[Spider]):\n    a.stop()"
-        types = declared_types(body, "python")
-        assert "a" not in types
-        assert "b" not in types
-
-    def test_a_factory_call_is_not_a_construction(self) -> None:
-        """``x = Foo.bar()`` calls a class; it does not build a ``Foo``."""
-        body = "def run():\n    result = GroupResult.restore(id)\n    result.get()"
-        assert "result" not in declared_types(body, "python")
-
-    def test_a_keyword_argument_is_not_a_construction(self) -> None:
-        """``f(logger=Emitter())`` binds a parameter of ``f``, not a local.
-
-        Read as a declaration it answers for a ``logger`` that came from
-        somewhere else, which is a wrong edge rather than a missed one. The C
-        family never had this shape because its equivalent needs ``var``.
-        """
-        body = "def run():\n    logger = get_logger()\n    dispatch(logger=Emitter())"
-        assert declared_types(body, "python") == {}
-
-    def test_a_lowercase_callee_is_not_a_construction(self) -> None:
-        body = "def run():\n    spider = build_spider()\n    spider.crawl()"
-        assert declared_types(body, "python") == {}
-
-    def test_two_types_for_one_name_yields_neither(self) -> None:
-        body = "def run():\n    thing = Crawler()\n    thing = SpiderLoader()"
-        assert declared_types(body, "python") == {"thing": None}
-
-    @pytest.mark.parametrize(
-        "body",
-        [
-            "def run(s: Shape):\n    if s:\n        s.name = 1\n    s.draw()",
-            "def run(s: Shape):\n    if s: s.name = 1\n    s.draw()",
-            "def run(s: Shape):\n    with s:\n        s.name = 1",
-            "def run(self, s: Shape):\n    for a in s:\n        self.x = a",
-            "def run(s: Shape, xs):\n    xs.sort(key=lambda s: s.name)",
-            "def run(s: Shape, xs):\n    xs.sort(key=lambda a, s: s.name)",
-            "def run(s: Shape, conf):\n    return {s: conf.value, 1: 2}",
-            "def run(s: Shape, conf):\n    return {\n        s: conf.value,\n    }",
-            'def run(s: Shape):\n    return {s: "Name", 1: 2}',
-            "def run(s: Shape, xs):\n    return xs[s:xs.end]",
-            "def run(s: Shape, xs):\n    return xs[\n        s:xs.end\n    ]",
-            "def run(s: Shape, key=lambda s: s.name):\n    s.draw()",
-            "def run(s: Shape, xs=TABLE[s:conf.end]):\n    s.draw()",
-        ],
-    )
-    def test_a_colon_that_annotates_nothing_leaves_the_parameters_type(self, body: str) -> None:
-        assert declared_types(body, "python")["s"] == "Shape"
-
-    @pytest.mark.parametrize(
-        "body",
-        [
-            "def run(s: shapes.Shape):\n    s.draw()",
-            "async def run(\n    a=(1, \")\"),\n    *,\n    s: shapes.Shape = None,\n):\n    s.draw()",
-            "def run(key=lambda a: a.b, s: shapes.Shape = None):\n    s.draw()",
-            "def run[T](s: shapes.Shape) -> T:\n    s.draw()",
-            "def run():\n    s: shapes.Shape = make()\n    s.draw()",
-            "x = broken(\n\ndef run(s: shapes.Shape):\n    s.draw()",
-        ],
-    )
-    def test_a_dotted_annotation_is_read_where_one_can_stand(self, body: str) -> None:
-        assert declared_types(body, "python")["s"] == "shapes.Shape"
-
-    def test_python_never_reaches_class_scope(self) -> None:
-        """A Python field is written ``self.foo``, so no bare receiver names one.
-
-        The declaration is still found — it is the resolver that declines to
-        ask class scope for a language whose fields are always qualified.
-        """
-        assert "python" not in IMPLICIT_FIELD_LANGUAGES
-
-
 class TestRefusals:
     def test_a_member_type_of_a_builtin_is_refused(self) -> None:
         """``Map.Entry`` bare-names to ``Entry``, which some repo class has.
@@ -459,8 +340,7 @@ class TestKotlinRefusals:
     def test_a_chained_construction_types_nothing(self) -> None:
         """``val x = Builder().build()`` makes ``x`` whatever ``build()``
         returns, so typing it as a ``Builder`` is a wrong answer rather than a
-        missing one. ``_PY_CONSTRUCTED`` still has this shape; moving Python is
-        its own measured change."""
+        missing one."""
         body = "fun f() {\n    val x = Builder().build()\n}"
         assert declared_types(body, "kotlin") == {}
 
@@ -968,25 +848,6 @@ class TestGoCallAssignments:
         assert scan_call_assignments("x := f()\n", "java") == ()
 
 
-class TestPythonCallAssignments:
-    """``x = f(..)``: a whole-statement call, awaited or not."""
-
-    def test_a_dotted_call_and_an_awaited_one(self) -> None:
-        body = "def f():\n    r = self.client.get(\n        ')'\n    )\n    s = await g()\n"
-        assert scan_call_assignments(body, "python") == (
-            CallAssignment(2, "r", "self.client", "get"),
-            CallAssignment(5, "s", None, "g", awaited=True),
-        )
-
-    def test_a_comparison_a_chain_and_a_target_list_are_refused(self) -> None:
-        body = "def f():\n    x == g()\n    y = g().h()\n    a, b = g()\n    c = g() or d\n"
-        assert scan_call_assignments(body, "python") == ()
-
-    def test_a_statement_after_a_semicolon_is_refused(self) -> None:
-        """``u = f(); u = 3`` rebinds where no binding scan looks."""
-        assert scan_call_assignments("def f():\n    u = g(); u = 3\n", "python") == ()
-
-
 class TestKotlinSwiftDartCallAssignments:
     """``val x = f(..)``, ``let x = try f(..)``, ``final x = await f(..);``."""
 
@@ -1139,7 +1000,6 @@ def test_the_language_set_is_what_the_patterns_declare() -> None:
         "java",
         "kotlin",
         "pascal",
-        "python",
         "rust",
         "swift",
         "typescript",

@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 
 import pytest
 
+from repowise.core.analysis.execution_graph import UNRELIABLE_EXECUTION_ORIGINS
+from repowise.core.ingestion.resolution_basis import guessed_share
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server._basis import (
     NO_EDGES_NOTE,
@@ -273,3 +275,9 @@ async def test_get_context_serves_the_build_variant_basis(setup_mcp, session):
         "mon/a.go::init"
     ]
     assert "build_variant" not in card.get("callers_basis", {})
+
+
+@pytest.mark.parametrize("origin", ["import_elsewhere", "receiver_framework_global"])
+def test_a_guess_stored_by_an_older_version_still_counts_as_one(origin: str) -> None:
+    assert guessed_share({origin: 1, "same_file": 1}) == 0.5
+    assert origin in UNRELIABLE_EXECUTION_ORIGINS
