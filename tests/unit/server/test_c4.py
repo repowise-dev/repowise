@@ -7,6 +7,7 @@ from pathlib import Path
 
 from httpx import AsyncClient
 
+from repowise.core.build_units.model import path_language
 from repowise.core.ids import ComponentId, parse
 from repowise.core.persistence import (
     batch_upsert_graph_edges,
@@ -14,6 +15,7 @@ from repowise.core.persistence import (
     bulk_upsert_external_systems,
     link_graph_nodes_to_external_systems,
 )
+from tests.unit._build_units import store_units_at
 
 
 async def create_test_repo(client: AsyncClient) -> dict:
@@ -61,6 +63,9 @@ async def _seed_two_containers(client: AsyncClient, app) -> str:
         ])
         name_to_id = {n: sid for (n, _), sid in id_map.items()}
         await link_graph_nodes_to_external_systems(session, repo_id, name_to_id)
+        await store_units_at(
+            session, repo_id, ["packages/core/pyproject.toml", "packages/web/package.json"]
+        )
         await session.commit()
     return repo_id
 
@@ -223,24 +228,47 @@ def test_a_directory_named_like_the_root_marker_is_skipped_not_fatal() -> None:
     assert "pkg/odd#root/a.py" not in file_index
 
 
-def test_the_batched_and_per_container_paths_agree_on_a_nested_container() -> None:
-    """A container inside another is where the two ownership rules could drift.
+async def _components(client: AsyncClient, app, files: list[str]) -> dict[str, dict[str, str]]:
+    """``{container path: {component id: component path}}`` for a repository of *files*."""
+    repo_id = (await create_test_repo(client))["id"]
+    async with app.state.session_factory() as session:
+        await batch_upsert_graph_nodes(
+            session,
+            repo_id,
+            [
+                {"node_id": f, "node_type": "file", "language": path_language(f), "symbol_count": 1}
+                for f in files
+            ],
+        )
+        await store_units_at(session, repo_id, files)
+        await session.commit()
+    out = {}
+    for container in (await client.get(f"/api/graph/{repo_id}/c4/l2")).json()["containers"]:
+        params = {"container_id": container["id"]}
+        body = (await client.get(f"/api/graph/{repo_id}/c4/l3", params=params)).json()
+        out[container["path"]] = {c["id"]: c["path"] for c in body["components"]}
+    return out
 
-    ``detect_components`` rejects a file matching any sibling root's prefix, so
-    with containers ``apps`` and ``apps/web`` a file under ``apps/web`` is
-    claimed by neither. That is a real gap, but the batched path's contract is
-    to agree with the per-container one element for element — so it must
-    reproduce it rather than quietly improving on it.
-    """
-    from repowise.server.services.c4_builder.components import _matching_roots, _owned_by
 
-    roots = ["apps", "apps/web"]
-    for node_id in ("apps/x.ts", "apps/web/y.ts", "other/z.ts"):
-        batched = _matching_roots(node_id, roots)
-        for root in roots:
-            siblings = tuple(r + "/" for r in roots if r != root)
-            per_container = _owned_by(node_id, root, siblings)
-            assert per_container is (batched == [root]), (node_id, root)
+async def test_a_container_inside_another_keeps_its_files(client: AsyncClient, app) -> None:
+    """Each level gives a file to the deepest container, so none is lost between two."""
+    files = ["apps/package.json", "apps/lib/x.ts", "apps/web/package.json", "apps/web/ui/y.ts"]
+    found = await _components(client, app, files)
+    assert {c: set(paths.values()) for c, paths in found.items()} == {
+        "apps": {"apps", "apps/lib"},
+        "apps/web": {"apps/web", "apps/web/ui"},
+    }
+
+
+async def test_two_packages_in_one_folder_share_no_component(client: AsyncClient, app) -> None:
+    """The second container is named by its manifest; its components keep their folders."""
+    files = ["package.json", "client/app.ts", "shared/a.ts"]
+    files += ["pyproject.toml", "server/api.py", "shared/b.py"]
+    found = await _components(client, app, files)
+    assert set(found) == {"", "pyproject.toml"}
+    assert {"client", "shared"} <= set(found[""].values())
+    assert {"server", "shared"} <= set(found["pyproject.toml"].values())
+    assert not set(found[""]) & set(found["pyproject.toml"])
 
 
 async def test_l3_relations_with_root_container(client: AsyncClient, app) -> None:
@@ -269,6 +297,7 @@ async def test_l3_relations_with_root_container(client: AsyncClient, app) -> Non
             {"source_node_id": "packages/core/graph/build.py", "target_node_id": "packages/core/parser/lex.py", "edge_type": "imports"},
             {"source_node_id": "scripts/run.py", "target_node_id": "packages/core/graph/build.py", "edge_type": "imports"},
         ])
+        await store_units_at(session, repo_id, files)
         await session.commit()
 
     l2 = (await client.get(f"/api/graph/{repo_id}/c4/l2")).json()

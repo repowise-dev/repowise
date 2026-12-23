@@ -17,7 +17,6 @@ the root manifest and README.
 from __future__ import annotations
 
 import json
-from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
