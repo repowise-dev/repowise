@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
 
@@ -183,3 +185,157 @@ def test_an_inherited_overload_answers_what_the_declared_one_cannot_take(tmp_pat
     }
     assert _calls(tmp_path, files, "When.java::When::f") == {"Base.java::Base::f"}
     assert _calls(tmp_path, files, "When.java::When::g") == {"When.java::When::f"}
+
+
+_CHECKS = (
+    "package q;\npublic class Checks {\n  public static void check(int x) {}\n"
+    "  public static Checks of() { return null; }\n  public void next() {}\n"
+    "  public static class In {\n    public static void deep(int x) {}\n  }\n}\n"
+)
+
+@pytest.mark.parametrize(
+    ("opened", "body", "expected"),
+    [
+        ("q.Checks", "check(1);", "Checks::check"),
+        ("q.Checks", "of().next();", "Checks::next"),
+        ("q.Checks.In", "deep(1);", "In::deep"),
+        ("q.Heir", "check(1);", "Checks::check"),
+    ],
+)
+def test_a_static_wildcard_import_opens_a_type(
+    tmp_path: Path, opened: str, body: str, expected: str
+) -> None:
+    files = {
+        "../q/Checks.java": _CHECKS,
+        "../q/Heir.java": "package q;\npublic class Heir extends Checks {}\n",
+        "When.java": (
+            f"package p;\nimport static {opened}.*;\nclass When {{\n  void make() {{ {body} }}\n}}\n"
+        ),
+    }
+    assert f"src/main/java/q/Checks.java::{expected}" in _calls(tmp_path, files, "When.java::When::make")
+
+
+def test_same_named_nested_classes_keep_their_own_members(tmp_path: Path) -> None:
+    files = {
+        "Base.java": _BASE,
+        "When.java": (
+            "package p;\nclass When {\n"
+            "  static class A {\n    static class Builder {\n"
+            "      void a() { own(); }\n      void own() {}\n    }\n  }\n"
+            "  static class B {\n    static class Builder extends Base {\n"
+            "      long b() { return millis(); }\n    }\n  }\n}\n"
+        ),
+    }
+    assert _calls(tmp_path, files, "When.java::Builder::a") == {"When.java::Builder::own"}
+    assert _calls(tmp_path, files, "When.java::Builder::b") == {"Base.java::Base::millis"}
+
+
+def test_a_record_inherits_an_interface_default_method(tmp_path: Path) -> None:
+    files = {
+        "Timed.java": "package p;\ninterface Timed {\n  default long millis() { return 1; }\n}\n",
+        "Base.java": _BASE,
+        "When.java": (
+            "package p;\nrecord When(int x) implements Timed {\n"
+            "  long plus() { return millis(); }\n}\n"
+        ),
+    }
+    assert _calls(tmp_path, files, "When.java::When::plus") == {"Timed.java::Timed::millis"}
+
+
+@pytest.mark.parametrize(
+    ("base", "heading"),
+    [
+        ("package p;\npublic class Base {\n  private void check(int x) {}\n}\n", "extends Base"),
+        ("package r;\npublic class Base {\n  void check(int x) {}\n}\n", "extends r.Base"),
+        ("package p;\npublic interface Base {\n  static void check(int x) {}\n}\n", "implements Base"),
+    ],
+)
+def test_a_member_that_is_not_inherited_does_not_hide_a_static_import(
+    tmp_path: Path, base: str, heading: str
+) -> None:
+    where = "../r/Base.java" if base.startswith("package r") else "Base.java"
+    imported = "import static q.Checks.check;\n"
+    when = "class When {} {{\n  void make() {{ check(1); }}\n}}\n".format(heading)
+    files = {
+        where: base,
+        "../q/Checks.java": _CHECKS,
+        "When.java": "package p;\n" + imported + when,
+    }
+    caller = "When.java::When::make"
+    assert _calls(tmp_path, files, caller) == {"src/main/java/q/Checks.java::Checks::check"}
+    files["When.java"] = "package p;\n" + when
+    assert _calls(tmp_path, files, caller) == set()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Object o = new Base() {\n    long x = millis();\n  };",
+        "Object o = new Base() {{ millis(); }};",
+        "void make() {\n    class Local extends Base {\n      void run() { millis(); }\n    }\n  }",
+    ],
+)
+def test_a_class_with_no_symbol_reaches_what_it_inherits(tmp_path: Path, body: str) -> None:
+    files = {
+        "Base.java": _BASE,
+        "When.java": "package p;\nclass When {\n  " + body + "\n}\n",
+    }
+    assert "Base.java::Base::millis" in {
+        callee
+        for caller in ("When.java::When", "When.java::When::make", "When.java")
+        for callee in _calls(tmp_path, files, caller)
+    }
+
+
+@pytest.mark.parametrize(
+    "head", ["new Out.Builder().opt()", "((Out.Builder) o).opt()", "new Out.Builder[1][0].opt()"]
+)
+def test_a_chain_goes_on_past_a_head_with_a_written_type(tmp_path: Path, head: str) -> None:
+    files = {
+        "Out.java": (
+            "package p;\nclass Out {\n  void done() {}\n  static class Builder {\n"
+            "    Builder opt() { return this; }\n    Out build() { return null; }\n  }\n}\n"
+        ),
+        "When.java": (
+            f"package p;\nclass When {{\n  void make(Object o) {{ {head}.build().done(); }}\n}}\n"
+        ),
+    }
+    called = _calls(tmp_path, files, "When.java::When::make")
+    assert {"Out.java::Builder::build", "Out.java::Out::done"} <= called
+
+
+def test_the_overload_that_takes_the_arguments_wins_across_supertypes(tmp_path: Path) -> None:
+    files = {
+        "Mid.java": "package p;\nclass Mid {\n  void f(int a) {}\n}\n",
+        "I.java": "package p;\ninterface I {\n  default void f() {}\n}\n",
+        "When.java": (
+            "package p;\nclass When extends Mid implements I {\n"
+            "  void one() { f(1); }\n  void none() { f(); }\n}\n"
+        ),
+    }
+    assert _calls(tmp_path, files, "When.java::When::one") == {"Mid.java::Mid::f"}
+    assert _calls(tmp_path, files, "When.java::When::none") == {"I.java::I::f"}
+
+
+def test_a_default_method_far_up_the_interfaces_is_inherited(tmp_path: Path) -> None:
+    files = {f"I{n}.java": f"package p;\ninterface I{n} extends I{n + 1} {{}}\n" for n in range(7)}
+    files["I7.java"] = "package p;\ninterface I7 {\n  default void far() {}\n}\n"
+    files["When.java"] = "package p;\nclass When implements I0 {\n  void make() { far(); }\n}\n"
+    assert _calls(tmp_path, files, "When.java::When::make") == {"I7.java::I7::far"}
+
+
+def test_a_type_that_closes_on_the_line_of_a_call_does_not_hold_it(tmp_path: Path) -> None:
+    files = {
+        "Base.java": _BASE,
+        "Far.java": "package p;\nclass Far {\n  long millis() { return 5; }\n}\n",
+        "When.java": (
+            "package p;\nclass When {\n  static class In extends Base { int x; } "
+            "long a() { return millis(); }\n  long millis() { return 2; }\n}\n"
+        ),
+    }
+    called = {
+        callee
+        for caller in ("When.java::When::a", "When.java::When::In")
+        for callee in _calls(tmp_path, files, caller)
+    }
+    assert called == {"When.java::When::millis"}

@@ -404,6 +404,8 @@ class CallReceiver:
     target_name: str
     receiver_name: str | None
     argument_count: int | None
+    # Java: called on an object with no name to give (``a[0].m()``), not a bare ``m()``.
+    unnamed_object: bool = False
 
 
 #: What a resolved call site becomes in the graph. A syntactic form that names

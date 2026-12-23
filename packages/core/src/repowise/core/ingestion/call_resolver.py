@@ -58,7 +58,7 @@ from .call_inheritance import (  # noqa: F401
     _extract_class_id,
     _is_super_call,
 )
-from .call_java_scope import JavaClassScopeMixin, _TypeBody
+from .call_java_scope import JavaClassScopeMixin, _FileTypes
 
 # Re-exported: the strategy table is asserted on through this module.
 from .call_language_strategies import _LANGUAGE_CALL_STRATEGIES as _LANGUAGE_CALL_STRATEGIES
@@ -102,6 +102,7 @@ from .call_rust_paths import RustPathCallsMixin
 from .decorator_names import decorator_base, is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
+from .lang_helpers.java_text_bodies import TextBody
 from .lang_helpers.python import is_local_definition, parameter_names
 from .language_data import (
     get_builtin_methods,
@@ -487,7 +488,12 @@ class CallResolver(
             else return_type_chain_languages
         )
         self._ancestors: dict[str, tuple[str, ...]] = {}
-        self._java_type_bodies: dict[str, list[_TypeBody]] = {}
+        # Java: each file's type bodies, read off its symbols and off its text, and each
+        # type's ancestors, resolved ones and all that an unresolved name leaves possible.
+        self._java_types: dict[str, _FileTypes] = {}
+        self._java_text_bodies: dict[str, list[TextBody]] = {}
+        self._java_ancestor_ids: dict[str, tuple[str, ...]] = {}
+        self._java_possible: dict[str, frozenset[str]] = {}
         # C++: {file: files its includes reach}, {class id: template parameter names}.
         self._cpp_include_closures: dict[str, frozenset[str]] = {}
         # The same for headers, with what every unit including them reaches.
@@ -1907,7 +1913,11 @@ class CallResolver(
         cycles = self._chain_cycle_hits
         self._chain_links_in_flight.add(link)
         try:
-            resolved = self._resolve_one(file_path, inner_call)
+            if nested is None and inner.unnamed_object:
+                # Not a bare call, so not read as one of the caller's scope: a guess by name.
+                resolved = self._free_call_tiers(file_path, inner_call, caller_id)
+            else:
+                resolved = self._resolve_one(file_path, inner_call)
         finally:
             self._chain_links_in_flight.discard(link)
         if resolved is not None and self._cpp_scope_misses(inner_call, resolved.callee_id):
@@ -2101,7 +2111,7 @@ class CallResolver(
         if inherited is not None:
             return inherited
         hit = self._free_call_tiers(file_path, call, caller_id)
-        return hit if hit is None or self._java_reaches(file_path, hit, caller_id) else None
+        return hit if hit is None or self._java_reaches(file_path, call, hit, caller_id) else None
 
     def _free_call_tiers(
         self,

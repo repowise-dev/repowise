@@ -92,7 +92,8 @@ def _interfaces(
     interfaces = _interfaces_node(def_node)
     if interfaces is None:
         return
-    kind = "implements" if def_node.type == "class_declaration" else "extends"
+    classes = ("class_declaration", "record_declaration")
+    kind = "implements" if def_node.type in classes else "extends"
     for child in interfaces.children:
         if child.type in ("implements", "extends", ",", "type_list"):
             if child.type == "type_list":
