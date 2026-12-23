@@ -5,17 +5,26 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterator, Mapping
 from functools import cached_property
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from ..models import Import, ParsedFile
 from ..parser.flow import library_header
-from ..resolvers.rust import _crate_root_file, _probe_rust_path, _rust_module_dir
+from ..resolvers.rust import (
+    _crate_root_file,
+    _module_files_of_dir,
+    _probe_rust_path,
+    _rust_module_dir,
+)
 from ..type_engine.languages.rust.frontend import rust_engine
 
 if TYPE_CHECKING:
     from ..call_language_strategies import CallEngine
 
 
+_CRATE_ROOTS = frozenset({"lib.rs", "main.rs"})
+#: Where Cargo reads each file as a target.
+_TARGET_DIRS = frozenset({"benches", "bin", "examples", "tests"})
 _MOD_ITEM = re.compile(r"\bmod\s+(?:r#)?(\w+)\s*;$")
 _MACRO_CALL = re.compile(r"[\w:]+\s*!")
 
@@ -73,7 +82,21 @@ class RustCrates:
         return found if found != path else None
 
     def parent(self, path: str) -> str | None:
-        return self._parents.get(path)
+        return self._parents.get(path) or self._above(path)
+
+    def _above(self, path: str) -> str | None:
+        """The module whose directory holds *path*, for one that only a macro declares
+        (``automod::dir!``)."""
+        file = PurePosixPath(path)
+        if file.name in _CRATE_ROOTS:
+            return None
+        inside = file.parent.parent if file.name == "mod.rs" else file.parent
+        for above in _module_files_of_dir(inside.as_posix()):
+            # Each file beside a ``tests/main.rs`` is a crate of its own.
+            own = inside.name in _TARGET_DIRS and PurePosixPath(above).name in _CRATE_ROOTS
+            if above in self._paths and above != path and not own:
+                return above
+        return None
 
     def crate(self, name: str) -> str | None:
         source = self._sources().get(name)

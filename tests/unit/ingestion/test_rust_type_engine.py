@@ -426,3 +426,19 @@ def test_a_module_declared_in_a_macro_knows_its_crate(asked: Asked) -> None:
         }
     )
     assert found == {"above": "src/lib.rs::start@2"}
+
+
+def test_a_module_only_a_macro_declares_stands_in_its_directory(asked: Asked) -> None:
+    found = asked(
+        {
+            "src/lib.rs": "",
+            "tests/ui/main.rs": 'automod::dir!("tests/ui");\n',
+            "tests/ui/utils.rs": "pub fn check() {}\n",
+            "tests/ui/help.rs": "use crate::utils;\nfn run() { utils::/*root*/check(); }\n",
+            "tests/ui/args.rs": "use super::utils;\nfn run() { utils::/*above*/check(); }\n",
+            "tests/main.rs": "pub fn alone() {}\n",
+            "tests/other.rs": "fn run() { crate::/*apart*/alone(); }\n",
+        }
+    )
+    assert found["root"] == found["above"] == "tests/ui/utils.rs::check@1"
+    assert "alone" not in found["apart"]

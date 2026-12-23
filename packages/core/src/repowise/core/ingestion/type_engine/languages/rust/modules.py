@@ -155,10 +155,14 @@ class Modules:
             built = space == TYPES or not {"tuple", "unit"}.isdisjoint(decl.mods)
             return ("type", key) if built else None
         if decl.kind == "mod":
-            self._index.log.ask(("scope", scope[0]))
-            path = self._crates.child(scope[0], decl.name)
-            return ("module", path, None) if path is not None else None
+            return self._file_module(scope[0], decl.name)
         return (decl.kind, member.id)
+
+    def _file_module(self, path: str, name: str) -> Item:
+        """The module *name* in a file of its own, under the module *path* is."""
+        self._index.log.ask(("scope", path))
+        found = self._crates.child(path, name) if path != LIBRARY else None
+        return ("module", found, None) if found is not None else None
 
     def _used(self, scope: Scope, name: str, path: Any, space: str) -> Item:
         """What a ``use`` of *path* as *name* brings in."""
@@ -307,6 +311,9 @@ class Modules:
                     found = self.named(scope, name, inside)
                     if found is None and inside == MACROS and scope == self._root(scope[0]):
                         found = self._exported_macro(scope, name)
+                    if found is None and inside == TYPES and scope[1] is None:
+                        # A module that only a macro declares.
+                        found = self._file_module(scope[0], name)
             elif found[0] == "type":
                 found = self._variant(found[1], name) if inside == space else None
             elif found[0] == "outside":
