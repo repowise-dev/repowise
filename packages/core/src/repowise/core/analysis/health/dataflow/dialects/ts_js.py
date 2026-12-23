@@ -256,12 +256,16 @@ class TsJsDefUseDialect(BaseDefUseDialect):
             return
         t = node.type
         if t in _ASSIGN_KINDS:
+            start = len(defs)
             self._targets(node.child_by_field_name("left"), defs, uses)
+            self._written_through(defs, start, node)
             self._process(node.child_by_field_name("right"), defs, uses)
             return
         if t in _AUG_KINDS:
             left = node.child_by_field_name("left")
+            start = len(defs)
             self._targets(left, defs, uses)  # write
+            self._written_through(defs, start, node)
             self.collect_reads(left, uses)  # ...and read (read-modify-write)
             self._process(node.child_by_field_name("right"), defs, uses)
             return
@@ -330,7 +334,9 @@ class TsJsDefUseDialect(BaseDefUseDialect):
                 self._targets(child, defs, uses)
             return
         if t == _ASSIGN_PATTERN:  # ``a = default`` in a pattern / param
+            start = len(defs)
             self._targets(node.child_by_field_name("left"), defs, uses)
+            self._written_through(defs, start, node)
             self._process(node.child_by_field_name("right"), defs, uses)  # default is a read
             return
         if t in _DECL_KINDS:  # a declaration used as a loop binder (``for (let x ...``)

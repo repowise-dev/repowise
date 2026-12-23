@@ -425,12 +425,16 @@ class ScalaDefUseDialect(BaseDefUseDialect):
         initializer (so a write nested in it is not taken for a declaration)."""
         start = len(defs)
         defs.extend(self._pattern_names(node.child_by_field_name("pattern")))
-        self._declare(defs, start, node.child_by_field_name("pattern") or node)
+        # The binding takes effect at the end of the definition, so its own
+        # initializer reads the outer name it shadows.
+        self._declare(defs, start, node)
         self._process(node.child_by_field_name("value"), defs, uses)
 
     def _assignment(self, node: Node, defs: list[Occurrence], uses: list[Occurrence]) -> None:
         left = node.child_by_field_name("left")
+        start = len(defs)
         self._targets(left, defs, uses)
+        self._written_through(defs, start, node)
         self._process(node.child_by_field_name("right"), defs, uses)
 
     def _infix(self, node: Node, defs: list[Occurrence], uses: list[Occurrence]) -> None:

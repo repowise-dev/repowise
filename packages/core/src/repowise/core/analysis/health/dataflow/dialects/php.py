@@ -335,7 +335,9 @@ class PhpDefUseDialect(BaseDefUseDialect):
         if t in _ASSIGN_KINDS:
             left = node.child_by_field_name("left")
             right = node.child_by_field_name("right")
+            start = len(defs)
             self._targets(left, defs, uses)
+            self._written_through(defs, start, node)
             self._process(right, defs, uses)
             return
         if t in _REF_ASSIGN_KINDS:
@@ -353,7 +355,9 @@ class PhpDefUseDialect(BaseDefUseDialect):
             # $x += 1, $x .= "a", $x ??= 2: read-modify-write
             left = node.child_by_field_name("left")
             right = node.child_by_field_name("right")
+            start = len(defs)
             self._targets(left, defs, uses)
+            self._written_through(defs, start, node)
             self.collect_reads(left, uses)
             self._process(right, defs, uses)
             return

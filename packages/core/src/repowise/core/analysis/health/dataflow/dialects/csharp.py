@@ -291,7 +291,9 @@ class CSharpDefUseDialect(BaseDefUseDialect):
 
     def _assignment(self, node: Node, defs: list[Occurrence], uses: list[Occurrence]) -> None:
         left = node.child_by_field_name("left")
+        start = len(defs)
         self._targets(left, defs, uses)
+        self._written_through(defs, start, node)
         op = node.child_by_field_name("operator")
         if op is not None and op.text not in (b"=", None):  # compound: read too
             self.collect_reads(left, uses)
