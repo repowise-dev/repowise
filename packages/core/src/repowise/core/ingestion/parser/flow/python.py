@@ -13,7 +13,7 @@ one for each function it defines, ``save()``. A module is alike.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from ...type_engine.facts import Body, Bound, Expr, FileFacts, Header, Member, Param, TypeDecl
@@ -69,7 +69,7 @@ class _Class:
                 held, kind = ("annotated", unit.slice(written)), "attribute"
             else:
                 arms = [self.unit.slice(ref(self.names[name]))] if name in self.names else []
-                arms += [unit.slice(ref((n,))) for unit, n in self.assigned.get(name, ())]
+                arms += _given(self.assigned.get(name, ()), None, bool(arms))
                 held = ("any", tuple(dict.fromkeys(arms)))
                 kind = "name" if name in self.names else "attribute"
             made.append(Member(name, kind, value=held))
@@ -150,11 +150,46 @@ class _File:
                 value: Expr = ("annotated", unit.slice(scope.declared[name]))
             else:
                 arms = [unit.slice(ref(names[name]))] if name in names else []
-                arms += [other.slice(ref((n,))) for other, n in self.assigned.get(name, ())]
+                arms += _given(self.assigned.get(name, ()), ("global", name), bool(arms))
                 value = ("any", tuple(dict.fromkeys(arms)))
             yield Member(name, "name", value=value)
         for module in dict.fromkeys(self.stars):
             yield Member("*", "star", value=("import", module, "*"))
+
+
+#: The value a name already had, in what it is given.
+_ITSELF: Expr = ("itself",)
+
+
+def _given(assigned: Sequence[tuple[Unit, int]], itself: Expr, begun: bool) -> list[Expr]:
+    """The values functions give a name. ``x = x or y`` gives it *y*: what *x* was, some
+    other value says (*begun*: one outside *assigned* does). With no other it is unknown."""
+    whole = [unit.defs[n] for unit, n in assigned]
+    less = [_less_itself(unit.defs, value, itself) for (unit, _), value in zip(assigned, whole, strict=True)]
+    if not begun and all(a != b for a, b in zip(whole, less, strict=True)):
+        less = whole
+    return [unit.slice(value) for (unit, _), value in zip(assigned, less, strict=True) if value != _ITSELF]
+
+
+def _less_itself(defs: Sequence[Expr], value: Expr, itself: Expr, depth: int = 0) -> Expr:
+    """*value* without the arms that are *itself*, :data:`_ITSELF` where it is no more."""
+    form = value[0] if value and depth < 20 else None
+    if form is not None and value == itself:
+        return _ITSELF
+    if form == "assigned":  # ``self.x = ...`` names what it gives
+        held = _less_itself(defs, value[2], value[1], depth + 1)
+        return held if held == _ITSELF else (form, value[1], held)
+    if form == "use" and len(value[1]) == 1:
+        held = _less_itself(defs, defs[value[1][0]], itself, depth + 1)
+        return value if held == defs[value[1][0]] else held
+    if form == "narrow":
+        return _ITSELF if _less_itself(defs, value[1], itself, depth + 1) == _ITSELF else value
+    if form == "choice" or (form == "bool" and value[1] == "or"):
+        left, right = (_less_itself(defs, arm, itself, depth + 1) for arm in value[-2:])
+        if _ITSELF in (left, right):
+            return right if left == _ITSELF else left
+        return (*value[:-2], left, right)
+    return value
 
 
 class DefinitionReader(BodyReader):

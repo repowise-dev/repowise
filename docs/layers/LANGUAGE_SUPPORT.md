@@ -361,7 +361,7 @@ vocabulary, and every origin has exactly one confidence:
 | `receiver_extension_same_file` | 0.93 | An extension method in this file extends the receiver's type |
 | `receiver_chain_same_file` | 0.93 | Every hop of a chained field receiver resolves within this file |
 | `return_type_same_file` | 0.93 | The inner call's declared return type is a class in this file |
-| `type_engine` | 0.93 | C#: the types of the receiver and the arguments leave this one member. Where they leave several there is no edge |
+| `type_engine` | 0.93 | C#: the types of the receiver and the arguments leave this one member. Where they leave several there is no edge. Python: the value called on has a known type, or one of a few, and this is the function its class or module holds under that name |
 | `same_package` | 0.90 | The target is in a sibling file that needs no import (Go, JVM) |
 | `import_scoped` | 0.90 | The name was imported from the file that defines it |
 | `receiver_same_package` | 0.90 | The receiver is a class in the same package (JVM) |

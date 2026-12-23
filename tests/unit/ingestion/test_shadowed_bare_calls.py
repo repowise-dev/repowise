@@ -223,14 +223,12 @@ class TestPython:
     def test_parameter_shadows_the_import(self, tmp_path: Path, files) -> None:
         assert _callees(tmp_path, files, "python", "shadowed") == set()
 
-    @pytest.mark.xfail(strict=True, reason="a module name whose new value reads itself is unknown")
     def test_unshadowed_name_still_resolves(self, tmp_path: Path, files) -> None:
         assert _callees(tmp_path, files, "python", "plain") == {"util.py::helper"}
 
     def test_an_assignment_shadows_the_import(self, tmp_path: Path, files) -> None:
         assert _callees(tmp_path, files, "python", "rebinds") == set()
 
-    @pytest.mark.xfail(strict=True, reason="a module name whose new value reads itself is unknown")
     def test_a_global_name_is_the_modules(self, tmp_path: Path, files) -> None:
         assert _callees(tmp_path, files, "python", "declares_global") == {"util.py::helper"}
 

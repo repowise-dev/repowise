@@ -767,3 +767,33 @@ def again():
     assert found["declared"] == "B.hi"
     assert found["own"] == found["above"] == "again.B.old"
     assert found["new"] == "again.B.new"
+
+
+def test_a_value_that_reads_its_own_name_adds_the_rest(one) -> None:
+    found = one("""
+class A:
+    def run(self): ...
+class B:
+    def run(self): ...
+shared = A()
+picked = None
+def swap():
+    global shared, picked
+    shared = shared or B()
+    picked = A() if picked is None else picked
+class Base:
+    def __init__(self): self.far = A()
+class Holder(Base):
+    def __init__(self, given: A): self.item = given; self.only = None
+    def late(self):
+        self.item = self.item or B()
+        self.item = self.item if self.item else B()
+        self.only = self.only or A()
+        self.far = self.far or B()
+def go(h: Holder):
+    shared.«shared»run(); picked.«picked»run(); h.item
+    h.item.«both»run(); h.only.«only»run(); h.far.«far»run()
+""")
+    assert found["shared"] == found["both"] == "A.run B.run"
+    assert found["picked"] == found["only"] == "A.run"
+    assert "run" not in found["far"]
