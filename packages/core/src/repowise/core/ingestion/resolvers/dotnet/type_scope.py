@@ -236,7 +236,10 @@ class FileScope:
         """What *name* means in the namespace *namespace*, given in full."""
         full = f"{namespace}.{name}"
         repo_type = self._repo.top_level(namespace, name)
-        if repo_type is not None:
+        # A type whose namespace nobody read does not hide a namespace that is known.
+        if repo_type is not None and (
+            repo_type.namespace is not None or not self._is_namespace(full)
+        ):
             return FoundInRepo(repo_type, 1)
         if self._catalog.holds(namespace, name):
             return self._nested(namespace, name, "qualified", [name])

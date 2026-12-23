@@ -375,7 +375,12 @@ class Overloads:
         gives = self._lang.lambda_result(value.expr, result, has_value, returns)
         if infer:
             self._relate.unify(function[2], gives, own, bound)
-        fits = self._relate.converts(gives, substitute(function[2], bound))
+        wanted, given_type = substitute(function[2], bound), gives
+        held = self._lang.awaited(wanted) if waits and has_value else None
+        if held is not None and held != self._lang.void:
+            # ``Task<Dog>`` is no ``Task<Animal>``, but an async body may return a ``Dog`` for it.
+            wanted, given_type = held, result
+        fits = self._relate.converts(given_type, wanted)
         return Score(1, gives, unknown) if fits is not None else None
 
     def _unify_written(
