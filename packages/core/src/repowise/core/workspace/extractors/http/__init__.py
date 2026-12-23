@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from repowise.core.workspace.contracts import Contract
-    from repowise.core.workspace.repo_index import RepoIndex
+    from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
     from ..base import SourceFile
 
@@ -171,93 +171,109 @@ class HttpExtractor:
         these contracts states its own denominator.
         """
         scanned = select_files(repo_path, self.source_extensions(), exclude, files)
-        mounts = self._collect_mounts(scanned, repo_alias, Path(repo_path))
-
-        from ..from_index import (
-            CONSUMER_INDEX_SUFFIXES,
-            extract_http_providers,
-            symbols_for_content,
-        )
-        from .index_clients import extract_consumers
+        root = Path(repo_path)
+        per_file: list[dict[str, str]] = []
+        for rel_path, suffix, content in scanned:
+            per_file += self._file_mounts(
+                ScanContext(repo_alias, rel_path, suffix, content, repo_root=root)
+            )
+        mounts = merge_mount_maps(per_file)
 
         contracts: list[Contract] = []
         for rel_path, suffix, content in scanned:
             ctx = ScanContext(
-                repo_alias, rel_path, suffix, content, mounts, repo_index, repo_root=Path(repo_path)
+                repo_alias, rel_path, suffix, content, mounts, repo_index, repo_root=root
             )
-            # Python sits in both sets now, so one test covers the provider
-            # pass (which reads the declarations above a span) and the consumer
-            # pass (which reads the span itself).
-            indexed = suffix in CONSUMER_INDEX_SUFFIXES
-            # Only spans that can still describe this file's text supersede the
-            # regex; a missing or overrun entry leaves the dialect in charge.
-            symbols = symbols_for_content(ctx, content.count("\n") + 1) if indexed else []
-            lines = content.split("\n") if symbols else []
-            # Run the index pass first: it only supersedes the text dialect for
-            # a file it actually produced routes for. A file that yielded no
-            # decorated symbols (a grammar the parser stumbled on, a route
-            # shape the queries do not capture) must not silently delete the
-            # routes the regex can still see in the file's text.
-            from_parse = (
-                extract_http_providers(ctx, symbols, lines) if symbols and suffix in PYTHON else []
-            )
-            contracts.extend(from_parse)
-
-            # Consumers, under the same per-file supersede rule: calls at the
-            # sites of wrappers confirmed to reach an HTTP sink.
-            consumers_from_parse: list[Contract] = []
-            if symbols and self.consumer_dialects:
-                consumers_from_parse, unresolved = extract_consumers(ctx, symbols)
-                contracts.extend(consumers_from_parse)
-                if stats is not None and unresolved:
-                    stats["http_consumer_unresolved"] = (
-                        stats.get("http_consumer_unresolved", 0) + unresolved
-                    )
-
-            for dialect in self.provider_dialects:
-                if from_parse and dialect.name in _INDEX_BACKED_DIALECTS:
-                    continue  # superseded by the index pass above
-                contracts.extend(run_dialect(dialect, ctx))
-            index_ids = {c.contract_id for c in consumers_from_parse}
-            for dialect in self.consumer_dialects:
-                found = run_dialect(dialect, ctx)
-                if index_ids and dialect.name in _INDEX_BACKED_CONSUMER_DIALECTS:
-                    # Supersede per *contract*, not per file. Dropping the whole
-                    # dialect for a file the index read would delete anything
-                    # the index cannot see but the regex can — an ``axios.get``
-                    # beside a confirmed wrapper, say — which is a silent loss
-                    # of recall in a change made to increase it. Only the
-                    # duplicates the index already produced are removed.
-                    found = [c for c in found if c.contract_id not in index_ids]
-                contracts.extend(found)
+            contracts += self._file_contracts(ctx, stats)
         return contracts
 
-    def _collect_mounts(
-        self, files: list[SourceFile], repo_alias: str, repo_root: Path
-    ) -> dict[str, str]:
-        """Build the unambiguous repo-wide ``router-var -> mount-prefix`` map.
+    def _file_mounts(self, ctx: ScanContext) -> list[dict[str, str]]:
+        """What *ctx*'s file adds to the repo-wide ``router-var -> mount-prefix`` map.
 
         Any dialect may expose ``collect_mounts(ctx)``: a router mount, where
         an app serves its routes, or a client instance another file imports.
         Results are merged across every file, dropping any key two files
         disagree on (see :func:`merge_mount_maps`).
         """
-        collectors = [
-            d
-            for d in self.provider_dialects + self.consumer_dialects
-            if hasattr(d, "collect_mounts")
-        ]
-        per_file: list[dict[str, str]] = []
-        for rel_path, suffix, content in files:
-            ctx = ScanContext(repo_alias, rel_path, suffix, content, repo_root=repo_root)
-            for dialect in collectors:
-                # A collector may gate its repo-wide pass apart from extraction.
-                gate = getattr(dialect, "mount_requires", dialect.requires)
-                if ctx.suffix in dialect.extensions and ctx.has_any(gate):
-                    found = dialect.collect_mounts(ctx)
-                    if found:
-                        per_file.append(found)
-        return merge_mount_maps(per_file)
+        out: list[dict[str, str]] = []
+        for dialect in self.provider_dialects + self.consumer_dialects:
+            collect = getattr(dialect, "collect_mounts", None)
+            if collect is None or ctx.suffix not in dialect.extensions:
+                continue
+            # A collector may gate its repo-wide pass apart from extraction.
+            if ctx.has_any(getattr(dialect, "mount_requires", dialect.requires)):
+                found = collect(ctx)
+                if found:
+                    out.append(found)
+        return out
+
+    def _file_contracts(self, ctx: ScanContext, stats: dict[str, int] | None) -> list[Contract]:
+        """One file's contracts: the index passes' first, then each dialect's."""
+        from ..from_index import CONSUMER_INDEX_SUFFIXES, symbols_for_content
+
+        # Python sits in both sets now, so one test covers the provider
+        # pass (which reads the declarations above a span) and the consumer
+        # pass (which reads the span itself).
+        indexed = ctx.suffix in CONSUMER_INDEX_SUFFIXES
+        # Only spans that can still describe this file's text supersede the
+        # regex; a missing or overrun entry leaves the dialect in charge.
+        symbols = symbols_for_content(ctx, ctx.content.count("\n") + 1) if indexed else []
+        from_parse, declared = self._file_routes(ctx, symbols)
+        calls_from_parse, called = self._file_calls(ctx, symbols, stats)
+        return [*from_parse, *calls_from_parse, *declared, *called]
+
+    def _file_routes(
+        self, ctx: ScanContext, symbols: Sequence[IndexedSymbol]
+    ) -> tuple[list[Contract], list[Contract]]:
+        """One file's routes: ``(read from the index, read by the dialects)``."""
+        from ..from_index import extract_http_providers
+
+        # Run the index pass first: it only supersedes the text dialect for
+        # a file it actually produced routes for. A file that yielded no
+        # decorated symbols (a grammar the parser stumbled on, a route
+        # shape the queries do not capture) must not silently delete the
+        # routes the regex can still see in the file's text.
+        from_parse = (
+            extract_http_providers(ctx, symbols, ctx.content.split("\n"))
+            if symbols and ctx.suffix in PYTHON
+            else []
+        )
+        declared: list[Contract] = []
+        for dialect in self.provider_dialects:
+            if from_parse and dialect.name in _INDEX_BACKED_DIALECTS:
+                continue  # superseded by the index pass above
+            declared.extend(run_dialect(dialect, ctx))
+        return from_parse, declared
+
+    def _file_calls(
+        self, ctx: ScanContext, symbols: Sequence[IndexedSymbol], stats: dict[str, int] | None
+    ) -> tuple[list[Contract], list[Contract]]:
+        """One file's client calls: ``(read from the index, read by the dialects)``."""
+        from .index_clients import extract_consumers
+
+        # Under the same per-file supersede rule: calls at the
+        # sites of wrappers confirmed to reach an HTTP sink.
+        from_parse: list[Contract] = []
+        if symbols and self.consumer_dialects:
+            from_parse, unresolved = extract_consumers(ctx, symbols)
+            if stats is not None and unresolved:
+                stats["http_consumer_unresolved"] = (
+                    stats.get("http_consumer_unresolved", 0) + unresolved
+                )
+        index_ids = {c.contract_id for c in from_parse}
+        called: list[Contract] = []
+        for dialect in self.consumer_dialects:
+            found = run_dialect(dialect, ctx)
+            if index_ids and dialect.name in _INDEX_BACKED_CONSUMER_DIALECTS:
+                # Supersede per *contract*, not per file. Dropping the whole
+                # dialect for a file the index read would delete anything
+                # the index cannot see but the regex can — an ``axios.get``
+                # beside a confirmed wrapper, say — which is a silent loss
+                # of recall in a change made to increase it. Only the
+                # duplicates the index already produced are removed.
+                found = [c for c in found if c.contract_id not in index_ids]
+            called.extend(found)
+        return from_parse, called
 
 
 class HttpRouteExtractor(HttpExtractor):
