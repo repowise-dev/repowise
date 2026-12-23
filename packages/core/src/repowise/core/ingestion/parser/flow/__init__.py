@@ -20,6 +20,7 @@ from ...type_engine.limits import make_room
 from ..grammars import _get_language
 from .csharp import lower_csharp
 from .gdscript import lower_gdscript
+from .kotlin import lower_kotlin
 from .php import lower_php
 from .python import lower_python
 from .rust import lower_rust
@@ -32,6 +33,7 @@ _STUBS = Path(__file__).parents[2] / "type_engine" / "stubs"
 LOWERERS: dict[str, Callable[[Any, bytes, SymbolIds], FlowFacts]] = {
     "csharp": lower_csharp,
     "gdscript": lower_gdscript,
+    "kotlin": lower_kotlin,
     "php": lower_php,
     "python": lower_python,
     "rust": lower_rust,
