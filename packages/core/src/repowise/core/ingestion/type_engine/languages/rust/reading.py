@@ -591,11 +591,7 @@ class RustReader:
         name = path[-1][0]
         base = self._type_at(path[:-1], env)
         if path[-2][0] == "<>" and len(path) == 2 and path[-2][1][1] is not None:
-            trait = self._index.resolve(path[-2][1][1], env.at)
-            found = self._of_trait(trait, base, name, targs, env)
-            if isinstance(found, _Callee):
-                found.form = self._written_form(path[-2])
-            return found
+            return self._qualified(path, base, targs, env)
         info = self._index.info(base)
         if info is not None and info.kind == "enum":
             held = [m for m in self._index.own(info, name) if m.decl.kind == "variant"]
@@ -603,6 +599,19 @@ class RustReader:
                 return self._built(path, env, held[0])
         if info is not None and info.kind == "trait" and path[-2][0] != "Self":
             return self._of_trait(base, None, name, targs, env)
+        return self._item_of(base, path, targs, env)
+
+    def _qualified(self, path: Any, on: Type, targs: Any, env: _Env) -> _Callee | Type:
+        """``<Type as Trait>::name``."""
+        trait = self._index.resolve(path[-2][1][1], env.at)
+        found = self._of_trait(trait, on, path[-1][0], targs, env)
+        if isinstance(found, _Callee):
+            found.form = self._written_form(path[-2])
+        return found
+
+    def _item_of(self, base: Type, path: Any, targs: Any, env: _Env) -> _Callee | Type:
+        """What the impls of the type *base* give *path* its last name."""
+        name = path[-1][0]
         base = self._infer.filled(base) if base is not None else None
         picks = self._traits.items(base, name)
         if not picks:
@@ -747,17 +756,7 @@ class RustReader:
         """The one of several impls that takes what was *read* and gives the *wanted*."""
         given = [self._infer.full(t) for t in read]
         wanted = self._infer.full(wanted)
-        fitting = []
-        for pick in callee.picks:
-            params, ret = self._index.signature(pick.member)
-            fixed = {**dict.fromkeys(self._own_params(pick)), **pick.bindings}
-            if "self" in pick.member.decl.mods and len(params) == len(given) + 1:
-                params = params[1:]
-            ok = len(params) == len(given)
-            for param, t in zip((*params, ret), (*given, wanted), strict=False):
-                ok = ok and self._takes(self._put(param, fixed), t)
-            if ok:
-                fitting.append(pick)
+        fitting = [pick for pick in callee.picks if self._fits(pick, given, wanted)]
         exact = [p for p in fitting if not self._is_general(p)]
         if exact and all(t is not None and not is_variable(t) for t in given):
             fitting = exact
@@ -771,6 +770,17 @@ class RustReader:
         if wanted is not None:
             self._infer.unify(found.ret, wanted)
         return found
+
+    def _fits(self, pick: Pick, given: list[Type], wanted: Type) -> bool:
+        """Whether *pick* takes the arguments *given* and may return the *wanted*."""
+        params, ret = self._index.signature(pick.member)
+        fixed = {**dict.fromkeys(self._own_params(pick)), **pick.bindings}
+        if "self" in pick.member.decl.mods and len(params) == len(given) + 1:
+            params = params[1:]
+        return len(params) == len(given) and all(
+            self._takes(self._put(param, fixed), t)
+            for param, t in zip((*params, ret), (*given, wanted), strict=True)
+        )
 
     @staticmethod
     def _own_params(pick: Pick) -> tuple[Any, ...]:
@@ -944,6 +954,10 @@ class RustReader:
         name = names[-1] if names else ""
         known = found is not None or name in _STANDARD_MACROS
         self._answers[site] = OUTSIDE if known else Answer(unknown="no_name")
+        return self._library_macro(name, args, env, wanted)
+
+    def _library_macro(self, name: str, args: Any, env: _Env, wanted: Type) -> Type:
+        """What the macro *name* of the standard library gives."""
         if name == "vec":
             elem = self._infer.fresh()
             whole = self._std("Vec", elem)

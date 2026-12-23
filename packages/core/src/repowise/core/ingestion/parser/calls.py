@@ -561,20 +561,16 @@ def _call_from_match(
         return None
     scope_nodes = capture_dict.get("call.scope", [])
     line = site_node.start_point[0] + 1
+    defining = definition_time_scopes(site_node) if language == "python" else None
     caller = innermost[line] if line < len(innermost) else None
-    if language == "python":
-        defining = definition_time_scopes(site_node)
-        if defining:
-            caller = _find_enclosing_symbol(
-                line, [span for span in symbol_ranges if span[:2] not in defining]
-            )
+    if defining:
+        caller = _find_enclosing_symbol(
+            line, [span for span in symbol_ranges if span[:2] not in defining]
+        )
     on_unnamed_object = (
         receiver_name is None
         and receiver_call is None
-        and (
-            (language == "java" and not receiver_call_nodes and _java_object_is_unnamed(site_node))
-            or (language == "rust" and _rust_object_is_unnamed(target_nodes[0]))
-        )
+        and _object_is_unnamed(language, site_node, target_nodes[0], bool(receiver_call_nodes))
     )
     arguments, argument_count = _call_arguments(language, site_node, arg_nodes)
     call = CallSite(
@@ -662,6 +658,13 @@ def _call_arguments(
     if language == "cpp" and _cpp_explicit_template_call(site_node):
         return [], count
     return _overload_arguments(language, arg_nodes), count
+
+
+def _object_is_unnamed(language: str, site: Node, target: Node, chained: bool) -> bool:
+    """Is a call without a receiver called on something it has no text for?"""
+    if language == "java":
+        return not chained and _java_object_is_unnamed(site)
+    return language == "rust" and _rust_object_is_unnamed(target)
 
 
 def _java_object_is_unnamed(site_node: Node) -> bool:

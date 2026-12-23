@@ -372,6 +372,33 @@ class Traits:
         what takes ``self``."""
         if t is None or is_variable(t):
             return ()
+        inherent, specific, blanket = self._from_impls(t, name, method)
+        if inherent:
+            return tuple(inherent)
+        bounded = self._from_bounds(t, name, method)
+        if bounded:
+            return bounded
+        if specific and self._is_outside(t):
+            # The library has impls of the same trait that nobody has read.
+            traits = {p.trait[:2] for p in specific if p.trait is not None and any(p.trait[2])}
+            specific += [p for p in blanket if p.trait is not None and p.trait[:2] in traits]
+        return tuple(specific or blanket)
+
+    def _from_bounds(self, t: Type, name: str, method: bool) -> tuple[Pick, ...]:
+        """The *name* a trait declares that *t* is only known by: ``T: Trait``, ``dyn Trait``."""
+        for trait in self._traits_of(t):
+            info = self._index.info(trait)
+            held = self._named(info, name) if info is not None else ()
+            held = _taking_self(held) if method else held
+            if held and info is not None:
+                fixed = self._bindings(info, trait, t)
+                return tuple(Pick(m, fixed, trait, t) for m in held)
+        return ()
+
+    def _from_impls(
+        self, t: Type, name: str, method: bool
+    ) -> tuple[list[Pick], list[Pick], list[Pick]]:
+        """The *name* of *t*'s own impls, of trait impls for it, and of those for any type."""
         inherent: list[Pick] = []
         specific: list[Pick] = []
         blanket: list[Pick] = []
@@ -389,20 +416,7 @@ class Traits:
             picks = [Pick(m, fixed, trait, t) for m in held]
             into = inherent if impl.trait is None else blanket if impl.is_blanket else specific
             into += picks
-        if inherent:
-            return tuple(inherent)
-        for trait in self._traits_of(t):
-            info = self._index.info(trait)
-            held = self._named(info, name) if info is not None else ()
-            held = _taking_self(held) if method else held
-            if held and info is not None:
-                fixed = self._bindings(info, trait, t)
-                return tuple(Pick(m, fixed, trait, t) for m in held)
-        if specific and self._is_outside(t):
-            # The library has impls of the same trait that nobody has read.
-            traits = {p.trait[:2] for p in specific if p.trait is not None and any(p.trait[2])}
-            specific += [p for p in blanket if p.trait is not None and p.trait[:2] in traits]
-        return tuple(specific or blanket)
+        return inherent, specific, blanket
 
     def _is_outside(self, t: Type) -> bool:
         info = self._index.info(t)

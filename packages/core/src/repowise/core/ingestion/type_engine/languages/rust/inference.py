@@ -127,16 +127,20 @@ class Inference:
     def unify(self, a: Type, b: Type) -> bool:
         """Make *a* and *b* one type. What does not fit is left as it is."""
         a, b = self._shallow(a), self._shallow(b)
+        if a is not None and b is not None and "p" in (a[0], b[0]):
+            a, b = self.full(a), self.full(b)
         if a is None or b is None or a in (b, NULL) or b == NULL:
             return True
         if is_variable(a):
             return self._bind(a, b)
         if is_variable(b):
             return self._bind(b, a)
-        if a[0] == "p" or b[0] == "p":
-            a, b = self.full(a), self.full(b)
-            if a is None or b is None or a[0] == "p" or b[0] == "p":
-                return True
+        if "p" in (a[0], b[0]):
+            return True
+        return self._same_form(a, b)
+
+    def _same_form(self, a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
+        """Two types that are no variable: of one name, their parts made one."""
         if a[0] != b[0] or (a[0] in ("c", "x", "v") and a[1:3:2] != b[1:3:2]):
             return False
         if a[0] == "v":
@@ -165,11 +169,10 @@ class Inference:
         if is_variable(given) or is_variable(wanted) or given[0] == wanted[0] == "f":
             self.unify(given, wanted)
             return
+        # A named type is another one under another name, any other form is told by itself.
+        known_by = 2 if wanted[0] in ("c", "x") else 1
         for step in self._traits.steps(self.full(given)):
-            if step is not None and step[:2] == wanted[:2] and step[0] in ("c", "x"):
-                self.unify(step, wanted)
-                return
-            if step is not None and step[0] == wanted[0] and step[0] not in ("c", "x"):
+            if step is not None and step[:known_by] == wanted[:known_by]:
                 self.unify(step, wanted)
                 return
         if wanted[0] == "c":
