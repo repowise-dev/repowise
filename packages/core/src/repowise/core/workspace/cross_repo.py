@@ -469,7 +469,7 @@ def detect_cross_repo_co_changes(
        a new session) and drop sweeps, sessions touching more than
        ``_MAX_REPOS_PER_SESSION`` repos; one touching >=2 is a co-session
     4. Each co-session credits every cross-repo file pair once with the
-       session's recency decay weight; every session (co- or not) credits
+       session's recency decay weight; every kept session (co- or not) credits
        each of its files' activity totals with the same weight
     5. strength = co-session weight / (less-active file's session weight
        + smoothing) — a bounded [0, 1) "share of the less-active file's
@@ -547,7 +547,7 @@ def detect_cross_repo_co_changes(
                 for f in commit.files:
                     session_files[alias][f] += 1
 
-            # Every session counts toward its files' activity totals, so a
+            # Every kept session counts toward its files' activity totals, so a
             # file's denominator reflects all its work — including sessions
             # confined to one repo. This is what bounds strength below 1.
             for alias, files in session_files.items():

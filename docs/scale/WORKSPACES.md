@@ -98,7 +98,7 @@ When a workspace has two or more repos, repowise runs three kinds of cross-repo 
 
 Git history across repos shows files that change together in the same time window, such as `backend/api/routes.py` and `frontend/src/api/client.ts`. Use it to find implicit dependencies between repos, such as the frontend files to check when a backend API changes.
 
-A day on which one author touches more than 10 repos, such as a template sync or a version bump, is treated as a sweep and links nothing.
+A work session (one author's commits within 24 hours of each other) that touches more than 10 repos, such as a template sync or a version bump, is treated as a sweep and links nothing.
 
 ### API Contract Extraction
 
