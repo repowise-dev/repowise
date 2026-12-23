@@ -110,6 +110,10 @@ def _imports(usings: Usings, repo_type: RepoType) -> bool:
     return any(t.rpartition(".")[2] == repo_type.owner for t in usings.statics)
 
 
+#: What usings offer for a name none of them has, as most do.
+_NOTHING: tuple[tuple[RepoType, ...], dict[str, str]] = ((), {})
+
+
 def _only(types: Iterable[RepoType]) -> FoundInRepo | None:
     """The one repo type a path's first segment names; None where several could be meant."""
     held = tuple(types)
@@ -146,9 +150,10 @@ class FileScope:
         #: Namespaces known to be outside the repo, whose types need not be.
         self._external = imported | project.packages
         self._external_prefixes = with_enclosing(self._external)
-        self._levels: dict[int, tuple[tuple[tuple[str, ...], Usings], ...]] = {}
+        #: By the declarations around a line.
+        self._levels: dict[tuple[int, ...], tuple[tuple[tuple[str, ...], Usings], ...]] = {}
         #: What the usings of each declaration (by id, all held above) offer for a name.
-        self._offered: dict[tuple[int, str], tuple[list[RepoType], dict[str, str | None]]] = {}
+        self._offered: dict[tuple[int, str], tuple[tuple[RepoType, ...], dict[str, str]]] = {}
 
     # -- Public lookups ----------------------------------------------------
 
@@ -261,13 +266,12 @@ class FileScope:
 
     def _levels_at(self, line: int) -> tuple[tuple[tuple[str, ...], Usings], ...]:
         """``(namespaces, usings)`` per enclosing declaration, innermost first; the file last."""
-        found = self._levels.get(line)
+        inside = tuple([i for i, b in enumerate(self._blocks) if b.start <= line <= b.end])
+        found = self._levels.get(inside)
         if found is None:
             levels: list[tuple[tuple[str, ...], Usings]] = [(("",), self._root)]
             around = ""
-            for block in self._blocks:
-                if not block.start <= line <= block.end:
-                    continue
+            for block in map(self._blocks.__getitem__, inside):
                 chain, name = [], block.name.rpartition(".")[0]
                 while name and name != around:
                     chain.append(name)
@@ -276,7 +280,7 @@ class FileScope:
                 levels.append((tuple(chain), Usings()))
                 levels.append(((block.name,), block.usings))
                 around = block.name
-            found = self._levels[line] = tuple(reversed(levels))
+            found = self._levels[inside] = tuple(reversed(levels))
         return found
 
     def _member_type(
@@ -320,10 +324,11 @@ class FileScope:
         head = parts[0]
         offered = self._offered.get((id(usings), head))
         if offered is None:
-            offered = self._offered[id(usings), head] = (
-                [t for t in declared if _imports(usings, t)],
-                {ns: self._catalog.holds(ns, head, self._frames) for ns in usings.namespaces},
-            )
+            holds = ((ns, self._catalog.holds(ns, head, self._frames)) for ns in usings.namespaces)
+            held = {ns: how for ns, how in holds if how is not None}
+            imported = tuple([t for t in declared if _imports(usings, t)])
+            offered = (imported, held) if imported or held else _NOTHING
+            self._offered[id(usings), head] = offered
         imported, held = offered
         if imported:
             # C# refuses a name that two imported namespaces declare. A repo type in the
@@ -331,7 +336,7 @@ class FileScope:
             own = {t.namespace for t in imported}
             clash = any(how == "certain" and ns not in own for ns, how in held.items())
             return (None if clash else _only(imported)), True
-        holding = [ns for ns, how in held.items() if how is not None]
+        holding = list(held)
         nested = any(self._catalog.nested_in(t, head) for t in usings.statics)
         unknown = any(map(self._is_unknown, usings.namespaces))
         if len(holding) != 1 or nested:

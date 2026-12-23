@@ -96,6 +96,7 @@ from .call_receiver_typing import (
     _Scope,
     _store_capped,
 )
+from .call_receiver_typing.python import _CLS_REBOUND
 from .call_rust_paths import RustPathCallsMixin
 from .decorator_names import decorator_base, is_property_accessor, property_mutator_role
 from .external_calls import ExternalCallSite
@@ -181,8 +182,6 @@ _PASCAL_HELPER = re.compile(
 _VBNET_SELF_RECEIVERS = frozenset({"me", "myclass"})
 # ``def m(cls, ...)``: a Python method whose first parameter is ``cls``.
 _PY_CLS_FIRST_PARAM = re.compile(r"\s*(?:async\s+)?def\s+\w+\s*(?:\[[^\]]*\])?\s*\(\s*cls\s*[,:)]")
-# ``cls = other`` (or ``for cls in``, ``as cls``) in a body: ``cls`` is no longer the class.
-_PY_CLS_REBOUND = re.compile(r"^\s*cls\s*(?::[^=]+)?=(?!=)|\bfor\s+cls\b|\bas\s+cls\b")
 # Where a metaclass's ``cls`` is the metaclass itself, not a class it makes.
 _PY_METACLASS_OWN_CLS = frozenset({"__new__", "__prepare__"})
 # One base naming a metaclass: ``type``, ``abc.ABCMeta``, ``EnumMeta``.
@@ -1597,7 +1596,9 @@ class CallResolver(
             # A go method may sit in any file of its type's package, so the
             # type is read by identity and the method asked for across it.
             # Python and Dart read the return type in the callee's file the same way.
-            type_id = self._returned_type_id(inner_callee)
+            type_id = self._python_built_class(
+                file_path, inner.receiver_name, inner_callee, self._returned_type_id(inner_callee)
+            )
             if type_id in self._parsed_files:
                 # A module object handed on: ``load().f()`` calls the module's ``f``.
                 hit = self._module_alias_call(file_path, type_id, call, caller_id)
@@ -2940,8 +2941,29 @@ class CallResolver(
         handled, hit = self._python_imported_name_call(file_path, call, caller_id)
         if not handled:
             published = self._published_by(name_file, receiver_name, call.target_name)
-            hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
+            if published is not None:
+                hit = self._resolved_callable(caller_id, published, 0.88, call.line, "module_alias")
+            elif self._language_of(file_path) == "python":
+                binding = local[0] if local is not None else None
+                hit = self._python_from_imported_module_call(
+                    file_path, call, caller_id, name_file, binding
+                )
         return _guessed(hit) if guessed else hit
+
+    def _python_from_imported_module_call(
+        self,
+        file_path: str,
+        call: CallSite,
+        caller_id: str,
+        name_file: str,
+        binding: NamedBinding | None,
+    ) -> ResolvedCall | None:
+        """``util.f()`` after ``from pkg import util``, where *name_file* is the module itself."""
+        if binding is None:
+            binding = self._import_bindings.get(file_path, {}).get(call.receiver_name)
+        if binding is None or self._module_bound(binding) != name_file:
+            return None
+        return self._module_alias_call(file_path, name_file, call, caller_id)
 
     def _python_imported_name_call(
         self, file_path: str, call: CallSite, caller_id: str
@@ -3247,7 +3269,7 @@ class CallResolver(
             return False
         if _PY_CLS_FIRST_PARAM.match(caller.signature) is None:
             return False
-        if self._python_body_binds(file_path, caller_id, _PY_CLS_REBOUND):
+        if self._python_body_binds(file_path, caller_id, _CLS_REBOUND):
             return False
         return caller.name in _PY_METACLASS_OWN_CLS or not self._python_metaclass(
             self._caller_class_id(caller_id)

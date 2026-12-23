@@ -14,7 +14,17 @@ from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.type_engine import evaluate
+from repowise.core.ingestion.type_engine.engine import TypeEngine
+from repowise.core.ingestion.type_engine.facts import (
+    FileFacts,
+    Header,
+    Member,
+    Param,
+    pack,
+    unpack_header,
+)
 from repowise.core.ingestion.type_engine.index import Index
+from repowise.core.ingestion.type_engine.reads import ReadLog
 
 _MARK = re.compile(r"/\*(\w+)\*/")
 
@@ -316,13 +326,27 @@ class B : A { void Other() { /*3*/Own(); } }""")
     assert len(found["3"]) == 1
 
 
+def test_headers_read_together_share_their_parts_and_change_none() -> None:
+    text = ("n", "string", (), None)
+    first, second = (
+        pack(FileFacts(Header((), (Member("F", "method", params=(Param("p", text, None, d),)),))))
+        for d in (("lit", 0), ("lit", False))
+    )
+    known: dict[Any, Any] = {}
+    a, b = unpack_header(first, known), unpack_header(second, known)
+    assert (repr(a), repr(b)) == (repr(unpack_header(first)), repr(unpack_header(second)))
+    assert a.members[0].params[0].type is b.members[0].params[0].type
+
+
 def test_a_miss_is_recorded_so_that_adding_the_name_reaches_the_file() -> None:
     files = {
         "A.cs": "class A { void Run(Later x) { x.Go(); } }",
         "B.cs": "class B { void Run() { } }",
     }
     parsed = {path: _parse(path, text) for path, text in files.items()}
-    engine = CallResolver(parsed, {path: set() for path in parsed})._engine_for("A.cs")
+    lang = CallResolver(parsed, {path: set() for path in parsed})._engine_for("A.cs").index.lang
+    packed = [(path, held.flow) for path, held in parsed.items()]
+    engine = TypeEngine(lang, Header(), packed, lambda _: "", reads=ReadLog())
     for path in files:
         engine.answers(path)
     assert engine.reads.reach([("type", "Later")]) == {"A.cs"}

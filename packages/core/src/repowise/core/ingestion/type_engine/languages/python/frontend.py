@@ -11,6 +11,7 @@ from ...evaluate import LimitError
 from ...facts import Expr, Header
 from ...frontend import Place
 from ...index import Ancestors, Index, MemberInfo, TypeInfo
+from ...reads import ReadLog
 from ...types import Type
 from .modules import Modules, PythonImport
 from .program import Program
@@ -78,4 +79,7 @@ def python_engine(
     module path, *imports* is what :class:`Modules` asks."""
     lang = Python(Modules(files.keys(), library.keys(), imports))
     # A module is the home of what it declares, a bundled one too.
-    return TypeEngine(lang, Header(), files.items(), lambda path: path, library.items())  # type: ignore[arg-type]
+    # Updates store what each answer rests on, so this engine keeps the log.
+    return TypeEngine(
+        lang, Header(), files.items(), lambda path: path, library.items(), reads=ReadLog()  # type: ignore[arg-type]
+    )

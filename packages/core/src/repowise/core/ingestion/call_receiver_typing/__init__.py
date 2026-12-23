@@ -734,6 +734,15 @@ class ReceiverTypingMixin(
         type_name: str,
     ) -> tuple[str, str] | None:
         key = (type_name, call.target_name)
+        if self._language_of(file_path) == "python" and "." in type_name:
+            found = self._python_qualified_class(file_path, type_name)
+            if found is None:
+                return None
+            _, class_id, tier = found
+            sym_id = self._declares(class_id, call.target_name) or self._ancestor_method(
+                class_id, call.target_name, caller_id
+            )
+            return None if sym_id is None else (sym_id, tier)
 
         # An import statement binds the name outright, so it settles which type
         # this is before any scope search. A Python import in a function binds
@@ -1499,6 +1508,8 @@ class ReceiverTypingMixin(
         """
         if scope_id is not None and self._language_of(file_path) == "java":
             return self._java_class_named(file_path, scope_id, type_name)
+        if self._language_of(file_path) == "python" and "." in type_name:
+            return self._python_qualified_class(file_path, type_name)
         # A chain hop asks for the type by its written name, arity aside.
         type_name = id_segment_name(type_name)
         bound = self._import_names.get(file_path, {}).get(type_name)
@@ -2185,7 +2196,8 @@ class ReceiverTypingMixin(
         # A repo-wide guess at the callee is not evidence of what it returns.
         if resolved is None or "global" in resolved.origin:
             return None
-        return self._returned_type_id(resolved.callee_id, awaited, site.argument_count)
+        type_id = self._returned_type_id(resolved.callee_id, awaited, site.argument_count)
+        return self._python_built_class(file_path, site.receiver_name, resolved.callee_id, type_id)
 
     def _returned_type_id(
         self, callee_id: str, awaited: bool = False, argument_count: int | None = None

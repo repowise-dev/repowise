@@ -89,3 +89,16 @@ class ReadLog:
                 elif not str(key[1]).startswith(LIBRARY):
                     found.append(key)
         return frozenset(found)
+
+
+class NoLog(ReadLog):
+    """For a build that nobody asks what it read: the log is a tenth of its memory."""
+
+    def ask(self, key: Key) -> None:
+        pass
+
+    def enter(self, reader: Reader) -> None:
+        pass
+
+    def leave(self) -> None:
+        pass

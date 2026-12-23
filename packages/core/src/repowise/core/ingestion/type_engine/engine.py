@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable
 from functools import cached_property
+from typing import Any
 
 import structlog
 
@@ -16,7 +17,7 @@ from .facts import Body, Header, unpack_bodies, unpack_header
 from .frontend import LIBRARY, FrontEnd
 from .index import Index, MemberInfo
 from .limits import make_room
-from .reads import Key, ReadLog
+from .reads import Key, NoLog, ReadLog
 
 log = structlog.get_logger(__name__)
 
@@ -35,17 +36,19 @@ class TypeEngine:
         files: Iterable[tuple[str, bytes]],
         home_of: Callable[[str], str],
         neighbours: Iterable[tuple[str, Header]] = (),
+        reads: ReadLog | None = None,
     ) -> None:
-        self.reads = ReadLog()
+        self.reads = reads or NoLog()
         self.index = Index(lang, self.reads)
         self.index.add_file(LIBRARY, library, LIBRARY)
         for path, header in neighbours:
             self.index.add_file(path, header, home_of(path))
         self._packed = dict(sorted(files))
+        known: dict[Any, Any] = {}
         self._members: dict[str, list[MemberInfo]] = {
             path: [
                 member
-                for member in self.index.add_file(path, unpack_header(packed), home_of(path))
+                for member in self.index.add_file(path, unpack_header(packed, known), home_of(path))
                 if member.decl.body is not None
             ]
             for path, packed in self._packed.items()

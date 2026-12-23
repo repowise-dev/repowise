@@ -92,13 +92,14 @@ REGISTRATIONS = GraphPass(
 )
 
 # Go has no ``implements`` keyword: a concrete type is connected to the
-# interfaces its method set satisfies.
+# interfaces its method set satisfies. Read off every file's methods, so a
+# refreshing patch derives them all again.
 GO_INTERFACES = GraphPass(
     "go_interfaces",
     lambda builder, run: builder._resolve_go_interface_satisfaction(progress=run.progress),
     edge_types=frozenset({"method_implements"}),
     patch=Reach.NOTHING,
-    refresh=Reach.NOTHING,
+    refresh=Reach.EVERYTHING,
 )
 
 # Reads only the graph, after heritage. A seeded edge cannot tell whether a
@@ -269,8 +270,9 @@ _BY_TYPE: dict[str, GraphPass] = {
 }
 
 # Import edges drawn once every file's import targets are known, so no file's
-# targets hold them. Ceiling: the same-package passes share hints with import
-# resolution and still count; stamping the pass on the edge would lift it.
+# targets hold them. The same-package passes share hints with import resolution
+# and cannot be told apart here, so a file's own import targets come from its
+# saved resolutions (``_seed_import_targets``).
 LATE_IMPORT_HINTS: frozenset[str] = frozenset(
     p.hint for p in PASSES if p.hint and "imports" in p.edge_types
 )

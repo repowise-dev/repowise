@@ -95,6 +95,8 @@ def _parse_owns_edge(graph: Any, source: str, attrs: dict[str, Any], rescoped: s
 class _ScopedGraphHost(Protocol):
     _graph: Any
     _parsed_files: dict[str, Any]
+    _implicit_imports: dict[str, list[Any]]
+    import_resolutions: dict[str, list[tuple[str, ...]]]
     _stashed_co_changes: list[tuple[str, str, dict[str, Any]]]
     _seeded_pairings: dict[str, str] | None
 
@@ -191,14 +193,27 @@ class ScopedBuildMixin:
         import_targets: dict[str, set[str]],
         scope: frozenset[str],
     ) -> None:
-        """Fill unchanged files' import-like target sets from the seeded graph."""
+        """Fill unchanged files' import targets with what a full build reads.
+
+        That is what each import resolved to, which the last build saved, and
+        the type references that widen it. The graph's ``imports`` edges also
+        hold the ones the same-package passes draw later, so they are read only
+        for a file with no saved resolution.
+        """
         graph = self._graph
         for path in self._parsed_files:
             if path in scope:
                 continue
-            import_targets[path] = {
-                target for target, data in graph[path].items() if is_import_target_edge(data)
+            resolved = self.import_resolutions.get(path)
+            targets = {
+                target
+                for target, data in graph[path].items()
+                if is_import_target_edge(data)
+                and (resolved is None or data.get("edge_type") == "type_use")
             }
+            targets.update(target for found in resolved or () for target in found)
+            targets.update(imp.resolved_file for imp in self._implicit_imports.get(path, ()))
+            import_targets[path] = targets
 
     def restore_co_change_edges(self: _ScopedGraphHost) -> None:
         """Put back the set-aside ``co_changes`` edges between still-unlinked files."""
