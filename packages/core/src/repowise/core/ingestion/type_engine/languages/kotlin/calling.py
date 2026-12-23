@@ -345,11 +345,12 @@ class Caller(Evaluator):
     def _farther(
         self, best: list[Fit], scopes: Iterable[Scoped], args: list[Given], targs: tuple[Type, ...]
     ) -> list[Fit]:
-        """The functions of *scopes* that may be meant instead of *best*, which take the
-        arguments only as far as anybody read them."""
+        """The library's functions in *scopes* that may be meant instead of *best*, which
+        take the arguments only as far as anybody read them."""
         if not any(self.chooser.leans(fit, args) for fit in best):
             return []
-        return self.chooser.fitting([t for s in scopes for t in s.targets], args, targs)
+        library = [t for s in scopes for t in s.targets if t.member.library]
+        return self.chooser.fitting(library, args, targs)
 
     def _open_between(self, fits: Iterable[Fit], site: int | None, args: list[Given]) -> Type:
         self.settle(args)

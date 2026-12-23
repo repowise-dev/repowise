@@ -396,6 +396,14 @@ def test_a_nearer_function_that_fits_by_an_unread_type_leaves_the_call_open() ->
     }
 
 
+def test_a_member_is_kept_over_an_extension_of_the_repo_that_also_fits() -> None:
+    found = _one(
+        "import lib.read\nclass Cmd { fun parse(a: String) {} }\n"
+        "fun Cmd.parse(a: List<String>) {}\nfun f(c: Cmd) { c.«1»parse(read()) }\n"
+    )
+    assert found == {"1": "Cmd.parse"}
+
+
 def test_one_function_of_two_source_sets_is_the_one_of_the_file(tmp_path: Path) -> None:
     text = (
         "package app\ninternal inline fun <R> wrap(n: Int, block: (String) -> R): R = block(\"\")\n"
