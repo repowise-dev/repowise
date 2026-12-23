@@ -283,6 +283,46 @@ class TestJavaOverloads:
         assert got == erased
         assert not any(sep in got for sep in (".", "/", "::", "(", ")", "#"))
 
+    def test_a_java_type_argument_leaves_no_mark_on_the_erased_type(self) -> None:
+        text = (
+            "import java.util.*;\n"
+            "class Shop {\n"
+            "  void confirm(Collection<? extends Order> orders) { }\n"
+            "  void confirm(Order order) { }\n"
+            "  void confirm(Map<String, int[]>[] orders) { }\n"
+            "  void run(Collection<Order> some) { confirm(some); }\n"
+            "}\n"
+            "class Order { }\n"
+        )
+        graph = _graph({"Shop.java": ("java", text)})
+        assert {n for n in graph if "::confirm" in n} == {
+            "Shop.java::Shop::confirm#1(Collection)",
+            "Shop.java::Shop::confirm#1(Order)",
+            "Shop.java::Shop::confirm#1(Map[])",
+        }
+        called = [
+            v
+            for _, v, d in graph.out_edges("Shop.java::Shop::run", data=True)
+            if d.get("edge_type") == "calls"
+        ]
+        assert called == ["Shop.java::Shop::confirm#1(Collection)"]
+
+    def test_java_overloads_on_two_classes_of_one_name_keep_the_written_package(self) -> None:
+        text = (
+            "import java.util.Date;\n"
+            "class Clock {\n"
+            "  void at(Date day) { }\n"
+            "  void at(java.sql.Date day) { }\n"
+            "  void at(java.time.Instant when) { }\n"
+            "}\n"
+        )
+        assert _ids(_parse("Clock.java", "java", text)) == [
+            "Clock.java::Clock",
+            "Clock.java::Clock::at#1(Date)",
+            "Clock.java::Clock::at#1(java_sql_Date)",
+            "Clock.java::Clock::at#1(Instant)",
+        ]
+
     def test_an_inserted_overload_renames_no_sibling(self) -> None:
         body = "  void put(String k) { }\n  void put(int k) { }\n"
         before = set(_ids(_parse("P.java", "java", "class P {\n" + body + "}\n")))
@@ -2086,7 +2126,7 @@ class TestJavaLiteralArguments:
         )
         edges = _edges(tmp_path, {"app/NotFound.java": ("java", text)})
         assert (
-            "app/NotFound.java::NotFound::of", "app/NotFound.java::NotFound::NotFound#2(Class?,Object)"
+            "app/NotFound.java::NotFound::of", "app/NotFound.java::NotFound::NotFound#2(Class,Object)"
         ) in edges
 
     @pytest.mark.parametrize(
