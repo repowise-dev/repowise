@@ -22,6 +22,17 @@ GRAPH_SOURCES = (
     # Data a resolver loads. The ``.scm`` queries are in ``parser_fingerprint()``.
     "ingestion/resolvers/dotnet/_data/types.json.gz",
     "ingestion/type_engine/stubs/csharp.cs",
+    "ingestion/type_engine/stubs/python/abc.pyi",
+    "ingestion/type_engine/stubs/python/asyncio.pyi",
+    "ingestion/type_engine/stubs/python/builtins.pyi",
+    "ingestion/type_engine/stubs/python/collections.pyi",
+    "ingestion/type_engine/stubs/python/contextlib.pyi",
+    "ingestion/type_engine/stubs/python/copy.pyi",
+    "ingestion/type_engine/stubs/python/dataclasses.pyi",
+    "ingestion/type_engine/stubs/python/enum.pyi",
+    "ingestion/type_engine/stubs/python/functools.pyi",
+    "ingestion/type_engine/stubs/python/itertools.pyi",
+    "ingestion/type_engine/stubs/python/typing.pyi",
     # The planner: a graph patched under an older one may lack what it missed.
     "pipeline/incremental",
     "pipeline/phases/ingestion.py",

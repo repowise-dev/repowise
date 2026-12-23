@@ -56,11 +56,6 @@ def is_member(node: Node) -> bool:
     return ancestor is not None and ancestor.type == "class_definition"
 
 
-def is_nested_function(symbol: Symbol) -> bool:
-    """A Python function with a lexical owner, never a class member or export."""
-    return symbol.language == "python" and symbol.kind == "function" and symbol.parent_name is not None
-
-
 def is_local_definition(symbol: Symbol) -> bool:
     """Whether only the function around *symbol* can name it."""
     return is_local(vars(symbol))

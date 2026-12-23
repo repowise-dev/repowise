@@ -130,17 +130,24 @@ def local_refs_from_tree(
     if not defined_names:
         return frozenset()
     referenced: set[str] = set()
+    refs: list[tuple[ast.AST, int]] = []
     # Walk each top-level statement separately so a definition can be told
     # apart from its own body: the name a top-level ``def``/``class`` binds
     # (``owner``) is excluded while walking that statement's subtree, so a
     # recursive self-call is not mistaken for an external use.
     for stmt in tree.body:
         owner = _bound_name(stmt)
-        _collect_refs(stmt, defined_names, owner, referenced)
+        found = list(_loaded_refs(stmt))
+        referenced.update(
+            ref.id
+            for ref, _ in found
+            if isinstance(ref, ast.Name) and ref.id != owner and ref.id in defined_names
+        )
+        refs += found
     if nested_classes:
-        referenced |= _nested_class_refs(tree, nested_classes)
+        referenced |= _nested_class_refs(tree, refs, nested_classes)
     if local_definitions:
-        referenced |= _local_definition_refs(tree, local_definitions)
+        referenced |= _local_definition_refs(refs, local_definitions)
 
     return frozenset(referenced)
 
@@ -163,34 +170,6 @@ def _bound_name(stmt: ast.stmt) -> str | None:
     return None
 
 
-def _collect_refs(
-    node: ast.AST,
-    defined_names: frozenset[str] | set[str],
-    owner: str | None,
-    out: set[str],
-) -> None:
-    """Record defined-name references inside *node*, excluding ``owner`` itself."""
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Name):
-            # ``Store``/``Del`` Names are (re)definitions, not uses; only a
-            # ``Load`` of a defined name (other than the enclosing symbol's
-            # own name) is evidence the symbol is consumed elsewhere.
-            if (
-                isinstance(sub.ctx, ast.Load)
-                and sub.id != owner
-                and sub.id in defined_names
-            ):
-                out.add(sub.id)
-            continue
-
-        # Quoted / postponed forward-reference annotations are string
-        # constants in the AST; their inner names are invisible to the
-        # ``Name`` walk above. Re-parse each annotation's string literals
-        # and collect any defined name they reference.
-        for expr in _type_expressions_of(sub):
-            _collect_forward_refs(expr, defined_names, owner, out)
-
-
 def _annotation_of(node: ast.AST) -> ast.expr | None:
     """Return the annotation expression carried by *node*, if any."""
     exprs = _type_expressions_of(node)
@@ -204,6 +183,10 @@ def _is_type_alias_annotation(expr: ast.expr) -> bool:
     if isinstance(expr, ast.Attribute):
         return expr.attr == "TypeAlias"
     return False
+
+
+#: The nodes :func:`_type_expressions_of` has an answer for.
+_CARRIES_TYPES = (ast.stmt, ast.arg)
 
 
 def _type_expressions_of(node: ast.AST) -> list[ast.expr]:
@@ -224,25 +207,6 @@ def _type_expressions_of(node: ast.AST) -> list[ast.expr]:
     if isinstance(node, ast.ClassDef):
         return [b for b in node.bases if isinstance(b, ast.expr)]
     return []
-
-
-def _collect_forward_refs(
-    annotation: ast.expr,
-    defined_names: frozenset[str] | set[str],
-    owner: str | None,
-    out: set[str],
-) -> None:
-    """Parse quoted forward refs inside *annotation* and record defined names.
-
-    Handles a quoted forward ref anywhere in the annotation —
-    ``"Foo"``, ``Optional["Foo"]``, ``dict[str, "Bar"]`` — by re-parsing
-    each string-constant leaf as a type expression. ``owner`` is excluded so
-    a self-referential annotation (``class Node: next: "Node"``) does not
-    rescue an otherwise-dead class.
-    """
-    for ref, _ in _forward_ref_nodes(annotation):
-        if isinstance(ref, ast.Name) and ref.id != owner and ref.id in defined_names:
-            out.add(ref.id)
 
 
 def _non_type_string_nodes(expr: ast.expr) -> set[int]:
@@ -284,7 +248,11 @@ def _forward_ref_nodes(annotation: ast.expr) -> Iterator[tuple[ast.AST, int]]:
             yield ref, sub.lineno
 
 
-def _nested_class_refs(tree: ast.Module, nested: AbstractSet[tuple[str, str]]) -> set[str]:
+def _nested_class_refs(
+    tree: ast.Module,
+    refs: list[tuple[ast.AST, int]],
+    nested: AbstractSet[tuple[str, str]],
+) -> set[str]:
     """``"Outer.Inner"`` for each nested class the module uses outside its own body.
 
     A use is ``Outer.Inner`` (or ``pkg.Outer.Inner``) anywhere in the module,
@@ -301,7 +269,7 @@ def _nested_class_refs(tree: ast.Module, nested: AbstractSet[tuple[str, str]]) -
         if isinstance(inner, ast.ClassDef) and (outer.name, inner.name) in nested
     ]
     found: set[str] = set()
-    for ref, line in _loaded_refs(tree):
+    for ref, line in refs:
         found.update(
             f"{outer}.{inner}"
             for outer, inner, outer_lines, inner_lines in spans
@@ -312,7 +280,7 @@ def _nested_class_refs(tree: ast.Module, nested: AbstractSet[tuple[str, str]]) -
 
 
 def _local_definition_refs(
-    tree: ast.Module, definitions: Collection[LocalDefinition]
+    refs: list[tuple[ast.AST, int]], definitions: Collection[LocalDefinition]
 ) -> set[str]:
     """The keys of *definitions* that are read outside their own bodies.
 
@@ -325,7 +293,7 @@ def _local_definition_refs(
     # Outermost functions do not overlap, so a line is in the last one opened before it.
     starts = sorted({definition.scope[0] for definition in definitions})
     found: set[str] = set()
-    for ref, line in _loaded_refs(tree):
+    for ref, line in refs:
         name = ref.id if isinstance(ref, ast.Name) else getattr(ref, "attr", "")
         at = bisect_right(starts, line)
         near = named.get((starts[at - 1], name), ()) if at else ()
@@ -344,13 +312,31 @@ def _within(line: int, lines: tuple[int, int]) -> bool:
     return lines[0] <= line <= lines[1]
 
 
-def _loaded_refs(tree: ast.Module) -> Iterator[tuple[ast.AST, int]]:
-    """Each loaded name or attribute with its line, quoted annotations included."""
-    for sub in ast.walk(tree):
-        if isinstance(sub, (ast.Name, ast.Attribute)) and isinstance(sub.ctx, ast.Load):
-            yield sub, sub.lineno
-        for expr in _type_expressions_of(sub):
-            yield from _forward_ref_nodes(expr)
+def _loaded_refs(node: ast.AST) -> Iterator[tuple[ast.AST, int]]:
+    """Each loaded name or attribute with its line, quoted annotations included.
+
+    ``Store`` and ``Del`` names are definitions, not uses."""
+    # ``ast.walk`` also looks into names, constants, operators and contexts.
+    pending = [node]
+    while pending:
+        sub = pending.pop()
+        kind = type(sub)
+        if kind is ast.Constant:
+            continue
+        if kind is ast.Name or kind is ast.Attribute:
+            if type(sub.ctx) is ast.Load:
+                yield sub, sub.lineno
+            if kind is ast.Name:
+                continue
+        elif isinstance(sub, _CARRIES_TYPES):
+            for expr in _type_expressions_of(sub):
+                yield from _forward_ref_nodes(expr)
+        for name in sub._fields:
+            held = getattr(sub, name, None)
+            if type(held) is list:
+                pending += [one for one in held if isinstance(one, ast.AST)]
+            elif isinstance(held, ast.AST) and name not in ("ctx", "op"):
+                pending.append(held)
 
 
 def _names_nested(ref: ast.AST, outer: str, inner: str, in_outer: bool) -> bool:
