@@ -280,12 +280,12 @@ async def _pages(session, *paths: str, repo_id: str) -> None:
 async def test_a_page_note_and_pin_follow_the_rename(async_session) -> None:
     rid = (await insert_repo(async_session)).id
     await _pages(async_session, GONE, MOVED, repo_id=rid)
-    old = await async_session.get(Page, f"file_page:{GONE}")
+    old = await async_session.get(Page, (rid, f"file_page:{GONE}"))
     old.human_notes, old.pinned = "see runbook", True
 
     await mark_tombstone_pages(async_session, rid, [(GONE, [MOVED])])
 
-    new = await async_session.get(Page, f"file_page:{MOVED}")
+    new = await async_session.get(Page, (rid, f"file_page:{MOVED}"))
     assert (new.human_notes, new.pinned) == ("see runbook", True)
     assert (old.human_notes, old.pinned) == (None, False)
 
@@ -293,8 +293,8 @@ async def test_a_page_note_and_pin_follow_the_rename(async_session) -> None:
 async def test_a_note_the_new_page_has_is_not_replaced(async_session) -> None:
     rid = (await insert_repo(async_session)).id
     await _pages(async_session, GONE, MOVED, repo_id=rid)
-    old = await async_session.get(Page, f"file_page:{GONE}")
-    new = await async_session.get(Page, f"file_page:{MOVED}")
+    old = await async_session.get(Page, (rid, f"file_page:{GONE}"))
+    new = await async_session.get(Page, (rid, f"file_page:{MOVED}"))
     old.human_notes, new.human_notes = "old note", "new note"
 
     await mark_tombstone_pages(async_session, rid, [(GONE, [MOVED])])
