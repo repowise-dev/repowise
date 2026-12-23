@@ -104,6 +104,9 @@ HAPPY_ORDER = [
 
 
 def _install(rec: StepRecorder, *, prune_ret: tuple[int, list[str]] = (1, [])) -> None:
+    # Loaded before the patches below: it copies load_repo_config when first imported,
+    # and would keep the stub for every later test in the process.
+    import repowise.core.analysis.decisions.policy_store  # noqa: F401
     import repowise.core.generation as generation
     import repowise.core.generation.cascade as cascade
     import repowise.core.generation.scope as scope
