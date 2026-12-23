@@ -435,9 +435,10 @@ async def test_search_keeps_to_reachable_repositories(
                 provider_name="p",
             )
         await session.commit()
-    await app.state.fts.index(PAGE_A, "a.py", "some long text about the parser and also routing")
+    fts = {name: app.state.fts.for_repository(rid) for name, rid in repos.items()}
+    await fts["alpha"].index(PAGE_A, "a.py", "some long text about the parser and also routing")
     for name in ("beta1", "beta2"):
-        await app.state.fts.index(f"file_page:{name}.py", "routing", "routing routing")
+        await fts["beta"].index(f"file_page:{name}.py", "routing", "routing routing")
     if search_type == "semantic":
         # Each repository answers from its own store, as with ``repo_id``.
         embedder = MockEmbedder()
@@ -481,7 +482,8 @@ async def test_search_keeps_to_reachable_repositories(
 async def test_search_skips_a_broken_store_but_not_every_error(
     client, app, repos, grant, monkeypatch, broken, error
 ) -> None:
-    await app.state.fts.index(PAGE_A, "a.py", "some long text about routing")
+    alpha_fts = app.state.fts.for_repository(repos["alpha"])
+    await alpha_fts.index(PAGE_A, "a.py", "some long text about routing")
     real = app.state.fts.search
     bad = {repos[name] for name in broken}
 
