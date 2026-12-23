@@ -675,7 +675,7 @@ def _moved_imports(
     targets_of: Callable[[str], list[tuple[str, ...]]],
     resolutions: dict[str, tuple],
     parsed_files: dict[str, Any],
-) -> set[tuple[str, str, str]]:
+) -> set[tuple[str, ...]]:
     """The keys of the imports that lead elsewhere though their text is the same."""
     moved = {
         ("import", path, imp.module_path)
@@ -696,7 +696,7 @@ def _moved_imports(
         for imp, now in zip(parsed_files[path].imports, targets_of(path), strict=True):
             if led is None or led & removed or not led.issuperset(now):
                 moved.add(("import", path, imp.module_path))
-    return moved
+    return moved | {("imports", path) for _, path, _ in moved}
 
 
 def expand_scope(

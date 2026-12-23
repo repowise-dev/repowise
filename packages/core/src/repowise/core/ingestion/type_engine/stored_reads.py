@@ -76,6 +76,8 @@ def _declared(path: str, header: Header | None) -> dict[Key, list[Any]]:
         owner = member.owner
         key = ("export", path) if owner is None else ("member", owner.key)
         out.setdefault((*key, member.name), []).append(_bare(member.decl))
+        if owner is None:
+            out["exporting", member.name] = [path]
         if member.is_function:
             out.setdefault(("callable", member.name.partition("(")[0].partition("#")[0]), []).append(key)
         if owner is not None:
