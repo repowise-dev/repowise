@@ -193,6 +193,11 @@ const ORIGINS = {
     because: "a bare call the caller's class inherits from one ancestor",
     tier: "scoped",
   },
+  type_engine: {
+    label: "Typed call",
+    because: "the types of the receiver and the arguments leave this one member",
+    tier: "scoped",
+  },
 
   // --- name_match: no scope evidence, only a name -----------------------
   receiver_global: {

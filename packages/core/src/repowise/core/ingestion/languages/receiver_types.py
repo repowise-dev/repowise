@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Mapping
+from functools import lru_cache
 from typing import NamedTuple
 
 from ..framework_routes import java_code, scan_code
@@ -105,20 +106,13 @@ _BLOCK_COMMENT = re.compile(r"/\*(?:.|\n)*?\*/")
 _NEWLINE = re.compile(r"\n")
 
 # Python annotates after the name: ``x: T``. The closer keeps the pattern off
-# prose and refuses a generic: ``x: Optional[T]`` is an Optional, not a T.
-# A dotted spelling keeps its module segments (``ops.DropIndexOp``): the tail
-# alone may be another module's class, so the scan keeps it whole and the
-# resolver reads it through the import that binds the head.
-_PY_TYPE = r"(?:[a-z_]\w*\.)*[A-Z]\w*(?:\.[A-Z]\w*)*"
+# prose and refuses a generic: ``x: Optional[T]`` is an Optional, not a T. The
+# colon and the type share the name's line: ``if s:`` opens a block. A dotted or
+# quoted type is also what a dict, a slice or a lambda spells after a colon, so
+# ``_python_annotates`` checks where one stands.
+_PY_TYPE = r"""(?P<quote>["']?)(?P<type>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+|[A-Z]\w*)(?P=quote)"""
 _PY_ANNOTATED = re.compile(
-    rf"(?<![\w.])(?P<name>[a-z_]\w*)\s*:\s*(?P<type>{_PY_TYPE})\s*(?=(?P<closer>[=,)\]\n]))"
-)
-# A quoted annotation (``operation: "ops.DropIndexOp"``), read only where a
-# parameter or a statement starts, so a dict's ``"operation": "ops.Foo"``
-# declares nothing.
-_PY_ANNOTATED_QUOTED = re.compile(
-    rf"(?m)(?:^|[(,;])[ \t]*(?P<name>[a-z_]\w*)\s*:\s*"
-    rf"(?P<quote>[\"'])(?P<type>{_PY_TYPE})(?P=quote)\s*(?=(?P<closer>[=,)\]\n]))"
+    rf"(?<![\w.])(?P<name>[a-z_]\w*)[ \t]*:[ \t]*{_PY_TYPE}\s*(?=(?P<closer>[=,)\]\n]))"
 )
 
 # ``x = T(...)``. Bare-named: ``x = Foo.bar(...)`` is a call on a class, not a
@@ -131,8 +125,7 @@ _PY_CONSTRUCTED = re.compile(r"(?m)^[ \t]*(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-
 # enclosing class wherever it sits, never of the body that makes it. A chain
 # is refused as ``_KT_CONSTRUCTED`` refuses one.
 _PY_SELF_ANNOTATED = re.compile(
-    rf"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*:\s*"
-    rf"(?P<quote>[\"'])?(?P<type>{_PY_TYPE})(?(quote)(?P=quote))\s*(?=[=\n])"
+    rf"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)[ \t]*:[ \t]*{_PY_TYPE}\s*(?=[=\n])"
 )
 _PY_SELF_CONSTRUCTED = re.compile(
     r"(?m)^[ \t]*(?P<member>self)\.(?P<name>[a-z_]\w*)\s*=\s*(?P<type>[A-Z]\w*)\s*"
@@ -470,13 +463,7 @@ _GO_FAMILY = (_GO_PARAM, _GO_SHORT_DECL, _GO_VAR_DECL, _GO_FIELD, _GO_EMBEDDED_F
 _KT_FAMILY = (_KT_ANNOTATED, _KT_CONSTRUCTED, _KT_CONSTRUCTED_LAMBDA)
 _SWIFT_FAMILY = (_SWIFT_ANNOTATED, _SWIFT_CONSTRUCTED)
 _DART_FAMILY = (_DART_TYPED, _DART_CONSTRUCTED)
-_PY_FAMILY = (
-    _PY_ANNOTATED,
-    _PY_ANNOTATED_QUOTED,
-    _PY_CONSTRUCTED,
-    _PY_SELF_ANNOTATED,
-    _PY_SELF_CONSTRUCTED,
-)
+_PY_FAMILY = (_PY_ANNOTATED, _PY_CONSTRUCTED, _PY_SELF_ANNOTATED, _PY_SELF_CONSTRUCTED)
 _TS_FAMILY = (_TS_ANNOTATED, _TS_PARAMETER_PROPERTY, _TS_CONSTRUCTED)
 
 _LANGUAGE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
@@ -1486,8 +1473,10 @@ def scan_declarations(text: str, language: str) -> tuple[Declaration, ...]:
             raw = match.group("type")
             if not _reads_type(match, cleaned, named_traits):
                 continue
-            if "." in raw and (pattern is _GO_FIELD or language == "python"):
-                # ``pkg.T`` kept whole: its bare ``T`` may be another package's type.
+            if (
+                pattern in (_GO_FIELD, _PY_ANNOTATED, _PY_SELF_ANNOTATED)
+            ) and "." in raw:
+                # ``pkg.T`` kept whole: its bare ``T`` may be another package/module's type.
                 type_name, unwrapped = raw, False
             else:
                 if raw not in resolved:
@@ -1656,13 +1645,6 @@ _DART_CALL_ASSIGNMENT = re.compile(
     rf"(?<![\w.])(?:final|var|const)\s+(?P<name>[a-z_]\w*)\s*=\s*(?P<awaited>await\s+)?"
     rf"(?:(?:new|const)\s+)?{_CALL_HEAD}"
 )
-# ``var x = f(..);``, ``using var x = await obj.f<T>(..);``. A C# ``await``
-# unwraps the ``Task<T>`` or ``ValueTask<T>`` the callee declares.
-_CS_CALL_ASSIGNMENT = re.compile(
-    r"(?<![\w.])var\s+(?P<name>[a-z_]\w*)\s*=\s*(?P<awaited>await\s+)?"
-    r"(?:(?P<receiver>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\.)?(?P<target>[A-Za-z_]\w*)\s*"
-    r"(?:<[^<>()]*(?:<[^<>()]*>[^<>()]*)*>)?\s*\("
-)
 # ``let x = f(..)``, ``let x = T::f(..)?``, ``let x = y.f(..).unwrap()``: a
 # path head (``T::f``, ``crate::m::f``) is the receiver the call site carries.
 _RUST_CALL_ASSIGNMENT = re.compile(
@@ -1680,11 +1662,15 @@ _CPP_CALL_ASSIGNMENT = re.compile(
     r"\s*(?:\.|->)\s*|(?:[A-Za-z_]\w*\s*::\s*)+)?(?P<target>[A-Za-z_]\w*)\s*\("
 )
 
+_JAVA_CALL_ASSIGNMENT = re.compile(
+    rf"(?<![\w.])(?:final\s+)?var\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*{_CALL_HEAD}"
+)
+
 _CALL_ASSIGNMENT_PATTERNS: dict[str, re.Pattern[str]] = {
     "cpp": _CPP_CALL_ASSIGNMENT,
-    "csharp": _CS_CALL_ASSIGNMENT,
     "dart": _DART_CALL_ASSIGNMENT,
     "go": _GO_CALL_DECL,
+    "java": _JAVA_CALL_ASSIGNMENT,
     "kotlin": _KT_CALL_ASSIGNMENT,
     "python": _PY_CALL_ASSIGNMENT,
     "rust": _RUST_CALL_ASSIGNMENT,
@@ -1697,15 +1683,15 @@ CALL_TYPED_LANGUAGES = frozenset(_CALL_ASSIGNMENT_PATTERNS)
 _QUOTES = frozenset("\"'`")
 _STATEMENT_ENDS = frozenset("\n;}")
 # A Python ``;`` may rebind the name later on the line, where no scan sees it.
-# Dart, C#, Rust and C++ end a statement only at ``;``, so ``f()\n.g()`` is one statement.
+# Dart, Rust and C++ end a statement only at ``;``, so ``f()\n.g()`` is one statement.
 _LANGUAGE_STATEMENT_ENDS = {
     "python": frozenset("\n"),
     "cpp": frozenset(";"),
     "dart": frozenset(";"),
-    "csharp": frozenset(";"),
+    "java": frozenset(";"),
     "rust": frozenset(";"),
 }
-_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart", "csharp", "rust"})
+_NEWLINE_BLIND_LANGUAGES = frozenset({"cpp", "dart", "java", "rust"})
 # Kotlin and Swift may carry a statement onto a line that starts with a member
 # access or an operator (``.f()``, ``?: x``, ``as T``, ``&& y``). Refused
 # wholesale: a new statement starting so only costs the local its type.
@@ -1755,9 +1741,6 @@ def _lambda_end(text: str, index: int) -> int:
     return -1
 
 
-_CS_CONFIGURE_AWAIT = re.compile(r"\s*\.\s*ConfigureAwait\s*\(")
-
-
 def _after_trailing_lambda(text: str, end: int) -> int:
     """*end*, or past a Kotlin trailing lambda that starts on the same line.
 
@@ -1771,26 +1754,11 @@ def _after_trailing_lambda(text: str, end: int) -> int:
     return end
 
 
-def _after_configure_await(cleaned: str, end: int) -> int:
-    """Index past ``.ConfigureAwait(..)`` in C#, or *end* if not present."""
-    match = _CS_CONFIGURE_AWAIT.match(cleaned, end)
-    if match is not None:
-        ca_end = _call_end(cleaned, match.end())
-        if ca_end >= 0:
-            return ca_end
-    return end
-
-
-def _call_ends_statement(
-    cleaned: str, opened: int, language: str, start: int = 0, awaited: bool = False
-) -> bool:
+def _call_ends_statement(cleaned: str, opened: int, language: str, start: int = 0) -> bool:
     """Does the call whose ``(`` ends just before *opened* end its statement?"""
     end = _call_end(cleaned, opened)
-    if end >= 0:
-        if language == "kotlin":
-            end = _after_trailing_lambda(cleaned, end)
-        elif language == "csharp" and awaited:
-            end = _after_configure_await(cleaned, end)
+    if end >= 0 and language == "kotlin":
+        end = _after_trailing_lambda(cleaned, end)
     return _ends_statement(cleaned, end, language, start)
 
 
@@ -1966,8 +1934,63 @@ def _cpp_construction_ends(cleaned: str, match: re.Match[str]) -> bool:
     return _ends_statement(cleaned, _call_end(cleaned, opener + 1), "cpp")
 
 
+# A single-line string is one token, so a bracket in it opens nothing. A line
+# opening a ``def`` or ``class`` is in no bracket, whatever came before it; a
+# ``def`` token runs to its parameter list. Ceiling: a type parameter list
+# holding brackets (``def f[T: list[int]](..)``) hides the parameters.
+_PY_BRACKET = re.compile(
+    r"""(?m)"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[()\[\]{}]"""
+    r"|^[ \t]*(?:(?:async[ \t]+)?def[ \t]+\w+\s*(?:\[[^\[\]]*\])?\s*\(|class\b)"
+)
+_PY_OPEN_LAMBDA = re.compile(r"\blambda\b[^:]*$")
+
+
+class _PyBracket(NamedTuple):
+    start: int
+    parameters: bool
+
+
+@lru_cache(maxsize=1)
+def _python_brackets(cleaned: str) -> tuple[list[int], list[_PyBracket | None]]:
+    """The offsets where the innermost open bracket changes, and that bracket."""
+    offsets: list[int] = [0]
+    innermost: list[_PyBracket | None] = [None]
+    stack: list[_PyBracket] = []
+    for match in _PY_BRACKET.finditer(cleaned):
+        token = match.group()
+        if token[0] in "\"'":
+            continue
+        if len(token) > 1:
+            stack.clear()
+        if token[-1] in "([{":
+            stack.append(_PyBracket(match.end(), len(token) > 1))
+        elif stack:
+            stack.pop()
+        offsets.append(match.end())
+        innermost.append(stack[-1] if stack else None)
+    return offsets, innermost
+
+
+def _python_annotates(cleaned: str, match: re.Match[str]) -> bool:
+    """Does *match* stand where Python reads an annotation: a parameter or a whole statement?
+
+    Asked of a dotted or quoted type only: ``{s: conf.value}``, ``xs[s:xs.end]``
+    and ``lambda s: s.name`` spell one after a colon too.
+    """
+    if not match.group("quote") and "." not in match.group("type"):
+        return True
+    start = match.start("name")
+    offsets, innermost = _python_brackets(cleaned)
+    opened = innermost[bisect_right(offsets, start) - 1]
+    if opened is None:
+        return cleaned[cleaned.rfind("\n", 0, start) + 1 : start].strip() in ("", "self.")
+    return opened.parameters and not _PY_OPEN_LAMBDA.search(cleaned, opened.start, start)
+
+
 # Declaration shapes a regex cannot close by itself, checked past the match.
 _MATCH_CHECKS: dict[re.Pattern[str], Callable[[str, re.Match[str]], bool]] = {
+    _PY_ANNOTATED: _python_annotates,
+    _PY_SELF_ANNOTATED: _python_annotates,
     _CPP_CONSTRUCTED: _cpp_construction_ends,
     _CPP_DIRECT_INIT: _cpp_constructs_in_place,
     _KT_CONSTRUCTED_LAMBDA: lambda cleaned, match: _ends_statement(
@@ -2002,9 +2025,7 @@ def scan_call_assignments(text: str, language: str) -> tuple[CallAssignment, ...
         if language == "rust":
             ends, awaited = _rust_call_ends(cleaned, match.end())
         else:
-            ends = _call_ends_statement(
-                cleaned, match.end(), language, match.start(), awaited=awaited
-            )
+            ends = _call_ends_statement(cleaned, match.end(), language, match.start())
         if not ends:
             continue
         found.append(

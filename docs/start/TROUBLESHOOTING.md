@@ -50,6 +50,14 @@ model call for the ones you have, even if you switched provider.
 means the run did not finish (run `repowise init --resume`) or the repo is
 Index only (run `repowise update --full`).
 
+**`Cannot list the folder ...`.** The user running repowise may not open that
+folder, so the run stops with exit code 1 and leaves the stored index as it
+was, instead of treating the files in it as deleted. Restore read and search
+access (`chmod u+rx <folder>`), or exclude the folder in `.repowiseIgnore`,
+then run the command again. A folder git tracks nothing in, such as a
+service's private data folder, is skipped with a warning. Without git, every
+unlistable folder that is not excluded stops the run.
+
 **Memory or time on a very large repository.** Options, roughly in order of
 effect:
 
@@ -83,10 +91,13 @@ once. Commits init did not scan for health are scanned by the next
 **An update of a very large repository takes as long as the first index.**
 Every update reads the repository and runs repo-wide analysis. The graph is
 patched in place for body-only edits in Java, Python, JavaScript, TypeScript,
-Go, C#, Kotlin, Rust, Ruby, PHP, Scala and Swift. Changed imports, exports or
-signatures, added, removed or renamed files, and other languages take the
-full rebuild. `state.json` records under `graph_update` which path ran and
-why. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always rebuild the graph in full.
+Go, C#, Kotlin, Rust, Ruby, PHP, Scala, Swift, C and C++. In Python,
+JavaScript, TypeScript, Go, C and C++ it is also patched when declarations or
+imports change and when files are added or removed, as long as the edit reaches
+no more than a fifth of the files. Everything else takes the full rebuild.
+`state.json` records under `graph_update` which path ran and why, how many
+files were edited and indexed, and, for an edit that reaches too many files,
+the name most of them share. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always rebuild the graph in full.
 
 **Indexing cost more than expected.** `repowise init --dry-run` shows the
 estimate without writing a wiki, `--test-run` generates for the top 10 files

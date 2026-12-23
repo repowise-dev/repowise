@@ -19,9 +19,16 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.ingestion.call_language_strategies import (
+    _LANGUAGE_CALL_STRATEGIES,
+    _LanguageCallStrategies,
+)
 from repowise.core.ingestion.call_resolver import CallResolver
-from repowise.core.ingestion.models import FileInfo, ParsedFile
+from repowise.core.ingestion.external_calls import ExternalCallSite
+from repowise.core.ingestion.models import CallSite, FileInfo, ParsedFile
 from repowise.core.ingestion.parser import parse_file
+from repowise.core.ingestion.resolved_call import ResolvedCall
+from repowise.core.ingestion.symbol_identity import module_symbol_id
 
 
 def _file_info(rel: str, abs_: Path, lang: str) -> FileInfo:
@@ -270,8 +277,6 @@ class TestLanguageDispatch:
     """Which language-specific strategies a file reaches, and which it does not."""
 
     def test_every_registered_strategy_exists(self) -> None:
-        from repowise.core.ingestion.call_resolver import _LANGUAGE_CALL_STRATEGIES
-
         for strategies in _LANGUAGE_CALL_STRATEGIES.values():
             for name in strategies.free + strategies.member:
                 assert callable(getattr(CallResolver, name, None)), name
@@ -403,8 +408,8 @@ class TestFieldTypedReceiver:
         assert (
             "Api.cs::Api::Run",
             "RouteFinder.cs::RouteFinder::Find",
-            0.75,
-            "receiver_field_global",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path)
 
     def test_a_local_shadowing_a_field_wins(self, tmp_path: Path) -> None:
@@ -432,10 +437,10 @@ class TestFieldTypedReceiver:
         assert (
             "Api.cs::Api::Run",
             "OtherFinder.cs::OtherFinder::Find",
-            0.75,
-            "receiver_typed_global",
+            0.93,
+            "type_engine",
         ) in edges
-        assert not [e for e in edges if e[3].startswith("receiver_field_")]
+        assert not [e for e in edges if e[1] == "RouteFinder.cs::RouteFinder::Find"]
 
     def test_a_field_whose_type_lacks_the_method_yields_no_edge(self, tmp_path: Path) -> None:
         """The validator is the whole safety argument for a text scan."""
@@ -479,12 +484,13 @@ class TestFieldTypedReceiver:
                 "Box.cs": ("csharp", "public class Box\n{\n    public void Add(int x) { }\n}\n"),
             },
         )
-        assert ("V.cs::V::Run", "Box.cs::Box::Add", 0.75, "receiver_field_global") in _edges(
+        assert ("V.cs::V::Run", "Box.cs::Box::Add", 0.93, "type_engine") in _edges(
             parsed, tmp_path
         )
 
-    def test_a_csharp_type_of_the_receiver_s_name_still_wins(self, tmp_path: Path) -> None:
-        """A static ``Rules.Add`` the repo declares is read before the property."""
+    def test_a_csharp_member_comes_before_a_type_of_its_name(self, tmp_path: Path) -> None:
+        """``Rules.Add`` in a class with a property ``Rules`` starts from the property,
+        whatever static class shares the name."""
         parsed = _parse_all(
             tmp_path,
             {
@@ -501,7 +507,7 @@ class TestFieldTypedReceiver:
             },
         )
         callees = {e[1] for e in _edges(parsed, tmp_path) if e[0] == "V.cs::V::Run"}
-        assert callees == {"Rules.cs::Rules::Add"}
+        assert callees == {"Box.cs::Box::Add"}
 
     def test_a_csharp_property_an_ancestor_declares(self, tmp_path: Path) -> None:
         parsed = _parse_all(
@@ -524,7 +530,7 @@ class TestFieldTypedReceiver:
         edges = [
             (rc.callee_id, rc.origin) for rc in resolver.resolve_file("V.cs", parsed["V.cs"].calls)
         ]
-        assert edges == [("Box.cs::Box::Add", "receiver_field_global")]
+        assert edges == [("Box.cs::Box::Add", "type_engine")]
 
     def test_a_capitalised_receiver_no_member_names_gets_no_edge(self, tmp_path: Path) -> None:
         """``Console.WriteLine`` is the BCL's, whatever repo class has a ``WriteLine``."""
@@ -750,14 +756,14 @@ class TestFieldTypedReceiver:
     ) -> None:
         """`{ api -> api.m() }` names the lambda's parameter, not the field.
 
-        Only the field origin is asserted: Java's same-file name tier still
+        Only the typed origins are asserted: Java's same-file name tier still
         binds `api.nothing()` by name alone, which is not this scope's doing.
         """
         edges = _edges(_parse_all(tmp_path, {rel: (lang, source)}), tmp_path)
         callers = {
             e[0].rsplit("::", 1)[-1]
             for e in edges
-            if e[1] == f"{rel}::Api::{method}" and e[3].startswith("receiver_field_")
+            if e[1] == f"{rel}::Api::{method}" and e[3].startswith(("receiver_field_", "type_engine"))
         }
         assert callers == {"a" if lang != "csharp" else "A"}
 
@@ -890,7 +896,7 @@ class TestFieldTypedReceiver:
             (rc.caller_id, rc.callee_id, rc.origin)
             for rc in resolver.resolve_file("Token.cs", parsed["Token.cs"].calls)
         ]
-        assert ("Token.cs::Chars::Clear", "Base.cs::Base::Reset", "self_inherited") in edges
+        assert ("Token.cs::Chars::Clear", "Base.cs::Base::Reset", "type_engine") in edges
 
 
 _GO_DETECT = (
@@ -1228,7 +1234,7 @@ class TestRepoWideReceiverTier:
     def test_the_one_type_of_the_name_keeps_its_edge(self, tmp_path: Path) -> None:
         files = {"resizer/MainWindow.xaml.cs": self._RESIZER, self._CALLER: self._test()}
         assert self._resolved(tmp_path, files) == [
-            ("resizer/MainWindow.xaml.cs::MainWindow::Show", "receiver_typed_global")
+            ("resizer/MainWindow.xaml.cs::MainWindow::Show", "type_engine")
         ]
 
     def test_the_fragments_of_one_partial_type_count_once(self, tmp_path: Path) -> None:
@@ -1245,7 +1251,7 @@ class TestRepoWideReceiverTier:
         fragments = ("resizer/MainWindow.Crop.cs", "resizer/MainWindow.xaml.cs")
         assert self._resolved(
             tmp_path, files, partial_fragments={(f, "MainWindow"): fragments for f in fragments}
-        ) == [("resizer/MainWindow.xaml.cs::MainWindow::Show", "receiver_typed_global")]
+        ) == [("resizer/MainWindow.xaml.cs::MainWindow::Show", "type_engine")]
 
     def test_a_using_that_names_the_namespace_keeps_the_edge(self, tmp_path: Path) -> None:
         files = {
@@ -1255,7 +1261,7 @@ class TestRepoWideReceiverTier:
         }
         imports = {self._CALLER: {"ImageResizer.Views": "resizer/MainWindow.xaml.cs"}}
         assert self._resolved(tmp_path, files, imports=imports) == [
-            ("resizer/MainWindow.xaml.cs::MainWindow::Show", "receiver_typed_import")
+            ("resizer/MainWindow.xaml.cs::MainWindow::Show", "type_engine")
         ]
 
     def test_csharp_arity_tells_a_generic_from_its_plain_twin(self, tmp_path: Path) -> None:
@@ -1281,11 +1287,11 @@ class TestRepoWideReceiverTier:
             ),
         }
         assert self._resolved(tmp_path, files) == [
-            ("src/Policy.cs::Policy::Show", "receiver_typed_global"),
-            ("src/PolicyT.cs::Policy::Show", "receiver_typed_global"),
+            ("src/Policy.cs::Policy::Show", "type_engine"),
+            ("src/PolicyT.cs::Policy::Show", "type_engine"),
         ]
         assert self._resolved(tmp_path, files, "Handle") == [
-            ("src/Policy.cs::Policy::Handle", "receiver_global")
+            ("src/Policy.cs::Policy::Handle", "type_engine")
         ]
 
     def test_python_classes_sharing_a_name_give_no_edge(self, tmp_path: Path) -> None:
@@ -2533,8 +2539,8 @@ class TestModuleAliasReachesTopLevelOnly:
         assert (
             "Caller.cs::Caller::Run",
             "Shapes.cs::Shape::Make",
-            0.88,
-            "module_alias",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path, import_targets)
 
     def test_rebound_alias_is_not_redirected_to_original_definition(
@@ -3712,3 +3718,161 @@ class TestBareCallSkipsMembersPyGoRs:
         content, caller, callee = bodies[lang]
         parsed = _parse_all(tmp_path, {f"m.{ext}": (lang, content)})
         assert (caller, callee, 0.95, "same_file") in _edges(parsed, tmp_path)
+
+
+class _StubEngine:
+    """Answers each called name from a fixed table, and records what it was asked."""
+
+    def __init__(self, answers: dict[str, tuple[str, ...]]) -> None:
+        self.answers = answers
+        self.asked: list[str] = []
+
+    def edges(self, file_path: str, call: CallSite) -> tuple[ResolvedCall, ...]:
+        self.asked.append(call.target_name)
+        assert call.caller_symbol_id is not None
+        return tuple(
+            ResolvedCall(call.caller_symbol_id, callee, 0.8, call.line, "same_file")
+            for callee in self.answers.get(call.target_name, ())
+        )
+
+    def refused(self, file_path: str, call: CallSite) -> tuple[str, ...]:
+        return ()
+
+    def undecided(self, file_path: str, call: CallSite) -> bool:
+        return False
+
+
+class TestLanguageEngine:
+    """A language with an engine is answered by it alone; the shared steps still run."""
+
+    @staticmethod
+    def _with_requests(
+        parsed: dict[str, ParsedFile], tmp_path: Path
+    ) -> tuple[list[ResolvedCall], list[ExternalCallSite]]:
+        """Resolve ``a.py`` with its ``requests`` import bound to the package."""
+        for imp in parsed["a.py"].imports:
+            imp.resolved_file = "external:requests"
+            for binding in imp.bindings:
+                binding.source_file = "external:requests"
+        resolver = CallResolver(parsed, {"a.py": {"external:requests"}}, repo_path=str(tmp_path))
+        external: list[ExternalCallSite] = []
+        return resolver.resolve_file("a.py", parsed["a.py"].calls, external), external
+
+    @staticmethod
+    def _install(
+        monkeypatch: pytest.MonkeyPatch, language: str, answers: dict[str, tuple[str, ...]]
+    ) -> tuple[_StubEngine, list[str]]:
+        engine = _StubEngine(answers)
+        built: list[str] = []
+
+        def build(_resolver: CallResolver) -> _StubEngine:
+            built.append(language)
+            return engine
+
+        monkeypatch.setattr(CallResolver, "_stub_engine", build, raising=False)
+        monkeypatch.setitem(
+            _LANGUAGE_CALL_STRATEGIES,
+            language,
+            replace(
+                _LANGUAGE_CALL_STRATEGIES.get(language, _LanguageCallStrategies()),
+                engine="_stub_engine",
+            ),
+        )
+        return engine, built
+
+    def test_its_edges_win_and_it_is_built_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = "def helper():\n    pass\n\ndef other():\n    pass\n\ndef run():\n    helper()\n"
+        parsed = _parse_all(tmp_path, {"a.py": ("python", source), "b.py": ("python", source)})
+        assert ("a.py::run", "a.py::helper", 0.95, "same_file") in _edges(parsed, tmp_path)
+
+        _engine, built = self._install(
+            monkeypatch, "python", {"helper": ("a.py::other", "b.py::other")}
+        )
+        assert _edges(parsed, tmp_path) == [
+            (f"{caller}::run", f"{callee}::other", 0.8, "same_file")
+            for caller in ("a.py", "b.py")
+            for callee in ("a.py", "b.py")
+        ]
+        assert built == ["python"]
+
+    def test_a_module_level_call_reaches_it_with_the_module_as_caller(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(tmp_path, {"a.py": ("python", "def helper():\n    pass\n\nhelper()\n")})
+        self._install(monkeypatch, "python", {"helper": ("a.py::helper",)})
+        assert _edges(parsed, tmp_path) == [
+            (module_symbol_id("a.py"), "a.py::helper", 0.8, "same_file")
+        ]
+
+    def test_an_empty_answer_goes_to_the_external_record_and_not_to_the_tiers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(
+            tmp_path,
+            {
+                "a.py": (
+                    "python",
+                    "import requests\n\n"
+                    "def helper():\n    pass\n\n"
+                    "def run():\n    helper()\n    requests.get('/x')\n",
+                )
+            },
+        )
+        engine, _built = self._install(monkeypatch, "python", {})
+        edges, external = self._with_requests(parsed, tmp_path)
+        assert edges == []
+        assert engine.asked == ["helper", "get"]
+        assert [site.line for site in external] == [8]
+
+    def test_an_answered_call_is_no_external_call(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(
+            tmp_path,
+            {"a.py": ("python", "import requests\n\ndef run():\n    requests.get('/x')\n")},
+        )
+        self._install(monkeypatch, "python", {"get": ("a.py::run",)})
+        edges, external = self._with_requests(parsed, tmp_path)
+        assert [edge.callee_id for edge in edges] == ["a.py::run"]
+        assert external == []
+
+    def test_what_the_call_syntax_says_is_stamped_on_its_edges(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(
+            tmp_path, {"a.py": ("python", "def helper():\n    pass\n\ndef run():\n    helper()\n")}
+        )
+        self._install(monkeypatch, "python", {"helper": ("a.py::helper",)})
+        call = replace(
+            parsed["a.py"].calls[0],
+            edge_type="references",
+            spawned=True,
+            supplied_props=frozenset({"title"}),
+        )
+        resolver = CallResolver(parsed, {"a.py": set()}, repo_path=str(tmp_path))
+        [edge] = resolver.resolve_file("a.py", [call])
+        assert (edge.edge_type, edge.spawned, edge.supplied_props) == (
+            "references",
+            True,
+            frozenset({"title"}),
+        )
+
+    def test_an_edge_fans_out_to_the_build_variants_of_its_callee(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        parsed = _parse_all(
+            tmp_path,
+            {
+                "a.rs": (
+                    "rust",
+                    "#[cfg(unix)]\nfn open() {}\n\n#[cfg(windows)]\nfn open() {}\n\n"
+                    "fn run() {\n    open();\n}\n",
+                )
+            },
+        )
+        tiered = {callee for _caller, callee, _conf, _origin in _edges(parsed, tmp_path)}
+        assert len(tiered) == 2
+        self._install(monkeypatch, "rust", {"open": (sorted(tiered)[0],)})
+        assert {callee for _caller, callee, _conf, _origin in _edges(parsed, tmp_path)} == tiered

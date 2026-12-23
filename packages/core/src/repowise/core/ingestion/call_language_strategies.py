@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Protocol
 
 from .call_inheritance import _EXTERNAL_PREFIX
 from .call_receiver_typing import (
@@ -21,17 +21,11 @@ from .call_receiver_typing import (
 )
 from .extractors.tcl import tcl_scope
 from .lang_helpers.kotlin_lambdas import in_lambda
-from .languages.csharp_same_namespace import _BCL_COMMON_TYPES, _USING_ALIAS_RE, _USING_NS_RE
 from .languages.perl_packages import PerlImport, PerlPackageIndex
 from .languages.receiver_types import dart_named_constructors
 from .languages.tcl_sources import TclSourceIndex
-from .models import CallSite, HeritageRelation, ParsedFile, Symbol
+from .models import CallSite, NamedBinding, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
-from .resolvers.dotnet.namespace_map import (
-    declared_namespaces,
-    enclosing_namespaces,
-    scan_type_declarations,
-)
 from .resolvers.jvm_gradle import (
     SourceSetGraph,
     build_source_set_graph,
@@ -40,8 +34,25 @@ from .resolvers.jvm_gradle import (
 )
 from .resolvers.perl import is_perl_pragma
 from .source_text import source_bytes
-from .symbol_identity import base_symbol_id, outer_scope
+from .symbol_identity import outer_scope
 from .type_names import bare_type_name, dotted_type_segments
+
+
+class CallEngine(Protocol):
+    """Answers every call of one language in place of the tiers."""
+
+    def edges(self, file_path: str, call: CallSite) -> tuple[ResolvedCall, ...]:
+        """The repo symbols *call* reaches; empty when it leaves the repo or is not known."""
+        ...
+
+    def refused(self, file_path: str, call: CallSite) -> tuple[str, ...]:
+        """The repo symbols one of which *call* runs, where nothing settles which."""
+        ...
+
+    def undecided(self, file_path: str, call: CallSite) -> bool:
+        """Whether *call* may reach the repo and the engine could not say where, for want
+        of a certain choice or because the code is too large."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,9 +64,7 @@ class _LanguageCallStrategies:
     after all of them, so a strategy there only ever sees a call nothing else
     claimed and can only add an edge. ``constructor`` runs ahead of ``member``,
     even for a name no symbol carries, since a named constructor is no symbol.
-    ``free_fallback`` runs after the import and inherited tiers and before the
-    global one, so it sees only a bare call nothing grounded claimed.
-    All five stop at the first hit.
+    All four stop at the first hit.
     Strategies are named rather than bound so a probe can substitute one.
 
     ``member_bare_fallback`` lets a member or chained call nothing claimed fall
@@ -68,10 +77,13 @@ class _LanguageCallStrategies:
     a receiver call, and ``free_exclusive`` makes ``free`` the only answer to a
     bare one: a decline is a refusal, never left to the class- and file-keyed
     tiers, for a language whose scoping those tiers cannot model.
+
+    ``engine`` names the ``CallResolver`` method that builds the language's
+    :class:`CallEngine`. With one, no strategy above is asked;
+    ``inherited_fields`` still serves external references.
     """
 
     free: tuple[str, ...] = ()
-    free_fallback: tuple[str, ...] = ()
     constructor: tuple[str, ...] = ()
     member: tuple[str, ...] = ()
     member_fallback: tuple[str, ...] = ()
@@ -81,6 +93,7 @@ class _LanguageCallStrategies:
     inherited_fields: bool = False
     member_exclusive: bool = False
     free_exclusive: bool = False
+    engine: str | None = None
 
 
 _NO_LANGUAGE_STRATEGIES = _LanguageCallStrategies()
@@ -278,9 +291,8 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
         inherited_typed_receiver=True,
     ),
     "csharp": _LanguageCallStrategies(
-        free_fallback=("_resolve_csharp_constructed_type",),
-        member_fallback=_TYPED_RECEIVER,
         inherited_fields=True,
+        engine="_csharp_engine",
     ),
     "python": _LanguageCallStrategies(member_fallback=_TYPED_RECEIVER),
     # Swift and Dart register the fallback: neither has a package tier of its
@@ -305,9 +317,12 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     "javascript": _LanguageCallStrategies(chain_bare_fallback=False),
     # Rust walks a module-path receiver (`crate::a::f()`, `super::f()`) down
     # the module tree, types a local or parameter, and walks a `self.field`
-    # receiver through the struct's field declarations.
+    # receiver through the struct's field declarations. A chained call is
+    # resolved by its inner call's return type or not at all.
     "rust": _LanguageCallStrategies(
-        member=("_resolve_rust_module_path",), member_fallback=_TYPED_RECEIVER
+        member=("_resolve_rust_module_path",),
+        member_fallback=_TYPED_RECEIVER,
+        chain_bare_fallback=False,
     ),
     "cpp": _CPP_STRATEGIES,
     "c": _CPP_STRATEGIES,
@@ -365,129 +380,12 @@ _RUBY_CLASS_CALL_TARGETS: dict[str, str] = {
 _RUBY_CONVENTIONAL_RECEIVER = re.compile(r"^@{0,2}([a-z][a-z0-9]*(?:_[a-z0-9]+)*)$")
 
 
-def _csharp_lookup_levels(
-    text: str, project_usings: frozenset[str]
-) -> tuple[tuple[frozenset[str], str, float], ...]:
-    """Where C# looks for a bare type name in *text*, as ``(namespaces, origin, confidence)``.
-
-    Each namespace the file declares and each one around it, innermost first,
-    then the global namespace with every ``using`` as one level: two types the
-    usings bring in are ambiguous to the compiler too. Ceiling: the text is
-    read as one scope, so a ``using`` inside a namespace block counts at file
-    level and a file declaring two namespaces sees both chains.
-    """
-    chain = {
-        outer for ns in declared_namespaces(text) for outer in enclosing_namespaces(ns) if outer
-    }
-    innermost_first = sorted(chain, key=lambda ns: -ns.count("."))
-    # ``using static`` names a type, whose members are not types in scope.
-    usings = {m.group(1) for m in _USING_NS_RE.finditer(text) if "static" not in m.group(0)}
-    return (
-        *((frozenset({ns}), "same_package", 0.90) for ns in innermost_first),
-        (frozenset({"", *usings, *project_usings}), "import_merged", 0.85),
-    )
-
-
-def _type_argument_count(line: str, at: int) -> int:
-    """The type arguments a ``<..>`` at *at* in *line* lists, 0 when none opens there."""
-    if line[at : at + 1] != "<":
-        return 0
-    depth, count = 0, 1
-    for char in line[at:]:
-        depth += (char == "<") - (char == ">")
-        if depth == 0:
-            return count
-        count += char == "," and depth == 1
-    return count
-
-
-def _scope_segments(symbol: Symbol) -> tuple[str, ...]:
-    """The scope segments a type or namespace block opens: ``Box`1``, or ``ns:A``, ``ns:B``.
-
-    A namespace segment is marked, so it never reads as a type of that name.
-    """
-    if symbol.kind == "module":
-        return tuple(f"ns:{part}" for part in symbol.name.split("."))
-    arity = symbol.type_parameter_count or 0
-    return (f"{symbol.name}`{arity}" if arity else symbol.name,)
-
-
-def _nested_scopes(
-    symbols: Iterable[Symbol], heritage: Iterable[HeritageRelation]
-) -> list[tuple[Symbol, tuple[str, ...], frozenset[str]]]:
-    """Each type and namespace block in source order, the segments around it, its bases.
-
-    Nesting is read from line spans: a scope holds the next one only when
-    its span holds that one's whole span, so ``} class B {`` is a sibling.
-    """
-    bases: dict[tuple[str, int], set[str]] = defaultdict(set)
-    for relation in heritage:
-        bases[(relation.child_name, relation.line)].add(bare_type_name(relation.parent_name))
-    ordered = sorted(
-        (s for s in symbols if s.kind in _TYPE_KINDS or s.kind == "module"),
-        key=lambda s: (s.start_line, -s.end_line),
-    )
-    scopes: list[tuple[Symbol, tuple[str, ...], frozenset[str]]] = []
-    open_scopes: list[tuple[Symbol, tuple[str, ...]]] = []
-    for symbol in ordered:
-        while open_scopes and not _spans_within(symbol, open_scopes[-1][0]):
-            open_scopes.pop()
-        outer = open_scopes[-1][1] + _scope_segments(open_scopes[-1][0]) if open_scopes else ()
-        inherited = frozenset(bases.get((symbol.name, symbol.start_line), ()))
-        scopes.append((symbol, outer, inherited))
-        open_scopes.append((symbol, outer))
-    return scopes
-
-
-def _spans_within(inner: Symbol, outer: Symbol) -> bool:
-    return outer.start_line <= inner.start_line and inner.end_line <= outer.end_line
-
-
-def _scope_lookup(
-    named: list[tuple[Symbol, tuple[str, ...]]],
-    around: list[tuple[Symbol, tuple[str, ...], frozenset[str]]],
-) -> tuple[str, Symbol | None]:
-    """Walk out from the innermost scope of *around* to the first holding one of *named*.
-
-    ``("handled", type)`` names it, ``("handled", None)`` refuses (two at
-    that scope, or one whose id a declaration elsewhere shares), and with
-    none in scope ``"elsewhere"`` (two or more out of scope) or ``"flat"``.
-    """
-    # Outermost first, one segment per type and per dotted namespace part.
-    here = around[-1][1] + _scope_segments(around[-1][0]) if around else ()
-    for depth in range(len(here), -1, -1):
-        visible = _declared_in(named, around, here[:depth])
-        if not visible:
-            continue
-        ((found_id, found_outer), found), *rest = visible.items()
-        shared = any(t.id == found_id and outer != found_outer for t, outer in named)
-        # Two levels deep, two types can share one id and its one node.
-        return "handled", None if rest or shared else found
-    declarations = {(t.id, outer) for t, outer in named}
-    return ("elsewhere" if len(declarations) > 1 else "flat"), None
-
-
-def _declared_in(
-    named: list[tuple[Symbol, tuple[str, ...]]],
-    around: list[tuple[Symbol, tuple[str, ...], frozenset[str]]],
-    chain: tuple[str, ...],
-) -> dict[tuple[str, tuple[str, ...]], Symbol]:
-    """The *named* declarations scope *chain* holds, else those its own base classes hold.
-
-    A type's own members hide what it inherits. Keyed by ``(id, scope)``, so
-    ``partial`` fragments of one type count once.
-    """
-    own = {(t.id, outer): t for t, outer in named if outer == chain}
-    if own:
-        return own
-    bases = next((b for t, o, b in around if o + _scope_segments(t) == chain), ())
-    return {(t.id, outer): t for t, outer in named if outer and outer[-1].split("`")[0] in bases}
-
-
 class LanguageStrategiesMixin:
     """Language-specific strategies and the lazy workspace indexes they read."""
 
     def _init_workspace_indexes(self, repo_path: str | None, jvm_index: Any = None) -> None:
+        self._engines: dict[str, CallEngine] = {}  # by builder name, made on first use
+
         # Rust cross-crate resolution
         self._repo_path = repo_path
         self._rust_crate_src: dict[str, str] | None = None  # lazy
@@ -506,9 +404,6 @@ class LanguageStrategiesMixin:
 
         # {Dart class id: the named constructors its body declares}
         self._dart_constructors: dict[str, frozenset[str]] = {}
-
-        # {C# file: (types and namespace blocks with their scopes, types by name)}
-        self._csharp_type_nesting: dict[str, Any] = {}
 
         # JVM same-package resolution: the JvmWorkspaceIndex the build's warmup
         # made over these files, else one built here on first use.
@@ -535,13 +430,6 @@ class LanguageStrategiesMixin:
         self._tcl_procs: dict[tuple[str | None, str], list[tuple[str, str]]] | None = None
         self._tcl_sourced: dict[str, frozenset[str]] = {}
         self._tcl_source_index: TclSourceIndex | None = None
-
-        # {C# file: {top-level type name: namespace}}, read off its source, and
-        # {C# file: where a bare type name in it is looked up}.
-        self._csharp_type_namespaces: dict[str, dict[str, str]] = {}
-        self._csharp_lookups: dict[
-            str, tuple[frozenset[str], tuple[tuple[frozenset[str], str, float], ...]]
-        ] = {}
 
         # Independent builds in the repo (lazy BuildRoots), and the build roots
         # each file's imports land in.
@@ -608,6 +496,15 @@ class LanguageStrategiesMixin:
         parsed = self._parsed_files.get(file_path)
         language = parsed.file_info.language if parsed else ""
         return _LANGUAGE_CALL_STRATEGIES.get(language, _NO_LANGUAGE_STRATEGIES)
+
+    def _engine_for(self, file_path: str) -> CallEngine | None:
+        """The engine answering this file's calls; None for a language of the tiers."""
+        name = self._strategies_for(file_path).engine
+        if name is None:
+            return None
+        if name not in self._engines:
+            self._engines[name] = getattr(self, name)()
+        return self._engines[name]
 
     def _get_perl_index(self) -> PerlPackageIndex:
         """Lazily read every Perl file's packages and parents, as the analysed revision has them."""
@@ -1594,7 +1491,7 @@ class LanguageStrategiesMixin:
             return None
         type_id = self._java_written_type(file_path, caller_id, receiver)
         if type_id is None:
-            return self._resolve_one(file_path, replace(call, receiver_name=None))
+            return self._free_call_tiers(file_path, replace(call, receiver_name=None), caller_id)
         found = self._java_member_target(file_path, call, caller_id, type_id)
         if found is None:
             return None
@@ -1931,314 +1828,6 @@ class LanguageStrategiesMixin:
         type_name, _, _ = self._receiver_type_and_scope(file_path, caller_id, "apex", head)
         return type_name is not None
 
-    def _resolve_csharp_constructed_type(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-    ) -> ResolvedCall | None:
-        """``new Foo(..)`` that no import tier reached: the one type of that name in scope.
-
-        C# finds a bare type name in the caller's namespace, then in each one
-        around it, then in the namespaces a ``using`` brings in: the file's
-        own, every ``global using`` in its project and the project's MSBuild
-        ``<Using>`` items. Two types at the first level holding one refuse.
-        With none visible, a name the repository declares once is taken, as
-        the global tier would were the constructor not a second symbol of
-        that name.
-        """
-        name = call.target_name
-        # A C++ construction never names a C# type, even in a repo holding both.
-        if call.receiver_name or name not in self._csharp_type_names:
-            return None
-        if self._language_of(file_path) in ("c", "cpp"):
-            return None
-        arity = self._constructed_arity(file_path, call)
-        found = None if arity is None else self._csharp_type_in_scope(file_path, name, arity)
-        if found is None:
-            return None
-        type_id, origin, confidence = found
-        return self._csharp_type_call(type_id, caller_id, call, origin, confidence)
-
-    def _csharp_constructed_type_is_ambiguous(self, file_path: str, call: CallSite) -> bool:
-        """Whether ``new Name<T>(..)`` sees multiple types at its first lookup level."""
-        name = call.target_name
-        if call.receiver_name or name not in self._csharp_type_names:
-            return False
-        arity = self._constructed_arity(file_path, call)
-        if arity is None:
-            return False
-        aliases, levels = self._csharp_lookup(file_path)
-        if name in aliases:
-            return False
-        types = [
-            (namespace, type_id)
-            for namespace, type_id, type_arity in self._csharp_constructible_types(name)
-            if type_arity == arity
-        ]
-        for level, _origin, _confidence in levels:
-            visible = [type_id for namespace, type_id in types if namespace in level]
-            if visible:
-                return len(visible) > 1
-        return False
-
-    def _csharp_same_file_construction(
-        self, file_path: str, call: CallSite, caller_id: str
-    ) -> tuple[bool, ResolvedCall | None] | None:
-        """The same-file tier's ``(handled, edge)`` for a C# ``new Name``, None for the flat table."""
-        verdict, hit = self._csharp_type_in_file_scope(file_path, call, caller_id)
-        if verdict == "flat":
-            return None
-        if verdict == "elsewhere":
-            # Only the namespace and ``using`` tier: it reads top-level types,
-            # where a later name tier would take one of this file's nested ones.
-            # It keys a file's types by name, so it cannot pick between this
-            # file's own declarations of the name either.
-            hit = self._resolve_csharp_constructed_type(file_path, call, caller_id)
-            if hit is not None and self._symbol_paths_by_id.get(hit.callee_id) == file_path:
-                hit = None
-        return True, hit
-
-    def _csharp_type_in_file_scope(
-        self, file_path: str, call: CallSite, caller_id: str
-    ) -> tuple[str, ResolvedCall | None]:
-        """``new Name(..)`` read against the types this file declares, as ``(verdict, edge)``.
-
-        The verdict is ``"handled"`` for an edge or a refusal, ``"elsewhere"``
-        when no type this file declares in scope is meant (the namespace and
-        ``using`` tier may still find a top-level one), and ``"flat"`` for the
-        file's own name table.
-
-        C# looks a bare type name up in the type around the site, then in the
-        types it inherits from, then outward through each type and namespace
-        around it. The scopes come from line spans, not ids: a nested type's
-        id keeps one parent segment, so the 30 ``DatabaseInitializer``
-        classes of one test file share a name and their members one id. The
-        first scope declaring *Name* answers; two declarations there refuse,
-        as does one whose id a declaration in another scope holds too
-        (``A.B.C`` beside ``D.B.C``). With none in scope, two or more
-        declarations elsewhere in the file are not taken and only the
-        namespace tier looks further, and a lone one is left to the flat
-        table, as a type nested in a base class another file declares may
-        be. Ceilings: a base
-        class declared in another file is not searched for nested types, and
-        the scopes are line spans, so two types on one line share a scope.
-        """
-        if call.receiver_name or call.scope_name:
-            return "flat", None
-        scopes, by_name, _ = self._csharp_scopes(file_path)
-        candidates = by_name.get(call.target_name)
-        if not candidates:
-            return "flat", None
-        arity = self._constructed_arity(file_path, call)
-        named = [
-            (t, outer)
-            for t, outer, _ in candidates
-            if arity is None or (t.type_parameter_count or 0) == arity
-        ]
-        if not named:
-            # The file declares the name, but none with the arity written here.
-            return "elsewhere", None
-        around = [e for e in scopes if e[0].start_line <= call.line <= e[0].end_line]
-        verdict, found = _scope_lookup(named, around)
-        if found is None:
-            return verdict, None
-        return verdict, self._csharp_scoped_type_call(file_path, found, caller_id, call)
-
-    def _csharp_scopes(
-        self, file_path: str
-    ) -> tuple[
-        list[tuple[Symbol, tuple[str, ...], frozenset[str]]],
-        dict[str, list[tuple[Symbol, tuple[str, ...], frozenset[str]]]],
-        dict[str, list[Symbol]],
-    ]:
-        """*file_path*'s scopes in source order, its types by name, its members by overload id.
-
-        A scope is a type or namespace block, with the scope segments around
-        it and the bare names of the types it inherits from.
-        """
-        found = self._csharp_type_nesting.get(file_path)
-        if found is not None:
-            return found
-        parsed = self._parsed_files.get(file_path)
-        symbols = parsed.symbols if parsed else ()
-        scopes = _nested_scopes(symbols, parsed.heritage if parsed else ())
-        by_name: dict[str, list[tuple[Symbol, tuple[str, ...], frozenset[str]]]] = defaultdict(list)
-        for entry in scopes:
-            if entry[0].kind in _TYPE_KINDS:
-                by_name[entry[0].name].append(entry)
-        members: dict[str, list[Symbol]] = defaultdict(list)
-        for symbol in symbols:
-            if symbol.kind not in _TYPE_KINDS and symbol.kind != "module":
-                members[base_symbol_id(symbol.id)].append(symbol)
-        found = (scopes, dict(by_name), dict(members))
-        _store_capped(self._csharp_type_nesting, file_path, found, _BODY_TYPE_CACHE_ENTRIES)
-        return found
-
-    def _csharp_written_arity(self, file_path: str, call: CallSite) -> int | None:
-        """How many type arguments the site writes after its type name, None when unread.
-
-        Read from the name's own bytes, so a second ``new`` on the line or type
-        arguments that run onto the next line count for their own site.
-        """
-        raw = self._raw_source(file_path)
-        name = call.target_name.encode()
-        at = call.start_byte + len(name)
-        if raw[call.start_byte : at] != name:
-            return None
-        while raw[at : at + 1].isspace():
-            at += 1
-        if raw[at : at + 1] != b"<":
-            return 0
-        depth, count = 0, 1
-        for byte in raw[at:]:
-            depth += (byte in b"<([") - (byte in b">)]")
-            if depth == 0:
-                return count
-            count += byte == ord(",") and depth == 1
-        return None
-
-    def _csharp_scoped_type_call(
-        self, file_path: str, type_symbol: Symbol, caller_id: str, call: CallSite
-    ) -> ResolvedCall | None:
-        """The type tier's edge to *type_symbol*: its constructor, else the type.
-
-        Constructors of two same-named types in one file can share their
-        ``Name::Name`` id, its graph node and its overload set. The
-        constructor is kept only when every member of its set in this file is
-        declared directly in *type_symbol* (any ``partial`` fragment of it);
-        otherwise the edge stops at the type, whose id names its enclosing type.
-        """
-        hit = self._csharp_type_call(type_symbol.id, caller_id, call, "same_file", 0.95)
-        if hit is None or hit.callee_id == type_symbol.id:
-            return hit
-        if self._symbol_paths_by_id.get(hit.callee_id) != file_path:
-            return hit  # a partial fragment's constructor, in another file
-        scopes, _, members = self._csharp_scopes(file_path)
-        ctor_set = members.get(base_symbol_id(hit.callee_id), ())
-        if all(self._csharp_owner_id(scopes, member) == type_symbol.id for member in ctor_set):
-            return hit
-        if type_symbol.id == caller_id:
-            return None
-        return ResolvedCall(caller_id, type_symbol.id, 0.95, call.line, "same_file")
-
-    @staticmethod
-    def _csharp_owner_id(
-        scopes: list[tuple[Symbol, tuple[str, ...], frozenset[str]]], member: Symbol
-    ) -> str | None:
-        """The id of the innermost type whose span holds *member*."""
-        owner = None
-        for t, _, _ in scopes:  # outermost first, so the last holding it is innermost
-            if t.kind in _TYPE_KINDS and t.start_line <= member.start_line <= t.end_line:
-                owner = t.id
-        return owner
-
-    def _constructed_arity(self, file_path: str, call: CallSite) -> int | None:
-        """How many type arguments *call*'s line writes after ``new Name``, None for no ``new``.
-
-        Counted at the site's own name where its bytes are read, so a second
-        ``new`` on the line has its own count. A site records neither ``new``
-        nor its type arguments, and a bare
-        ``Foo()`` may be a local function or a ``using static`` method no
-        tier indexed.
-        """
-        lines = self._lines_of(file_path)
-        line = lines[call.line - 1] if 0 < call.line <= len(lines) else ""
-        match = re.search(rf"\bnew\s+{re.escape(call.target_name)}\b\s*", line)
-        if match is None:
-            return None
-        written = self._csharp_written_arity(file_path, call)
-        return _type_argument_count(line, match.end()) if written is None else written
-
-    def _csharp_type_in_scope(
-        self, file_path: str, name: str, arity: int
-    ) -> tuple[str, str, float] | None:
-        """``(type id, origin, confidence)`` of the one type *name* with *arity* means here."""
-        types = [
-            (ns, type_id) for ns, type_id, n in self._csharp_constructible_types(name) if n == arity
-        ]
-        aliases, levels = self._csharp_lookup(file_path)
-        if not types or name in aliases:  # ``using Foo = X.Bar;`` shadows every type Foo
-            return None
-        for level, origin, confidence in levels:
-            visible = [type_id for namespace, type_id in types if namespace in level]
-            if visible:
-                return (visible[0], origin, confidence) if len(visible) == 1 else None
-        if len(types) > 1 or name in _BCL_COMMON_TYPES:
-            return None
-        return types[0][1], "global_unique", 0.50
-
-    def _csharp_lookup(
-        self, file_path: str
-    ) -> tuple[frozenset[str], tuple[tuple[frozenset[str], str, float], ...]]:
-        """*file_path*'s ``using`` aliases and the levels a bare type name is looked up in."""
-        found = self._csharp_lookups.get(file_path)
-        if found is None:
-            text = self._text_of(file_path)
-            found = (
-                frozenset(m.group(1) for m in _USING_ALIAS_RE.finditer(text)),
-                _csharp_lookup_levels(
-                    text, self._csharp_project_usings.get(file_path, frozenset())
-                ),
-            )
-            self._csharp_lookups[file_path] = found
-        return found
-
-    def _csharp_constructible_types(self, name: str) -> list[tuple[str, str, int]]:
-        """``(namespace, type id, arity)`` for each top-level C# class or struct named *name*.
-
-        The fragments of one ``partial`` type count once, under the first;
-        ``Box`` and ``Box<T>`` are two types.
-        """
-        found: dict[tuple[str, tuple[str, ...], int], str] = {}
-        for sym_id in self._global_symbols.get(name, ()):
-            symbol = self._symbols_by_id[sym_id]
-            if symbol.language != "csharp" or symbol.kind not in ("class", "struct"):
-                continue
-            path = self._symbol_paths_by_id[sym_id]
-            namespace = self._csharp_top_level_types(path).get(name)
-            if namespace is None:  # nested: visible by bare name only inside its outer type
-                continue
-            fragments = self._partial_fragments.get((path, name)) or (path,)
-            found.setdefault((namespace, fragments, symbol.type_parameter_count or 0), sym_id)
-        return [(namespace, sym_id, arity) for (namespace, _, arity), sym_id in found.items()]
-
-    def _csharp_top_level_types(self, path: str) -> dict[str, str]:
-        """``{type name: namespace}`` for the top-level types *path* declares."""
-        types = self._csharp_type_namespaces.get(path)
-        if types is None:
-            types = {
-                decl.name: decl.namespace
-                for decl in scan_type_declarations(self._text_of(path))
-                if decl.qualified == decl.name
-            }
-            self._csharp_type_namespaces[path] = types
-        return types
-
-    def _csharp_type_call(
-        self, type_id: str, caller_id: str, call: CallSite, origin: str, confidence: float
-    ) -> ResolvedCall | None:
-        """``new T(..)``: *type_id*'s constructor, else the type.
-
-        Also the type when ``partial`` fragments each declare constructors:
-        an overload set is chosen within one file, so it could not pick
-        among them.
-        """
-        name = call.target_name
-        path = self._symbol_paths_by_id[type_id]
-        # A generic type beside a same-named plain one owns its members as ``Box`1``.
-        arity = self._symbols_by_id[type_id].type_parameter_count or 0
-        owner = f"{name}`{arity}" if arity and type_id.endswith(f"`{arity}") else name
-        ctors = [
-            ctor
-            for fragment in self._partial_fragments.get((path, name)) or (path,)
-            if (ctor := self._file_methods.get(fragment, {}).get((owner, name))) is not None
-        ]
-        target = ctors[0] if len(ctors) == 1 else type_id
-        if target == caller_id:
-            return None
-        return ResolvedCall(caller_id, target, confidence, call.line, origin)
-
     def _resolve_dart_named_constructor(
         self,
         file_path: str,
@@ -2358,6 +1947,38 @@ class LanguageStrategiesMixin:
         if receiver in self._receivers_in_scope(file_path, caller):
             return False
         return not self._call_in_lambda(file_path, call, caller)
+
+    def _imported_extension_by_receiver(
+        self, file_path: str, call: CallSite, binding: NamedBinding, published: str
+    ) -> str | None:
+        """The declaration of an imported Kotlin name this bare call has a receiver for.
+
+        ``import okio.internal.commonIndexOf`` resolves to every file of the
+        package that declares it. Each receiver's first declaration is a
+        candidate (an ``expect`` and its ``actual`` share one) and the implicit
+        ``this`` picks: None when more than one fits or none does.
+        """
+        if call.receiver_name or self._language_of(file_path) != "kotlin":
+            return published
+        by_receiver = self._declarations_by_receiver(binding, call.target_name)
+        if len(by_receiver) < 2:
+            return published
+        fits = [
+            sym_id
+            for sym_id in by_receiver.values()
+            if not self._lacks_extension_receiver(file_path, call, sym_id)
+        ]
+        return fits[0] if len(fits) == 1 else None
+
+    def _declarations_by_receiver(self, binding: NamedBinding, name: str) -> dict[str | None, str]:
+        """Each receiver's first declaration of *name* among the files *binding* resolved to."""
+        by_receiver: dict[str | None, str] = {}
+        for path in binding.candidate_files:
+            sym_id = self._imported_symbol(replace(binding, source_file=path), name)
+            if sym_id is None or (symbol := self._symbols_by_id.get(sym_id)) is None:
+                continue
+            by_receiver.setdefault(self._kotlin_receiver(symbol), sym_id)
+        return by_receiver
 
     def _extension_receiver(self, callee_id: str) -> str | None:
         """The repo class a Kotlin extension needs as ``this``.

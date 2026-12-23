@@ -67,7 +67,8 @@ def repo_level_page_rekey_statements(
         )
         statements.append(
             (
-                "UPDATE wiki_page_versions SET page_id = :new_id WHERE page_id = :old_id",
+                "UPDATE wiki_page_versions SET page_id = :new_id "
+                "WHERE repository_id = :repo_id AND page_id = :old_id",
                 params,
             )
         )

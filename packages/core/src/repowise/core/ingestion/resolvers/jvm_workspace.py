@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from repowise.core.fs_walk import glob_via
+from repowise.core.ingestion.source_mask import drop_jvm_comments
 from repowise.core.ingestion.source_text import decode_source
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
@@ -38,11 +39,15 @@ _PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
 # literal word "class" as the type name. ``trait`` and the ``case`` /
 # ``implicit`` modifiers cover Scala's type declarations, ``expect`` and
 # ``actual`` Kotlin Multiplatform's, whose ``actual`` is often a ``typealias``.
+# An annotation may stand before or between the modifiers. ``static`` is left out: it
+# marks a nested type.
+_ANNOTATION = r'@[\w.:]+(?:\((?:[^()"]|"(?:\\.|[^"\\])*"|\([^()]*\))*\))?\s+'
 _TOP_LEVEL_TYPE_RE = re.compile(
-    r"^\s*(?:public\s+|private\s+|protected\s+|internal\s+|abstract\s+|final\s+"
-    r"|sealed\s+|open\s+|data\s+|value\s+|inline\s+|case\s+|implicit\s+|expect\s+|actual\s+)*"
-    r"(?:annotation\s+class|enum\s+class|class|interface|trait|enum|object|record|annotation"
-    r"|typealias)\s+(\w+)",
+    rf"^\s*(?:{_ANNOTATION}|(?:public|private|protected)(?:\[\w+\])?\s+|internal\s+|abstract\s+"
+    r"|final\s+|strictfp\s+|sealed\s+|non-sealed\s+|open\s+|data\s+|value\s+|inline\s+"
+    r"|case\s+|implicit\s+|expect\s+|actual\s+)*"
+    r"(?:annotation\s+class|enum\s+class|fun\s+interface|@interface|class|interface|trait|enum"
+    r"|object|record|annotation|typealias)\s+(\w+)",
     re.MULTILINE,
 )
 _JVM_EXTENSIONS = frozenset({".java", ".kt", ".scala"})
@@ -254,7 +259,7 @@ class JvmWorkspaceIndex:
     def type_id_in_package(self, package: str, *path: str) -> str:
         """The symbol id of the type *path* (``"Outer", "In"``) of *package*, ``""``
         unless one file declares its top-level type. Ceiling: a type or a ``package``
-        line in a comment or a text block reads as a declaration."""
+        line in a text block reads as a declaration."""
         files = self.files_for_fqn(f"{package}.{path[0]}")
         return make_symbol_id(files[0], *path) if len(files) == 1 else ""
 
@@ -323,6 +328,7 @@ def _scan_jvm_text(abs_path: str, text: str) -> tuple[str, tuple[str, ...]]:
     files, its non-private top-level ``fun`` / ``val`` / ``var`` names too —
     both are importable by ``package.name``. Cheap line scan — no AST.
     """
+    text = drop_jvm_comments(text)
     if abs_path.endswith(".scala"):
         package = _scala_package(text)
     else:

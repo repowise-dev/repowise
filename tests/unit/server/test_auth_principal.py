@@ -787,7 +787,7 @@ async def test_page_path_versions_and_notes_outside_scope_are_404(
     )
     assert scoped_patch.status_code == 404
     async with session_factory() as session:
-        page = await crud.get_page(session, "file_page:b.py")
+        page = await crud.get_page(session, beta, "file_page:b.py")
         assert page is not None
         assert page.human_notes is None
     assert (

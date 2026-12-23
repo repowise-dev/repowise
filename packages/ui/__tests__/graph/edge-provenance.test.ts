@@ -63,6 +63,7 @@ const ALL_ORIGINS: ResolutionOrigin[] = [
   "return_type_global",
   "self_inherited",
   "enclosing_inherited",
+  "type_engine",
 ];
 
 const ALL_TERMINATIONS: FlowTermination[] = [

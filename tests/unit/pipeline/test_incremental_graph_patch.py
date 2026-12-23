@@ -468,7 +468,7 @@ def test_a_top_level_read_of_a_module_form_import_matches_full_build(tmp_path: P
     _assert_equals_full(tree, patched, tmp_path / "module-form-oracle")
 
 
-def test_go_package_clause_change_falls_back(
+def test_go_package_clause_change_reaches_its_importers(
     tmp_path: Path,
 ) -> None:
     tree = tmp_path / "repo"
@@ -490,8 +490,8 @@ def test_go_package_clause_change_falls_back(
 
     patched = _patched(tree, _seed_rows(first))
 
-    assert not patched.patch_plan.eligible
-    assert "dependency surface" in (patched.patch_plan.reason or "")
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert patched.patch_plan.scope == ("service/service.go", "util/util.go")
     _assert_equals_full(tree, patched, tmp_path)
 
 
@@ -1427,6 +1427,77 @@ def test_a_patch_that_re_resolves_no_file_builds_no_call_resolver(
     _assert_equals_full(tree, patched, tmp_path / "cpp-oracle")
 
 
+def _updated(
+    tree: Path, seed: dict[str, list], changed: set[str], added: frozenset[str] = frozenset()
+) -> Any:
+    """The graph of an update whose diff reports *changed*, *added* among them."""
+    return build_repo_graph(
+        tree,
+        [],
+        collect_sources=True,
+        seed_edges=seed,
+        patch_requested=True,
+        changed_paths=changed,
+        presence_changed=set(added),
+    )[2]
+
+
+def test_an_edit_an_earlier_update_indexed_keeps_the_patch(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
+) -> None:
+    """The diff is against a commit, so it reports an uncommitted edit until its commit is synced."""
+    tree, seed = cpp_indexed
+    _replace("src/widget.cpp", "size() * 2", "helper(size())")(tree)
+    first = _updated(tree, seed, {"src/widget.cpp"})
+    assert first.patch_plan.scope == ("src/widget.cpp",), first.patch_plan.reason
+
+    _replace("src/plugin.cpp", "acme::helper(2)", "acme::helper(3) + SQUARE(2)")(tree)
+    both = {"src/widget.cpp", "src/plugin.cpp"}
+    second = _updated(tree, _seed_rows(first), both)
+    assert second.patch_plan.eligible, second.patch_plan.reason
+    assert second.patch_plan.scope == ("src/plugin.cpp",)
+    _assert_equals_full(tree, second, tmp_path / "second-edit")
+
+    # The commit of both edits: nothing left to resolve.
+    third = _updated(tree, _seed_rows(second), both)
+    assert third.patch_plan.eligible, third.patch_plan.reason
+    assert third.patch_plan.scope == ()
+    _assert_equals_full(tree, third, tmp_path / "commit")
+
+
+def test_an_untracked_file_an_earlier_update_indexed_keeps_the_patch(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
+) -> None:
+    tree, seed = cpp_indexed
+    extra = "src/extra.cpp"
+    _write(tree, {extra: '#include "widget.h"\nint extra() { return acme::helper(4); }\n'})
+    first = _updated(tree, seed, {extra}, added=frozenset({extra}))
+
+    _replace("src/plugin.cpp", "acme::helper(2)", "acme::helper(3)")(tree)
+    second = _updated(
+        tree, _seed_rows(first), {extra, "src/plugin.cpp"}, added=frozenset({extra})
+    )
+
+    assert second.patch_plan.eligible, second.patch_plan.reason
+    assert second.patch_plan.scope == ("src/plugin.cpp",)
+    _assert_equals_full(tree, second, tmp_path / "untracked")
+
+
+def test_a_parse_the_snapshot_never_saw_still_rebuilds(
+    cpp_indexed: tuple[Path, dict[str, list]], tmp_path: Path
+) -> None:
+    """A build that saved only its parse leaves the edit cached but missing from the seed."""
+    tree, seed = cpp_indexed
+    _replace("src/widget.cpp", "size() * 2", "helper(size())")(tree)
+    build_repo_graph(tree, [], collect_sources=True)
+
+    rebuilt = _updated(tree, seed, {"src/widget.cpp"})
+
+    assert not rebuilt.patch_plan.eligible
+    assert "do not match the parse cache" in (rebuilt.patch_plan.reason or "")
+    _assert_equals_full(tree, rebuilt, tmp_path / "parse-ahead")
+
+
 def _refreshed_empty_patch(tree: Path, seed: dict[str, list], **seed_args: Any) -> Any:
     """A builder seeded from *seed* that re-resolves no file and re-runs the whole-graph passes."""
     from repowise.core.ingestion import ASTParser, FileTraverser
@@ -2348,3 +2419,67 @@ def test_java_type_names_follow_an_edit_elsewhere(
     stored.update(patched.external_call_sites)
     assert stored == full
     assert lost not in {s.module for s in full.get(file, ())}
+
+
+_PY_RETURNS = {
+    "pkg/__init__.py": "",
+    "pkg/red.py": "def paint():\n    return 1\n",
+    "pkg/blue.py": "def paint():\n    return 2\n",
+    "pkg/make.py": (
+        "class Shape:\n"
+        "    @classmethod\n"
+        "    def create(cls):\n"
+        "        return cls()\n\n"
+        "    def draw(self):\n"
+        "        return 1\n\n\n"
+        "class Tile(Shape):\n"
+        "    @classmethod\n"
+        "    def create(cls):\n"
+        "        return 0\n\n"
+        "    def draw(self):\n"
+        "        return 2\n\n\n"
+        "def load():\n"
+        "    from pkg import red as found\n\n"
+        "    return found\n"
+    ),
+    "use.py": (
+        "from pkg.make import Shape, Tile, load\n\n\n"
+        "def shape():\n    made = Shape.create()\n    made.draw()\n\n\n"
+        "def tile():\n    made = Tile.create()\n    made.draw()\n\n\n"
+        "def paint_all():\n    load().paint()\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["edit", "undo"])
+@pytest.mark.parametrize(
+    "swaps",
+    [
+        (("return cls()", "return None"),),
+        (("return cls()", "cls = object\n        return cls()"),),
+        (("return cls()", "return 1"), ("return 0", "return cls()")),
+        (("import red as", "import blue as"),),
+        (("return found", "return None"),),
+        (("return found", "found = 3\n    return found"),),
+        (("def load():", "found = 3\n\n\ndef load():"),),
+    ],
+    ids=["cls", "cls_rebound", "cls_moved", "module", "module_gone", "rebound", "rebound_above"],
+)
+def test_a_python_body_that_types_another_files_call_re_resolves_it(
+    tmp_path: Path, swaps: tuple[tuple[str, str], ...], back: bool
+) -> None:
+    made = _PY_RETURNS["pkg/make.py"]
+    changed = made
+    for old, new in swaps:
+        changed = changed.replace(old, new)
+    before, after = (changed, made)[:: 1 if back else -1]
+    tree = tmp_path / "tree"
+    _write(tree, {**_PY_RETURNS, "pkg/make.py": before})
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    was = _edges(_full(tree, tmp_path / "before"))
+    _write(tree, {"pkg/make.py": after})
+
+    patched = _patched(tree, seed)
+
+    _assert_equals_full(tree, patched, tmp_path)
+    assert _edges(patched) != was

@@ -253,6 +253,41 @@ class TestPythonRefusals:
         body = "def run():\n    thing = Crawler()\n    thing = SpiderLoader()"
         assert declared_types(body, "python") == {"thing": None}
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "def run(s: Shape):\n    if s:\n        s.name = 1\n    s.draw()",
+            "def run(s: Shape):\n    if s: s.name = 1\n    s.draw()",
+            "def run(s: Shape):\n    with s:\n        s.name = 1",
+            "def run(self, s: Shape):\n    for a in s:\n        self.x = a",
+            "def run(s: Shape, xs):\n    xs.sort(key=lambda s: s.name)",
+            "def run(s: Shape, xs):\n    xs.sort(key=lambda a, s: s.name)",
+            "def run(s: Shape, conf):\n    return {s: conf.value, 1: 2}",
+            "def run(s: Shape, conf):\n    return {\n        s: conf.value,\n    }",
+            'def run(s: Shape):\n    return {s: "Name", 1: 2}',
+            "def run(s: Shape, xs):\n    return xs[s:xs.end]",
+            "def run(s: Shape, xs):\n    return xs[\n        s:xs.end\n    ]",
+            "def run(s: Shape, key=lambda s: s.name):\n    s.draw()",
+            "def run(s: Shape, xs=TABLE[s:conf.end]):\n    s.draw()",
+        ],
+    )
+    def test_a_colon_that_annotates_nothing_leaves_the_parameters_type(self, body: str) -> None:
+        assert declared_types(body, "python")["s"] == "Shape"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "def run(s: shapes.Shape):\n    s.draw()",
+            "async def run(\n    a=(1, \")\"),\n    *,\n    s: shapes.Shape = None,\n):\n    s.draw()",
+            "def run(key=lambda a: a.b, s: shapes.Shape = None):\n    s.draw()",
+            "def run[T](s: shapes.Shape) -> T:\n    s.draw()",
+            "def run():\n    s: shapes.Shape = make()\n    s.draw()",
+            "x = broken(\n\ndef run(s: shapes.Shape):\n    s.draw()",
+        ],
+    )
+    def test_a_dotted_annotation_is_read_where_one_can_stand(self, body: str) -> None:
+        assert declared_types(body, "python")["s"] == "shapes.Shape"
+
     def test_python_never_reaches_class_scope(self) -> None:
         """A Python field is written ``self.foo``, so no bare receiver names one.
 
@@ -988,6 +1023,7 @@ class TestKotlinSwiftDartCallAssignments:
             ("swift", "let r = make()\n    as! Other"),
             ("dart", "final r = make()\n    .other();"),
             ("dart", "final r = make()\n    ..other();"),
+            ("java", "var r = make()\n    .other();"),
         ],
     )
     def test_a_call_continued_on_the_next_line_is_refused(

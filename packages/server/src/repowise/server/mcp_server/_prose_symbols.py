@@ -445,7 +445,8 @@ async def symbol_backed_pages(
         return []
 
     async with get_session(ctx.session_factory) as session:
-        by_path = await _file_pages(session, paths)
+        repository = await _get_repo(session)
+        by_path = await _file_pages(session, repository.id, paths)
     # Without ``pageless`` a file with no page is dropped: the caller only
     # ranks pages.
     out = [
@@ -458,10 +459,11 @@ async def symbol_backed_pages(
     return out
 
 
-async def _file_pages(session, paths: list[str]) -> dict[str, dict]:
+async def _file_pages(session, repo_id: str, paths: list[str]) -> dict[str, dict]:
     """The live file page of each of *paths* that has one, by path."""
     res = await session.execute(
         select(Page.id, Page.target_path, Page.title, Page.summary, Page.page_type).where(
+            Page.repository_id == repo_id,
             # The primary key (``file_page:<path>``) finds the rows without a
             # scan of every page, which ``target_path`` alone would cost.
             Page.id.in_([f"file_page:{p}" for p in paths]),
@@ -565,7 +567,7 @@ async def filename_backed_pages(
             return []
         ranked = sorted(hits, key=lambda i: (-hits[i], index.sizes[i], index.paths[i]))[:max_files]
         ranked_paths = [index.paths[i] for i in ranked]
-        by_path = await _file_pages(session, ranked_paths)
+        by_path = await _file_pages(session, repository.id, ranked_paths)
         deleted = await deleted_file_paths(session, repository.id, ranked_paths)
     rows = []
     for i in ranked:

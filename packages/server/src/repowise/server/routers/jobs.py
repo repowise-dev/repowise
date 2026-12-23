@@ -17,6 +17,8 @@ from repowise.server.auth import checks_repo_access, get_authenticator
 from repowise.server.deps import (
     _header_scheme,
     auth_is_open,
+    may_reach_object_repo,
+    reachable_repo_ids,
     resolve_session_factory,
     verify_api_key,
 )
@@ -87,6 +89,16 @@ async def _find_job_factory(app_state, job_id: str):
     return None, None
 
 
+async def _reachable_job(request: Request, job_id: str):
+    """``(factory, job)`` for a job in a repo the caller may reach, else a 404."""
+    factory, job = await _find_job_factory(request.app.state, job_id)
+    if job is not None:
+        async with get_session(factory) as session:
+            if await may_reach_object_repo(request, session, job.repository_id):
+                return factory, job
+    raise HTTPException(status_code=404, detail="Job not found")
+
+
 def _created_sort_key(job: GenerationJob) -> datetime:
     """Timezone-safe sort key for ``created_at`` across merged repo databases."""
     dt = job.created_at
@@ -104,11 +116,14 @@ async def list_jobs(
     offset: int = Query(0, ge=0),
 ) -> list[JobResponse]:
     """List generation jobs, optionally filtered by repository or status."""
+    reachable = None if repo_id else await reachable_repo_ids(request)
 
     async def _query_jobs(factory) -> list[GenerationJob]:
         q = select(GenerationJob)
         if repo_id:
             q = q.where(GenerationJob.repository_id == repo_id)
+        if reachable is not None:
+            q = q.where(GenerationJob.repository_id.in_(reachable))
         if status:
             q = q.where(GenerationJob.status == status)
         q = q.order_by(GenerationJob.created_at.desc()).limit(limit + offset)
@@ -146,9 +161,7 @@ async def list_jobs(
 @router.get("/{job_id}", response_model=JobResponse, dependencies=[Depends(verify_api_key)])
 async def get_job(job_id: str, request: Request) -> JobResponse:
     """Get a single generation job by ID."""
-    _, job = await _find_job_factory(request.app.state, job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+    _, job = await _reachable_job(request, job_id)
     return JobResponse.from_orm(job)
 
 
@@ -164,9 +177,7 @@ async def cancel_job(job_id: str, request: Request) -> JobResponse:
     background task never started.
     """
     app_state = request.app.state
-    factory, job = await _find_job_factory(app_state, job_id)
-    if job is None or factory is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+    factory, job = await _reachable_job(request, job_id)
     if job.status not in ("pending", "running"):
         raise HTTPException(
             status_code=409,

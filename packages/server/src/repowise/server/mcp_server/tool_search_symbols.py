@@ -477,6 +477,7 @@ async def search_symbols_single(
                 kind=row.kind,
                 path=row.file_path,
                 language=row.language,
+                parent_name=row.parent_name,
                 centrality=(file_node.pagerank or 0.0) if file_node is not None else 0.0,
                 by_origin=demoted >= _ALL_DEMOTED,
             ),
