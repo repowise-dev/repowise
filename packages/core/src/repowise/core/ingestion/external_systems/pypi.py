@@ -14,6 +14,7 @@ or path dependency) are skipped — they are containers, not external systems.
 
 from __future__ import annotations
 
+import codecs
 import re
 from pathlib import Path
 
@@ -142,7 +143,10 @@ def _parse_requirements(
     manifest_path: Path, repo_root: Path, *, is_dev: bool
 ) -> list[ExternalSystemRecord]:
     try:
-        text = manifest_path.read_text(encoding="utf-8")
+        data = manifest_path.read_bytes()
+        # Windows PowerShell 5.1's ``>`` writes UTF-16; pip goes by the BOM too.
+        utf16 = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+        text = data.decode("utf-16" if utf16 else "utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return []
     declared_in = manifest_path.relative_to(repo_root).as_posix()
