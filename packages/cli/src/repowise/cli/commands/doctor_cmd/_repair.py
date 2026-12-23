@@ -14,19 +14,17 @@ async def _repair_fts(engine, sf, repository_id: str, drift: StoreDrift) -> int:
     from repowise.core.persistence import FullTextSearch, get_session
     from repowise.core.persistence.crud import get_pages
 
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repository_id)
     try:
         await fts.ensure_index()
     except Exception as exc:
         # The schema upgrade is not what was asked for, and it must not take
         # the repair down with it: it once refused on a drifted store with an
-        # error telling the user to run this very command (issue #1309). Both
-        # repairs below work on either column set, so say so and carry on.
+        # error telling the user to run this very command (issue #1309). The
+        # drift was read by repository, so the columns the repairs need exist.
         console.print(f"  [yellow]Full-text index upgrade skipped: {exc}[/yellow]")
     repaired = 0
-    # Orphans first, deliberately. Deleting one needs only its page_id, so it
-    # works on any column set this class has ever written; re-indexing writes
-    # every column and would raise there, taking the runnable repair with it.
+    # Orphans first: deleting needs two columns, re-indexing writes all of them.
     if drift.orphaned_fts:
         # One transaction for the lot: per-id deletes cost a write lock each.
         await fts.delete_many(list(drift.orphaned_fts))

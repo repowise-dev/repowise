@@ -370,7 +370,7 @@ class TestVersionHistory:
 class TestFullTextSearch:
     @pytest.fixture(scope="class")
     async def fts(self, persisted):
-        fts = FullTextSearch(persisted["engine"])
+        fts = FullTextSearch(persisted["engine"], repository_id=persisted["repo_id"])
         await fts.ensure_index()
 
         # Index all stored pages into FTS

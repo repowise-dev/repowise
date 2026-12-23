@@ -92,6 +92,7 @@ class _Harness:
         self.progress = SimpleNamespace(
             on_phase_done=lambda phase: self.events.append(("done", phase))
         )
+        self.fts.for_repository = lambda repository_id: self.fts
         monkeypatch.setattr(persistence, "_RETRY_BACKOFF_S", (0,))
         monkeypatch.setattr(
             persistence,

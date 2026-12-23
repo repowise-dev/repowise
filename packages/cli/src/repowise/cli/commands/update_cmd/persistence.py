@@ -529,7 +529,8 @@ async def _has_full_text_rows(repo_path: Any) -> bool | None:
         if engine.dialect.name == "sqlite" and await page_fts_state(engine) != PageFtsState.PRESENT:
             return None
         sql = (
-            "SELECT 1 FROM page_fts f JOIN wiki_pages p ON p.id = f.page_id "
+            "SELECT 1 FROM page_fts f "
+            "JOIN wiki_pages p ON p.id = f.page_id AND p.repository_id = f.repository_id "
             "WHERE p.repository_id = :repo_id AND p.freshness_status != 'tombstone' LIMIT 1"
             if engine.dialect.name == "sqlite"
             else "SELECT 1 FROM wiki_pages "
