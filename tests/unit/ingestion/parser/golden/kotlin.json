@@ -883,7 +883,7 @@
       "Cohesive",
       "Splintered"
     ],
-    "module_name": "ClassesKt",
+    "module_name": null,
     "export_aliases": {},
     "calls": [],
     "heritage": [],

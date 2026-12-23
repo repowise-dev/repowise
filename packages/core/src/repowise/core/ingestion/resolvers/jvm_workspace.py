@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from repowise.core.fs_walk import glob_via
-from repowise.core.ingestion.lang_helpers.jvm_header import jvm_package, kotlin_file_class
+from repowise.core.ingestion.lang_helpers.jvm_header import jvm_package, kotlin_top_level_names
 from repowise.core.ingestion.source_mask import drop_jvm_comments
 from repowise.core.ingestion.source_text import decode_source
 from repowise.core.ingestion.symbol_identity import make_symbol_id
@@ -51,58 +51,6 @@ _TOP_LEVEL_TYPE_RE = re.compile(
     re.MULTILINE,
 )
 _JVM_EXTENSIONS = frozenset({".java", ".kt", ".scala"})
-
-# Kotlin top-level callables (``fun`` / ``val`` / ``var`` / ``const val``),
-# including extension forms. A Kotlin import can name one directly
-# (``import com.acme.util.shout``), and the declaring file rarely shares the
-# name (``StringUtils.kt``), so the type scan above never sees it.
-#
-# "Top level" is approximated by column 0: the match is anchored at the start
-# of the line with no leading indentation, which excludes members of a class
-# body and local declarations. It is a line scan, not a parse, so a column-0
-# declaration inside a raw string or an unindented class body is a (rare)
-# false positive.
-_KT_TOP_LEVEL_CALLABLE_RE = re.compile(
-    r"^(?P<mods>(?:(?:@\w+(?:\([^)\n]*\))?|public|internal|private|protected"
-    r"|inline|infix|operator|tailrec|suspend|external|expect|actual|const"
-    r"|lateinit|override|open|final|abstract)[ \t]+)*)"
-    r"(?P<kw>fun|val|var)[ \t]+(?P<rest>[^\n]*)",
-    re.MULTILINE,
-)
-_KT_GENERIC_RE = re.compile(r"<[^<>]*>")
-_KT_TRAILING_IDENT_RE = re.compile(r"(\w+)\s*$")
-_KT_KEYWORD_ONLY_RE = re.compile(r"^(?:interface)\b")
-
-
-def _kotlin_top_level_callables(text: str) -> tuple[str, ...]:
-    """Names of non-private top-level ``fun`` / ``val`` / ``var`` in Kotlin text.
-
-    Extension declarations yield the member name, not the receiver:
-    ``fun <T : Any> Mono<T>.captureMetrics(`` -> ``captureMetrics`` and
-    ``val String.shout: String`` -> ``shout``. ``private`` declarations are
-    file-local and cannot be imported, so they are skipped.
-    """
-    names: list[str] = []
-    for m in _KT_TOP_LEVEL_CALLABLE_RE.finditer(text):
-        if re.search(r"\bprivate\b", m.group("mods")):
-            continue
-        rest = m.group("rest")
-        if m.group("kw") == "fun" and _KT_KEYWORD_ONLY_RE.match(rest):
-            continue  # ``fun interface Foo`` declares a type, not a function
-        # Drop generic argument lists (innermost first) so ``<T : Any>`` and
-        # ``Map<String, List<Int>>`` receivers cannot hide the name.
-        prev = None
-        while prev != rest:
-            prev = rest
-            rest = _KT_GENERIC_RE.sub("", rest)
-        if m.group("kw") == "fun":
-            head = rest.split("(", 1)[0]
-        else:
-            head = re.split(r":|=|\bby\b", rest, maxsplit=1)[0]
-        ident = _KT_TRAILING_IDENT_RE.search(head)
-        if ident:
-            names.append(ident.group(1))
-    return tuple(names)
 
 # JDK / Kotlin-stdlib namespaces never resolve to repo files and produce
 # no node at all. Each prefix carries its trailing dot so matching stays
@@ -333,9 +281,7 @@ def _scan_jvm_text(abs_path: str, text: str) -> tuple[str, tuple[str, ...]]:
         # only when not already recorded, so ``fun Foo()`` beside
         # ``class Foo`` adds no second entry for the file.
         seen = set(names)
-        callables = _kotlin_top_level_callables(text)
-        file_class = (kotlin_file_class(abs_path, text),) if callables else ()
-        for name in callables + file_class:
+        for name in kotlin_top_level_names(abs_path, text):
             if name not in seen:
                 seen.add(name)
                 names.append(name)
