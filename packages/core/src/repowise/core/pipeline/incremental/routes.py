@@ -53,12 +53,12 @@ async def refresh_sites(
     *,
     log: LogFn | None = None,
 ) -> int | None:
-    """Re-read the repo's statement sites when this update's diff can move one
-    (see :mod:`repowise.core.workspace.statement_sites`)."""
-    from repowise.core.workspace.statement_sites import refresh_statement_sites
+    """Re-read the repo's statement sites when stored evidence reads them and
+    this update's diff can move one (see :mod:`repowise.core.workspace.statement_sites`)."""
+    from repowise.core.workspace.statement_sites import keep_statement_sites
 
     paths = [p for fd in file_diffs or [] for p in (fd.path, getattr(fd, "old_path", None)) if p]
-    written = await refresh_statement_sites(session, repo_id, repo_path, changed_paths=paths)
+    written = await keep_statement_sites(session, repo_id, repo_path, changed_paths=paths)
     if written is not None:
         (log or _noop_log)(f"Statement sites refreshed: [cyan]{written}[/cyan]")
     return written

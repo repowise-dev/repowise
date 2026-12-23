@@ -176,13 +176,17 @@ def error_reporter(name: str, ecosystem: str) -> str | None:
     return None
 
 
-#: Postgres client drivers per manifest ecosystem, as the parsers name them: a
-#: program that declares one talks to a Postgres database. Left out: ORMs and
+#: Postgres client drivers per manifest ecosystem, as the parsers name them, and
+#: Supabase and PostgREST clients, which reach one over HTTP: a program that
+#: declares one talks to a Postgres database. Left out: ORMs and
 #: query builders (SQLAlchemy, Prisma, Diesel's sqlx), which say nothing about
 #: which database until a URL names it, and no stored fact holds that URL.
 _POSTGRES_DRIVERS: dict[str, re.Pattern[str]] = {
-    "pypi": re.compile(r"psycopg2?(-binary)?|asyncpg|pg8000"),
-    "npm": re.compile(r"pg|postgres|pg-promise|@neondatabase/serverless|@vercel/postgres"),
+    "pypi": re.compile(r"psycopg2?(-binary)?|asyncpg|pg8000|supabase|postgrest"),
+    "npm": re.compile(
+        r"pg|postgres|pg-promise|@neondatabase/serverless|@vercel/postgres"
+        r"|@supabase/(supabase|postgrest)-js"
+    ),
     "go": re.compile(r"github\.com/jackc/pgx(/v\d+)?|github\.com/lib/pq|gorm\.io/driver/postgres"),
     "maven": re.compile(r"(org\.postgresql|io\.r2dbc):(r2dbc-)?postgresql"),
     "gem": re.compile(r"pg"),

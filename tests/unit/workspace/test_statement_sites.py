@@ -21,15 +21,18 @@ from repowise.core.persistence.crud import (
     stamp_sites_fingerprint,
     stored_sites_fingerprint,
 )
+from repowise.core.persistence.models import EvidenceRun
 from repowise.core.workspace.statement_sites import (
     attach_functions,
+    ensure_statement_sites,
+    keep_statement_sites,
     read_python_sites,
     read_schedule_sites,
     refresh_statement_sites,
     sites_fingerprint,
 )
 
-from ._repo_index import make_repo_index
+from ._repo_index import make_repo_index, record_indexed_files
 
 
 def _by_name(
@@ -489,6 +492,67 @@ async def test_a_failed_read_keeps_the_rows_and_retries_on_the_next_update(
         await index.close()
 
 
+def _run(repo_id: str, kind: str) -> EvidenceRun:
+    return EvidenceRun(
+        repository_id=repo_id, run_key=kind, kind=kind, format="f", source="cli",
+        workload_name="w", workload_class="production",
+    )  # fmt: skip
+
+
+async def test_an_index_reads_the_sites_only_for_a_store_with_database_evidence(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from repowise.core.workspace import statement_sites
+
+    reads: list[str] = []
+    real = statement_sites.read_statement_sites
+
+    async def counted(session, repo_id, *args, **kwargs):
+        reads.append(repo_id)
+        return await real(session, repo_id, *args, **kwargs)
+
+    monkeypatch.setattr(statement_sites, "read_statement_sites", counted)
+    repo = tmp_path / "svc"
+    repo.mkdir()
+    (repo / "db.py").write_text(_CLIENT)
+    index = await make_repo_index(repo, {})
+    session, repo_id = index.session, index.repo_id
+
+    async def names() -> set[str | None]:
+        return {s.name for s in await list_statement_sites(session, repo_id)}
+
+    try:
+        # An index, then an update, of a store with none and with another kind.
+        assert await keep_statement_sites(session, repo_id, repo) is None
+        session.add(_run(repo_id, "route_latency"))
+        assert await keep_statement_sites(session, repo_id, repo, changed_paths=["db.py"]) is None
+        assert reads == []
+
+        # The first database evidence reads them, the second does not.
+        record_indexed_files(repo, "db.py")
+        await ensure_statement_sites(session, repo_id, repo)
+        await ensure_statement_sites(session, repo_id, repo)
+        assert len(reads) == 1 and "pages" in await names()
+
+        # Still no such run stored: an edit marks the rows, and the next one to ask reads.
+        (repo / "db.py").write_text(_CLIENT.replace('"pages"', '"chunks"'))
+        await keep_statement_sites(session, repo_id, repo, changed_paths=["README.md"])
+        assert await stored_sites_fingerprint(session, repo_id) is not None
+        await keep_statement_sites(session, repo_id, repo, changed_paths=["db.py"])
+        assert len(reads) == 1
+        record_indexed_files(repo, "db.py")
+        await ensure_statement_sites(session, repo_id, repo)
+        assert len(reads) == 2 and "chunks" in await names()
+
+        # With one stored, an update reads as it goes.
+        session.add(_run(repo_id, "statement_stats"))
+        (repo / "db.py").write_text(_CLIENT)
+        assert await keep_statement_sites(session, repo_id, repo, changed_paths=["db.py"]) == 5
+        assert "pages" in await names()
+    finally:
+        await index.close()
+
+
 def _sqlite_columns(path: Path, table: str) -> dict[str, tuple[int, int]]:
     with sqlite3.connect(path) as connection:
         rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
@@ -722,6 +786,7 @@ async def test_an_up_to_date_update_rereads_sites_another_version_stored(tmp_pat
     try:
         assert await refresh_statement_sites(index.session, index.repo_id, repo) == 5
         await stamp_sites_fingerprint(index.session, index.repo_id, "older")
+        index.session.add(_run(index.repo_id, "statement_stats"))
         await index.session.commit()
     finally:
         await index.close()

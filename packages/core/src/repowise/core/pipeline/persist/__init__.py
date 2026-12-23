@@ -159,7 +159,7 @@ async def persist_routes(result: Any, session: Any, repo_id: str) -> None:
 
 
 async def persist_statement_sites(result: Any, session: Any, repo_id: str) -> None:
-    """Store the repo's statement sites (``statement_sites``) from its working tree.
+    """Keep the repo's statement sites (``statement_sites``) for a store that reads them.
 
     After symbols and analysis, like :func:`persist_routes`: each site binds
     to the stored function holding it, and the ``code_origin`` rule reads the
@@ -168,10 +168,10 @@ async def persist_statement_sites(result: Any, session: Any, repo_id: str) -> No
     repo_path = getattr(result, "repo_path", "")
     if not repo_path:
         return
-    from repowise.core.workspace.statement_sites import refresh_statement_sites
+    from repowise.core.workspace.statement_sites import keep_statement_sites
 
     try:
-        await refresh_statement_sites(session, repo_id, repo_path)
+        await keep_statement_sites(session, repo_id, repo_path)
     except Exception as exc:  # a derived table never fails an index
         logger.warning("statement_sites_not_written", error=repr(exc))
 

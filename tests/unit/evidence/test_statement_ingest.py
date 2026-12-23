@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from repowise.core.persistence.database import create_engine
 from repowise.core.persistence.models import EvidenceStatementStats
 from tests.unit.cli.test_evidence_cmd import _git_repo, _index
 from tests.unit.evidence.test_add import _ingest
+from tests.unit.workspace._repo_index import record_indexed_files
 
 _RPC = (
     'WITH pgrst_source AS (SELECT "pgrst_call".* FROM (SELECT $1 AS json_data) pgrst_payload, '
@@ -193,6 +195,26 @@ def test_statements_added_again_after_the_sites_are_read_again_join_afresh(index
     asyncio.run(reread_sites())
     third = _ingest(indexed, _statements().encode(), workload="prod db", workload_class=None)
     assert third["restamped"] is False
+
+
+def test_the_first_statements_have_the_sites_read_from_the_checkout(tmp_path: Path) -> None:
+    """No index stores the sites before evidence needs them."""
+    _git_repo(tmp_path)
+    (tmp_path / "src" / "app.py").write_text(
+        "def build():\n    client.rpc('search_repos', {'p_search': 'x'}).execute()\n"
+    )
+    _index(tmp_path)
+    record_indexed_files(tmp_path, "src/app.py")
+
+    payload = _ingest(tmp_path, _statements().encode(), workload="prod db", workload_class=None)
+    assert payload["stored"] is True
+
+    with sqlite3.connect(tmp_path / ".repowise" / "wiki.db") as db:
+        found = db.execute(
+            "SELECT symbol_id FROM evidence_statement_stats WHERE statement_fp = ?", ("1" * 16,)
+        ).fetchall()
+    db.close()
+    assert found == [("src/app.py::build",)]
 
 
 def test_a_statement_a_relationships_load_alone_sends_is_kept_for_the_relationship() -> None:

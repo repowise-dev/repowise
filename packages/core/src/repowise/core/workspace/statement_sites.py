@@ -44,8 +44,10 @@ no name, so it can make a join ambiguous but never wrong. Test, docs-example,
 vendored and build files issue no production statements and are skipped
 (``code_origin``).
 
-:func:`refresh_statement_sites` is the one entry point the CLI and the hosted
-indexer call, with their own session.
+Only database evidence reads the sites, and a read is the whole repository. So
+an index or update calls :func:`keep_statement_sites`, which reads only for a
+store that holds such evidence, and adding the first one calls
+:func:`ensure_statement_sites`.
 """
 
 from __future__ import annotations
@@ -2970,21 +2972,96 @@ def _repo_texts(repo_path: Path) -> dict[str, str]:
     return texts
 
 
+def _behind(repo_path: Path, paths: Iterable[str], hashes: dict[str, str]) -> dict[str, Any]:
+    """The bytes (None: gone) of each of *paths* that is not the file *hashes* describes."""
+    from repowise.core.ingestion.models import compute_content_hash
+
+    behind: dict[str, bytes | None] = {}
+    for path in paths:
+        try:
+            raw = (repo_path / path).read_bytes()
+        except OSError:
+            behind[path] = None
+            continue
+        if compute_content_hash(raw) != hashes.get(path):
+            behind[path] = raw
+    return behind
+
+
+def _indexed_text(raw: bytes | None, blob: bytes, wanted: str | None) -> str | None:
+    """The committed *blob* as text when it is what the index read, else None.
+
+    *wanted* is the hash of what it read. A file without one (SQL, a manifest)
+    holds no function, and must not have changed since the commit.
+    """
+    from repowise.core.ingestion.models import compute_content_hash
+
+    from .extractors.base import _decoded
+
+    text = _decoded(blob)
+    if wanted is None:
+        return text if raw is not None and _decoded(raw) == text else None
+    # A checkout may hold the committed text with Windows line endings.
+    spelled = (blob, blob.replace(b"\n", b"\r\n"))
+    return text if wanted in map(compute_content_hash, spelled) else None
+
+
+def _as_indexed(repo_path: Path, texts: dict[str, str], commit: str | None) -> set[str]:
+    """Put in *texts* each file as the last index read it; returns the files it could not.
+
+    The stored symbols and call edges hold the lines of that index. A file
+    that differs from the hash stored for it is taken from *commit*, the
+    indexed one, when that version is what the index read.
+    """
+    from repowise.core.analysis.git_cat_file import cat_file_batch
+    from repowise.core.pipeline.incremental.resolution_cache import indexed_hashes
+
+    hashes = indexed_hashes(repo_path / ".repowise")
+    if not hashes:
+        return set(texts)
+    # A file gone or no longer read for sites may have held one.
+    paths = texts.keys() | {p for p in hashes if sites_relevant([p])}
+    behind = _behind(repo_path, paths, hashes)
+    blobs = cat_file_batch(str(repo_path), [f"{commit}:./{p}" for p in behind]) if commit else None
+    committed = dict(zip(behind, (blob for _, blob in blobs or ()), strict=False))
+    lost: set[str] = set()
+    for path, raw in behind.items():
+        blob = committed.get(path)
+        text = None if blob is None else _indexed_text(raw, blob, hashes.get(path))
+        if text is None:
+            lost.add(path)
+        else:
+            texts[path] = text
+    return lost
+
+
 async def read_statement_sites(
     session: Any,
     repo_id: str,
     repo_path: Path,
     inputs: dict[str, list[str]] | None = None,
+    lost: set[str] | None = None,
 ) -> list[StatementSite]:
-    """Every statement site of the checkout at *repo_path*, functions from the stored symbols."""
+    """Every statement site of the checkout at *repo_path*, functions from the stored symbols.
+
+    With *lost*, the checkout may have moved on since the index: each file is
+    read as indexed (:func:`_as_indexed`). One that cannot be goes in *lost*,
+    and its sites name no function, as the stored lines are not its lines.
+    """
     import asyncio
 
     from sqlalchemy import select
 
     from repowise.core.evidence.ingest import load_origins
-    from repowise.core.persistence.models import GraphEdge, WikiSymbol
+    from repowise.core.persistence.models import GraphEdge, Repository, WikiSymbol
 
-    texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve())
+    root = Path(repo_path).resolve()
+    texts = await asyncio.to_thread(_repo_texts, root)
+    if lost is not None:
+        repo = await session.get(Repository, repo_id)
+        commit = getattr(repo, "head_commit", None)
+        lost |= await asyncio.to_thread(_as_indexed, root, texts, commit)
+    unread = lost or frozenset()
     origins = await load_origins(session, repo_id, texts)
     # A Java build file is ``build`` code; its dependencies still say which
     # libraries write SQL (:mod:`.java_queries`).
@@ -2995,7 +3072,8 @@ async def read_statement_sites(
         or (origins.get(p) == "build" and posixpath.basename(p) in _JAVA_MANIFESTS)
     }
     graph = graph_calls(
-        (
+        row
+        for row in (
             await session.execute(
                 select(
                     GraphEdge.source_node_id,
@@ -3009,10 +3087,12 @@ async def read_statement_sites(
                 )
             )
         ).all()
+        if row.source_node_id.split("::", 1)[0] not in unread
     )
     sites = await asyncio.to_thread(read_sites, texts, inputs, graph, origins)
     reads = [s.relationship.reads or () for s in sites if s.relationship is not None]
-    files = sorted({s.file_path for s in sites} | {path for found in reads for path, _ in found})
+    files = {s.file_path for s in sites} | {path for found in reads for path, _ in found}
+    files = sorted(files - unread)
     spans: dict[str, list[tuple[int, int, str]]] = {}
     for i in range(0, len(files), 400):
         result = await session.execute(
@@ -3042,21 +3122,69 @@ async def read_statement_sites(
     return attach_functions(sites, spans)
 
 
-async def refresh_statement_sites(
+async def keep_statement_sites(
     session: Any,
     repo_id: str,
     repo_path: Path | str,
     *,
     changed_paths: Iterable[str] | None = None,
 ) -> int | None:
+    """:func:`refresh_statement_sites` for a store whose evidence reads the sites.
+
+    Any other store gets no read: its rows are marked out of date when they may
+    be, for :func:`ensure_statement_sites` to read again. That needs the hashes
+    of the indexed files, which a run with graph patching off does not keep, so
+    such a run reads now.
+    """
+    from repowise.core.persistence.crud.statement_sites import (
+        holds_site_evidence,
+        stamp_sites_fingerprint,
+        stored_sites_fingerprint,
+    )
+    from repowise.core.pipeline.incremental.feature import incremental_graph_enabled
+
+    if not incremental_graph_enabled() or await holds_site_evidence(session, repo_id):
+        return await refresh_statement_sites(
+            session, repo_id, repo_path, changed_paths=changed_paths
+        )
+    stored = await stored_sites_fingerprint(session, repo_id)
+    if stored is not None and (
+        changed_paths is None
+        or stored != sites_fingerprint(Path(repo_path))
+        or sites_relevant(changed_paths)
+    ):
+        async with session.begin_nested():
+            await stamp_sites_fingerprint(session, repo_id, None)
+    return None
+
+
+async def ensure_statement_sites(session: Any, repo_id: str, repo_path: Path | str) -> None:
+    """Read the sites as the last index saw them, if no read is stored or it is out of date."""
+    from repowise.core.persistence.crud.statement_sites import stored_sites_fingerprint
+
+    if await stored_sites_fingerprint(session, repo_id) is None:
+        await refresh_statement_sites(session, repo_id, repo_path, as_indexed=True)
+
+
+async def refresh_statement_sites(
+    session: Any,
+    repo_id: str,
+    repo_path: Path | str,
+    *,
+    changed_paths: Iterable[str] | None = None,
+    as_indexed: bool = False,
+) -> int | None:
     """Re-read *repo_path*'s statement sites into ``statement_sites``; returns the rows written.
 
-    *changed_paths* None (an init) always reads. Given (an update), it reads
+    *changed_paths* None always reads. Given (an update), it reads
     only when one of them can move a site (:func:`_touches`, against what the
     last read used) or the stored rows were read with another fingerprint,
     and returns None when it skipped. A read is the whole repo (a helper's
     callers and imported constants cross files); the prefilter keeps it to
     the files that can hold a site.
+    *as_indexed* is for a call that does not follow an index of this checkout
+    (:func:`read_statement_sites`'s *lost*): when a file could not be read as
+    indexed, the rows are stored as out of date and the next update reads again.
     A failed read keeps the stored rows and clears the stamp so the next
     update reads again. The write is one savepoint.
     """
@@ -3079,8 +3207,9 @@ async def refresh_statement_sites(
             ):
                 return None
     inputs: dict[str, list[str]] = {}
+    lost: set[str] | None = set() if as_indexed else None
     try:
-        sites = await read_statement_sites(session, repo_id, repo_path, inputs)
+        sites = await read_statement_sites(session, repo_id, repo_path, inputs, lost)
     except Exception as exc:
         _log.warning("statement sites not refreshed: %r", exc)
         async with session.begin_nested():
@@ -3088,7 +3217,9 @@ async def refresh_statement_sites(
         return None
     try:
         async with session.begin_nested():
-            await replace_statement_sites(session, repo_id, sites, fingerprint, inputs)
+            await replace_statement_sites(
+                session, repo_id, sites, None if lost else fingerprint, inputs
+            )
     except Exception:
         async with session.begin_nested():
             await stamp_sites_fingerprint(session, repo_id, None)
@@ -3099,7 +3230,9 @@ async def refresh_statement_sites(
 __all__ = [
     "STATEMENT_SITES_VERSION",
     "attach_functions",
+    "ensure_statement_sites",
     "graph_calls",
+    "keep_statement_sites",
     "read_python_sites",
     "read_schedule_sites",
     "read_sites",

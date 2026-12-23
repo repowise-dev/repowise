@@ -2007,8 +2007,12 @@ file route.
 
 ## Statement sites
 
-A statement row names the function that issues it. Every index stores the
-repo's statement sites (`statement_sites`): each PostgREST client call
+A statement row names the function that issues it. That needs the repo's
+statement sites (`statement_sites`). Reading them is a pass over the whole
+repository that nothing else uses, so it waits for the first statement or
+query-count file: `evidence add` then reads them, each file as the last index
+saw it (a file whose indexed text is gone names no function until the next
+update), and every later index and update of that repo keeps them current. A site is each PostgREST client call
 (`client.table("events").insert(...)`, `.delete().eq("id", ...)`,
 `client.rpc("search", {...})`), SQLAlchemy model or `Table` use, and literal SQL
 string in its Python code, with the table or database function, the verb, the
@@ -2025,7 +2029,7 @@ repo helper that runs it (`rows_in(lambda: client.table("x").select("id"),
 in SQL or Python files are sites with no function. Test, docs-example, vendored
 and build files issue nothing. When a Repowise upgrade reads sites or routes
 differently, the next `repowise update` reads them again, even at the same
-commit.
+commit (sites only where such evidence is stored).
 
 ### SQLAlchemy
 

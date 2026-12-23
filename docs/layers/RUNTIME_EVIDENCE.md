@@ -284,7 +284,9 @@ repowise evidence add statements.csv --workload "prod db" --commit <deployed sha
 Every value in the statement text is masked before it is stored. Each statement
 joins the function that issues it, for SQLAlchemy, Django, PostgREST clients,
 Prisma, TypeORM, and literal SQL in Python, Go and Java
-([statement sites](../architecture/runtime-evidence.md#statement-sites)). A
+([statement sites](../architecture/runtime-evidence.md#statement-sites)). The
+first such file reads the whole repository for them, so it can take some
+seconds longer. A
 statement sent once per item of a loop gets an N+1 step in Fix first.
 
 To store one window at a time instead of everything since the last reset,

@@ -786,17 +786,21 @@ def _measured_commit(
 
 def _joins_sites(doc: Any) -> bool:
     """Whether *doc* has entries that join through the stored statement sites."""
-    return evidence_kinds[doc.kind].join == "statement" or (
-        doc.kind == "query_count" and any(e.get("path") is None for e in doc.entries)
+    kind = evidence_kinds[doc.kind]
+    return kind.may_join_sites and (
+        kind.join == "statement" or any(e.get("path") is None for e in doc.entries)
     )
 
 
-async def _statement_sites(session: Any, repo_id: str, doc: Any) -> list[Any]:
-    """The stored statement sites, when *doc* has entries that join through them."""
+async def _statement_sites(session: Any, repo_id: str, repo_path: Path, doc: Any) -> list[Any]:
+    """The statement sites, when *doc* has entries that join through them. The
+    first such file has them read from *repo_path*, seconds on a large repository."""
     if not _joins_sites(doc):
         return []
     from repowise.core.persistence.crud.statement_sites import list_statement_sites
+    from repowise.core.workspace.statement_sites import ensure_statement_sites
 
+    await ensure_statement_sites(session, repo_id, repo_path)
     return await list_statement_sites(session, repo_id)
 
 
@@ -987,7 +991,7 @@ async def store_evidence(
         _template_files(doc, conversion) | await load_symbols(session, repo.id, paths),
         origins,
         changed or frozenset(),
-        await _statement_sites(session, repo.id, doc),
+        await _statement_sites(session, repo.id, repo_path, doc),
         await _stored_routes(session, repo.id, doc),
         samples,
     )
