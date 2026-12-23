@@ -681,3 +681,60 @@ class Whole(Mixin, Real):
     assert found["real"] == found["item"] == "Real.run"
     assert found["both"] == "Mixin.both"
     assert "Mixin" not in found["lone"]
+
+
+def test_a_class_method_types_what_it_hands_back(tmp_path: Path) -> None:
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/shapes.py": '''
+class Shape:
+    @classmethod
+    def make(cls, *a): return cls("(")
+    @classmethod
+    def maybe(cls, flag): return cls("#") if flag else None
+    @classmethod
+    def other(cls, factory):
+        cls = factory
+        return cls()
+    def draw(self): ...
+    class Inner:
+        def go(self): ...
+class Tile(Shape):
+    def draw(self): ...
+''',
+        "pkg/use.py": '''
+from pkg import shapes
+import pkg.shapes
+from pkg.shapes import Shape, Tile
+def go(dotted: shapes.Shape, quoted: "pkg.shapes.Tile", inner: Shape.Inner, unread: missing.Shape):
+    dotted.«dotted»draw(); quoted.«quoted»draw(); inner.«inner»go(); unread.«unread»draw()
+    Shape.make().«made»draw(); Tile.make().«sub»draw(); Shape.maybe(1).«maybe»draw()
+    Shape.other(dotted).«other»draw()
+''',
+    }
+    found = _ask(tmp_path, files)
+    assert found["dotted"] == found["made"] == found["maybe"] == "Shape.draw"
+    assert found["quoted"] == found["sub"] == "Tile.draw"
+    assert found["inner"] == "Inner.go"
+    assert "draw" not in found["unread"] + found["other"]
+
+
+def test_a_closure_sees_what_the_functions_around_it_import(tmp_path: Path) -> None:
+    files = {
+        "deco.py": "def command(f): ...\n",
+        "files.py": "import typing as t\ndef open_file(name) -> t.IO[t.Any]: ...\nclass Atomic:\n    def close(self): ...\n",
+        "core.py": '''
+import files
+class Group:
+    def command(self, *args):
+        from deco import command
+        def decorator(f):
+            return «closure»command(*args)(f)
+        return decorator
+def go():
+    files.open_file("a").«library»close()
+''',
+    }
+    found = _ask(tmp_path, files)
+    assert found["closure"] == "command"
+    assert "close" not in found["library"]
