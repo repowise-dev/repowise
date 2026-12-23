@@ -76,7 +76,7 @@ class Program:
                 for star in self.index.exported(at, "*"):
                     if "type" in star.decl.mods and not types:
                         continue
-                    module = star.decl.value[1]  # type: ignore[index]
+                    module = star.decl.value[1]
                     self.index.log.ask(("import", at, module))
                     source: Any = self.modules.target(at, module)
                     if source is not None and source[0] == "m":

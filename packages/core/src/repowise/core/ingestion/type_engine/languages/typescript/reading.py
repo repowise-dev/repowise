@@ -99,10 +99,9 @@ class TypeScriptReader(WrittenTypes):
 
     def _called(self, expr: Any, name: Any, env: Frame) -> Answer:
         """What a call on *expr* runs, which the file reads by *name*."""
-        if expr is not None and expr[0] == "attr":
-            own = self._runs(self._of_literal(self._literal(expr[1], env), expr[2]))
-            if own:
-                return Answer(own)
+        written = self._in_literal(expr, env)
+        if written is not None:
+            return written
         t: Any = self.read(expr, env)
         run = [arm for arm in arms(t) if arm != NULL]
         each = [self._runs(arm) for arm in run]
@@ -119,6 +118,18 @@ class TypeScriptReader(WrittenTypes):
             return Answer(unknown="receiver", candidates=targets)
         names = {_outside_names(arm) for arm in run}
         return Answer(outside=next(iter(names))) if len(names) == 1 else OUTSIDE
+
+    def _in_literal(self, expr: Any, env: Frame) -> Answer | None:
+        """What a call on *expr* runs as the property of an object literal, None where it
+        is not a function of one."""
+        literal = self._literal(expr[1], env) if expr is not None and expr[0] == "attr" else None
+        if literal is None:
+            return None
+        own = self._runs(self._of_literal(literal, expr[2]))
+        if own:
+            return Answer(own)
+        replaced = self._runs(self._ops.written(literal, expr[2])) if own is None else None
+        return Answer(unknown="receiver", candidates=replaced) if replaced else None
 
     def _literal(self, expr: Any, env: Frame) -> Type:
         """The object literal that *expr* names, which the type written for it hides."""
@@ -137,9 +148,7 @@ class TypeScriptReader(WrittenTypes):
         if around is None:  # ``space.name``, of a module
             return self._program.literal_of(self._path, expr)
         held: Any = self._of_literal(around, expr[2])
-        info = self.index.info(held) if held is not None else None
-        written_out = info.kind == "object" if info is not None else held is not None and held[0] == "r"
-        return held if written_out else None
+        return held if self._ops.is_literal(held) else None
 
     def _of_literal(self, literal: Type, name: str) -> Type:
         found = self._ops.member(literal, name) if literal is not None else None

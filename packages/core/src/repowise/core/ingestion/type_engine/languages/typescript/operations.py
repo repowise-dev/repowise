@@ -169,17 +169,43 @@ class Operations:
         self, held: Sequence[tuple[str, str, Expr]], name: str, read: Callable[[Expr], Type]
     ) -> Type:
         """The property *name* of an object literal that holds *held*."""
-        for one, kind, value in held:
-            if one == name and kind != "set":
-                t = read(value)
-                return self.call(t, ()) if kind == "get" else t
-        for _, kind, value in reversed(held):
-            if kind == "spread":
-                t = read(value)
-                found = over(t, lambda arm: self.member(arm, name)) if t is not None else None
+        own = max((i for i, (one, kind, _) in enumerate(held) if one == name and kind != "set"), default=-1)
+        unsure = ("spread",) if own >= 0 else ("spread", "computed")
+        for _, kind, value in reversed(held[own + 1 :]):
+            if kind in unsure:
+                found = self._spread(read(value), name, over_own=own >= 0)
                 if found != MISSING:
                     return found
-        return MISSING
+        if own < 0:
+            return MISSING
+        _, kind, value = held[own]
+        return self.call(read(value), ()) if kind == "get" else read(value)
+
+    def _spread(self, t: Type, name: str, *, over_own: bool) -> Type:
+        """The property *name* that ``...t`` puts into an object. Over one the object has
+        already, only a literal surely does: a type may name what is not there."""
+        if t is None:
+            return None
+        if not over_own:
+            return over(t, lambda arm: self.member(arm, name))
+        found = [MISSING if arm == NULL else self.member(arm, name) for arm in arms(t)]
+        if all(one == MISSING for one in found):
+            return MISSING
+        sure = MISSING not in found and all(self.is_literal(arm) for arm in arms(t))
+        return join(found) if sure else None
+
+    def is_literal(self, t: Type) -> bool:
+        """Whether *t* is an object just as it is written out."""
+        if t is None or t[0] == "r":
+            return t is not None
+        info = self.program.index.info(t)
+        return info is not None and info.kind == "object"
+
+    def written(self, literal: Any, name: str) -> Type:
+        """The function *name* written in *literal*, which a later spread may replace."""
+        info = self.program.index.info(literal)
+        held = self.program.index.own(info, name) if info is not None and info.kind == "object" else ()
+        return self._read(held, literal, literal) if held else None
 
     def bound(self, t: Type) -> Type:
         """What a type parameter is at least, and a literal its plain type."""
@@ -227,16 +253,24 @@ class Operations:
             if info is None or above is None:
                 return self._from_outside(whole, above, name)
             held = [m for m in index.own(info, name) if is_static(m) == static or info.kind == "enum"]
+            if info.kind == "object":
+                found = self._spread_into(info, name, over_own=bool(held))
+                if found != MISSING:
+                    return self._for(found, info, above, receiver)
             if held:
                 return self._read(held, above, receiver)
-            if info.kind == "object":
-                for spread in reversed(index.own(info, "...")):
-                    held_ = self.program.field(spread)
-                    found = over(held_, lambda arm: self.member(arm, name)) if held_ is not None else None
-                    if found != MISSING:
-                        return self._for(found, info, above, receiver)
         element = () if static else self._own_first(whole, "[]")
         return self._read(element[0], element[1], receiver) if element else MISSING
+
+    def _spread_into(self, info: Any, name: str, *, over_own: bool) -> Type:
+        """What the spreads of a declared object make of its property *name*. Each has the
+        names written before it as its modifiers."""
+        for spread in reversed(self.program.index.own(info, "...")):
+            if not over_own or name in spread.decl.mods:
+                found = self._spread(self.program.field(spread), name, over_own=over_own)
+                if found != MISSING:
+                    return found
+        return MISSING
 
     def _own_first(self, whole: Any, name: str) -> tuple[Any, ...]:
         for above, info, _ in self.program.index.ancestors(whole).chain:
@@ -616,7 +650,7 @@ class Operations:
             names = [
                 name
                 for name in index.names(info)
-                if index.own(info, name)[0].decl.kind not in ("spread", "signature")
+                if index.own(info, name)[0].decl.kind not in ("spread", "computed", "signature")
             ]
         else:
             return None

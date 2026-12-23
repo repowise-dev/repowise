@@ -45,9 +45,10 @@ def _ask(root: Path, files: dict[str, str]) -> dict[str, str]:
         for mark in _MARK.finditer(text):
             at = len(_MARK.sub("", text[: mark.start()]).encode())
             answer = resolver._engine_for(path).answers(path)[at]
-            names = sorted(s.partition("::")[2].replace("::", ".") for s in answer.symbols)
-            unknown = f"?{answer.unknown}" if answer.unknown else "outside"
-            found[mark[1]] = " ".join(names) or unknown
+            unknown = [f"?{answer.unknown}"] if answer.unknown else []
+            named = answer.candidates if answer.unknown else answer.symbols
+            names = sorted(s.partition("::")[2].replace("::", ".") for s in named)
+            found[mark[1]] = " ".join(unknown + names) or "outside"
     return found
 
 
@@ -548,6 +549,46 @@ function f() { square!.«inside»area(); }
     assert not {"square.area", "swapped.area", "made.area"} & {
         found[name] for name in ("absent", "swapped", "made")
     }
+
+
+def test_a_spread_may_replace_the_function_written_before_it(many) -> None:
+    found = many("""
+=== other.ts
+export interface Api { go(): void; rest?(): void }
+export const plain = { other() {} };
+export const newer = { go() {} };
+=== api.ts
+import { Api, newer, plain } from './other';
+declare const given: any;
+declare const typed: Api;
+export const open = { go() {}, keep() {}, ...given };
+export const wide: Api = { go() {}, ...typed };
+export const kept = { ...given, go() {} };
+export const same = { go() {}, ...plain };
+export const replaced = { go() {}, ...newer };
+export const maybe = { go() {}, ...(given ? newer : null) };
+=== use.ts
+import { kept, maybe, open, replaced, same, wide } from './api';
+open.«open»go();
+wide.«wide»go();
+kept.«kept»go();
+same.«same»go();
+same.«added»other();
+replaced.«replaced»go();
+maybe.«maybe»go();
+function f(given: any) {
+  const local = { go() {}, ...given };
+  local.«local»go();
+  const last = { ...given, go() {} };
+  last.«last»go();
+}
+""")
+    assert {n: found[n] for n in ("kept", "same", "added", "replaced")} == {
+        "kept": "kept.go", "same": "same.go", "added": "plain.other", "replaced": "newer.go"
+    }
+    for name in ("open", "wide", "maybe"):
+        assert found[name] == f"?receiver {name}.go"
+    assert found["local"] == "?receiver"
 
 
 def test_modules_that_export_each_other_are_each_looked_through_once(many) -> None:

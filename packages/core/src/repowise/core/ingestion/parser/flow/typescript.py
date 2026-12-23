@@ -651,8 +651,16 @@ class DefinitionReader(AssignedReader):
     def _object_members(self, node: Any, wanted: Expr, this: Expr, owner: str) -> list[Any]:
         """``(name, kind, value, modifiers)`` per property. A function of the declared
         object *owner* is among its functions already."""
-        made = [self._object_member(part, wanted, this, owner) for part in named(node)]
-        return [member for member in made if member is not None]
+        made = []
+        before: list[str] = []
+        for part in named(node):
+            member = self._object_member(part, wanted, this, owner)
+            if owner and member is not None and member[1] == "spread":
+                member = (*member[:3], tuple(before))  # what it may replace
+            if member is not None:
+                made.append(member)
+            before += _names_written(part)
+        return made
 
     def _object_member(self, part: Any, wanted: Expr, this: Expr, owner: str) -> Any:
         if part.type == "spread_element":
@@ -678,7 +686,7 @@ class DefinitionReader(AssignedReader):
             held = self.read(value, inner)
             self.hint = outer
         # A computed name hides which one it is.
-        return (name, kind, held, ()) if name else ("...", "spread", None, ())
+        return (name, kind, held, ()) if name else ("...", "computed", None, ())
 
     def _object_function(
         self, part: Any, value: Any, name: Any, wanted: Expr, this: Expr, owner: str
@@ -1185,6 +1193,15 @@ def _start(node: Any) -> int:
 
 
 _MODIFIERS = (("async", "async"), ("generator", "*"))
+
+
+def _names_written(part: Any) -> list[str]:
+    """The name one part of an object literal gives a property, none for a spread."""
+    if part.type == "shorthand_property_identifier":
+        return [text(part)]
+    key = part.child_by_field_name("key") or part.child_by_field_name("name")
+    name = property_name(key) if key is not None else None
+    return [name] if name else []
 
 
 def _accessor(node: Any) -> str | None:
