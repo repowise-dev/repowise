@@ -22,6 +22,8 @@ from ..types import NULL, Type
 
 #: More functions than this and a call may run anything.
 _MAX_TARGETS = 4
+#: A name that more scripts declare than this says nothing of what a call may run.
+_MAX_CANDIDATES = 16
 _SCENE = "PackedScene"
 #: What reads an element of a list, and what gives a value like the one it is asked of.
 _ELEMENTS = frozenset({"front", "back", "pick_random", "pop_back", "pop_front", "pop_at", "get", "min", "max"})
@@ -222,11 +224,21 @@ class GDScriptReader(Definitions):
         run = [arm for arm in arms(t) if arm != NULL]
         each = [self._runs(arm, handed) for arm in run]
         if not run or None in each:
-            return Answer(unknown="receiver")
+            return Answer(unknown="receiver", candidates=self._may_run(expr))
         targets = tuple(dict.fromkeys(symbol for one in each for symbol in one or ()))
         if len(targets) > _MAX_TARGETS:
             return Answer(unknown="dynamic")
         return Answer(targets) if targets else OUTSIDE
+
+    def _may_run(self, expr: Any) -> tuple[str, ...]:
+        """The functions a call on something unknown may run: those of its name."""
+        if expr is None or expr[0] != "attr":
+            return ()
+        owners = self.index.declaring(expr[2])
+        if len(owners) > _MAX_CANDIDATES:
+            return ()
+        functions = (m.decl.symbol_id for info in owners for m in self.index.own(info, expr[2]))
+        return tuple(symbol for symbol in functions if symbol is not None)
 
     def _runs(self, t: Any, handed: bool) -> tuple[str, ...] | None:
         """The symbols a call of *t* runs, () for the engine's own; None for unknown."""

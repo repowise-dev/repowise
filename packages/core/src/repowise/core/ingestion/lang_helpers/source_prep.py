@@ -742,3 +742,16 @@ def prepare_cpp_source(source: bytes) -> bytes:
     ]
     spans += _restrict_macro_spans(source)
     return _blank_spans(source, spans)
+
+
+#: A comment with a line of code below it that stands further in.
+_GDSCRIPT_OUTDENTED_COMMENT = re.compile(
+    rb"^([ \t]*)#[^\r\n]*(?=(?:\r?\n[ \t]*(?:#[^\r\n]*)?)*\r?\n\1[ \t]+[^\s#])",
+    re.MULTILINE,
+)
+
+
+def prepare_gdscript_source(source: bytes) -> bytes:
+    """Blank comments that stand further out than the code they are in, at the same
+    offsets. Godot ignores their indentation, the grammar ends the function there."""
+    return _GDSCRIPT_OUTDENTED_COMMENT.sub(lambda m: b" " * len(m.group()), source)

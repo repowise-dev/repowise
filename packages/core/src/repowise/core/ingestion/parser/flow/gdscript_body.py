@@ -172,7 +172,7 @@ class BodyReader:
 
     def _do_return_statement(self, node: Any) -> None:
         for inner in named(node):
-            self.read(inner)
+            self.handed(inner)
         self._end()
 
     def _do_break_statement(self, _node: Any) -> None:
@@ -348,10 +348,24 @@ class BodyReader:
     def stored(self, node: Any) -> Expr:
         """The value of *node* once a variable holds it. A list written out there may take
         other values later, so what is in it now says nothing."""
-        value = self.read(node)
+        value = self.handed(node)
         if node.type in _LISTS:
             return ("lit", ("arr", None) if node.type == "array" else ("n", "Dictionary", (), None))
         return value
+
+    def handed(self, node: Any) -> Expr:
+        """The value of *node* where it is passed on. A function named there may run."""
+        value = self.read(node)
+        if node is not None and node.type == "attribute":
+            node = named(node)[-1]
+        if node is not None and node.type == "identifier":
+            self._name_handed(node, value)
+        return value
+
+    def _name_handed(self, name: Any, value: Expr) -> None:
+        # What a variable holds was named where it was given.
+        if value is not None and value[0] in ("free", "attr"):
+            self.site(name, ("handed", value))
 
     def site(self, name: Any, expr: Expr) -> None:
         self.unit.sites.setdefault(name.start_byte, (name.start_point[0] + 1, expr))
@@ -370,10 +384,7 @@ class BodyReader:
         return ("null",)
 
     def _read_identifier(self, node: Any) -> Expr:
-        value = self._name(text(node))
-        # A function that is named and not called is handed over.
-        self.site(node, ("handed", value))
-        return value
+        return self._name(text(node))
 
     def _read_parenthesized_expression(self, node: Any) -> Expr:
         inner = [self.read(child) for child in named(node)]
@@ -383,19 +394,21 @@ class BodyReader:
 
     def _read_attribute(self, node: Any) -> Expr:
         first, *rest = named(node)
-        held = self._name(text(first)) if first.type == "identifier" else self.read(first)
-        if first.type == "identifier":
-            self.site(first, ("handed", held))
+        held = self.read(first)
+        if first.type == "identifier" and rest and rest[0].type == "attribute_call":
+            self._name_handed(first, held)  # ``_on_hit.bind(1)``
         path = self.path_of(first)
         for part in rest:
             if part.type == "identifier":
                 name = text(part)
                 path = f"{path}.{name}" if path is not None else None
                 held = ref(self.state.names[path]) if path in self.state.names else ("attr", held, name)
-                self.site(part, ("handed", held))
                 continue
             path = None
             inner = named(part)
+            if not inner:  # broken code
+                held = None
+                continue
             name = text(inner[0])
             held = ("attr", held, name)
             if part.type == "attribute_call":
@@ -411,7 +424,7 @@ class BodyReader:
         """Read the arguments. With *loads*, what a call that loads the first one gives."""
         written = named(node) if node is not None else []
         for argument in written:
-            self.read(argument)
+            self.handed(argument)
         if loads and written and written[0].type == "string":
             return ("resource", string_text(written[0]))
         return None
@@ -469,7 +482,7 @@ class BodyReader:
         return ("either", tuple(values))
 
     def _read_array(self, node: Any) -> Expr:
-        return ("list", tuple(map(self.read, named(node))))
+        return ("list", tuple(map(self.handed, named(node))))
 
     def _read_dictionary(self, node: Any) -> Expr:
         keys, values = [], []
@@ -481,7 +494,7 @@ class BodyReader:
             # ``{name = 1}`` writes a key, not a variable.
             quoted = left.type == "identifier" and any(c.type == "=" for c in pair.children)
             keys.append(None if quoted else self.read(left))
-            values.append(self.read(right))
+            values.append(self.handed(right))
         return ("dict", tuple(keys), tuple(values))
 
     def _read_get_node(self, _node: Any) -> Expr:
@@ -514,8 +527,9 @@ class BodyReader:
 def parameters_of(node: Any) -> Iterator[tuple[str, Any, Any]]:
     """The name, type and default of each parameter."""
     for param in named(node) if node is not None else ():
-        name = param if param.type == "identifier" else named(param)[0]
-        yield text(name), param.child_by_field_name("type"), param.child_by_field_name("value")
+        name = param if param.type == "identifier" else next(iter(named(param)), None)
+        if name is not None:
+            yield text(name), param.child_by_field_name("type"), param.child_by_field_name("value")
 
 
 def _operator(node: Any) -> str:

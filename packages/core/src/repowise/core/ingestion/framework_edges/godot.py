@@ -35,17 +35,21 @@ comment or a string literal. That errs toward "reachable", the safe direction
 for dead code, and matches how the dead-code analyzer's own unindexed-token
 prepass reads source.
 
-Ceiling: this emits *file*-level edges only. A ``class_name`` script's
-individual methods still read as uncalled to the unused-export pass, because
-``DamageEffect.new()`` gives the call resolver a receiver it cannot map to a
-class symbol, because GDScript's script-level class is a sibling of its methods, not
-their parent, so there is no ``(class, method)`` pair to look up. That is a
-call-graph problem, not a project-awareness one.
+These are *file*-level edges. Which function a call runs is the type engine's answer
+(``type_engine/languages/gdscript.py``).
+
+Attached scripts
+----------------
+
+A scene, a resource, an autoload or a ``preload`` names a script by its path, and the
+engine makes objects of its class: ``script = ExtResource("1")`` is how most classes of
+a game are used. The file edge is there already, and the second handler adds the one to
+the ``class_name`` symbol, which would otherwise read as a class nobody uses.
 
 Scene signal connections
 ------------------------
 
-The second handler here closes the symbol-level half for the case that
+The third handler here closes the symbol-level half for the case that
 dominates the residue. A ``.tscn`` records the editor's signal wiring as::
 
     [connection signal="pressed" from="StartButton" to="." method="_on_start"]
@@ -80,6 +84,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
+from ..languages.godot_project import script_class
 from ..languages.godot_scene import parse_scene, resolve_handler_node
 from ..symbol_identity import module_symbol_id
 from .base import (
@@ -163,6 +168,24 @@ def _add_class_name_edges(
 # Scene signal connections
 # ---------------------------------------------------------------------------
 
+def _add_attached_class_edges(
+    graph: nx.DiGraph,
+    parsed_files: dict[str, Any],
+) -> int:
+    count = 0
+    for path, parsed in parsed_files.items():
+        if parsed.file_info.language not in ("gdscript", "godot_resource"):
+            continue
+        for held in parsed.imports:
+            target = parsed_files.get(held.resolved_file or "")
+            if target is None or target.file_info.language != "gdscript":
+                continue
+            symbol = script_class(target)
+            if symbol is not None and add_symbol_edge(graph, module_symbol_id(path), symbol.id):
+                count += 1
+    return count
+
+
 def _add_connection_edges(
     graph: nx.DiGraph,
     parsed_files: dict[str, Any],
@@ -236,6 +259,20 @@ class _GodotClassNameHandler:
         return _add_class_name_edges(graph, parsed_files, ctx)
 
 
+class _GodotAttachedClassHandler:
+    def detect(self, dctx: DetectionContext) -> bool:
+        return _has_gdscript(dctx.parsed_files)
+
+    def add_edges(
+        self,
+        graph: nx.DiGraph,
+        parsed_files: dict[str, Any],
+        ctx: ResolverContext,
+        path_set: set[str],
+    ) -> int:
+        return _add_attached_class_edges(graph, parsed_files)
+
+
 class _GodotSceneConnectionHandler:
     def detect(self, dctx: DetectionContext) -> bool:
         return _has_gdscript_or_csharp(dctx.parsed_files) and any(
@@ -254,5 +291,6 @@ class _GodotSceneConnectionHandler:
 
 HANDLERS: list[FrameworkHandler] = [
     _GodotClassNameHandler(),
+    _GodotAttachedClassHandler(),
     _GodotSceneConnectionHandler(),
 ]
