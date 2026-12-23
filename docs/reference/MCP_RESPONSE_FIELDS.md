@@ -770,6 +770,15 @@ The path, or else nearest common ancestors, shared neighbours, community analysi
 
 Scored entry points, each with a breadth-first call trace and whether it crosses community boundaries.
 
+With `entry_point`, the flow also has `effects`:
+
+| Field | Meaning |
+|-------|---------|
+| `rows` | Up to 30 effects, nearest first: `effect`, `ref` (a contract id, `data::<table>` or `function::<name>`), `line`, `read_from`; `in`, `hops` and `link` (`proven`, `unmeasured`) when it is not in the entry point itself; `more_places` when others do the same |
+| `total`, `functions_walked` | All effects found, and how many functions were read |
+| `stopped` | Counts of what was met and not followed: `beyond_max_depth`, `beyond_function_cap`, `guessed_links`, `test_example_or_excluded`, `statements_without_a_table`; and `packages_called`, the database and network packages the walked functions call |
+| `not_read` | What no count covers, and any input that is missing |
+
 ### `generate_refactoring_code`
 
 `suggestion_id`, `plan`, generated code and unified diff. Or `generation: {available: false, reason: "disabled"}`, or `error: "no_provider"`.

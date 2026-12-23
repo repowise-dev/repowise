@@ -169,7 +169,7 @@ def _answers_for(graph, impl: str, ancestor: str) -> bool:
     return bool(written) and bare_type_name(written) == graph.nodes[ancestor].get("name")
 
 
-def _is_constructor(name: str, type_id: str, language: str | None) -> bool:
+def is_constructor(name: str, type_id: str, language: str | None) -> bool:
     if language == "gdscript" and name == _GDSCRIPT_CONSTRUCTOR:
         return True
     return name in _CONSTRUCTOR_NAMES or name == id_segment_name(type_id.rpartition("::")[2])
@@ -200,7 +200,7 @@ def _may_run(graph, base: str, impl: str, ancestor: str) -> bool:
     node = graph.nodes[impl]
     return (
         impl != base
-        and not _is_constructor(node["name"], ancestor, node.get("language"))
+        and not is_constructor(node["name"], ancestor, node.get("language"))
         and _same_overload(base, impl)
         and _same_labels(graph.nodes[base], node)
         and _answers_for(graph, impl, ancestor)

@@ -761,8 +761,11 @@ class _Reader:
                 return []  # not a model of this schema: not a Prisma call
         if model is None:
             return [_open(file.path, line, None, None, "select" if _OPS[op] in _READS else None)]
-        call = _Call(self.schema, model, file.path, line, self.hooked)
-        return call.sites(_OPS[op], args_val)
+        sites = _Call(self.schema, model, file.path, line, self.hooked).sites(_OPS[op], args_val)
+        # The helper holds the sites of every caller's model, and one run sends one of them.
+        if named:
+            return sites
+        return [replace(s, via="passed") if s.via == "model" else s for s in sites]
 
     def escapes(self, file: _File) -> list[StatementSite]:
         """``recv.<delegate>`` handed on, not called (``repo = prisma.user``),

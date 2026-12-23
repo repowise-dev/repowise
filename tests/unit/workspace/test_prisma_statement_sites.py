@@ -267,6 +267,9 @@ export async function emails() {
 """,
     }
     assert _named(files, FIND_BY_EMAIL) == "src/lib/db.ts::paged"
+    # One run of the helper reads one caller's model, so its sites say who chose it.
+    vias = {s.line: s.via for s in read_sites({**files, "prisma/schema.prisma": SCHEMA})}
+    assert vias == {4: "passed", 7: "model"}
 
 
 def test_an_include_the_reader_cannot_see_keeps_every_reachable_read_open() -> None:
