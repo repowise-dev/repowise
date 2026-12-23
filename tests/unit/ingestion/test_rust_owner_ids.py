@@ -77,6 +77,16 @@ class TestIds:
         text += "impl Log for Repo<Mem> { fn get(&self) {} }\n"
         assert "Repo::get#impl(Log)" in _members(text)
 
+    def test_an_impl_in_a_macro_block_is_told_from_one_outside(self) -> None:
+        block = "cfg_rt! {{\n{}}}\n"
+        impl = "impl From<{0}> for X {{ fn from(_: {0}) -> X {{ X }} }}\n"
+        text = "pub struct X;\n" + impl.format("u32") + block.format(impl.format("u8"))
+        one = [i for i in _members(text) if i.startswith("X::")]
+        assert one == ["X::from#impl(From<u32>)", "X::from#impl(From<u8>)"]
+        text += block.format(impl.format("u16"))
+        both = [i for i in _members(text) if i.startswith("X::")]
+        assert both == [*one, "X::from#impl(From<u16>)"]
+
     def test_a_variant_of_two_enums_names_its_enum(self) -> None:
         ids = _members("enum Color {\n    Auto,\n    Never,\n}\nenum Mode {\n    Auto,\n}\n")
         assert {"Auto#in(Color)", "Auto#in(Mode)", "Never"} <= set(ids)
@@ -197,6 +207,49 @@ def test_a_call_that_names_no_impl_is_left_open(tmp_path: Path) -> None:
     assert not any(
         d.get("edge_type") == "calls" for *_, d in graph.out_edges("lib.rs::run", data=True)
     )
+
+
+_FAN = """pub struct Fan;
+pub trait Mk { fn make() -> u8; }
+"""
+_FAN_VARIANTS = """impl Fan {
+    #[cfg(windows)] pub fn make() -> u8 { 2 }
+    #[cfg(unix)] pub fn make() -> u8 { 1 }
+}
+"""
+_FAN_TRAIT = "impl Mk for Fan { fn make() -> u8 { 9 } }\n"
+_FAN_REPO = {
+    "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n',
+    "src/lib.rs": "pub mod fan;\npub mod run;\n",
+    "src/run.rs": "use crate::fan::Fan;\n\npub fn run() -> u8 { Fan::make() }\n",
+}
+
+
+@pytest.mark.parametrize(
+    "parts", [(_FAN_VARIANTS, _FAN_TRAIT), (_FAN_TRAIT, _FAN_VARIANTS)], ids=["first", "last"]
+)
+def test_an_inherent_method_of_several_builds_is_called_in_each(
+    parts: tuple[str, str], tmp_path: Path
+) -> None:
+    graph = _graph({**_FAN_REPO, "src/fan.rs": _FAN + "".join(parts)}, tmp_path)
+    assert {
+        v
+        for _, v, d in graph.out_edges("src/run.rs::run", data=True)
+        if d.get("edge_type") == "calls"
+    } == {"src/fan.rs::Fan::make#cfg(unix)", "src/fan.rs::Fan::make#cfg(windows)"}
+
+
+def test_an_update_that_moves_an_impl_past_build_variants_equals_a_full_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parse_in_process(monkeypatch)
+    last = {**_FAN_REPO, "src/fan.rs": _FAN + _FAN_VARIANTS + _FAN_TRAIT}
+    first = {**_FAN_REPO, "src/fan.rs": _FAN + _FAN_TRAIT + _FAN_VARIANTS}
+    edited = {**first, "src/run.rs": first["src/run.rs"].replace("run()", "again()")}
+    repo = PatchedRepo(tmp_path, last)
+    for files in (first, edited, last):
+        _, wrong, _ = repo.update(files)
+        assert wrong == []
 
 
 _KINDS = (

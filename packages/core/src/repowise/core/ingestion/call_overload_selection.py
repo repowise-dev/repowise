@@ -657,10 +657,13 @@ class OverloadSelectionMixin:
                 self._variant_siblings[sym_id] = ids
 
         # Indexed under the member that keeps the plain id, else under one that
-        # no reordering of the file changes. ``_owned_member`` picks for a call.
+        # no reordering of the file changes. Build variants of the name outside any
+        # owner are its plain member, under theirs. ``_owned_member`` picks for a call.
         for base, group in owned.items():
-            first = min(sym.id for sym in variants.get(base) or group)
-            first = base if base in plain else first
+            if base in variants:
+                first = variants[base][0].id
+            else:
+                first = base if base in plain else min(sym.id for sym in group)
             representatives.update((sym.id, first) for sym in group)
             self._owned_members[first] = tuple(sym.id for sym in group)
 
@@ -830,7 +833,7 @@ class OverloadSelectionMixin:
         """Move an edge on a Rust name of several owners onto the one the call names.
 
         ``Mode::Auto(1)`` names its enum. A call that names none runs the member
-        with the plain id, else it is left open: no edge.
+        that has no owner, else it is left open: no edge.
         """
         members = self._owned_members.get(resolved.callee_id)
         if members is None:
@@ -839,7 +842,7 @@ class OverloadSelectionMixin:
         for member in members:
             if symbol_id_discriminator(member) == f"in({named})":
                 return replace(resolved, callee_id=member)
-        return resolved if symbol_id_discriminator(resolved.callee_id) is None else None
+        return None if resolved.callee_id in members else resolved
 
     def _narrow_overload(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """Move an edge on an overload set onto the member its arguments call.
