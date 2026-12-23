@@ -65,6 +65,18 @@ class TestIds:
         assert "D::path" in ids
         assert "D::path#impl(Colorable)" in ids
 
+    def test_one_trait_of_two_types_names_the_type_too(self) -> None:
+        impl = "impl Store for Repo<{0}> {{ fn get(&self) {{}} }}\n"
+        text = "struct Repo<T>(T);\n" + impl.format("Mem") + impl.format("Disk")
+        assert _members(text)[1:] == [
+            "Repo",
+            "Repo::get#impl(Store_for_Repo<Mem>)",
+            "Repo",
+            "Repo::get#impl(Store_for_Repo<Disk>)",
+        ]
+        text += "impl Log for Repo<Mem> { fn get(&self) {} }\n"
+        assert "Repo::get#impl(Log)" in _members(text)
+
     def test_a_variant_of_two_enums_names_its_enum(self) -> None:
         ids = _members("enum Color {\n    Auto,\n    Never,\n}\nenum Mode {\n    Auto,\n}\n")
         assert {"Auto#in(Color)", "Auto#in(Mode)", "Never"} <= set(ids)
@@ -127,6 +139,8 @@ _TRAITS = [
     ("Pick<'x'>", "Pick<'x'>"),
     ("Pick<'/'>", "Pick<'_'>"),
     ("From<)>", "From<)>"),
+    ("P<\n    u8,\n    (u16, [T; 2],),\n>", "P<u8,(u16,[T;2])>"),
+    ("Store for Repo<Mem>", "Store_for_Repo<Mem>"),
 ]
 
 
@@ -177,13 +191,46 @@ def test_a_trait_method_dispatches_to_an_owned_implementation(tmp_path: Path) ->
     }
 
 
-def test_a_call_that_names_no_owner_keeps_one_edge(tmp_path: Path) -> None:
+def test_a_call_that_names_no_impl_is_left_open(tmp_path: Path) -> None:
     text = _ERROR + _SECOND + "pub fn run(e: std::io::Error) -> Error { Error::from(e) }\n"
     graph = _graph({"lib.rs": text}, tmp_path)
-    called = [
-        v for _, v, d in graph.out_edges("lib.rs::run", data=True) if d.get("edge_type") == "calls"
-    ]
-    assert called == ["lib.rs::Error::from#impl(From<std_io_Error>)"]
+    assert not any(
+        d.get("edge_type") == "calls" for *_, d in graph.out_edges("lib.rs::run", data=True)
+    )
+
+
+_KINDS = (
+    "pub enum Color {\n    Auto(u8),\n    Begin(u8),\n}\npub enum Mode {\n    Auto(u8),\n}\n"
+    "pub struct Begin(u8);\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "called"),
+    [
+        ("pub fn run() { Mode::Auto(1); }", ["Auto#in(Mode)"]),
+        ("pub fn run() { Color::Auto(1); }", ["Auto#in(Color)"]),
+        ("use crate::kinds::Mode::*;\npub fn run() { Auto(1); }", []),
+        ("pub fn run() { Color::Begin(1); }", ["Begin#in(Color)"]),
+        ("pub fn run() { Begin(1); }", ["Begin"]),
+    ],
+)
+def test_a_call_reaches_the_variant_whose_enum_it_names(
+    body: str, called: list[str], tmp_path: Path
+) -> None:
+    graph = _graph(
+        {
+            "src/lib.rs": "mod kinds;\nmod run;\n",
+            "src/kinds.rs": _KINDS,
+            "src/run.rs": f"use crate::kinds::{{Begin, Color, Mode}};\n{body}\n",
+        },
+        tmp_path,
+    )
+    assert [
+        v.removeprefix("src/kinds.rs::")
+        for _, v, d in graph.out_edges("src/run.rs::run", data=True)
+        if d.get("edge_type") == "calls"
+    ] == called
 
 
 def test_a_use_of_the_member_with_the_plain_id_keeps_it_alive(tmp_path: Path) -> None:
@@ -232,3 +279,36 @@ def test_an_update_that_renames_an_id_moves_its_callers_in_other_files(
         assert wrong == []
         if path == "src/error.rs":
             assert "src/run.rs" in moved
+
+
+_BEGINNING = "pub enum Error { Io, Text }\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "first", "second"),
+    [
+        ("src/error.rs", _ERROR.removeprefix(_BEGINNING), _SECOND),
+        (
+            "src/color.rs",
+            "pub enum Color {\n    Auto(u8),\n}\n",
+            "pub enum Mode {\n    Auto(u8),\n}\n",
+        ),
+    ],
+    ids=["impl", "variant"],
+)
+def test_an_update_that_only_reorders_equals_a_full_build(
+    path: str, first: str, second: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parse_in_process(monkeypatch)
+    head = _BEGINNING if path == "src/error.rs" else ""
+    files = {
+        **_REPO,
+        "src/run.rs": "use crate::color::{Color, Mode};\nuse crate::error::Error;\n\n"
+        "pub fn wrap(e: std::io::Error) -> Error { Error::from(e) }\n"
+        "pub fn pick() -> Mode { Mode::Auto(1) }\n",
+        path: head + first + second,
+    }
+    repo = PatchedRepo(tmp_path, files)
+    for text in (head + second + first, head + first + second):
+        _, wrong, _ = repo.update({**files, path: text})
+        assert wrong == []

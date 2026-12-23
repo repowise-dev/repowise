@@ -413,6 +413,7 @@ def _rust_cfg_predicate(symbol: Symbol) -> str | None:
 _RUST_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 _RUST_LIFETIME = re.compile(r"'\w+\b(?!')\s*,?")
 _RUST_GLOBAL_PATH = re.compile(r"(?<![\w>\s])\s*::|^\s*::")
+_TRAILING_COMMA = re.compile(r",(?=[>)\]])")
 _PUNCTUATION_SPACE = re.compile(r"\s*([^\w\s])\s*")
 
 
@@ -427,6 +428,7 @@ def _rust_trait_tag(written: str) -> str:
     text = _RUST_LIFETIME.sub("", _RUST_COMMENT.sub(" ", written).replace("r#", ""))
     text = _RUST_GLOBAL_PATH.sub("", text).replace("->", "=")
     text = _PUNCTUATION_SPACE.sub(r"\1", text.strip()).replace("<>", "")
+    text = _TRAILING_COMMA.sub("", text)
     return re.sub(r"\s+|::|[./#]", "_", text)
 
 
@@ -438,29 +440,55 @@ def _rust_enum_of(variant: Symbol, symbols: list[Symbol]) -> str | None:
     return max(holders, key=lambda s: s.start_line).name if holders else None
 
 
-def _split_rust_owners(members: list[Symbol], symbols: list[Symbol]) -> list[Symbol]:
-    """Tell apart the *members* of one id by the trait or the enum that declares each, in place.
+def _rust_owners(
+    members: list[Symbol], symbols: list[Symbol], implementing: Mapping[int, str]
+) -> dict[int, str]:
+    """The trait impl or the enum that declares each of *members*, by index.
 
-    Returns the members still sharing the id.
+    The implementing type is named only where one trait has several here.
     """
+    traits = {
+        i: (_rust_trait_tag(s.explicit_interface), _rust_trait_tag(implementing.get(id(s), "")))
+        for i, s in enumerate(members)
+        if s.kind in _CALLABLE_KINDS and s.explicit_interface
+    }
+    types_of = Counter(trait for trait, _ in set(traits.values()))
+    owners = {
+        i: f"impl({trait}_for_{type_}" if types_of[trait] > 1 else f"impl({trait}"
+        for i, (trait, type_) in traits.items()
+    }
+    for i, symbol in enumerate(members):
+        if symbol.kind == "variable" and (enum := _rust_enum_of(symbol, symbols)):
+            owners[i] = f"in({enum}"
+    return owners
+
+
+def split_rust_owners(symbols: list[Symbol], implementing: Mapping[int, str]) -> None:
+    """Tell apart members of one id by the trait or the enum that declares each, in place.
+
+    *implementing*: the type a trait method is written for, by ``id()`` of its symbol.
+    """
+    groups: dict[str, list[Symbol]] = defaultdict(list)
+    for symbol in symbols:
+        groups[symbol.id].append(symbol)
+    for members in groups.values():
+        if len(members) > 1:
+            _tag_rust_owners(members, _rust_owners(members, symbols, implementing))
+
+
+def _tag_rust_owners(members: list[Symbol], owners: Mapping[int, str]) -> None:
     owned: dict[str, list[Symbol]] = defaultdict(list)
-    left: list[Symbol] = []
-    for symbol in members:
-        if symbol.kind in _CALLABLE_KINDS and symbol.explicit_interface:
-            owned[f"impl({_rust_trait_tag(symbol.explicit_interface)}"].append(symbol)
-        elif symbol.kind == "variable" and (enum := _rust_enum_of(symbol, symbols)):
-            owned[f"in({enum}"].append(symbol)
-        else:
-            left.append(symbol)
+    for i, owner in owners.items():
+        owned[owner].append(members[i])
+    left = [s for i, s in enumerate(members) if i not in owners]
     # An impl block is no definition of its type: it shares the type's id by design.
     if len(owned) + any(s.kind != "impl" for s in left) < 2:
-        return members
+        return
     for owner, group in owned.items():
         predicates = {_rust_cfg_predicate(symbol) for symbol in group}
         for symbol in group:
             predicate = _rust_cfg_predicate(symbol) if len(predicates) > 1 else None
-            symbol.id += f"#{owner}{',' + predicate if predicate else ''})"
-    return left
+            symbol.id = f"{symbol.id}#{owner}{',' + predicate if predicate else ''})"
 
 
 # Which discriminator tells colliding members apart, per language. A build
@@ -609,8 +637,6 @@ def disambiguate_colliding_ids(symbols: list[Symbol], language: str) -> None:
     for base, members in groups.items():
         if len(members) < 2:
             continue
-        if language == "rust":
-            members = _split_rust_owners(members, symbols)
         keyed = [(symbol, discriminator(symbol)) for symbol in members]
         if discriminator is _parameter_count:
             keyed = _split_same_counts(keyed)
@@ -953,6 +979,7 @@ __all__ = [
     "pair_overloads",
     "parameter_type_arity",
     "split_python_property_mutators",
+    "split_rust_owners",
     "split_symbol_id",
     "symbol_discriminator",
     "symbol_id_arity",

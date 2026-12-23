@@ -62,6 +62,7 @@ from ..parser_helpers import (
     _qualified_cpp_parent,
     _qualified_pascal_parent,
     _ruby_definition_scope,
+    _rust_implementing_type,
     _ts_nested_object_method_owner,
     cpp_template_type_name,
     follow_renamed_hosts,
@@ -73,6 +74,7 @@ from ..symbol_identity import (
     disambiguate_colliding_ids,
     make_symbol_id,
     split_python_property_mutators,
+    split_rust_owners,
     split_type_value_twins,
     symbol_discriminator,
 )
@@ -286,6 +288,8 @@ def _extract_symbols(
     file = _SymbolPass(config, file_info, src, cpp_exports, ts_deferred_exports, py_all_names)
     # TS/JS: index of each ``Foo.prototype.m = ...`` / ``Foo.m = ...`` symbol -> ``Foo``.
     assigned_owners: dict[int, str] = {}
+    # Rust: the type each trait method is written for, by ``id()`` of its symbol.
+    implementing: dict[int, str] = {}
     for capture_dict in matches:
         built = _symbol_from_match(capture_dict, file)
         if built is None:
@@ -301,6 +305,9 @@ def _extract_symbols(
             owner = ts_assignment_owner(def_node, src)
             if owner is not None:
                 assigned_owners[len(symbols) - 1] = owner
+
+        if language == "rust" and (written := _rust_implementing_type(def_node)):
+            implementing[id(symbol)] = written
 
         if language == "python" and def_node.type == "assignment":
             for alias_symbol in _python_assignment_alias_symbols(
@@ -325,6 +332,9 @@ def _extract_symbols(
 
     if language == "swift":
         symbols = _drop_swift_extensions_of_local_types(symbols)
+
+    if language == "rust":
+        split_rust_owners(symbols, implementing)
 
     # A .m file routinely declares its private methods in a class
     # extension and defines them below in the @implementation, which
