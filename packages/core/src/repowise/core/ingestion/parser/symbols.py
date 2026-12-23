@@ -42,6 +42,7 @@ from ..languages.perl_packages import (
     perl_sub_owner,
 )
 from ..models import FileInfo, Symbol
+from ..nested_identity import split_nested_namesakes
 from ..parser_helpers import (
     _build_qualified_name,
     _cpp_member_qualifiers,
@@ -75,6 +76,7 @@ from ..symbol_identity import (
     make_symbol_id,
     rust_impl_member_id,
     settle_rust_owners,
+    split_generic_types,
     split_python_property_mutators,
     split_type_value_twins,
     symbol_discriminator,
@@ -813,6 +815,11 @@ def _finalize_symbols(
     """
     lang = file_info.language
     synthetic = extract_synthetic_symbols(root, src, file_info)
+    # Classes first, so that overloads and trait impls are settled within one.
+    declared = [*symbols, *synthetic]
+    if lang == "csharp":
+        split_generic_types(declared)
+    split_nested_namesakes(declared)
     if synthetic:
         # Keyed with the discriminator too, so a record's synthetic
         # canonical constructor survives beside an explicit overload of

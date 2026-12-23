@@ -40,6 +40,7 @@ from repowise.core.ingestion.languages.python_modules import (
     dotted_module_for,
 )
 from repowise.core.ingestion.models import TS_JS_LANGUAGES
+from repowise.core.ingestion.nested_identity import owning_type_id
 from repowise.core.ingestion.package_roots import module_for, package_roots_from_paths
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 from repowise.core.pyparse import parse_python
@@ -666,7 +667,7 @@ def public_symbols(
             if containers and sym.parent_name:
                 owner = _enclosing_ruby_owner(sym, out, containers)
             if owner is None and sym.parent_name:
-                owner = out.get(make_symbol_id(path, sym.parent_name))
+                owner = out.get(owning_type_id(sym.id, sym.parent_name))
             if owner is None and sym.parent_name and package_files:
                 owner = _sibling_owner(path, sym.parent_name, out, root_set, package_files)
             if owner is not None and sym.visibility == "public":

@@ -184,13 +184,11 @@ class TestClassAwareTier:
             f"the top-level helper must keep the edge; edges: {edges}"
         )
 
-    def test_a_constructor_hit_is_left_alone(self, tmp_path: Path) -> None:
-        """`new Entry()` reaches a constructor; a same-named nested type is not a rival."""
+    def test_a_construction_names_the_nested_type(self, tmp_path: Path) -> None:
+        """`new Entry()` in `Holder` is its own nested `Entry`, not the file's other one."""
         parsed = _parse_all(tmp_path, {"src/Holder.java": ("java", JAVA_CONSTRUCTOR)})
         edges = _edges(parsed, tmp_path)
-        assert not [t for t in _targets_of(edges, "::make") if t.endswith("::Holder::Entry")], (
-            f"a constructor hit must not be redirected; edges: {edges}"
-        )
+        assert _targets_of(edges, "::make") == ["src/Holder.java::Holder::Entry"]
 
 
 # jsoup's shape: `Tag` puts `set` in the file's flat index, so a bare-name

@@ -17,6 +17,7 @@ from .call_receiver_typing._shared import _TYPE_KINDS
 from .lang_helpers.anonymous_classes import is_anonymous_member
 from .lang_helpers.java_text_bodies import TextBody, class_bodies
 from .models import CallSite, Symbol
+from .nested_identity import declaring_type
 from .resolved_call import ResolvedCall
 from .resolvers.java import _is_static, java_package_of
 from .resolvers.jvm_workspace import JAVA_LANG_IMPLICIT_TYPES
@@ -388,7 +389,7 @@ def _file_types(symbols: Iterable[Symbol]) -> _FileTypes:
         if symbol.kind != "method" or is_anonymous_member(symbol):
             continue
         owner = _owner_of(symbol, by_name.get(symbol.parent_name or "", ()))
-        # Two classes' same-signature methods can share an id.
+        # Two local classes' same-signature methods can share an id.
         owners[symbol.id] = owner if owners.get(symbol.id, owner) == owner else None
         if owner is not None:
             members.setdefault((owner, symbol.name), []).append(symbol.id)
@@ -399,30 +400,8 @@ def _file_types(symbols: Iterable[Symbol]) -> _FileTypes:
     return _FileTypes(ordered, owners, members)
 
 
-def members_of_shared_names(symbols: Iterable[Symbol]) -> tuple[tuple[str, str | None], ...]:
-    """``(id, declaring type)``, in source order, for what types that share a name declare.
-
-    Empty in the usual file, whose ids already say it: another file's calls depend
-    on the owner, and moving a method between two ``Builder`` classes keeps its id.
-    """
-    symbols = list(symbols)
-    types: dict[str, list[Symbol]] = {}
-    for symbol in symbols:
-        if symbol.kind in _TYPE_KINDS:
-            types.setdefault(symbol.name, []).append(symbol)
-    shared = {name: found for name, found in types.items() if len(found) > 1}
-    return tuple(
-        (s.id, None if s.kind in _TYPE_KINDS else _owner_of(s, shared[s.parent_name or ""]))
-        for s in sorted(symbols, key=lambda s: (s.start_line, s.end_line, s.id))
-        if (s.name if s.kind in _TYPE_KINDS else s.parent_name) in shared
-    )
-
-
 def _owner_of(method: Symbol, types: Iterable[Symbol]) -> str | None:
     """Which of *types*, those named as *method*'s class, declares it: the only one, or by lines."""
     types = list(types)
-    if len(types) > 1:
-        types = [
-            t for t in types if t.start_line <= method.start_line and method.end_line <= t.end_line
-        ]
-    return types[0].id if len(types) == 1 else None
+    owner = declaring_type(method, types) if types else None
+    return owner.id if owner is not None else None
