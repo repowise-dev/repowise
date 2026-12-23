@@ -16,6 +16,7 @@ from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
 from repowise.core.workspace.system_graph import (
     SYSTEM_GRAPH_FILENAME,
     SystemGraph,
+    SystemNode,
     build_system_graph,
     edge_kind_for_contract_type,
     load_system_graph,
@@ -95,6 +96,23 @@ def test_repo_without_boundary_collapses_to_one_node():
     assert nodes["api"].service_path is None
     assert nodes["api"].provider_count == 1
     assert nodes["api"].name == "api"
+
+
+def test_provides_counts_each_contract_once_and_grpc_by_the_services_registered():
+    contracts = [
+        _provider("pay", "http::GET::/health", file="a.py"),
+        _provider("pay", "http::GET::/health", file="b.py"),
+        _provider("pay", "http::POST::/pay"),
+        _provider("pay", "topic::paid", ctype="topic"),
+        _provider("pay", "grpc::Payment/*", ctype="grpc"),
+        # The shared .proto, copied into the service: it serves none of this.
+        _provider("pay", "grpc::shop.Cart/Add", ctype="grpc", file="shop.proto"),
+        _provider("pay", "grpc::shop.Payment/Charge", ctype="grpc", file="shop.proto"),
+        _consumer("pay", "http::GET::/orders"),
+    ]
+    node = build_system_graph(contracts, [], CrossRepoOverlay(), {}).nodes[0]
+    assert node.provides == {"grpc": 1, "http": 2, "topic": 1}
+    assert SystemNode.from_dict(node.to_dict()).provides == node.provides
 
 
 def test_monorepo_yields_multiple_service_nodes():
@@ -401,6 +419,7 @@ def test_system_graph_json_shape_is_locked():
         "is_orphan_provider",
         "is_orphan_consumer",
         "is_isolated",
+        "provides",
     }
     assert set(data["edges"][0]) == {
         "id",

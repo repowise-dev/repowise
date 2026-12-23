@@ -165,6 +165,8 @@ class SystemNode:
     is_orphan_provider: bool = False  # exposes providers nobody consumes
     is_orphan_consumer: bool = False  # consumes contracts that never matched
     is_isolated: bool = False  # participates in no edges
+    #: What it provides, by contract type, each contract once (:func:`_provided_id`).
+    provides: dict[str, int] = field(default_factory=dict)
     #: Id of the :class:`.grouping.ServiceGroup` this service belongs to; None
     #: when ungrouped, which every node is on an estate too small to group.
     group: str | None = None
@@ -182,6 +184,7 @@ class SystemNode:
             "is_orphan_provider": self.is_orphan_provider,
             "is_orphan_consumer": self.is_orphan_consumer,
             "is_isolated": self.is_isolated,
+            "provides": self.provides,
         }
         if self.group is not None:
             data["group"] = self.group
@@ -201,6 +204,7 @@ class SystemNode:
             is_orphan_provider=data.get("is_orphan_provider", False),
             is_orphan_consumer=data.get("is_orphan_consumer", False),
             is_isolated=data.get("is_isolated", False),
+            provides=data.get("provides", {}),
             group=data.get("group"),
         )
 
@@ -385,6 +389,18 @@ def boundaries_from_nodes(nodes: Iterable[dict[str, Any]]) -> dict[str, list[Ser
     return out
 
 
+def _provided_id(contract: Contract) -> str | None:
+    """What a provider counts as in :attr:`SystemNode.provides`, None for nothing.
+
+    A gRPC service counts once, where a server registers it (``Service/*``). The
+    methods of a ``.proto`` do not count: every program that calls the service
+    keeps a copy of the file too.
+    """
+    if contract.contract_type == "grpc" and not contract.contract_id.endswith("/*"):
+        return None
+    return contract.contract_id
+
+
 class _GraphBuilder:
     """Accumulates nodes and aggregated edges as contracts/edges are walked.
 
@@ -397,6 +413,7 @@ class _GraphBuilder:
         self._boundaries = boundaries_by_repo
         self._nodes: dict[str, SystemNode] = {}
         self._edges: dict[tuple[str, str, str], SystemEdge] = {}
+        self._provided: dict[str, dict[str, set[str]]] = {}
 
     # -- nodes ----------------------------------------------------------------
 
@@ -422,6 +439,9 @@ class _GraphBuilder:
         node = self._nodes[nid]
         if contract.role == "provider":
             node.provider_count += 1
+            if provided := _provided_id(contract):
+                by_type = self._provided.setdefault(nid, {})
+                by_type.setdefault(contract.contract_type, set()).add(provided)
         elif contract.role == "consumer":
             node.consumer_count += 1
         if contract.contract_type not in node.contract_types:
@@ -493,6 +513,8 @@ class _GraphBuilder:
 
         for node in self._nodes.values():
             node.contract_types = sorted(node.contract_types)
+            by_type = self._provided.get(node.id, {})
+            node.provides = {kind: len(ids) for kind, ids in sorted(by_type.items())}
             node.is_isolated = node.id not in endpoints
             node.is_orphan_provider = node.provider_count > 0 and node.id not in contract_targets
             node.is_orphan_consumer = node.consumer_count > 0 and node.id not in contract_sources
