@@ -738,3 +738,32 @@ def go():
     found = _ask(tmp_path, files)
     assert found["closure"] == "command"
     assert "close" not in found["library"]
+
+
+def test_a_base_is_what_its_name_holds_where_the_class_stands(one) -> None:
+    found = one("""
+class B:
+    def hi(self): ...
+def unread(M):
+    class C(M, B): ...
+    C().«chained»hi()
+    c = C()
+    c.«held»hi()
+def outer():
+    class B:
+        def inner(self): ...
+    def declared():
+        global B
+        class C(B): ...
+        C().«declared»hi()
+def again():
+    class B:
+        def old(self): ...
+    class B(B):
+        def new(self): self.«own»old()
+    B().«above»old(); B().«new»new()
+""")
+    assert "B" not in found["chained"] + found["held"]
+    assert found["declared"] == "B.hi"
+    assert found["own"] == found["above"] == "again.B.old"
+    assert found["new"] == "again.B.new"
