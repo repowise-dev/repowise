@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,8 @@ from repowise.core.workspace.contracts import Contract, ContractLink, ContractSt
 from repowise.core.workspace.repo_contracts import run_repo_contract_extraction
 from repowise.core.workspace.repo_index import load_libraries_by_repo, load_services_by_repo
 from repowise.core.workspace.run_view import (
+    RUN_VIEW_FILENAME,
+    RUN_VIEW_VERSION,
     build_run_view,
     load_run_view,
     services_first,
@@ -22,7 +25,8 @@ from repowise.core.workspace.run_view import (
 )
 from repowise.core.workspace.run_view.build import MAX_EVIDENCE, is_public_host
 from repowise.core.workspace.service_names import build_service_name_map
-from repowise.core.workspace.update import run_cross_repo_hooks
+from repowise.core.workspace.update import analysis_config_changed, run_cross_repo_hooks
+from repowise.core.workspace.update.phases import ANALYSIS_CONFIG_FILENAME
 
 from ._repo_index import make_repo_index, store_units
 
@@ -701,3 +705,40 @@ def test_a_workspace_update_stores_the_view(tmp_path: Path) -> None:
     view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
     assert view is not None and view["repos"] == ["api", "web"]
     assert view["services_first"]["running"] == 2
+
+
+@pytest.mark.parametrize("left", ["nothing", "an older version", "a failed build"])
+def test_an_up_to_date_workspace_without_the_view_is_given_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: str
+) -> None:
+    for name in ("api", "web"):
+        _write(tmp_path / name, {"main.go": "package main\n", ".git/HEAD": ""})
+        asyncio.run(store_units(tmp_path / name))
+    config = WorkspaceConfig(repos=[RepoEntry(path=n, alias=n) for n in ("api", "web")])
+    stored = tmp_path / WORKSPACE_DATA_DIR / RUN_VIEW_FILENAME
+
+    def update() -> None:
+        asyncio.run(run_cross_repo_hooks(config, tmp_path, []))
+
+    if left == "a failed build":
+        update()
+        with monkeypatch.context() as broken:
+            broken.setattr("repowise.core.workspace.run_view.build_run_view", None)
+            update()
+        assert not stored.exists()
+    elif left == "an older version":
+        with monkeypatch.context() as older:
+            older.setattr("repowise.core.workspace.run_view.RUN_VIEW_VERSION", RUN_VIEW_VERSION - 1)
+            update()
+    else:
+        # What a release without the view leaves.
+        update()
+        stored.unlink()
+        stamp = stored.parent / ANALYSIS_CONFIG_FILENAME
+        kept = json.loads(stamp.read_text(encoding="utf-8"))
+        del kept["formats"]["run_view"]
+        stamp.write_text(json.dumps(kept), encoding="utf-8")
+    assert analysis_config_changed(config, tmp_path)
+    update()
+    assert load_run_view(stored.parent) is not None
+    assert not analysis_config_changed(config, tmp_path)

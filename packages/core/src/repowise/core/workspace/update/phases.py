@@ -142,6 +142,7 @@ def _analysis_stamp(ws_config: WorkspaceConfig, workspace_root: Path) -> dict[st
     from ..contracts import CONTRACTS_VERSION
     from ..cross_repo import CrossRepoOverlay
     from ..repo_routes import ROUTE_TABLE_VERSION
+    from ..run_view import RUN_VIEW_VERSION
     from ..store import SCHEMA_VERSION
     from ..system_graph import SYSTEM_GRAPH_VERSION
 
@@ -153,6 +154,7 @@ def _analysis_stamp(ws_config: WorkspaceConfig, workspace_root: Path) -> dict[st
             "contracts": CONTRACTS_VERSION,
             "cross_repo_edges": CrossRepoOverlay().version,
             "routes": ROUTE_TABLE_VERSION,
+            "run_view": RUN_VIEW_VERSION,
             "system_graph": SYSTEM_GRAPH_VERSION,
             "workspace_store": SCHEMA_VERSION,
         },
@@ -230,7 +232,7 @@ async def _run_phases(
 ) -> tuple[bool, set[str]]:
     """The cross-repo phases, over an already-open workspace index.
 
-    Returns whether analysis, extraction and the system graph all succeeded, and the
+    Returns whether every stored part of it was written, and the
     repos whose provided contracts or their cross-repo consumer links differ
     from the previous extraction.
     """
@@ -257,7 +259,7 @@ async def _run_phases(
     system_graph = await _system_graph_phase(
         ws_config, workspace_root, timings, store, overlay, services_by_repo
     )
-    await _run_view_phase(ws_config, workspace_root, timings, store, services_by_repo)
+    view_ok = await _run_view_phase(ws_config, workspace_root, timings, store, services_by_repo)
     _breaking_change_phase(workspace_root, timings, previous_store, store, extraction_ok)
 
     # Conformance + cycles — check declared dependency rules and detect circular
@@ -267,7 +269,7 @@ async def _run_phases(
 
     _log.info("Cross-repo phase timings (seconds): %s", timings.timings)
     moved = _contract_counts_moved(previous_store, store) if extraction_ok else set()
-    return analysis_ok and extraction_ok and system_graph is not None, moved
+    return analysis_ok and extraction_ok and view_ok and system_graph is not None, moved
 
 
 def _contract_counts_moved(previous: ContractStore, store: ContractStore) -> set[str]:
@@ -440,8 +442,8 @@ async def _run_view_phase(
     timings: PhaseTimingRecorder,
     store: ContractStore,
     services_by_repo: dict[str, RepoServices],
-) -> None:
-    """What runs and what it talks to, from the contracts just stored."""
+) -> bool:
+    """What runs and what it talks to, from the contracts just stored; False when not built."""
     from ..config import WORKSPACE_DATA_DIR
     from ..run_view import write_run_view
 
@@ -459,6 +461,7 @@ async def _run_view_phase(
         nodes=len(view["nodes"]) if view else 0,
         edges=len(view["edges"]) if view else 0,
     )
+    return view is not None
 
 
 def _breaking_change_phase(
