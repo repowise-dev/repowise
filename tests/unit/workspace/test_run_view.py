@@ -261,9 +261,7 @@ def test_workloads_with_an_unreadable_image_are_counted_and_not_listed(tmp_path:
     view = _view(tmp_path, files, SHOP)
     assert {"main", "ledger", "billing"}.isdisjoint(_nodes(view))
     assert any("c.yaml" in e["file"] for e in _nodes(view)["orders"]["evidence"])
-    text = (
-        "2 entries of the deploy files not matched to a program: the file does not name its image"
-    )
+    text = "2 entries in the deploy files are not matched to a program (no image name in the file)."
     assert view["notes"] == [{"repo": None, "code": "unread_images", "text": text}]
     assert visible_run_view({**view, "repos": ["shop", "x"]}, ["shop"])["notes"] == []
 

@@ -620,14 +620,18 @@ class _Builder:
             if self._services[repo].paths and repo not in self._shipped
         ]
         left_out = (
-            ("unread_images", self._deployment.unread, "the file does not name its image"),
-            ("unmatched", len(self._deployment.unmatched), "several programs run its code"),
+            ("unread_images", self._deployment.unread, "no image name in the file"),
+            ("unmatched", len(self._deployment.unmatched), "several programs run the same code"),
         )
         for code, count, why in left_out:
             if count:
-                # It may be another file's entry for a program that is listed.
-                entries = "1 entry" if count == 1 else f"{count} entries"
-                text = f"{entries} of the deploy files not matched to a program: {why}"
+                entries = (
+                    "1 entry in the deploy files is"
+                    if count == 1
+                    else f"{count} entries in the deploy files are"
+                )
+                # It may be a second entry of a program that is listed.
+                text = f"{entries} not matched to a program ({why})."
                 notes.append({"repo": None, "code": code, "text": text})
         return notes
 
