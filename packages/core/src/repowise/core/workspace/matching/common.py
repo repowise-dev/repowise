@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from repowise.core.workspace.contracts import (
     Contract,
@@ -12,6 +13,9 @@ from repowise.core.workspace.contracts import (
     same_service,
 )
 from repowise.core.workspace.origins import LinkStrategy, link_confidence, match_type_for
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 #: ``meta`` key on a consumer two or more repos could serve, none of them
 #: placed by its host or base: it links to none of them (see :meth:`MatchState.refuse`).
