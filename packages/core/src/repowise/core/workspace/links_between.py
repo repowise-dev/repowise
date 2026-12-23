@@ -56,8 +56,10 @@ _CO_CHANGE_FIELDS = (
 )
 
 
-#: Contracts stored once per call site. Topic, socket and table contracts keep
-#: only a file's first site, so their line cannot rule out another.
+#: Contracts stored per call site. Topic, socket and table contracts keep only a
+#: file's first site, so their line cannot rule out another. Ceiling: HTTP also
+#: drops a repeat when the symbol index found the route, and then the line is a
+#: site of the contract but may not be the only one.
 _LINED_KINDS = ("http::", "grpc::")
 
 
