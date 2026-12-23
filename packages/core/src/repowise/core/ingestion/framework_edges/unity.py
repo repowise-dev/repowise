@@ -54,8 +54,8 @@ _SNIFF_BYTES = 1024
 
 # The first version of the binary format with its tables ahead of the data, and
 # the first with the longer header.
-_TABLES_FIRST_VERSION = 9
-_LONG_HEADER_VERSION = 22
+_TABLES_FIRST_SINCE = 9
+_LONG_HEADER_SINCE = 22
 #: More than any real table; keeps a corrupt header from asking for the whole file.
 _MAX_TABLE_BYTES = 64 << 20
 # One entry of the used-files table: the end of the previous string, the GUID
@@ -80,14 +80,14 @@ def _project_roots(path_set: set[str], repo_path: Path) -> list[str]:
 def _binary_uses(head: bytes, handle: Any, size: int) -> set[str]:
     """The GUIDs a binary asset lists as used; ``OSError`` when its header makes no sense."""
     version = int.from_bytes(head[8:12], "big")
-    if version >= _LONG_HEADER_VERSION:
+    if version >= _LONG_HEADER_SINCE:
         start, tables = 48, int.from_bytes(head[20:24], "big")
         declared = int.from_bytes(head[24:32], "big")
     else:
         start, tables = 20, int.from_bytes(head[0:4], "big")
         declared = int.from_bytes(head[4:8], "big")
     if (
-        version < _TABLES_FIRST_VERSION
+        version < _TABLES_FIRST_SINCE
         or declared != size
         or not 0 < tables <= min(size, _MAX_TABLE_BYTES)
     ):
