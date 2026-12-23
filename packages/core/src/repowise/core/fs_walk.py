@@ -55,7 +55,9 @@ __all__ = [
     "PRUNED_DIRS",
     "PRUNED_DIRS_DERIVED",
     "PYTHON_ENV_DIRS",
+    "UNITY_STATE_DIR_NAMES",
     "WalkSnapshot",
+    "is_unity_state_dir",
     "iter_files",
     "iter_glob",
     "walk_repo",
@@ -589,3 +591,26 @@ def iter_files(
     ):
         for name in filenames:
             yield dirpath / name
+
+
+#: Unity generated state and editor data. Pruned only directly inside a Unity
+#: project root (see :func:`is_unity_state_dir`): .NET and C++ repos keep
+#: source in ``Library/``, ``Logs/`` and ``Builds/`` folders.
+UNITY_STATE_DIR_NAMES: frozenset[str] = frozenset(
+    {"Library", "Temp", "Logs", "UserSettings", "MemoryCaptures", "Builds"}
+)
+
+
+def is_unity_state_dir(abs_dir: Path) -> bool:
+    """Whether *abs_dir* is a Unity state directory (see ``UNITY_STATE_DIR_NAMES``).
+
+    Its parent must be a Unity project root: ``ProjectSettings/ProjectVersion.txt``,
+    or ``ProjectSettings/`` beside ``Assets/``. Checking the parent, not the
+    repo root, also covers a Unity project nested in a monorepo.
+    """
+    if abs_dir.name not in UNITY_STATE_DIR_NAMES:
+        return False
+    settings = abs_dir.parent / "ProjectSettings"
+    return (settings / "ProjectVersion.txt").is_file() or (
+        settings.is_dir() and (abs_dir.parent / "Assets").is_dir()
+    )

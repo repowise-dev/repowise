@@ -23,17 +23,15 @@ from xml.etree import ElementTree as ET
 
 import structlog
 
-from repowise.core.fs_walk import glob_via
+from repowise.core.fs_walk import glob_via, is_unity_state_dir
 from repowise.core.ingestion.declared_versions import DeclaredVersion, json_key_line
 from repowise.core.ingestion.xml_lines import parse_with_lines
 
 log = structlog.get_logger(__name__)
 
 
-# Directory basenames the .NET / Unity resolver should never scan for
-# projects or source. These are intentionally scoped to the dotnet path,
-# not shared global fs_walk pruning, because names like Library/ or Logs/
-# can be legitimate source trees in non-Unity repos.
+#: Directory names never scanned for projects or source. Unity's own (``Library/``,
+#: ``Logs/``) are skipped only inside a Unity project: elsewhere they hold source.
 DOTNET_SCAN_SKIP_DIRS: frozenset[str] = frozenset(
     {
         "bin",
@@ -43,12 +41,6 @@ DOTNET_SCAN_SKIP_DIRS: frozenset[str] = frozenset(
         ".git",
         "packages",
         "TestResults",
-        "Library",
-        "Temp",
-        "Logs",
-        "UserSettings",
-        "MemoryCaptures",
-        "Builds",
     }
 )
 _DOTNET_SCAN_SKIP_DIRS_CASEFOLDED = frozenset(part.casefold() for part in DOTNET_SCAN_SKIP_DIRS)
@@ -675,5 +667,7 @@ def path_has_dotnet_scan_skip_dir(path: Path, repo_root: Path) -> bool:
     try:
         parts = path.relative_to(repo_root).parts
     except ValueError:
-        parts = path.parts
-    return any(part.casefold() in _DOTNET_SCAN_SKIP_DIRS_CASEFOLDED for part in parts)
+        repo_root, parts = Path(path.anchor), path.parts
+    if any(part.casefold() in _DOTNET_SCAN_SKIP_DIRS_CASEFOLDED for part in parts):
+        return True
+    return any(is_unity_state_dir(repo_root.joinpath(*parts[: i + 1])) for i in range(len(parts) - 1))
