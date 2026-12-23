@@ -129,18 +129,18 @@ def test_dotted_import_binds_the_dotted_path_not_the_last_name(tmp_path: Path) -
     assert _calls(tmp_path, app) == {("app.py::f", "pkg/mod.py::work")}
 
 
-def test_another_functions_import_is_read_as_a_guess_for_a_local(tmp_path: Path) -> None:
+def test_another_functions_import_is_not_a_guess_for_a_local(tmp_path: Path) -> None:
     app = (
         "def first():\n    from pkg import util\n    util.work()\n\n"
         "def second():\n    util = make()\n    util.work()\n"
     )
     assert _calls(tmp_path, app) == {("app.py::first", "pkg/util.py::work")}
-    assert _guesses(tmp_path, app) == {("app.py::second", "pkg/util.py::work"): 0.5}
+    assert _guesses(tmp_path, app) == {}
 
 
-def test_another_functions_import_is_read_as_a_guess_for_a_bare_call(tmp_path: Path) -> None:
+def test_another_functions_import_is_not_a_guess_for_a_bare_call(tmp_path: Path) -> None:
     app = "def first():\n    from pkg.util import work\n    work()\n\ndef second():\n    work()\n"
-    assert _guesses(tmp_path, app) == {("app.py::second", "pkg/util.py::work"): 0.5}
+    assert _guesses(tmp_path, app) == {}
 
 
 def test_no_guess_for_a_parameter(tmp_path: Path) -> None:

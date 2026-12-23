@@ -194,6 +194,8 @@ class DefinitionReader(BodyReader):
 
     def star_import(self, module: str) -> None:
         self.file.stars.append(module)
+        for name in [n for n in self.state.names if not n.startswith("_") and "." not in n]:
+            self.bind_name(name, ("starred", module, name, ref(self.state.names[name])))
 
     def _own_class(self, target: Any) -> _Class | None:
         """The class whose object *target* (``self.x``) is an attribute of."""
@@ -242,7 +244,8 @@ class DefinitionReader(BodyReader):
             value = self._class(node, name, symbol, mods)
         else:
             value = self._function(node, name, symbol, mods)
-        self.bind_name(name, ("decorated", value, decorators) if decorators else value)
+        if not self.unreal or node.type == "class_definition":
+            self.bind_name(name, ("decorated", value, decorators) if decorators else value)
 
     def _within(self, name: str) -> str:
         if not self.place:

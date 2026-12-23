@@ -16,7 +16,7 @@ from ...cancellation import check_cancelled
 from ..decorator_names import decorator_base
 from ..external_calls import ExternalCallSite
 from ..languages.specs.cpp import INCLUDE_FRAGMENT_EXTENSIONS
-from ..models import REGISTRATION_HINT, CallSite, ParsedFile
+from ..models import REGISTRATION_HINT, UNPLACED, CallSite, ParsedFile
 from ..resolution_containment import Failure, resolve_contained
 from ..resolved_call import ResolvedCall
 from ..symbol_identity import make_symbol_id
@@ -1093,6 +1093,7 @@ def _decorator_sites(parsed: ParsedFile, registrar_names: set[str]) -> list[Call
                         caller_symbol_id=sym.id,
                         line=sym.start_line,
                         argument_count=None,
+                        start_byte=UNPLACED,
                         edge_type="references",
                     )
                 )

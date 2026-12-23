@@ -257,6 +257,10 @@ def _python_chain_edges(tmp_path: Path, use_source: str) -> set[tuple[int, str]]
         )
     )
     parsed.update(_parse(tmp_path, "app/run.py", "python", use_source))
+    for imported in parsed["app/run.py"].imports:
+        imported.resolved_file = "jobs/confirm.py"
+        for binding in imported.bindings:
+            binding.source_file = "jobs/confirm.py"
     imports = {"jobs/confirm.py": set(), "app/run.py": {"jobs/confirm.py"}}
     resolver = CallResolver(parsed, imports, repo_path=str(tmp_path))
     calls = parsed["app/run.py"].calls
@@ -275,10 +279,11 @@ def test_python_chain_on_a_call_result_never_binds_a_module_function(tmp_path: P
     assert edges == set()
 
 
-def test_python_chain_keeps_a_bare_name_method(tmp_path: Path) -> None:
+def test_python_chain_reads_what_the_call_hands_back(tmp_path: Path) -> None:
+    # ``make(1)`` is a number, and the only ``start`` here is a job's.
     edges = _python_chain_edges(tmp_path, "def make(x):\n    return x\n\nmake(1).start()\n")
 
-    assert edges == {(4, "app/run.py::make"), (4, "jobs/confirm.py::Job::start")}
+    assert edges == {(4, "app/run.py::make")}
 
 
 def test_python_chain_on_a_repo_function_may_reach_a_module_function(tmp_path: Path) -> None:

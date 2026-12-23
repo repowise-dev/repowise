@@ -109,6 +109,7 @@ from .language_data import (
 from .languages.receiver_types import _is_java_array, external_type_name, holds_function
 from .models import (
     TS_JS_LANGUAGES,
+    UNPLACED,
     CallReceiver,
     CallSite,
     Import,
@@ -1255,8 +1256,14 @@ class CallResolver(
                 call = replace(call, caller_symbol_id=module_symbol_id(file_path))
 
             hits: tuple[ResolvedCall, ...]
-            if engine is not None:
-                hits = engine.edges(file_path, call)
+            # An engine answers by position, so a site without one is left to the tiers.
+            if engine is not None and call.start_byte != UNPLACED:
+                hits = tuple(
+                    hit
+                    for hit in engine.edges(file_path, call)
+                    # One definition of a shared id may run the other: no recursion.
+                    if hit.callee_id != hit.caller_id or hit.callee_id not in self._shared_ids
+                )
                 if not hits and engine.undecided(file_path, call):
                     caller = call.caller_symbol_id or ""
                     self.undecided_calls[caller] += 1

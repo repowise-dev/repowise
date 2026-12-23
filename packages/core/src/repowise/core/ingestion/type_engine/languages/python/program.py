@@ -6,7 +6,7 @@ its file, evaluated once, on the first question, and kept (:class:`~..answers.An
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any, NamedTuple
 
 from ...definitions import join
@@ -48,6 +48,25 @@ def self_type(info: TypeInfo) -> Type:
     return ("v", info.key, "Self")
 
 
+def _strings(expr: Any, defs: Sequence[Expr] = ()) -> frozenset[str] | None:
+    """The strings a list written out in full holds, None for any other expression."""
+    form = expr[0] if expr else None
+    if form == "slice":
+        return _strings(expr[2], expr[1])
+    if form == "lit":
+        return frozenset(expr[2:]) if expr[1] == "str" and len(expr) > 2 else None
+    if form == "binary" and expr[1] == "+":
+        parts: Iterable[Expr] = expr[2:]
+    elif form in ("any", "list", "tuple"):
+        parts = expr[1]
+    elif form == "use":
+        parts = [defs[i] for i in expr[1]]
+    else:
+        return None
+    read = [_strings(part, defs) for part in parts]
+    return None if None in read else frozenset().union(*read)  # type: ignore[arg-type]
+
+
 class Program:
     """The questions of Python's front end, each put to the :class:`Index`."""
 
@@ -68,14 +87,25 @@ class Program:
             if name.startswith("_"):
                 return MISSING
             for star in reversed(self.index.exported(path, "*")):
-                source = self.modules.star(path, star.decl.value[1])  # type: ignore[index]
-                if source is not None:
-                    found = self.exported(source, name)
-                    if found != MISSING:
-                        return found
+                found = self.starred(path, star.decl.value[1], name)  # type: ignore[index]
+                if found != MISSING:
+                    return found
             return MISSING
 
         return self.index.answer(("value", path, name), compute, None)
+
+    def starred(self, path: str, module: str, name: str) -> Type:
+        """What ``from module import *`` in *path* binds *name* to, :data:`MISSING` where
+        it leaves the name alone."""
+        self.index.log.ask(("scope", path))
+        source = self.modules.star(path, module)
+        if source is None:
+            return MISSING
+        for listed in self.index.exported(source, "__all__"):
+            names = _strings(listed.decl.value)
+            if names is not None and name not in names:
+                return MISSING
+        return self.exported(source, name)
 
     def global_name(self, path: str, name: str) -> Type:
         found = self.exported(path, name)

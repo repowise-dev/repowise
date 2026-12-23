@@ -428,6 +428,10 @@ CPP_TEMPORARY = "temporary"
 CPP_EXPRESSION = "="
 
 
+#: The ``start_byte`` of a site no parser recorded, such as a decorator read as text.
+UNPLACED = -1
+
+
 @dataclass
 class CallSite:
     """A function or method call extracted from a source file.

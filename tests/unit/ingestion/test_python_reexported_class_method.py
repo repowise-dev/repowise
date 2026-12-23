@@ -62,8 +62,8 @@ def test_a_classmethod_call_takes_the_import_binding(tmp_path: Path) -> None:
         "from sq.core.parser import Ref\n\n\ndef build():\n    return Ref.keyword('select')\n",
     )
     assert calls[("src/sq/dialects/ansi.py::build", f"{_BASE_FILE}::Ref::keyword")] == (
-        "receiver_import",
-        0.88,
+        "type_engine",
+        0.93,
     )
 
 
@@ -73,19 +73,15 @@ def test_an_inherited_method_is_found_on_the_bound_class(tmp_path: Path) -> None
         "from sq.core.parser import Ref\n\n\ndef build(r):\n    return Ref.simple(r)\n",
     )
     assert calls[("src/sq/dialects/ansi.py::build", f"{_BASE_FILE}::BaseGrammar::simple")] == (
-        "receiver_import",
-        0.88,
+        "type_engine",
+        0.93,
     )
 
 
-def test_a_class_the_file_does_not_import_stays_repo_wide(tmp_path: Path) -> None:
-    """Control: no import binds ``Ref``, so only the repo-wide pair match answers."""
+def test_a_class_the_file_does_not_import_is_not_guessed_at(tmp_path: Path) -> None:
+    """No import binds ``Ref``, so the call cannot run."""
     calls = _calls(tmp_path, "def build():\n    return Ref.keyword('select')\n")
-    assert calls[("src/sq/dialects/ansi.py::build", f"{_BASE_FILE}::Ref::keyword")] == (
-        "receiver_global",
-        0.75,
-    )
-
+    assert not [callee for caller, callee in calls if caller.endswith("::build")]
 
 def test_a_class_imported_under_another_name(tmp_path: Path) -> None:
     calls = _calls(
@@ -94,8 +90,8 @@ def test_a_class_imported_under_another_name(tmp_path: Path) -> None:
         "def build():\n    return Reference.keyword('select')\n",
     )
     assert calls[("src/sq/dialects/ansi.py::build", f"{_BASE_FILE}::Ref::keyword")] == (
-        "receiver_import",
-        0.88,
+        "type_engine",
+        0.93,
     )
 
 

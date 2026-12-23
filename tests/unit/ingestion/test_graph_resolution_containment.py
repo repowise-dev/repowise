@@ -9,7 +9,7 @@ import pytest
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder, type_ref_resolution
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.heritage_resolver import HeritageResolver
-from repowise.core.ingestion.models import CallSite
+from repowise.core.ingestion.models import UNPLACED, CallSite
 from repowise.core.ingestion.resolution_containment import STRICT_ENV
 
 _FILES = {
@@ -122,8 +122,8 @@ def test_reference_failure_writes_neither_batch(tmp_path: Path, monkeypatch) -> 
     builder = _builder(tmp_path)
     for path, caller in (("good.py", "good.py::go"), ("bad.py", "bad.py::bad")):
         builder._parsed_files[path].references = [
-            CallSite("Base", None, caller, 9, None, edge_type="references"),
-            CallSite("helper", "util", caller, 9, None, edge_type="references"),
+            CallSite("Base", None, caller, 9, None, start_byte=UNPLACED, edge_type="references"),
+            CallSite("helper", "util", caller, 9, None, start_byte=UNPLACED, edge_type="references"),
         ]
     graph = builder.build()
 

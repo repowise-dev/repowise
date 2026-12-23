@@ -55,16 +55,16 @@ class TestTier2bFreeCall:
     """Tier-2b: name not import-bound, but defined in an imported file."""
 
     def test_resolves_via_import_targets(self, tmp_path: Path) -> None:
-        # caller.py has no parseable import binding for `helper` (the
+        # caller.js has no parseable import binding for `helper` (the
         # import_targets edge is supplied directly, mimicking a resolved
         # wildcard/module import), so Tier-2a misses and Tier-2b must hit.
         files = {
-            "lib.py": ("python", "def helper():\n    return 1\n"),
-            "caller.py": ("python", "def run():\n    return helper()\n"),
+            "lib.js": ("javascript", "export function helper() { return 1; }\n"),
+            "caller.js": ("javascript", "function run() { return helper(); }\n"),
         }
         parsed = _parse_all(tmp_path, files)
-        edges = _resolve(parsed, tmp_path, {"caller.py": {"lib.py"}, "lib.py": set()})
-        assert ("caller.py::run", "lib.py::helper", 0.85) in edges, edges
+        edges = _resolve(parsed, tmp_path, {"caller.js": {"lib.js"}, "lib.js": set()})
+        assert ("caller.js::run", "lib.js::helper", 0.85) in edges, edges
 
     def test_external_imports_skipped(self, tmp_path: Path) -> None:
         files = {
@@ -81,50 +81,50 @@ class TestTier2bFreeCall:
         merged index pins the winner to the lexicographically first path.)
         """
         files = {
-            "a_lib.py": ("python", "def helper():\n    return 'a'\n"),
-            "z_lib.py": ("python", "def helper():\n    return 'z'\n"),
-            "caller.py": ("python", "def run():\n    return helper()\n"),
+            "a_lib.js": ("javascript", "export function helper() { return 'a'; }\n"),
+            "z_lib.js": ("javascript", "export function helper() { return 'z'; }\n"),
+            "caller.js": ("javascript", "function run() { return helper(); }\n"),
         }
         parsed = _parse_all(tmp_path, files)
         edges = _resolve(
             parsed,
             tmp_path,
-            {"caller.py": {"z_lib.py", "a_lib.py"}, "a_lib.py": set(), "z_lib.py": set()},
+            {"caller.js": {"z_lib.js", "a_lib.js"}, "a_lib.js": set(), "z_lib.js": set()},
         )
         tier2b = [e for e in edges if e[2] == 0.85]
-        assert tier2b == [("caller.py::run", "a_lib.py::helper", 0.85)], edges
+        assert tier2b == [("caller.js::run", "a_lib.js::helper", 0.85)], edges
 
 
 class TestTier2bMemberCall:
     def test_class_method_in_imported_file(self, tmp_path: Path) -> None:
         files = {
-            "models.py": (
-                "python",
-                "class User:\n    def save(self):\n        return 1\n",
+            "models.js": (
+                "javascript",
+                "class User { static save() { return 1; } }\n",
             ),
-            "caller.py": (
-                "python",
-                "def run():\n    return User.save()\n",
+            "caller.js": (
+                "javascript",
+                "function run() { return User.save(); }\n",
             ),
         }
         parsed = _parse_all(tmp_path, files)
-        edges = _resolve(parsed, tmp_path, {"caller.py": {"models.py"}, "models.py": set()})
-        assert ("caller.py::run", "models.py::User::save", 0.88) in edges, edges
+        edges = _resolve(parsed, tmp_path, {"caller.js": {"models.js"}, "models.js": set()})
+        assert ("caller.js::run", "models.js::User::save", 0.88) in edges, edges
 
     def test_shadowed_method_pair_deterministic(self, tmp_path: Path) -> None:
         files = {
-            "a_mod.py": ("python", "class User:\n    def save(self):\n        return 1\n"),
-            "z_mod.py": ("python", "class User:\n    def save(self):\n        return 2\n"),
-            "caller.py": ("python", "def run():\n    return User.save()\n"),
+            "a_mod.js": ("javascript", "class User { static save() { return 1; } }\n"),
+            "z_mod.js": ("javascript", "class User { static save() { return 2; } }\n"),
+            "caller.js": ("javascript", "function run() { return User.save(); }\n"),
         }
         parsed = _parse_all(tmp_path, files)
         edges = _resolve(
             parsed,
             tmp_path,
-            {"caller.py": {"z_mod.py", "a_mod.py"}, "a_mod.py": set(), "z_mod.py": set()},
+            {"caller.js": {"z_mod.js", "a_mod.js"}, "a_mod.js": set(), "z_mod.js": set()},
         )
         hits = [e for e in edges if e[2] == 0.88]
-        assert hits == [("caller.py::run", "a_mod.py::User::save", 0.88)], edges
+        assert hits == [("caller.js::run", "a_mod.js::User::save", 0.88)], edges
 
 
 class TestTraitDispatchGlobalIndex:
@@ -132,13 +132,13 @@ class TestTraitDispatchGlobalIndex:
 
     def test_resolves_without_import_edge(self, tmp_path: Path) -> None:
         files = {
-            "impls.py": ("python", "class Walker:\n    def visit(self):\n        return 1\n"),
-            "caller.py": ("python", "def run():\n    return Walker.visit()\n"),
+            "impls.js": ("javascript", "class Walker { static visit() { return 1; } }\n"),
+            "caller.js": ("javascript", "function run() { return Walker.visit(); }\n"),
         }
         parsed = _parse_all(tmp_path, files)
         # no import_targets edge at all — forces the global fallback
         edges = _resolve(parsed, tmp_path, {p: set() for p in parsed})
-        assert ("caller.py::run", "impls.py::Walker::visit", 0.75) in edges, edges
+        assert ("caller.js::run", "impls.js::Walker::visit", 0.75) in edges, edges
 
     def test_same_file_occurrence_skipped(self, tmp_path: Path) -> None:
         """The global fallback must skip the caller's own file (the same-file
@@ -146,17 +146,17 @@ class TestTraitDispatchGlobalIndex:
         files = {
             # `visit` is nested under a DIFFERENT class in caller.py, so the
             # same-file (receiver, method) lookup misses; the global index
-            # must not return caller.py's own entry for another class either.
-            "caller.py": (
-                "python",
-                "class Other:\n    def helper(self):\n        return 1\n"
-                "def run():\n    return Walker.visit()\n",
+            # must not return caller.js's own entry for another class either.
+            "caller.js": (
+                "javascript",
+                "class Other { helper() { return 1; } }\n"
+                "function run() { return Walker.visit(); }\n",
             ),
-            "impls.py": ("python", "class Walker:\n    def visit(self):\n        return 1\n"),
+            "impls.js": ("javascript", "class Walker { static visit() { return 1; } }\n"),
         }
         parsed = _parse_all(tmp_path, files)
         edges = _resolve(parsed, tmp_path, {p: set() for p in parsed})
-        assert ("caller.py::run", "impls.py::Walker::visit", 0.75) in edges, edges
+        assert ("caller.js::run", "impls.js::Walker::visit", 0.75) in edges, edges
 
 
 class TestHeritageTier2b:

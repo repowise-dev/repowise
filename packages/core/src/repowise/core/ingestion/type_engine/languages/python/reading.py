@@ -17,7 +17,7 @@ from ...types import NULL, Type, parameters_in, substitute
 from ...values import Hit, leaving
 from .operations import Argument, Operations, as_class, over
 from .program import Program, from_library, produced, rest_of
-from .values import SOME_CLASS, builtin, known_union
+from .values import MISSING, SOME_CLASS, builtin, known_union
 
 #: More functions than this and a call may run anything.
 _MAX_TARGETS = 4
@@ -121,6 +121,10 @@ class PythonReader(Definitions):
 
     def _read_import(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
         return self._program.imported(self._path, expr[1], expr[2])
+
+    def _read_starred(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
+        found = self._program.starred(self._path, expr[1], expr[2])
+        return self.read(expr[3], env) if found == MISSING else found
 
     def _read_package(self, expr: Any, env: Frame, _wanted: Type = None) -> Type:
         return self._program.package(self._path, expr[1])

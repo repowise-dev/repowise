@@ -642,3 +642,42 @@ def test_a_long_test_is_read_once(one, monkeypatch, test) -> None:
 
 def test_a_number_of_any_length_is_read(one) -> None:
     assert one(_TWO + f"x = 1{'0' * 5_000}\nA().«n»go()\n") == {"n": "A.go"}
+
+
+def test_the_later_of_a_star_import_and_a_name_wins(tmp_path: Path) -> None:
+    files = {
+        "a.py": "class A:\n    def run(self): ...\n\none = A()\ntwo = A()\nthree = A()\n",
+        "b.py": "class B:\n    def run(self): ...\n\none = B()\ntwo = B()\n",
+        # Exports ``one`` alone.
+        "c.py": '__all__ = ["one"] + []\nfrom b import one, two\nthree = two\n',
+        "use.py": """
+from a import one, three
+from b import *
+from a import two
+from c import *
+def go():
+    one.«starred»run(); two.«named»run(); three.«unlisted»run()
+""",
+    }
+    assert _ask(tmp_path, files) == {"starred": "B.run", "named": "A.run", "unlisted": "A.run"}
+
+
+def test_a_method_for_the_type_checker_alone_is_no_target(one) -> None:
+    found = one("""
+from typing import TYPE_CHECKING
+class Real:
+    def run(self): ...
+class Mixin:
+    if TYPE_CHECKING:
+        def run(self): ...
+        def lone(self): ...
+        item: Real
+    else:
+        def both(self): ...
+class Whole(Mixin, Real):
+    def go(self):
+        self.«real»run(); self.«lone»lone(); self.«both»both(); self.item.«item»run()
+""")
+    assert found["real"] == found["item"] == "Real.run"
+    assert found["both"] == "Mixin.both"
+    assert "Mixin" not in found["lone"]

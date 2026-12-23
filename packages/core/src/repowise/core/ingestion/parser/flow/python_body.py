@@ -24,6 +24,9 @@ _TARGETS = {
 class BodyReader(ExpressionReader):
     """Reads the statements of one scope of a unit."""
 
+    #: Inside a class's ``if TYPE_CHECKING:``.
+    unreal = False
+
     def block(self, node: Any) -> None:
         for statement in named(node) if node is not None else ():
             self.statement(statement)
@@ -155,12 +158,16 @@ class BodyReader(ExpressionReader):
                 break
             test = arm.child_by_field_name("condition")
             self.read(test)
-            known = _known_test(test)
+            # A method written for the type checker is not there when the class runs.
+            unreal = self.scope.kind == "class" and _is_typing_flag(test)
+            known = None if unreal else _known_test(test)
             before = self.state
             yes, no = self.assume(test, True), self.assume(test, False)
             yes.live = before.live and known is not False
             no.live = before.live and known is not True
+            outer, self.unreal = self.unreal, self.unreal or unreal
             ends.append(self._arm(yes, arm.child_by_field_name("consequence")))
+            self.unreal = outer
             self.scope.state = no
         else:
             ends.append(self.state)
@@ -418,6 +425,10 @@ def _is_type_variable(node: Any) -> bool:
     return text(node.child_by_field_name("function")).rpartition(".")[2] in _TYPE_VARIABLES
 
 
+def _is_typing_flag(node: Any) -> bool:
+    return text(node).rpartition(".")[2] == "TYPE_CHECKING"
+
+
 def _known_test(node: Any) -> bool | None:
     """What a test comes out as for a reader of the code, None for either."""
     while node.type == "parenthesized_expression":
@@ -428,7 +439,7 @@ def _known_test(node: Any) -> bool | None:
     if node.type in ("true", "false"):
         return bool(node.type == "true")
     written = text(node)
-    if written.rpartition(".")[2] == "TYPE_CHECKING" or written == "1":
+    if _is_typing_flag(node) or written == "1":
         return True
     if node.type == "comparison_operator" and written.startswith("sys.version_info"):
         # Read as the newest Python does.

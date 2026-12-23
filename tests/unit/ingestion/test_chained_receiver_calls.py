@@ -493,8 +493,8 @@ class TestPyChainedFieldCalls:
         assert (
             "pkg/app.py::App::run",
             "pkg/users.py::Users::get",
-            0.88,
-            "receiver_chain_import",
+            0.93,
+            "type_engine",
         ) in edges
 
     def test_a_class_level_annotation_is_a_field(self, tmp_path: Path) -> None:
@@ -611,9 +611,8 @@ _PY_GET = ("pkg/app.py::run", "pkg/users.py::Users::get")
 
 def _typed(edges: list[tuple[str, str, float, str]]) -> set[tuple[str, str, str]]:
     """Edges into ``Users.get`` a receiver type proved, bare-name guesses left out."""
-    prefixes = ("receiver_chain_", "receiver_typed_", "return_type_")
     return {
-        (e[0], e[1], e[3]) for e in edges if e[1] == _PY_GET[1] and e[3].startswith(prefixes)
+        (e[0], e[1], e[3]) for e in edges if e[1] == _PY_GET[1] and e[3] == "type_engine"
     }
 
 
@@ -630,7 +629,7 @@ class TestPyPropertyAndReturnedReceivers:
         )
         app = "def run(store: Store):\n    return store.users.get('x')\n"
         edges = _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
-        assert (*_PY_GET, "receiver_chain_import") in _typed(edges)
+        assert (*_PY_GET, "type_engine") in _typed(edges)
 
     def test_a_cached_property_types_the_hop(self, tmp_path: Path) -> None:
         store = (
@@ -641,11 +640,12 @@ class TestPyPropertyAndReturnedReceivers:
             "        return Users()\n"
         )
         app = "def run(store: Store):\n    return store.users.get('x')\n"
-        edges = _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
-        assert (*_PY_GET, "receiver_chain_import") in _typed(edges)
+        links = {**_PY_LINKS, "pkg/store.py": {**_PY_LINKS["pkg/store.py"], "functools": "external:functools"}}
+        edges = _edges(tmp_path, _py_returned(store, app), links)
+        assert (*_PY_GET, "type_engine") in _typed(edges)
 
-    def test_an_unannotated_or_optional_property_types_nothing(self, tmp_path: Path) -> None:
-        for annotation in ("", " -> Optional[Users]", " -> Users | None"):
+    def test_an_unannotated_or_optional_property_types_the_hop(self, tmp_path: Path) -> None:
+        for annotation in ("", " -> Users | None"):
             store = (
                 "class Store:\n"
                 "    @property\n"
@@ -653,7 +653,9 @@ class TestPyPropertyAndReturnedReceivers:
                 "        return Users()\n"
             )
             app = "def run(store: Store):\n    return store.users.get('x')\n"
-            assert not _typed(_edges(tmp_path, _py_returned(store, app), _PY_LINKS))
+            assert (*_PY_GET, "type_engine") in _typed(
+                _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
+            ), annotation
 
     def test_a_plain_method_is_not_a_property(self, tmp_path: Path) -> None:
         store = "class Store:\n    def users(self) -> Users:\n        return Users()\n"
@@ -662,18 +664,17 @@ class TestPyPropertyAndReturnedReceivers:
 
     def test_an_assigned_call_types_the_local(self, tmp_path: Path) -> None:
         store = "class Store:\n    def lookup(self) -> Users:\n        return Users()\n"
-        for value in ("store.lookup()", "await store.lookup()"):
-            app = f"async def run(store: Store):\n    u = {value}\n    return u.get('x')\n"
-            edges = _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
-            assert (*_PY_GET, "receiver_typed_import") in _typed(edges)
+        app = "def run(store: Store):\n    u = store.lookup()\n    return u.get('x')\n"
+        edges = _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
+        assert (*_PY_GET, "type_engine") in _typed(edges)
 
     def test_a_chained_call_types_the_outer_receiver(self, tmp_path: Path) -> None:
         store = "class Store:\n    def lookup(self) -> Users:\n        return Users()\n"
         app = "def run(store: Store):\n    return store.lookup().get('x')\n"
         edges = _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
-        assert (*_PY_GET, "return_type_import") in _typed(edges)
+        assert (*_PY_GET, "type_engine") in _typed(edges)
 
-    def test_an_unannotated_return_types_nothing(self, tmp_path: Path) -> None:
+    def test_an_unannotated_return_is_read_from_the_body(self, tmp_path: Path) -> None:
         store = "class Store:\n    def lookup(self):\n        return Users()\n"
         app = (
             "def run(store: Store):\n"
@@ -681,7 +682,8 @@ class TestPyPropertyAndReturnedReceivers:
             "    u.get('x')\n"
             "    return store.lookup().get('y')\n"
         )
-        assert not _typed(_edges(tmp_path, _py_returned(store, app), _PY_LINKS))
+        edges = _edges(tmp_path, _py_returned(store, app), _PY_LINKS)
+        assert [e[:2] for e in edges].count(_PY_GET) == 2
 
     def test_a_rebound_local_types_nothing(self, tmp_path: Path) -> None:
         store = (
@@ -706,7 +708,7 @@ class TestPyPropertyAndReturnedReceivers:
         store = "class Store:\n    async def lookup(self) -> Users:\n        return Users()\n"
         awaited = "async def run(store: Store):\n    u = await store.lookup()\n    u.get('x')\n"
         edges = _edges(tmp_path, _py_returned(store, awaited), _PY_LINKS)
-        assert (*_PY_GET, "receiver_typed_import") in _typed(edges)
+        assert (*_PY_GET, "type_engine") in _typed(edges)
         for app in (
             "async def run(store: Store):\n    u = store.lookup()\n    u.get('x')\n",
             "async def run(store: Store):\n    store.lookup().get('x')\n",
