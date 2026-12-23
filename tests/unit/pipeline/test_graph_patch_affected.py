@@ -756,6 +756,26 @@ def test_a_planner_failure_falls_back_to_the_full_build(
     _assert_equals_full(tree, patched, tmp_path)
 
 
+_NAMED_TWICE = {
+    "file": "class make:\n    class Store:\n        def load(self):\n            return 1\n",
+    "function": "def make():\n    class Store:\n        def save(self):\n            return 1\n    return Store().save()\n",
+}
+
+
+@pytest.mark.parametrize("before", ["file", "function", "file+function", "function+file"])
+@pytest.mark.parametrize("after", ["file", "function", "file+function", "function+file"])
+def test_a_python_class_and_a_local_one_with_the_same_id(
+    before: str, after: str, tmp_path: Path
+) -> None:
+    def text(which: str) -> str:
+        return "\n\n".join(_NAMED_TWICE[part] for part in which.split("+"))
+
+    use = "from pkg.made import make\n\ndef run():\n    return make()\n"
+    tree, seed = _index(tmp_path, {**_PY, "pkg/made.py": text(before), "app/use.py": use})
+    (tree / "pkg/made.py").write_text(text(after) + "\nLAST = 1\n")
+    _assert_equals_full(tree, _patch(tree, seed), tmp_path)
+
+
 def test_a_go_interface_assertion_re_resolves_no_other_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
