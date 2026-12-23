@@ -220,6 +220,8 @@ def test_a_type_of_an_unseen_project_does_not_hide_a_namespace(tmp_path: Path) -
         "disk/Disk.cs": use.format("Disk", "Disk.Title"),
         "app/app.csproj": project.format(reference),
         "app/App.cs": use.format("App", "Name"),
+        # No project says what this file sees.
+        "loose/Loose.cs": use.format("Loose", "Name"),
     }
     calls = {
         (source, target)
@@ -230,6 +232,7 @@ def test_a_type_of_an_unseen_project_does_not_hide_a_namespace(tmp_path: Path) -
         ("ftp/Ftp.cs::Ftp::Go", "ftp/Texts.cs::Texts::Name"),
         ("disk/Disk.cs::Disk::Go", "disk/Texts.cs::Disk::Title"),
         ("app/App.cs::App::Go", "ftp/Texts.cs::Texts::Name"),
+        ("loose/Loose.cs::Loose::Go", "ftp/Texts.cs::Texts::Name"),
     }
 
 

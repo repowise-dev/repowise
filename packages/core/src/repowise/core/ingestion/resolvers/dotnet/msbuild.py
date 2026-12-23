@@ -31,7 +31,8 @@ log = structlog.get_logger(__name__)
 
 
 #: Directory names never scanned for projects or source. Unity's own (``Library/``,
-#: ``Logs/``) are skipped only inside a Unity project: elsewhere they hold source.
+#: ``Logs/``) are skipped only inside a Unity project and in Unity's spelling, as
+#: in the file walk: elsewhere they hold source.
 DOTNET_SCAN_SKIP_DIRS: frozenset[str] = frozenset(
     {
         "bin",
