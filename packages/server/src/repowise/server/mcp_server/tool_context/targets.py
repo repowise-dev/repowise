@@ -25,6 +25,7 @@ from repowise.core.ingestion.models import (
     SYMBOL_USE_EDGE_TYPES,
 )
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
+from repowise.core.persistence.crud import get_page
 from repowise.core.persistence.crud.tombstoned_pages import TOMBSTONE, file_backed_page
 from repowise.core.persistence.models import (
     GraphEdge,
@@ -587,8 +588,10 @@ async def _symbol_documentation(
 
 async def _spotlight_page(card: CardState, sym: Any) -> Page | None:
     """The spotlight page written for *sym*, if one was and *sym* owns it."""
-    page = await card.session.get(
-        Page, compute_page_id("symbol_spotlight", f"{sym.file_path}::{sym.name}")
+    page = await get_page(
+        card.session,
+        card.repo_id,
+        compute_page_id("symbol_spotlight", f"{sym.file_path}::{sym.name}"),
     )
     # A tombstoned spotlight was deselected or its file is gone; either way its
     # body is no longer this symbol's documentation.

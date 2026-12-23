@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..batches import scalars_in
 from ..models import (
     Page,
     PageVersion,
@@ -23,7 +24,7 @@ from ..models import (
     _new_uuid,
     _now_utc,
 )
-from ._shared import _BATCH_SIZE, _parse_dt
+from ._shared import _parse_dt
 from .tombstoned_pages import SEARCH_ONLY_PAGE_TYPE
 
 # ---------------------------------------------------------------------------
@@ -352,7 +353,7 @@ async def load_prior_pages(
     from repowise.core.generation.page_generator import PriorPage
 
     prior: dict[str, Any] = {}
-    for row in await _prior_rows(session, repository_id, page_ids):
+    for row in await get_pages(session, repository_id, page_ids):
         try:
             metadata = json.loads(row.metadata_json or "{}")
         except (TypeError, ValueError):
@@ -377,20 +378,6 @@ async def load_prior_pages(
             summary=row.summary or "",
         )
     return prior
-
-
-async def _prior_rows(
-    session: AsyncSession, repository_id: str, page_ids: list[str] | None
-) -> list[Page]:
-    query = select(Page).where(Page.repository_id == repository_id)
-    if page_ids is None:
-        return list((await session.execute(query)).scalars())
-    rows: list[Page] = []
-    unique = list(dict.fromkeys(page_ids))
-    for i in range(0, len(unique), _BATCH_SIZE):
-        batch = query.where(Page.id.in_(unique[i : i + _BATCH_SIZE]))
-        rows.extend((await session.execute(batch)).scalars())
-    return rows
 
 
 async def upsert_page_from_generated(
@@ -469,16 +456,16 @@ def page_versions_keep(repo_root: Path | str | None) -> int | None:
 
 async def prune_page_versions(
     session: AsyncSession,
+    repository_id: str,
     keep: int,
     *,
     page_ids: Iterable[str] | None = None,
-    repository_id: str | None = None,
 ) -> int:
     """Delete all but the *keep* newest versions of each page; return rows deleted.
 
     *page_ids* limits the trim to those pages, in chunks that each cost one
-    DELETE through the ``page_id`` index. Without it every page in the store
-    (or in *repository_id*) is trimmed, which reads the whole table once.
+    DELETE through the ``page_id`` index. Without it every page of the
+    repository is trimmed, which reads its whole history once.
     The live page is a ``wiki_pages`` row and is never touched here.
 
     Newest is the highest ``version``, then the latest ``archived_at`` (two
@@ -509,11 +496,9 @@ async def prune_page_versions(
             )
             .label("recency")
         )
-        ranked = select(PageVersion.id, recency)
+        ranked = select(PageVersion.id, recency).where(PageVersion.repository_id == repository_id)
         if chunk is not None:
             ranked = ranked.where(PageVersion.page_id.in_(chunk))
-        if repository_id is not None:
-            ranked = ranked.where(PageVersion.repository_id == repository_id)
         sub = ranked.subquery()
         stmt = delete(PageVersion).where(
             PageVersion.id.in_(select(sub.c.id).where(sub.c.recency > keep))
@@ -541,7 +526,7 @@ async def _trim_snapshotted(session: AsyncSession, snapshotted: list[tuple[str, 
         ).scalar_one_or_none()
         keep = page_versions_keep(local_path)
         if keep is not None:
-            await prune_page_versions(session, keep, page_ids=page_ids, repository_id=owner)
+            await prune_page_versions(session, owner, keep, page_ids=page_ids)
 
 
 async def page_versions_over_cap(session: AsyncSession, repository_id: str, keep: int) -> bool:
@@ -777,20 +762,44 @@ async def backfill_related_pages(
     return changed
 
 
-async def get_page(session: AsyncSession, page_id: str) -> Page | None:
-    """Return a Page by its page_id, or None."""
-    return await session.get(Page, page_id)
+async def get_page(session: AsyncSession, repository_id: str, page_id: str) -> Page | None:
+    """Return *repository_id*'s page with this id, or None."""
+    page = await session.get(Page, page_id)
+    # The id is the whole primary key, so the row can be another repository's.
+    return page if page is not None and page.repository_id == repository_id else None
 
 
-async def set_page_pinned(session: AsyncSession, page_id: str, pinned: bool) -> Page | None:
+async def get_pages(
+    session: AsyncSession, repository_id: str, page_ids: Iterable[str] | None
+) -> list[Page]:
+    """*repository_id*'s pages among *page_ids*, in no set order; every one for ``None``."""
+    query = select(Page).where(Page.repository_id == repository_id)
+    return await scalars_in(session, query, Page.id, page_ids)
+
+
+async def page_owners(session: AsyncSession, page_id: str) -> list[str]:
+    """The ids of the repositories that hold a page with this id.
+
+    Only for a caller given a page id and no repository, such as an HTTP route
+    on an old link. Everything else knows its repository and calls :func:`get_page`.
+    """
+    result = await session.execute(
+        select(Page.repository_id).where(Page.id == page_id).order_by(Page.repository_id)
+    )
+    return list(result.scalars().all())
+
+
+async def set_page_pinned(
+    session: AsyncSession, repository_id: str, page_id: str, pinned: bool
+) -> Page | None:
     """Set the user-requested pin on a page (issue #812).
 
     A pinned page is regenerated on every reindex regardless of the normal
     selection heuristic, so the doc a user asked for keeps following the
-    code instead of silently disappearing again. Returns None when no such
-    page exists.
+    code instead of silently disappearing again. Returns None when the
+    repository has no such page.
     """
-    page = await get_page(session, page_id)
+    page = await get_page(session, repository_id, page_id)
     if page is None:
         return None
     page.pinned = pinned
@@ -936,7 +945,7 @@ async def list_page_summaries(
             func.length(Page.content).label("content_chars"),
             case((mentions_key, Page.metadata_json), else_=None).label("metadata_json"),
         )
-        .where(Page.id.in_(window.scalar_subquery()))
+        .where(Page.repository_id == repository_id, Page.id.in_(window.scalar_subquery()))
         .order_by(*_listing_order(listing.sort_by, listing.order))
     )
     return list((await session.execute(q)).all())
@@ -976,6 +985,7 @@ def _listing_order(sort_by: str, order: str) -> tuple[Any, Any]:
 
 async def get_page_versions(
     session: AsyncSession,
+    repository_id: str,
     page_id: str,
     *,
     limit: int = 50,
@@ -983,7 +993,7 @@ async def get_page_versions(
     """Return historical versions of a page, newest first."""
     result = await session.execute(
         select(PageVersion)
-        .where(PageVersion.page_id == page_id)
+        .where(PageVersion.repository_id == repository_id, PageVersion.page_id == page_id)
         .order_by(
             PageVersion.version.desc(),
             PageVersion.archived_at.desc(),

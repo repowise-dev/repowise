@@ -382,7 +382,7 @@ async def _run_retrieval_pipeline(
         await _intersection_boost(question, hits, ctx)
     # Damped and normalised within the candidate set: a tie-breaker only.
     with contextlib.suppress(Exception):
-        await _apply_pagerank_bias(hits, ctx)
+        await _apply_pagerank_bias(hits, ctx, repo_id)
     # 1-hop walk rescues "right module, wrong file" near-misses.
     with contextlib.suppress(Exception):
         hits = await _expand_via_graph(hits, ctx, repo_id, exclude_spec)
@@ -448,7 +448,7 @@ async def _run_retrieval_pipeline(
     # call trace answers the question: its entry file must keep the lead.
     if not traced:
         with contextlib.suppress(Exception):
-            hits = await _expand_via_parent_page(hits, question, ctx)
+            hits = await _expand_via_parent_page(hits, question, ctx, repo_id)
     # Demote noise (decisions on non-why, test/generated/vendored files the
     # question does not ask for, files in another language than the question's)
     # below real pages. Non-dropping; after anchoring, which never injects noise
