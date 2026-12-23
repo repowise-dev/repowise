@@ -28,7 +28,7 @@ Open source, runs on your machine.</p>
 </tr>
 </table>
 
-<a href="https://www.repowise.dev/?src=oss_readme_hero"><img src=".github/assets/hero.webp" alt="Know the code, know what breaks, fix what matters. The local dashboard maps a repository's architecture, shows every file that imports the one you are about to change, ranks what to fix first on a code health map, connects services across repositories, and answers questions with charts." width="100%" /></a>
+<a href="https://www.repowise.dev/?src=oss_readme_hero"><img src=".github/assets/hero.webp" alt="A coding agent asks Repowise one question and gets the file and lines back in one call. Then the local dashboard shows the architecture map with every file that imports cn.ts, the change risk of a real commit with the 61 files that depend on it, the code health map with what needs attention first, a profiled run on the Production page with the measured cost of each function, and the workspace map of services across three repositories." width="100%" /></a>
 
 <p align="center"><sub>
 Graph, risk, health, tests and dead code make <strong>zero LLM calls</strong> · no API key to index ·
@@ -358,8 +358,10 @@ One comment, kept current. A clean PR gets a short "safe to merge", and the
 **Repowise review** check can gate the merge. Checks are free on public repos. AI
 review runs on Pro or Teams at about 15 cents a reviewed PR, with no seat fee.
 
-<sub>A real review on a real PR: [repowise-dev/repowise#5127](https://github.com/repowise-dev/repowise/pull/5127) ·
-[its analysis page →](https://repowise.dev/pr/repowise-dev/repowise/5127) ·
+<img src=".github/assets/pr-bot/pr-bot.gif" alt="The Repowise PR bot on real pull requests. The Repowise review check reads 2 points to look at, one summary comment carries the verdict, changed-file health, coverage and reviewers, a point sits on the exact line with the check behind it, a fix reply is confirmed and resolved before the check reads Safe to merge, and the PR's analysis page on repowise.dev shows its callers, tests, health and reach." width="100%" />
+
+<sub>A real review on a real PR: [repowise-dev/repowise#7292](https://github.com/repowise-dev/repowise/pull/7292) ·
+[its analysis page →](https://repowise.dev/pr/repowise-dev/repowise/7292) ·
 [see the PR bot →](https://www.repowise.dev/bot?src=oss_readme_bot) ·
 [install on GitHub →](https://github.com/apps/repowise-bot)</sub>
 
@@ -448,7 +450,7 @@ advertised surface, against answer keys we did not write.
 | **Health that predicts bugs** | **2.3x** CodeScene's recall of later-buggy files at the same review budget. *2,770 files, p=0.003* |
 | **Performance evidence** | Measured time lands on the exact function with **0 wrong joins** on every gate. On our own code, `repowise health` runs **1.7x** faster and a production query **about 6x**. *1.7x from paired A/A runs, 6x from the same EXPLAIN before and after* |
 | **Command output** | Up to **99.5%** smaller (`npm ci`), 89% for `git log`, 86% for `git diff`, no error line lost |
-| **Call graph the compiler agrees with** | **94.2% to 99.8%** precision on Go, TypeScript, Dart, C and Python, graded by each language's own toolchain. Against four other tools, none that finds as much of the graph gets more of it right, in 7 of 7 cells |
+| **Call graph the compiler agrees with** | **94.2% to 100%** precision on Go, TypeScript, Dart, C and Python, graded by each language's own toolchain. Against four other tools, none that finds as much of the graph gets more of it right, in 7 of 7 cells |
 | **Scale** | **15 million lines** (dotnet/runtime) on one laptop. Building the call graph takes **75 MB**, 10x less than the next tool |
 
 **[Every result, in plain English, with the method →](docs/BENCHMARKS.md)** ·

@@ -134,8 +134,10 @@ a seam built from a repowise class, such as `Section`, it checks the type. The
 checks never call your methods, so they need no service or credentials.
 
 A failure shows the rule that broke and how to fix it. The command exits 1 if
-any check fails or any plugin fails to load. `cli-command` and `mcp-tool`
-registrations show as `skipped`, since they are validated when they register.
+any check fails or any plugin fails to load. `cli-command` registrations
+show as `skipped`, since they are validated when they register. An `mcp-tool`
+must be an `async def` with a docstring, which is the description an agent
+reads.
 
 ```json
 {
@@ -242,6 +244,56 @@ Register a plugin MCP tool with `default=False` (opt-in). Users enable it with
 `.repowise/config.yaml`. A tool registered with `default=True` joins every
 default surface, which costs every agent context.
 
+This tool reads an internal service whose address comes from a destination
+setting (`repowise plugins new mcp-tool` writes it). It returns an error as
+data, so the agent reads what went wrong:
+
+```python
+import asyncio
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from repowise.core.registry import mcp_tool_registry
+from repowise.core.settings.plugins import plugin_setting, register_settings
+
+URL = plugin_setting(
+    "catalog", "url", "str", None, "Internal service base URL.", destination=True
+)
+
+
+async def catalog_lookup(name: str) -> dict:
+    """What the internal catalog knows about one service: its owner, tier and status.
+
+    Args:
+        name: The service name, as the catalog spells it.
+    """
+    base = os.environ.get(URL.key)
+    if not base:
+        return {"error": f"{URL.key} is not set where repowise runs"}
+    url = f"{base}/api/services/{urllib.parse.quote(name, safe='')}"
+    try:
+        return await asyncio.to_thread(_get, url)
+    except urllib.error.HTTPError as exc:
+        return {"error": f"the catalog answered {exc.code}"}
+    except OSError:
+        return {"error": "the catalog did not answer"}
+    except ValueError:
+        return {"error": "the catalog did not answer with JSON"}
+
+
+def _get(url):
+    with urllib.request.urlopen(url, timeout=30) as resp:
+        return json.load(resp)
+
+
+def register():
+    register_settings(URL)
+    mcp_tool_registry.register(default=False)(catalog_lookup)
+```
+
 Phase names a hook can target include `traverse`, `parse`, `graph.metrics`,
 `git`, `co_change`, `dead_code`, `decisions`, `health`, `doc_drift`,
 `generation` and `embedding`. A phase that a run skips fires no hooks. The
@@ -313,7 +365,7 @@ module in the last column and call `.register(name, impl)`, for example
 
 | Seam | Registry object | One or every | When it runs | On failure | Defined in |
 |------|-----------------|--------------|--------------|------------|------------|
-| `event-sink` | `event_sinks` | every sink named in `events.sinks` (default: the seam default, `jsonl`) | after an index run stores component events | logged; the events stay in the store | `packages/core/src/repowise/core/events/sinks.py` |
+| `event-sink` | `event_sinks` | every sink named in `events.sinks` (default: the seam default, `jsonl`) | after an index run stores its events, and after `evidence add` stores a new production error group | logged; the events stay in the store | `packages/core/src/repowise/core/events/sinks.py` |
 | `index-persistence` | `index_persistence` | every | `apply` inside each index write's transaction, before commit (mode `checkpoint` for init's checkpoint). `publish` after the commit, except after the checkpoint | an `apply` failure rolls back and propagates (in the checkpoint it is logged and the final write applies). A `publish` failure propagates and the commit stays | `packages/core/src/repowise/core/pipeline/index_persistence.py` |
 | `report-section` | `report_sections` | every | `repowise report` builds a document | the section becomes one inconclusive item marked `failed`; other sections run | `packages/core/src/repowise/core/report/model.py` |
 | `first-look-section` | `first_look_sections` | every | `repowise report repo` collects its sections | `UnavailableError` marks the section unavailable with its message; any other exception is logged and the section reads "Could not be read from this index."; other sections run | `packages/core/src/repowise/core/report/first_look/model.py` |
@@ -335,6 +387,14 @@ module in the last column and call `.register(name, impl)`, for example
 | `chat-dataset` | `datasets` | every | the chat `chart` tool lists or loads a dataset | returned to the model as a tool error; the turn continues | `packages/server/src/repowise/server/chat_datasets/__init__.py` |
 | `chat-view` | `view_builders` | every | chat builds a view of a tool result | logged and returned to the model as a tool error; the turn continues | `packages/server/src/repowise/server/chat_views.py` |
 
+An `event-sink` receives each event as CloudEvents JSON. Its `type` is
+`dev.repowise.<subject>.<predicate>.0.1.0` and `data["repowise.kind"]` names
+the kind: the component kinds, plus `security_finding_introduced`,
+`health_regression` and `new_error_group`, each with the file or function in
+`data.evidence` ([every kind](CLI_REFERENCE.md#repowise-events)). A band
+drop fires `health_regression` at Needs work or worse unless the repository
+sets [`events.health_regression_band`](CONFIG.md#the-events-block).
+
 "Propagates" means the command, request or chat turn fails with the
 exception. `get(name)` with an unknown name raises `KeyError` listing the
 registered names, and never falls back to the local default.
@@ -345,6 +405,92 @@ registry, for example `EventSink.deliver` in `events/sinks.py`, `Section` and
 Read that protocol before you write an implementation. The
 `chat-dataset` and `chat-view` seams have decorators,
 `register_dataset(...)` and `register_view_builder(...)`, in the same modules.
+
+An event sink posts each delivery as a CloudEvents batch. It raises on a
+failure, and the events stay in the store (`repowise plugins new event-sink`
+writes this one):
+
+```python
+import asyncio
+import json
+import os
+import urllib.request
+
+from repowise.core.events import to_cloudevent
+from repowise.core.events.sinks import event_sinks
+from repowise.core.settings.plugins import plugin_setting, register_settings
+
+URL = plugin_setting(
+    "alerts", "url", "str", None, "Where events are posted.", destination=True
+)
+
+
+class PostSink:
+    async def deliver(self, events, *, repo_root):
+        url = os.environ.get(URL.key)
+        if not url:
+            raise RuntimeError(f"set {URL.key} to deliver events")
+        body = json.dumps([to_cloudevent(e) for e in events]).encode()
+        await asyncio.to_thread(self._post, url, body)
+
+    def _post(self, url, body):
+        req = urllib.request.Request(
+            url, data=body, method="POST",
+            headers={"Content-Type": "application/cloudevents-batch+json"},
+        )
+        with urllib.request.urlopen(req, timeout=30):
+            pass
+
+
+def register():
+    register_settings(URL)
+    event_sinks.register("alerts", PostSink())
+```
+
+A repository turns it on with `events: {sinks: [jsonl, "alerts"]}` in
+`.repowise/config.yaml`.
+
+A report section returns its items built with `check()`, or `None` when it
+does not apply. `collect` is an `async def` (`repowise plugins new
+report-section` writes this one):
+
+```python
+from pathlib import Path
+
+from repowise.core.report.model import Section, check, report_sections
+
+REQUIRED = ("SECURITY.md", "CODEOWNERS")
+PLACES = ("", ".github", "docs")
+
+
+async def collect(ctx):
+    root = Path(ctx.repo_root)
+    missing = [
+        name for name in REQUIRED if not any((root / d / name).is_file() for d in PLACES)
+    ]
+    return [
+        check(
+            "policy:required-files",
+            reason=f"missing {', '.join(missing)}" if missing else "every required file is there",
+            method=f"looks for {', '.join(REQUIRED)} at the root, in .github and in docs",
+            basis="measured",
+            score=10 * (len(REQUIRED) - len(missing)) / len(REQUIRED),
+            details=missing,
+        )
+    ]
+
+
+def register():
+    report_sections.register(
+        "policy",
+        Section(
+            title="Policy files",
+            summary="Whether the repository has the files our policy requires.",
+            collect=collect,
+            order=900,
+        ),
+    )
+```
 
 ### Writing an evidence source
 
@@ -756,15 +902,19 @@ HTTP method (GET, HEAD and OPTIONS read, anything else writes), except POST
 routes that only read, such as chat, which declare `@read_route`. Webhook
 deliveries are writes.
 
+A route that takes an object's own id and no repo (a page, job, symbol or
+dead-code finding) asks twice: first with an empty tuple, then, once the object
+is loaded, with the repo that owns it. A `False` to the second is a 404.
+
 An authorizer whose `can_access_repo` accepts an `action` keyword (or
 `**kwargs`) is asked on every call, for every principal, including routes that
 name no repo. One that does not is called without `action`, and asked about
 repos only for a principal with a `repo_scope`. Both satisfy the `Authorizer`
 protocol.
 
-On MCP, `repo="all"` is refused for a principal with a `repo_scope`. For any
-other principal, an action-aware authorizer must allow every repo it expands
-to.
+On MCP, `repo="all"` needs access to every repo it expands to. In a workspace, a tool with no `repo` parameter counts as `repo="all"`, so
+give a tool that reads one repository a `repo` parameter. A REST route declares
+its repository as `repo_id`, in the path or the query.
 
 A read-only role, with repos chosen by id:
 
@@ -803,6 +953,10 @@ not `.drawio.xml`), a non-empty string `version`, and a callable `extract`.
 Supported language extensions and files whose bytes identify a supported
 language (including shebang scripts) cannot be claimed.
 
+For PDF and Word files, install the first-party
+[repowise-documents](PLUGINS.md#pdf-and-word-documents) extractor
+(`repowise plugins add documents`).
+
 Repowise keeps the original path and owns discovery, exclusions, size checks,
 change detection and deletion. Working-tree files and historical Git blobs are
 both converted with the extractor installed now. Extracted Markdown is cached
@@ -811,10 +965,15 @@ and version, with no automatic eviction (deleting the directory only causes
 reconversion). The Markdown also yields `documents` edges to the repository
 files it links to or names ([edge types](../layers/GRAPH.md#edge-types)).
 
-Bump `version` when extraction behaviour changes, then run
-`repowise init --force` to rebuild the index. A version change alone does not
-rescan a clean repository. `repowise plugins` shows which extractor owns a
-claimed extension.
+Bump `version` when extraction behaviour changes. Each index records which
+extractor name and version handled each claimed extension, and
+`repowise update` compares that record with the installed set. When an
+extractor is installed, its extensions' tracked files are indexed. When one
+is removed, their rows and document sections are dropped as if the files had
+been deleted. When the owner or `version` of an extension changes, its files
+are extracted again. No commit is needed, and an unchanged set costs the
+update nothing. Untracked files follow `--working-tree`, as for any other
+change. `repowise plugins` shows which extractor owns a claimed extension.
 
 Size limits for claimed documents:
 
@@ -822,12 +981,12 @@ Size limits for claimed documents:
 |-------|---------|-------|
 | Source file | 500 KB, the limit for any file with no parser | Set `max_source_bytes` (a positive `int`) on the extractor to change it for the extensions it claims. Registration rejects any other value |
 | Source file, hard ceiling | 100 MiB | A larger `max_source_bytes` is clamped to it. The parent process reads the whole file and sends it to a worker |
-| Extracted Markdown | 2 MB, the limit for parseable source files | Fixed |
+| Extracted Markdown | 8 MB, the limit for parseable source files | Fixed |
 
 The source limit is checked before the extractor runs. A document whose
-Markdown is over 2 MB is not indexed, and the run reports it with the other
+Markdown is over 8 MB is not indexed, and the run reports it with the other
 skipped files as
-`Not indexed: <path> (<size> KB, extracted Markdown over the 2,048 KB limit)`.
+`Not indexed: <path> (<size> KB, extracted Markdown over the 8,192 KB limit)`.
 An indexed document that crosses either limit is removed on the next update.
 
 Extraction runs in the spawned parse-worker pool with the

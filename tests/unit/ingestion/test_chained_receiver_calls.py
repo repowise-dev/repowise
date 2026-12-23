@@ -868,7 +868,7 @@ class TestCsChainedFieldCalls:
         assert [c.receiver_name for c in calls] == [receiver]
         edges = _edges(tmp_path, {"A.cs": ("csharp", source)})
         assert [e for e in edges if e[0] == "A.cs::C::Run" and e[1].endswith("::Get")] == [
-            ("A.cs::C::Run", "A.cs::U::Get", 0.93, "receiver_chain_same_file")
+            ("A.cs::C::Run", "A.cs::U::Get", 0.93, "type_engine")
         ]
 
     @pytest.mark.parametrize("receiver", ["this._s.Users", "_s.Users"])
@@ -881,7 +881,7 @@ class TestCsChainedFieldCalls:
             f"class C {{\n  S _s;\n  void Run() {{ {receiver}.Get(); }}\n}}\n"
         )
         edges = _edges(tmp_path, {"A.cs": ("csharp", source)})
-        assert [e[:2] for e in _chained(edges)] == [("A.cs::C::Run", "A.cs::U::Get")]
+        assert [e[:2] for e in edges] == [("A.cs::C::Run", "A.cs::U::Get")]
 
     def test_an_external_hop_does_not_use_another_types_method(self, tmp_path: Path) -> None:
         source = (
@@ -927,7 +927,7 @@ class TestCsChainedFieldCalls:
         assert not [c for c in parsed["A.cs"].calls if c.target_name == "Get"]
 
     @pytest.mark.parametrize("receiver", ["_root.A.B.Leaf", "this._root.A.B.Leaf"])
-    def test_the_three_field_depth_limit_applies(self, tmp_path: Path, receiver: str) -> None:
+    def test_a_path_of_any_depth_is_typed(self, tmp_path: Path, receiver: str) -> None:
         source = (
             "class Leaf {\n  public void Get() {}\n}\n"
             "class B {\n  public Leaf Leaf { get; }\n}\n"
@@ -936,6 +936,5 @@ class TestCsChainedFieldCalls:
             "class C {\n  Root _root;\n"
             f"  void Run() {{ {receiver}.Get(); }}\n}}\n"
         )
-        edges = _chained(_edges(tmp_path, {"A.cs": ("csharp", source)}))
-        expected = [] if receiver.startswith("this.") else [("A.cs::C::Run", "A.cs::Leaf::Get")]
-        assert [e[:2] for e in edges] == expected
+        edges = _edges(tmp_path, {"A.cs": ("csharp", source)})
+        assert [e[:2] for e in edges] == [("A.cs::C::Run", "A.cs::Leaf::Get")]

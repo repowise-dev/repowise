@@ -269,7 +269,7 @@ export function AffectedByModule({
         value={query}
         onChange={(e) => onQueryChange(e.target.value)}
         placeholder="Filter by path or module"
-        aria-label="Filter files that depend on the change"
+        aria-label="Filter files that import the change"
         className="w-full max-w-xs rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-2 py-1 max-sm:min-h-10 max-sm:max-w-none text-xs text-[var(--color-text-primary)] focus:outline-none focus:ring-1 focus:ring-[var(--color-focus-ring)]"
       />
       <ul className="divide-y divide-[var(--color-border-default)]">

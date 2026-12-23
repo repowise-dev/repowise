@@ -21,6 +21,7 @@ import { CORE_NODE_ID, UNCLUSTERED_COMMUNITY_ID } from "./constellation-adapter"
 import { getOverviewMeta, type OverviewMeta } from "./files-overview";
 import { attachOverviewLayers, type OverviewFocus } from "./overview-layers";
 import { useSigmaFocusEffects } from "./use-sigma-focus-effects";
+import { reindexingHints } from "./batch-hints";
 
 // ---- Color helpers (kept minimal — avoid regex in hot paths) ----
 
@@ -897,7 +898,7 @@ export function useSigmaRenderer(options: UseSigmaOptions): UseSigmaReturn {
         if (attrs.color === color) return attrs;
         return { ...attrs, color };
       },
-      { attributes: ["color", "haloColor", "labelInk"] },
+      reindexingHints("color", "haloColor", "labelInk"),
     );
   }, [options.colorMode, options.graph, viz, communityFamilies]);
 
@@ -931,7 +932,7 @@ export function useSigmaRenderer(options: UseSigmaOptions): UseSigmaReturn {
         if (attrs.color === color) return attrs;
         return { ...attrs, color };
       },
-      { attributes: ["color"] },
+      reindexingHints("color"),
     );
   }, [options.graph, viz, communityFamilies, options.graphTheme]);
 
@@ -1045,7 +1046,13 @@ export function useSigmaRenderer(options: UseSigmaOptions): UseSigmaReturn {
               data.highlighted = true;
               data.size = (data.size || 6) * (node === focus.node ? 1.7 : 1.2);
               data.zIndex = 2;
-            } else if (bucketRef.current === "far" && (!data.forceLabel || narrowRef.current)) {
+            } else if (
+              bucketRef.current === "far" &&
+              // A narrow canvas names communities, not files. A map with no
+              // cluster has no community name to show, so its ranked files
+              // keep theirs (a three-file repo read as three bare dots).
+              (!data.forceLabel || (narrowRef.current && overviewRef.current!.clusters.length > 0))
+            ) {
               // Far out, only the ranked files are named.
               data.label = "";
             }

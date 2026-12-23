@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import TypeVar
+from urllib.parse import urlsplit
 
 _P = TypeVar("_P", bound=PurePath)
 
@@ -64,6 +65,9 @@ class Claim:
     prefix to *name*; *name* resolves like a ``ref``, through the finished host
     map and then the repo aliases, or with ``kind`` :data:`ENV` through the
     finished env keys (an nginx template's ``${CATALOGUE_HOST}``).
+
+    An :data:`ENV` claim's ``value_path`` is the path its value carries after the
+    host (:func:`address_path`).
     """
 
     name: str
@@ -74,6 +78,7 @@ class Claim:
     ref: str | None = None
     own_repo: bool = False
     route: Route | None = None
+    value_path: str | None = None
 
 
 @dataclass(frozen=True)
@@ -135,6 +140,8 @@ _ADDRESS_KEY_RE = re.compile(
 
 
 _PATTERN_SEGMENT_RE = re.compile(r"[*{}?<>()\[\]$^]")
+# The unreserved characters of RFC 3986, no client encodes them; not ``.`` and ``..``.
+_PLAIN_SEGMENT_RE = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._~-]+")
 _WHOLE_SEGMENT_RE = re.compile(r"^(?:\*{1,2}|\{[^{}]*\})$")
 
 #: :func:`literal_prefix` kinds: a whole wildcard or variable segment follows the
@@ -216,6 +223,33 @@ def host_of(key: str, value: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
+def address_path(address: str) -> str | None:
+    """The path *address* carries after its host, lowercase (``""`` for none).
+
+    None where it does not parse, or a client or a server may read another path: a query,
+    a fragment, a ``.`` or ``..`` segment, or a character other than a letter, a digit,
+    ``-``, ``.``, ``_`` and ``~`` (``%2d``, ``${BASE}``, ``v1:beta``).
+    """
+    value = address.strip().strip("'\"")
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    if not parts.netloc:
+        return ""
+    segments = [s for s in parts.path.split("/") if s]
+    if "?" in value or "#" in value or not all(_PLAIN_SEGMENT_RE.fullmatch(s) for s in segments):
+        return None
+    return "".join(f"/{s.lower()}" for s in segments)
+
+
+def env_claims(entries: Iterable[tuple[str, str]]) -> Iterator[Claim]:
+    """The :data:`ENV` claim of each config entry ``(key, value)`` whose value is an address."""
+    for key, value in entries:
+        if host := host_of(key, value):
+            yield Claim(name=key.lower(), kind=ENV, ref=host, value_path=address_path(value))
+
+
 __all__ = [
     "ENV",
     "EXACT",
@@ -226,6 +260,8 @@ __all__ = [
     "Route",
     "ServiceNameSource",
     "SourceFile",
+    "address_path",
+    "env_claims",
     "host_of",
     "join_config_path",
     "literal_prefix",

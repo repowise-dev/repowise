@@ -29,11 +29,13 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.code_origin import UNMAINTAINED_ORIGINS, path_origin
 from repowise.core.fs_walk import PRUNED_DIRS, iter_glob
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
+from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
 from repowise.core.test_paths import is_test_related_path
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector, effective_char_budget
@@ -67,6 +69,9 @@ SMALL_SET_LINES = 20
 # to those holding the name; past it the set is reported incomplete rather
 # than read without bound.
 MAX_FILES = 1000
+# Ceiling on files the unscanned-name check reads; past it the holders it
+# did not read are counted in a reason rather than read without bound.
+_MAX_UNSCANNED_FILES = 100
 # Ceiling on files the importer walk collects from the index (nothing is read).
 MAX_IMPORTERS = 5000
 # Share of the response budget one edit set may fill; the card keeps the rest.
@@ -1751,7 +1756,80 @@ def _language_family(language: str) -> tuple[str, ...]:
     return _JVM if language in _JVM else (language,)
 
 
-def _member_reasons(
+def _defines_own(lines: list[str], name: str) -> bool:
+    """Whether *lines* define a symbol of their own called *name*.
+
+    Such a file's uses are that symbol's, not this one's (a mirrored
+    constant, another package's class of the same name), so it is no
+    evidence of a missed site. A declaration keyword, a typed method
+    header, or a plain assignment of the name counts. An assignment only
+    counts outside any open bracket: ``name=name`` inside an open call is
+    a keyword argument, which is a use, so bracket depth is tracked (a
+    plain count, as for import statements) and the line must open at
+    depth zero.
+    """
+    esc = re.escape(name)
+    own = re.compile(
+        r"^\s*(?:(?:export|public|private|protected|static|final|abstract|sealed|open|"
+        r"pub(?:\([^)]*\))?)\s+)*"
+        rf"(?:(?:async\s+)?(?:def|fn|func|function|sub)\s+(?:\([^)]*\)\s*)?{esc}\s*[(<]"
+        rf"|(?:class|interface|enum|struct|trait|protocol|record|object|type)\s+{esc}\b"
+        rf"|(?:const|let|var|val)\s+{esc}\b"
+        rf"|(?!(?:return|if|while|for|new|throw|yield|await|case|else|default|do|typeof|delete)\b)[\w<>\[\].?]+\s+{esc}"
+        rf"\s*\([^)]*\)\s*(?:throws\s+[\w.,\s]+)?[{{;])"
+    )
+    assign = re.compile(rf"^\s*{esc}\s*(?::[^=]+)?=(?!=)")
+    depth = 0
+    for text in lines:
+        if own.match(text) or (depth == 0 and assign.match(text)):
+            return True
+        depth = max(
+            0, depth + sum(text.count(c) for c in "({[") - sum(text.count(c) for c in ")}]")
+        )
+    return False
+
+
+def _unscanned_hits(
+    root: Path, name: str, candidates: list[str], member_exts: frozenset[str] | None
+) -> tuple[str | None, list[str], int]:
+    """``(first same-family file, other files, unverified rest)`` among
+    *candidates* that name *name* as a word.
+
+    *member_exts* is the member's language-family extensions, or ``None``
+    for a symbol that is not a member. A same-family file naming a member
+    is reported even when it defines its own symbol of the name: it may
+    still reach the target through an untyped receiver, so the same-name
+    carve-out applies only outside the family (and to non-members).
+    Same-family files are read first, so the member answer is settled
+    before other languages spend the read ceiling; reading stops once
+    three other files are named or ``_MAX_UNSCANNED_FILES`` files have
+    been read. The rest are only known to hold the name as text, and are
+    counted, not read.
+    """
+    word = _word(name)
+    if member_exts is not None:
+        candidates = sorted(
+            candidates, key=lambda rel: PurePosixPath(rel).suffix not in member_exts
+        )
+    member_hit: str | None = None
+    others: list[str] = []
+    for i, rel in enumerate(candidates):
+        if len(others) >= 3 or i >= _MAX_UNSCANNED_FILES:
+            return member_hit, others, len(candidates) - i
+        lines = _read_lines(root, rel)
+        if lines is not None and not any(word.search(t) for t in lines):
+            continue
+        if member_exts is not None and PurePosixPath(rel).suffix in member_exts:
+            # The first such file is enough to say why, and keeps the reason short.
+            member_hit = member_hit or rel
+        elif lines is not None and _defines_own(lines, name):
+            continue
+        else:
+            others.append(rel)
+    return member_hit, others, 0
+
+
+def _unscanned_reasons(
     root: Path,
     node: GraphNode,
     name: str,
@@ -1759,27 +1837,55 @@ def _member_reasons(
     scanned: set[str],
     held: set[str] | None,
 ) -> list[str]:
-    """Why a member's set may miss calls through receivers of unknown type.
+    """Why files outside the scan may hold sites the list does not show.
 
-    The scan reads importers only. A file that never imports the definition
-    can still reach the member through a parameter, an attribute, an
-    inherited bare call or a destructuring, so any file of its language
-    family outside the scan that names it as a word may hold another site.
+    The scan reads the definition's importers (and its package). A file
+    that never imports it can still name the symbol: a member through a
+    receiver of unknown type, and any symbol as a string key, a dotted
+    path in config, or a template name. So a file git grep finds holding
+    the name, outside the scan, that names it as a word may hold another
+    site, whatever its language. Documents are left out: naming it there
+    is the wider ``doc`` kind, and release notes record history. So are
+    vendored and generated files (a lockfile, a bundle, a generator's
+    output): nobody edits them by hand, so they hold no site to change. A file
+    defining its own symbol of the name is left out too, except a
+    same-family file naming a member, which may still call the target's.
     """
-    if node.kind not in _MEMBER_KINDS and node.node_id.count("::") <= 1:
-        return []
-    exts = REGISTRY.extensions_for(_language_family(language))
-    if not exts or held is None:
+    member = node.kind in _MEMBER_KINDS or node.node_id.count("::") > 1
+    exts = REGISTRY.extensions_for(_language_family(language)) if member else ()
+    if member and (not exts or held is None):
         return ["member: calls through untyped receivers are not scanned"]
-    word = _word(name)
-    for rel in sorted(held):
-        if rel in scanned or PurePosixPath(rel).suffix not in exts:
-            continue
-        lines = _read_lines(root, rel)
-        if lines is None or any(word.search(t) for t in lines):
-            # The first such file is enough to say why, and keeps the reason short.
-            return [f"member: an unscanned file names it: {rel}"]
-    return []
+    if held is None:
+        return []
+    candidates = [rel for rel in sorted(held - scanned) if _may_hold_a_site(rel)]
+    member_hit, others, more = _unscanned_hits(root, name, candidates, exts if member else None)
+    return _unscanned_phrases(member_hit, others, more)
+
+
+def _may_hold_a_site(rel: str) -> bool:
+    """Whether an unscanned file holding the name could hold a site to edit:
+    not a document, and not vendored or generated (see ``_unscanned_reasons``)."""
+    return (
+        classification_token(rel) not in DOC_EXTENSIONS
+        and path_origin(rel) not in UNMAINTAINED_ORIGINS
+    )
+
+
+def _unscanned_phrases(member_hit: str | None, others: list[str], more: int) -> list[str]:
+    """The reasons :func:`_unscanned_hits`'s answer gives."""
+    reasons: list[str] = []
+    if member_hit is not None:
+        reasons.append(f"member: an unscanned file names it: {member_hit}")
+    if others:
+        reason = f"an unscanned file names it: {', '.join(others[:3])}"
+        if more:
+            reason += f" and {more} more unscanned files hold the name"
+        reasons.append(reason)
+    elif more:
+        # The read ceiling stopped the check before these could be
+        # cleared, so the set cannot answer complete on their account.
+        reasons.append(f"{more} more unscanned files hold the name")
+    return reasons
 
 
 async def _dispatch_kin(
@@ -1943,7 +2049,13 @@ async def _edit_set(
     foreign = _foreign_package_files(package_files, scanned, scan.packages, package, language)
     reasons += _scope_reasons(node, scan, foreign, language, set(unindexed))
     reasons += await asyncio.to_thread(
-        _member_reasons, root, node, name, language, scanned | set(unindexed), held
+        _unscanned_reasons,
+        root,
+        node,
+        name,
+        language,
+        scanned | set(unindexed) | set(scan.unreadable),
+        held,
     )
     reasons += _dispatch_reasons(bases, overrides)
     if wider:

@@ -46,6 +46,16 @@ each linking to its page, and one line on what moved in the last 7 days. While
 an essential setup step is open, a compact card names it. Then come the ask
 box and **Do next**, its top three items each with a "Copy prompt" button.
 
+Under the snapshot, **Since you looked** says what changed: the components
+that changed most with their changes, what might break, the shape of the code
+and the other changes, or the repository model's prose once it is written
+(see [Since you looked](../layers/CHANGES.md#since-you-looked)). Pick the
+window (since last visit, 7 days, 30 days) and Plain or Technical. The browser
+keeps, per repository, how far the changes had got when it last showed you a
+briefing. On a return visit the panel opens on the changes indexed since, in
+place of the 7-day line, including ones merged earlier that arrived later (a
+release branch merged in).
+
 ## Docs
 
 `/repos/<id>/docs`
@@ -111,6 +121,13 @@ All of it is computed from the parse and git history.
 
 A continuous-zoom canvas over the full graph, from the repo down through
 modules and files to symbols. `?focus=<node>` lands zoomed on one node.
+
+The **Since you looked** switch lights the components that changed most in a
+window (at most 7, never more than half of those touched) and keeps every
+other card faint. Their layers and folders stay at full strength, so you can
+zoom toward them. A panel lists the lit components. Selecting a lit card shows
+its changes and what might break in it. The Overview's component links open
+this mode (`?since=true&window=7d&component=<name>`).
 
 ## Code Health
 
@@ -282,7 +299,10 @@ context window.
 The steps in the order `repowise next` takes them: map the code (the index and
 the sync hook), connect your agent, written answers, test coverage, and the
 running system, with a row for each plugin this repo gives a reason for.
-Tuning rows and index maintenance sit below. Every row has a "Copy prompt for
+Tuning rows and index maintenance sit below. A keyless index counts as set
+up: written answers read as done with the pages built from code, and
+connecting a model stays there as an optional upgrade the count never waits
+on. Every row has a "Copy prompt for
 your agent". A plugin's secret is set in your terminal with
 `repowise config set-secret`, so it never passes through the browser.
 `/settings/setup` opens the one repository's Setup, or lists each repository

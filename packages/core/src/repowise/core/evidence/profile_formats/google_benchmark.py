@@ -2,12 +2,15 @@
 
 Each benchmark row becomes one series value named by its ``name``
 (``BM_Sort/1024``), timed by the row's own ``time_unit``. A plain run
-carries ``mean`` from ``real_time`` and its ``iterations``; a run with
-``--benchmark_repetitions`` repeats the rows under the same name and adds
-``median`` and ``stddev`` aggregate rows, which are folded into the entry
-so no series is duplicated. The file carries no source path, so no entry
-claims a function: the row names the benchmark and never a production
-symbol. ``context`` holds host details the v1 document does not read.
+carries ``mean`` and ``median`` from its one ``real_time`` and its
+``iterations``; a run with ``--benchmark_repetitions`` repeats the rows
+under the same name and adds ``median`` and ``stddev`` aggregate rows,
+which are folded into the entry so no series is duplicated. A row
+marked ``error_occurred`` or ``skipped`` ran no timing (its ``real_time``
+is 0): it is counted under ``skipped``, never stored as a zero. The file
+carries no source path, so no entry claims a function: the row names the
+benchmark and never a production symbol. ``context`` holds host details
+the v1 document does not read.
 """
 
 from __future__ import annotations
@@ -44,28 +47,53 @@ def to_v1(data: bytes) -> dict[str, Any]:
             "write it with --benchmark_format=json",
         )
     entries: dict[str, dict[str, Any]] = {}
+    not_run: dict[str, set[str]] = {}
     for raw in benchmarks:
         if not isinstance(raw, dict):
             raise EvidenceFormatError(
                 'the file is not Google Benchmark JSON: a "benchmarks" row is not an object',
                 "write it with --benchmark_format=json",
             )
+        if reason := _not_run(raw):
+            # A repetition run repeats the row, so each benchmark counts once.
+            not_run.setdefault(reason, set()).add(_name(raw))
+            continue
         _row(entries, raw)
-    return {
+    out: dict[str, Any] = {
         "format": EVIDENCE_FORMAT,
         "kind": "benchmark",
         "tool": {"name": "google-benchmark"},
         "benchmarks": list(entries.values()),
     }
+    # A benchmark with some timed repetitions is stored, so it is not also
+    # counted as one that did not run.
+    skipped = {reason: len(names - entries.keys()) for reason, names in not_run.items()}
+    if skipped := {reason: count for reason, count in skipped.items() if count}:
+        out["skipped"] = skipped
+    return out
 
 
-def _row(entries: dict[str, dict[str, Any]], raw: dict[str, Any]) -> None:
+def _not_run(raw: dict[str, Any]) -> str | None:
+    """Why a row ran no timing (``SkipWithError``, ``SkipWithMessage``), else ``None``."""
+    if raw.get("error_occurred") is True:
+        return "failed"
+    if raw.get("skipped") is True:
+        return "skipped"
+    return None
+
+
+def _name(raw: dict[str, Any]) -> str:
     name = raw.get("name")
     if not isinstance(name, str) or not name:
         raise EvidenceFormatError(
             'the file is not Google Benchmark JSON: a benchmark row has no "name"',
             "write it with --benchmark_format=json",
         )
+    return name
+
+
+def _row(entries: dict[str, dict[str, Any]], raw: dict[str, Any]) -> None:
+    name = _name(raw)
     if raw.get("run_type") == "aggregate":
         # The aggregates the v1 entry carries; ``cv`` adds nothing the
         # stddev does not. An aggregate row's name is the benchmark's
@@ -87,11 +115,13 @@ def _row(entries: dict[str, dict[str, Any]], raw: dict[str, Any]) -> None:
                 entry["iterations"] = raw["iterations"]
         return
     entry = entries.setdefault(name, _entry(name, raw))
-    # A plain run carries one timing per name, so its row fills ``mean``; a
-    # repetition run's iteration rows never overwrite what an earlier row (or
-    # the ``mean`` aggregate below them) already stored.
-    if isinstance(raw.get("real_time"), (int, float)) and "mean" not in entry:
-        entry["mean"] = raw["real_time"]
+    # A plain run carries one timing per name, so its row fills ``mean`` and
+    # ``median`` (the time per operation the readers use, as for go test
+    # -bench); a repetition run's iteration rows never overwrite what an
+    # earlier row stored, and its aggregate rows below them replace both.
+    if isinstance(raw.get("real_time"), (int, float)):
+        entry.setdefault("mean", raw["real_time"])
+        entry.setdefault("median", raw["real_time"])
     if isinstance(raw.get("iterations"), (int, float)) and "iterations" not in entry:
         entry["iterations"] = raw["iterations"]
     if isinstance(raw.get("time_unit"), str):

@@ -14,6 +14,7 @@ from repowise.core.workspace.contracts import Contract
 from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 from repowise.core.workspace.repo_routes import (
     Route,
+    read_routes,
     refresh_route_table,
     routes_fingerprint,
     routes_from_contracts,
@@ -565,6 +566,55 @@ async def test_a_failed_read_keeps_the_rows_and_retries_on_the_next_update(
         assert await stored_routes_fingerprint(session, repo_id) is None
     finally:
         await index.close()
+
+
+async def test_an_update_reads_the_files_it_already_walked(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.ingestion import GraphBuilder
+    from repowise.core.pipeline.incremental.routes import held_files
+    from repowise.core.workspace.extractors import base
+
+    files = {
+        "app.py": _APP.replace("\n", "\r\n"),
+        "web/server.js": "const app = require('express')();\napp.use('/api', users);\n"
+        "app.get('/health', (req, res) => res.send('ok'));\n",
+        "web/client.ts": "export const load = () => fetch('/users/1');\n",
+        "skipped/app.py": _APP,
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(text.encode())
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text("exclude_patterns: [skipped/]\n")
+    walked = await read_routes(tmp_path, None)
+    assert {r.path for r in walked} == {"/users/{param}", "/health"}
+
+    # A file that failed to parse is held without its bytes.
+    held = {rel: text.encode() for rel, text in files.items() if rel != "web/server.js"}
+    builder = GraphBuilder(tmp_path)
+    builder.traversed_file_paths = set(files)
+    monkeypatch.setattr(base, "walk_source_files", lambda *_a, **_k: 1 / 0)
+    assert await read_routes(tmp_path, None, held_files(builder, held)) == walked
+
+    # A build that took in submodules or nested repos holds files the route table leaves out.
+    for wider in ({"include_submodules": True}, {"include_nested_repos": True}):
+        builder = GraphBuilder(tmp_path, **wider)
+        builder.traversed_file_paths = set(files)
+        assert held_files(builder, held) is None
+
+
+def test_routes_alone_are_the_providers_of_the_full_read(tmp_path: Path) -> None:
+    from repowise.core.workspace.extractors import HttpExtractor, HttpRouteExtractor
+
+    (tmp_path / "app.py").write_text(_APP)
+    (tmp_path / "api.ts").write_text(
+        "const api = axios.create({ baseURL: '/api' });\n"
+        "export const load = () => api.get('/users');\n"
+        "router.post('/users', create);\n"
+    )
+    every = HttpExtractor().extract(tmp_path)
+    routes = HttpRouteExtractor().extract(tmp_path)
+    assert {c.role for c in every} == {"provider", "consumer"}
+    assert routes == [c for c in every if c.role == "provider"]
 
 
 async def test_a_missing_checkout_keeps_the_stored_rows(tmp_path: Path) -> None:

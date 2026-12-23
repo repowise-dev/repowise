@@ -78,16 +78,20 @@ async def _load_prior_page_ids(
     try:
         from sqlalchemy import select as sa_select
 
+        from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.models import Page
 
         async with get_session(create_session_factory(engine)) as session:
-            query = sa_select(Page.id, Page.target_path)
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return {}
+            query = sa_select(Page.id, Page.target_path).where(Page.repository_id == repo.id)
             if page_types is not None:
                 query = query.where(Page.page_type.in_(tuple(page_types)))
             rows = (await session.execute(query)).all()
             prior: dict = dict.fromkeys((r[0] for r in rows), None)
             wanted = [pid for pid, tp in rows if (tp or "").split("::", 1)[0] in content_paths]
-            prior.update(await _prior_bodies(session, repo_path, wanted))
+            prior.update(await _prior_bodies(session, repo.id, wanted))
             return prior
     except Exception:
         return {}
@@ -95,15 +99,14 @@ async def _load_prior_page_ids(
         await engine.dispose()
 
 
-async def _prior_bodies(session: Any, repo_path: Path, page_ids: list[str]) -> dict:
+async def _prior_bodies(session: Any, repository_id: str, page_ids: list[str]) -> dict:
     """Stored bodies of *page_ids*. Best effort: without them every page re-embeds."""
     if not page_ids:
         return {}
-    from repowise.core.persistence.crud import get_repository_by_path, load_prior_pages
+    from repowise.core.persistence.crud import load_prior_pages
 
     try:
-        repo = await get_repository_by_path(session, str(repo_path))
-        return {} if repo is None else await load_prior_pages(session, repo.id, page_ids=page_ids)
+        return await load_prior_pages(session, repository_id, page_ids=page_ids)
     except Exception:
         return {}
 
@@ -123,7 +126,7 @@ def regenerate_deterministic_pages(
     dead_code_report: Any = None,
     prior_page_ids: dict | None = None,
     full_scope: bool = False,
-    stats_out: dict[str, int] | None = None,
+    stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
 ) -> list:
     """Re-render the template pages for *regenerate_paths*. Never raises.
@@ -172,7 +175,7 @@ def regenerate_deterministic_page_ids(
     dead_code_report: Any = None,
     prior_page_ids: dict | None = None,
     vector_store: Any = None,
-    stats_out: dict[str, int] | None = None,
+    stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
 ) -> list:
     """Render exact deterministic page ids from the complete repository view.
@@ -255,7 +258,7 @@ def _render_pages(
     full_scope: bool = False,
     only_page_ids: set[str] | None = None,
     vector_store: Any = None,
-    stats_out: dict[str, int] | None = None,
+    stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
 ) -> list:
     """Render the changed files' pages from structure (free, no LLM).
@@ -360,6 +363,9 @@ def _render_pages(
             stats_out["embed_failed_pages"] = (
                 stats_out.get("embed_failed_pages", 0) + generator.embed_failed_pages
             )
+            error_type = getattr(generator, "embed_error_type", None)
+            if error_type and not stats_out.get("embed_error_type"):
+                stats_out["embed_error_type"] = error_type
         return pages
     except Exception as exc:
         degraded.append(f"{degrade_label}: {exc}")
@@ -535,11 +541,17 @@ async def _load_file_page_render_keys(repo_path: Path) -> dict[str, str]:
         from sqlalchemy import select as sa_select
 
         from repowise.core.generation.page_generator.structural import RENDER_KEY
+        from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.models import Page
 
         async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return {}
             rows = await session.execute(
-                sa_select(Page.id, Page.metadata_json).where(Page.page_type == "file_page")
+                sa_select(Page.id, Page.metadata_json).where(
+                    Page.repository_id == repo.id, Page.page_type == "file_page"
+                )
             )
             keys: dict[str, str] = {}
             for pid, meta_json in rows:
@@ -651,12 +663,16 @@ async def _load_spotlight_render_keys(repo_path: Path) -> dict[str, list[str]]:
         from sqlalchemy import select as sa_select
 
         from repowise.core.generation.page_generator.structural import RENDER_KEY
+        from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.models import Page
 
         async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return {}
             rows = await session.execute(
                 sa_select(Page.target_path, Page.metadata_json).where(
-                    Page.page_type == "symbol_spotlight"
+                    Page.repository_id == repo.id, Page.page_type == "symbol_spotlight"
                 )
             )
             keys: dict[str, list[str]] = {}

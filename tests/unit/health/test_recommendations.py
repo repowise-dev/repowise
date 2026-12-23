@@ -741,6 +741,67 @@ def test_a_qualified_spec_name_counts_as_same_stem() -> None:
     assert plan.reasons[plan.tests[0]] == "named for attempt.ts"
 
 
+def test_equal_reach_tests_break_ties_by_hops_and_churn_before_name() -> None:
+    """20 equal-reach tests do not default to alphabetical order when call-graph
+    hops or test-file churn distinguish them (#7322)."""
+    path = "src/ingestion/graph_warmups.py"
+    tests = [f"tests/unit/ingestion/test_{i:02d}.py" for i in range(20)]
+
+    # 1. Fix-first's order_tests=False path uses file-level call hops/callers from ReachedBy.
+    reach = {
+        t: ReachDistance(hops=1 if i == 19 else 2 if i == 17 else 3, callers=2 if i == 15 else 1)
+        for i, t in enumerate(tests)
+    }
+    reached_hops = ReachedBy(tests[:12], "call-graph", len(tests), tuple(tests), reach=reach)
+    plan_hops = build_validation_plan(
+        _plan("_warmup_jvm", rtype="extract_method", file_path=path),
+        {},
+        {path: reached_hops},
+        order_tests=False,
+    )
+    assert plan_hops.tests[:3] == [
+        "tests/unit/ingestion/test_19.py",
+        "tests/unit/ingestion/test_17.py",
+        "tests/unit/ingestion/test_15.py",
+    ]
+    assert plan_hops.tests != tests[:12]
+
+    # 2. When hops are also tied (or absent, e.g. import-graph), test-file churn breaks ties
+    #    ahead of path name for both order_tests=True and order_tests=False.
+    reached_flat = ReachedBy(tests[:12], "import-graph", len(tests), tuple(tests))
+    churn = {"tests/unit/ingestion/test_19.py": 14, "tests/unit/ingestion/test_14.py": 7}
+    for order_tests in (True, False):
+        plan_churn = build_validation_plan(
+            _plan("_warmup_jvm", rtype="extract_method", file_path=path),
+            {},
+            {path: reached_flat},
+            evidence=ValidationEvidence(test_churn=churn),
+            order_tests=order_tests,
+        )
+        assert plan_churn.tests[:3] == [
+            "tests/unit/ingestion/test_19.py",
+            "tests/unit/ingestion/test_14.py",
+            "tests/unit/ingestion/test_00.py",
+        ], order_tests
+        assert plan_churn.tests != tests[:12], order_tests
+
+    # 3. Multi-file reach still outranks test churn.
+    multi = _plan("_warmup_jvm", rtype="split_file", file_path="src/a.py")
+    multi.blast_radius = {"files": ["src/b.py"]}
+    inferred_multi = {
+        "src/a.py": ReachedBy(["tests/test_both.py", "tests/test_hot.py"], "import-graph", 2),
+        "src/b.py": ReachedBy(["tests/test_both.py"], "import-graph", 1),
+    }
+    plan_multi = build_validation_plan(
+        multi,
+        {},
+        inferred_multi,
+        evidence=ValidationEvidence(test_churn={"tests/test_hot.py": 50}),
+        order_tests=False,
+    )
+    assert plan_multi.tests == ["tests/test_both.py", "tests/test_hot.py"]
+
+
 def test_hubs_are_files_above_the_fan_in_bar_or_in_the_top_percent() -> None:
     fan_in = {f"src/m{i:03}.py": 2 for i in range(300)}
     fan_in |= {"src/top.py": 12, "src/wide.py": 51, "src/second.py": 11}

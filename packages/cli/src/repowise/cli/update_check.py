@@ -203,8 +203,13 @@ def get_cli_update_check_cached(
     try:
         cached = json.loads(path.read_text(encoding="utf-8"))
         age = time.time() - float(cached["checked_at"])
-        if 0 <= age < ttl_hours * 3600:
-            return _build_from_cached_latest(cached.get("latest_version"), cached.get("error"))
+        latest = cached.get("latest_version")
+        # A failed fetch is only kept for 15 minutes by the core path
+        # (_read_cached_latest in release.py), so a null-latest row must
+        # not silence the CLI advisory for the full TTL.
+        effective_ttl = ttl_hours if latest else min(ttl_hours, 0.25)
+        if 0 <= age < effective_ttl * 3600:
+            return _build_from_cached_latest(latest, cached.get("error"))
     except Exception:
         pass  # missing / corrupt / stale -> fall through to a live check
 

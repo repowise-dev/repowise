@@ -64,7 +64,7 @@ listed per language and framework in
 | Heritage (extends / implements) | ✅ | ✅ | no | no | no |
 | Named bindings | ✅ | ✅ | no | no | no |
 | Code-health markers | ✅ | partial, see [coverage](#code-health-coverage) | Razor | no | no |
-| Dead code detection | ✅ | ✅* | ✅ | ✅ | ✅ |
+| Dead code detection | ✅ | ✅ (COBOL not judged*) | ✅ | ✅ | ✅ |
 | Semantic search and wiki pages | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 Every Full and Good language has a dedicated import resolver except
@@ -75,25 +75,37 @@ that compile each unit, and its form files (`.dfm`, `.fmx`, `.lfm`) bind the
 event handlers they name. Scala, Elixir and F# have dedicated import resolvers
 with known gaps. See [Accuracy and limits](#accuracy-and-limits).
 
-\* COBOL files and programs get no dead-code claims, because schedulers, region
-definitions outside the repo and dynamic program calls are entry paths the
-repository graph cannot observe. The one COBOL claim is a paragraph that
-nothing names and nothing falls through into, at low confidence and never
-deletion-ready. Apex dead-code findings are review-only, since the platform
-also reaches classes by name.
+\* COBOL is not judged for dead code: its files and programs get no claims,
+because schedulers, region definitions outside the repo and dynamic program
+calls are entry paths the repository graph cannot observe. Every dead-code
+surface names its production files as not judged rather than counting zero
+findings. The one COBOL claim is a paragraph that nothing names and nothing
+falls through into, at low confidence and never deletion-ready. Apex dead-code
+findings are review-only, since the platform also reaches classes by name.
+Apex methods are judged too: a method is reported when no live Apex file,
+markup, flow, metadata record or project config names it.
 
-The COBOL and Apex grammars download on first use. Offline, set
-`REPOWISE_GRAMMAR_DIR` to a pre-staged grammar cache. `repowise grammars fetch
-<dir>` stages that cache on a machine with network access, and you copy `<dir>`
-to the offline machine. `repowise doctor` reports whether each grammar is
-cached.
+The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the
+`repowise-grammars` wheel that installs with repowise, so nothing downloads at
+runtime. Apex reads queries passed as string literals (`Database.query`,
+`Search.query`) with the SOQL and SOSL grammars. Wheels cover Linux (x86_64 and
+aarch64, glibc), macOS 15 or newer (x86_64 and arm64) and Windows
+(x86_64 and arm64). On any other platform the grammars download on first use.
+To use them there offline, run `repowise grammars fetch <dir>` on a machine
+with network access, copy `<dir>` across and set `REPOWISE_GRAMMAR_DIR` to it.
+`repowise offline bundle <dir>` stages them together with the embedding model
+and the web UI. With `REPOWISE_OFFLINE` set, a grammar that is neither in the
+wheel nor staged is never downloaded, and the run reports it with the fix.
+`repowise doctor` reports where each grammar loads from.
 
 COBOL support reads fixed and free source formats, copybooks (including DB2
 DCLGEN members), literal `CALL`, `PERFORM` and CICS `LINK`/`XCTL` targets, JCL
 job steps, BMS mapsets and CICS CSD definitions as entry points. Health measures
 each paragraph and section as a function, and the advisory
 `cobol_unstructured_flow` marker lists paragraphs with `ALTER` or non-structured
-`GO TO`. Details:
+`GO TO`. A complex paragraph can get an Extract Paragraph plan, a span moved
+into a new paragraph and `PERFORM`ed, which is then its first step in Fix
+first. Details:
 [architecture/language-support.md](../architecture/language-support.md#cobol).
 
 ## Extensions and imports
@@ -104,6 +116,14 @@ build files: tsconfig and Vite path aliases and workspaces, Maven and Gradle rea
 `go.mod`, `Cargo.toml`, `compile_commands.json`, `.csproj` / `.sln`, PSR-4,
 `pubspec.yaml`, `project.godot` and so on. The table per language is in
 [architecture/language-support.md](../architecture/language-support.md#extensions-and-import-resolution).
+
+Each build unit also records the runtime and framework versions its build
+files declare, with file and line: the Java level from Maven and Gradle, Spring
+Boot and Spring Framework versions, .NET target frameworks (legacy
+`TargetFrameworkVersion` included) and the `global.json` SDK pin,
+`requires-python` and `engines.node`. Legacy .NET projects also get their
+`packages.config` packages. Details are in
+[architecture/build-units.md](../architecture/build-units.md#declared-versions).
 
 `.svelte`, `.vue`, `.astro` and Razor files are projected into TypeScript or
 C# at the same byte offsets, so they get that language's queries and health
@@ -139,6 +159,64 @@ or Kotlin `external` method binds to its JNI `Java_*` export, so a native
 function a managed caller reaches has callers and is not reported as dead.
 Details in
 [GRAPH.md](GRAPH.md#calls-across-a-native-boundary).
+
+## References into packages
+
+References from repo code into packages and the standard library are kept in
+the `external_call_sites` table, beside the graph, so no graph node, edge or
+metric depends on them. Each row has a file, line, enclosing symbol, the package
+it reaches, and a `kind`. The enclosing symbol is one the source declares, not a
+member a generator makes, except for a construction; a name in a Java type's
+header (annotations, `extends`, `implements`) is held by the type.
+
+| Language | Recorded | Bound by |
+|----------|----------|----------|
+| Python | Calls (`requests.get(...)`, `from x import y; y()`) | The caller file's import |
+| JavaScript / TypeScript | Calls through `import` and `require` | The caller file's import |
+| Java | Imports, types named in declarations, casts, `catch` and `throws`, annotations, superclasses and interfaces, constructions (`new X()`), static calls (`X.m()`, statically imported names) and calls on a variable whose declared type binds | A single-type import, `java.lang`, the one on-demand import that can supply the name, or a fully qualified name. The `binding` column says which. A repo type of the same simple name in scope (member, file, package or wildcard import) wins, and the row is dropped |
+| C# | `using` directives, types named in declarations, casts, patterns, `typeof` and `catch`, attributes, base types, constructions (`new X()`), static calls, static members read (`HttpContext.Current`, `HttpStatusCode.OK`, as `type` rows) and instance calls on a variable whose declared type binds | The one imported namespace that holds the name, an alias, `using static` or a fully qualified name. Imports count `global using`, `<Using>` items and the SDK's implicit usings. A repo type in scope (nested, inherited, in an enclosing namespace or an imported one) wins, and the row is dropped |
+
+Java rows carry the fully qualified type (`java.lang.Thread`,
+`javax.servlet.http.HttpServletRequest`) and the member called (`stop`,
+`<init>` for a constructor). JDK, Jakarta, Spring and every other non-repo
+package are recorded. JDK types (`java.*`, `javax.*`, `jdk.*`) still get no graph
+node. A type the build generates from the repo's own sources is recorded under
+the package it is imported from, since no indexed file declares it. Kotlin files
+are not read for these references.
+
+Only `new`, `static_call` and `call` rows run a package's code. `import`, `type`,
+`annotation` and `extends` rows name it, so a reader that counts calls filters on
+`kind`.
+
+A C# `using` names a namespace, so a packaged catalog says which types each
+namespace holds. It covers .NET Framework 4.8, .NET Standard 2.0 and 2.1, .NET,
+ASP.NET Core and Windows desktop 6 to 11, EF Core 6 to 11 and EF 6, read from
+Microsoft's MIT-licensed reference packages, which the header of
+`ingestion/resolvers/dotnet/_data/types.json.gz` lists with their versions.
+
+- A generic type is written with its arity, as the CLR spells it
+  (`System.Collections.Generic.List`1`), since `Task` and `Task<T>` are two
+  types. An attribute keeps its full name (`[Authorize]` is
+  `AuthorizeAttribute`), and a nested type its outer one
+  (`System.Environment.SpecialFolder`).
+- `package` is the type's namespace. `external_node` is the node of the `using`
+  that brought it in (`external:nuget:Microsoft.EntityFrameworkCore` when a
+  `<PackageReference>` matches), empty where no `using` did.
+- An instance call is recorded only when the type or a base below
+  `System.Object` declares a method of that name taking that many arguments, so
+  an extension method (`list.Where(...)`) is not shown as the type's own. One
+  with the same name and argument count as a method of the type is.
+- A variable with no type written (`var x = Get()`, `x => ...`) has no
+  instance-call rows. `var x = new X()` is typed.
+- A name two imported namespaces hold, and a name from a package outside the
+  catalog, gets no row. A package type binds through an alias, `using static` or
+  its full name, and its instance calls are not recorded. ASP.NET MVC 5 and Web
+  API 2 are such packages.
+- Receivers typed `Task`, `Type`, `Uri`, `Guid`, `DateTime`, `Stream` and a few
+  other framework types have no instance-call rows, nor do C# keyword types
+  (`string.Join`), `new()` with no type name, field paths (`this.x.M()`) and
+  calls through `global::`.
+- Razor and Blazor files (`.cshtml`, `.razor`), VB.NET and F# are not read.
 
 ## Beyond code files
 
@@ -280,9 +358,10 @@ vocabulary, and every origin has exactly one confidence:
 | `receiver_field_same_file` | 0.93 | The receiver is a field whose type is a class in this file |
 | `receiver_framework_same_file` | 0.93 | A framework decorator retyped the receiver to a class in this file |
 | `scoped_name` | 0.93 | C/C++ `Qualifier::name()`: the call names its class directly, and that class declares the method |
-| `receiver_extension_same_file` | 0.93 | An extension method in this file extends the receiver's type |
+| `receiver_extension_same_file` | 0.93 | Kotlin: an extension function in this file extends the receiver's type |
 | `receiver_chain_same_file` | 0.93 | Every hop of a chained field receiver resolves within this file |
 | `return_type_same_file` | 0.93 | The inner call's declared return type is a class in this file |
+| `type_engine` | 0.93 | C#: the types of the receiver and the arguments leave this one member. Where they leave several there is no edge |
 | `same_package` | 0.90 | The target is in a sibling file that needs no import (Go, JVM) |
 | `import_scoped` | 0.90 | The name was imported from the file that defines it |
 | `receiver_same_package` | 0.90 | The receiver is a class in the same package (JVM) |
@@ -299,7 +378,7 @@ vocabulary, and every origin has exactly one confidence:
 | `receiver_typed_import` | 0.88 | The receiver's type was read off its declaration, then found in an imported file; or a Python local holds the module object a call returned |
 | `receiver_field_import` | 0.88 | The receiver is a field whose type was found in an imported file |
 | `receiver_framework_import` | 0.88 | A framework decorator retyped the receiver to a class in an imported file |
-| `receiver_extension_import` | 0.88 | An imported file extends the receiver's type with this method |
+| `receiver_extension_import` | 0.88 | Kotlin: an extension function in an imported file extends the receiver's type |
 | `receiver_chain_import` | 0.88 | A chained field receiver resolves through an imported type at its weakest hop |
 | `return_type_import` | 0.88 | The inner call's declared return type was found in an imported file; or a Python inner call returns an imported module object |
 | `import_merged` | 0.85 | The name is in one of the imported files, but the file is unattributed |
@@ -308,12 +387,12 @@ vocabulary, and every origin has exactly one confidence:
 | `receiver_typed_global` | 0.75 | The inferred type and method pair exists somewhere in the repo |
 | `receiver_field_global` | 0.75 | The field's type and method pair exists somewhere in the repo |
 | `receiver_framework_global` | 0.75 | The framework type and method pair exists somewhere in the repo |
-| `receiver_extension_global` | 0.75 | One extension method in the repo extends this type with this name |
+| `receiver_extension_global` | 0.75 | Kotlin: one extension function in the repo extends this type with this name |
 | `return_type_global` | 0.75 | The returned type and method pair exists somewhere in the repo |
 | `global_unique` | 0.50 | The name is unique repo-wide. **A guess, and labelled as one** |
 | `import_elsewhere` | 0.50 | Python: the name is imported only inside another function of the file, and that one import is read here. **A guess** |
 
-That is the complete vocabulary of 40. You can filter a graph by confidence, and
+That is the complete vocabulary of 41. You can filter a graph by confidence, and
 both the MCP tools and the web UI surface which origin produced an edge, so an
 agent reading an execution flow can tell a fact from an inference. How an
 agent should read each confidence band, receiver typing, execution-flow
@@ -322,7 +401,8 @@ terminations and the edge types are in [GRAPH.md](GRAPH.md#reading-the-results).
 ### Known gaps
 
 - Template dialects (Django/Jinja, Go templates, ERB, Handlebars, Blade,
-  Thymeleaf) parse as HTML and yield nothing.
+  Thymeleaf) yield no import edges. Dead code still counts a name one of them
+  writes as a possible use ([DEAD_CODE.md](DEAD_CODE.md#safe_to_delete)).
 - Svelte and Vue binding forms (`{#each}`, `v-for`) are not resolved, and the
   unused-export pass is off for both.
 - Razor has no import edges.

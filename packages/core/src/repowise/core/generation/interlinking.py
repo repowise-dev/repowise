@@ -15,11 +15,15 @@ run on every generation.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Any
 
 import structlog
+
+from repowise.core.analysis.decisions.rule_check import code_shaped
+from repowise.core.code_origin import path_origin
 
 from .models import GeneratedPage, compute_page_id
 
@@ -36,7 +40,7 @@ _FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 
 # Page types whose target_path is a real file path. Shared with
 # related_pages, which widens the same index the same way.
-FILE_BACKED_PAGE_TYPES = frozenset({"file_page", "api_contract", "infra_page"})
+FILE_BACKED_PAGE_TYPES = frozenset({"file_page", "api_contract", "infra_page", "document_section"})
 
 
 # ---------------------------------------------------------------------------
@@ -44,57 +48,77 @@ FILE_BACKED_PAGE_TYPES = frozenset({"file_page", "api_contract", "infra_page"})
 # ---------------------------------------------------------------------------
 
 
+def _file_name(path: str) -> str:
+    return path.rsplit("/", 1)[-1]
+
+
+def _add_file(files: dict[str, str | set[str]], name: str, path: str) -> None:
+    """Record that *path* has *name*. Few names are shared, so few need a set."""
+    known = files.setdefault(name, path)
+    if isinstance(known, set):
+        known.add(path)
+    elif known != path:
+        files[name] = {known, path}
+
+
+def _defining_file(name: str, files: str | set[str] | None) -> str:
+    """The one production file among the *files* that share *name*, else ``""``.
+
+    Only for a name shaped like code: a plain word such as ``json`` rarely means
+    the symbol that happens to have it.
+    """
+    if not isinstance(files, set) or not code_shaped(name):
+        return ""
+    production = [path for path in files if path_origin(path) == "production"]
+    return production[0] if len(production) == 1 else ""
+
+
 @dataclass
 class LinkIndex:
     """Lookup tables that map a ref string to a target page_id.
 
-    Built once per generation run; queried per page.
+    Built once per generation run; queried per page. A bare file or symbol name
+    maps to the file that has it, or to a set of files when several do.
     """
 
     by_path: dict[str, str] = field(default_factory=dict)
-    by_basename: dict[str, str] = field(default_factory=dict)
-    by_symbol_qname: dict[str, str] = field(default_factory=dict)
     by_target: dict[str, str] = field(default_factory=dict)
+    files_by_name: dict[str, str | set[str]] = field(default_factory=dict)
+    files_by_symbol: dict[str, str | set[str]] = field(default_factory=dict)
+    #: Whether the run's parsed files are in, so every source file has its name here.
+    has_files: bool = False
 
     @classmethod
     def build(
         cls,
         pages: list[GeneratedPage],
-        parsed_files: list[Any] | None = None,
+        parsed_files: Iterable[Any] | None = None,
     ) -> LinkIndex:
         """Compose lookup tables from generated pages + parsed files."""
         idx = cls()
 
-        # Path / target → page_id. ``target_path`` is the canonical key
-        # for non-symbol pages; file_page targets are file paths.
+        # Path / target → page_id. ``target_path`` is the canonical key: a
+        # file path, or "file::name" on a symbol page. A document has a page per
+        # section, all with its path, and a link to it opens the first.
         for page in pages:
             if not page.target_path:
                 continue
-            idx.by_target[page.target_path] = page.page_id
+            idx.by_target.setdefault(page.target_path, page.page_id)
             if page.page_type in FILE_BACKED_PAGE_TYPES:
-                idx.by_path[page.target_path] = page.page_id
-                base = Path(page.target_path).name
-                # Don't overwrite — first wins to avoid ambiguous basename collisions.
-                idx.by_basename.setdefault(base, page.page_id)
-            elif page.page_type == "symbol_spotlight":
-                # target_path is "file::name" — map the qualified form
-                if "::" in page.target_path:
-                    idx.by_symbol_qname.setdefault(page.target_path, page.page_id)
+                idx.by_path.setdefault(page.target_path, page.page_id)
+                _add_file(idx.files_by_name, _file_name(page.target_path), page.target_path)
 
-        # Augment with symbol qualified_names from the parser even when
-        # the symbol itself didn't get a spotlight — the link resolves
-        # to its host file_page instead.
-        if parsed_files:
-            for pf in parsed_files:
-                host_page = idx.by_path.get(pf.file_info.path)
-                if not host_page:
-                    continue
-                for sym in pf.symbols:
-                    qname = getattr(sym, "qualified_name", "") or sym.name
-                    idx.by_symbol_qname.setdefault(qname, host_page)
-                    # Last-segment match for `Foo.bar` → `bar`
-                    if "." in qname:
-                        idx.by_symbol_qname.setdefault(qname.rsplit(".", 1)[-1], host_page)
+        # Every parsed file counts, with a page or not: a name two files share
+        # is ambiguous either way. A symbol resolves to its host file's page.
+        for pf in parsed_files or ():
+            idx.has_files = True
+            path = pf.file_info.path
+            _add_file(idx.files_by_name, _file_name(path), path)
+            for sym in pf.symbols:
+                qname = getattr(sym, "qualified_name", "") or sym.name
+                _add_file(idx.files_by_symbol, qname, path)
+                # Last-segment match for `Foo.bar` → `bar`
+                _add_file(idx.files_by_symbol, qname.rsplit(".", 1)[-1], path)
 
         return idx
 
@@ -107,8 +131,11 @@ class LinkIndex:
         is ``"{page_type}:{target_path}"``, so the persisted ids carry
         enough to rebuild the path tables. Current-run pages always win
         (``setdefault``); the reader drops links whose target no longer
-        exists, so stale prior ids are harmless. Only file-backed and
-        symbol pages are added — other page types are not path-shaped.
+        exists, so stale prior ids are harmless as targets. The name of a file
+        page counts only without parsed files: with them, a name not known yet is
+        of a file that is gone, and must not make a live one ambiguous. Only
+        file-backed and symbol pages are added — other page types are not
+        path-shaped.
         """
         for pid in prior_page_ids or ():
             ptype, _, tpath = str(pid).partition(":")
@@ -117,27 +144,37 @@ class LinkIndex:
             if ptype in FILE_BACKED_PAGE_TYPES:
                 self.by_target.setdefault(tpath, str(pid))
                 self.by_path.setdefault(tpath, str(pid))
-                self.by_basename.setdefault(Path(tpath).name, str(pid))
+                if ptype != "file_page" or not self.has_files:
+                    _add_file(self.files_by_name, _file_name(tpath), tpath)
             elif ptype == "symbol_spotlight" and "::" in tpath:
-                self.by_symbol_qname.setdefault(tpath, str(pid))
+                self.by_target.setdefault(tpath, str(pid))
 
-    def resolve(self, ref: str) -> str | None:
-        """Resolve a single ref to a ``page_id``; ``None`` if unmatched."""
+    def resolve(self, ref: str, page_path: str = "") -> str | None:
+        """Resolve a single ref to a ``page_id``; ``None`` if unmatched.
+
+        *page_path* is the target of the page the ref is on. It decides which
+        file a shared name means; a name it does not decide gets no link.
+        """
         if not ref:
             return None
-        # Direct page-target hit (highest confidence).
+        own_file = page_path.partition("::")[0]
+        # Bare file name (e.g. "wiki.py" → packages/.../wiki.py): the page's own
+        # file, then one in the folder the page is about, then one beside its file.
+        folder = PurePosixPath(own_file)
+        near = (own_file, str(folder / ref), str(folder.parent / ref))
+        if "." in ref and (page_id := self._page_of(self.files_by_name.get(ref), near)):
+            return page_id
+        # A path or page target written in full.
         if ref in self.by_target:
             return self.by_target[ref]
-        # File path hit.
-        if ref in self.by_path:
-            return self.by_path[ref]
-        # Basename file hit (e.g. "wiki.py" → packages/.../wiki.py).
-        if "/" not in ref and "." in ref and ref in self.by_basename:
-            return self.by_basename[ref]
-        # Symbol qualified-name hit.
-        if ref in self.by_symbol_qname:
-            return self.by_symbol_qname[ref]
-        return None
+        files = self.files_by_symbol.get(ref)
+        return self._page_of(files, (own_file, _defining_file(ref, files)))
+
+    def _page_of(self, files: str | set[str] | None, near: tuple[str, ...]) -> str | None:
+        """The page of the only file, or of the first *near* path among several."""
+        if isinstance(files, set):
+            files = next((path for path in near if path in files), None)
+        return self.by_path.get(files) if files else None
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +210,7 @@ def resolve_wiki_links(
     links: list[WikiLink] = []
     for raw_ref in _BACKTICK_REF_RE.findall(text):
         ref = raw_ref.strip()
-        target = index.resolve(ref)
+        target = index.resolve(ref, page.target_path)
         if target is None or target == page.page_id:
             continue
         if target in seen_targets:
@@ -198,7 +235,7 @@ def resolve_wiki_links(
 
 def attach_wiki_links_and_backlinks(
     pages: list[GeneratedPage],
-    parsed_files: list[Any] | None = None,
+    parsed_files: Iterable[Any] | None = None,
     prior_page_ids: Any = None,
 ) -> None:
     """Populate ``metadata['wiki_links']`` and ``metadata['backlinks']``.

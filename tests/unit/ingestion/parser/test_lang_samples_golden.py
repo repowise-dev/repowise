@@ -55,6 +55,13 @@ def _parse_language(parser: ASTParser, language: str) -> dict:
             for key in ("calls", "references"):
                 for site in row[key]:
                     assert site.pop("namespace") is None
+        if info.language != "java":
+            # Keep Java-only mention metadata out of other languages' snapshots.
+            for mention in row["type_mentions"]:
+                assert mention.pop("header_of") is None
+        # What the type engine reads has its own tests.
+        packed = row.pop("flow")
+        assert (packed is not None) == (info.language == "csharp")
         out[rel] = _plain(row)
     return out
 

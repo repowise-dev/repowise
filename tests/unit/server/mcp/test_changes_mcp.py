@@ -495,6 +495,27 @@ async def test_overview_agent_share_is_withheld_below_the_floor(setup_mcp, sessi
 
 
 @pytest.mark.asyncio
+async def test_overview_changes_carry_the_last_weeks_briefing(setup_mcp, session):
+    from repowise.server.mcp_server import get_overview
+
+    await _seed(session)
+    default = await get_overview()
+    assert "changes" not in default  # the default overview is unchanged
+    briefing = (await get_overview(include=["changes"]))["changes"]["briefing"]
+    assert briefing["window"]["kind"] == "7d"
+    assert briefing["window"]["until"].startswith("2026-03-15")
+    assert {"themes", "might_break", "shape", "coverage"} <= briefing.keys()
+    # Facts only: prose is for people, and no model is called for an agent.
+    assert "ranked" not in briefing and "prose" not in briefing and "prose_status" not in briefing
+    cov = briefing["coverage"]
+    assert {"api_checked", "api_eligible", "complete"} <= cov.keys()
+    assert cov["api_checked"] <= cov["api_eligible"] and not cov["complete"]
+    for theme in briefing["themes"]:
+        assert len(theme["changes"]) <= 3
+        assert set(theme["changes"][0]) == {"id", "title"}
+
+
+@pytest.mark.asyncio
 async def test_overview_changes_without_records(setup_mcp):
     from repowise.server.mcp_server import get_overview
 

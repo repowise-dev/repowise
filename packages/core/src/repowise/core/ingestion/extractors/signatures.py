@@ -82,6 +82,17 @@ def build_signature(
         if params_text:
             base += params_text
         return base
+    if node_type == "extension_declaration":
+        found_on = False
+        extended = ""
+        for child in def_node.children:
+            if child.type == "on":
+                found_on = True
+                continue
+            if found_on and child.type not in ("extension_body", ";"):
+                extended = node_text(child, src).strip()
+                break
+        return f"extension {name} on {extended}" if extended else f"extension {name}"
     if node_type == "interface_declaration":
         return f"interface {name}"
     if node_type == "annotation_type_declaration":
@@ -192,6 +203,20 @@ def _kotlin_receiver(def_node: Node, src: str) -> str:
     return ""
 
 
+def _node_span_text(parent: Node, first: Node, last: Node, src: str) -> str:
+    """The source text from ``first`` through ``last``, two children of ``parent``.
+
+    Tree-sitter offsets count UTF-8 bytes, so this slices the encoded text, not
+    ``src``: any non-ASCII character earlier in the file would shift it.
+    """
+    data = parent.text
+    base = parent.start_byte
+    if data is None:
+        data = src.encode("utf-8")
+        base = 0
+    return data[first.start_byte - base : last.end_byte - base].decode("utf-8", errors="replace")
+
+
 def _swift_init_signature(def_node: Node, src: str) -> str:
     """``init``, its failable mark and its parameter list, as written."""
     head = "init"
@@ -205,12 +230,7 @@ def _swift_init_signature(def_node: Node, src: str) -> str:
             close_paren = child
     if open_paren is None or close_paren is None:
         return head
-    # Tree-sitter offsets count UTF-8 bytes, so slice the encoded text, not
-    # ``src``: any non-ASCII character earlier in the file would shift it.
-    data = def_node.text if def_node.text is not None else src.encode("utf-8")
-    base = def_node.start_byte if def_node.text is not None else 0
-    params = data[open_paren.start_byte - base : close_paren.end_byte - base]
-    return head + params.decode("utf-8", errors="replace")
+    return head + _node_span_text(def_node, open_paren, close_paren, src)
 
 
 def _kotlin_return(def_node: Node, src: str) -> str:

@@ -42,6 +42,8 @@ def _run_and_docs(root: Path, changed: dict[str, str]):
         file_diffs=[SimpleNamespace(path=p, status=s) for p, s in changed.items()],
         graph_builder=SimpleNamespace(graph=lambda: None),
         git_meta_map={},
+        parsed_files=[],
+        source_map={},
         degraded=[],
     )
     docs = SimpleNamespace(
@@ -172,3 +174,15 @@ def test_adr_rescan_failure_is_reported_without_losing_other_decisions(
     assert docs.new_decision_markers == [earlier]
     assert run.degraded == ["ADR re-scan: ADR scanner unavailable"]
     assert "ADR re-scan skipped: ADR scanner unavailable" in capsys.readouterr().out
+
+
+def test_index_only_update_checks_adr_files_only_when_files_come_or_go() -> None:
+    from repowise.core.pipeline.incremental.persist_index import _files_came_or_went
+
+    def ctx(*statuses: str) -> SimpleNamespace:
+        return SimpleNamespace(file_diffs=[SimpleNamespace(status=s) for s in statuses])
+
+    assert not _files_came_or_went(ctx())
+    assert not _files_came_or_went(ctx("modified", "modified"))
+    for status in ("deleted", "renamed", "added"):
+        assert _files_came_or_went(ctx("modified", status))

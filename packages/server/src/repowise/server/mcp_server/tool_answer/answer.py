@@ -23,8 +23,8 @@ search → context → read loop with one tool call that returns:
                                    ``episodes``)
       "more_definitions":  list    only on an answer-by-union (homonym) reply
                                    whose bodies overflowed the char budget:
-                                   {file, name, line, symbol_id, hint} entries
-                                   the agent fetches with get_symbol, not Read
+                                   {file, name, line, symbol_id, hint} entries,
+                                   the hint naming the path:start-end to read
     }
 
 Answer-by-union: when the question names a symbol with N>=2 definitions no
@@ -340,7 +340,7 @@ def _keep_in_scope(
 
 @timed_stage("retrieve")
 async def _run_retrieval_pipeline(
-    question: str, ctx, *, scope: str | None, exclude_spec, repo_id
+    question: str, ctx, *, scope: str | None, exclude_spec, repo_id, identifiers=()
 ) -> _Retrieved:
     """Run every retrieval, ranking and enrichment stage, in order.
 
@@ -352,12 +352,14 @@ async def _run_retrieval_pipeline(
     documents = asyncio.create_task(
         find_documents(question, _repo_root(ctx), ctx, scope=scope, exclude_spec=exclude_spec)
     )
-    hits = await _hydrate_hits(await _hybrid_retrieve(question, ctx), ctx, scope=scope)
+    # Passed only when given, so a call without them retrieves as it always did.
+    named = {"identifiers": identifiers} if identifiers else {}
+    hits = await _hydrate_hits(await _hybrid_retrieve(question, ctx, **named), ctx, scope=scope)
     if scope and not hits:
         # The repository's best rows held nothing under the scope: search inside
         # it. Only then, so a scope the first pass already served keeps the
         # ranks (and grades) it had.
-        scoped = await _hybrid_retrieve(question, ctx, scope=scope)
+        scoped = await _hybrid_retrieve(question, ctx, scope=scope, **named)
         hits = await _hydrate_hits(scoped, ctx, scope=scope)
 
     # Drop excluded files right after hydration (which attaches target_path) so
@@ -380,7 +382,7 @@ async def _run_retrieval_pipeline(
         await _intersection_boost(question, hits, ctx)
     # Damped and normalised within the candidate set: a tie-breaker only.
     with contextlib.suppress(Exception):
-        await _apply_pagerank_bias(hits, ctx)
+        await _apply_pagerank_bias(hits, ctx, repo_id)
     # 1-hop walk rescues "right module, wrong file" near-misses.
     with contextlib.suppress(Exception):
         hits = await _expand_via_graph(hits, ctx, repo_id, exclude_spec)
@@ -446,7 +448,7 @@ async def _run_retrieval_pipeline(
     # call trace answers the question: its entry file must keep the lead.
     if not traced:
         with contextlib.suppress(Exception):
-            hits = await _expand_via_parent_page(hits, question, ctx)
+            hits = await _expand_via_parent_page(hits, question, ctx, repo_id)
     # Demote noise (decisions on non-why, test/generated/vendored files the
     # question does not ask for, files in another language than the question's)
     # below real pages. Non-dropping; after anchoring, which never injects noise
@@ -497,6 +499,7 @@ async def _run_retrieval_pipeline(
     with contextlib.suppress(Exception):
         hits = await cover_clauses(question, hits, ctx, scope=scope, exclude_spec=exclude_spec)
     hits, flow_paths = _keep_in_scope(hits, homonyms, flow_paths, scope)
+    hits = _spread_document_sections(hits)
     # The pre-cap ranking feeds ``candidates``: files below the synthesis cut
     # are still the best answer to "where do I look next".
     resolved_pool = list(hits)
@@ -749,12 +752,39 @@ async def _named_fix_history(ask: _Ask, hits: list[dict]) -> list[dict]:
     return history
 
 
+_MAX_SECTIONS_IN_TOP = 2
+
+
+def _spread_document_sections(hits: list[dict], top: int = 5) -> list[dict]:
+    """Keep one long document from filling the evidence cut.
+
+    A document is many section rows, so a question that matches one manual
+    can rank five of its sections first. Within the top *top*, a file keeps
+    its best section and sections take at most two slots; the rest move below
+    the cut in order, where ``candidates`` still sees them.
+    """
+    head: list[dict] = []
+    deferred: list[dict] = []
+    seen: set[str] = set()
+    for hit in hits:
+        if len(head) < top and hit.get("page_type") == "document_section":
+            path = hit.get("target_path") or ""
+            taken = sum(h.get("page_type") == "document_section" for h in head)
+            if path in seen or taken >= _MAX_SECTIONS_IN_TOP:
+                deferred.append(hit)
+                continue
+            seen.add(path)
+        (head if len(head) < top else deferred).append(hit)
+    return head + deferred
+
+
 def _fallback_targets(hits: list[dict]) -> list[str]:
     """Readable paths of the top hits, for the agent to verify.
 
     A symbol row's target (``path::Name``) is reduced to its file: Read cannot
     open the ``::`` form, and two rows of one file name it once.
     """
+    # A section's target is its file already: Read cannot open ``path#section``.
     paths = (str(h.get("target_path") or "").split("::", 1)[0] for h in hits)
     return list(dict.fromkeys(p for p in paths if p and _is_readable_path(p)))
 
@@ -981,8 +1011,7 @@ def _scope_miss_payload(ask: _Ask, scoped: ScopeResolution) -> dict:
         else "Omit scope to search the whole repository."
     )
     payload = _no_answer_payload(
-        f"Scope {_missing_label(scoped)} holds no indexed file, so nothing was searched. "
-        + retry,
+        f"Scope {_missing_label(scoped)} holds no indexed file, so nothing was searched. " + retry,
         repository=ask.repository,
         t0=ask.t0,
     )
@@ -1071,6 +1100,7 @@ async def get_answer(
     scope: str | None = None,
     repo: str | None = None,
     include: list[str] | None = None,
+    identifiers: tuple[str, ...] = (),
 ) -> dict:
     """Synthesised answer with citations and a calibrated trust signal.
 
@@ -1103,6 +1133,9 @@ async def get_answer(
         repo: usually omitted.
         include: optional ``["evidence"]`` expanded projection;
             ``["diagnostics"]`` adds ``retrieval_quality``.
+        identifiers: names the caller believes are involved, already cleaned
+            by :func:`clean_identifiers`; ranked as a retrieval leg of their
+            own, never added to the question.
     """
     if repo == "all":
         return _unsupported_repo_all("get_answer")
@@ -1136,7 +1169,7 @@ async def get_answer(
     if scoped.missing and scoped.scope is None:
         return _scope_miss_payload(ask, scoped)
     normalized_scope = scoped.scope
-    qhash = _hash_answer_identity(question, normalized_scope)
+    qhash = _hash_answer_identity(question, normalized_scope, identifiers)
     cache_disabled = _cache_disabled()
     if not cache_disabled:
         served = await _serve_cached_answer(
@@ -1158,7 +1191,12 @@ async def get_answer(
     # Its stages grep the same question words: one git grep per word.
     with line_read_memo():
         retrieved = await _run_retrieval_pipeline(
-            question, ctx, scope=normalized_scope, exclude_spec=exclude_spec, repo_id=ask.repo_id
+            question,
+            ctx,
+            scope=normalized_scope,
+            exclude_spec=exclude_spec,
+            repo_id=ask.repo_id,
+            identifiers=identifiers,
         )
     clock.mark("retrieve")
     hits = retrieved.hits
@@ -1332,6 +1370,7 @@ async def get_answer(
     scope: str | None = None,
     repo: str | None = None,
     include: list[str] | None = None,
+    identifiers: list[str] | None = None,
 ) -> dict:
     """Answer a how, where, or why question in one evidence-grounded call.
 
@@ -1344,10 +1383,12 @@ async def get_answer(
         scope: Repository-relative path prefix; several, comma-separated, search their union.
         repo: Usually omitted.
         include: ["evidence"] expands evidence; ["diagnostics"] adds retrieval_quality.
+        identifiers: Up to 12 names you believe are involved: functions, classes, config keys.
     """
     return await _projected_get_answer(
         question=question,
         scope=scope,
         repo=repo,
         include=include,
+        identifiers=identifiers,
     )

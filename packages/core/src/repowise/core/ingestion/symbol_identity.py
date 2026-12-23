@@ -28,13 +28,18 @@ gains a discriminator:
   ``getTile``: only the const twin is suffixed, so the other keeps its id.
 - ``#<tag>(<predicate>)`` on the last segment: one build variant of a symbol
   declared once per configuration, ``lib.rs::f#cfg(not(unix))``. A call may
-  mean any variant.
+  mean any variant. A Rust item in a macro block carries the block's name,
+  ``lib.rs::f#cfg(cfg_rt!)``.
 - `` `<digits> `` on a type segment: the CLR generic arity that tells a C#
   ``IFoo<T>`` from a same-file ``IFoo``, ``IFoo.cs::IFoo`1``. Its members
   carry the suffix in ``parent_name`` and so in their own ids.
 - ``#setter`` / ``#deleter`` on a Python property's ``@x.setter`` or
   ``@x.deleter`` def, ``m.py::C::x#setter``. The getter keeps the plain id,
   and no call names the mutator, so the suffix is no payload to split off.
+- ``#type`` on a TypeScript type alias or interface sharing its name with a
+  value of the same scope, ``commands.ts::Theme#type`` beside the
+  ``const Theme``. The value keeps the plain id; interfaces that merge keep
+  sharing one. Like ``#setter``, it is no payload to split off.
 
 ``Symbol.name``, ``qualified_name`` and the signature never change, and a name
 declared once keeps its plain id. Discriminators are registered per language
@@ -50,6 +55,7 @@ from typing import Any
 
 from ..ids import SYMBOL_SEP
 from .decorator_names import property_mutator_role
+from .lang_helpers.python import is_local
 from .models import Symbol
 from .return_types import signature_parameter_count, signature_parameters
 from .type_names import strip_type_arguments, type_argument_count
@@ -356,13 +362,24 @@ def _normalize_cfg_whitespace(predicate: str) -> str:
     return "".join(result)
 
 
+_RUST_MACRO_BLOCK = re.compile(r"\w+!")
+
+
 def _rust_cfg_predicate(symbol: Symbol) -> str | None:
-    """A Rust item's ``cfg(...)`` predicate with whitespace stripped, or None."""
+    """A Rust item's ``cfg(...)`` predicate with whitespace stripped, or None.
+
+    The macro blocks around it (``cfg_rt!``) count as conditions of their own:
+    ``cfg(all(cfg_rt!,unix))``.
+    """
+    conditions = [d for d in symbol.decorators if _RUST_MACRO_BLOCK.fullmatch(d)]
     for decorator in symbol.decorators:
         predicate = _normalize_cfg_whitespace(decorator)
         if predicate.startswith("cfg(") and predicate.endswith(")"):
-            return predicate
-    return None
+            conditions.append(predicate[4:-1])
+            break
+    if len(conditions) > 1:
+        return f"cfg(all({','.join(conditions)}))"
+    return f"cfg({conditions[0]})" if conditions else None
 
 
 # Which discriminator tells colliding members apart, per language. A build
@@ -409,15 +426,24 @@ def _first_definition_keeps_node(existing: dict[str, Any] | None, sym: Symbol) -
     return not (sym.kind in _CALLABLE_KINDS and existing.get("kind") not in _CALLABLE_KINDS)
 
 
+def _is_local_beside(symbol: Mapping[str, Any], held: Mapping[str, Any]) -> bool:
+    """Is *symbol* local to a Python function, and *held* a definition that is not?"""
+    return is_local(symbol) and held.get("is_declaration") is False and not is_local(held)
+
+
 def takes_shared_id(existing: dict[str, Any] | None, sym: Symbol) -> bool:
     """Does *sym* take its id from *existing*, the attributes of the symbol that holds it?
 
     A declaration never displaces a definition. A definition displaces a
     declaration, and another definition as :func:`_first_definition_keeps_node`
-    says. The graph's node and the stored symbol row of an id both follow this.
+    says. What a Python function defines for itself never displaces what the
+    file defines: ``def make(): class Store`` beside ``class make: class Store``.
+    The graph's node and the stored symbol row of an id both follow this.
     """
     if sym.is_declaration:
         return existing is None or existing.get("is_declaration") is not False
+    if existing is not None and _is_local_beside(vars(sym), existing):
+        return False
     return not _first_definition_keeps_node(existing, sym)
 
 
@@ -464,7 +490,8 @@ def symbols_by_id(symbols: Iterable[Symbol]) -> dict[str, Symbol]:
 
     Except that a type forward declaration never displaces the type it names:
     a ``class Shape;`` written after ``class Shape {..}`` would otherwise take
-    the id, and with it the span and fields, from the definition.
+    the id, and with it the span and fields, from the definition. Nor does a
+    Python function's own definition displace one of the file.
     """
     held: dict[str, Symbol] = {}
     for sym in symbols:
@@ -475,6 +502,8 @@ def symbols_by_id(symbols: Iterable[Symbol]) -> dict[str, Symbol]:
             and not current.is_declaration
             and is_type_forward_declaration(vars(sym))
         ):
+            continue
+        if current is not None and _is_local_beside(vars(sym), vars(current)):
             continue
         held[sym.id] = sym
     return held
@@ -552,6 +581,18 @@ def split_swift_initializers(symbols: list[Symbol]) -> None:
     for symbol in symbols:
         if symbol.name == "init" and symbol.kind == "method" and taken[symbol.id] > 1:
             symbol.id = f"{symbol.id}#{swift_initializer_selector(symbol)}"
+
+
+_TYPE_ONLY_KINDS = frozenset({"type_alias", "interface"})
+_VALUE_KINDS = frozenset({"constant", "variable", "function"})
+_TYPE_SUFFIX = "#type"
+
+
+def split_type_value_twins(symbols: list[Symbol]) -> None:
+    valued = {symbol.id for symbol in symbols if symbol.kind in _VALUE_KINDS}
+    for symbol in symbols:
+        if symbol.kind in _TYPE_ONLY_KINDS and symbol.id in valued:
+            symbol.id = f"{symbol.id}{_TYPE_SUFFIX}"
 
 
 def _split_same_counts(keyed: list[tuple[Symbol, str | None]]) -> list[tuple[Symbol, str | None]]:

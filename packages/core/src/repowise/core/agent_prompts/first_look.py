@@ -117,17 +117,33 @@ _RECORD = (
 )
 
 
+#: Where the open items a capped list leaves out are read.
+_REST = "`repowise report repo --format json`"
+#: The JSON also holds the standing conditions the list leaves out.
+_REST_ALSO = "which also lists standing conditions such as bus factor"
+
+
 def render_first_look_report(
-    items: Sequence[Mapping[str, Any]], flavor: str = "generic", repo_name: str | None = None
+    items: Sequence[Mapping[str, Any]],
+    flavor: str = "generic",
+    repo_name: str | None = None,
+    *,
+    total: int | None = None,
 ) -> str:
     """The whole report's open items as one task list, in report order (*items*
-    as served, open ones only), each with the id ``repowise mark`` records it by."""
+    as served, open ones only), each with the id ``repowise mark`` records it by
+    and its one-line ``text`` when the item carries one. *total* counts the open
+    items *items* was cut from; the prompt says how many were left out."""
 
     def line(i: int, item: Mapping[str, Any]) -> str:
         loc = (item.get("locations") or [{}])[0]
         at = f":{loc['line']}" if loc.get("line") else ""
         where = f" `{loc['path']}{at}`" if loc.get("path") else ""
-        return f"{i}. [{item['section'].replace('_', ' ')}] {item['rule'].replace('_', ' ')}{where} (`{item['id']}`)"
+        what = item.get("text") or item["rule"].replace("_", " ")
+        return f"{i}. [{item['section'].replace('_', ' ')}]{where} (`{item['id']}`): {what}"
+
+    rest = max((total or 0) - len(items), 0)
+    heading = f"{count(len(items))} of {count(len(items) + rest)}" if rest else count(len(items))
 
     return join_sections(
         [
@@ -141,9 +157,14 @@ def render_first_look_report(
             "",
             "\n".join(_RECORD),
             "",
-            f"## Items ({count(len(items))})",
+            f"## Items ({heading})",
             "",
             "\n".join(line(i, item) for i, item in enumerate(items, 1)),
+            *(
+                ["", f"The other {count(rest)} open tasks are in {_REST}, {_REST_ALSO}."]
+                if rest
+                else []
+            ),
             "",
             *closing_sections(
                 _CONSTRAINTS,

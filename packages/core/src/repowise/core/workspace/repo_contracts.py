@@ -99,7 +99,12 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
     # The repo's own exclude_patterns decide the walk too, so they key reuse.
     config_fp = hashlib.sha256(
         json.dumps(
-            [_extraction_config_fingerprint(contract_config, set(), MessageTypeIndex()), excludes]
+            [
+                _extraction_config_fingerprint(
+                    contract_config, set(), MessageTypeIndex(), {alias: repo_path}
+                ),
+                excludes,
+            ]
         ).encode()
     ).hexdigest()[:16]
 

@@ -776,6 +776,7 @@ class NumpyVectorStore(VectorStore):
         # hide the old one's vectors. ``reindex`` rebuilds every row, so it
         # passes False: it is the fix.
         self._refuse_legacy = refuse_legacy
+        self._replace_other_model = False
         # ``_state_lock`` guards the loaded view and is held only to search it
         # or swap in a new one, never while reading files, so a search on the
         # event loop never waits behind a reload. ``_refresh_lock`` keeps one
@@ -1082,6 +1083,10 @@ class NumpyVectorStore(VectorStore):
         current = embedder_identity(self._embedder)
         return recorded is None or current is None or recorded == current
 
+    def enable_reindex_replacement(self) -> None:
+        """Replace another model's segments on the first committed reindex write."""
+        self._replace_other_model = True
+
     async def holds_other_model(self) -> bool:
         """Whether the store holds vectors from a model other than this embedder's.
 
@@ -1274,7 +1279,9 @@ class NumpyVectorStore(VectorStore):
         )
 
     async def embed_and_upsert(self, page_id: str, text: str, metadata: dict) -> None:
-        vectors = await self._embedder.embed([cap_embed_text(page_id, text)])
+        vectors = await self._embedder.embed(
+            [cap_embed_text(page_id, text, embedder=self._embedder)]
+        )
         meta = {"content": text, **metadata}
         await asyncio.to_thread(self._commit, [self._row(page_id, vectors[0], meta)], [])
 
@@ -1293,7 +1300,7 @@ class NumpyVectorStore(VectorStore):
         failures: list[BatchChunkFailure] = []
         rows: list[_Row] = []
         chunks: list[list[tuple[str, str, dict]]] = []
-        for chunk, texts in iter_embed_chunks(items):
+        for chunk, texts in iter_embed_chunks(items, embedder=self._embedder):
             try:
                 vectors = await self._embedder.embed(texts)
             except Exception as exc:  # isolate per provider request
@@ -1435,7 +1442,15 @@ class NumpyVectorStore(VectorStore):
         """``(segments to keep, width, embedder)`` for writing *rows*."""
         current = embedder_identity(self._embedder)
         width = self._write_width(rows, dim)
-        if dim is not None and dim != width:
+        # Compare against the locked manifest each time. Once the switch is
+        # published, subsequent batches keep the new model's segments.
+        switching_model = (
+            self._replace_other_model
+            and current is not None
+            and identity is not None
+            and identity != current
+        )
+        if (dim is not None and dim != width) or switching_model:
             if self.decision_rekey_pending():
                 raise RuntimeError(
                     "Cannot replace the vector store while a decision rekey is pending"
@@ -1449,7 +1464,7 @@ class NumpyVectorStore(VectorStore):
                 current,
             )
             names, identity = [], None
-        # A store written by another model of the same width is kept, not
+        # Outside reindex, another model's same-width vectors are kept, not
         # dropped: one scoped write (a serve job, a doctor repair) must not take
         # every other page out of search. It is marked mixed instead, so
         # holds_current_vectors is false for both models and neither reuses a

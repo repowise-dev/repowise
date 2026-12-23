@@ -139,7 +139,7 @@ class Repository(Base):
     # not flip between ``init`` and ``update`` (issue #1484). NULL until the
     # first full index after this field landed, where the reader falls back.
     function_mod_p80: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # ``parser_fingerprint()`` of the build that last wrote this repo's
+    # ``graph_fingerprint()`` of the build that last wrote this repo's
     # ``graph_edges``. An incremental update only rewrites the git-changed
     # files' edges, so a query/extractor change would otherwise reach a file
     # only when that file happened to change. A mismatch here widens the next
@@ -964,6 +964,94 @@ class Change(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now_utc, onupdate=_now_utc
+    )
+
+
+class ChangeSummary(Base):
+    """A model-written summary of one change, keyed by its head commit and the prompt.
+
+    Kept apart from ``changes`` so a full re-index, which rebuilds that table,
+    never pays for the same summary twice: the same head sha under the same
+    prompt version is the same input. Written by ``repowise.core.changes.summary``.
+    """
+
+    __tablename__ = "change_summaries"
+    __table_args__ = (
+        UniqueConstraint(
+            "repository_id", "head_sha", "prompt_version", name="uq_change_summary"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    head_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    prompt_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # {"headline", "before_after", "mechanism", "architecture", "watch"}
+    summary_json: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    model: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
+    )
+
+
+class ChangeShape(Base):
+    """What one change did to the code's shape, read once and kept.
+
+    Files added, removed or renamed, dependencies, new links between
+    components and public API removed or changed (``changes.structure``), as
+    the "what changed" ranking reads them. Reading one costs a git diff and a
+    parse of both sides, so it is kept by head sha and :data:`version`, apart
+    from ``changes`` so a re-index keeps it. Written by ``changes.ranking``.
+    """
+
+    __tablename__ = "change_shapes"
+    __table_args__ = (
+        UniqueConstraint("repository_id", "head_sha", "version", name="uq_change_shape"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    head_sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # {"files", "dependencies", "links", "api"}; a fact that was not read is null.
+    shape_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
+    )
+
+
+class ChangeBriefing(Base):
+    """A model-written "what changed" briefing over one set of changes.
+
+    Keyed by a digest of the window's change ids and summaries, the depth
+    (``plain`` or ``technical``) and the prompt version: the same window is
+    never written twice. Written by ``changes.briefing``.
+    """
+
+    __tablename__ = "change_briefings"
+    __table_args__ = (
+        UniqueConstraint(
+            "repository_id", "window_key", "depth", "prompt_version", name="uq_change_briefing"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_new_uuid)
+    repository_id: Mapped[str] = mapped_column(
+        String(32), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False
+    )
+    window_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    depth: Mapped[str] = mapped_column(String(16), nullable=False)
+    prompt_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    model: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_now_utc
     )
 
 
@@ -2810,7 +2898,8 @@ class ComponentSnapshot(Base):
 
 
 class EngineEventRecord(Base):
-    """A typed event from two consecutive same-stamp snapshot runs.
+    """A typed event from two consecutive same-stamp snapshot runs, or a new
+    production error group from a stored evidence run.
 
     ``id`` is derived from the commit pair, kind, component and subject, so a
     re-delivered event keeps its id. Events outlive the runs they came from.
@@ -3577,6 +3666,9 @@ class BuildUnitRow(Base):
     manifest: Mapped[str] = mapped_column(Text, nullable=False)
     # The reader that produced the unit (``npm-workspace``, ``manifest-root``).
     source: Mapped[str] = mapped_column(String(32), nullable=False)
+    # JSON ``UnitFacts``: the runtime and framework versions the unit's build
+    # files declare, each with file and line. NULL when they declare none.
+    facts_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = ({"sqlite_with_rowid": False},)
 
@@ -3747,7 +3839,7 @@ class IssueLink(Base):
 
 
 class ExternalCallSiteRow(Base):
-    """One call into a package (``ingestion.external_calls.ExternalCallSite``).
+    """One reference into a package (``ingestion.external_calls.ExternalCallSite``).
 
     Kept beside ``graph_edges``, never in it: the callee is no repo symbol, and
     no graph metric may move. A full graph build replaces the repository's rows;
@@ -3768,6 +3860,10 @@ class ExternalCallSiteRow(Base):
     package: Mapped[str] = mapped_column(Text, nullable=False)
     external_node: Mapped[str] = mapped_column(Text, nullable=False)
     binding: Mapped[str] = mapped_column(String(16), nullable=False)
+    # ``ingestion.external_calls.ExternalRefKind``. Python and JS rows are all calls.
+    kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="call", server_default="call"
+    )
 
     __table_args__ = (
         Index("ix_external_call_sites_repo_package", "repository_id", "package"),

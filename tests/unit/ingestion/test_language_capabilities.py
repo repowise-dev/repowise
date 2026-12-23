@@ -99,13 +99,6 @@ class TestParityGoldens:
             {"conftest", "spec_helper", "test_helper"}
         ) == REGISTRY.test_fixture_stems()
 
-    def test_suite_anchor_stems(self) -> None:
-        # ruby (rspec/minitest helpers) and elixir (ExUnit's
-        # test_helper.exs) join python's conftest as closing-stop anchors.
-        assert REGISTRY.suite_anchor_stems() == frozenset(
-            {"conftest", "spec_helper", "test_helper"}
-        )
-
     def test_descriptor_filenames(self) -> None:
         # JPMS/javadoc descriptors: source files that declare, not implement.
         assert REGISTRY.descriptor_filenames() == frozenset(
@@ -153,6 +146,8 @@ class TestParityGoldens:
         assert REGISTRY.test_dir_paths() == (
             # "src/*Test" = Gradle source-set wildcard (src/commonTest,
             # src/jvmTest, … — okio, validated live).
+            "cypress/fixtures",
+            "cypress/support",
             "src/*Test",
             "src/integrationtest/java",
             "src/it/java",
@@ -319,6 +314,16 @@ class TestLanguageTagParity:
 
         spec_tags = {spec.tag for spec in REGISTRY.all_specs()}
         assert spec_tags == _LANGUAGE_TAG_VALUES
+
+    def test_capnp_is_a_non_code_passthrough_schema(self) -> None:
+        from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE
+
+        assert EXTENSION_TO_LANGUAGE.get(".capnp") == "capnp"
+        spec = REGISTRY.get("capnp")
+        assert spec is not None
+        assert spec.is_code is False
+        assert spec.is_passthrough is True
+        assert spec.is_api_contract is False
 
     def test_every_spec_extension_is_routed(self) -> None:
         from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE

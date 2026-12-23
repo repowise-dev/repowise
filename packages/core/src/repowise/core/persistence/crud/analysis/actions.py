@@ -335,7 +335,10 @@ async def _test_map(session: AsyncSession, repo_id: str, files: dict[str, FileFa
 
 async def _fix_first(session: AsyncSession, repo_id: str) -> dict[str, Any]:
     # An action names the item and links to its full read; it carries no tests.
-    queue = await load_fix_first(session, repo_id, limit=FIX_FIRST_ACTIONS, verify=False)
+    # The queue's due items only: a backlog item never takes a head slot.
+    queue = await load_fix_first(
+        session, repo_id, limit=FIX_FIRST_ACTIONS, verify=False, part="queue"
+    )
     return {"fix_first": queue.items}
 
 
@@ -781,8 +784,9 @@ async def load_actions_view(
     from the facts here. While a finding stored deletion-ready reads not safe
     as served (in a workspace, *lookup* and *alias* apply the cross-repo cut),
     the view is built live instead. A missing snapshot is built and stored
-    for the next process (:func:`build_and_store`); in a workspace the build
-    carries the cut, so it is not stored.
+    for the next process (:func:`build_and_store`). The stored build never
+    carries the cut, as index and update write it, so a workspace read stores
+    one too and the check above applies the cut to it.
     """
     try:
         async with session.begin_nested():
@@ -807,7 +811,13 @@ async def _ranked_view(
     keep_setup: bool = False,
 ) -> dict[str, Any]:
     stored = await read_snapshot(session, repo_id, SNAPSHOT_KIND, _KEY)
-    if stored is None and lookup is None and alias is None:
+    cut = lookup is not None or alias is not None
+    if stored is None and not (
+        cut and await _stored_dead_overstated(session, repo_id, lookup, alias)
+    ):
+        # Stored without the cut, as index and update store it. A workspace
+        # read stores it too, rather than rebuilding it on every read until the
+        # next update: the check that serves a stored row applies the cut.
         ruled = await build_and_store(
             session, repo_id, SNAPSHOT_KIND, _KEY, lambda s: _ruled(s, repo_id)
         )

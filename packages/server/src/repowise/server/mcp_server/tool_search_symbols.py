@@ -195,7 +195,7 @@ def _symbol_kind_for_request_kind(kind: str | None, is_test: bool) -> bool:
     symbol — those kinds filter symbol search to empty by design (the caller
     wanted a manifest or a doc page, not a symbol).
     """
-    if not kind:
+    if not kind or kind == "code":
         return True
     if kind == "test":
         return is_test
@@ -477,6 +477,7 @@ async def search_symbols_single(
                 kind=row.kind,
                 path=row.file_path,
                 language=row.language,
+                parent_name=row.parent_name,
                 centrality=(file_node.pagerank or 0.0) if file_node is not None else 0.0,
                 by_origin=demoted >= _ALL_DEMOTED,
             ),

@@ -147,6 +147,9 @@ class ReachabilityRescues:
     #: Apex files a root or a live file reaches (see :mod:`apex_reachability`).
     #: ``None`` is "not checked" and resolves an Apex file to reachable.
     apex_live_files: AbstractSet[str] | None = None
+    #: Files declaring a type the repository's own meta-annotation registers
+    #: (``@UseCase`` carrying ``@Service``), read from source by the analyzer.
+    meta_registered_files: AbstractSet[str] = frozenset()
     #: Checkout used to distinguish licensed libraries from first-party C/C++ code.
     repo_root: Path | None = None
 
@@ -295,7 +298,7 @@ def is_file_reachable(
     # analyzer that used to own the matcher.
     if never_flag_path(path, rescues.repo_root):
         return True
-    if path in rescues.whitelist:
+    if path in rescues.whitelist or path in rescues.meta_registered_files:
         return True
     # BARREL_FILENAMES entries are strictly lowercase matching standard file-system conventions
     # (e.g. index.ts, __init__.py, mod.rs).

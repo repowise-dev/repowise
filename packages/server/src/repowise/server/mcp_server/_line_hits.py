@@ -25,7 +25,7 @@ import subprocess
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Container, Iterator
+from collections.abc import Callable, Container, Iterator, Sequence
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -73,6 +73,7 @@ from repowise.server.mcp_server._query_shape import (
     _canonical_symbol_query,
     _identifier_candidates,
     _qual_norm,
+    branch_literals,
     query_pattern,
     required_literal,
 )
@@ -107,7 +108,12 @@ _MIXED_KIND_ORDER = {
     "definition": 0, "call": 1, "import": 2, "reference": 3, "string": 3, "match": 3
 }
 _QUOTED = re.compile(r"""^(["'`])(.+)\1$""")
-_TOKEN = re.compile(r"^[A-Za-z0-9_$][\w$.]*$")
+# One token: a name, a dotted name, a flag or hyphenated name
+# (``--max-file-pages``, ``tree-sitter-c-sharp``), a suffix (``.pyi``) or a
+# keyword argument (``response_model=``).
+_TOKEN = re.compile(r"^(?:--?[A-Za-z_$]|\.?[A-Za-z0-9_$])[\w$.\-]*=?$")
+# A token a symbol may be named by: a name or a dotted name.
+_NAME_TOKEN = re.compile(r"[\w$][\w$.]*")
 # Any letter opens a name, as ``\w`` in the hint's regex reads it (``été``).
 _IDENTIFIER = re.compile(r"(?:[^\W\d]|\$)[\w$]*")
 # Code punctuation: a leading decorator ``@``, an identifier glued to an opening
@@ -120,8 +126,9 @@ _DECL_WORDS = r"def|class|function|const|let|var|fn|func|type|interface|struct|e
 def _literal(query: str) -> tuple[str, bool] | None:
     """``(needle, word_bounded)`` for a single-token or code-shaped query, else ``None``."""
     q = query.strip()
-    if m := _QUOTED.match(q):
-        return m.group(2), False
+    if _QUOTED.match(q):
+        # Kept quoted: :func:`_scan_listed` reads it as the exact text.
+        return q, False
     if len(q) >= 2 and _TOKEN.match(q) and not q.endswith("."):
         return q, True
     if len(q) >= 2 and "/" in q and q.strip("./") and not any(char.isspace() for char in q):
@@ -328,17 +335,26 @@ def _git_files_holding(
     """The files :func:`_listed_files` would list whose bytes hold *needle*, via git grep.
 
     With *word*, only as a whole word; with *globs*, only files they match.
-    ``None`` when git cannot answer in time, for a needle that is not one plain
-    argument, or for a non-ASCII one, whose misses in non-UTF-8 files only the
-    Python scan can report.
+    ``None`` when git cannot answer in time or for a needle that is not one
+    plain argument. git grep matches bytes, so a non-ASCII needle greps as its
+    UTF-8 bytes — and, as the one-byte encoding a non-UTF-8 text file most
+    likely holds it in, its latin-1 bytes too — while a file holding it in
+    some other encoding only the Python scan can report.
     """
-    if not needle.isascii() or "\n" in needle or "\0" in needle or needle.startswith("-"):
+    # A leading dash is safe: each pattern follows its own ``-e``.
+    if "\n" in needle or "\0" in needle:
         return None
     # Tracked files only: ``--untracked`` makes git walk and read the whole work
     # tree instead of the index, several times slower on a large checkout. The
     # untracked files are listed once (see :func:`_untracked_files`) and read here.
     args = ["-c", "grep.fullName=false", "grep", "-l", "-z", "--no-color", "-F"]
-    args += ["-w", "-e", needle] if word else ["-e", needle]
+    patterns = [needle]
+    if not needle.isascii():
+        with contextlib.suppress(UnicodeEncodeError):
+            patterns.append(needle.encode("latin-1").decode("utf-8", "surrogateescape"))
+    if word:
+        args += ["-w"]
+    args += [x for p in patterns for x in ("-e", p)]
     if globs:
         args += ["--", *globs]
     # Exit 1 is "no file matched".
@@ -359,11 +375,13 @@ def _untracked_holding(
         return None
     if globs:
         untracked = [f for f in untracked if any(fnmatch.fnmatchcase(f, g) for g in globs)]
-    held = re.compile(
-        rb"(?<![A-Za-z0-9_])" + re.escape(needle.encode()) + rb"(?![A-Za-z0-9_])"
-        if word
-        else re.escape(needle.encode())
-    )
+    # One pattern per encoding git grep would take as a ``-e`` argument.
+    raw = [needle.encode()]
+    if not needle.isascii():
+        with contextlib.suppress(UnicodeEncodeError):
+            raw.append(needle.encode("latin-1"))
+    body = b"(?:" + b"|".join(re.escape(r) for r in raw) + b")"
+    held = re.compile(rb"(?<![A-Za-z0-9_])" + body + rb"(?![A-Za-z0-9_])" if word else body)
     # One pass per repo at a time, so each budget measures its own work and not
     # the prefetched passes it would share the interpreter with.
     with _untracked_lock(root):
@@ -461,9 +479,49 @@ def _scan_rank(rel: str) -> int:
 
 
 def _scan_listed(root: Path, needle: str, word: bool) -> tuple[list[dict[str, Any]], list[str]]:
+    if m := _QUOTED.match(needle):
+        return _scan_quoted(root, m.group(2))
     files, reasons = _scan_files(root, needle)
     rows, scan_reasons = scan_literal(root, files, needle, word)
     return rows, reasons + scan_reasons
+
+
+def _scan_quoted(root: Path, inner: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """Lines for a quoted query: a quoted token as a string literal in any quote
+    style (``"cls"`` finds ``'cls'``), else as a whole word; a quoted phrase as
+    that exact phrase, whole words at its ends."""
+    files, reasons = _scan_files(root, inner)
+    if not any(char.isspace() for char in inner):
+        quoted = re.compile(r"([\"'`])" + re.escape(inner) + r"\1")
+        definition = _definition_re(inner, False).search
+        rows, why = _scan(root, files, quoted, definition, inner.encode("utf-8"))
+        if rows:
+            return rows, reasons + why
+        # A reason (a file too large to read) stays with the fallback's.
+        reasons = reasons + why
+    rows, why = scan_literal(root, files, inner, True)
+    if not rows:
+        # A fragment that ends mid-name (``"self._cac"``): the text as typed.
+        rows, why = scan_literal(root, files, inner, False)
+    return rows, reasons + [r for r in why if r not in reasons]
+
+
+def _order_and_filter_files(root: Path, files: list[str]) -> tuple[list[str], list[str]]:
+    """Order *files* source-first and drop paths matching repo ``exclude_patterns``."""
+    # Ordered so a scan that stops on a budget has read source before docs.
+    ordered = sorted(files, key=lambda f: (_scan_rank(f), f))
+    patterns = load_repo_config(root).get("exclude_patterns") or []
+    reasons: list[str] = []
+    if patterns:
+        import pathspec
+
+        spec = pathspec.PathSpec.from_lines("gitwildmatch", patterns)
+        kept = [f for f in ordered if not spec.match_file(f)]
+        if len(kept) < len(ordered):
+            # A grep would still read these.
+            reasons.append("excluded paths not scanned")
+        ordered = kept
+    return ordered, reasons
 
 
 def _scan_files(root: Path, needle: str | None) -> tuple[list[str], list[str]]:
@@ -471,20 +529,22 @@ def _scan_files(root: Path, needle: str | None) -> tuple[list[str], list[str]]:
     first, and the reason excluded paths were left out."""
     held = _files_holding(root, needle) if needle else None
     files = _listed_files(root) if held is None else held
-    # Ordered so a scan that stops on a budget has read source before docs.
-    files = sorted(files, key=lambda f: (_scan_rank(f), f))
-    patterns = load_repo_config(root).get("exclude_patterns") or []
-    reasons: list[str] = []
-    if patterns:
-        import pathspec
+    return _order_and_filter_files(root, files)
 
-        spec = pathspec.PathSpec.from_lines("gitwildmatch", patterns)
-        kept = [f for f in files if not spec.match_file(f)]
-        if len(kept) < len(files):
-            # A grep would still read these.
-            reasons.append("excluded paths not scanned")
-        files = kept
-    return files, reasons
+
+def _scan_files_any(root: Path, needles: Sequence[str]) -> tuple[list[str], list[str]]:
+    """The union of listed files holding any of *needles*, source first.
+
+    Falls back to every listed file if ``_files_holding`` cannot narrow any
+    branch, so no holder is silently dropped.
+    """
+    union: set[str] = set()
+    for needle in dict.fromkeys(needles):
+        held = _files_holding(root, needle)
+        if held is None:
+            return _order_and_filter_files(root, _listed_files(root))
+        union.update(held)
+    return _order_and_filter_files(root, list(union))
 
 
 # Modifiers a declaration may open with, in C, Java and Kotlin as well.
@@ -587,18 +647,55 @@ def _declares(pattern: re.Pattern[str]) -> Callable[[str], bool]:
     return check
 
 
+def _stopped_on_budget(reasons: list[str]) -> bool:
+    """Whether *reasons* record a file-, byte-, or time-budget stop."""
+    prefixes = (
+        "time budget:",
+        f"over {MAX_SCAN_BYTES // 1_000_000} MB:",
+        f"over {MAX_SCAN_FILES} files",
+    )
+    return any(r.startswith(prefixes) for r in reasons)
+
+
+def _unindexed_branch_reason(unindexed: list[str]) -> str:
+    """Describe the alternation branches that forced a full scan."""
+    shown = ", ".join(repr(part) for part in unindexed[:3])
+    more = len(unindexed) - 3
+    suffix = f" and {more} more" if more > 0 else ""
+    noun = "alternative" if len(unindexed) == 1 else "alternatives"
+    verb = "has" if len(unindexed) == 1 else "have"
+    return f"full scan: {noun} {shown}{suffix} {verb} no required literal"
+
+
 def _scan_listed_regex(root: Path, pattern: re.Pattern[str]) -> tuple[list[dict[str, Any]], list[str]]:
     """Lines matching a regex query in every listed file, declarations first.
 
     git grep narrows the files to those holding the pattern's required text
-    when it has one; without one every listed file is read, inside the scan's
-    time budget, and the reasons say how far it got.
+    when it has one, or the union across top-level alternation branches when
+    every branch has its own required literal; otherwise every listed file is
+    read, inside the scan's time budget, and the reasons say how far it got.
     """
     needle = required_literal(pattern)
-    files, reasons = _scan_files(root, needle)
-    raw = needle.encode("utf-8") if needle else None
+    unindexed: list[str] = []
+    raw: bytes | tuple[bytes, ...] | None = None
+    if needle is not None:
+        files, reasons = _scan_files(root, needle)
+        raw = needle.encode("utf-8")
+    elif branches := branch_literals(pattern):
+        unindexed = [text for text, lit in branches if lit is None]
+        if unindexed:
+            files, reasons = _scan_files(root, None)
+        else:
+            needles = [lit for _, lit in branches if lit is not None]
+            files, reasons = _scan_files_any(root, needles)
+            raw = tuple(dict.fromkeys(lit.encode("utf-8") for lit in needles))
+    else:
+        files, reasons = _scan_files(root, None)
     rows, scan_reasons = _scan(root, files, pattern, _declares(pattern), raw, per_line=True)
-    return rows, reasons + scan_reasons
+    all_reasons = reasons + scan_reasons
+    if unindexed and _stopped_on_budget(scan_reasons):
+        all_reasons.append(_unindexed_branch_reason(unindexed))
+    return rows, all_reasons
 
 
 def word_scan(root: Path, token: str) -> tuple[list[dict[str, Any]], bool, list[str]]:
@@ -673,8 +770,23 @@ def scan_literal(
     root: Path, files: list[str], needle: str, word: bool
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Matching lines in *files*, definitions first, and why they may not be all."""
-    pattern = re.compile(rf"(?<![\w$]){re.escape(needle)}(?![\w$])" if word else re.escape(needle))
+    pattern = re.compile(_word_bounded(needle) if word else re.escape(needle))
     return _scan(root, files, pattern, _definition_re(needle, word).search, needle.encode("utf-8"))
+
+
+def _word_bounded(needle: str) -> str:
+    """*needle* as a whole word: a bound at an end that is a name character
+    or a flag's dash, none before a dot (``.pyi`` ends ``foo.pyi``). After a
+    hyphenated needle a hyphen continues the name (``tree-sitter-c`` is not in ``tree-sitter-c-sharp``);
+    before one it may open a flag (``--no-distill-hook``)."""
+    tail_chars = r"\w$\-" if "-" in needle else r"\w$"
+    if re.match(r"[\w$]", needle):
+        head = r"(?<![\w$])"
+    else:
+        # A flag (``-x``) is not the tail of ``foo-x`` or ``--x``.
+        head = r"(?<![\w$\-])" if needle.startswith("-") else ""
+    tail = rf"(?![{tail_chars}])" if re.search(r"[\w$]$", needle) else ""
+    return f"{head}{re.escape(needle)}{tail}"
 
 
 def _unscanned(files: list[str]) -> str:
@@ -685,12 +797,30 @@ def _unscanned(files: list[str]) -> str:
     return f"; not scanned: {shown}" + (f" and {more} more" if more > 0 else "")
 
 
+def _bytes_contain_any(data: bytes, raw: bytes | tuple[bytes, ...]) -> bool:
+    if isinstance(raw, bytes):
+        return raw in data
+    return any(r in data for r in raw)
+
+
+def _has_non_ascii(raw: bytes | tuple[bytes, ...]) -> bool:
+    if isinstance(raw, bytes):
+        return not raw.isascii()
+    return any(not r.isascii() for r in raw)
+
+
+def _stream_contains_any(fh: Any, raw: bytes | tuple[bytes, ...]) -> bool:
+    if isinstance(raw, bytes):
+        return _stream_contains(fh, raw)
+    return any(_stream_contains(fh, r) for r in raw)
+
+
 def _scan(
     root: Path,
     files: list[str],
     pattern: re.Pattern[str],
     definition: Callable[[str], bool],
-    raw: bytes | None,
+    raw: bytes | tuple[bytes, ...] | None,
     *,
     per_line: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -733,7 +863,7 @@ class _ScanRun:
         root: Path,
         pattern: re.Pattern[str],
         definition: Callable[[str], bool],
-        raw: bytes | None,
+        raw: bytes | tuple[bytes, ...] | None,
         per_line: bool = False,
     ) -> None:
         from repowise.core.ingestion.document_extractors import document_extractor_claims
@@ -786,13 +916,13 @@ class _ScanRun:
             # a grep would report. UTF-16 text is not binary.
             if data.startswith((b"\xff\xfe", b"\xfe\xff")):
                 self.undecodable += 1
-            elif raw is not None and raw in data:
+            elif raw is not None and _bytes_contain_any(data, raw):
                 self.binary_hits += 1
             return None
-        if raw is not None and raw not in data:
+        if raw is not None and not _bytes_contain_any(data, raw):
             # An ASCII needle shows as the same bytes in any ASCII-compatible
             # encoding; a non-ASCII one is missed unless the file is UTF-8.
-            if not raw.isascii() and not _is_utf8(data):
+            if _has_non_ascii(raw) and not _is_utf8(data):
                 self.undecodable += 1
             return None
         text = data.decode("utf-8", errors="replace")
@@ -819,7 +949,7 @@ class _ScanRun:
             return None
         head = fh.read(_SNIFF_BYTES)
         if _looks_binary(head):
-            self.binary_hits += self.raw is not None and _stream_contains(fh, self.raw)
+            self.binary_hits += self.raw is not None and _stream_contains_any(fh, self.raw)
             return None
         # Text past the whole-read cap is often the file the index dropped on
         # size, so only this scan finds what it holds.
@@ -829,7 +959,8 @@ class _ScanRun:
             fh.seek(0)
             text = (line.decode("utf-8", errors="replace").rstrip("\r\n") for line in fh)
             return self._lines_each(text, streamed=True)
-        streamed = _stream_matching_lines(fh, self.raw, self.pattern, self.deadline)
+        raw = self.raw if isinstance(self.raw, bytes) else None
+        streamed = _stream_matching_lines(fh, raw, self.pattern, self.deadline)
         return _STOP_TIME if streamed is None else (streamed, True)
 
     def serve(self, rel: str, found: list[tuple[int, str]], streamed: bool) -> None:
@@ -982,11 +1113,12 @@ async def _attach(
     ):
         return None
     candidates = _identifier_candidates(query, mode, names)
-    if literal and not literal[1] and not _QUOTED.match(query.strip()):
-        # Code punctuation names the text itself: an identifier inside it
-        # (``copy_with`` in ``copy_with(path="/x")``) is not the question.
+    if literal and not (literal[1] and _NAME_TOKEN.fullmatch(literal[0])):
+        # Code punctuation, a flag or quotes name the text itself: an
+        # identifier inside it (``copy_with`` in ``copy_with(path="/x")``,
+        # ``response_model`` in ``response_model=``) is not the question.
         candidates = []
-    if not candidates and literal and literal[1]:
+    if not candidates and literal and literal[1] and _NAME_TOKEN.fullmatch(literal[0]):
         candidates = [literal[0]]
     if not candidates and not literal:
         return None

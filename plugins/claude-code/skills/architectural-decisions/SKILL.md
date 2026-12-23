@@ -78,11 +78,12 @@ A pinned decision refuses the last two from an agent; ask the user.
 ## Checking the background records after an index
 
 When the user asks you to check the decisions, run `repowise decision discover`
-and do what it prints. It names the background records on the busiest
-production files, at most 20. Keep a record only if an agent editing that code
-could do the wrong thing without it; dismiss bug-fix notes and implementation
-details. On a repository with no background records it asks you to record the
-decisions behind the busiest files instead.
+and do what it prints. It names at most 10 background records, best evidence
+first. Keep a record only if it states an enduring constraint whose rationale
+is not obvious from the code; dismiss bug-fix notes and implementation details,
+which most records are. Do not edit code in that run. While few decisions are
+in force, or with no background records, it also asks you to record up to 5
+rules the busiest files clearly follow, and none is a fine result.
 
 Put one in force with `repowise decision confirm <id> --agent <your slug>`,
 adding `--reason`, `--scope <path>`, `--evidence <commit|file|link>` or

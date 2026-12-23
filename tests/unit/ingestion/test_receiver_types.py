@@ -6,6 +6,8 @@ is a wrong edge the resolver's validator has to catch.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from repowise.core.ingestion.languages.receiver_types import (
@@ -64,7 +66,9 @@ def test_holds_function_recognizes_callable_members(
         ("pascal", "'property OnClick: TNotifyEvent read FOnClick;'", "OnClick"),
     ],
 )
-def test_holds_function_refuses_ordinary_members(language: str, declaration: str, name: str) -> None:
+def test_holds_function_refuses_ordinary_members(
+    language: str, declaration: str, name: str
+) -> None:
     assert not holds_function(declaration, name, language)
 
 
@@ -248,6 +252,41 @@ class TestPythonRefusals:
     def test_two_types_for_one_name_yields_neither(self) -> None:
         body = "def run():\n    thing = Crawler()\n    thing = SpiderLoader()"
         assert declared_types(body, "python") == {"thing": None}
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "def run(s: Shape):\n    if s:\n        s.name = 1\n    s.draw()",
+            "def run(s: Shape):\n    if s: s.name = 1\n    s.draw()",
+            "def run(s: Shape):\n    with s:\n        s.name = 1",
+            "def run(self, s: Shape):\n    for a in s:\n        self.x = a",
+            "def run(s: Shape, xs):\n    xs.sort(key=lambda s: s.name)",
+            "def run(s: Shape, xs):\n    xs.sort(key=lambda a, s: s.name)",
+            "def run(s: Shape, conf):\n    return {s: conf.value, 1: 2}",
+            "def run(s: Shape, conf):\n    return {\n        s: conf.value,\n    }",
+            'def run(s: Shape):\n    return {s: "Name", 1: 2}',
+            "def run(s: Shape, xs):\n    return xs[s:xs.end]",
+            "def run(s: Shape, xs):\n    return xs[\n        s:xs.end\n    ]",
+            "def run(s: Shape, key=lambda s: s.name):\n    s.draw()",
+            "def run(s: Shape, xs=TABLE[s:conf.end]):\n    s.draw()",
+        ],
+    )
+    def test_a_colon_that_annotates_nothing_leaves_the_parameters_type(self, body: str) -> None:
+        assert declared_types(body, "python")["s"] == "Shape"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "def run(s: shapes.Shape):\n    s.draw()",
+            "async def run(\n    a=(1, \")\"),\n    *,\n    s: shapes.Shape = None,\n):\n    s.draw()",
+            "def run(key=lambda a: a.b, s: shapes.Shape = None):\n    s.draw()",
+            "def run[T](s: shapes.Shape) -> T:\n    s.draw()",
+            "def run():\n    s: shapes.Shape = make()\n    s.draw()",
+            "x = broken(\n\ndef run(s: shapes.Shape):\n    s.draw()",
+        ],
+    )
+    def test_a_dotted_annotation_is_read_where_one_can_stand(self, body: str) -> None:
+        assert declared_types(body, "python")["s"] == "shapes.Shape"
 
     def test_python_never_reaches_class_scope(self) -> None:
         """A Python field is written ``self.foo``, so no bare receiver names one.
@@ -984,6 +1023,7 @@ class TestKotlinSwiftDartCallAssignments:
             ("swift", "let r = make()\n    as! Other"),
             ("dart", "final r = make()\n    .other();"),
             ("dart", "final r = make()\n    ..other();"),
+            ("java", "var r = make()\n    .other();"),
         ],
     )
     def test_a_call_continued_on_the_next_line_is_refused(
@@ -1347,7 +1387,12 @@ class TestRustRefusals:
             "fn run(w: &mut dyn Sink, b: Box<dyn Sink + Send + 'static>, i: impl Matcher,"
             " a: Arc<dyn Task>) {}"
         )
-        assert declared_types(body, "rust") == {"w": "Sink", "b": "Sink", "i": "Matcher", "a": "Task"}
+        assert declared_types(body, "rust") == {
+            "w": "Sink",
+            "b": "Sink",
+            "i": "Matcher",
+            "a": "Task",
+        }
 
     def test_a_standard_unnamed_or_pathed_trait_object_is_refused(self) -> None:
         """A glob or the prelude binds ``Write``; a path is not looked up by its tail."""
@@ -1376,6 +1421,111 @@ class TestRustRefusals:
     def test_rust_is_not_a_field_language(self) -> None:
         """A field is read through ``self.``, a dotted receiver not walked yet."""
         assert "rust" not in IMPLICIT_FIELD_LANGUAGES
+
+
+def test_kotlin_plain_constructor_parameter_used_in_property_initializer(tmp_path: Path) -> None:
+    from repowise.core.ingestion.call_resolver import CallResolver
+    from repowise.core.ingestion.models import FileInfo
+    from repowise.core.ingestion.parser import parse_file
+
+    source = """\
+package app
+
+class UserDataRepository {
+    fun userData(): String = ""
+}
+
+class PlainParamViewModel(
+    repository: UserDataRepository,
+) {
+    val data = repository.userData()
+
+    class Nested(other: UserDataRepository) {
+        val nestedData = repository.userData()
+    }
+}
+"""
+    path = tmp_path / "App.kt"
+    path.write_text(source, encoding="utf-8")
+    info = FileInfo(
+        path="App.kt",
+        abs_path=str(path),
+        language="kotlin",
+        size_bytes=len(source),
+        git_hash="",
+        last_modified=None,
+        is_test=False,
+        is_config=False,
+        is_api_contract=False,
+        is_entry_point=False,
+    )
+    parsed = {"App.kt": parse_file(info, source.encode("utf-8"))}
+    resolver = CallResolver(parsed, {"App.kt": set()}, repo_path=str(tmp_path))
+    calls_by_caller = {
+        rc.caller_id: rc.callee_id for rc in resolver.resolve_file("App.kt", parsed["App.kt"].calls)
+    }
+    assert (
+        calls_by_caller.get("App.kt::PlainParamViewModel::data")
+        == "App.kt::UserDataRepository::userData"
+    )
+    # Nested class property does NOT see outer constructor parameter
+    assert "App.kt::Nested::nestedData" not in calls_by_caller
+
+
+def test_kotlin_class_header_ignores_nested_comments_and_quoted_braces() -> None:
+    from repowise.core.ingestion.call_receiver_typing import _kotlin_class_body_start
+
+    source = """class ViewModel(
+        /* don't treat /* nested { */ this as a body */
+        callback: () -> Unit = {},
+        param: Repo
+    ) /* don't count { */ {
+        val result = param.load()
+    }"""
+    assert _kotlin_class_body_start(source, 10, 16) == 14
+
+
+def test_kotlin_plain_constructor_parameter_after_default_lambda(tmp_path: Path) -> None:
+    """A plain constructor parameter following a default lambda expression is typed for property initializers."""
+    from repowise.core.ingestion.call_resolver import CallResolver
+    from repowise.core.ingestion.models import FileInfo
+    from repowise.core.ingestion.parser import parse_file
+
+    source = """
+class UserDataRepository {
+    fun userData(): String = "data"
+}
+
+class PlainParamLambdaViewModel(
+    callback: () -> Unit = {},
+    repository: UserDataRepository,
+) {
+    val data = repository.userData()
+}
+"""
+    path = tmp_path / "App.kt"
+    path.write_text(source, encoding="utf-8")
+    info = FileInfo(
+        path="App.kt",
+        abs_path=str(path),
+        language="kotlin",
+        size_bytes=len(source),
+        git_hash="",
+        last_modified=None,
+        is_test=False,
+        is_config=False,
+        is_api_contract=False,
+        is_entry_point=False,
+    )
+    parsed = {"App.kt": parse_file(info, source.encode("utf-8"))}
+    resolver = CallResolver(parsed, {"App.kt": set()}, repo_path=str(tmp_path))
+    calls_by_caller = {
+        rc.caller_id: rc.callee_id for rc in resolver.resolve_file("App.kt", parsed["App.kt"].calls)
+    }
+    assert (
+        calls_by_caller.get("App.kt::PlainParamLambdaViewModel::data")
+        == "App.kt::UserDataRepository::userData"
+    )
 
 
 class TestTypeScriptShapes:

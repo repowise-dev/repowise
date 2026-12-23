@@ -12,6 +12,7 @@ from repowise.core.generation.models import (
     STRUCTURALLY_KEYED_PAGE_TYPES,
     STUB_FALLBACK_ERROR,
 )
+from repowise.core.persistence.batches import rows_in
 from repowise.core.persistence.crud.page_archive import purge_retired_pages
 
 from .prune import delete_pages
@@ -728,15 +729,14 @@ async def sweep_unyielded_module_pages(
     if not yielded or not gone:
         return []
     produced = {page_id for page_id in produced_ids if page_id in yielded}
-    rows = (
-        await session.execute(
-            select(Page.id, Page.metadata_json).where(
-                Page.repository_id == repo_id,
-                Page.page_type == "module_page",
-                Page.id.in_(gone),
-            )
-        )
-    ).all()
+    rows = await rows_in(
+        session,
+        select(Page.id, Page.metadata_json).where(
+            Page.repository_id == repo_id, Page.page_type == "module_page"
+        ),
+        Page.id,
+        sorted(gone),
+    )
     retired: list[str] = []
     successors: dict[str, str] = {}
     for page_id, raw in rows:

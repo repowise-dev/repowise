@@ -31,7 +31,7 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from repowise.core.providers.llm.base import ChatProvider
-from repowise.server.auth import Principal
+from repowise.server.auth import Principal, acting_as
 from repowise.server.chat_artifacts import create_artifact_envelope
 from repowise.server.chat_chart import CHART_TOOL, chart_schema, run_chart
 from repowise.server.chat_context import (
@@ -400,10 +400,13 @@ class _Turn:
         """
         if name == SHOW_VIEW_TOOL and self.shows_views:
             return self.views.show(arguments)
+        repo = getattr(self.tools, "pinned_repo", getattr(self.tools, "repo_alias", None))
         if name == CHART_TOOL and self.draws_charts:
-            return await run_chart(arguments, getattr(self.tools, "repo_alias", None), self.views)
+            with acting_as(getattr(self.tools, "principal", None)):
+                return await run_chart(arguments, repo, self.views)
         if name == SUSPECTS_TOOL and self.finds_suspects:
-            result = await run_find_suspects(arguments, getattr(self.tools, "repo_alias", None))
+            with acting_as(getattr(self.tools, "principal", None)):
+                result = await run_find_suspects(arguments, repo)
             return self.views.record(name, arguments, result, evidence_basis="inferred")
         tool = self.catalog.get(name)
         if tool is None:

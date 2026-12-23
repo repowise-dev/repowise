@@ -3,10 +3,10 @@
 The LLM step, cache and response shape live in ``tool_answer``. Stages, each a
 function over hit dicts:
 
-1. ``hybrid_retrieve``: FTS, vector, symbol and filename legs in parallel,
-   fused by Reciprocal Rank Fusion. The page legs only see what a generated
-   page spells out; the symbol and filename legs recover private helpers and
-   local names.
+1. ``hybrid_retrieve``: FTS, vector, symbol, filename and name-document legs
+   in parallel, fused by Reciprocal Rank Fusion. The page legs only see what a
+   generated page spells out; the name legs recover private helpers, local
+   names and files with no page.
 2. ``hydrate_hits`` (``hydrate``): attach path, summary and page type.
 3. ``apply_pagerank_bias`` (``hydrate``): central files win near-ties.
 4. ``expand_via_graph`` (``graph_expand``): add 1-hop neighbours of the top hits.
@@ -74,6 +74,7 @@ from repowise.server.mcp_server._helpers import (
     vector_search_timeout_s,
     wait_for_vector_store,
 )
+from repowise.server.mcp_server._name_documents import name_document_pages
 from repowise.server.mcp_server._page_paths import PAGELESS_FILE
 from repowise.server.mcp_server._prose_symbols import filename_backed_pages, symbol_backed_pages
 
@@ -107,12 +108,29 @@ _SYMBOL_LEG_RRF_K = 180
 # A name the question spells in full (``full_cover``) fuses at the page legs' k.
 _FILENAME_LEG_RRF_K = _SYMBOL_LEG_RRF_K
 
+# The name-document leg (one BM25 document per production file: its path and
+# the names it defines) fuses like one page leg: two page legs that agree still
+# lead, while a file whose names together fit the question climbs past a page
+# only one leg found. 1.0 over 0.6 and 0.8, chosen on a dev split of real
+# prompts on public repos and checked on held-out questions.
+_NAME_DOC_LEG_WEIGHT = 1.0
 
-async def hybrid_retrieve(question: str, ctx: Any, *, scope: str | None = None) -> list[dict]:
-    """Run the four legs in parallel and fuse them by RRF, best first.
+# The caller's ``identifiers`` (names it believes are involved) query the same
+# name documents as a leg of their own, never appended to the question: words
+# added to the question dilute every other leg. 1.0 over 0.25, 0.4, 0.7 and
+# 1.5, chosen on the dev split of real prompts on public repos with names
+# guessed from the prompt alone, and checked on held-out questions.
+_IDENTIFIER_LEG_WEIGHT = 1.0
 
-    A ``scope`` narrows the FTS, symbol and filename legs inside their own
-    search, so their whole window is spent under it.
+
+async def hybrid_retrieve(
+    question: str, ctx: Any, *, scope: str | None = None, identifiers: tuple[str, ...] = ()
+) -> list[dict]:
+    """Run the five legs in parallel and fuse them by RRF, best first.
+
+    A ``scope`` narrows every leg but the vector one inside its own search,
+    so its whole window is spent under it. ``identifiers`` add a sixth leg:
+    the name documents ranked against those names alone.
 
     Hits are ``{page_id, title, score, snippet, page_type, _sources}`` plus each
     leg's rank (``_fts_rank``, ``_vec_rank``, ``_sym_rank``): RRF compresses
@@ -130,9 +148,20 @@ async def hybrid_retrieve(question: str, ctx: Any, *, scope: str | None = None) 
     vec_task = _safe_vector_search(ctx, question)
     sym_task = _safe_symbol_search(ctx, question, pageless=True, scope=scope)
     name_task = _safe_filename_search(ctx, question, scope)
-    fts_results, vec_results, sym_results, name_results = await asyncio.gather(
-        fts_task, vec_task, sym_task, name_task
-    )
+    doc_task = _safe_name_document_search(ctx, question, scope)
+    legs = [fts_task, vec_task, sym_task, name_task, doc_task]
+    if identifiers:
+        legs.append(
+            _safe_name_document_search(ctx, " ".join(identifiers), scope, leg="identifiers")
+        )
+    (
+        fts_results,
+        vec_results,
+        sym_results,
+        name_results,
+        doc_results,
+        *id_legs,
+    ) = await asyncio.gather(*legs)
 
     fused: dict[str, dict] = {}
     for rank, h in enumerate(fts_results):
@@ -160,6 +189,9 @@ async def hybrid_retrieve(question: str, ctx: Any, *, scope: str | None = None) 
             rank + (_RRF_K if full else _FILENAME_LEG_RRF_K)
         )
         entry["_sources"].add("filename")
+    _fuse_name_documents(fused, doc_results, _NAME_DOC_LEG_WEIGHT, "names")
+    for id_results in id_legs:
+        _fuse_name_documents(fused, id_results, _IDENTIFIER_LEG_WEIGHT, "identifiers")
 
     for entry in fused.values():
         entry["score"] = entry["score"] * _RRF_SCORE_SCALE
@@ -167,6 +199,17 @@ async def hybrid_retrieve(question: str, ctx: Any, *, scope: str | None = None) 
     merged = list(fused.values())
     merged.sort(key=lambda h: h["score"], reverse=True)
     return merged
+
+
+def _fuse_name_documents(fused: dict[str, dict], results: list, weight: float, source: str) -> None:
+    # A page ranks among the leg's pages, so pageless rows never move it; a
+    # pageless row ranks at its own place, so the leg's weak tail stays weak.
+    for full_rank, (rank, h) in enumerate(leg_ranks(results)):
+        if h.page_type == PAGELESS_FILE:
+            rank = full_rank
+        entry = fused.setdefault(h.page_id, _hit_dict_from_result(h))
+        entry["score"] = entry.get("score", 0.0) + weight / (rank + _RRF_K)
+        entry["_sources"].add(source)
 
 
 def stamp_hybrid_rank(hits: list[dict]) -> None:
@@ -354,6 +397,29 @@ async def _safe_filename_search(
     ]
 
 
+async def _safe_name_document_search(
+    ctx: Any, question: str, scope: str | None = None, *, leg: str = "names"
+) -> list[_SymbolLegResult]:
+    """Production files whose name document matches *question*; [] on failure."""
+    try:
+        pages = await asyncio.wait_for(
+            name_document_pages(ctx, question, max_files=_RETRIEVAL_FETCH_LIMIT, scope=scope),
+            timeout=5.0,
+        )
+    except TimeoutError:
+        _record_leg(leg, "timeout")
+        return []
+    except Exception:
+        _record_leg(leg, "error")
+        _log.debug("name-document leg failed; page retrieval stands", exc_info=True)
+        return []
+    _record_leg(leg, "ok")
+    return [
+        _SymbolLegResult(p["page_id"], p["title"], p["summary"][:200], p["page_type"], [])
+        for p in pages
+    ]
+
+
 def leg_ranks(results: list[Any]) -> list[tuple[int, Any]]:
     """Each leg result with its rank among the leg's pages.
 
@@ -392,7 +458,9 @@ __all__ = [
     "_GRAPH_EXPAND_TOP_N",
     "_HUB_DEGREE_FLOOR",
     "_HUB_DEGREE_PERCENTILE",
+    "_IDENTIFIER_LEG_WEIGHT",
     "_LEG_RECORD",
+    "_NAME_DOC_LEG_WEIGHT",
     "_PAGERANK_BIAS_MAX",
     "_PARENT_EXPAND_BOOST",
     "_PARENT_EXPAND_TOP_N",
@@ -414,6 +482,7 @@ __all__ = [
     "_record_leg",
     "_safe_filename_search",
     "_safe_fts_search",
+    "_safe_name_document_search",
     "_safe_symbol_search",
     "_safe_vector_search",
     "_semantic_concept_paths",

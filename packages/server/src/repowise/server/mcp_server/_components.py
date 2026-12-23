@@ -72,7 +72,7 @@ async def _load(
     session: Any, repository: Any, repo_root: Any, alias: str | None, exclude_spec: Any
 ) -> RepoComponents:
     graph = None
-    enricher = _state._cross_repo_enricher
+    enricher = _state.visible_enricher()
     if enricher is not None and _is_workspace_mode() and enricher.has_system_graph:
         graph = enricher.get_system_graph()
     key = (

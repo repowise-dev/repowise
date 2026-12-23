@@ -49,6 +49,7 @@ from repowise.server.mcp_server.tool_search_symbols import file_path_index
 from .concept_lift import definition_lifts, lift_named_rows
 from .ordering import _collapse_by_file
 from .ranking import (
+    _cap_and_order_document_hits,
     _dedup_decisions,
     _downweight_decisions,
     _downweight_test_pages,
@@ -311,8 +312,8 @@ async def _search_single_repo(
     origins: dict[str, str] = {}
     if output:
         async with get_session(ctx.session_factory) as session:
-            page_info, tombstoned, _ = await _load_page_info(session, output)
             repo_id = (await _get_repo(session)).id
+            page_info, tombstoned, _ = await _load_page_info(session, repo_id, output)
             path_index = await file_path_index(session, repo_id)
             minor = await _minor_spotlights(session, output, query, repo_id)
             origins = await file_origins(session, repo_id, page_info.values())
@@ -334,7 +335,10 @@ async def _search_single_repo(
 
     output = _filter_by_kind(output, kind)
     _drop_internal_ranking_fields(output)
-    return _collapse_by_file(output)[:limit]
+    # The concept pool hybrid mode and every workspace repo serve from: capped
+    # here, so no mode lets document sections crowd out code.
+    window, _ = _cap_and_order_document_hits(_collapse_by_file(output), kind, limit)
+    return window[:limit]
 
 
 def _neg_score(key: str):
@@ -359,7 +363,9 @@ async def _federated_search(
     all_results = merge_ranked(
         (rows for _, rows in answered), _neg_score("rrf_score"), per_repo_cap=limit
     )
-    output = all_results[:limit]
+    # Each repo's list is capped already; the merge can still stack them.
+    output, _ = _cap_and_order_document_hits(all_results, kind, limit)
+    output = output[:limit]
 
     # Derive confidence from RRF position
     _assign_confidence(output, "rrf_score", "confidence_score")

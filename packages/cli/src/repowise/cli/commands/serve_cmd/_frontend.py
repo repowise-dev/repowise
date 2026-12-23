@@ -9,6 +9,7 @@ from pathlib import Path
 
 from repowise.cli import __version__
 from repowise.cli.helpers import console
+from repowise.core.platform.offline import is_offline
 
 from . import _web_assets
 
@@ -84,14 +85,19 @@ def _launch_web_ui(
 
     ready, local_web = _resolve_web_bundle(refresh_ui)
     if not ready:
-        # The download or build error is printed just above this line.
-        console.print(
-            f"[yellow]Could not get the web UI for v{__version__}, "
-            "starting the API server only.[/yellow]\n"
-            "[dim]Check the network and retry with repowise serve --refresh-ui, "
+        # The download or build error is printed just above this line. Offline it
+        # carries the fix, and neither the network nor a Docker build helps.
+        retry = (
+            "[dim]Then retry with repowise serve --refresh-ui.[/dim]"
+            if is_offline()
+            else "[dim]Check the network and retry with repowise serve --refresh-ui, "
             "or use Docker:\n"
             f"  docker build -t repowise https://github.com/{_web_assets._GITHUB_REPO}.git\n"
             f"{_DOCKER_RUN}"
+        )
+        console.print(
+            f"[yellow]Could not get the web UI for v{__version__}, "
+            f"starting the API server only.[/yellow]\n{retry}"
         )
         return None
 
@@ -137,16 +143,17 @@ def _start_frontend(
     Pass ``None`` to skip the local build (e.g. when it's stale or refresh was
     forced) and use only the cached tarball at ``~/.repowise/web``.
 
-    ``host`` is the API's bind address, and the UI takes the same one. The UI
-    rewrites ``/api/*`` to the API on loopback (packages/web/src/middleware.ts),
-    so a UI on the wildcard while the API is loopback-only handed the whole API
-    to the network through the proxy, with every request looking local.
+    ``host`` is the API's bind address, or loopback when that bind is wide and
+    keyless (``command._ui_host``). The UI rewrites ``/api/*`` to the API on
+    loopback (packages/web/src/middleware.ts), so a UI wider than the API's
+    keyless reach hands the whole API to the network, every request looking local.
     """
     env = {
         **os.environ,
         "REPOWISE_API_URL": f"http://localhost:{backend_port}",
         "HOSTNAME": host,
         "PORT": str(frontend_port),
+        "NEXT_TELEMETRY_DISABLED": "1",
     }
 
     # Option 1: Local repo build (preferred — uses latest source)

@@ -63,6 +63,7 @@ async def _symbols_named(
             WikiSymbol.qualified_name,
             WikiSymbol.kind,
             WikiSymbol.language,
+            WikiSymbol.parent_name,
         )
         .where(WikiSymbol.repository_id == repo_id, WikiSymbol.name == bare)
         .order_by(WikiSymbol.symbol_id)
@@ -79,6 +80,7 @@ async def _symbols_named(
             kind=r.kind,
             path=r.file_path,
             language=r.language,
+            parent_name=r.parent_name,
         ),
     )
     symbols: dict[str, tuple[str, str, str]] = {}

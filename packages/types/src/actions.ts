@@ -160,7 +160,7 @@ export interface ActionRuleReport {
 
 export interface ActionsResponse {
   status: "available";
-  /** Newest indexed commit; "this week" counts back from here, not from today. */
+  /** Newest indexed commit; the 7 and 90 days count back from here, not from today. */
   anchor: string | null;
   week_start: string | null;
   context: {

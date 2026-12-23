@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from ..held_origins import counts_as_hotspot
 from .grading import analysed_share
 from .models import HealthFileMetricData, HealthFindingData, Severity
 from .rows import field, scored_rows, split_unscored
@@ -1140,11 +1141,30 @@ def hotspot_health(
     yields 10.0, and reporting that would tell a user their hotspots are perfect
     when they have none. :func:`compute_kpis` and the persisted snapshot carry
     the ``None`` through unchanged.
+
+    Only the hotspots the hotspot list shows count (:func:`hotspot_rows`), so
+    the figure averages the files a surface's hotspot count names.
     """
-    rows = [m for m in scored_rows(metrics) if field(m, "file_path") in hotspot_paths]
+    rows = hotspot_rows(scored_rows(metrics), hotspot_paths)
     if not rows:
         return None
     return round(nloc_weighted_score(rows), 2)
+
+
+def hotspot_rows(metrics: Iterable[Any], hotspot_paths: set[str]) -> list[Any]:
+    """The rows of *metrics* that are hotspots in the hotspot list's scope.
+
+    ``count_hotspots`` and ``held_origins.counts_as_hotspot`` leave out tests,
+    docs examples, build, data, vendored and generated files by their stored
+    ``code_origin``. Every hotspot KPI averages this same set, so "average of
+    the 17 files" averages those 17, not every flagged file.
+    """
+    return [
+        m
+        for m in metrics
+        if field(m, "file_path") in hotspot_paths
+        and counts_as_hotspot(True, field(m, "code_origin", None), field(m, "is_test", None))
+    ]
 
 
 def production_average(metrics: Iterable[Any]) -> tuple[float | None, int]:
@@ -1207,8 +1227,9 @@ def compute_kpis(
 ) -> dict[str, object]:
     """Repo-level KPIs derived from per-file metrics.
 
-    - ``hotspot_health``: NLOC-weighted average over files in *hotspot_paths*,
-      ``None`` when the repo has no scored hotspot file.
+    - ``hotspot_health``: NLOC-weighted average over the files in *hotspot_paths*
+      the hotspot list shows (:func:`hotspot_rows`), ``None`` when none is scored.
+      The ``*_hotspot`` KPIs below average the same files.
     - ``average_health``: NLOC-weighted average over all files.
     - ``worst_performer``: the worst file in Fix first's scope + score, and
       ``worst_test_performer`` the worst test, as ``ranking.worst_in_scope``
@@ -1242,7 +1263,7 @@ def compute_kpis(
     if not metrics:
         return _empty_kpis(unanalysed)
 
-    hotspots = [m for m in metrics if field(m, "file_path") in hotspot_paths]
+    hotspots = hotspot_rows(metrics, hotspot_paths)
 
     # Imported here: ``ranking`` reads this module's score ceiling.
     from .ranking import worst_kpis

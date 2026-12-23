@@ -491,19 +491,25 @@ meaning is easy to get wrong:
 
 **Call resolution** is handled by the `CallResolver` module (`ingestion/call_resolver.py`),
 which runs after the static import graph is built. Every edge it emits is stamped
-with a `ResolutionOrigin`, a closed vocabulary of 40 values in
+with a `ResolutionOrigin`, a closed vocabulary of 41 values in
 `ingestion/models.py`, each carrying exactly one confidence, so the origin
 distribution and the confidence histogram are two views of the same data. The
 span runs from `same_file` and `self_scope` at 0.95, through import- and
 package-scoped origins at 0.88–0.90, down to `global_unique` at 0.50, a
 repo-wide name match, which the source comments label as a guess.
 
-Twelve of the 40 are **receiver-typing** origins: they resolve a call on a
+Twelve of the 41 are **receiver-typing** origins: they resolve a call on a
 variable by reading the variable's declaration (a local, a parameter, an
 enclosing class's field, or a type a framework decorator imposed), then resolving
-the method on that type. Registered for Java, C#, Python, Go, Kotlin and Swift.
+the method on that type. Registered for Java, Python, Go, Kotlin and Swift.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
+An entry there can also name an `engine`, which then answers every call of its
+language in place of the tiers. C# has one, the type engine
+(`ingestion/type_engine/`): it types every expression of a method body from the
+facts the parser stored for the file, applies the language's overload rules, and
+stamps its edges `type_engine`. Where the rules leave several members it makes
+no edge.
 
 Call sites are extracted by tree-sitter for every AST-parsed language using
 per-language `.scm` query files. Results are stored as `CallSite` dataclasses and
@@ -1047,6 +1053,19 @@ comment still sits on its code) keeps the decision active however many files mov
 When the check cannot tell, `staleness_score >= 0.5` flags it, as before. An acceptance
 clears the verdict and the next index checks again from the acceptance.
 
+Every index also reads whether the code an accepted decision describes is in the repository
+at all, whether or not its files moved. The paths, code-shaped names and literals its title
+and decision state are looked up in every file at HEAD except docs and data (build and CI
+files count, the record's own ADR or a spec never does). A name only a test holds counts
+neither way, since decisions name their tests. Names are code spans, snake case or calls.
+A name beside a rejected option, a removal, a rename's old side or a hedge, an example value
+or setting, and a dotted call's generic leaf (`fs.open`) are left out, as are fenced
+examples, tables, link targets and anything after a "Rejected alternatives" or "Out of
+scope" lead. When two or more are in none of those files, the verdict is `drifted` with
+basis `not_in_code:<names>`. Proposed records are plans and records mined from a code
+comment sit in the code, so neither is read. The cost is one blob read of the records'
+files and one `git grep` for what those files lack. A partial clone is not read.
+
 ### MCP Tools
 
 - `get_why(query?)`: natural language search over decisions, path-based lookup for decisions governing a file, or no-arg for decision health dashboard (stale decisions, ungoverned hotspots, proposed decisions needing review)
@@ -1109,7 +1128,7 @@ Workspace mode adds `list_repos`. Seven specialists are registered but opt-in:
 | `get_overview` | Architecture summary, module map, entry points. | First call when exploring an unfamiliar codebase. |
 | `get_answer` | One-call RAG: confidence-gated synthesis with cited answers. | First call on any code question. |
 | `get_context(targets, include?)` | Docs, ownership, history, decisions, freshness for files/modules/symbols. | Before reading or modifying specific code. |
-| `get_symbol` | Resolve a qualified symbol id to source body, signature, and docstring. | When the question names a specific class, function, or method. |
+| `get_symbol` | Resolve a qualified symbol id or omission ref to source body, signature, and docstring. | To restore an omission ref; a `path:start-end` a reply names is read directly. |
 | `search_codebase(query)` | Hybrid symbol / path / wiki search. | When you don't know where something lives. |
 | `get_risk(targets)` | Hotspot score, dependents, co-change partners, risk summary per target. | Before modifying indexed files. |
 | `get_change_risk(revspec?)` | What a commit, range or uncommitted change newly made worse, with attribution. | Before merging a commit or PR range. |
@@ -1635,7 +1654,7 @@ Full configuration with defaults (`.repowise/config.yaml`):
 ```yaml
 provider: anthropic          # anthropic | openai | openrouter | gemini | deepseek | kimi | edenai | ollama | litellm | claude_cli | codex_cli | copilot_cli | opencode | mock
 model: claude-haiku-5-5      # passed through to the provider; omitted, the provider default is used
-embedder: gemini             # gemini | openai | openrouter | ollama | edenai | fastembed | mock
+embedder: gemini             # gemini | openai | openrouter | ollama | edenai | litellm | fastembed | mock
 embedding_model: gemini-embedding-001
 
 prompt_caching: true

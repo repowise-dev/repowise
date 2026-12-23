@@ -241,9 +241,7 @@ def _name_covered(row: WikiSymbol, terms: Iterable[str]) -> bool:
     """Whether the question's words make up most of *row*'s name."""
     words = _name_words(row.name)
     hit = words & {_stem(t) for t in terms}
-    return (
-        len(hit) >= _NAME_COVER_MIN_WORDS and len(hit) >= _NAME_COVER_MIN_SHARE * len(words)
-    )
+    return len(hit) >= _NAME_COVER_MIN_WORDS and len(hit) >= _NAME_COVER_MIN_SHARE * len(words)
 
 
 def _score(
@@ -447,13 +445,12 @@ async def symbol_backed_pages(
         return []
 
     async with get_session(ctx.session_factory) as session:
-        by_path = await _file_pages(session, paths)
+        repository = await _get_repo(session)
+        by_path = await _file_pages(session, repository.id, paths)
     # Without ``pageless`` a file with no page is dropped: the caller only
     # ranks pages.
     out = [
-        by_path.get(p) or _pageless_row(p, signatures[p])
-        for p in paths
-        if p in by_path or pageless
+        by_path.get(p) or _pageless_row(p, signatures[p]) for p in paths if p in by_path or pageless
     ]
     for row in out:
         # The names that earned the page its place, for a ranker that would
@@ -462,10 +459,14 @@ async def symbol_backed_pages(
     return out
 
 
-async def _file_pages(session, paths: list[str]) -> dict[str, dict]:
+async def _file_pages(session, repo_id: str, paths: list[str]) -> dict[str, dict]:
     """The live file page of each of *paths* that has one, by path."""
     res = await session.execute(
         select(Page.id, Page.target_path, Page.title, Page.summary, Page.page_type).where(
+            Page.repository_id == repo_id,
+            # The primary key (``file_page:<path>``) finds the rows without a
+            # scan of every page, which ``target_path`` alone would cost.
+            Page.id.in_([f"file_page:{p}" for p in paths]),
             Page.target_path.in_(paths),
             Page.page_type == "file_page",
             Page.freshness_status != "tombstone",
@@ -564,11 +565,9 @@ async def filename_backed_pages(
             hits = Counter({i: n for i, n in hits.items() if in_scope(index.paths[i], scope)})
         if not hits:
             return []
-        ranked = sorted(hits, key=lambda i: (-hits[i], index.sizes[i], index.paths[i]))[
-            :max_files
-        ]
+        ranked = sorted(hits, key=lambda i: (-hits[i], index.sizes[i], index.paths[i]))[:max_files]
         ranked_paths = [index.paths[i] for i in ranked]
-        by_path = await _file_pages(session, ranked_paths)
+        by_path = await _file_pages(session, repository.id, ranked_paths)
         deleted = await deleted_file_paths(session, repository.id, ranked_paths)
     rows = []
     for i in ranked:

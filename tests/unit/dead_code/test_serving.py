@@ -406,31 +406,104 @@ def test_the_cut_never_makes_a_finding_safe() -> None:
 def test_coverage_line_names_what_no_pass_judges() -> None:
     from repowise.core.analysis.dead_code.serving import coverage_line
 
-    line = coverage_line(["rust"], private_listed=False, private_opt_in="--include-internals")
+    line = coverage_line({"rust": 3}, private_listed=False, private_opt_in="--include-internals")
     assert line == (
-        "Judged for rust: unreachable files, unused exports, zombie packages. "
+        "Judged for Rust: unreachable files, unused exports, zombie packages. "
         "Not judged: methods, fields and constants; "
-        "other private symbols unless --include-internals (never rust)."
+        "other private symbols unless --include-internals (never Rust)."
     )
     # A surface that never lists private symbols offers no switch for them.
-    withheld = coverage_line(["rust"], private_listed=False, private_opt_in=None)
+    withheld = coverage_line({"rust": 3}, private_listed=False, private_opt_in=None)
     assert withheld is not None
     assert withheld.endswith("; other private symbols are withheld.")
     # TS/JS judge top-level constants as exports; the qualifier names the rest.
     mixed = coverage_line(
-        ["typescript", "python"], private_listed=True, private_opt_in="--include-internals"
+        {"typescript": 9, "python": 4}, private_listed=True, private_opt_in="--include-internals"
     )
     assert mixed is not None
-    assert "Not judged: methods, fields and constants (python)." in mixed
+    assert "Not judged: methods, fields and constants (Python)." in mixed
     assert "private" not in mixed
 
 
-def test_coverage_line_skips_languages_no_pass_judges() -> None:
+def test_coverage_line_skips_languages_that_make_no_claim() -> None:
     from repowise.core.analysis.dead_code.serving import coverage_line
 
-    assert coverage_line(["yaml", "cobol", "shell", "vue", "razor"], private_listed=False, private_opt_in=None) is None
+    # Data, shell, single-file components and Razor: no claim either way.
+    assert coverage_line(
+        {"yaml": 1, "shell": 2, "vue": 3, "razor": 4}, private_listed=False, private_opt_in=None
+    ) is None
     many = coverage_line(
-        ["python", "go", "java", "ruby", "php", "toml"], private_listed=True, private_opt_in=None
+        {"python": 6, "go": 5, "java": 4, "ruby": 3, "php": 2, "toml": 1},
+        private_listed=True,
+        private_opt_in=None,
     )
     assert many is not None
-    assert many.startswith("Judged for python, go, java, ruby and 1 more:")
+    assert many.startswith("Judged for Python, Go, Java, Ruby and 1 more:")
+
+
+def test_exempt_languages_are_named_not_judged_with_their_file_count() -> None:
+    from repowise.core.analysis.dead_code.constants import _EXEMPT_LANGUAGE_UNITS
+    from repowise.core.analysis.dead_code.serving import (
+        NOT_JUDGED_LANGUAGES,
+        coverage_line,
+        judged_split,
+        not_judged_line,
+    )
+    from repowise.core.ingestion.languages.registry import REGISTRY
+
+    # Read from the registry's exemption, not a list kept here.
+    assert REGISTRY.dead_code_exempt_languages() & REGISTRY.code_languages() == NOT_JUDGED_LANGUAGES
+    exempt = sorted(NOT_JUDGED_LANGUAGES)[0]
+    assert judged_split({exempt: 118, "yaml": 4}) == ([], {exempt: 118})
+    only = coverage_line({exempt: 118}, private_listed=False, private_opt_in=None)
+    assert only == not_judged_line({exempt: 118})
+    assert only is not None and only.startswith("Not judged for ") and "(118 files" in only
+    if exempt in _EXEMPT_LANGUAGE_UNITS:
+        unit, confidence = _EXEMPT_LANGUAGE_UNITS[exempt]
+        assert f"apart from unreachable {unit} at confidence {confidence:g}" in only
+    # A mixed repo: what was judged, then what was not.
+    mixed = coverage_line({"java": 40, exempt: 1}, private_listed=False, private_opt_in=None)
+    assert mixed is not None
+    assert mixed.startswith("Judged for Java:") and "(1 file" in mixed and "Not judged for" in mixed
+
+
+def test_a_unit_below_the_stored_floor_says_so(monkeypatch) -> None:
+    from repowise.core.analysis.dead_code import serving
+
+    monkeypatch.setattr(serving, "_EXEMPT_LANGUAGE_UNITS", {"cobol": ("paragraphs", 0.3)})
+    assert serving.not_judged_text({"cobol": 2}) == (
+        "COBOL (2 files, apart from unreachable paragraphs at confidence 0.3, "
+        "below what the index stores)"
+    )
+    monkeypatch.setattr(serving, "_EXEMPT_LANGUAGE_UNITS", {"cobol": ("paragraphs", 0.6)})
+    assert serving.not_judged_text({"cobol": 1}) == (
+        "COBOL (1 file, apart from unreachable paragraphs at confidence 0.6)"
+    )
+    assert serving.not_judged_text({"cobol": 1}, units=False) == "COBOL (1 file)"
+    assert serving.not_judged_text({}) is None
+
+
+def test_every_unit_a_pass_judges_belongs_to_an_exempt_language():
+    from repowise.core.analysis.dead_code.constants import (
+        _DEAD_CODE_EXEMPT_LANGUAGES,
+        _EXEMPT_LANGUAGE_UNITS,
+    )
+
+    assert set(_EXEMPT_LANGUAGE_UNITS) <= _DEAD_CODE_EXEMPT_LANGUAGES
+
+
+def test_production_language_counts_reads_the_stored_origin_before_the_path():
+    from repowise.core.analysis.dead_code.serving import production_language_counts
+
+    rows = [
+        ("src/a.py", "python"),
+        ("src/b.py", "python"),
+        ("src/c.ts", "typescript"),
+        ("tests/test_a.py", "python"),
+        ("src/gen.py", "python"),
+        ("README.md", None),
+    ]
+    origins = {"src/gen.py": "generated", "tests/test_a.py": None}
+    out = production_language_counts(rows, origins)
+    assert out == {"python": 2, "typescript": 1}
+    assert list(out) == ["python", "typescript"]

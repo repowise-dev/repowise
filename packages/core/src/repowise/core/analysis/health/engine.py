@@ -123,9 +123,14 @@ log = structlog.get_logger(__name__)
 # copied libraries as vendored (#7180). Perf ids name the same causes, so
 # ``PERFORMANCE_MODEL_VERSION`` stays.
 #
+# v49 (0.65): code origin reads a copied library from its folder's README and
+# from notices checked against the repository's own, WSDL-generated Apex and
+# unminified bundles as generated, a build included for its Gradle plugins as
+# tooling, and shared JVM and Robot Framework test helpers as test.
+#
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.
-HEALTH_ANALYZER_VERSION = 48
+HEALTH_ANALYZER_VERSION = 49
 
 
 def _log_duplication_diagnostics(report: DuplicationReport) -> None:
@@ -1022,17 +1027,19 @@ class HealthAnalyzer:
 
     def _refactoring_centrality(self, suggestions: list[RefactoringSuggestion]) -> dict[str, float]:
         """File-dependency centrality (importer in-degree) for each file a
-        suggestion targets — the cheap, deterministic proxy ``rank`` blends
-        with impact + blast radius. Empty when the health pass ran without a
-        graph (the ranking then degrades to impact + blast only)."""
+        suggestion targets or lists in its blast radius — the cheap,
+        deterministic proxy ``rank`` blends with impact + blast radius, and sums
+        into ``callers``. Read from the graph for every one of them, so a pass
+        over a few files gives a plan the same numbers as a full one. Empty when
+        the health pass ran without a graph (the ranking then degrades to
+        impact + blast only)."""
         if self.graph is None:
             return {}
         out: dict[str, float] = {}
         for s in suggestions:
-            path = s.file_path
-            if path in out or path not in self.graph:
-                continue
-            out[path] = float(self._dependents(path))
+            for path in (s.file_path, *(s.blast_radius.get("files") or ())):
+                if path not in out and path in self.graph:
+                    out[path] = float(self._dependents(path))
         return out
 
     def _apply_cross_file_oracles(self, walked: list[tuple[Any, FileComplexity]]) -> None:

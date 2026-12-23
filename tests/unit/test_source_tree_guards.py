@@ -534,7 +534,8 @@ class TestCarriedFiles:
         sealed = set()
         for _path, tree in _modules():
             uses_seal = any(
-                isinstance(node, ast.ImportFrom) and node.module == "repowise.core.cache_seal"
+                isinstance(node, ast.ImportFrom)
+                and node.module in {"repowise.core.cache_seal", "repowise.core.file_facts"}
                 for node in ast.walk(tree)
             )
             if uses_seal:
@@ -831,6 +832,9 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     # Splits a module-path string (`"pkg.mod.Name"`) into the module it loads
     # and the attribute it reads; the head is a module path, not a qualifier.
     _PREFIX + "dynamic_hints/python_imports.py": 1,
+    # Takes the head of an `import a.b` path: the name the import binds, a
+    # module name, not a type.
+    _PREFIX + "dynamic_hints/python_path_loads.py": 1,
     # Qualifies a PHP name against its `use` alias (the HEAD segment) and
     # splits an FQN into the namespace it indexes by and the class: it asks
     # which namespace, the opposite end from the shared helper.
@@ -863,9 +867,6 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     _PREFIX + "framework_edges/micronaut.py": 2,
     _PREFIX + "framework_edges/spring.py": 4,
     _PREFIX + "parser_helpers.py": 1,
-    # Splits a C# member-access argument (`strategy.GetKey`) into the value and
-    # the member it names, to type a method group: an expression, not a type.
-    _PREFIX + "call_overload_selection.py": 1,
 }
 
 
@@ -1309,6 +1310,10 @@ _ALLOWED: dict[str, frozenset[str]] = {
     ),
     # SDK module names whose error base classes chat matches.
     "server/src/repowise/server/chat_errors.py": frozenset({"anthropic", "openai", "ollama"}),
+    # Installed packages' import names a failed import may report as missing.
+    "cli/src/repowise/cli/platform/telemetry/__init__.py": frozenset(
+        {"anthropic", "litellm", "openai"}
+    ),
     # Behaviour only the OpenAI adapter has: the custom-gateway row and base-url
     # prompt, and its reasoning budget. Ollama's readiness is a TCP probe.
     "cli/src/repowise/cli/_helpers/providers.py": frozenset({"openai"}),
@@ -1995,3 +2000,89 @@ class TestRuntimeSetupAsksTheOwners:
     )
     def test_the_guard_sees_a_copy(self, line: str) -> None:
         assert _UNIT_COPY.search(line)
+
+
+# ============================================================================
+# Page rows are read by repository and id.
+# ============================================================================
+#
+# One store can hold several repositories, and a page id does not name its own.
+# ``crud/pages.py`` owns the read by id; a query of another shape filters on
+# ``Page.repository_id`` itself.
+
+_PAGES_HOME = _CORE + "persistence/crud/pages.py"
+
+
+def _is_page(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Name) and node.id == "Page") or (
+        isinstance(node, ast.Attribute) and node.attr == "Page"
+    )
+
+
+def _is_page_column(node: ast.AST, column: str) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr == column and _is_page(node.value)
+
+
+def _matches_page_id(node: ast.AST) -> bool:
+    """``Page.id == x`` or ``Page.id.in_(xs)``."""
+    if isinstance(node, ast.Compare):
+        return _is_page_column(node.left, "id") and isinstance(node.ops[0], ast.Eq)
+    return (
+        isinstance(node, ast.Call)
+        and _callee_name(node.func) == "in_"
+        and isinstance(node.func, ast.Attribute)
+        and _is_page_column(node.func.value, "id")
+    )
+
+
+def _unscoped_page_lookups(tree: ast.AST) -> list[int]:
+    """Lines of ``<session>.get(Page, ...)`` and of ``where`` calls that match a page
+    id and no repository.
+
+    Ceiling: one call at a time and the model by its own name, so a clause built
+    apart from its query and raw SQL pass.
+    """
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        callee = _callee_name(node.func)
+        if callee == "get" and node.args and _is_page(node.args[0]):
+            found.append(node.lineno)
+        elif callee == "where":
+            clauses = [n for arg in node.args for n in ast.walk(arg)]
+            if any(map(_matches_page_id, clauses)) and not any(
+                _is_page_column(n, "repository_id") for n in clauses
+            ):
+                found.append(node.lineno)
+    return found
+
+
+class TestPagesAreReadByRepository:
+    def test_no_page_lookup_by_id_alone(self) -> None:
+        found = [
+            f"{src.rel}:{line}"
+            for src in _parsed()
+            if "/src/repowise/" in src.rel and src.rel != _PAGES_HOME
+            for line in _unscoped_page_lookups(src.tree)
+        ]
+        assert not found, (
+            "A page looked up by id without its repository:\n  "
+            + "\n  ".join(found)
+            + "\n\nCall crud.get_page or crud.get_pages, or filter on Page.repository_id."
+        )
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "page = await session.get(Page, page_id)",
+            "q = select(Page).where(Page.id == page_id)",
+            "q = delete(Page).where(Page.id.in_(ids), Page.page_type == kind)",
+        ],
+    )
+    def test_the_guard_sees_a_lookup(self, snippet: str) -> None:
+        assert _unscoped_page_lookups(ast.parse(snippet))
+
+    def test_the_guard_passes_a_scoped_lookup(self) -> None:
+        snippet = "q = select(Page).where(Page.repository_id == repo_id, Page.id.in_(ids))"
+        assert not _unscoped_page_lookups(ast.parse(snippet))

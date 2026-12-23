@@ -179,18 +179,17 @@ class PhaseCheckpointer:
         self._consumer = asyncio.create_task(self._consume())
 
     async def aclose(self) -> None:
-        """Drain queued events, stop the consumer, and remove hooks.
+        """Remove hooks, drain queued events, and stop the consumer.
 
-        Call on the success path. If the pipeline raises instead, leaving this
-        uncalled is intentional: in-flight phases stay in ``RUNNING`` so a
-        re-run's ``find_resumable`` can detect the interrupted work.
+        Safe on every path, including after the pipeline raises: events already
+        queued are written first, and phases without a done event stay in
+        ``RUNNING`` so a re-run's ``find_resumable`` can detect them.
         """
-        await self._queue.join()
+        self.unregister()
         self._queue.put_nowait((_EventKind.STOP, ""))
         if self._consumer is not None:
-            await self._consumer
+            await asyncio.gather(self._consumer, return_exceptions=True)
             self._consumer = None
-        self.unregister()
 
     async def __aenter__(self) -> PhaseCheckpointer:
         await self.start()

@@ -433,6 +433,15 @@ def test_reader_falls_back_to_the_environment_when_nothing_is_pinned(
 # --- reindex records what it built the table with ---------------------------
 
 
+def _index_holds(monkeypatch: pytest.MonkeyPatch, pages: list) -> None:
+    """Make ``_reindex`` find *pages* and no decision in the index."""
+
+    async def rows(*_args: object) -> tuple[list, list]:
+        return pages, []
+
+    monkeypatch.setattr("repowise.cli.commands.reindex_cmd._load_reindex_rows", rows)
+
+
 async def test_reindex_persists_its_resolved_embedder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -459,29 +468,6 @@ async def test_reindex_persists_its_resolved_embedder(
         digest = ""
         metadata_json = "{}"
 
-    class _Result:
-        def __init__(self, rows: list) -> None:
-            self._rows = rows
-
-        def scalars(self):
-            return self
-
-        def all(self):
-            return self._rows
-
-    class _Session:
-        _calls = 0
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return None
-
-        async def execute(self, _stmt):
-            type(self)._calls += 1
-            return _Result([_Page()] if type(self)._calls == 1 else [])
-
     class _Engine:
         async def dispose(self):
             return None
@@ -489,9 +475,7 @@ async def test_reindex_persists_its_resolved_embedder(
     monkeypatch.setattr(reindex_cmd, "get_db_url_for_repo", lambda _p: "sqlite+aiosqlite://")
     monkeypatch.setattr("repowise.core.persistence.database.create_engine", lambda _u: _Engine())
     monkeypatch.setattr("repowise.core.persistence.database.init_db", lambda _e: _noop_coro())
-    monkeypatch.setattr(
-        "sqlalchemy.ext.asyncio.async_sessionmaker", lambda *a, **k: lambda: _Session()
-    )
+    _index_holds(monkeypatch, [_Page()])
     # _reindex imports build_embedder from this module inside the function, so
     # the module attribute is the one that takes effect.
     monkeypatch.setattr(
@@ -516,23 +500,6 @@ async def test_reindex_does_not_pin_an_embedder_that_wrote_nothing(
 
     _write_config(tmp_path, embedder="mock")
 
-    class _Empty:
-        def scalars(self):
-            return self
-
-        def all(self):
-            return []
-
-    class _Session:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return None
-
-        async def execute(self, _stmt):
-            return _Empty()
-
     class _Engine:
         async def dispose(self):
             return None
@@ -540,9 +507,7 @@ async def test_reindex_does_not_pin_an_embedder_that_wrote_nothing(
     monkeypatch.setattr(reindex_cmd, "get_db_url_for_repo", lambda _p: "sqlite+aiosqlite://")
     monkeypatch.setattr("repowise.core.persistence.database.create_engine", lambda _u: _Engine())
     monkeypatch.setattr("repowise.core.persistence.database.init_db", lambda _e: _noop_coro())
-    monkeypatch.setattr(
-        "sqlalchemy.ext.asyncio.async_sessionmaker", lambda *a, **k: lambda: _Session()
-    )
+    _index_holds(monkeypatch, [])
     monkeypatch.setattr(
         "repowise.cli.providers.embedders.build_embedder", lambda _n, _p=None, **_kw: _WideEmbedder()
     )
@@ -1651,3 +1616,29 @@ def test_the_advanced_prompt_default_shows_the_embedder_flag(
 
     assert mode_selection._resolve_embedder_from_env(None, "gemini") == "gemini"
     assert mode_selection._resolve_embedder_from_env("ollama", "gemini") == "gemini"
+
+
+def test_serve_seeds_the_embedder_endpoint_from_config_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The HTTP server's process-wide embedder queries where the index was written."""
+    from repowise.cli.commands import serve_cmd
+
+    (tmp_path / ".repowise").mkdir(exist_ok=True)
+    (tmp_path / ".repowise" / "config.yaml").write_text(
+        "embedder: ollama\nollama:\n  base_url: http://gpu-box:11434\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("REPOWISE_EMBEDDER", "")
+    monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
+
+    serve_cmd._load_local_provider_config()
+    # Not confirmed on this machine yet: the shell's endpoint stays.
+    assert os.environ["OLLAMA_BASE_URL"] == "http://localhost:11434"
+
+    from repowise.core.providers.llm.resolve import trust_base_url
+
+    trust_base_url(tmp_path, "http://gpu-box:11434")
+    serve_cmd._load_local_provider_config()
+    assert os.environ["OLLAMA_BASE_URL"] == "http://gpu-box:11434"

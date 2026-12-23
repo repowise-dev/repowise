@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
+import { parseRepoOrder, repoOrderCookie, type RepoOrder } from "@/lib/repo-order";
 import { toast } from "sonner";
 import { browserTimeZone } from "@repowise-dev/ui/lib/format";
 import {
@@ -59,7 +60,8 @@ const CHAT_SWITCH_BEHAVIOUR: Record<
 };
 
 /** Reader-local display preferences for the stats surfaces. */
-export function DisplaySection() {
+export function DisplaySection({ initialRepoOrder = "default" }: { initialRepoOrder?: RepoOrder }) {
+  const [repoOrder, setRepoOrder] = useState(initialRepoOrder);
   const [weekend, setWeekend] = useState(DEFAULT_WEEKEND_PRESET.id);
   const [timeZone, setTimeZone] = useState(AUTO_TIME_ZONE);
   const [detectedZone, setDetectedZone] = useState("UTC");
@@ -209,6 +211,31 @@ export function DisplaySection() {
                   {p.label}
                 </SelectItem>
               ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+        <SettingsRow
+          label={t("display.repoOrderLabel")}
+          htmlFor="repo-order"
+          hint={t("display.repoOrderHint")}
+          {...tick("repo-order")}
+        >
+          <Select
+            value={repoOrder}
+            onValueChange={(value) => {
+              const next = parseRepoOrder(value);
+              document.cookie = repoOrderCookie(next);
+              setRepoOrder(next);
+              markSaved("repo-order");
+              router.refresh();
+            }}
+          >
+            <SelectTrigger id="repo-order" className="w-full sm:w-64">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="default">{t("display.repoOrderDefault")}</SelectItem>
+              <SelectItem value="alphabetical">{t("display.repoOrderAlphabetical")}</SelectItem>
             </SelectContent>
           </Select>
         </SettingsRow>

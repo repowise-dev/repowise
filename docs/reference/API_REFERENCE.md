@@ -131,7 +131,13 @@ Scoped tokens are an optional second credential. List them in
 `~/.repowise/tokens.yaml` (or the file named by `REPOWISE_TOKENS_FILE`) as
 `{id, sha256, repos?, tools?, expires_at?}` entries. `sha256` is the hex digest
 of the token, `repos` and `tools` narrow it to repository ids or names and MCP
-tool names, and `expires_at` is an ISO 8601 time. A token with `tools` is
+tool names, and `expires_at` is an ISO 8601 time. A token with `repos` is checked
+against the repository the route reads: the `repo_id` in its path, or the
+`repo_id` query parameter on a route that documents one. Any other route answers
+it with `403`, except the repository and chat session listings, which return
+only what is in scope, and the `GET /api/workspace` routes, which answer a token
+that covers every member of the workspace. Settings every repository shares, such as a provider's
+API key, need a token without `repos`. A token with `tools` is
 refused on every REST route except chat, which runs only the tools in its
 scope. The same check guards the MCP streamable HTTP and SSE transports, which
 answer a missing bearer with `401` and
@@ -139,6 +145,10 @@ answer a missing bearer with `401` and
 document under `/.well-known/oauth-protected-resource`. Set
 `REPOWISE_PUBLIC_URL` when serving behind a proxy. With no key and no tokens
 file, the table below applies.
+
+The web UI reads the API as the person viewing it. A request that reaches it
+with a bearer, as behind a sign-in proxy that passes one, is rendered with that
+bearer. Without one, the UI's server uses `REPOWISE_API_KEY`.
 
 ### 2.2 What happens when the header is absent
 
@@ -151,8 +161,16 @@ file, the table below applies.
 "Local" means a loopback peer address, not `REPOWISE_HOST`. An unknown peer is
 remote, and `Forwarded`/`X-Forwarded-For` headers are not trusted. A same-host
 reverse proxy makes every peer loopback, so that setup needs the key.
-`repowise serve --host 0.0.0.0` without a key prints a warning at startup and
-remote requests are refused as above.
+`repowise serve --host 0.0.0.0` without a key prints a warning at startup,
+remote requests are refused as above, and the web UI listens on 127.0.0.1
+only, since it passes every request on to the API from loopback.
+
+A keyless server answers only a `Host` (and `X-Forwarded-Host`, which the web
+UI sets) of `localhost` or an IP address, so open the UI at
+`localhost` or `127.0.0.1`. Any other name needs the key, `*.localhost` and
+`localhost.` included, and so does a request with no `Host`. The MCP HTTP
+transports apply the same rule without a key, and also refuse a browser
+`Origin` that is not on loopback.
 
 ### 2.3 Which endpoints enforce it
 
@@ -364,6 +382,12 @@ an omitted `url` or `default_branch` keeps its stored value, as with `PATCH`. A
 new row fills omitted values from git (the remote url without credentials, and
 the default branch), else `""` and `"main"`. Each index replaces both with what
 git reports.
+
+The `settings` object of `POST /api/repos` and `PATCH /api/repos/{id}` accepts
+`exclude_patterns` and `wiki_style`, which are written to the repo's
+`.repowise/config.yaml`. The server-owned keys a `GET` returns
+(`analysis_ran_at`, `unindexed_submodules`, `tech_stack`) are ignored if sent,
+and any other key is a `422`.
 
 ### 5.4 Pagination
 
