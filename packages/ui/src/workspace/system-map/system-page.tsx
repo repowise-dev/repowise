@@ -193,12 +193,14 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
 /** What was not found, in words, with how far the evidence reaches. */
 function Gaps({ view, evidence, copy }: { view: SystemView; evidence: GraphEvidence | null | undefined; copy: SystemPageCopy }) {
   const { packagesOnly, notFound } = useMemo(() => unlinkedParts(view), [view]);
+  // The parts nothing links to are named above; the notice keeps the other reasons.
+  const reasons = evidence?.reasons.filter((r) => r.code !== "isolated_services" || !notFound.length) ?? [];
   const names = (parts: SystemPart[]) => nameList(parts.map((p) => p.id), view, copy);
   return (
     <div className="flex flex-col gap-1">
       {notFound.length > 0 && <p className={NOTE}>{copy.notFound(names(notFound))}</p>}
       {packagesOnly.length > 0 && <p className={NOTE}>{copy.packagesOnly(names(packagesOnly))}</p>}
-      <SystemMapEvidenceNotice evidence={evidence} partialLabel={copy.evidencePartial} insufficientLabel={copy.evidenceInsufficient} />
+      <SystemMapEvidenceNotice evidence={evidence && { ...evidence, summary: reasons.map((r) => r.message).join("; ") }} partialLabel={copy.evidencePartial} insufficientLabel={copy.evidenceInsufficient} />
     </div>
   );
 }
@@ -235,6 +237,8 @@ function Hood({ ids, view, ...rest }: HoodProps & { ids: readonly string[]; titl
     const inside = new Set(ids);
     return { usedBy: neighbours(view, inside, "usedBy"), uses: neighbours(view, inside, "uses") };
   }, [view, ids]);
+  // Nothing on either side is said by the answers; an empty picture would add nothing.
+  if (!sides.usedBy.parts && !sides.uses.parts && !rest.heading) return null;
   return <SystemNeighbourhood key={rest.title} {...sides} {...rest} />;
 }
 

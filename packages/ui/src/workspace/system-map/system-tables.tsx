@@ -40,14 +40,16 @@ interface FactTableProps {
 function FactTable({ title, columns, rows, copy }: FactTableProps) {
   const [all, setAll] = useState(false);
   const shown = all ? rows : rows.slice(0, TABLE_ROWS);
-  const [first, ...rest] = columns;
+  const first = columns[0]!;
+  // A column with nothing in any row is left out.
+  const rest = columns.slice(1).flatMap((c, at) => (rows.some((r) => r.cells[at]) ? [{ ...c, at }] : []));
   return (
     <section aria-label={title} className="flex flex-col gap-2">
       <h2 className={TITLE}>{title}</h2>
       <table className="block w-full border-collapse text-left text-xs text-[var(--color-text-primary)] sm:table">
         <thead className="sr-only sm:not-sr-only sm:table-header-group">
           <tr className="border-b border-[var(--color-border-hover)] text-[var(--color-text-secondary)]">
-            {columns.map((c) => (
+            {[first, ...rest].map((c) => (
               <th key={c.label} scope="col" className={cn("py-2 pr-4 font-medium", c.end && "text-right")}>
                 {c.label}
               </th>
@@ -57,7 +59,7 @@ function FactTable({ title, columns, rows, copy }: FactTableProps) {
         <tbody className="block sm:table-row-group">
           {shown.map((row) => (
             <tr key={row.id} className={cn("block border-b border-[var(--color-border-default)] py-2.5 sm:table-row sm:py-0", row.on && "bg-[var(--color-bg-elevated)]")}>
-              <th scope="row" className="block font-normal sm:table-cell sm:py-2 sm:pr-4 sm:align-top" aria-label={`${first!.label}: ${row.name}`}>
+              <th scope="row" className="block font-normal sm:table-cell sm:py-2 sm:pr-4 sm:align-top" aria-label={`${first.label}: ${row.name}`}>
                 <button
                   type="button"
                   onClick={row.onOpen}
@@ -67,10 +69,10 @@ function FactTable({ title, columns, rows, copy }: FactTableProps) {
                 </button>
                 {row.detail && <span className="block text-[var(--color-text-secondary)]">{row.detail}</span>}
               </th>
-              {rest.map((c, i) => (
-                <td key={c.label} className={cn("block sm:table-cell sm:py-2.5 sm:pr-4 sm:align-top", c.end && "tabular-nums sm:text-right", !row.cells[i] && "hidden")}>
+              {rest.map((c) => (
+                <td key={c.label} className={cn("block sm:table-cell sm:py-2.5 sm:pr-4 sm:align-top", c.end && "tabular-nums sm:text-right", !row.cells[c.at] && "hidden")}>
                   <span className="text-[var(--color-text-secondary)] sm:hidden">{c.label}: </span>
-                  {row.cells[i]}
+                  {row.cells[c.at]}
                 </td>
               ))}
             </tr>

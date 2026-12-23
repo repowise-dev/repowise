@@ -67,8 +67,10 @@ export interface SystemDrawingProps {
   copy: SystemPageCopy;
 }
 
-export function SystemDrawing({ drawing, view, selected, onSelect, copy }: SystemDrawingProps) {
+export function SystemDrawing({ drawing, view, selected: chosen, onSelect, copy }: SystemDrawingProps) {
   const { layout, lines } = drawing;
+  // A part with no line is not drawn; choosing it leaves the drawing as it is.
+  const selected = chosen && layout.boxes.has(chosen) ? chosen : null;
   const frame = useRef<HTMLDivElement>(null);
   const near = useMemo(() => {
     const words = new Map<string, string>();
@@ -88,6 +90,7 @@ export function SystemDrawing({ drawing, view, selected, onSelect, copy }: Syste
         .sort((a, b) => a.x - b.x || a.y - b.y),
     [layout, view],
   );
+  const repos = new Set(boxes.map((b) => b.part.repo)).size;
 
   // A drawing wider than a narrowed window scrolls in its frame; keep the selected box in it.
   useEffect(() => {
@@ -127,7 +130,7 @@ export function SystemDrawing({ drawing, view, selected, onSelect, copy }: Syste
             key={part.id}
             part={part}
             style={{ left: x, top: y, width: BOX_WIDTH, height: BOX_HEIGHT }}
-            detail={near.get(part.id) ?? boxDetail(part, view.repos, copy)}
+            detail={near.get(part.id) ?? boxDetail(part, repos, copy)}
             pressed={part.id === selected}
             faded={selected !== null && part.id !== selected && !near.has(part.id)}
             onClick={() => onSelect(part.id)}
@@ -165,7 +168,7 @@ function Box({ part, style, detail, pressed, faded, onClick }: BoxProps) {
       title={part.label}
       style={style}
       className={cn(
-        "absolute flex cursor-pointer flex-col justify-center rounded-md border border-[var(--color-border-hover)] bg-[var(--color-bg-surface)] px-2.5 text-left leading-tight hover:bg-[var(--color-bg-elevated)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]",
+        "absolute flex cursor-pointer flex-col justify-center rounded-md border border-[var(--color-border-hover)] bg-[var(--color-bg-surface)] px-2 text-left leading-tight hover:bg-[var(--color-bg-elevated)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]",
         pressed && "outline outline-2 outline-offset-2 outline-[var(--color-accent-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] focus-visible:ring-offset-[5px] focus-visible:ring-offset-[var(--color-bg-root)] focus-visible:outline-[var(--color-accent-primary)]",
         faded && "opacity-45",
       )}

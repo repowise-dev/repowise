@@ -67,7 +67,7 @@ export const SYSTEM_PAGE_COPY = {
 
   clear: "Clear",
   openRepo: "Open repository",
-  copyPrompt: "Map before a change",
+  copyPrompt: "Plan a change",
   calledByNone: "No caller found. Callers outside this workspace are not counted.",
   callsNone: "No call found.",
   dataNone: "None found.",

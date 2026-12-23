@@ -212,7 +212,7 @@ describe("SystemMapRoutesPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     await waitFor(() => expect(screen.queryByText(/Showing 50 of 60/)).toBeNull());
-    expect(screen.getAllByRole("link", { name: /http::GET::\/api\/orders\// })).toHaveLength(61); // 60 HTTP rows and the event row
+    expect(screen.getAllByRole("link", { name: /GET \/api\/orders\// })).toHaveLength(61); // 60 HTTP rows and the event row
     expect(load).toHaveBeenCalledWith("webapp", "ordering", expect.objectContaining({ kind: "http", offset: 50, limit: 50 }));
     // No row request for the hidden family.
     expect(load.mock.calls.some(([, , o]) => o.kind === "package")).toBe(false);
@@ -269,7 +269,7 @@ describe("SystemMapRoutesPanel", () => {
     await act(async () => releaseStale?.());
     // The stale unfiltered page never replaces the filtered rows.
     expect(screen.queryByText("Showing 50 of 60 routes")).toBeNull();
-    expect(screen.getAllByText(/http::GET::\/api\/orders\/7/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/GET \/api\/orders\/7/).length).toBeGreaterThan(0);
   });
 
   it("says when the pair has no routes in the families shown", async () => {
