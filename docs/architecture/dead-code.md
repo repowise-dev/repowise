@@ -382,6 +382,9 @@ The code decides. Read the named modules when a list here disagrees.
 - **Weak resolution** (the `safe_to_delete` blocker). The language is unknown
   to the graph, its import support is not full, none of its call edges has a
   recorded resolution, or more than half of them are name matches.
+- **Open calls** (the `safe_to_delete` blocker). A call the graph could not
+  settle writes the symbol's name, or was refused between it and others. The
+  finding quotes the call. See `language-support.md`, "Open calls".
 - **Published libraries** (held at `0.30`). A packed .NET project or one with
   a `PublicAPI.Shipped.txt`. A project is packed when it opts into packing or
   inherits `IsPackable` true from its `Directory.Build.props`. A library is
