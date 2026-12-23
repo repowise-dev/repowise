@@ -22,9 +22,11 @@ from __future__ import annotations
 import hashlib
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
+from .health.duplication.limits import DuplicationLimits
 from .health.duplication.tokenizer import _COMMENT_KINDS, _IDENTIFIER_KINDS, parse_source
 
 if TYPE_CHECKING:
@@ -122,6 +124,22 @@ def rows_between(
     return rows[bisect_left(starts, start_line) : bisect_right(starts, end_line)]
 
 
+def crowded_long_lines(raw: bytes, start_lines: Iterable[int]) -> frozenset[int]:
+    """The lines of *start_lines* named more than once and longer than the minified-line limit.
+
+    Bodies are read by line, so each function starting on such a line would take
+    the tokens of the whole bundle: one wrong body, copied once per function.
+    """
+    crowded = {line for line, count in Counter(start_lines).items() if count > 1}
+    if not crowded:
+        return frozenset()
+    limit = DuplicationLimits().minified_max_line_bytes
+    lines = raw.split(b"\n")
+    return frozenset(
+        line for line in crowded if 0 < line <= len(lines) and len(lines[line - 1]) > limit
+    )
+
+
 def body_parts(rows: Sequence[BodyRow], raw: bytes, name: str) -> list[bytes]:
     """Each row's source text from *raw* (identifiers spelled *name* blanked),
     tagged with its depth below the shallowest row."""
@@ -140,4 +158,12 @@ def body_digest(parts: Sequence[bytes]) -> str:
     return hashlib.blake2b(_SEPARATOR.join(parts), digest_size=16).hexdigest()
 
 
-__all__ = ["BodyRow", "body_digest", "body_parts", "body_rows", "file_body_rows", "rows_between"]
+__all__ = [
+    "BodyRow",
+    "body_digest",
+    "body_parts",
+    "body_rows",
+    "crowded_long_lines",
+    "file_body_rows",
+    "rows_between",
+]

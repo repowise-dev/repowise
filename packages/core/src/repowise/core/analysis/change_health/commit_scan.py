@@ -230,7 +230,8 @@ def _compare_into(
     fingerprint: dict[str, Any],
     max_findings: int,
 ) -> None:
-    request = DeltaRequest(repo_path, sha)
+    # No stored row carries the clone pairs.
+    request = DeltaRequest(repo_path, sha, find_clones=False)
     try:
         delta = service.compare(request) if pair is None else service.compare(request, pair=pair)
     except Exception:
