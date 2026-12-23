@@ -980,9 +980,12 @@ def test_registration_edge_survives_a_registrar_body_patch(tmp_path: Path) -> No
     _assert_equals_full(tree, patched, tmp_path / "registrars-oracle")
 
 
-def test_a_patch_that_re_resolves_no_file_writes_the_spring_bean_edge_its_snapshot_lacks(
-    tmp_path: Path,
+def test_a_patch_that_re_resolves_no_file_keeps_the_spring_bean_edge_with_no_call_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import repowise.core.ingestion.call_resolver as call_resolver
+    from repowise.core.ingestion import spring_beans
+
     tree = tmp_path / "beans"
     head = "import org.springframework.context.annotation.*;\n"
     _write(
@@ -995,12 +998,22 @@ def test_a_patch_that_re_resolves_no_file_writes_the_spring_bean_edge_its_snapsh
         },
     )
     seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
-    seed["edges"] = [edge for edge in seed["edges"] if edge[2].get("hint_source") != "spring_bean"]
-
-    patched = _patched(tree, seed)
+    assert "spring_bean" in {attrs.get("hint_source") for *_, attrs in seed["edges"]}
+    built: list[bool] = []
+    with monkeypatch.context() as patch:
+        # The framework pass logs what it raises, so a stub that raises would hide the call.
+        patch.setattr(call_resolver, "CallResolver", lambda *_a, **_k: built.append(True))
+        patched = _patched(tree, seed)
 
     assert patched.patch_plan.scope == ()
+    assert built == []
     _assert_equals_full(tree, patched, tmp_path / "beans-oracle")
+
+    read: list[str] = []
+    real = spring_beans.read
+    monkeypatch.setattr(spring_beans, "read", lambda text: read.append(text) or real(text))
+    build_repo_graph(tree, [], collect_sources=True)
+    assert read == []  # the patch kept the scans of the files it did not bind
 
 
 # Documentation is the one kind of file a patch may add, remove or edit outside

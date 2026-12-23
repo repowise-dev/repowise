@@ -91,6 +91,12 @@ REGISTRATIONS = GraphPass(
     refresh=Reach.EVERYTHING,
 )
 
+FRAMEWORK = GraphPass(
+    "framework",
+    edge_types=frozenset({"framework", "framework_binds"}),
+    refresh=Reach.EVERYTHING,
+)
+
 # Go has no ``implements`` keyword: a concrete type is connected to the
 # interfaces its method set satisfies. Read off every file's methods, so a
 # refreshing patch derives them all again.
@@ -254,11 +260,7 @@ PASSES: tuple[GraphPass, ...] = (
         patch=Reach.NOTHING,
         refresh=Reach.EVERYTHING,
     ),
-    GraphPass(
-        "framework",
-        edge_types=frozenset({"framework", "framework_binds"}),
-        refresh=Reach.EVERYTHING,
-    ),
+    FRAMEWORK,
     DYNAMIC_HINTS,
     CO_CHANGES,
 )

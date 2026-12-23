@@ -535,10 +535,9 @@ def _ends(
 def _add_bean_method_edges(
     graph: nx.DiGraph, parsed_files: dict[str, Any], ctx: ResolverContext
 ) -> int:
+    # None where no edge is to be drawn, as in a patch that keeps those of its snapshot. The files
+    # are still read: the scan cache drops what a run does not use.
     call_resolver = getattr(ctx, "_call_resolver", None)
-    # Only the graph build gives the resolver.
-    if call_resolver is None:
-        return 0
 
     def java_type(path: str, scope: Any, written: str) -> str | None:
         if found := call_resolver()._java_class_named(path, scope.id, written):
@@ -549,6 +548,8 @@ def _add_bean_method_edges(
     def same_type(
         path: str, point: spring_beans.Point, bean_path: str, bean: spring_beans.Declaration
     ) -> bool:
+        if call_resolver is None:
+            return False
         ends = _ends(parsed_files, path, point, bean_path, bean)
         mine = ends and java_type(path, ends[0], point.type)
         return mine is not None and mine == java_type(bean_path, ends[1], bean.type)

@@ -124,17 +124,29 @@ _REGISTRARS = {
     "tool/registry.py": "_HANDLERS = []\ndef register(fn):\n    _HANDLERS.append(fn)\n    return fn\n",
     "tool/handlers.py": "from tool.registry import register\n\n@register\ndef handle():\n    return 1\n",
 }
+_SPRING_BEAN = {
+    "Config.java": "import org.springframework.context.annotation.*;\n"
+    '@Configuration class Config {\n  @Bean @Qualifier("a") Client a() { return null; }\n}\n',
+    "Use.java": '@Component class Use {\n  Use(@Qualifier("a") Client client) {}\n}\n',
+}
 
 
-@pytest.mark.parametrize("registrars", [False, True], ids=["no-registrar", "registrar"])
-def test_a_config_edit_builds_the_call_resolver_only_for_registrations(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registrars: bool
+@pytest.mark.parametrize(
+    ("files", "needed"),
+    [
+        pytest.param({}, False, id="no-registrar"),
+        pytest.param(_REGISTRARS, True, id="registrar"),
+        pytest.param(_SPRING_BEAN, True, id="spring-bean"),
+    ],
+)
+def test_a_config_edit_builds_the_call_resolver_only_where_an_edge_needs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str], needed: bool
 ) -> None:
-    """A cleared config edit re-resolves no file; only registrations need the resolver then."""
+    """A cleared config edit re-resolves no file; a registration or a bean edge needs the resolver."""
     import repowise.core.ingestion.call_resolver as call_resolver
 
     tree = tmp_path / "repo"
-    _write(tree, {**_TREE, **(_REGISTRARS if registrars else {})})
+    _write(tree, {**_TREE, **files})
     seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
     built: list[bool] = []
     real = call_resolver.CallResolver
@@ -147,7 +159,7 @@ def test_a_config_edit_builds_the_call_resolver_only_for_registrations(
     assert patched.patch_plan.eligible, patched.patch_plan.reason
     assert patched.patch_plan.scope == ()
     assert patched.patch_plan.refresh
-    assert bool(built) is registrars
+    assert bool(built) is needed
     _assert_equals_full(tree, patched, tmp_path / "full")
 
 

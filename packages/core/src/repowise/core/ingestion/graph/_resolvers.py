@@ -703,6 +703,7 @@ class ResolveMixin:
         progress: Any | None = None,
         scope: frozenset[str] | None = None,
         registrations: bool = True,
+        framework: bool = True,
         cpp_index: Any | None = None,
         rails_index: Any | None = None,
         jvm_index: Any | None = None,
@@ -711,11 +712,12 @@ class ResolveMixin:
         """Run three-tier call resolution and add CALLS edges to the graph.
 
         *registrations* also links registering decorators to what they
-        decorate, over every file. *cpp_index* is the C/C++ workspace index
-        the build already made, so the call resolver does not make another;
-        *rails_index* is the Zeitwerk index, *jvm_index* the Java and Kotlin
-        package index and *dotnet_index* the .NET project index, on the same
-        terms.
+        decorate, over every file. *framework* keeps the call resolver for the
+        framework edges also where no file is re-resolved. *cpp_index* is the
+        C/C++ workspace index the build already made, so the call resolver does
+        not make another; *rails_index* is the Zeitwerk index, *jvm_index* the
+        Java and Kotlin package index and *dotnet_index* the .NET project
+        index, on the same terms.
         """
         from ..call_resolver import CallResolver
 
@@ -736,14 +738,13 @@ class ResolveMixin:
                 source_map=self._source_map,
             )
 
-        # The framework edges of this build read it. A build that resolves no file makes it only if
-        # one asks: the snapshot may lack an edge that needs it.
-        self._call_resolver = call_resolver
         sites = self._registration_sites() if registrations else None
         if scope is not None and not scope and not sites and self._seeded_pairings is not None:
             self._skip_call_resolution(scope, registrations)
+            self._call_resolver = call_resolver if framework else None
             return
 
+        self._call_resolver = call_resolver
         resolver = call_resolver()
 
         # Record which C/C++ declarations were paired with a definition. The
