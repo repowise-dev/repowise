@@ -22,6 +22,11 @@ GRAPH_SOURCES = (
     # Data a resolver loads. The ``.scm`` queries are in ``parser_fingerprint()``.
     "ingestion/resolvers/dotnet/_data/types.json.gz",
     "ingestion/type_engine/stubs/csharp.cs",
+    "ingestion/type_engine/stubs/php/core.php",
+    "ingestion/type_engine/stubs/php/laravel.php",
+    "ingestion/type_engine/stubs/php/laravel_helpers.php",
+    "ingestion/type_engine/stubs/php/symfony.php",
+    "ingestion/type_engine/stubs/php/testing.php",
     "ingestion/type_engine/stubs/python/abc.pyi",
     "ingestion/type_engine/stubs/python/asyncio.pyi",
     "ingestion/type_engine/stubs/python/builtins.pyi",

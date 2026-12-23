@@ -308,6 +308,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
         inherited_fields=True,
         engine="_csharp_engine",
     ),
+    "php": _LanguageCallStrategies(engine="_php_engine"),
     "python": _LanguageCallStrategies(engine="_python_engine"),
     "gdscript": _LanguageCallStrategies(engine="_gdscript_engine"),
     # Swift and Dart register the fallback: neither has a package tier of its
