@@ -38,7 +38,7 @@ class LeadFinding:
 
 
 @dataclass(frozen=True, slots=True)
-class FlowFacts:
+class FileFacts:
     path: str
     is_test: bool
     score: float | None
@@ -164,7 +164,7 @@ class RepoFacts:
     #: not from the wall clock, so a quiet or archived repository still reads
     #: in terms of its own last week of work.
     anchor: datetime | None
-    files: Mapping[str, FlowFacts] = field(default_factory=dict)
+    files: Mapping[str, FileFacts] = field(default_factory=dict)
     #: Distinct bug-fix commit shas in the last 90 days, per file.
     fix_shas_by_file: Mapping[str, frozenset[str]] = field(default_factory=dict)
     fix_commits_90d: int = 0

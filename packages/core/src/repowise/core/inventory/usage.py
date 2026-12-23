@@ -287,7 +287,7 @@ def _names(raw: str | None) -> list[str]:
 
 
 @dataclass
-class FlowFacts:
+class FileFacts:
     """What the rows need about the importing files, read once per call."""
 
     component_of: dict[str, str] = field(default_factory=dict)
@@ -363,7 +363,7 @@ def _import_lines(path: Path) -> list[tuple[int, str]]:
 
 async def load_file_facts(
     session: Any, repository_id: str, repo_root: Path | str, files: Iterable[str]
-) -> FlowFacts:
+) -> FileFacts:
     """Components, declared owners and reachability for *files*."""
     from repowise.core.components.store import load_repo_components, workspace_services
     from repowise.core.ownership.directory import team_directories
@@ -371,7 +371,7 @@ async def load_file_facts(
     root = Path(repo_root)
     wanted = set(files)
     found = await load_repo_components(session, repository_id, root, services=workspace_services(root))
-    facts = FlowFacts(repo_root=root, declared=team_directories.get().load(root))
+    facts = FileFacts(repo_root=root, declared=team_directories.get().load(root))
     for comp in found.resolved.components:
         facts.component_owner[comp.name] = comp.owner
         for path in found.resolved.files.get(comp.name, ()):
@@ -495,7 +495,7 @@ async def _reachability(
 
 
 def _sites(
-    index: UsageIndex, mapped: dict[str, str], ecosystem: str | None, facts: FlowFacts | None
+    index: UsageIndex, mapped: dict[str, str], ecosystem: str | None, facts: FileFacts | None
 ) -> list[dict[str, Any]]:
     by_file: dict[str, dict[str, dict[str, Any]]] = {}
     pairs = ((src, dst, names) for dst in mapped for src, names in index.by_target.get(dst, ()))
@@ -532,7 +532,7 @@ def _sites(
     return sites
 
 
-def _enrich(site: dict[str, Any], name: str, facts: FlowFacts) -> dict[str, Any]:
+def _enrich(site: dict[str, Any], name: str, facts: FileFacts) -> dict[str, Any]:
     path = site["path"]
     names = [m["name"] for m in site["modules"] if m["mapping"] == site["mapping"]]
     tokens = [*names, *(c for m in names for c in declaration_name_candidates(m)), name]
@@ -643,7 +643,7 @@ __all__ = [
     "LANGUAGE_ECOSYSTEM",
     "METHOD",
     "Declaration",
-    "FlowFacts",
+    "FileFacts",
     "UsageIndex",
     "dist_key",
     "load_file_facts",

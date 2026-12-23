@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import datetime
 
 from ..context import HISTORY_TOO_SHORT, RepoContext
-from ..facts import MOCKED_ONLY_VIA, FlowFacts, RepoFacts
+from ..facts import MOCKED_ONLY_VIA, FileFacts, RepoFacts
 from ..model import (
     SEVERITY_VALUE,
     Action,
@@ -320,7 +320,7 @@ def _shape_rollup(ranked: list[tuple[str, list]], anchor: datetime | None) -> Ac
     )
 
 
-def _coverage_fact(f: FlowFacts, facts: RepoFacts) -> WhyFact:
+def _coverage_fact(f: FileFacts, facts: RepoFacts) -> WhyFact:
     if f.line_coverage_pct is not None:
         basis = "measured"
         value = f"{f.line_coverage_pct:.0f}%"
@@ -334,7 +334,7 @@ def _coverage_fact(f: FlowFacts, facts: RepoFacts) -> WhyFact:
     return WhyFact("line coverage", "Unknown, not in the report", "unknown")
 
 
-def _reach_fact(f: FlowFacts) -> WhyFact:
+def _reach_fact(f: FileFacts) -> WhyFact:
     if f.tests_reaching_via == MOCKED_ONLY_VIA:
         return WhyFact("tests that reach it", "Only tests that replace it reach it", "inferred")
     if not f.tests_reaching:
@@ -345,13 +345,13 @@ def _reach_fact(f: FlowFacts) -> WhyFact:
     )
 
 
-def _lead_name(f: FlowFacts) -> str | None:
+def _lead_name(f: FileFacts) -> str | None:
     """The lead function's name, unless the parser could only call it anonymous."""
     name = f.lead.function if f.lead else None
     return None if not name or name.startswith("<anonymous") else name
 
 
-def _fragile_step(f: FlowFacts) -> tuple[str, str, str] | None:
+def _fragile_step(f: FileFacts) -> tuple[str, str, str] | None:
     """Title, done-when and variant for a fragile file, or ``None`` to stay quiet.
 
     Measured coverage decides first. Without it, "add tests" holds only when no
@@ -393,7 +393,7 @@ def _fragile_step(f: FlowFacts) -> tuple[str, str, str] | None:
     return _lead_step(f, measured=cov is not None)
 
 
-def _lead_step(f: FlowFacts, *, measured: bool) -> tuple[str, str, str]:
+def _lead_step(f: FileFacts, *, measured: bool) -> tuple[str, str, str]:
     """:func:`_fragile_step` for a tested file with a lead finding."""
     tested = "it is tested" if measured else "tests reach it"
     if not f.lead or not f.lead.worth:
@@ -411,7 +411,7 @@ def _lead_step(f: FlowFacts, *, measured: bool) -> tuple[str, str, str]:
     )
 
 
-def is_fragile(f: FlowFacts, ctx: RepoContext) -> bool:
+def is_fragile(f: FileFacts, ctx: RepoContext) -> bool:
     return (
         not f.is_test
         and f.bug_magnet
@@ -451,7 +451,7 @@ def fragile_file(facts: RepoFacts, ctx: RepoContext) -> RuleOutcome:
     return RuleOutcome(rule, "evaluated", "", tuple(actions))
 
 
-def _fragile_why(f: FlowFacts, facts: RepoFacts) -> tuple[tuple[WhyFact, ...], str]:
+def _fragile_why(f: FileFacts, facts: RepoFacts) -> tuple[tuple[WhyFact, ...], str]:
     """A fragile file's why facts and impact line."""
     why = [
         WhyFact("commits in 90 days", str(f.commits_90d)),
@@ -474,7 +474,7 @@ def _fragile_why(f: FlowFacts, facts: RepoFacts) -> tuple[tuple[WhyFact, ...], s
 
 
 def _fragile_action(
-    f: FlowFacts, step: tuple[str, str, str], facts: RepoFacts, *, week: bool
+    f: FileFacts, step: tuple[str, str, str], facts: RepoFacts, *, week: bool
 ) -> Action:
     title, done, variant = step
     # A review step names no finding, so it shows none as its lead.
@@ -627,7 +627,7 @@ def _folder_action(
     first: str,
     fixes: tuple[int, int],
     files: tuple[int, int],
-    members: list[tuple[str, FlowFacts]],
+    members: list[tuple[str, FileFacts]],
     includes: tuple[str, ...],
     anchor: datetime | None,
 ) -> Action:
@@ -686,7 +686,7 @@ def _folder_action(
     )
 
 
-def _first_step(includes: tuple[str, ...], production: dict[str, FlowFacts]) -> str | None:
+def _first_step(includes: tuple[str, ...], production: dict[str, FileFacts]) -> str | None:
     """The first step of the most fixed file in ``includes`` that has one, as
     a clause: ``simplify `run` in `a.py```."""
     for path in includes:
