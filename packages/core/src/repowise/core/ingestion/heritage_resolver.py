@@ -35,17 +35,19 @@ Chain-walking a resolved relation is :func:`heritage_ancestors`.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 import structlog
 
-from .models import HeritageRelation, ParsedFile, symbol_id_language
+from .lang_helpers.python import is_local_definition, parameter_names
+from .models import HeritageRelation, ParsedFile, Symbol, symbol_id_language
 from .resolvers.java import java_package_of
-from .symbol_identity import make_symbol_id
+from .symbol_identity import make_symbol_id, outer_scope
 from .type_names import dotted_type_segments
 
 log = structlog.get_logger(__name__)
@@ -115,6 +117,35 @@ class ResolvedHeritage:
     line: int  # line of the class definition (for diagnostics)
 
 
+class _LocalTypes(NamedTuple):
+    """The classes that the functions of one Python file define."""
+
+    #: By name, in source order.
+    named: dict[str, list[Symbol]]
+    #: The id of each by the scope around it and its name.
+    scoped: dict[tuple[str, str], str]
+    #: Each as the scope of what it holds.
+    owners: frozenset[str]
+    #: What each function's parameters bind, by the function's scope.
+    parameters: dict[str, frozenset[str]]
+
+    @classmethod
+    def of(cls, symbols: list[Symbol], functions: list[Symbol]) -> _LocalTypes:
+        named: dict[str, list[Symbol]] = {}
+        for sym in sorted(symbols, key=lambda s: s.start_line):
+            named.setdefault(sym.name, []).append(sym)
+        return cls(
+            named,
+            {(sym.parent_name or "", sym.name): sym.id for sym in symbols},
+            frozenset(f"{sym.parent_name}::{sym.name}" for sym in symbols),
+            {
+                f"{sym.parent_name}::{sym.name}" if sym.parent_name else sym.name: names
+                for sym in functions
+                if (names := parameter_names(sym))
+            },
+        )
+
+
 class HeritageResolver:
     """Resolve raw HeritageRelations to symbol-level edges.
 
@@ -140,6 +171,9 @@ class HeritageResolver:
 
         # Type names a file declares more than once, in whatever scopes.
         self._file_ambiguous_types: dict[str, set[str]] = {}
+
+        # Classes a Python function defines, which only that function can name.
+        self._local_types: dict[str, _LocalTypes] = {}
 
         # Global class/interface/trait index: {name: [symbol_ids]}
         self._global_types: dict[str, list[str]] = defaultdict(list)
@@ -178,9 +212,12 @@ class HeritageResolver:
         for path, parsed in parsed_files.items():
             file_types: dict[str, str] = {}
             ambiguous: set[str] = set()
+            local: list[Symbol] = []
 
             for sym in parsed.symbols:
-                if sym.kind in _PARENT_KINDS:
+                if sym.kind in _PARENT_KINDS and is_local_definition(sym):
+                    local.append(sym)
+                elif sym.kind in _PARENT_KINDS:
                     # Distinct ids, not repeat sightings: a type and the `impl`
                     # block on it are two symbols under one name and one id.
                     prior = file_types.get(sym.name)
@@ -190,6 +227,10 @@ class HeritageResolver:
                     self._global_types[sym.name].append(sym.id)
 
             self._file_types[path] = file_types
+            if local:
+                self._local_types[path] = _LocalTypes.of(
+                    local, [sym for sym in parsed.symbols if sym.kind in ("function", "method")]
+                )
             # Only the file that owns a relation asks these two, so a file
             # declaring no heritage never needs them. _file_types stays global:
             # tiers 2a, 2b and 3 read it for OTHER files.
@@ -225,9 +266,30 @@ class HeritageResolver:
 
     def _resolve_one(self, file_path: str, rel: HeritageRelation) -> ResolvedHeritage | None:
         """Resolve a single HeritageRelation through three-tier fallback."""
-        # Tier 1: same-file
-        file_types = self._file_types.get(file_path, {})
+        child = self._local_type_at(file_path, rel)
+        if child is not None:
+            child_id = child.id
+            settled, parent_id = self._local_parent(file_path, rel, child)
+        else:
+            child_id = self._child_id(file_path, rel)
+            settled, parent_id = self._language_parent(file_path, rel)
+        if settled:
+            confidence = 0.95 if (parent_id or "").startswith(f"{file_path}::") else 0.90
+            found = (parent_id, confidence)
+        else:
+            found = self._parent_by_name(file_path, rel, child_id)
+        if not found[0]:
+            return None
+        return ResolvedHeritage(
+            child_id=child_id,
+            parent_id=found[0],
+            edge_type=_heritage_kind_to_edge_type(rel.kind),
+            confidence=found[1],
+            line=rel.line,
+        )
 
+    def _child_id(self, file_path: str, rel: HeritageRelation) -> str:
+        """The symbol id of the type *rel* is written on."""
         # The declaring file already knows what the child's symbol id is, and
         # it is not always two segments: a type declared inside a `mod` carries
         # the module in its id, so composing one from the file and the bare
@@ -257,99 +319,113 @@ class HeritageResolver:
             composed in self._file_type_ids.get(file_path, ())
             or rel.child_name in self._file_ambiguous_types.get(file_path, ())
         ):
-            child_id = composed
-        else:
-            child_id = file_types.get(rel.child_name) or composed
-        parent_name = rel.parent_name
-        edge_type = _heritage_kind_to_edge_type(rel.kind)
+            return composed
+        return self._file_types.get(file_path, {}).get(rel.child_name) or composed
 
-        parent_id = None
-        # Apex has no imports: the parent is a type its project reaches, or none.
+    def _language_parent(self, file_path: str, rel: HeritageRelation) -> tuple[bool, str | None]:
+        """The parent a language's own rules name, as ``(settled, id)``: a settled None is none."""
         if self._is_apex(file_path):
-            index = self._apex_namespaces_index()
-            # Two parents may share a last segment (``Database.Batchable`` and
-            # ``Plugin.Batchable``); the one the repository declares is the edge.
-            found = {
-                file_types[parent_name]
-                if "." not in written and parent_name in file_types
-                else index.type_path(file_path, written)
-                for written in self._apex_written_parents(file_path, rel)
-            } - {None}
-            if len(found) != 1:
-                return None
-            parent_id = found.pop()
-        # A Java parent written with its package is that type of the repository, or none:
-        # never a type of its simple name, which may be the child.
-        elif (package := java_package_of(rel.written)) not in ("", rel.written):
-            index = self._jvm_index
-            # A file that declares the child's name twice cannot tell which one the
-            # relation belongs to, and a member type's parent would go to the other.
-            if index is None or rel.child_name in self._file_ambiguous_types.get(file_path, ()):
-                return None
-            path = dotted_type_segments(rel.written[len(package) + 1 :])
-            parent_id = index.type_id_in_package(package, *path)
-            if not parent_id:
-                return None
-        if parent_id:
-            return ResolvedHeritage(
-                child_id=child_id,
-                parent_id=parent_id,
-                edge_type=edge_type,
-                confidence=0.95 if parent_id.startswith(f"{file_path}::") else 0.90,
-                line=rel.line,
-            )
+            return True, self._apex_parent(file_path, rel)
+        if self._is_java(file_path):
+            package = java_package_of(rel.written)
+            if package not in ("", rel.written):
+                return True, self._java_parent(file_path, rel, package)
+        return False, None
 
-        if parent_name in file_types:
-            return ResolvedHeritage(
-                child_id=child_id,
-                parent_id=file_types[parent_name],
-                edge_type=edge_type,
-                confidence=0.95,
-                line=rel.line,
-            )
+    def _apex_parent(self, file_path: str, rel: HeritageRelation) -> str | None:
+        """Apex has no imports: the parent is a type its project reaches, or none."""
+        file_types = self._file_types.get(file_path, {})
+        parent_name = rel.parent_name
+        index = self._apex_namespaces_index()
+        # Two parents may share a last segment (``Database.Batchable`` and
+        # ``Plugin.Batchable``); the one the repository declares is the edge.
+        found = {
+            file_types[parent_name]
+            if "." not in written and parent_name in file_types
+            else index.type_path(file_path, written)
+            for written in self._apex_written_parents(file_path, rel)
+        } - {None}
+        return found.pop() if len(found) == 1 else None
+
+    def _java_parent(self, file_path: str, rel: HeritageRelation, package: str) -> str | None:
+        """A Java parent written with its package is that type of the repository, or none:
+        never a type of its simple name, which may be the child."""
+        index = self._jvm_index
+        # A file that declares the child's name twice cannot tell which one the
+        # relation belongs to, and a member type's parent would go to the other.
+        if index is None or rel.child_name in self._file_ambiguous_types.get(file_path, ()):
+            return None
+        path = dotted_type_segments(rel.written[len(package) + 1 :])
+        return index.type_id_in_package(package, *path)
+
+    def _parent_by_name(
+        self, file_path: str, rel: HeritageRelation, child_id: str
+    ) -> tuple[str | None, float]:
+        """The type *rel*'s parent name reaches, and the confidence of the tier that found it."""
+        parent_name = rel.parent_name
+        # Imported inside functions only: a guess where no such function is around.
+        local = self._import_maps.local_binding(file_path, parent_name, rel.line)
+
+        # Tier 1: same-file, unless the function around the child imports the name.
+        own = self._file_types.get(file_path, {}).get(parent_name)
+        if own is not None and (local is None or local[1]):
+            return own, 0.95
 
         # Tier 2a: specific imported name. One only another function imports
         # binds nothing here, so that import is read as a guess.
-        local = self._import_maps.local_binding(file_path, parent_name, rel.line)
         source_file = self._import_maps.source_at(file_path, parent_name, rel.line)
-        if source_file is not None:
-            source_types = self._file_types.get(source_file, {})
-            if parent_name in source_types:
-                return ResolvedHeritage(
-                    child_id=child_id,
-                    parent_id=source_types[parent_name],
-                    edge_type=edge_type,
-                    confidence=0.50 if local is not None and local[1] else 0.90,
-                    line=rel.line,
-                )
+        imported = self._file_types.get(source_file or "", {}).get(parent_name)
+        if imported is not None:
+            return imported, 0.50 if local is not None and local[1] else 0.90
 
         # Tier 2b: all imported files (pre-merged lookup)
-        merged_types = self._merged_types_for(file_path)
-        if parent_name in merged_types:
-            return ResolvedHeritage(
-                child_id=child_id,
-                parent_id=merged_types[parent_name],
-                edge_type=edge_type,
-                confidence=0.85,
-                line=rel.line,
-            )
+        merged = self._merged_types_for(file_path).get(parent_name)
+        if merged is not None:
+            return merged, 0.85
 
         # Tier 3: global unique match — only within the same language
         candidates = self._global_types.get(parent_name, [])
-        if len(candidates) == 1:
-            caller_lang = symbol_id_language(self._parsed_files, child_id)
-            callee_lang = symbol_id_language(self._parsed_files, candidates[0])
-            if caller_lang and callee_lang and caller_lang != callee_lang:
-                return None  # reject cross-language Tier 3 match
-            return ResolvedHeritage(
-                child_id=child_id,
-                parent_id=candidates[0],
-                edge_type=edge_type,
-                confidence=0.50,
-                line=rel.line,
-            )
+        if len(candidates) != 1:
+            return None, 0.0
+        caller_lang = symbol_id_language(self._parsed_files, child_id)
+        callee_lang = symbol_id_language(self._parsed_files, candidates[0])
+        if caller_lang and callee_lang and caller_lang != callee_lang:
+            return None, 0.0  # reject cross-language Tier 3 match
+        return candidates[0], 0.50
 
-        return None
+    def _is_java(self, file_path: str) -> bool:
+        parsed = self._parsed_files.get(file_path)
+        return parsed is not None and parsed.file_info.language == "java"
+
+    def _local_type_at(self, file_path: str, rel: HeritageRelation) -> Symbol | None:
+        """The local class *rel* is written on: the innermost of its name at that line."""
+        local = self._local_types.get(file_path)
+        held = local.named.get(rel.child_name, ()) if local is not None else ()
+        first = bisect_right(held, rel.line, key=lambda sym: sym.start_line)
+        return next((s for s in reversed(held[:first]) if rel.line <= s.end_line), None)
+
+    def _local_parent(
+        self, file_path: str, rel: HeritageRelation, child: Symbol
+    ) -> tuple[bool, str | None]:
+        """What the functions around *child* bind *rel*'s parent name to, as ``(settled, id)``.
+
+        A local class, innermost first. A parameter settles it too, as a class nobody read.
+        """
+        if "." in rel.written:
+            return False, None  # a member of something else
+        local = self._local_types[file_path]
+        owner = around = child.parent_name or ""
+        while owner:
+            # Only the scope the class stands in may be a class: the names of one
+            # further out are not seen from inside its methods.
+            if owner == around or owner not in local.owners:
+                found = local.scoped.get((owner, rel.parent_name))
+                if found is not None and found != child.id:
+                    return True, found
+            if rel.parent_name in local.parameters.get(owner, ()):
+                return True, None
+            owner = outer_scope(owner)
+        return False, None
 
     def _is_apex(self, file_path: str) -> bool:
         parsed = self._parsed_files.get(file_path)

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from .data import DataExtractor, normalize_table_name
 from .grpc import GrpcExtractor
-from .http import HttpExtractor, normalize_http_path
+from .http import HttpExtractor, HttpRouteExtractor, normalize_http_path
 from .masstransit import MassTransitExtractor, build_message_type_index
 from .openapi import OpenApiExtractor, merge_openapi_providers
 from .service_boundary import (
@@ -20,6 +20,7 @@ __all__ = [
     "DataExtractor",
     "GrpcExtractor",
     "HttpExtractor",
+    "HttpRouteExtractor",
     "MassTransitExtractor",
     "OpenApiExtractor",
     "ServiceBoundary",

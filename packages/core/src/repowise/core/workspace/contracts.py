@@ -929,14 +929,19 @@ class _RepoExtraction:
     message_types: MessageTypeIndex
     boundaries_by_repo: dict[str, list[ServiceBoundary]] | None
     workspace_index: WorkspaceIndex | None
+    # The caller keeps the HTTP routes alone: no client call is read or counted.
+    routes_only: bool = False
+    # Every file an index of the repo just walked, with its bytes: read instead of a walk.
+    held: Mapping[str, bytes | None] | None = None
 
 
-def _enabled_extractors(contract_config: Any) -> list[Any]:
+def _enabled_extractors(contract_config: Any, routes_only: bool = False) -> list[Any]:
     """The extractors the contract config turns on, in run order."""
     from .extractors import (
         DataExtractor,
         GrpcExtractor,
         HttpExtractor,
+        HttpRouteExtractor,
         MassTransitExtractor,
         OpenApiExtractor,
         SocketExtractor,
@@ -945,7 +950,7 @@ def _enabled_extractors(contract_config: Any) -> list[Any]:
 
     extractors: list[Any] = []
     if contract_config.detect_http:
-        extractors.append(HttpExtractor())
+        extractors.append(HttpRouteExtractor() if routes_only else HttpExtractor())
         extractors.append(OpenApiExtractor())
     if contract_config.detect_grpc:
         extractors.append(GrpcExtractor())
@@ -1047,7 +1052,7 @@ async def _extract_one_repo(
     travel with the contracts.
     """
     from .extractors import assign_service, detect_service_boundaries, merge_openapi_providers
-    from .extractors.base import iter_source_files
+    from .extractors.base import held_source_files, iter_source_files
     from .unmounted_routes import UNMOUNTED_PROVIDERS_STAT, drop_unmounted_providers
 
     code_surface = extraction.code_surface
@@ -1058,7 +1063,7 @@ async def _extract_one_repo(
     else:
         boundaries = await asyncio.to_thread(detect_service_boundaries, repo_path)
 
-    extractors = _enabled_extractors(extraction.contract_config)
+    extractors = _enabled_extractors(extraction.contract_config, extraction.routes_only)
     code_rows = code_surface.for_repo(alias)
     if not extractors and not code_rows:
         return contracts, dict(code_surface.stats.get(alias, {}))
@@ -1068,8 +1073,13 @@ async def _extract_one_repo(
     for extractor in extractors:
         wanted |= extractor.source_extensions()
     exclude = extraction.exclude
+    held = extraction.held
     files = await asyncio.to_thread(
-        lambda: list(iter_source_files(repo_path, wanted, exclude, sql_contracts=True))
+        lambda: list(
+            iter_source_files(repo_path, wanted, exclude, sql_contracts=True)
+            if held is None
+            else held_source_files(repo_path, held, wanted, exclude)
+        )
     )
 
     # The symbols ingestion persisted for this repo; None leaves the regex
@@ -1120,11 +1130,12 @@ async def _extract_one_repo(
     stats.update(attach_signature_schemas(contracts, repo_index))
 
     # The calls no dialect read, the miss half of any coverage figure.
-    stats.update(
-        await asyncio.to_thread(
-            _probe_misses, files, read, extraction.contract_config.detect_topics
+    if not extraction.routes_only:
+        stats.update(
+            await asyncio.to_thread(
+                _probe_misses, files, read, extraction.contract_config.detect_topics
+            )
         )
-    )
 
     unresolved = stats.get("http_consumer_unresolved", 0)
     if unresolved:

@@ -53,6 +53,9 @@ _DEF_RE = re.compile(
     rf"|\b(?:const|let|var)\s+(?P<v>{_NAME})\s*(?::[^=;\n]+)?=\s*(?:async\s+)?"
     rf"(?:function\b\s*\*?\s*(?:{_NAME})?\s*)?{GENERIC_ARGS}\("
 )
+# A name that may be called, and what stands between it and its arguments.
+_CALLEE_RE = re.compile(rf"(?<![\w$.])({_NAME})\s*(?=[<(])")
+_OPEN_CALL_RE = re.compile(rf"{GENERIC_ARGS}\(")
 _LITERAL = r"`[^`]*`|'[^'\n]*'|\"[^\"\n]*\""
 _LITERAL_RE = re.compile(rf"(?:{_LITERAL})")
 _ARROW_ARG_RE = re.compile(
@@ -118,22 +121,27 @@ def factory_mounts(ctx: ScanContext) -> dict[str, str]:
     names = _bound_names(content)
     if not names:
         return {}
-    alt = "|".join(sorted((re.escape(n) for n in names), key=len, reverse=True))
-    call = re.compile(rf"(?<![\w$.])({alt})\s*{GENERIC_ARGS}\(")
     out: dict[str, str] = {}
-    for m in call.finditer(content):
+    for m in _CALLEE_RE.finditer(content):
+        if m.group(1) not in names:
+            continue
+        opened = _OPEN_CALL_RE.match(content, m.end())
+        if opened is None:
+            continue
         if re.search(r"\bfunction\s*\*?\s*$", content[max(0, m.start() - 12) : m.start()]):
             continue
-        paren = m.end() - 1
+        paren = opened.end() - 1
         close = match_paren(content, paren)
         if close < 0 or _body(content, close) is not None:
             continue  # a definition or a method signature, not a call
-        if ctx.in_comment(m.start()):
-            continue
-        for i, arg in enumerate(call_arguments(content, paren, close) or []):
-            value = _base_value(arg)
-            if value is not None:
-                out[f"{_KEY}{m.group(1)}:{i}:{value}"] = ""
+        found = {
+            f"{_KEY}{m.group(1)}:{i}:{value}": ""
+            for i, arg in enumerate(call_arguments(content, paren, close) or [])
+            if (value := _base_value(arg)) is not None
+        }
+        # Asked last: the first question masks the whole file.
+        if found and not ctx.in_comment(m.start()):
+            out |= found
     return out
 
 
