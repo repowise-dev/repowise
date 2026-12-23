@@ -148,19 +148,24 @@ class Caller(Evaluator):
         """What a call of *name* without a receiver may run."""
         receivers = env.at.receivers
         values = [r for r in receivers if r is not None and r[0] != "o"]
+        extending: list[list[Hit]] = []
         for r in receivers:
             if r is None:
                 continue
+            hits = self.statics(r, name)[0] if r[0] == "o" else self.index.members(r, name).hits
+            extending.append([h for h in hits if h.member.decl.receiver is not None])
             if r[0] == "o":
                 hits, types = self.statics(r, name)
                 yield self._scoped(hits, env)
                 for info in types:
                     yield from self.constructed(info, env)
             else:
-                yield self._scoped(self.index.members(r, name).hits, env)
+                yield self._scoped(hits, env)
         # Any extension may be written for a receiver nobody could type.
         untyped = [None] * (None in receivers)
-        yield from self._member_extensions(name, values + untyped, env)
+        for hits in filter(None, extending):
+            for r in values + untyped:
+                yield self._extending(hits, r, env)
         levels = self.kt.names.levels(name, env.at, self.index)
         # What a receiver in scope is given comes before a function without one.
         for r in values:
@@ -174,6 +179,8 @@ class Caller(Evaluator):
     def _made(self, level: Level, env: Env) -> Iterator[Scoped]:
         """The functions without a receiver and the constructors of one *level*."""
         scoped = self._scoped([Hit(m, {}, 0) for m in level.members], env)
+        if level.unread:
+            scoped = scoped._replace(values=(*scoped.values, Held(None)))
         further: list[Scoped] = []
         targets = list(scoped.targets)
         for info in level.types:
@@ -203,14 +210,8 @@ class Caller(Evaluator):
             )
         for level in self.kt.names.levels(name, env.at, self.index):
             scoped = self._extending([Hit(m, {}, 0) for m in level.members], t, env)
-            yield scoped._replace(outside=level.outside)
-
-    def _member_extensions(self, name: str, values: list[Any], env: Env) -> Iterator[Scoped]:
-        for holder in values:
-            hits = self.index.members(holder, name).hits if holder is not None else ()
-            if any(h.member.decl.receiver is not None for h in hits):
-                for r in values:
-                    yield self._extending(hits, r, env)
+            unread = (Held(None),) if level.unread else ()
+            yield scoped._replace(values=unread, outside=level.outside)
 
     def _scoped(self, hits: Iterable[Hit], env: Env) -> Scoped:
         """The functions of *hits* that extend nothing, and what its properties hold."""
@@ -509,7 +510,7 @@ class Caller(Evaluator):
             if t is not None:
                 return True, t
         if level.outside is None:
-            return False, None
+            return level.unread, None
         return True, TypeName(("x", level.outside, ())) if name[:1].isupper() else None
 
     def _type_name(self, types: Sequence[TypeInfo]) -> Value:

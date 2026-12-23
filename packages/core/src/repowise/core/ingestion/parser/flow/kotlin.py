@@ -260,10 +260,13 @@ class KotlinFile:
         for part in specifiers.children if specifiers is not None else ():
             if part.type != "delegation_specifier" or not part.children:
                 continue
-            base = next(c for c in part.children if c.is_named)
+            base = next((c for c in part.children if c.is_named), None)
+            if base is None:
+                continue
             if base.type == "constructor_invocation":
-                made.append((child(base, *_TYPE_FORMS), child(base, "value_arguments")))
-                base = made[-1][0]
+                args, base = child(base, "value_arguments"), child(base, *_TYPE_FORMS)
+                if base is not None:
+                    made.append((base, args))
             elif base.type == "explicit_delegation":
                 delegates += [c for c in named(base) if c.type not in _TYPE_FORMS]
                 base = child(base, *_TYPE_FORMS)
@@ -273,9 +276,9 @@ class KotlinFile:
         held.decl = held.decl._replace(bases=tuple(bases))
 
         def body(reader: KotlinBody) -> Expr:
-            read = list(self._defaults(written, reader))
+            read = list(self.defaults(written, reader))
             for base, args in made:
-                name = [c for c in base.children if c.type == "identifier"][-1]
+                name = next((c for c in reversed(base.children) if c.type == "identifier"), base)
                 site = reader.site(name, text(name), None, len(named(args)) if args else 0)
                 read.append(("super", type_ref(base), reader.arguments(args, ""), site))
             read += [reader.read(c) for c in (*delegates, *statements)]
@@ -407,7 +410,7 @@ class KotlinFile:
 
         def body(reader: KotlinBody) -> Expr:
             nonlocal member
-            defaults = self._defaults(written, reader)
+            defaults = self.defaults(written, reader)
             read = reader.body(block)
             if member.ret is None:
                 member = member._replace(value=read)
@@ -417,7 +420,7 @@ class KotlinFile:
         self._place(held, member, root, reader)
 
     @staticmethod
-    def _defaults(written: Any, reader: KotlinBody) -> tuple[Expr, ...]:
+    def defaults(written: Any, reader: KotlinBody) -> tuple[Expr, ...]:
         """The defaults of parameters, each as a name that holds its value."""
         read: list[Expr] = []
         last: TRef = None
@@ -440,7 +443,7 @@ class KotlinFile:
         called = held.decl.name.partition("<")[0]
 
         def body(reader: KotlinBody) -> Expr:
-            read = list(self._defaults(written, reader))
+            read = list(self.defaults(written, reader))
             if chained is not None:
                 at = chained.children[0]
                 args = child(chained, "value_arguments")

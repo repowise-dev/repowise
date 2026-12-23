@@ -348,3 +348,84 @@ def test_a_constructor_of_a_class_named_in_backticks_has_its_symbol() -> None:
         "fun f() {\n    «1»`-Reader`(1)\n}\n"
     )
     assert "Reader" in found["1"]
+
+
+def test_an_extension_in_a_companion_is_found_for_a_receiver_in_scope() -> None:
+    found = _one(
+        "fun helper() {}\nclass A {\n    companion object {\n        fun String.trim() {}\n"
+        "        fun List<Int>.helper() {}\n    }\n    fun String.go() {\n        «1»trim()\n    }\n"
+        "    fun f(s: List<Int>) {\n        with(s) {\n            «2»helper()\n        }\n    }\n}\n"
+    )
+    assert found == {"1": "A.trim", "2": "A.helper"}
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected"),
+    [
+        ("open class Base {\n    fun helper() {}\n}\nobject Foo : Base()", "Base.helper"),
+        (
+            "interface I {\n    fun helper() {}\n}\nclass Foo {\n    companion object : I\n}",
+            "I.helper",
+        ),
+        ("object Foo : Gone()", "?"),
+    ],
+)
+def test_an_imported_member_may_be_inherited(declared: str, expected: str) -> None:
+    files = {
+        "app/a.kt": f"package app\n{declared}\n",
+        "gone/b.kt": "package gone\nopen class Gone\n",
+        "other/m.kt": "package other\nimport app.Foo.helper\nfun f() {\n    «1»helper()\n}\n",
+    }
+    assert _ask(files)["1"].startswith(expected)
+
+
+_TESTED = """
+open class Base
+class Sub : Base() {
+    fun go() {}
+}
+class Other {
+    fun go() {}
+}
+fun Base.go() {}
+fun Any.with(b: Other.() -> Unit) {}
+fun use(b: (Other) -> Unit) {}
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("if (x is Sub) {\n        x.«1»go()\n    }", "Sub.go"),
+        ("if (x is Sub) {\n        use { x: Other -> x.«1»go() }\n    }", "Other.go"),
+        (
+            "x.let {\n        if (it is Sub) {\n            use { it.«1»go() }\n        }\n    }",
+            "Other.go",
+        ),
+        (
+            "if (x is Sub) {\n        for (x in others) {\n            x.«1»go()\n        }\n    }",
+            "Other.go",
+        ),
+        ("if (x is Sub) {\n        use { x: Other -> 1 }\n        x.«1»go()\n    }", "Sub.go"),
+        ("if (x !is Sub) return\n    if (c) {\n        x = o\n    }\n    x.«1»go()", "go"),
+        ("if (x !is Sub) return\n    x.«1»go()\n    x = o", "Sub.go"),
+    ],
+)
+def test_a_test_says_nothing_of_a_nearer_name_or_after_an_assignment(
+    body: str, expected: str
+) -> None:
+    text = f"{_TESTED}fun f(o: Base, others: List<Other>, c: Boolean) {{\n    var x = o\n    {body}\n}}\n"
+    assert _one(text) == {"1": expected}
+
+
+def test_this_in_a_lambda_with_a_receiver_is_that_receiver() -> None:
+    text = (
+        f"{_TESTED}fun Base.f() {{\n    if (this is Sub) {{\n        this.«1»go()\n"
+        "        with { this.«2»go() }\n    }\n}\n"
+    )
+    assert _one(text) == {"1": "Sub.go", "2": "Other.go"}
+
+
+def test_the_defaults_of_a_local_function_are_read() -> None:
+    text = "fun one() = 1\nfun f() {\n    fun local(p: Int = «1»one()) {}\n    local()\n}\n"
+    assert _one(text) == {"1": "one"}

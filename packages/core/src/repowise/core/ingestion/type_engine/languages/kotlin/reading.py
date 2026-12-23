@@ -110,16 +110,15 @@ class KotlinReader(Caller):
 
     def _read_name(self, expr: Any, env: Any, _wanted: Type) -> Value:
         name = expr[1]
-        if name in self._narrowed:
-            found, value = env.find(_NARROWED + name)
-            if found:
-                return value
+        found, value = self._tested(name, env)
+        if found:
+            return value
         found, value = env.find(name)
         return value if found else self.found_name(name, env)
 
     def _read_member(self, expr: Any, env: Any, _wanted: Type) -> Value:
-        if self._narrowed and (key := _path(expr)) in self._narrowed:
-            found, value = env.find(_NARROWED + str(key))
+        if self._narrowed:
+            found, value = self._tested(_path(expr), env)
             if found:
                 return value
         held, name = self.read(expr[1], env), expr[2]
@@ -148,10 +147,6 @@ class KotlinReader(Caller):
     def _read_this(self, expr: Any, env: Any, _wanted: Type) -> Value:
         label = expr[1]
         if label is None:
-            if "this" in self._narrowed:
-                found, value = env.find(_NARROWED + "this")
-                if found:
-                    return value
             return next((r for r in env.at.receivers if r is None or r[0] != "o"), None)
         at: Env | None = env
         while at is not None:
@@ -277,15 +272,39 @@ class KotlinReader(Caller):
         if key == "this":
             env.at = replace(env.at, receivers=(t, *env.at.receivers))
 
+    def _tested(self, key: str | None, env: Env) -> tuple[bool, Value]:
+        """What a test said of *key*, unless something nearer has its first name."""
+        if key not in self._narrowed:
+            return False, None
+        root = str(key).partition(".")[0]
+        at: Env | None = env
+        while at is not None:
+            if _NARROWED + str(key) in at.names:
+                return True, at.names[_NARROWED + str(key)]
+            if root in at.names or self._gives(at, root):
+                break
+            at = at.up
+        return False, None
+
+    def _gives(self, env: Env, name: str) -> bool:
+        """Whether *env* is a lambda with a receiver of its own that has the *name*."""
+        if env.up is None or env.at.receivers is env.up.at.receivers:
+            return False
+        r = env.at.receivers[0]
+        if name == "this":
+            return True
+        return r is not None and r[0] != "o" and bool(self.index.members(r, name).hits)
+
     def _widen(self, names: Iterable[str], env: Env) -> None:
-        """Forget what a test said of *names*, which are assigned to."""
+        """Forget what a test said of *names*, which are assigned to: here, and after the
+        blocks around that did not declare them."""
         for name in names:
-            if name in self._narrowed:
-                found, value = env.find(name)
-                if found:
-                    env.names[_NARROWED + name] = value
-                else:
-                    self._narrowed.discard(name)
+            stale = [k for k in self._narrowed if k == name or k.startswith(f"{name}.")]
+            at: Env | None = env if stale else None
+            while at is not None:
+                for key in stale:
+                    at.names.pop(_NARROWED + key, None)
+                at = at.up if name not in at.names else None
 
     def _read_if(self, expr: Any, env: Any, wanted: Type) -> Value:
         _, test, then, otherwise = expr
@@ -347,9 +366,7 @@ class KotlinReader(Caller):
         _, name, written, value = expr
         declared = self.index.resolve(written, env.at)
         t = self.given(value, env, declared) if value is not None else None
-        if name in self._narrowed:
-            env.names.pop(_NARROWED + name, None)
-            self._narrowed.discard(name)
+        env.names.pop(_NARROWED + name, None)
         env.names[name] = declared if written is not None else None if t == NULL else t
         return UNIT
 
@@ -657,7 +674,7 @@ class KotlinReader(Caller):
             scopes = self._but_itself(scopes)
         done, t = self.run(scopes, site, args, given, env, wanted, strict=unread)
         if done:
-            if name in _CHECKS and written:
+            if name in _CHECKS and written and not self.answers.get(site, OUTSIDE).symbols:
                 self._hold(written[0][2], True, env)
             return t
         self.settle(args)
@@ -844,7 +861,7 @@ class KotlinReader(Caller):
             for r in values
         ]
         for level in self.kt.names.levels(name, env.at, self.index):
-            if level.outside is not None:
+            if level.outside is not None or level.unread:
                 break
             scope = self._extending([Hit(m, {}, 0) for m in level.members], None, env)
             scopes.append(scope if level.explicit else self._of_unread(scope))

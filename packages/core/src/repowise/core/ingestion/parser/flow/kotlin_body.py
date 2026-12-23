@@ -666,10 +666,11 @@ class KotlinBody:
 
     def _function_declaration(self, node: Any) -> Expr:
         member = self.file.function(node)
+        defaults = self.file.defaults(child(node, "function_value_parameters"), self)
         body = self.body(child(node, "function_body"))
         if member.ret is None:
             member = member._replace(value=body)
-        return ("localfn", plain(member), body)
+        return ("localfn", plain(member), ("block", (*defaults, body)) if defaults else body)
 
     def _class_declaration(self, node: Any) -> Expr:
         return self.file.local_type(node, simple(child(node, "identifier")), self)

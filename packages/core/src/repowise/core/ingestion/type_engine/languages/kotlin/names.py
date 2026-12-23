@@ -37,6 +37,8 @@ class Level(NamedTuple):
     outside: str | None = None
     #: Whether the name itself is imported.
     explicit: bool = False
+    #: Whether an import names it in a type of the repo that does not show it.
+    unread: bool = False
 
 
 def full_name(info: TypeInfo) -> str:
@@ -134,8 +136,10 @@ class Names:
         imports = [m.decl.value[1] for m in index.exported(path, name) if m.decl.value]
         if imports:
             held = [it for full in imports for it in self.named(full, path, index)]
-            outside = next((f for f in imports if not self.named(f, path, index)), None)
-            yield _level(held, outside=outside, explicit=True)
+            missing = [f for f in imports if not self.named(f, path, index)]
+            unread = any(self._may_have(f.rpartition(".")[0], path, index) for f in missing)
+            outside = missing[0] if missing and not unread else None
+            yield _level(held, outside=outside, explicit=True)._replace(unread=unread)
         declared = self.declared(name, index)
         near = self._seen(declared.get(space, ()), path, index, imported=False)
         if not space:
@@ -226,6 +230,16 @@ class Names:
 
         return list(index.answer(("kt named", path, full), compute, ()))
 
+    def _may_have(self, full: str, path: str, index: Index) -> bool:
+        """Whether *full* is a type of the repo that may have more than was read of it."""
+        if full.rpartition(".")[2][:1].islower():
+            return False
+        for info in self.named(full, path, index) if full else ():
+            if isinstance(info, TypeInfo) and not info.library:
+                chain = index.ancestors(index.instance(info))
+                return chain.unknown or not chain.unseen
+        return False
+
     def _inside(self, space: str, name: str, path: str, index: Index) -> list[Any]:
         """The *name* of the type or the object with the full name *space*."""
         if not space or space == name or space.rpartition(".")[2][:1].islower():
@@ -236,13 +250,12 @@ class Names:
                 continue
             index.log.ask(("type", name))
             held += nested(around, name)
-            members = index.own(around, name)
             if around.kind in ("object", "companion"):
-                held += members
+                held += _all_members(around, name, index)
             else:
-                held += [m for m in members if m.static is not False]
+                held += [m for m in index.own(around, name) if m.static is not False]
                 for companion in companions(around):
-                    held += index.own(companion, name)
+                    held += _all_members(companion, name, index)
         return held
 
     # -- Types -------------------------------------------------------------
@@ -261,7 +274,7 @@ class Names:
         for level in self.levels(name, at, index):
             if len(level.types) == 1:
                 return self.expanded(level.types[0], targs, index)
-            if level.types:
+            if level.types or level.unread:
                 return None
             if level.outside is not None:
                 return ("x", level.outside, targs)
@@ -361,6 +374,11 @@ def nested(info: TypeInfo, name: str) -> list[TypeInfo]:
 
 def companions(info: TypeInfo) -> list[TypeInfo]:
     return [t for t in info.nested.values() if t.kind == "companion"] if info.nested else []
+
+
+def _all_members(info: TypeInfo, name: str, index: Index) -> list[MemberInfo]:
+    """The members *name* of the object *info*, those it inherits included."""
+    return [hit.member for hit in index.members(index.instance(info), name).hits]
 
 
 def _level(held: Iterable[Any], outside: str | None = None, explicit: bool = False) -> Level:
