@@ -822,12 +822,13 @@ def link_contracts(
     contracts: list[Contract],
     service_bases: dict[str, str],
     names: ServiceNameMap,
-    repo_paths: Mapping[str, Path] | None = None,
+    repo_paths: Mapping[str, Path],
 ) -> MatchState:
     """Resolve each consumer's target service or third-party host, then match.
 
     Shared by the workspace run and the single-repo run, so both link alike.
-    *repo_paths* lets matching read the few files it has to compare.
+    *repo_paths* (each repo's checkout) lets matching read the few files it has to
+    compare; without one, the links of its files stay as their paths say.
     """
     from .matching import annotate_consumer_targets, run_matching
     from .matching.base_paths import apply_base_paths

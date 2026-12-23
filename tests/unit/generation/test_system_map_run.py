@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from types import SimpleNamespace
 
 import networkx as nx
+import pytest
 
 from repowise.core.generation.page_generator.system_map import build_run_system_map
+from repowise.core.workspace.repo_contracts import (
+    repo_contracts_path,
+    run_repo_contract_extraction,
+)
 
 
 def _run(files: dict[str, str], edges: list[tuple[str, str]], entry_points: list[str]):
@@ -76,7 +83,9 @@ def test_a_repository_of_shipped_code_draws_every_part():
     assert {"cli", "core", "api"} <= paths
 
 
-def test_a_loopback_call_draws_no_arrow_to_copies_of_a_route_file(tmp_path):
+@pytest.mark.parametrize("marker", [None, "Dockerfile"], ids=["copies", "two services"])
+def test_a_loopback_call_links_as_in_the_stored_contracts(tmp_path, marker):
+    """Copies of one route file get no arrow, equal files of two services both do."""
     route = "from fastapi import FastAPI\napp = FastAPI()\n\n@app.get('/hook')\ndef hook(): ...\n"
     files = {
         **_SHIPPED,
@@ -84,15 +93,19 @@ def test_a_loopback_call_draws_no_arrow_to_copies_of_a_route_file(tmp_path):
         "api/agent/app.py": route,
         "api/agent-sdk/app.py": route,
     }
+    on_disk = {**files, **{f"{d}/pyproject.toml": "" for d in ("cli", "core", "api")}}
+    if marker:
+        on_disk |= {f"api/{d}/{marker}": "FROM python\n" for d in ("agent", "agent-sdk")}
+    for path, text in on_disk.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
 
-    def called() -> set[str]:
-        for path, text in files.items():
-            (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-            (tmp_path / path).write_text(text, encoding="utf-8")
-        run = _run(files, _SHIPPED_EDGES, ["cli/tool/main.py"])
-        run.repo_path = str(tmp_path)
-        return {e.target for e in build_run_system_map(run).edges if e.source == "n_cli"}
+    asyncio.run(run_repo_contract_extraction(tmp_path))
+    stored = json.loads(repo_contracts_path(tmp_path).read_text(encoding="utf-8"))
+    linked = {link["provider_file"] for link in stored["contract_links"]}
+    run = _run(files, _SHIPPED_EDGES, ["cli/tool/main.py"])
+    run.repo_path = str(tmp_path)
+    drawn = {e.target for e in build_run_system_map(run).edges if e.source == "n_cli"}
 
-    assert called() == {"n_core"}
-    files["api/agent/app.py"] += "# runs\n"
-    assert called() == {"n_core", "n_api_agent", "n_api_agent_sdk"}
+    assert linked == ({"api/agent/app.py", "api/agent-sdk/app.py"} if marker else set())
+    assert drawn == {"n_core"} | ({"n_api_agent", "n_api_agent_sdk"} if marker else set())

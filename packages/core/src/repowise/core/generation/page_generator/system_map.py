@@ -116,7 +116,11 @@ def _http_links(
     run: Any, files: dict[str, str], manifests: set[str]
 ) -> tuple[list[tuple[str, str]], set[str]]:
     """``(calling file, route file)`` pairs between containers, and the route files."""
-    from repowise.core.workspace.extractors import HttpExtractor
+    from repowise.core.workspace.extractors import (
+        HttpExtractor,
+        assign_service,
+        detect_service_boundaries,
+    )
     from repowise.core.workspace.matching import match_contracts
 
     owner, _ = assign_containers(manifests, files)
@@ -133,9 +137,19 @@ def _http_links(
         # The map loses its runtime arrows, not its structure.
         log.warning("system_map.http_extraction_failed", error=str(exc))
         return [], set()
-    # One service per container, so a call between containers counts as a link.
-    scoped = [replace(c, service=owner.get(c.file_path)) for c in contracts]
+    boundaries = detect_service_boundaries(root) if run.repo_path else []
+
+    def service(path: str) -> str | None:
+        """The container, or the service inside it: the same split the stored links use."""
+        return max(owner.get(path), assign_service(path, boundaries), key=lambda s: len(s or ""))
+
+    # Containers are services too, so a call between two of them counts as a link.
+    scoped = [replace(c, service=service(c.file_path)) for c in contracts]
     matched = match_contracts(scoped, {c.repo: root for c in scoped})
-    links = {(link.consumer_file, link.provider_file) for link in matched}
+    links = {
+        (link.consumer_file, link.provider_file)
+        for link in matched
+        if owner.get(link.consumer_file) != owner.get(link.provider_file)
+    }
     routes = {c.file_path for c in contracts if c.role == "provider" and c.contract_type == "http"}
     return sorted(links), routes
