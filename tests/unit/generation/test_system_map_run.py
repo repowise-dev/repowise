@@ -74,3 +74,25 @@ def test_tooling_and_generated_files_are_not_boxes():
 def test_a_repository_of_shipped_code_draws_every_part():
     paths = _paths(dict(_SHIPPED), _SHIPPED_EDGES, ["cli/tool/main.py"])
     assert {"cli", "core", "api"} <= paths
+
+
+def test_a_loopback_call_draws_no_arrow_to_copies_of_a_route_file(tmp_path):
+    route = "from fastapi import FastAPI\napp = FastAPI()\n\n@app.get('/hook')\ndef hook(): ...\n"
+    files = {
+        **_SHIPPED,
+        "cli/tool/main.py": "import requests\nrequests.get('http://localhost:8000/hook')\n",
+        "api/agent/app.py": route,
+        "api/agent-sdk/app.py": route,
+    }
+
+    def called() -> set[str]:
+        for path, text in files.items():
+            (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / path).write_text(text, encoding="utf-8")
+        run = _run(files, _SHIPPED_EDGES, ["cli/tool/main.py"])
+        run.repo_path = str(tmp_path)
+        return {e.target for e in build_run_system_map(run).edges if e.source == "n_cli"}
+
+    assert called() == {"n_core"}
+    files["api/agent/app.py"] += "# runs\n"
+    assert called() == {"n_core", "n_api_agent", "n_api_agent_sdk"}

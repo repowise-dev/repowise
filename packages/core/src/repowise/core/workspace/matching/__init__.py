@@ -163,9 +163,11 @@ def run_matching(
     return state
 
 
-def match_contracts(contracts: list[Contract]) -> list[ContractLink]:
+def match_contracts(
+    contracts: list[Contract], repo_paths: Mapping[str, Path] | None = None
+) -> list[ContractLink]:
     """The route-level links :func:`run_matching` makes."""
-    return run_matching(contracts).links
+    return run_matching(contracts, repo_paths=repo_paths).links
 
 
 __all__ = [

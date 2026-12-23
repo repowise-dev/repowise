@@ -126,14 +126,16 @@ def _http_links(
         for path in files
         if path in run.source_map and (suffix := Path(path).suffix) in suffixes
     ]
+    root = Path(run.repo_path or ".")
     try:
-        contracts = HttpExtractor().extract(Path(run.repo_path or "."), files=sources)
+        contracts = HttpExtractor().extract(root, files=sources)
     except Exception as exc:
         # The map loses its runtime arrows, not its structure.
         log.warning("system_map.http_extraction_failed", error=str(exc))
         return [], set()
     # One service per container, so a call between containers counts as a link.
     scoped = [replace(c, service=owner.get(c.file_path)) for c in contracts]
-    links = {(link.consumer_file, link.provider_file) for link in match_contracts(scoped)}
+    matched = match_contracts(scoped, {c.repo: root for c in scoped})
+    links = {(link.consumer_file, link.provider_file) for link in matched}
     routes = {c.file_path for c in contracts if c.role == "provider" and c.contract_type == "http"}
     return sorted(links), routes
