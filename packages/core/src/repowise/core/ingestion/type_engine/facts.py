@@ -56,10 +56,14 @@ UNREAD: TRef = ("unread",)
 MAX_BODY_BYTES = 8 * 1024 * 1024
 
 
+#: The mode of a last parameter that takes the rest of the arguments one by one.
+REST = "rest"
+
+
 class Param(NamedTuple):
     name: str
     type: TRef = None
-    #: How it is passed, in the language's own word (``ref``, ``params``, ``this``).
+    #: :data:`REST`, or how it is passed in the language's own word (``ref``, ``this``).
     mode: str | None = None
     default: Expr = None
 
@@ -88,9 +92,11 @@ class Member(NamedTuple):
     line: int = 0
     #: Which of the file's bodies is this member's.
     body: int | None = None
-    #: The bodies that assign this field, for a language that types it from them.
-    writers: tuple[int, ...] = ()
     decorators: tuple[Expr, ...] = ()
+    #: What it holds or hands back, for a language that works it out.
+    value: Expr = None
+    #: The names of the signatures it implements (Python's ``@overload``), in order.
+    overloads: tuple[str, ...] = ()
 
 
 class TypeDecl(NamedTuple):
@@ -130,7 +136,7 @@ class Body(NamedTuple):
     sites: tuple[tuple[int, int], ...] = ()
 
 
-class FileFacts(NamedTuple):
+class FlowFacts(NamedTuple):
     header: Header
     bodies: tuple[Body, ...] = ()
 
@@ -143,7 +149,7 @@ def plain(value: Any) -> Any:
     return tuple([plain(v) if isinstance(v, tuple) else v for v in value])
 
 
-def pack(facts: FileFacts) -> bytes:
+def pack(facts: FlowFacts) -> bytes:
     """*facts* as bytes, the header readable without the bodies."""
     header = zlib.compress(pickle.dumps(plain(facts.header), 5), 1)
     raw = pickle.dumps(tuple(map(tuple, facts.bodies)), 5)

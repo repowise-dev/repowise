@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable
 from typing import NamedTuple
 
 from ..models import Symbol
-from .facts import UNREAD, Header, Member, Param, TypeDecl
+from .facts import REST, UNREAD, Header, Member, Param, TypeDecl
 
 #: The modifier of a type made here.
 NEIGHBOUR = "neighbour"
@@ -21,7 +21,7 @@ EITHER = "either"
 _TYPES = frozenset({"class", "struct", "interface", "enum", "trait"})
 _MEMBERS = {"method": "method", "function": "method", "property": "property", "variable": "field"}
 #: Takes any arguments.
-_ANY = (Param("arguments", None, "params"),)
+_ANY = (Param("arguments", None, REST),)
 
 
 class _Around(NamedTuple):
