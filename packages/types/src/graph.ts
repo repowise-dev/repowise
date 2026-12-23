@@ -324,8 +324,7 @@ export type ResolutionOrigin =
   | "return_type_global"
   | "self_inherited"
   | "enclosing_inherited"
-  | "type_engine"
-  | "pascal_property_accessor";
+  | "type_engine";
 
 /**
  * An origin as received, not as declared. An index outlives the bundle reading

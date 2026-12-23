@@ -177,8 +177,16 @@ def _maybe_called(
     """The symbols of *paths* that a call the graph could not settle may run."""
     found: dict[tuple[str, str, int | None], str] = {}
     for path in paths if open_calls is not None else ():
+        unread = path in open_calls.unread_files
         for symbol in graph.successors(path) if path in graph else ():
             node = graph.nodes[symbol]
+            if unread and "name" in node:
+                # Ceiling: the callers in its own file. One broken file says nothing of
+                # the names in all the others.
+                found[path, node["name"], node.get("start_line")] = (
+                    "The calls in its file could not all be read, so one of them may run it"
+                )
+                continue
             for call in open_calls.reaching(symbol) if "name" in node else ():
                 # Code inside the symbol goes with it.
                 if call.caller == symbol or call.caller.startswith(f"{symbol}::"):

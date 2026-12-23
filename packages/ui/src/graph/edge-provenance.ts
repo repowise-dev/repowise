@@ -183,11 +183,6 @@ const ORIGINS = {
     because: "the types of the receiver and the arguments leave this one member",
     tier: "scoped",
   },
-  pascal_property_accessor: {
-    label: "Property accessor",
-    because: "the property declares this accessor",
-    tier: "scoped",
-  },
 
   // --- name_match: no scope evidence, only a name -----------------------
   receiver_global: {

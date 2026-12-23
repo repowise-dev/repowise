@@ -570,7 +570,8 @@ record, which is not the same as having no open call.
 
 `OpenCalls(graph).reaching(symbol)` lists the open calls that could run a symbol. Dead
 code withholds `safe_to_delete` where there is one, and does not report a member that a
-refused overload may run. An open call is a reason to hold back, never proof of use.
+refused overload may run. It also withholds what a file declares whose own calls could
+not all be read, one that does not parse in full for example. An open call is a reason to hold back, never proof of use.
 
 It cannot speak for a call the source does not write by name (`getattr(x, name)`), for
 code the parser gives no call sites (macro bodies, templates), or for a default import

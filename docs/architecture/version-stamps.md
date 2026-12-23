@@ -105,6 +105,7 @@ instead and need no bump; the row says when they do not.
 | `_INDEX_VERSION` | `core/analysis/health/duplication/pair_index.py` | `duplication_pairs.pkl` is discarded and pairs are recomputed | The pair index changes shape or meaning |
 | `_CACHE_VERSION` | `core/ingestion/graph/_centrality_cache.py` | `centrality_cache.pkl` is discarded and centrality is rescored | The entry shape changes, or the scoring changes: the signature keys on graph structure only, so a warm cache would keep the old values |
 | `_CACHE_VERSION` | `core/pipeline/incremental/graph_seed.py` | `graph_seed_edges.pkl` is discarded | The seed snapshot changes shape |
+| `OPEN_CALLS_VERSION` | `core/ingestion/open_calls.py` | The open calls kept on a file's node count as unread until the graph is built again | What is recorded about a call without an answer changes |
 | `_WINDOW_CACHE_VERSION` | `core/ingestion/git_commit_index.py` | The commit window and deep-region caches are re-walked | The git log format or the record layout changes |
 | `_CACHE_VERSION` | `core/ingestion/git_indexer/fix_walk_cache.py` | `fix_walk_cache.json` is discarded | The cached fix walk changes shape |
 | `_CACHE_VERSION` | `core/ingestion/dynamic_hints/scan_cache.py` | `dynamic_hint_scans.json` is discarded and files are rescanned | The scan record changes shape |

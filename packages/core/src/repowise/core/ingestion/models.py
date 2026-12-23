@@ -672,7 +672,6 @@ ResolutionOrigin = Literal[
     # the language's overload rules leave this one member. Where they leave
     # several there is no edge, so no weaker form of it exists.
     "type_engine",
-    "pascal_property_accessor",  # 1.0 — a Pascal property runs the accessor it declares
 ]
 
 RESOLUTION_ORIGIN_VALUES: frozenset[str] = frozenset(get_args(ResolutionOrigin))
