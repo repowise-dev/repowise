@@ -10,10 +10,10 @@ from typing import Any
 
 import structlog
 
-from ..models import CallSite
+from ..models import UNPLACED, CallSite
 from ..resolved_call import ResolvedCall
 from .evaluate import Answer
-from .facts import Body, Header, unpack_bodies, unpack_header
+from .facts import Body, Header, SiteKey, unpack_bodies, unpack_header
 from .frontend import LIBRARY, FrontEnd
 from .index import Index, MemberInfo
 from .limits import make_room
@@ -53,14 +53,14 @@ class TypeEngine:
             ]
             for path, packed in self._packed.items()
         }
-        #: The answers of the file asked last, by the start byte of the called name.
-        self._held: tuple[str, dict[int, Answer]] = ("", {})
+        #: The answers of the file asked last, by the key of the called name.
+        self._held: tuple[str, dict[SiteKey, Answer]] = ("", {})
         #: How the calls asked for ended, for the build's timings.
         self.outcomes: Counter[str] = Counter()
         self.seconds = 0.0
 
     def edges(self, file_path: str, call: CallSite) -> tuple[ResolvedCall, ...]:
-        answer = self.answers(file_path).get(call.start_byte, _NOT_READ)
+        answer = self._answer(file_path, call)
         self.outcomes[answer.unknown or ("declared" if answer.symbols else "outside")] += 1
         return tuple(
             ResolvedCall(call.caller_symbol_id or "", symbol, 0.93, call.line, origin="type_engine")
@@ -68,15 +68,25 @@ class TypeEngine:
         )
 
     def refused(self, file_path: str, call: CallSite) -> tuple[str, ...]:
-        return self.answers(file_path).get(call.start_byte, _NOT_READ).candidates
+        return self._answer(file_path, call).candidates
 
     def undecided(self, file_path: str, call: CallSite) -> bool:
         """Whether *call* may run something of the repo: it was weighed between some of
         its symbols or never read, or it is not known and one of them has its name."""
-        answer = self.answers(file_path).get(call.start_byte, _NOT_READ)
+        answer = self._answer(file_path, call)
         if answer.candidates or answer.unknown in _UNDECIDED:
             return True
         return answer.unknown is not None and call.target_name in self._names
+
+    def outside(self, file_path: str, call: CallSite) -> tuple[str, ...]:
+        """The full names of what *call* runs outside the repo, none where that is not known."""
+        return self._answer(file_path, call).outside
+
+    def _answer(self, file_path: str, call: CallSite) -> Answer:
+        key: SiteKey = call.start_byte
+        if key == UNPLACED:
+            key = (call.caller_symbol_id or "", call.target_name)
+        return self.answers(file_path).get(key, _NOT_READ)
 
     @cached_property
     def _names(self) -> frozenset[str]:
@@ -87,7 +97,7 @@ class TypeEngine:
         """The declarations what was answered for the file rests on (:mod:`.stored_reads`)."""
         return self.reads.leaves(file_path)
 
-    def answers(self, file_path: str) -> dict[int, Answer]:
+    def answers(self, file_path: str) -> dict[SiteKey, Answer]:
         """What each called name of the file runs."""
         if self._held[0] != file_path:
             started = time.perf_counter()
@@ -95,7 +105,7 @@ class TypeEngine:
             self.seconds += time.perf_counter() - started
         return self._held[1]
 
-    def _read(self, path: str) -> dict[int, Answer]:
+    def _read(self, path: str) -> dict[SiteKey, Answer]:
         packed = self._packed.get(path)
         if packed is None:
             return {}
@@ -108,9 +118,9 @@ class TypeEngine:
         finally:
             self.reads.leave()
 
-    def _read_bodies(self, path: str, bodies: tuple[Body, ...]) -> dict[int, Answer]:
-        """What each called name in *bodies* runs, by its start byte."""
-        found: dict[int, Answer] = {}
+    def _read_bodies(self, path: str, bodies: tuple[Body, ...]) -> dict[SiteKey, Answer]:
+        """What each called name in *bodies* runs, by its key."""
+        found: dict[SiteKey, Answer] = {}
         for member in self._members[path]:
             body = bodies[member.decl.body or 0]
             try:

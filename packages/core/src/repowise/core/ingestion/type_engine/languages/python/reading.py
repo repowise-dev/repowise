@@ -6,6 +6,7 @@ statements: a definition is evaluated when a value needs it, once.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
@@ -15,6 +16,7 @@ from ...facts import Body, Expr
 from ...index import MemberInfo
 from ...types import NULL, Type, parameters_in, substitute
 from ...values import Hit, leaving
+from .modules import spellings
 from .operations import Argument, Operations, as_class, over
 from .program import Program, from_library, produced, rest_of
 from .values import MISSING, SOME_CLASS, builtin, known_union
@@ -73,7 +75,10 @@ class PythonReader(Definitions):
             return Answer(unknown="dynamic")
         if t in (NEVER, NULL) or (handed_in and not targets):
             return Answer(unknown="receiver")
-        return Answer(tuple(targets)) if targets else OUTSIDE
+        if targets:
+            return Answer(tuple(targets))
+        names = {_outside_names(arm) for arm in arms(t) if arm != NULL}
+        return Answer(outside=next(iter(names))) if len(names) == 1 else OUTSIDE
 
     def _is_callback(self, t: Any) -> bool:
         """Whether *t* is a value of a protocol that declares its own ``__call__``."""
@@ -494,6 +499,17 @@ _MAPPING = builtin("typing.Mapping")[1]
 
 def _symbol(id_: str | None) -> tuple[str, ...] | None:
     return (id_,) if id_ is not None else None
+
+
+def _outside_names(t: Any) -> tuple[str, ...]:
+    """``requests.get`` for that function, the module for what a bundled one declares."""
+    if t[0] == "x":
+        head, _, name = t[1].partition(".")
+        return tuple(f"{one}.{name}" for one in spellings(head))
+    named = _named(t)
+    if named is None or not from_library(named):
+        return ()
+    return spellings(re.split(r"::|\|", named[1:])[0])
 
 
 def _named(t: Type) -> str | None:

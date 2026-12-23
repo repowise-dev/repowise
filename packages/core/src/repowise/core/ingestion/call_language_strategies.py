@@ -55,6 +55,10 @@ class CallEngine(Protocol):
         of a certain choice or because the code is too large."""
         ...
 
+    def outside(self, file_path: str, call: CallSite) -> tuple[str, ...]:
+        """The full names of what *call* runs outside the repo, none where not known."""
+        ...
+
     def rests_on(self, file_path: str) -> frozenset[tuple[Any, ...]]:
         """The keys of the declarations what was answered for the file rests on."""
         ...

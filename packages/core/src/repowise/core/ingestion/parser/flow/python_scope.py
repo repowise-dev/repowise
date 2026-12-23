@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from ...type_engine.facts import Expr
+from ...type_engine.facts import Expr, SiteKey
 
 #: A value that needs more definitions than this is not kept for other files.
 _MAX_SLICE = 300
@@ -75,8 +75,9 @@ class Unit:
         #: How deep the expression being read is nested.
         self.depth = 0
         self.defs: list[Expr] = []
-        #: ``{start byte: (line, expression)}`` of each name called or handed over.
-        self.sites: dict[int, tuple[int, Expr]] = {}
+        #: ``{start byte: (line, expression)}`` of each name called or handed over, and
+        #: ``{(symbol id, name): ...}`` of each decorator on a symbol.
+        self.sites: dict[SiteKey, tuple[int, Expr]] = {}
         #: What ``name := value`` bound, in order.
         self.walruses: list[tuple[str, int]] = []
 

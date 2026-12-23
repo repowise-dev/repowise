@@ -17,6 +17,11 @@ _EXTERNAL = "external:"
 _SAME = {"typing_extensions": "typing", "collections.abc": "typing", "types": "typing"}
 
 
+def spellings(module: str) -> tuple[str, ...]:
+    """The modules that a bundled one stands for, itself first."""
+    return (module, *(name for name, same in _SAME.items() if same == module))
+
+
 class Modules:
     def __init__(
         self,

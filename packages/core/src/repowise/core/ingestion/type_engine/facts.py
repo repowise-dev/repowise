@@ -130,10 +130,15 @@ class Header(NamedTuple):
     members: tuple[Member, ...] = ()
 
 
+#: The start byte of the name at a site, or ``(symbol id, name)`` for a decorator of a
+#: symbol, whose place in the file nobody keeps.
+SiteKey = int | tuple[str, str]
+
+
 class Body(NamedTuple):
     root: Expr
-    #: ``(start byte, line)`` of the name at each site.
-    sites: tuple[tuple[int, int], ...] = ()
+    #: The key and the line of each site.
+    sites: tuple[tuple[SiteKey, int], ...] = ()
 
 
 class FileFacts(NamedTuple):

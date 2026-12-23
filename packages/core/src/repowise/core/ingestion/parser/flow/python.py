@@ -120,7 +120,7 @@ class _File:
     def _keep(self, unit: Unit) -> int:
         # Kept without a call too: whether a member has a body is seen by other files,
         # and whether it calls something is not theirs to see.
-        starts = sorted(unit.sites)
+        starts = sorted(unit.sites, key=lambda at: (isinstance(at, tuple), at))
         sites = tuple((start, unit.sites[start][0]) for start in starts)
         root = (tuple(unit.defs), tuple(unit.sites[start][1] for start in starts))
         self.bodies.append(Body(root, sites))
@@ -275,12 +275,25 @@ class DefinitionReader(BodyReader):
         symbol = self.file.ids.at(node, name) or self.file.ids.at(whole, name)
         if not kept:
             symbol = None
+        if symbol is not None:
+            for one, value in zip(written, decorators, strict=True):
+                self._decorator_site(symbol, one, value)
         if node.type == "class_definition":
             value = self._class(node, name, symbol, mods)
         else:
             value = self._function(node, name, symbol, mods)
         if not self.unreal or node.type == "class_definition":
             self.bind_name(name, ("decorated", value, decorators) if decorators else value)
+
+    def _decorator_site(self, symbol: str, node: Any, value: Expr) -> None:
+        """Keep what a decorator of *symbol* names, to be asked for by its name."""
+        callee = node.child_by_field_name("function") if node.type == "call" else node
+        name = callee.child_by_field_name("attribute") if callee.type == "attribute" else callee
+        if name.type != "identifier":
+            return
+        if node.type == "call":
+            value = self.unit.sites[name.start_byte][1]
+        self.unit.sites.setdefault((symbol, text(name)), (name.start_point[0] + 1, value))
 
     def _within(self, name: str) -> str:
         if not self.place:

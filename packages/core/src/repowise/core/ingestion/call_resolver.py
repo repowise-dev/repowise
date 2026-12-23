@@ -110,7 +110,6 @@ from .language_data import (
 from .languages.receiver_types import _is_java_array, external_type_name, holds_function
 from .models import (
     TS_JS_LANGUAGES,
-    UNPLACED,
     CallReceiver,
     CallSite,
     Import,
@@ -1255,8 +1254,7 @@ class CallResolver(
                 call = replace(call, caller_symbol_id=module_symbol_id(file_path))
 
             hits: tuple[ResolvedCall, ...]
-            # An engine answers by position, so a site without one is left to the tiers.
-            if engine is not None and call.start_byte != UNPLACED:
+            if engine is not None:
                 hits = tuple(
                     hit
                     for hit in engine.edges(file_path, call)
