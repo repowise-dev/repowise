@@ -38,6 +38,7 @@ from .c_name_uses import (
 )
 from .constants import (
     _DEFAULT_DYNAMIC_PATTERNS,
+    _OPEN_CALL_USE_LANGUAGES,
     _PREPROCESSED_LANGUAGES,
     never_flag_path,
 )
@@ -914,6 +915,9 @@ class DeadCodeAnalyzer:
 
     def _undecided_callers(self, node: str) -> set[str]:
         """The callers of a call left open between *node* and others: one of them runs."""
+        data = self.graph.nodes[node]
+        if data.get("language") in _OPEN_CALL_USE_LANGUAGES and data.get("kind") in ("function", "method"):
+            return {call.caller for call in self._open.reaching(node)}
         return {call.caller for call in self._open.naming(node)}
 
     @property
