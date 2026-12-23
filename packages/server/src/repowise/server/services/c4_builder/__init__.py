@@ -28,7 +28,7 @@ from repowise.core.analysis.c4.actors import derive_actors
 from repowise.core.exclusion import is_excluded
 from repowise.core.ids import ExternalSystemId, SystemId, file_path_of, parse, render
 from repowise.core.ingestion.workspace_members import root_description
-from repowise.core.persistence import ExternalSystem, Repository
+from repowise.core.persistence import ExternalSystem, GraphNode, Repository
 from repowise.core.persistence.crud import (
     code_file_rows,
     get_kg_layers,
@@ -220,7 +220,7 @@ async def build_l2(
 ) -> C4L2:
     """Container view; ``include_co_changes`` overlays co-change relations."""
     repo = await load_repo(session, repo_id)
-    containers, file_to_container = await _detect_containers(session, repo_id, repo)
+    containers, file_to_container, _ = await _detect_containers(session, repo_id, repo)
     externals, _ = await _external_views(session, repo_id)
 
     file_to_external = await external_node_to_system_id(session, repo_id)
@@ -252,7 +252,7 @@ async def container_dependencies(
     Files matching *exclude_spec* map to no box, so their edges never land.
     """
     repo = await load_repo(session, repo_id)
-    containers, owner = await _detect_containers(session, repo_id, repo)
+    containers, owner, _ = await _detect_containers(session, repo_id, repo)
     file_to_container = {
         path: box
         for path, box in owner.items()
@@ -265,13 +265,13 @@ async def container_dependencies(
 async def build_l3(session: AsyncSession, repo_id: str, container_id_value: str) -> C4L3 | None:
     """Return L3 view for one container, or ``None`` if it doesn't exist."""
     repo = await load_repo(session, repo_id)
-    containers, file_to_container = await _detect_containers(session, repo_id, repo)
+    containers, file_to_container, files = await _detect_containers(session, repo_id, repo)
     container = next((c for c in containers if c.id == container_id_value), None)
     if container is None:
         return None
 
-    components, in_container_index = (
-        await detect_components(session, repo_id, [container], file_to_container)
+    components, in_container_index = detect_components(
+        files, [container], file_to_container
     )[container.id]
 
     # Annotate the focused container with its hotspot / dead-code counts so the
@@ -333,7 +333,7 @@ async def build_model(
     """
     repo = await load_repo(session, repo_id)
     system = _system_for(repo, repo_id)
-    containers, file_to_container = await _detect_containers(session, repo_id, repo)
+    containers, file_to_container, files = await _detect_containers(session, repo_id, repo)
     externals_all, _ = await _external_views(session, repo_id)
 
     people, actor_relations = await _actors_for(session, repo_id, system)
@@ -356,7 +356,7 @@ async def build_model(
     component_relations: list[Relation] = []
     file_to_component: dict[str, str] = {}
     if include_components:
-        detected = await detect_components(session, repo_id, containers, file_to_container)
+        detected = detect_components(files, containers, file_to_container)
         for cid, (components, file_index) in detected.items():
             components_by_container[cid] = components
             file_to_component.update(file_index)
@@ -476,7 +476,7 @@ async def _tour_steps(session: AsyncSession, repo_id: str) -> list[TourStep]:
 
 async def _detect_containers(
     session: AsyncSession, repo_id: str, repo: Repository | None
-) -> tuple[list[Container], dict[str, str]]:
+) -> tuple[list[Container], dict[str, str], list[GraphNode]]:
     return await detect_containers(
         session,
         repo_id,

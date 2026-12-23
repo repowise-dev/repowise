@@ -38,8 +38,8 @@ async def detect_containers(
     *,
     root_name: str | None = None,
     local_path: str | None = None,
-) -> tuple[list[Container], dict[str, str]]:
-    """The containers of ``repository_id``, and the container id of each file in one.
+) -> tuple[list[Container], dict[str, str], list[GraphNode]]:
+    """The containers of ``repository_id``, the container id of each file in one, and all files.
 
     A container is named by its manifest's package name, read from
     ``local_path`` when that checkout exists. Otherwise ``root_name`` (the
@@ -50,7 +50,7 @@ async def detect_containers(
     requests.
     """
     services = await load_repo_services(session, repository_id) or NO_SERVICES
-    file_nodes = await file_nodes_of(session, repository_id)
+    file_nodes = await _file_nodes(session, repository_id)
     owner = assign_containers(services, (n.node_id for n in file_nodes))
 
     grouped: dict[str, list[GraphNode]] = defaultdict(list)
@@ -75,7 +75,7 @@ async def detect_containers(
                 symbol_count=sum(n.symbol_count or 0 for n in nodes),
             )
         )
-    return containers, {path: container_id(root) for path, root in owner.items()}
+    return containers, {path: container_id(root) for path, root in owner.items()}, file_nodes
 
 
 def container_id(path: str) -> str:
@@ -83,7 +83,7 @@ def container_id(path: str) -> str:
     return render(ContainerId(path or "."))
 
 
-async def file_nodes_of(session: AsyncSession, repository_id: str) -> list[GraphNode]:
+async def _file_nodes(session: AsyncSession, repository_id: str) -> list[GraphNode]:
     """Every source file's graph row."""
     result = await session.execute(
         select(GraphNode).where(

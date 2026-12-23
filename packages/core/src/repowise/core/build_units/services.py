@@ -138,12 +138,12 @@ def services_from_units(
     for root, at_root in by_root.items():
         if root:
             paths.add(root)
-        secondary = _secondary(at_root, owned_files) if len(at_root) > 1 else []
+        first, secondary = _first_and_others(at_root, owned_files)
         for unit in secondary:
             paths.add(unit.manifest)
             names[unit.manifest] = short_package_name(unit.name)
             manifests[unit.manifest] = unit.manifest
-        manifests[root] = min(u.manifest for u in at_root if u not in secondary)
+        manifests[root] = first.manifest
     folders = {root for root in by_root if root}
     paths.update(d for d in dockerfile_folders(files) if not _inside(d, folders))
     shown = Counter(names.get(p) or posixpath.basename(p) for p in paths)
@@ -178,27 +178,33 @@ def shared_root_units(units: Iterable[BuildUnit]) -> set[str]:
     return {uid for ids in by_root.values() if len(ids) > 1 for uid in ids}
 
 
-def _secondary(
+def _first_and_others(
     at_root: list[BuildUnit], owned_files: Mapping[str, Iterable[str]]
-) -> list[BuildUnit]:
-    """The units at one root that need a name of their own: all but the first with code.
+) -> tuple[BuildUnit, list[BuildUnit]]:
+    """The first unit with code at one root, and the others that need a name of their own.
 
     Units building the same languages are one program (a Maven and a Gradle
     build of it), and one with no shipped code in its languages is build tooling.
     """
+    ordered = sorted(at_root, key=lambda u: (u.manifest, u.id))
+    first = ordered[0]
+    if len(ordered) == 1:
+        return first, []
     taken: set[str] = set()
     out: list[BuildUnit] = []
-    for unit in sorted(at_root, key=lambda u: (u.manifest, u.id)):
+    for unit in ordered:
         languages = REGISTRY.package_manifest_languages(unit.manifest)
         if not any(
             path_language(path) in languages and _ships(path)
             for path in owned_files.get(unit.id, ())
         ):
             continue
-        if taken and taken.isdisjoint(languages):
+        if not taken:
+            first = unit
+        elif taken.isdisjoint(languages):
             out.append(unit)
         taken |= languages
-    return out
+    return first, out
 
 
 def dockerfile_folders(files: Iterable[str]) -> set[str]:

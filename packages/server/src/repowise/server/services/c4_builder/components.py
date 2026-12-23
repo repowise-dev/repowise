@@ -27,14 +27,12 @@ import posixpath
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from repowise.core.fsutils import strip_dir_prefix
 from repowise.core.ids import ComponentId, InvalidNodeIdError, render
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.persistence import GraphNode
 
-from .containers import container_id, file_nodes_of
+from .containers import container_id
 from .models import Component, Container
 
 logger = logging.getLogger(__name__)
@@ -92,22 +90,21 @@ def _component_for(
         return None
 
 
-async def detect_components(
-    session: AsyncSession,
-    repository_id: str,
+def detect_components(
+    files: Iterable[GraphNode],
     containers: Iterable[Container],
     file_to_container: Mapping[str, str],
     *,
     root_label: str = ROOT_BUCKET_LABEL,
 ) -> dict[str, tuple[list[Component], dict[str, str]]]:
-    """``{container id: (components, file_index)}`` for *containers*, in one query.
+    """``{container id: (components, file_index)}`` for *containers*.
 
-    ``file_to_container`` is :func:`.containers.detect_containers`'s, and
+    ``files`` and ``file_to_container`` are :func:`.containers.detect_containers`'s, and
     ``file_index`` maps every file of the container to the id of its component.
     ``root_label`` names the container-root bucket.
     """
     owned: dict[str, list[GraphNode]] = defaultdict(list)
-    for node in await file_nodes_of(session, repository_id):
+    for node in files:
         if node.node_id in file_to_container:
             owned[file_to_container[node.node_id]].append(node)
     return {

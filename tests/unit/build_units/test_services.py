@@ -135,6 +135,8 @@ def test_a_second_manifest_with_no_code_of_its_own_splits_nothing(tmp_path, extr
         **extra,
     })  # fmt: skip
     assert services == NO_SERVICES
+    # The root is named by the package that holds the code, not the first by name.
+    assert services.manifests[""] == "pyproject.toml"
 
 
 def test_a_flat_layout_package_keeps_its_unit(tmp_path):

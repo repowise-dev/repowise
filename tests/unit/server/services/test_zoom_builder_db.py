@@ -131,6 +131,6 @@ async def test_containers_match_the_container_diagram(
 ):
     repo = await _seed_services(async_session, tmp_path, manifests)
     zoom = await build_zoom_map(async_session, repo.id)
-    diagram, _ = await detect_containers(async_session, repo.id)
+    diagram, _, _ = await detect_containers(async_session, repo.id)
     assert {c.path: c.file_count for c in zoom.containers} == expected
     assert {c.path: c.file_count for c in diagram} == expected
