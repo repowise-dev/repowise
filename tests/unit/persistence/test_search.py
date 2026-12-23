@@ -257,6 +257,132 @@ async def test_path_only_match_outranks_content_only_match(fts):
     assert [r.page_id for r in results] == ["path-match", "content-match"]
 
 
+async def test_section_repair_only_writes_missing_live_sections_for_one_repo(
+    fts, async_session, monkeypatch
+):
+    from unittest.mock import patch
+
+    from repowise.core.persistence import crud
+
+    monkeypatch.setenv("REPOWISE_INDEX_INFORMATION_FLOOR", "10")
+    for repo_id in ("one", "two"):
+        await crud.upsert_repository(
+            async_session, name=repo_id, local_path=f"/tmp/{repo_id}", repo_id=repo_id
+        )
+    for pid in ("missing", "indexed", "other-repo", "deleted", "generated", "thin"):
+        await crud.upsert_page(
+            async_session,
+            page_id=pid,
+            repository_id="two" if pid == "other-repo" else "one",
+            page_type="file_page" if pid == "generated" else "document_section",
+            freshness_status="tombstone" if pid == "deleted" else "fresh",
+            title=pid,
+            content="x" if pid == "thin" else "Refunds for cancelled orders.",
+            target_path=f"{pid}.md",
+            source_hash="hash",
+            model_name="markdown",
+            provider_name="template",
+        )
+    await async_session.commit()
+    await fts.index("indexed", "indexed", "Refunds for cancelled orders.")
+    with patch.object(fts, "index_many", wraps=fts.index_many) as write:
+        await fts.repair_missing_sections("one")
+        await fts.repair_missing_sections("one")
+        write.assert_awaited_once()
+        assert [row[0] for row in write.await_args.args[0]] == ["missing"]
+    assert await fts.list_indexed_ids() == {"indexed", "missing"}
+
+
+async def test_section_repair_remembers_thin_rows_without_reloading_their_text(
+    async_engine, async_session, fts, monkeypatch
+):
+    from sqlalchemy import event, text
+
+    from repowise.core.persistence import crud
+
+    monkeypatch.setenv("REPOWISE_INDEX_INFORMATION_FLOOR", "30")
+    await crud.upsert_repository(
+        async_session, name="one", local_path="/tmp/one", repo_id="one"
+    )
+    page = dict(
+        page_id="thin",
+        repository_id="one",
+        page_type="document_section",
+        title="Thin",
+        content="# A long heading that does not count as substantive prose\nA refund.",
+        digest="Details.",
+        target_path="thin.md",
+        source_hash="one",
+        model_name="markdown",
+        provider_name="template",
+        metadata={"slug": "thin"},
+    )
+    await crud.upsert_page(async_session, **page)
+    await async_session.commit()
+    await fts.repair_missing_sections("one")
+    assert await fts.list_indexed_ids() == set()
+    assert await async_session.scalar(
+        text("SELECT json_extract(metadata_json, '$.slug') FROM wiki_pages WHERE id = 'thin'")
+    ) == "thin"
+    await async_session.rollback()
+
+    def reject_section_body_read(*args):
+        statement = args[2]
+        assert "SELECT id, title, content" not in statement
+
+    event.listen(async_engine.sync_engine, "before_cursor_execute", reject_section_body_read)
+    try:
+        # SQLite remembers the exclusion across FTS instances.
+        await FullTextSearch(async_engine).repair_missing_sections("one")
+    finally:
+        event.remove(async_engine.sync_engine, "before_cursor_execute", reject_section_body_read)
+
+    monkeypatch.setenv("REPOWISE_INDEX_INFORMATION_FLOOR", "17")
+    await fts.repair_missing_sections("one")
+    assert await fts.list_indexed_ids() == {"thin"}
+
+    monkeypatch.setenv("REPOWISE_INDEX_INFORMATION_FLOOR", "30")
+    await fts.delete("thin")
+    page.update(content="The refund policy includes all returned purchases within 30 days.")
+    await crud.upsert_page(async_session, **page)
+    await async_session.commit()
+    await fts.repair_missing_sections("one")
+    assert await fts.list_indexed_ids() == {"thin"}
+
+
+async def test_section_repair_is_a_noop_for_postgresql():
+    from types import SimpleNamespace
+
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    await FullTextSearch(engine).repair_missing_sections("one")
+
+
+async def test_section_fts_checkpoint_survives_transactions(async_session, monkeypatch):
+    from repowise.core.persistence import crud
+    from repowise.core.persistence.search import prepare_section_fts, record_section_fts_checkpoint
+
+    monkeypatch.setenv("REPOWISE_INDEX_INFORMATION_FLOOR", "30")
+    await crud.upsert_repository(
+        async_session, name="one", local_path="/tmp/one", repo_id="one"
+    )
+    assert await prepare_section_fts(async_session, "one", False) == (True, 30)
+    await async_session.commit()
+    await record_section_fts_checkpoint(async_session, "one", 30)
+    await async_session.commit()
+    assert await prepare_section_fts(async_session, "one", False) == (False, None)
+
+    # A healthy update indexes the new sections directly. If publication fails,
+    # the committed invalidation makes the next unchanged job reconcile.
+    assert await prepare_section_fts(async_session, "one", True) == (False, 30)
+    await async_session.commit()
+    assert await prepare_section_fts(async_session, "one", False) == (True, 30)
+
+    await record_section_fts_checkpoint(async_session, "one", 30)
+    await async_session.commit()
+    monkeypatch.setenv("REPOWISE_INDEX_INFORMATION_FLOOR", "17")
+    assert await prepare_section_fts(async_session, "one", False) == (True, 17)
+
+
 async def test_full_text_search_repository_id_filter(async_engine, async_session):
     """When repository_id is given, only pages belonging to that repository are returned."""
     from repowise.core.persistence import crud

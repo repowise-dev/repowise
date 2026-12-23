@@ -35,6 +35,7 @@ from repowise.core.persistence.crud import (
 )
 from repowise.core.persistence.database import get_session, refresh_planner_stats
 from repowise.core.persistence.models import GenerationJob
+from repowise.core.persistence.search import prepare_section_fts, record_section_fts_checkpoint
 from repowise.core.pipeline import persist_pipeline_result, run_pipeline
 from repowise.core.pipeline.index_persistence import publish_index_persistence
 from repowise.core.pipeline.modes import OrchestratorMode
@@ -711,11 +712,21 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     incremental_pages = await _sync_incremental_pages(run, result)
     # Check again at the persistence boundary after the pipeline's read phase.
     await asyncio.to_thread(_refuse_older_analyzer, Path(spec.repo_path))
-    swept_page_ids = await _persist_index_result(run, result, incremental_pages)
+    persisted = await _persist_index_result(run, result, incremental_pages)
 
     all_pages = (result.generated_pages or []) + incremental_pages
     sections = getattr(result, "document_section_pages", None) or []
-    await _refresh_fts(run.fts, swept_page_ids, all_pages, sections)
+    await _refresh_fts(
+        run.fts,
+        persisted.swept_page_ids,
+        all_pages,
+        sections,
+        repository_id=spec.repo_id,
+        repair_sections=persisted.repair_sections,
+    )
+    if run.fts is not None and persisted.section_floor_to_stamp is not None:
+        async with get_session(run.session_factory) as session:
+            await record_section_fts_checkpoint(session, spec.repo_id, persisted.section_floor_to_stamp)
     await embed_section_pages(run.vector_store, sections)
     await refresh_planner_stats(run.session_factory.kw["bind"])
     await publish_index_persistence(spec.repo_id, Path(spec.repo_path))
@@ -802,8 +813,17 @@ async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
     )
 
 
-async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: list) -> Any:
-    """Write the pipeline result and any regenerated pages; return the swept page ids."""
+@dataclass(frozen=True)
+class _PersistedIndex:
+    swept_page_ids: list[str]
+    repair_sections: bool
+    section_floor_to_stamp: int | None
+
+
+async def _persist_index_result(
+    run: _JobRun, result: Any, incremental_pages: list
+) -> _PersistedIndex:
+    """Write pipeline data and the SQLite FTS checkpoint in one transaction."""
     repo_id = run.spec.repo_id
     async with get_session(run.session_factory) as session:
         swept_page_ids = await persist_pipeline_result(result, session, repo_id)
@@ -828,11 +848,20 @@ async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: li
         # conflict, and the idempotent delete keeps the durable commit last.
         if swept_page_ids and run.vector_store is not None:
             await run.vector_store.delete_many(swept_page_ids)
-    return swept_page_ids
+        repair, stamp = await prepare_section_fts(
+            session, repo_id, bool(getattr(result, "document_section_pages", None))
+        )
+    return _PersistedIndex(swept_page_ids, repair, stamp)
 
 
 async def _refresh_fts(
-    fts: Any, swept_page_ids: Any, pages: list, section_pages: list | None = None
+    fts: Any,
+    swept_page_ids: Any,
+    pages: list,
+    section_pages: list,
+    *,
+    repository_id: str,
+    repair_sections: bool,
 ) -> None:
     """FTS writes, after the session closes: the index can share its SQLite
     file, whose write lock the session would hold."""
@@ -843,6 +872,8 @@ async def _refresh_fts(
     await fts.index_pages(pages)
     if section_pages:
         await fts.index_many(section_fts_rows(section_pages))
+    if repair_sections:
+        await fts.repair_missing_sections(repository_id)
 
 
 def _provider_failed_to_load(run: _JobRun) -> bool:

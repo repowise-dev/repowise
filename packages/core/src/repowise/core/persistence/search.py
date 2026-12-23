@@ -25,8 +25,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal
 
-from sqlalchemy.ext.asyncio import AsyncEngine
-from sqlalchemy.sql import text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.sql import bindparam, text
 
 from repowise.core.fts_query import DF_CEILING as _DF_CEILING
 from repowise.core.fts_query import MIN_KEPT_TERMS as _MIN_KEPT_TERMS
@@ -37,7 +37,12 @@ from repowise.core.fts_query import meaningful_terms as _meaningful_terms
 
 from .batches import chunked
 from .database import ReadOnlyStoreError, hold_schema_lock, is_read_only
-from .information_floor import information_floor, meets_information_floor, substantive_text
+from .information_floor import (
+    information_floor,
+    meets_information_floor,
+    substantive_char_count,
+    substantive_text,
+)
 
 
 @dataclass
@@ -113,6 +118,79 @@ _VOCABULARY_SQL = (
     f"THEN COALESCE(json_extract(metadata_json, '$.{FILE_VOCABULARY_KEY}'), '') "
     "ELSE '' END"
 )
+
+# Store the count, so lowering the floor can make these sections eligible
+# again. Replacing a section replaces its metadata and invalidates the count.
+# Bump the key if substantive_char_count changes its counting semantics.
+_SECTION_LENGTH_PATH = "$.fts_section_substantive_chars_v1"
+_SECTION_LENGTH_SQL = (
+    "CASE WHEN json_valid(metadata_json) THEN "
+    f"CASE WHEN json_type(metadata_json, '{_SECTION_LENGTH_PATH}') = 'integer' "
+    f"THEN json_extract(metadata_json, '{_SECTION_LENGTH_PATH}') END END"
+)
+_LIVE_SECTIONS_SQL = (
+    "FROM wiki_pages WHERE repository_id = :repo "
+    "AND page_type = 'document_section' AND freshness_status = 'fresh' "
+)
+_REMEMBER_SECTION_LENGTH_SQL = (
+    f"UPDATE wiki_pages SET metadata_json = json_set(metadata_json, '{_SECTION_LENGTH_PATH}', :size) "
+    "WHERE id = :pid AND repository_id = :repo AND page_type = 'document_section' "
+    "AND freshness_status = 'fresh' AND content = :content AND COALESCE(digest, '') = :digest "
+    "AND CASE WHEN json_valid(metadata_json) THEN json_type(metadata_json) = 'object' ELSE 0 END"
+)
+
+# A disposable SQLite index checkpoint. No row means reconciliation is due.
+# Use a separate table so a repository settings edit cannot restore a checkpoint
+# that a concurrent index job just invalidated.
+_SECTION_FTS_CHECKPOINT_DDL = """
+CREATE TABLE IF NOT EXISTS section_fts_checkpoints (
+    repository_id TEXT PRIMARY KEY NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    floor TEXT NOT NULL
+)
+"""
+
+
+async def prepare_section_fts(
+    session: AsyncSession, repository_id: str, sections_changed: bool
+) -> tuple[bool, int | None]:
+    """Decide whether to reconcile and invalidate the checkpoint before committing pages."""
+    if session.get_bind().dialect.name != "sqlite":
+        return False, None
+
+    floor = information_floor()
+    exists = await session.scalar(
+        text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'section_fts_checkpoints'")
+    )
+    if not exists:
+        # Older stores have no witness. Reconcile once even on an unchanged run.
+        await session.execute(text(_SECTION_FTS_CHECKPOINT_DDL))
+        return True, floor
+
+    params = {"repo": repository_id}
+    previous = await session.scalar(
+        text("SELECT floor FROM section_fts_checkpoints WHERE repository_id = :repo"), params
+    )
+    if sections_changed and previous is not None:
+        await session.execute(
+            text("DELETE FROM section_fts_checkpoints WHERE repository_id = :repo"), params
+        )
+    repair = previous != str(floor)
+    return repair, floor if repair or sections_changed else None
+
+
+async def record_section_fts_checkpoint(
+    session: AsyncSession, repository_id: str, floor: int
+) -> None:
+    """Record successful publication after the SQLite FTS writes commit."""
+    await session.execute(
+        text(
+            "INSERT INTO section_fts_checkpoints (repository_id, floor) "
+            "SELECT id, :floor FROM repositories WHERE id = :repo "
+            "ON CONFLICT(repository_id) DO UPDATE SET floor = excluded.floor"
+        ),
+        {"repo": repository_id, "floor": str(floor)},
+    )
+
 
 # SQLite allows 999 host parameters per statement by default.
 _ID_CHUNK = 500
@@ -744,6 +822,57 @@ class FullTextSearch:
             async with self._engine.begin() as conn:
                 await _delete_page_ids(conn, page_ids)
         # PostgreSQL: rows deleted via CASCADE automatically remove from GIN index.
+
+    async def repair_missing_sections(self, repository_id: str) -> None:
+        """Replay committed document sections missing from this repository's SQLite index."""
+        if self._dialect != "sqlite":
+            return  # PostgreSQL maintains its GIN index in the page transaction.
+
+        floor = information_floor()
+        # page_id is UNINDEXED in FTS5. Build the membership set once rather
+        # than running a correlated scan of the virtual table for every page.
+        eligibility = (
+            f"AND COALESCE({_SECTION_LENGTH_SQL}, :floor) >= :floor " if floor else ""
+        )
+        params = {"repo": repository_id, "floor": min(floor, 2**63 - 1)}
+        async with self._engine.connect() as conn:
+            ids = await conn.scalars(
+                text(
+                    "SELECT id " + _LIVE_SECTIONS_SQL + eligibility
+                    + "AND id NOT IN (SELECT page_id FROM page_fts WHERE page_id IS NOT NULL)"
+                ),
+                params,
+            )
+
+        # An interrupted first index can leave the entire corpus to replay.
+        # Bound the text held at once.
+        for batch in chunked(ids.all()):
+            await self._repair_section_batch(repository_id, batch, floor)
+
+    async def _repair_section_batch(
+        self, repository_id: str, batch: Sequence[str], floor: int
+    ) -> None:
+        read = text(
+            "SELECT id, title, content, summary, target_path, digest "
+            + _LIVE_SECTIONS_SQL + "AND id IN :ids"
+        ).bindparams(bindparam("ids", expanding=True))
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(read, {"repo": repository_id, "ids": batch})
+        missing, excluded = [], []
+        for pid, title, content, summary, path, digest in rows:
+            size = substantive_char_count(content, digest or "") if floor else 0
+            if size < floor:
+                excluded.append(
+                    dict(pid=pid, repo=repository_id, content=content, digest=digest or "", size=size)
+                )
+            else:
+                missing.append((pid, title, content, summary, path, digest))
+        if excluded:
+            # Close the read before writing. Only annotate the text we inspected.
+            async with self._engine.begin() as conn:
+                await conn.execute(text(_REMEMBER_SECTION_LENGTH_SQL), excluded)
+        if missing:
+            await self.index_many(missing)
 
     async def list_indexed_ids(self) -> set[str]:
         """Return the set of page IDs currently in the FTS index.
