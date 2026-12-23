@@ -732,6 +732,20 @@ class TestPubUseReexportFollowing:
         got = resolve_rust_import("my_core::Store", "crates/app/src/main.rs", ctx)
         assert got == "crates/core/src/store.rs"
 
+    def test_a_reexported_package_leaves_no_node_behind(self, tmp_path: Path) -> None:
+        # lib.rs: pub use http; app.rs: use my_core::http::Uri
+        _write_workspace(tmp_path, ["crates/core", "crates/app"])
+        _write_member_crate(tmp_path, "crates/core", "my_core")
+        _write_member_crate(tmp_path, "crates/app", "my_app")
+        ctx = _ctx(tmp_path, ["crates/core/src/lib.rs", "crates/app/src/lib.rs"])
+        ctx.parsed_files = {
+            "crates/core/src/lib.rs": _parsed_with_imports([("http", True, ["http"])]),
+            "crates/app/src/lib.rs": _parsed_with_imports([]),
+        }
+        got = resolve_rust_import("my_core::http::Uri", "crates/app/src/lib.rs", ctx)
+        assert got == "crates/core/src/lib.rs"
+        assert not ctx.graph.nodes
+
     def test_brace_group_reexport(self, tmp_path: Path) -> None:
         paths = ["src/lib.rs", "src/types.rs", "src/app.rs"]
         ctx = _ctx(tmp_path, paths)
