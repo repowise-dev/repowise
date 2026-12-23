@@ -236,6 +236,33 @@ repowise folds contracts, package dependencies and co-changes into one **system 
 
 Fetch it with `GET /api/workspace/system-graph`, or explore it in the [Live System Map](#live-system-map).
 
+### What runs
+
+The system graph is about code: which service depends on which. The **run view** is about programs: what the deploy files start, and what each program talks to. It is saved to `.repowise-workspace/run_view.json` on every workspace update and read with `GET /api/workspace/run-view`.
+
+| Kind | What it is |
+|------|------------|
+| `app`, `worker`, `job`, `gateway` | A program built from code in the workspace. `job` has a schedule, `gateway` forwards paths to several programs |
+| `client` | Code that calls a service and that no deploy file starts, such as a mobile app |
+| `topic` | A message topic, with who publishes to it and who it is delivered to |
+| `store` | A database, cache or broker the deploy files start |
+| `outside` | A public host the code or the configuration names |
+| `unplaced` | An image a deploy file starts that is neither code of the workspace nor a known store |
+
+Programs come from compose files, Kubernetes manifests, Procfiles and [other files](../reference/WORKSPACE_CONTRACTS.md#what-the-deploy-files-run). A program is `basis: deploy_file` when one of them starts it, and `basis: runnable_code` when the code can run and no deploy file was found. Every program, link and store lists the files it was read from, so you can check it.
+
+Links come from matched contracts (`basis: contract`). Where the code gives none, a host in a program's configuration does (`basis: config`), such as `ORDERS_URL: http://orders:8080`. `uses` says a program is configured with a store. It does not say which way data goes, or that two programs share tables: two programs on one `store` share a server.
+
+A server and its worker often run the same folder. A call from that code is drawn from the program that has a port, a topic is delivered to the worker, and the link has `level: guess`, because the other one could be making it.
+
+What it leaves out:
+
+- A call in code that programs of several folders ship, such as a shared library. Nothing says which of them makes it.
+- Hosts that are only set outside the repository, such as in a secret store.
+- Programs that run once and end, such as a migration.
+
+One repository has the same view of its own services in `.repowise/run_view.json`, read with `GET /api/repos/{repo_id}/run-view`. It needs [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block).
+
 ### Manual links
 
 When a dependency cannot be detected, declare it in `.repowise-workspace.yaml`. For example, a C/C++ `server` repo may build against a sibling `shared` headers repo without an exported package:
@@ -520,6 +547,7 @@ my-workspace/
     cross_repo_edges.json          # Co-change pairs and package deps
     contracts.json                 # Extracted API contracts and links
     system_graph.json              # Service-granular system graph + diagnostics
+    run_view.json                  # What the deploy files start and what it talks to
     breaking_changes.json          # Breaking provider changes vs the last index
     conformance.json               # Architecture rule violations + dependency cycles
     workspace.db                   # Workspace store: symbol and path index, components,

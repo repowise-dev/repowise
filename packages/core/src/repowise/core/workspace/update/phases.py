@@ -172,7 +172,7 @@ async def _run_phases(
     timings: PhaseTimingRecorder,
     workspace_index: WorkspaceIndex,
 ) -> tuple[bool, set[str]]:
-    """The five cross-repo phases, over an already-open workspace index.
+    """The cross-repo phases, over an already-open workspace index.
 
     Returns whether extraction and the system graph both succeeded, and the
     repos whose provided contracts or their cross-repo consumer links differ
@@ -201,6 +201,7 @@ async def _run_phases(
     system_graph = await _system_graph_phase(
         ws_config, workspace_root, timings, store, overlay, services_by_repo
     )
+    await _run_view_phase(ws_config, workspace_root, timings, store, services_by_repo)
     _breaking_change_phase(workspace_root, timings, previous_store, store, extraction_ok)
 
     # Conformance + cycles — check declared dependency rules and detect circular
@@ -375,6 +376,33 @@ async def _system_graph_phase(
         edges=len(system_graph.edges) if system_graph else 0,
     )
     return system_graph
+
+
+async def _run_view_phase(
+    ws_config: WorkspaceConfig,
+    workspace_root: Path,
+    timings: PhaseTimingRecorder,
+    store: ContractStore,
+    services_by_repo: dict[str, RepoServices],
+) -> None:
+    """What runs and what it talks to, from the contracts just stored."""
+    from ..config import WORKSPACE_DATA_DIR
+    from ..run_view import write_run_view
+
+    timings.on_phase_start("run_view", None)
+    view = await write_run_view(
+        store,
+        services_by_repo,
+        {r.alias: (workspace_root / r.path).resolve() for r in ws_config.repos},
+        workspace_root / WORKSPACE_DATA_DIR,
+    )
+    timings.on_phase_done("run_view")
+    _log_phase(
+        timings,
+        "run_view",
+        nodes=len(view["nodes"]) if view else 0,
+        edges=len(view["edges"]) if view else 0,
+    )
 
 
 def _breaking_change_phase(
