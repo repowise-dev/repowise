@@ -6,7 +6,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, not_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
@@ -32,7 +32,7 @@ from ...batches import scalars_in
 from ...models import DeadCodeFinding, GraphNode, HealthFileMetric, _new_uuid
 from .._shared import _BATCH_SIZE, _batch_delete_in, _finding_file_path
 from ..repository import stamp_analysis_ran
-from .index_presence import finding_in_index
+from .index_presence import finding_in_index, untriaged
 from .shown import gated_counts, shown, ungated
 
 
@@ -210,11 +210,11 @@ async def _replace_open_rows(
     repo = DeadCodeFinding.repository_id == repository_id
     acted = await session.execute(
         select(DeadCodeFinding.file_path, DeadCodeFinding.kind, DeadCodeFinding.symbol_name).where(
-            repo, DeadCodeFinding.status != "open"
+            repo, not_(untriaged(DeadCodeFinding))
         )
     )
     acted_on = {tuple(r) for r in acted if scope is None or r[0] in scope}
-    is_open = DeadCodeFinding.status == "open"
+    is_open = untriaged(DeadCodeFinding)
     if scope is None:
         await session.execute(delete(DeadCodeFinding).where(repo, is_open))
     else:

@@ -21,7 +21,7 @@ import structlog
 from sqlalchemy import Connection, inspect, text
 from sqlalchemy.exc import DBAPIError
 
-from repowise.core.persistence.sql import lock_schema
+from repowise.core.persistence.sql import begin_immediate, lock_schema
 
 log = structlog.get_logger(__name__)
 
@@ -128,11 +128,7 @@ def _has_key(connection: Connection, key: _Key) -> bool:
 def _schema_writer(connection: Connection) -> Iterator[None]:
     """Hold the one schema writer's place until the caller's transaction ends."""
     if connection.dialect.name == "sqlite":
-        # The driver opens no transaction for DDL, so each statement would
-        # commit on its own without this.
-        driver: Any = connection.connection.driver_connection
-        if not driver.in_transaction:
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        begin_immediate(connection)
         yield
         return
     lock_schema(connection)

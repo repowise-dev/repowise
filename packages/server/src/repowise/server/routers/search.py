@@ -8,6 +8,7 @@ and vector store so a single query covers the whole workspace. Pass
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 
@@ -74,21 +75,35 @@ async def search(
         over one ``repo_id`` search per repo it may reach.
     """
     if not repo_id and (reachable := await reachable_repo_ids(request)) is not None:
-        found: list[SearchResultResponse] = []
+        found: list[SearchResult] = []
         failed: list[SQLAlchemyError] = []
         for rid in reachable:
             try:
-                found += await search(request, query, search_type, limit, rid, fts, vector_store)
+                found += await _search(request, query, search_type, limit, rid, fts, vector_store)
             except SQLAlchemyError as exc:  # one broken store must not hide the others' results
                 logging.getLogger(__name__).warning("repo_search_failed: %s", rid, exc_info=True)
                 failed.append(exc)
         if failed and len(failed) == len(reachable):
             raise failed[0]
-        return sorted(found, key=lambda r: r.score, reverse=True)[:limit]
-
-    if search_type == "fulltext" or not store_has_semantic_vectors(vector_store):
-        results = await _fulltext(request, query, limit, repo_id=repo_id, primary_fts=fts)
+        results = _best(found, limit)
     else:
+        results = await _search(request, query, search_type, limit, repo_id, fts, vector_store)
+    return [_to_response(r) for r in results]
+
+
+def _best(results: Iterable[SearchResult], limit: int) -> list[SearchResult]:
+    """The *limit* highest-scored of several stores' *results*."""
+    return sorted(results, key=lambda r: r.score, reverse=True)[:limit]
+
+
+async def _search(
+    request: Request, query: str, search_type: str, limit: int, repo_id, fts, vector_store
+) -> list[SearchResult]:
+    """Search *repo_id*, or every served repository when it is None.
+
+    Full text answers when it was asked for, and when there are no usable vectors.
+    """
+    if search_type != "fulltext" and store_has_semantic_vectors(vector_store):
         from repowise.core.persistence.vector_store.numpy_store import (
             VectorStoreUnreadableError,
         )
@@ -102,10 +117,9 @@ async def search(
             # converted) leaves full-text search working, as in the MCP server.
             logging.getLogger(__name__).warning("semantic_search_store_unreadable: %s", exc)
             results = None
-        if results is None:
-            results = await _fulltext(request, query, limit, repo_id=repo_id, primary_fts=fts)
-
-    return [_to_response(r) for r in results]
+        if results is not None:
+            return results
+    return await _fulltext(request, query, limit, repo_id=repo_id, primary_fts=fts)
 
 
 # ---------------------------------------------------------------------------
@@ -148,8 +162,7 @@ async def _fulltext(request: Request, query: str, limit: int, *, repo_id, primar
         except Exception:
             continue
         all_results.extend(per_repo)
-    all_results.sort(key=lambda r: r.score, reverse=True)
-    return all_results[:limit]
+    return _best(all_results, limit)
 
 
 # ---------------------------------------------------------------------------
@@ -249,5 +262,4 @@ async def _semantic(request: Request, query: str, limit: int, *, repo_id, primar
         key = (r.repository_id, r.page_id)
         if key not in unique_results or r.score > unique_results[key].score:
             unique_results[key] = r
-    all_results = sorted(unique_results.values(), key=lambda r: r.score, reverse=True)
-    return all_results[:limit]
+    return _best(unique_results.values(), limit)
