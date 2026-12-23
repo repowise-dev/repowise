@@ -726,7 +726,8 @@ def _update_docs_members(
         if outcome == UpdateOutcome.DEFERRED:
             tally.deferred += 1
         elif outcome == UpdateOutcome.PRUNE_REFUSED:
-            tally.failed.append(entry.alias)
+            # Its docs were regenerated; only the sync pointers were held back.
+            tally.updated += 1
             tally.prune_held = True
         elif outcome == UpdateOutcome.REGENERATED:
             tally.updated += 1

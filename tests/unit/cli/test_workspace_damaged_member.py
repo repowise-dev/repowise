@@ -146,3 +146,19 @@ def test_the_core_pass_reports_a_damaged_member_as_a_result(tmp_path: Path) -> N
     assert by_alias["good"].updated and load_state(good)[SYNC_POINTER_KEY] == head
     assert "its index cannot be read" in by_alias["bad"].error
     assert by_alias["bad"].skipped_reason is None
+
+
+def test_a_docs_member_with_a_held_prune_is_not_called_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from repowise.cli.commands.update_cmd import command, workspace
+
+    config = WorkspaceConfig(version=1, repos=[RepoEntry(alias="held", path="held")])
+    monkeypatch.setattr(command, "run_update", lambda **_: command.UpdateOutcome.PRUNE_REFUSED)
+
+    tally = workspace._update_docs_members(tmp_path, config, {"held"}, {})
+    outcome = workspace._workspace_outcome(prune_held=tally.prune_held, failed=tally.failed)
+
+    assert (tally.updated, tally.failed, tally.changed) == (1, [], [])
+    assert outcome == command.UpdateOutcome.PRUNE_REFUSED
+    assert "failed to update" not in capsys.readouterr().out
