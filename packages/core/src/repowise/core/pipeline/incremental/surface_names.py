@@ -17,12 +17,15 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
 from repowise.core.analysis.public_api import forwards
+from repowise.core.ingestion.call_receiver_typing._shared import _TYPE_KINDS
+
+from .written_imports import switched_bindings
 
 _WORD = re.compile(r"[A-Za-z_$][\w$]*")
 
@@ -32,6 +35,8 @@ _CONSTRUCTOR_NAMES = frozenset({"__init__", "__new__", "__post_init__"})
 _JS_CONSTRUCTOR_LANGUAGES = frozenset({"typescript", "javascript"})
 
 _INCLUDE_LANGUAGES = frozenset({"c", "cpp"})
+
+_GO_TYPE_KINDS = _TYPE_KINDS | {"type_alias"}
 
 #: How the class-member expansion follows ``extends`` chains, at most.
 _MAX_ANCESTOR_DEPTH = 32
@@ -49,6 +54,8 @@ class SurfaceKeys:
     site_names: frozenset[str] = frozenset()
     cross_names: frozenset[str] = frozenset()
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
+    switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
+    retyped: frozenset[str] = frozenset()
 
 
 def _words(*values: Any) -> Iterator[str]:
@@ -135,7 +142,14 @@ def _with_inherited_members(names: set[str], parses: Iterable[Any]) -> set[str]:
     """
     members, bases = _class_index(parses)
     out = set(names)
-    frontier = [name for name in names if name in members or name in bases]
+    for cls in _hierarchy((name for name in names if name in members or name in bases), bases):
+        out.update(members.get(cls, ()))
+    return out
+
+
+def _hierarchy(classes: Iterable[str], bases: Mapping[str, set[str]]) -> set[str]:
+    """*classes* and every ancestor *bases* gives them."""
+    frontier = list(classes)
     seen: set[str] = set()
     depth = 0
     while frontier and depth < _MAX_ANCESTOR_DEPTH:
@@ -145,10 +159,9 @@ def _with_inherited_members(names: set[str], parses: Iterable[Any]) -> set[str]:
             if cls in seen:
                 continue
             seen.add(cls)
-            out.update(members.get(cls, ()))
             nxt.extend(base for base in bases.get(cls, ()) if base not in seen)
         frontier = nxt
-    return out
+    return seen
 
 
 def _stem_words(path: str) -> set[str]:
@@ -163,6 +176,57 @@ def _stem_words(path: str) -> set[str]:
 def _is_module_import(fact: tuple) -> bool:
     """An import fact that binds a whole module (``*``, or no names at all)."""
     return fact[0] == "import" and (not fact[2] or "*" in fact[2])
+
+
+def _go_retyped(before: Any | None, after: Any | None) -> set[str]:
+    """The types a Go edit declares, drops or embeds differently.
+
+    A selector chain ``a.mid.item.run()`` passes through each hop's type and
+    spells only its fields. A hop holds while its type is declared once in its
+    package and one embedding depth has the field.
+    """
+    def entries(parsed: Any | None) -> set[tuple]:
+        if parsed is None:
+            return set()
+        types = [s for s in parsed.symbols if s.kind in _GO_TYPE_KINDS]
+        declared = {(parsed.module_name, s.name, str(s.kind), s.signature) for s in types}
+        return declared | {
+            (rel.child_name, rel.child_name, rel.parent_name) for rel in parsed.heritage
+        }
+
+    return {entry[1] for entry in entries(before) ^ entries(after)}
+
+
+def _go_clauses_beside(path: str, parses: Collection[Any]) -> set[str | None]:
+    """The package names the other Go files of *path*'s directory declare."""
+    folder = PurePosixPath(path).parent
+    return {
+        pf.module_name
+        for pf in parses
+        if pf.file_info.language == "go"
+        and pf.file_info.path != path
+        and PurePosixPath(pf.file_info.path).parent == folder
+    }
+
+
+def _go_clause_names(path: str, before: Any | None, after: Any | None, parses: Collection[Any]) -> set[str]:
+    """Names another Go file can stop or start seeing because a package clause changed.
+
+    Files of one directory see each other only under one clause, so an edited
+    clause touches every name its file declares. An import's name is believed
+    only when every file of the directory declares it, so the clauses count when
+    the set of them changes. A directory's only file needs none when it is added
+    or removed: its importers land elsewhere.
+    """
+    beside = _go_clauses_beside(path, parses)
+    own = {parsed.module_name for parsed in (before, after) if parsed is not None}
+    moved = before is None or after is None
+    if not moved and len(own) == 1:
+        return set()
+    names = set() if moved else {sym.name for parsed in (before, after) for sym in parsed.symbols}
+    if not own <= beside and (beside or not moved):
+        names.update(name for name in own | beside if name)
+    return names
 
 
 def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, bool, set[str]]:
@@ -180,7 +244,8 @@ def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, 
     moved = before is None or after is None
     # An include binds no name: what it passes on is the files it reaches,
     # which the build checks itself (``include_reach``).
-    includes = (after or before).file_info.language in _INCLUDE_LANGUAGES
+    language = (after or before).file_info.language
+    includes = language in _INCLUDE_LANGUAGES
     names: set[str] = set()
     import_names: set[str] = set()
     via_importers = False
@@ -189,6 +254,11 @@ def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, 
         if (moved or includes) and fact[0] == "import":
             # Another file sees an added or removed file's imports only by
             # importing that file, and that import re-routes (``affected``).
+            continue
+        if fact[0] in ("module", "import") and language == "go":
+            # A clause is read off the whole directory (:func:`_go_clause_names`),
+            # and an import is seen from outside only in a declaration's type
+            # (``switched``).
             continue
         module_import_changed = module_import_changed or _is_module_import(fact)
         fact_names, through_importers = _fact_names(fact)
@@ -213,10 +283,17 @@ def surface_keys(
     importers_of: set[str] = set()
     module_imports_changed: set[str] = set()
     import_names: dict[str, frozenset[str]] = {}
+    switched: dict[str, tuple[tuple, tuple]] = {}
+    retyped: set[str] = set()
     for path, (before, after) in surface_edits.items():
         edit_names, via_importers, module_import_changed, imported = _edit_names(before, after)
+        if (after or before).file_info.language == "go":
+            edit_names |= _go_clause_names(path, before, after, parsed_files)
+            retyped |= _go_retyped(before, after)
         if imported:
             import_names[path] = frozenset(imported)
+        if before is not None and after is not None and any(bindings := switched_bindings(before, after)):
+            switched[path] = bindings
         if (after or before).file_info.language in _INCLUDE_LANGUAGES:
             by_site = _site_bound_names(before, after) & edit_names
             site_names |= by_site
@@ -243,6 +320,8 @@ def surface_keys(
         site_names=frozenset(site_names - names - include_names),
         cross_names=frozenset(cross_names - names),
         import_names=tuple(sorted(import_names.items())),
+        switched=tuple(switched.items()),
+        retyped=frozenset(_hierarchy(retyped, _class_index(parses)[1]) if retyped else ()),
     )
 
 

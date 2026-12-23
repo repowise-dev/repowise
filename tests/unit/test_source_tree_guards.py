@@ -534,7 +534,8 @@ class TestCarriedFiles:
         sealed = set()
         for _path, tree in _modules():
             uses_seal = any(
-                isinstance(node, ast.ImportFrom) and node.module == "repowise.core.cache_seal"
+                isinstance(node, ast.ImportFrom)
+                and node.module in {"repowise.core.cache_seal", "repowise.core.file_facts"}
                 for node in ast.walk(tree)
             )
             if uses_seal:
@@ -866,9 +867,6 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     _PREFIX + "framework_edges/micronaut.py": 2,
     _PREFIX + "framework_edges/spring.py": 4,
     _PREFIX + "parser_helpers.py": 1,
-    # Splits a C# member-access argument (`strategy.GetKey`) into the value and
-    # the member it names, to type a method group: an expression, not a type.
-    _PREFIX + "call_overload_selection.py": 1,
 }
 
 

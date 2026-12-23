@@ -206,7 +206,7 @@ class HttpExtractor:
             # Consumers, under the same per-file supersede rule: calls at the
             # sites of wrappers confirmed to reach an HTTP sink.
             consumers_from_parse: list[Contract] = []
-            if symbols and suffix in CONSUMER_INDEX_SUFFIXES:
+            if symbols and self.consumer_dialects:
                 consumers_from_parse, unresolved = extract_consumers(ctx, symbols)
                 contracts.extend(consumers_from_parse)
                 if stats is not None and unresolved:
@@ -260,4 +260,20 @@ class HttpExtractor:
         return merge_mount_maps(per_file)
 
 
-__all__ = ["CONSUMER_DIALECTS", "PROVIDER_DIALECTS", "HttpExtractor", "normalize_http_path"]
+class HttpRouteExtractor(HttpExtractor):
+    """The routes alone, for a caller that keeps no client calls.
+
+    A client call never changes a route: what a consumer dialect records in
+    the mount map stands under a key of its own.
+    """
+
+    consumer_dialects = ()
+
+
+__all__ = [
+    "CONSUMER_DIALECTS",
+    "PROVIDER_DIALECTS",
+    "HttpExtractor",
+    "HttpRouteExtractor",
+    "normalize_http_path",
+]

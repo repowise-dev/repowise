@@ -180,6 +180,16 @@ def test_unrecorded_edges_stay_out_of_the_share():
     assert _says(finding, "67% of python call edges")
 
 
+def test_calls_left_undecided_count_as_guesses():
+    graph = _graph(origins=("import_scoped",) * 4)
+    next(d for _, d in graph.nodes(data=True) if d.get("language") == "python")[
+        "undecided_calls"
+    ] = 6
+    finding = _gate(_finding(), graph)
+    assert not finding.safe_to_delete
+    assert _says(finding, "60% of python call edges")
+
+
 @pytest.mark.parametrize("language", [None, ""])
 def test_file_with_no_language_is_withheld(language):
     finding = _gate(_finding(), _graph(language=language))

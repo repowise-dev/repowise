@@ -31,6 +31,7 @@ from typing import Any
 
 from repowise.core.analysis.public_api import forwards
 from repowise.core.ingestion.models import Symbol
+from repowise.core.ingestion.type_engine.facts import visible_digest
 
 # Body-only patching is enabled only for languages covered by the resolver
 # convergence fixtures. Expand this set together with those fixtures.
@@ -62,7 +63,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # resolution also follows includes transitively, which names cannot bound:
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`).
-SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp"})
+SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go"})
 
 
 @dataclass(frozen=True)
@@ -83,11 +84,18 @@ class PatchPlan:
     and only when the edit added or removed a symbol of that name
     (``cross_names``). ``import_names`` are, per edited file, the names only
     its own imports touched, which reach other files only if one imports it.
+    ``switched`` are, per edited file, the import bindings it lost and gained:
+    what it declares through one names another type with no letter changed.
     ``site_names`` are C/C++
     namespaces an edit opened or closed, which reach only a C/C++ file whose
     parsed sites name them. ``roots_changed`` are the repo's top-level names
     an added or removed path created or retired; a package call into one of
     them is judged afresh (:func:`~.affected.files_calling_roots`).
+    ``retyped`` are the Go types an edit declared, dropped or embedded
+    differently, with the types they embed: a chain through one spells only its
+    fields, which the saved field records name.
+    ``widest_name`` is, for an edit that reaches too far, the name most of the
+    reached files spell; the reason never holds it, as it is the user's code.
     """
 
     eligible: bool
@@ -103,7 +111,10 @@ class PatchPlan:
     site_names: frozenset[str] = frozenset()
     cross_names: frozenset[str] = frozenset()
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
+    switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
     roots_changed: frozenset[str] = frozenset()
+    retyped: frozenset[str] = frozenset()
+    widest_name: str | None = None
 
 
 def is_inert(parsed: Any) -> bool:
@@ -200,6 +211,9 @@ def surface_fingerprint(parsed: Any) -> str:
             ),
             key=repr,
         ),
+        # What the type engine reads of a file: more than its symbols (operators,
+        # bounds, whether a parameter may be left out).
+        visible_digest(parsed.flow) if parsed.flow is not None else None,
     ]
     h.update(repr(parts).encode())
     return h.hexdigest()
@@ -487,5 +501,7 @@ def plan_patch(
         site_names=keys.site_names,
         cross_names=keys.cross_names,
         import_names=keys.import_names,
+        switched=keys.switched,
+        retyped=keys.retyped,
         roots_changed=roots_changed,
     )

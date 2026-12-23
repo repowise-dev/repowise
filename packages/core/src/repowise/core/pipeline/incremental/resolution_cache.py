@@ -38,7 +38,7 @@ from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
 log = structlog.get_logger(__name__)
 
 _FILENAME = "resolved_imports.pkl"
-_VERSION = 6
+_VERSION = 7
 
 _Entry = tuple[str | None, tuple[str | None, ...], tuple[str, ...]]
 
@@ -59,14 +59,24 @@ GO_CONTAINER_FIELD = "<container>"
 #: what types it. No symbol id spells it.
 GO_PACKAGE_VARIABLES = "<package>"
 
+#: The pseudo-class a Go file's build constraint is recorded under. A call
+#: reaches every variant of a function its own file can be built with.
+GO_BUILD_CONSTRAINT = "<build>"
+
+#: The pseudo-class a Python file's functions are recorded under, each with what
+#: its body returns when that types a call in another file.
+PYTHON_BODY_RETURNS = "<returns>"
+
 
 def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     """The field types *parsed*'s classes declare, or ``None`` without its source.
 
     A Go named container type records its container under
     :data:`GO_CONTAINER_FIELD`: a range in another file of the package walks it.
-    A Go file's package variables are fields of :data:`GO_PACKAGE_VARIABLES`.
-    A Python class records what its ``__enter__``/``__aenter__`` yields, which
+    A Go file's package variables are fields of :data:`GO_PACKAGE_VARIABLES`, and
+    its constraint lines are the one field of :data:`GO_BUILD_CONSTRAINT`. A
+    Python file's body-typed functions are fields of :data:`PYTHON_BODY_RETURNS`,
+    and its classes record what their ``__enter__``/``__aenter__`` yields, which
     types the target of another file's ``with``.
     """
     from repowise.core.ingestion.call_receiver_typing import (
@@ -74,7 +84,9 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
         entered_types,
         go_named_containers,
     )
+    from repowise.core.ingestion.call_receiver_typing.python import python_body_returns
     from repowise.core.ingestion.languages.go_selector_types import package_variable_types
+    from repowise.core.ingestion.resolvers.go_workspace import go_build_lines
 
     if source is None:
         return None
@@ -82,8 +94,13 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     out: FieldTypes = class_field_types(parsed, text)
     for type_id, container in go_named_containers(parsed, text).items():
         out.setdefault(type_id, {})[GO_CONTAINER_FIELD] = container
-    if parsed.file_info.language == "go" and (variables := package_variable_types(text)):
-        out[GO_PACKAGE_VARIABLES] = variables
+    if parsed.file_info.language == "go":
+        if variables := package_variable_types(text):
+            out[GO_PACKAGE_VARIABLES] = variables
+        if lines := go_build_lines(text):
+            out[GO_BUILD_CONSTRAINT] = {GO_BUILD_CONSTRAINT: "\n".join(lines)}
+    if returned := python_body_returns(parsed, text):
+        out[PYTHON_BODY_RETURNS] = returned
     for type_id, results in entered_types(parsed, text).items():
         out.setdefault(type_id, {}).update(results)
     return out
