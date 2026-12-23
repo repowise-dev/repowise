@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import patch
 
 from repowise.core.ingestion.type_engine.evaluate import Evaluator
 from repowise.core.ingestion.type_engine.facts import (
@@ -311,3 +312,15 @@ def test_a_function_and_a_lambda_are_passed_where_the_parameters_are_not_known()
         choice = reader.choose(takers, args, Group("take", takers))
         assert choice is not None
         assert [m.id for m in choice.members] == ["a.x::take#0"]
+
+
+def test_a_lambda_is_read_where_the_parameters_of_what_is_called_are_not_known() -> None:
+    index = Index(_AnyCall(), ReadLog())
+    index.add_file("a.x", Header((_type("A", _run("A")),), _MAIN), "")
+    a = _of(index, "A")
+    reader = _LambdaReader(index, f=("f", None, a, False, None))
+    lambda_ = ("lambda", (("p", None),), None, False, False, "value")
+    call = ("call", ("name", "f", (), 0), ((None, None, lambda_),))
+    with patch.object(reader, "lambda_result", wraps=reader.lambda_result) as read:
+        assert reader.value(call, _Scope()) == a
+    assert read.call_count == 1

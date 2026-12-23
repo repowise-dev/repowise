@@ -537,7 +537,7 @@ class Evaluator:
         function = self.index.function_type(held.type)
         args = self._arguments(written, env)
         if function is not None:
-            self._settle(args, takes(function, 0))
+            self._settle(args, takes(function, len(args)))
             if held.member is not None:
                 self._answer_members(site, (held.member,))
             else:
