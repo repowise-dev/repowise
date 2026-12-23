@@ -191,6 +191,8 @@ async def _resolve_one(session, token: str):
     return rec, None
 
 
+_FULL_ID_LENGTH = 32
+
 #: Base refusals after which the verb still runs on the worktree's own record.
 _BASE_MISSED = frozenset({"decision_not_found", "already_accepted", "decision_store_busy"})
 
@@ -199,7 +201,8 @@ async def _review_batch(repo_path, tokens, **verb_args) -> list[dict]:
     """Run one verb over every id, in each index the write goes to.
 
     A refusal in the base checkout's index is final, so the worktree's never
-    holds a change the base refused.
+    holds a change the base refused. One in ``_BASE_MISSED`` refuses nothing:
+    the base lacks the record, already has it in force, or could not be used.
     """
     *bases, own = _decision_stores(repo_path)
     if not bases:
@@ -216,7 +219,10 @@ async def _review_batch(repo_path, tokens, **verb_args) -> list[dict]:
     plan = await _ids_in_own_store(own, tokens)
     in_base = await attempt(base, [full for full, refusal in plan if refusal is None])
     results = [refusal or _name_base(next(in_base), base) for _, refusal in plan]
-    again = [r["ok"] or r["error"] in _BASE_MISSED for r in results]
+    again = [
+        refusal is None and (r["ok"] or r["error"] in _BASE_MISSED)
+        for (_, refusal), r in zip(plan, results, strict=True)
+    ]
     in_own = await attempt(own, [full for (full, _), go in zip(plan, again, strict=True) if go])
     return [
         {**(_join_outcomes(first, next(in_own), base, own) if go else first), "given": token}
@@ -225,10 +231,11 @@ async def _review_batch(repo_path, tokens, **verb_args) -> list[dict]:
 
 
 async def _ids_in_own_store(repo_path: Path, tokens) -> list[tuple[str, dict | None]]:
-    """Each token's full id in the worktree's index, or its refusal as ambiguous.
+    """Each token's full id in the worktree's index, or why it cannot be read there.
 
     A prefix is read there, where the caller saw it: in the base it could name
-    another record. A token it does not hold, or an alias, is passed on as given.
+    another record. A token it does not hold, or an alias, is passed on as given,
+    and so is a full id when that index cannot be used.
     """
     from repowise.core.persistence import get_session
 
@@ -241,8 +248,13 @@ async def _ids_in_own_store(repo_path: Path, tokens) -> list[tuple[str, dict | N
                     plan.append((rec.id if rec.id.startswith(token.lower()) else token, None))
                 else:
                     plan.append((token, refusal if refusal["error"] == "ambiguous_id" else None))
-    except click.ClickException:
-        return [(token, None) for token in tokens]
+    except click.ClickException as exc:
+        message = f"{exc.format_message()} Pass the full id to write the base checkout's index."
+        failure = {"ok": False, "error": exc.reason, "message": message}
+        return [
+            (token, None if len(token) == _FULL_ID_LENGTH else {"given": token, **failure})
+            for token in tokens
+        ]
     return plan
 
 
@@ -267,7 +279,7 @@ def _join_outcomes(first: dict, second: dict, base: Path, own: Path) -> dict:
     """One id's outcome over both indexes, with a note when only one took it."""
     use_own = second["ok"] or (not first["ok"] and second["error"] != "decision_not_found")
     kept, other = (second, first) if use_own else (first, second)
-    if not kept["ok"] or other["ok"] or other["error"] == "already_accepted":
+    if not kept["ok"] or other["ok"]:
         return kept
     here, there = (own, base) if use_own else (base, own)
     note = f"Applies only to the index at {here}. At {there}: {other['message']}"

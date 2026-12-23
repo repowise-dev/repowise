@@ -58,7 +58,7 @@ The seeded index is the worktree's own, so every surface above answers for your 
 
 - If one of the two indexes cannot be written, for example because an update holds it, the other still is, and the output names the one that was. Run the command again to write the base.
 - An id that only one of the two indexes holds is applied there, and the output says so.
-- If the base refuses a change, for example to a pinned decision, the worktree's index does not change either.
+- If the base refuses a change, for example to a pinned decision, the worktree's index does not change either. Confirming a decision the base already has in force still confirms the worktree's copy.
 - Two branches that record a decision with the same title share one record in the base, and the later text wins.
 - Dismissed findings stay in the worktree's index, because they judge the branch's code.
 

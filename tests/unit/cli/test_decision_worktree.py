@@ -19,8 +19,8 @@ from repowise.core.persistence import database
 from .test_decision_cmd import _create_empty_index, _seed_wiki_db
 from .test_decision_govern_on_merge import _commit, _git
 
-_SHARED = "aaaaaaaa11111111"
-_OWN = "bbbbbbbb22222222"
+_SHARED = "aaaaaaaa11111111aaaaaaaa11111111"
+_OWN = "bbbbbbbb22222222bbbbbbbb22222222"
 
 
 @pytest.fixture
@@ -137,7 +137,7 @@ def test_an_id_only_in_the_worktree_is_applied_there_and_says_so(
 def test_a_prefix_names_the_worktrees_record_in_both_indexes(base: Path, worktree: Path) -> None:
     _give_worktree_its_own_record(worktree)
     with closing(sqlite3.connect(base / ".repowise" / "wiki.db")) as conn:
-        conn.execute("UPDATE decision_records SET id = ?", (_OWN[:8] + "ffffffff",))
+        conn.execute("UPDATE decision_records SET id = ?", (_OWN[:8] + "f" * 24,))
         conn.commit()
 
     _run(worktree, "dismiss", _OWN[:8])
@@ -186,7 +186,7 @@ def test_confirm_while_the_base_is_locked_can_be_repeated(
 
     repeated = _run(worktree, "confirm", _SHARED)["results"][0]
 
-    assert "note" not in repeated
+    assert f"Applies only to the index at {base}" in repeated["note"]
     assert _statuses(base)[_SHARED] == _statuses(worktree)[_SHARED] == "active"
 
 
@@ -206,6 +206,41 @@ def test_an_unreadable_index_does_not_lose_the_decision(
     result = _run(worktree, "dismiss", _SHARED)["results"][0]
     assert f"Applies only to the index at {good}" in result["note"]
     assert _statuses(good)[_SHARED] == "dismissed"
+
+
+@pytest.mark.parametrize("verb", ["dismiss", "deprecate"])
+def test_a_prefix_is_refused_when_the_worktree_index_cannot_read_it(
+    base: Path, worktree: Path, verb: str
+) -> None:
+    for leftover in (worktree / ".repowise").glob("wiki.db*"):
+        leftover.unlink()
+    (worktree / ".repowise" / "wiki.db").write_bytes(b"not a database" * 100)
+
+    result = _run(worktree, verb, _SHARED[:8], exit_code=1)["results"][0]
+
+    assert result["error"] == "decision_store_busy"
+    assert "Pass the full id" in result["message"]
+    assert _statuses(base)[_SHARED] == "proposed"
+
+
+def test_confirming_what_the_base_has_in_force_updates_the_worktree_and_says_so(
+    base: Path, worktree: Path
+) -> None:
+    _run(base, "confirm", _SHARED)
+
+    result = _run(worktree, "confirm", _SHARED)["results"][0]
+
+    assert f"At {base}: already a decision" in result["note"]
+    assert _statuses(worktree)[_SHARED] == "active"
+
+
+def test_a_successor_prefix_is_read_in_the_worktree(base: Path, worktree: Path) -> None:
+    successor = _add(worktree, "--affects", "src/app.py")["id"]
+    _run(worktree, "confirm", _SHARED)
+
+    _run(worktree, "deprecate", _SHARED, "--superseded-by", successor[:8])
+
+    assert _statuses(base)[_SHARED] == _statuses(worktree)[_SHARED] == "superseded"
 
 
 def test_a_base_without_an_index_is_left_alone(base: Path, worktree: Path) -> None:
