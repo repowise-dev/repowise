@@ -61,6 +61,8 @@ class _Class:
         self.members: list[Member] = []
         #: Per property, the values its methods give it, each with its unit.
         self.assigned: dict[str, list[tuple[Unit, int]]] = {}
+        #: Properties without a value of their own: null until one is given.
+        self.bare: set[str] = set()
 
     def closed(self) -> TypeDecl:
         members = tuple(self._closed(member) for member in self.members)
@@ -70,11 +72,11 @@ class _Class:
         """A property without a type holds what the class itself gives it, where no other
         code can."""
         given = self.assigned.get(member.name)
-        if member.kind != "property" or member.ret is not None or not given:
+        if member.kind != "property" or member.ret not in _VAGUE or not given:
             return member
         if "private" not in member.mods and "protected" not in member.mods:
             return member
-        values = [member.value, *(unit.slice(("use", (number,))) for unit, number in given)]
+        values = [("null",) if member.name in self.bare else member.value, *(unit.slice(("use", (number,))) for unit, number in given)]
         return member._replace(value=("either", tuple(dict.fromkeys(values))))
 
 
@@ -231,6 +233,8 @@ class DefinitionReader(BodyReader):
                 ret = self.written_type(written, doc.var.get(name[1:]) or doc.var.get(""))
                 value = one.child_by_field_name("default_value")
                 line = one.start_point[0] + 1
+                if value is None:
+                    held.bare.add(name)
                 held.members.append(self._valued(name, "property", ret, value, mods, line))
             elif one.type == "property_hook_list":
                 for hook in named(one):

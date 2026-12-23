@@ -16,6 +16,7 @@ from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
 from ...types import NULL, Type, parameters_in, substitute
 from .values import (
     BOTH,
+    EMPTY,
     FUNCTIONS,
     MISSING,
     full_name,
@@ -340,7 +341,7 @@ class Program:
             if inherited is not None and not vague(above := self.result(inherited, None)):
                 return above
             worked_out = self.evaluate(member, decl.value)
-            return t if worked_out is None or worked_out == NEVER else worked_out
+            return t if worked_out in (None, NEVER, EMPTY) else worked_out
 
         return self.index.answer(("held", member.id), compute, None)
 

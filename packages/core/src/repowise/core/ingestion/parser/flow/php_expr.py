@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ...type_engine.facts import Expr, TRef
@@ -25,6 +26,7 @@ _LITERALS = {
 }
 _TRUTHS = frozenset(["==", "!=", "===", "!==", "<", ">", "<=", ">=", "<>", "&&", "||", "and", "or", "xor", "!"])
 _CASTS = {"int": "int", "integer": "int", "string": "string", "bool": "bool", "float": "float"}
+_CLASS_TEXT = re.compile(r"\\{0,2}(?:[A-Z]\w*\\{1,2})+[A-Z]\w*")
 #: Array literals with more entries are read as a plain list of one element type.
 _MAX_SHAPE = 24
 
@@ -39,8 +41,8 @@ def named(node: Any) -> list[Any]:
 
 def variable(node: Any) -> str | None:
     """``$x`` of a plain variable, None for ``$$x``."""
-    inner = named(node)
-    return f"${text(inner[0])}" if len(inner) == 1 and inner[0].type == "name" else None
+    name = text(node)
+    return None if name[1:2] in ("$", "{") else name
 
 
 def path_of(node: Any) -> str | None:
@@ -59,9 +61,31 @@ def path_of(node: Any) -> str | None:
         own = scope.type in _CLASS_NAMES and text(scope).lower() in ("self", "static")
         held = variable(name) if own and name.type == "variable_name" else None
         return f"self::.{held}" if held else None
+    if kind == "subscript_expression" and len(named(node)) == 2:
+        base, key = path_of(named(node)[0]), written_key(named(node)[1])
+        return f"{base}.[{key}]" if base and key and "." not in key else None
     if kind == "parenthesized_expression" and len(named(node)) == 1:
         return path_of(named(node)[0])
     return None
+
+
+def written_key(node: Any) -> str | None:
+    """An array key that is written out."""
+    if node.type == "integer":
+        return text(node)
+    if node.type in ("string", "encapsed_string"):
+        body = named(node)
+        if len(body) == 1 and body[0].type == "string_content":
+            return text(body[0])
+    return None
+
+
+#: ``(...)`` with room for spaces.
+_LONGEST_PLACEHOLDER = 10
+
+
+def _is_placeholder(arguments: Any) -> bool:
+    return any(c.type == "variadic_placeholder" for a in named(arguments) for c in named(a))
 
 
 class Function:
@@ -166,10 +190,22 @@ class ExpressionReader:
             if "." not in path:
                 self.function.held.setdefault(path, []).append(number)
             self.state.names[path] = (number,)
+            for known in [n for n in self.state.names if n.startswith(f"{path}.[")]:
+                del self.state.names[known]
+            self._keep_element(target, value)
         elif target.type == "subscript_expression":
             inner = named(target)
             quiet = self._keyed(inner[1]) if len(inner) > 1 else None
-            self.assign_quietly(inner[0], ("put", None, quiet, value))
+            self.assign_quietly(inner[0], ("put", self.read(inner[0]), quiet, value))
+
+    def _keep_element(self, target: Any, value: Expr) -> None:
+        """What ``$this->list[] = $x`` says of the property."""
+        if value is not None and value[0] == "put" and target.type != "variable_name":
+            owner = target.child_by_field_name("object") or target.child_by_field_name("scope")
+            name = text(target.child_by_field_name("name")).lstrip("$")
+            if owner is not None and target.type not in _METHODS:
+                alone = ("put", ("shape", (), ()), *value[2:])
+                self.assigned_property(owner, f"${name}", self.unit.define(alone))
 
     def _assign_parts(self, target: Any, value: Expr) -> None:
         source = ref((self.unit.define(value),))
@@ -195,14 +231,10 @@ class ExpressionReader:
                 waiting = None
 
     def _keyed(self, node: Any) -> Expr:
-        """A key that is written out, as what it selects."""
-        if node.type == "integer":
-            return ("lit", "int", text(node))
-        if node.type in ("string", "encapsed_string"):
-            body = named(node)
-            if len(body) == 1 and body[0].type == "string_content":
-                return ("lit", "string", text(body[0]))
-        return self.read(node)
+        """A key as what it selects."""
+        key = written_key(node)
+        kind = "int" if node.type == "integer" else "string"
+        return ("lit", kind, key) if key is not None else self.read(node)
 
     # -- Expressions -------------------------------------------------------
 
@@ -211,11 +243,12 @@ class ExpressionReader:
             return None
         self.unit.depth += 1
         try:
-            reader = getattr(self, f"_read_{node.type}", None)
+            kind = node.type
+            reader = getattr(self, f"_read_{kind}", None)
             if reader is not None:
                 made: Expr = reader(node)
                 return made
-            written = _LITERALS.get(node.type)
+            written = _LITERALS.get(kind)
             for child in named(node):
                 self.read(child)
             return ("lit", written) if written is not None else None
@@ -229,6 +262,11 @@ class ExpressionReader:
 
     def _read_null(self, _node: Any) -> Expr:
         return ("null",)
+
+    def _read_string(self, node: Any) -> Expr:
+        """A string that may name a class keeps its text."""
+        name = written_key(node)
+        return ("lit", "string", name) if name is not None and _CLASS_TEXT.fullmatch(name) else ("lit", "string")
 
     def _read_parenthesized_expression(self, node: Any) -> Expr:
         inner = named(node)
@@ -277,7 +315,11 @@ class ExpressionReader:
     def _read_subscript_expression(self, node: Any) -> Expr:
         inner = named(node)
         held = self.read(inner[0])
-        return ("item", held, self._keyed(inner[1])) if len(inner) > 1 else None
+        if len(inner) < 2:
+            return None
+        made = ("item", held, self._keyed(inner[1]))
+        path = path_of(node)
+        return self._held(path) if path is not None and path in self.state.names else made
 
     def _read_array_creation_expression(self, node: Any) -> Expr:
         entries: list[tuple[Any, Expr]] = []
@@ -294,7 +336,7 @@ class ExpressionReader:
             else:
                 entries.append((None, self.read(inner[0])))
         plain = all(key is None or (key[0] == "lit" and len(key) > 2) for key, _ in entries)
-        if entries and plain and not spread and len(entries) <= _MAX_SHAPE:
+        if plain and not spread and len(entries) <= _MAX_SHAPE:
             keys = tuple(str(i) if key is None else key[2] for i, (key, _) in enumerate(entries))
             return ("shape", keys, tuple(value for _, value in entries))
         return ("list", tuple(dict.fromkeys(value for _, value in entries)))
@@ -344,7 +386,7 @@ class ExpressionReader:
         return ("new", held, self.arguments(written, held) if written is not None else ())
 
     def _called(self, target: Expr, written: Any) -> Expr:
-        if any(c.type == "variadic_placeholder" for a in named(written) for c in named(a)):
+        if written.end_byte - written.start_byte < _LONGEST_PLACEHOLDER and _is_placeholder(written):
             return target  # ``save(...)`` is the function itself
         return ("call", target, self.arguments(written, target))
 
@@ -353,22 +395,22 @@ class ExpressionReader:
         A closure among them may take its parameter types from it."""
         read: list[Any] = []
         closures: list[tuple[int, Any]] = []
-        for arg in named(node):
+        for arg in node.named_children:
             if arg.type != "argument":
                 continue
-            label = arg.child_by_field_name("name")
-            inner = [c for c in named(arg) if c != label]
-            if not inner:
-                continue
+            inner = arg.named_children
+            label = None
+            if len(inner) > 1:
+                inner = named(arg)
+                label = text(arg.child_by_field_name("name")) or None
             value = inner[-1]
             if value.type == "variadic_unpacking":
                 read.append(("...", self.read(named(value)[0])))
-                continue
-            if value.type in ("anonymous_function", "arrow_function"):
+            elif value.type in ("anonymous_function", "arrow_function"):
                 closures.append((len(read), value))
-                read.append((text(label) or None, None))
+                read.append((label, None))
             else:
-                read.append((text(label) or None, self.read(value)))
+                read.append((label, self.read(value)))
         plain = tuple(read)
         for at, value in closures:
             read[at] = (read[at][0], self.closure(value, (target, plain, at)))
@@ -653,23 +695,23 @@ class ExpressionReader:
             subject = named(left)[-1] if left.type == "unary_op_expression" else left
             if left.type == "unary_op_expression" and left.children[0].type == "!":
                 truth = not truth  # ``!$x instanceof A`` as this grammar may read it
-            return self._narrowed(subject, self.scope(right), truth)
+            return self.narrowed(subject, self.scope(right), truth)
         if op in ("===", "==", "!==", "!="):
             same = (op in ("===", "==")) == truth
             for one, other in ((left, right), (right, left)):
                 subject = _class_asked(one)
                 if subject is not None and same and other.type.startswith("class_constant"):
-                    return self._narrowed(subject, self.read(other), True)
+                    return self.narrowed(subject, self.read(other), True)
         return self.state.copy()
 
     def _assume_call(self, test: Any, truth: bool) -> State:
         name = text(test.child_by_field_name("function")).lower().lstrip("\\")
         given = [named(a)[-1] for a in named(test.child_by_field_name("arguments")) if named(a)]
         if name in ("is_a", "is_subclass_of") and len(given) >= 2:
-            return self._narrowed(given[0], self.read(given[1]), truth)
+            return self.narrowed(given[0], self.read(given[1]), truth)
         return self.state.copy()
 
-    def _narrowed(self, subject: Any, wanted: Expr, truth: bool) -> State:
+    def narrowed(self, subject: Any, wanted: Expr, truth: bool) -> State:
         after = self.state.copy()
         if subject.type == "assignment_expression":
             subject = subject.child_by_field_name("left")
@@ -692,10 +734,10 @@ def _class_asked(node: Any) -> Any:
         inner = named(node)
         if inner[0].type not in _CLASS_NAMES and text(inner[-1]).lower() == "class":
             return inner[0]
-    if node.type == "function_call_expression":
-        if text(node.child_by_field_name("function")).lower().lstrip("\\") == "get_class":
-            given = [named(a)[-1] for a in named(node.child_by_field_name("arguments")) if named(a)]
-            return given[0] if len(given) == 1 else None
+    called = node.child_by_field_name("function") if node.type == "function_call_expression" else None
+    if text(called).lower().lstrip("\\") == "get_class":
+        given = [named(a)[-1] for a in named(node.child_by_field_name("arguments")) if named(a)]
+        return given[0] if len(given) == 1 else None
     return None
 
 

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from types import MappingProxyType
 from typing import Any
 
 from .definitions import State, ref
@@ -18,10 +19,18 @@ _FUNCTIONS = frozenset(
 _ASSIGNMENTS = frozenset(
     {"assignment_expression", "reference_assignment_expression", "augmented_assignment_expression"}
 )
+_CALLS = frozenset(
+    {"function_call_expression", "member_call_expression", "scoped_call_expression"}
+)
+#: Assertions of test and guard libraries: where the class and the value stand.
+_ASSERTIONS = {"assertinstanceof": (0, 1), "isinstanceof": (1, 0)}
 
 
 class BodyReader(ExpressionReader):
     """Reads the statements of one function, or of one file."""
+
+    #: The ``@var`` lines in front of the statement being read.
+    said: Mapping[str, Any] = MappingProxyType({})
 
     def declaration(self, node: Any) -> None:
         """A class or function declared among the statements."""
@@ -31,48 +40,47 @@ class BodyReader(ExpressionReader):
         self.block(node)
 
     def block(self, node: Any) -> None:
-        for statement in named(node) if node is not None else ():
-            self.statement(statement)
+        comment = None
+        for statement in node.named_children if node is not None else ():
+            if statement.type == "comment":
+                comment = statement
+            else:
+                self.statement(statement, comment)
+                comment = None
 
-    def statement(self, node: Any) -> None:
-        if node.type in _CLASSES or node.type == "function_definition":
+    def statement(self, node: Any, comment: Any = None) -> None:
+        """Read *node*, which has *comment* in front of it."""
+        kind = node.type
+        if kind in _CLASSES or kind == "function_definition":
             self.declaration(node)
             return
-        self._declared_before(node)
-        reader = getattr(self, f"_do_{node.type}", None)
-        if reader is not None:
-            reader(node)
-            return
-        for part in named(node):
-            self.read(part)
-        self._declared_behind(node)
-
-    def _declared_before(self, node: Any) -> None:
-        """``/** @var Foo $x */`` in front of a statement that does not assign ``$x``."""
-        doc = self._doc_of(node)
-        for name, t in doc.items():
+        written = text(comment)
+        # What ``@var`` says of the statement below it, by variable, "" for none.
+        self.said = read_doc(written, self.names).var if "@var" in written else {}
+        said = self.said
+        for name, t in said.items():
             if name and t is not None:
                 self.bind(f"${name}", ("typed", t, None))
+        reader = getattr(self, f"_do_{kind}", None)
+        if reader is not None:
+            reader(node)
+        else:
+            for part in named(node):
+                self.read(part)
+        if said and kind == "expression_statement":
+            self._declared_behind(node, said)
 
-    def _declared_behind(self, node: Any) -> None:
+    def _declared_behind(self, node: Any, said: Mapping[str, Any]) -> None:
         """A ``@var`` in front of an assignment says what is assigned."""
         inner = named(node)
-        if node.type != "expression_statement" or not inner or inner[0].type not in _ASSIGNMENTS:
+        if not inner or inner[0].type not in _ASSIGNMENTS:
             return
         path = path_of(inner[0].child_by_field_name("left"))
-        doc = self._doc_of(node)
-        if path is None or not doc or path not in self.state.names:
+        if path is None or path not in self.state.names:
             return
-        t = doc.get(path[1:]) or doc.get("")
+        t = said.get(path[1:]) or said.get("")
         if t is not None:
             self.bind(path, ("typed", t, ref(self.state.names[path])))
-
-    def _doc_of(self, node: Any) -> dict[str, Any]:
-        before = node.prev_sibling
-        if before is None or before.type != "comment":
-            return {}
-        written = text(before)
-        return read_doc(written, self.names).var if "@" in written else {}
 
     # -- Branches ----------------------------------------------------------
 
@@ -200,6 +208,7 @@ class BodyReader(ExpressionReader):
     def _do_foreach_statement(self, node: Any) -> None:
         body = node.child_by_field_name("body")
         over, target = [c for c in named(node) if c != body][:2]
+        said = self.said
         source = ref((self.unit.define(self.read(over)),))
 
         def bound() -> None:
@@ -208,14 +217,14 @@ class BodyReader(ExpressionReader):
                 key, value = named(target)
                 self.assign(key, ("keyof", source))
             self.assign(value, ("each", source))
-            self._each_declared(node, value)
+            self._each_declared(said, value)
 
         self._loop(node, None, body, None, bound)
 
-    def _each_declared(self, node: Any, target: Any) -> None:
+    def _each_declared(self, said: Mapping[str, Any], target: Any) -> None:
         """``/** @var Foo $x */`` in front of the loop that binds ``$x``."""
         name = variable(target) if target.type == "variable_name" else None
-        t = self._doc_of(node).get(name[1:]) if name is not None else None
+        t = said.get(name[1:]) if name is not None else None
         if name is not None and t is not None:
             self.bind(name, ("typed", t, None))
 
@@ -236,7 +245,7 @@ class BodyReader(ExpressionReader):
 
     def _do_return_statement(self, node: Any) -> None:
         inner = named(node)
-        doc = self._doc_of(node).get("")
+        doc = self.said.get("")
         value = self.read(inner[0]) if inner else ("null",)
         if self.state.live:
             self.function.returns.append(("typed", doc, value) if doc is not None else value)
@@ -248,14 +257,24 @@ class BodyReader(ExpressionReader):
     def _do_expression_statement(self, node: Any) -> None:
         for part in named(node):
             self.read(part)
-            if part.type == "function_call_expression" and _is_assert(part):
-                given = named(part.child_by_field_name("arguments"))
-                test = named(given[0])[-1] if given and named(given[0]) else None
-                if test is not None:
-                    live = self.state.live
-                    self.function.state = self.assume(test, True)
-                    self.state.live = live
-        self._declared_behind(node)
+            if part.type in _CALLS:
+                self._asserted(part)
+
+    def _asserted(self, call: Any) -> None:
+        """Behind an assertion, what it asserts holds."""
+        name = text(call.child_by_field_name("function") or call.child_by_field_name("name"))
+        name = name.lstrip("\\").lower()
+        if name != "assert" and name not in _ASSERTIONS:
+            return
+        given = [named(a)[-1] for a in named(call.child_by_field_name("arguments")) if named(a)]
+        live = self.state.live
+        if call.type == "function_call_expression":
+            if name == "assert" and given:
+                self.function.state = self.assume(given[0], True)
+        elif len(given) > 1 and name in _ASSERTIONS:
+            of, subject = (given[i] for i in _ASSERTIONS[name])
+            self.function.state = self.narrowed(subject, self.read(of), True)
+        self.state.live = live
 
     def _do_unset_statement(self, node: Any) -> None:
         for target in named(node):
@@ -317,10 +336,6 @@ class BodyReader(ExpressionReader):
             if self.state.names.get(path) != after.names[path]:
                 del after.names[path]
         return after
-
-
-def _is_assert(node: Any) -> bool:
-    return text(node.child_by_field_name("function")).lstrip("\\").lower() == "assert"
 
 
 def _bound_in(node: Any) -> Iterator[str]:

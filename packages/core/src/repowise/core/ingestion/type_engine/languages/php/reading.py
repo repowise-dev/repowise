@@ -94,6 +94,10 @@ class PhpReader(Definitions):
     # -- Values ------------------------------------------------------------
 
     def _read_lit(self, expr: Any, _env: Frame, _wanted: Type = None) -> Type:
+        if len(expr) > 2 and expr[1] == "string" and "\\" in expr[2]:
+            named = self._program.named(expr[2].replace("\\\\", "\\").lstrip("\\"), ())
+            if named is not None and named[0] == "c":
+                return ("y", named)
         return scalar(expr[1])
 
     def _read_never(self, _expr: Any, _env: Frame, _wanted: Type = None) -> Type:
