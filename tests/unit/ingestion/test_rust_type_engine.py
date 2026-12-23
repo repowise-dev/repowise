@@ -228,6 +228,25 @@ fn a(o: Out, r: Rc<In>, b: Box<Out>, m: Arc<Mutex<In>>) {
     }
 
 
+def test_a_function_without_self_does_not_hide_a_method(asked: Asked) -> None:
+    found = asked("""use std::sync::Arc;
+pub struct Store; impl Clone for Store { fn clone(&self) -> Self { Store } }
+pub trait Open { fn open(&self); }
+pub struct Door; impl Door { fn open(from: u8) {} }
+impl Open for Door { fn open(&self) {} }
+fn a(s: Arc<Store>, p: Store, d: Door) {
+    s./*handle*/clone(); p./*value*/clone();
+    d./*method*/open(); Door::/*function*/open(1);
+}
+""")
+    assert found == {
+        "handle": "outside",
+        "value": "Store::clone@2",
+        "method": "Door::open#impl(Open)@5",
+        "function": "Door::open@4",
+    }
+
+
 def test_what_is_not_known_is_never_guessed(asked: Asked) -> None:
     found = asked("""use other::Thing;
 pub struct Only; impl Only { pub fn unique_name(&self) {} }

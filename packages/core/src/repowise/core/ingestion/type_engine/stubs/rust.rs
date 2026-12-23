@@ -304,14 +304,14 @@ impl<T> Rc<T> {
     fn get_mut(this: &mut Rc<T>) -> Option<&mut T>; fn make_mut(this: &mut Rc<T>) -> &mut T;
     fn try_unwrap(this: Rc<T>) -> Result<T, Rc<T>>; fn ptr_eq(this: &Rc<T>, other: &Rc<T>) -> bool;
     fn strong_count(this: &Rc<T>) -> usize; fn into_inner(this: Rc<T>) -> Option<T>;
-    fn clone(this: &Rc<T>) -> Rc<T>; fn new_cyclic(f: fn(&Weak<T>) -> T) -> Rc<T>;
+    fn new_cyclic(f: fn(&Weak<T>) -> T) -> Rc<T>;
 }
 impl<T> Arc<T> {
     fn new(value: T) -> Arc<T>; fn downgrade(this: &Arc<T>) -> Weak<T>;
     fn get_mut(this: &mut Arc<T>) -> Option<&mut T>; fn make_mut(this: &mut Arc<T>) -> &mut T;
     fn try_unwrap(this: Arc<T>) -> Result<T, Arc<T>>; fn ptr_eq(this: &Arc<T>, other: &Arc<T>) -> bool;
     fn strong_count(this: &Arc<T>) -> usize; fn into_inner(this: Arc<T>) -> Option<T>;
-    fn clone(this: &Arc<T>) -> Arc<T>; fn new_cyclic(f: fn(&Weak<T>) -> T) -> Arc<T>;
+    fn new_cyclic(f: fn(&Weak<T>) -> T) -> Arc<T>;
 }
 impl<T> Weak<T> { fn new() -> Weak<T>; fn upgrade(&self) -> Option<Rc<T>>; }
 enum CowKind { Borrowed, Owned }

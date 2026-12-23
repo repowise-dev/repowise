@@ -55,6 +55,10 @@ def is_variable(t: Type) -> bool:
     return t is not None and t[0] == "v" and t[1] == "?"
 
 
+def _taking_self(members: tuple[MemberInfo, ...]) -> tuple[MemberInfo, ...]:
+    return tuple(m for m in members if "self" in m.decl.mods)
+
+
 class Traits:
     def __init__(self, index: Index, modules: Modules) -> None:
         self._index = index
@@ -362,15 +366,19 @@ class Traits:
         if t is not None and is_variable(t):
             yield t
 
-    def items(self, t: Type, name: str) -> tuple[Pick, ...]:
+    def items(self, t: Type, name: str, method: bool = False) -> tuple[Pick, ...]:
         """What ``t::name`` may mean: what is declared for the type itself, else what its
-        traits give it, an impl for just this type before one for any."""
+        traits give it, an impl for just this type before one for any. As a *method*, only
+        what takes ``self``."""
         if t is None or is_variable(t):
             return ()
         inherent: list[Pick] = []
         specific: list[Pick] = []
         blanket: list[Pick] = []
         for impl, held in self._declaring(t, name):
+            held = _taking_self(held) if method else held
+            if not held:
+                continue
             fixed = self._fits(impl, t)
             if fixed is None:
                 continue
@@ -386,6 +394,7 @@ class Traits:
         for trait in self._traits_of(t):
             info = self._index.info(trait)
             held = self._named(info, name) if info is not None else ()
+            held = _taking_self(held) if method else held
             if held and info is not None:
                 fixed = self._bindings(info, trait, t)
                 return tuple(Pick(m, fixed, trait, t) for m in held)
@@ -404,7 +413,7 @@ class Traits:
         nothing is found, another trait then has it."""
         last: Type = None
         for last in self.steps(t):
-            found = tuple(p for p in self.items(last, name) if "self" in p.member.decl.mods)
+            found = self.items(last, name, method=True)
             if found:
                 return found, True
         return (), last is not None and not is_variable(last) and last[0] != "p"
