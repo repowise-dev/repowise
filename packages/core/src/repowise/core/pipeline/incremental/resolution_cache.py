@@ -58,19 +58,25 @@ GO_CONTAINER_FIELD = "<container>"
 #: what types it. No symbol id spells it.
 GO_PACKAGE_VARIABLES = "<package>"
 
+#: The pseudo-class a Go file's build constraint is recorded under. A call
+#: reaches every variant of a function its own file can be built with.
+GO_BUILD_CONSTRAINT = "<build>"
+
 
 def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     """The field types *parsed*'s classes declare, or ``None`` without its source.
 
     A Go named container type records its container under
     :data:`GO_CONTAINER_FIELD`: a range in another file of the package walks it.
-    A Go file's package variables are fields of :data:`GO_PACKAGE_VARIABLES`.
+    A Go file's package variables are fields of :data:`GO_PACKAGE_VARIABLES`, and
+    its constraint lines are the one field of :data:`GO_BUILD_CONSTRAINT`.
     """
     from repowise.core.ingestion.call_receiver_typing import (
         class_field_types,
         go_named_containers,
     )
     from repowise.core.ingestion.languages.go_selector_types import package_variable_types
+    from repowise.core.ingestion.resolvers.go_workspace import go_build_lines
 
     if source is None:
         return None
@@ -78,8 +84,11 @@ def field_types(parsed: Any, source: bytes | None) -> FieldTypes | None:
     out: FieldTypes = class_field_types(parsed, text)
     for type_id, container in go_named_containers(parsed, text).items():
         out.setdefault(type_id, {})[GO_CONTAINER_FIELD] = container
-    if parsed.file_info.language == "go" and (variables := package_variable_types(text)):
-        out[GO_PACKAGE_VARIABLES] = variables
+    if parsed.file_info.language == "go":
+        if variables := package_variable_types(text):
+            out[GO_PACKAGE_VARIABLES] = variables
+        if lines := go_build_lines(text):
+            out[GO_BUILD_CONSTRAINT] = {GO_BUILD_CONSTRAINT: "\n".join(lines)}
     return out
 
 
