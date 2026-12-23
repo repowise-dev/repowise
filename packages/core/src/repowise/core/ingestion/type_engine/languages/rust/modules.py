@@ -314,7 +314,11 @@ class Modules:
         return found
 
     def _prelude(self, name: str, space: str) -> Item:
-        return self._declared((LIBRARY, None), name, space, public=True) if self._exports(name) else None
+        return (
+            self._declared((LIBRARY, None), name, space, public=True)
+            if self._exports(name)
+            else None
+        )
 
     def _exports(self, name: str) -> bool:
         """Whether the standard library puts *name* in scope everywhere."""

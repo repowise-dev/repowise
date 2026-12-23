@@ -372,7 +372,7 @@ struct VecDeque<T>; struct BinaryHeap<T>; struct HashSet<T>; struct BTreeSet<T>;
 struct HashMap<K, V>; struct BTreeMap<K, V>;
 impl<T> Deref for Vec<T> { type Target = [T]; }
 impl<T> Vec<T> {
-    fn new() -> Vec<T>; fn with_capacity(n: usize) -> Vec<T>; fn from<U>(value: U) -> Vec<T>;
+    fn new() -> Vec<T>; fn with_capacity(n: usize) -> Vec<T>;
     fn push(&mut self, value: T); fn pop(&mut self) -> Option<T>;
     fn insert(&mut self, at: usize, value: T); fn remove(&mut self, at: usize) -> T;
     fn swap_remove(&mut self, at: usize) -> T; fn append(&mut self, other: &mut Vec<T>);
@@ -425,7 +425,7 @@ impl [String] { fn join<S>(&self, with: S) -> String; fn concat(&self) -> String
 impl [str] { fn join<S>(&self, with: S) -> String; fn concat(&self) -> String; }
 impl<T> [Vec<T>] { fn join<S>(&self, with: S) -> Vec<T>; fn concat(&self) -> Vec<T>; }
 impl<T> VecDeque<T> {
-    fn new() -> VecDeque<T>; fn with_capacity(n: usize) -> VecDeque<T>; fn from<U>(value: U) -> VecDeque<T>;
+    fn new() -> VecDeque<T>; fn with_capacity(n: usize) -> VecDeque<T>;
     fn push_back(&mut self, value: T); fn push_front(&mut self, value: T);
     fn pop_back(&mut self) -> Option<T>; fn pop_front(&mut self) -> Option<T>;
     fn front(&self) -> Option<&T>; fn back(&self) -> Option<&T>;
@@ -445,7 +445,7 @@ impl<T> BinaryHeap<T> {
     fn drain(&mut self) -> impl Iterator<Item = T>; fn clear(&mut self);
 }
 impl<T> HashSet<T> {
-    fn new() -> HashSet<T>; fn with_capacity(n: usize) -> HashSet<T>; fn from<U>(value: U) -> HashSet<T>;
+    fn new() -> HashSet<T>; fn with_capacity(n: usize) -> HashSet<T>;
     fn with_hasher<S>(hasher: S) -> HashSet<T>;
     fn insert(&mut self, value: T) -> bool; fn replace(&mut self, value: T) -> Option<T>;
     fn contains<Q>(&self, value: &Q) -> bool; fn get<Q>(&self, value: &Q) -> Option<&T>;
@@ -461,7 +461,7 @@ impl<T> HashSet<T> {
     fn is_disjoint(&self, other: &HashSet<T>) -> bool; fn reserve(&mut self, n: usize);
 }
 impl<T> BTreeSet<T> {
-    fn new() -> BTreeSet<T>; fn from<U>(value: U) -> BTreeSet<T>; fn insert(&mut self, value: T) -> bool;
+    fn new() -> BTreeSet<T>; fn insert(&mut self, value: T) -> bool;
     fn contains<Q>(&self, value: &Q) -> bool; fn get<Q>(&self, value: &Q) -> Option<&T>;
     fn remove<Q>(&mut self, value: &Q) -> bool; fn iter(&self) -> impl Iterator<Item = &T>;
     fn first(&self) -> Option<&T>; fn last(&self) -> Option<&T>;
@@ -474,7 +474,7 @@ impl<T> BTreeSet<T> {
     fn difference(&self, other: &BTreeSet<T>) -> impl Iterator<Item = &T>;
 }
 impl<K, V> HashMap<K, V> {
-    fn new() -> HashMap<K, V>; fn with_capacity(n: usize) -> HashMap<K, V>; fn from<U>(value: U) -> HashMap<K, V>;
+    fn new() -> HashMap<K, V>; fn with_capacity(n: usize) -> HashMap<K, V>;
     fn with_hasher<S>(hasher: S) -> HashMap<K, V>;
     fn insert(&mut self, key: K, value: V) -> Option<V>; fn get<Q>(&self, key: &Q) -> Option<&V>;
     fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>;
@@ -491,7 +491,7 @@ impl<K, V> HashMap<K, V> {
     fn len(&self) -> usize; fn is_empty(&self) -> bool; fn clear(&mut self); fn reserve(&mut self, n: usize);
 }
 impl<K, V> BTreeMap<K, V> {
-    fn new() -> BTreeMap<K, V>; fn from<U>(value: U) -> BTreeMap<K, V>;
+    fn new() -> BTreeMap<K, V>;
     fn insert(&mut self, key: K, value: V) -> Option<V>; fn get<Q>(&self, key: &Q) -> Option<&V>;
     fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>; fn remove<Q>(&mut self, key: &Q) -> Option<V>;
     fn get_key_value<Q>(&self, key: &Q) -> Option<(&K, &V)>; fn contains_key<Q>(&self, key: &Q) -> bool;
@@ -603,7 +603,7 @@ struct Utf8Error; struct FromUtf8Error; struct ParseIntError; struct ParseFloatE
 struct BorrowError;
 impl Deref for String { type Target = str; }
 impl String {
-    fn new() -> String; fn with_capacity(n: usize) -> String; fn from<T>(value: T) -> String;
+    fn new() -> String; fn with_capacity(n: usize) -> String;
     fn from_utf8(bytes: Vec<u8>) -> Result<String, FromUtf8Error>; fn from_utf8_lossy(bytes: &[u8]) -> Cow<str>;
     fn push(&mut self, c: char); fn push_str(&mut self, text: &str); fn pop(&mut self) -> Option<char>;
     fn as_str(&self) -> &str; fn as_mut_str(&mut self) -> &mut str; fn into_bytes(self) -> Vec<u8>;
@@ -672,7 +672,7 @@ struct PrefixComponent; struct StripPrefixError; struct Display;
 impl Deref for PathBuf { type Target = Path; }
 impl Deref for OsString { type Target = OsStr; }
 impl PathBuf {
-    fn new() -> PathBuf; fn from<T>(value: T) -> PathBuf; fn push<P>(&mut self, path: P); fn pop(&mut self) -> bool;
+    fn new() -> PathBuf; fn push<P>(&mut self, path: P); fn pop(&mut self) -> bool;
     fn as_path(&self) -> &Path; fn into_os_string(self) -> OsString; fn set_extension<S>(&mut self, with: S) -> bool;
     fn set_file_name<S>(&mut self, name: S); fn into_boxed_path(self) -> Box<Path>;
 }
@@ -699,7 +699,7 @@ impl OsStr {
     fn as_bytes(&self) -> &[u8]; fn from_bytes(bytes: &[u8]) -> &OsStr; fn as_encoded_bytes(&self) -> &[u8];
 }
 impl OsString {
-    fn new() -> OsString; fn from<T>(value: T) -> OsString; fn into_string(self) -> Result<String, OsString>;
+    fn new() -> OsString; fn into_string(self) -> Result<String, OsString>;
     fn push<S>(&mut self, text: S); fn as_os_str(&self) -> &OsStr; fn into_vec(self) -> Vec<u8>;
 }
 impl Component { fn as_os_str(&self) -> &OsStr; }
@@ -852,7 +852,7 @@ mod io {
     impl<T> IsTerminal for T {}
     impl Error {
         fn kind(&self) -> ErrorKind; fn new<E>(kind: ErrorKind, error: E) -> Error; fn other<E>(error: E) -> Error;
-        fn last_os_error() -> Error; fn raw_os_error(&self) -> Option<i32>; fn from<T>(value: T) -> Error;
+        fn last_os_error() -> Error; fn raw_os_error(&self) -> Option<i32>;
         fn from_raw_os_error(code: i32) -> Error;
     }
     impl Read for File {} impl Write for File {} impl Seek for File {}

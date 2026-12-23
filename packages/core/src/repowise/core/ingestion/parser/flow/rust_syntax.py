@@ -100,10 +100,7 @@ class SyntaxReader:
     def _path_type(self, path: Path) -> TRef:
         read: TRef = None
         for name, given in path:
-            if name == "<>":
-                read = ("as", *given)
-            else:
-                read = ("n", name, given or (), read)
+            read = ("as", *given) if name == "<>" else ("n", name, given or (), read)
         return read if read is not None else UNREAD
 
     # -- Types ---------------------------------------------------------------
@@ -194,7 +191,7 @@ class SyntaxReader:
 
     def generics(self, node: Any) -> tuple[tuple[str, ...], tuple[Bound, ...]]:
         """The type parameters *node* declares and every bound it writes. A bound on
-        ``T::Item`` is kept under that name."""
+        ``T::Item`` is kept under that name, the default of ``T`` under ``=T``."""
         names: list[str] = []
         bounds: list[Bound] = []
 
@@ -208,6 +205,9 @@ class SyntaxReader:
                 written = child.child_by_field_name("bounds")
                 if written is not None:
                     bound(names[-1], written)
+                default = child.child_by_field_name("default_type")
+                if default is not None:
+                    bounds.append(Bound(f"={names[-1]}", self.type(default)))
         where = next((c for c in node.children if c.type == "where_clause"), None)
         for predicate in named(where) if where is not None else ():
             left = predicate.child_by_field_name("left")

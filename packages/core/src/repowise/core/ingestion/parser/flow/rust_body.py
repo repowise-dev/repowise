@@ -130,7 +130,9 @@ class BodyReader(SyntaxReader):
             return ("path", self.path(node), self._site(node.child_by_field_name("name")))
         return self.read(node)
 
-    def _field_expression(self, node: Any, targs: tuple[TRef, ...] = (), called: bool = False) -> Expr:
+    def _field_expression(
+        self, node: Any, targs: tuple[TRef, ...] = (), called: bool = False
+    ) -> Expr:
         name = node.child_by_field_name("field")
         value = self.read(node.child_by_field_name("value"))
         return ("member", value, self.text(name), targs, self._site(name) if called else None)
@@ -233,7 +235,12 @@ class BodyReader(SyntaxReader):
 
     def _binary_expression(self, node: Any) -> Expr:
         field = node.child_by_field_name
-        return ("operator", self.text(field("operator")), self.read(field("left")), self.read(field("right")))
+        return (
+            "operator",
+            self.text(field("operator")),
+            self.read(field("left")),
+            self.read(field("right")),
+        )
 
     def _assignment_expression(self, node: Any) -> Expr:
         field = node.child_by_field_name
@@ -278,7 +285,11 @@ class BodyReader(SyntaxReader):
                 ended = child.children[-1].type == ";"
                 child = next(iter(named(child)), None)
             read = self.read(child)
-            if at == len(inside) - 1 and not ended and (child is None or child.type != "let_declaration"):
+            if (
+                at == len(inside) - 1
+                and not ended
+                and (child is None or child.type != "let_declaration")
+            ):
                 value = read if read is not None else ("seq", ())
             elif read not in _NOTHING:
                 statements.append(read)
@@ -313,7 +324,12 @@ class BodyReader(SyntaxReader):
         field = node.child_by_field_name
         other = field("alternative")
         last = named(other)[-1] if other is not None else None
-        return ("if", self.read(field("condition")), self.read(field("consequence")), self.read(last))
+        return (
+            "if",
+            self.read(field("condition")),
+            self.read(field("consequence")),
+            self.read(last),
+        )
 
     def _match_expression(self, node: Any) -> Expr:
         field = node.child_by_field_name
@@ -399,7 +415,9 @@ class BodyReader(SyntaxReader):
 
     def _macro_invocation(self, node: Any) -> Expr:
         written = node.child_by_field_name("macro")
-        name = written.child_by_field_name("name") if written.type == "scoped_identifier" else written
+        name = (
+            written.child_by_field_name("name") if written.type == "scoped_identifier" else written
+        )
         site = self._site(name)
         path = self.path(written)
         tree = next((c for c in node.children if c.type == "token_tree"), None)
@@ -530,4 +548,3 @@ def _separated(tokens: list[Any]) -> Iterator[list[Any]]:
             before = kind
     if part:
         yield part
-

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import NamedTuple
 
+from ....parser.flow.rust import ALIAS
 from ...index import Index, MemberInfo, TypeInfo
 from ...types import Type, parts, rebuilt, substitute
 from .modules import TYPES, Modules, Scope
@@ -96,13 +97,7 @@ class Traits:
         kind = _kind(t)
 
         def compute() -> tuple[Impl, ...]:
-            names = []
-            if t[0] == "c":
-                names = [self._index.types[t[1]].name]
-            elif t[0] == "x":
-                names = [t[1].rpartition("::")[2]]
-            elif t[0] == "a":
-                names = ["[]"]
+            names = self._names(t)
             own: list[Impl] = []
             blanket: list[Impl] = []
             for info in (i for name in (*names, "*") for i in self._index.impls(name)):
@@ -120,6 +115,19 @@ class Traits:
             return (*own, *blanket)
 
         return self._index.answer(("impls_of", *kind), compute, ())
+
+    def _names(self, t: Type) -> list[str]:
+        """The names an ``impl`` of *t* may be written on, those of its aliases too."""
+        assert t is not None
+        if t[0] == "a":
+            return ["[]"]
+        if t[0] not in ("c", "x"):
+            return []
+        names = [self._index.types[t[1]].name if t[0] == "c" else t[1].rpartition("::")[2]]
+        for name in names:
+            aliases = (i.name for i in self._index.derived(name) if i.kind == ALIAS)
+            names += [alias for alias in aliases if alias not in names]
+        return names
 
     def _declaring(self, t: Type, name: str) -> tuple[tuple[Impl, tuple[MemberInfo, ...]], ...]:
         """The impls that may be of *t* and give it a *name*, with what they or their
@@ -279,14 +287,19 @@ class Traits:
             for trait in self._traits_of(t):
                 if trait is not None and trait[0] == "c" and trait[1] == key:
                     return trait
-            for impl in self._having(t, key):
-                fixed = self._fits(impl, t)
-                if fixed is not None:
-                    return self.settled(substitute(impl.trait, fixed))
+            for impl, fixed in self.ways(t, key):
+                return self.settled(substitute(impl.trait, fixed))
             return None
         finally:
             self._depth -= 1
             self._asking.discard(asked)
+
+    def ways(self, t: Type, key: str) -> Iterator[tuple[Impl, Bindings]]:
+        """The impls that give *t* the trait *key*, with what their type parameters are."""
+        for impl in self._having(t, key):
+            fixed = self._fits(impl, t)
+            if fixed is not None:
+                yield impl, fixed
 
     # -- Associated types --------------------------------------------------
 
@@ -376,7 +389,15 @@ class Traits:
             if held and info is not None:
                 fixed = self._bindings(info, trait, t)
                 return tuple(Pick(m, fixed, trait, t) for m in held)
+        if specific and self._is_outside(t):
+            # The library has impls of the same trait that nobody has read.
+            traits = {p.trait[:2] for p in specific if p.trait is not None and any(p.trait[2])}
+            specific += [p for p in blanket if p.trait is not None and p.trait[:2] in traits]
         return tuple(specific or blanket)
+
+    def _is_outside(self, t: Type) -> bool:
+        info = self._index.info(t)
+        return info.library if info is not None else t is not None and t[0] in ("x", "a", "t")
 
     def methods(self, t: Type, name: str) -> tuple[tuple[Pick, ...], bool]:
         """What ``value.name()`` may run, and whether the type is known to its end: where

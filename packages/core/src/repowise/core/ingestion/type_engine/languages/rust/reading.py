@@ -19,7 +19,7 @@ from ...types import NULL, Type, substitute
 from .inference import Inference
 from .modules import TYPES, VALUES, Item, Modules
 from .traits import Pick, Traits, is_variable
-from .written import PRIMITIVES
+from .written import OPEN, PRIMITIVES
 
 UNIT: Type = ("t", (), ())
 BOOL: Type = ("x", "bool", ())
@@ -458,7 +458,7 @@ class RustReader:
         """The type *path* writes."""
         ref: Any = None
         for name, given in path:
-            ref = ("as", *given) if name == "<>" else ("n", name, given or (), ref)
+            ref = ("as", *given) if name == "<>" else ("n", name, (*(given or ()), OPEN), ref)
         return self._index.resolve(ref, env.at)
 
     def _read_name(self, expr: Any, env: _Env, wanted: Type) -> Type:
@@ -497,7 +497,8 @@ class RustReader:
         targs = path[-1][1] or ()
         if item is not None:
             if item[0] == "outside":
-                return None
+                # The repo may have an impl for it: ``i32::from(code)``.
+                return self._associated(path, targs, env) if len(path) > 1 else None
             if item[0] == "type":
                 return self._built(path, env)
             member = self._index.member(item[1])
@@ -546,7 +547,9 @@ class RustReader:
         name = path[-1][0]
         base = self._type_at(path[:-1], env)
         if path[-2][0] == "<>" and len(path) == 2 and path[-2][1][1] is not None:
-            return self._of_trait(self._index.resolve(path[-2][1][1], env.at), base, name, targs, env)
+            return self._of_trait(
+                self._index.resolve(path[-2][1][1], env.at), base, name, targs, env
+            )
         info = self._index.info(base)
         if info is not None and info.kind == "enum":
             held = [m for m in self._index.own(info, name) if m.decl.kind == "variant"]
@@ -563,7 +566,9 @@ class RustReader:
             return self._traits.settled(
                 substitute(self._index.written_return(pick.member), pick.bindings)
             )
-        return self._called(self._traits.in_scope(picks, self._modules.scope_of(env.at)), targs, env)
+        return self._called(
+            self._traits.in_scope(picks, self._modules.scope_of(env.at)), targs, env
+        )
 
     def _of_trait(self, trait: Type, on: Type, name: str, targs: Any, env: _Env) -> _Callee | Type:
         """An item a call names by its trait. The type it is meant of may come later."""
@@ -604,9 +609,7 @@ class RustReader:
         for param in (*own, *(around.params if around is not None else ())):
             for bound in self._index.bounds(param or ()):
                 self._infer.needs(fixed[param], self._put(bound, fixed))
-        return _Callee(
-            tuple(self._put(p, fixed) for p in params), self._put(ret, fixed), picks
-        )
+        return _Callee(tuple(self._put(p, fixed) for p in params), self._put(ret, fixed), picks)
 
     def _put(self, t: Type, fixed: Mapping[Any, Type]) -> Type:
         return self._traits.settled(substitute(t, fixed))
@@ -664,9 +667,7 @@ class RustReader:
         found.params = found.params[1:]
         return self._run(found, args, env, wanted, site)
 
-    def _run(
-        self, callee: _Callee, args: Any, env: _Env, wanted: Type, site: int | None
-    ) -> Type:
+    def _run(self, callee: _Callee, args: Any, env: _Env, wanted: Type, site: int | None) -> Type:
         """Read the arguments of a call and give what it returns."""
         if callee.ret is not None and wanted is not None:
             self._infer.unify(callee.ret, wanted)
@@ -699,6 +700,9 @@ class RustReader:
                 ok = ok and self._takes(self._put(param, pick.bindings), t)
             if ok:
                 fitting.append(pick)
+        exact = [p for p in fitting if not self._is_general(p)]
+        if exact and all(t is not None and not is_variable(t) for t in given):
+            fitting = exact
         if len({p.member.owner for p in fitting}) != 1:
             return callee
         found = self._called(tuple(fitting), (), env)
@@ -709,6 +713,12 @@ class RustReader:
         if wanted is not None:
             self._infer.unify(found.ret, wanted)
         return found
+
+    def _is_general(self, pick: Pick) -> bool:
+        """Whether *pick* is of an impl for any type."""
+        owner = pick.member.owner
+        target = self._index.target(owner) if owner is not None and owner.kind == "impl" else None
+        return owner is not None and (owner.kind == "trait" or bool(target and target[0] == "v"))
 
     def _takes(self, param: Type, t: Type) -> bool:
         """Whether a *t* may go where a *param* is, type parameters fitting anything."""

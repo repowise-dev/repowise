@@ -12,8 +12,29 @@ from .modules import TYPES, Item, Modules
 from .traits import Traits
 
 PRIMITIVES = frozenset(
-    "str bool char u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64".split()
+    [
+        "str",
+        "bool",
+        "char",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "u128",
+        "usize",
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "i128",
+        "isize",
+        "f32",
+        "f64",
+    ]
 )
+#: Among the arguments of a type: those left out are inferred, not the defaults.
+OPEN = ("open",)
+_NAMED = ("assoc", "open")
 
 
 class Written:
@@ -60,7 +81,9 @@ class Written:
             return self._traits.project(base, trait, name) if len(path) == 1 else None
         if len(path) == 2 and (path[0] == "Self" or path[0] in at.params):
             return self._associated(self.named(last, at), name)
-        return self.of_item(self._modules.path(tuple(path), self._modules.scope_of(at), TYPES), args, at)
+        return self.of_item(
+            self._modules.path(tuple(path), self._modules.scope_of(at), TYPES), args, at
+        )
 
     def _associated(self, base: Type, name: str) -> Type:
         if base is not None and base[0] == "v" and base[2] == "Self":
@@ -84,7 +107,7 @@ class Written:
         if item is None:
             return None
         if item[0] == "outside":
-            given = tuple(self._index.resolve(a, at) for a in args if a and a[0] != "assoc")
+            given = tuple(self._index.resolve(a, at) for a in args if a and a[0] not in _NAMED)
             if item[1].endswith("::Result"):
                 # What a crate calls so is the standard one with its own error.
                 return ("c", self._traits.std("Result"), (*given, None, None)[:2])
@@ -92,7 +115,7 @@ class Written:
         if item[0] == "type":
             info = self._index.types[item[1]]
             self._index.log.ask(info.asked)
-            return ("c", info.key, self._arguments([p[2] for p in info.params if p], args, at))
+            return ("c", info.key, self._arguments(info.params, args, at))
         if item[0] != "alias":
             return None
         member = self._index.member(item[1])
@@ -101,17 +124,28 @@ class Written:
         target = self._index.written_return(member)
         if not member.decl.tparams:
             return target
-        given = self._arguments(list(member.decl.tparams), args, at)
-        return self._traits.settled(substitute(target, dict(zip(member.params, given, strict=True))))
+        given = self._arguments(member.params, args, at)
+        return self._traits.settled(
+            substitute(target, dict(zip(member.params, given, strict=True)))
+        )
 
-    def _arguments(self, names: list[str], args: tuple[TRef, ...], at: Place) -> tuple[Type, ...]:
-        """*args* in the order of the type parameters *names*, None for one left out."""
-        by_name: dict[str, Type] = {}
-        position = 0
-        for arg in args:
-            if arg is not None and arg[0] == "assoc":
-                by_name[arg[1]] = self._index.resolve(arg[2], at)
-            elif position < len(names):
-                by_name[names[position]] = self._index.resolve(arg, at)
-                position += 1
-        return tuple(by_name.get(name) for name in names)
+    def _arguments(
+        self, params: tuple[Type, ...], args: tuple[TRef, ...], at: Place
+    ) -> tuple[Type, ...]:
+        """*args* in the order of the type parameters *params*, the default for one left
+        out, None where there is none."""
+        own = [p for p in params if p is not None]
+        given: dict[Any, Type] = {}
+        named = {arg[1]: arg[2] for arg in args if arg is not None and arg[0] == "assoc"}
+        written = [arg for arg in args if arg is None or arg[0] not in _NAMED]
+        for place, param in enumerate(own):
+            if place < len(written):
+                given[param] = self._index.resolve(written[place], at)
+            elif param[2] in named:
+                given[param] = self._index.resolve(named[param[2]], at)
+            elif OPEN not in args:
+                default = self._index.bounds((*param[:2], f"={param[2]}"))
+                # ``Rhs = Self`` is what the trait is asked of, which is not known here.
+                if default and default[0] != (*param[:2], "Self"):
+                    given[param] = substitute(default[0], given)
+        return tuple(given.get(param) for param in own)

@@ -57,6 +57,10 @@ class _Module:
         return f"{name}#{count}"
 
 
+#: The kind of the declaration that says which type a ``type X = ..`` is another name of.
+ALIAS = "type"
+
+
 class _File:
     def __init__(self, ids: SymbolIds) -> None:
         self._ids = ids
@@ -149,6 +153,10 @@ class _File:
                 module.members.append(
                     Member(name, "alias", tparams=names, bounds=bounds, ret=target, mods=mods)
                 )
+                # An ``impl`` may be written on the alias: see ``Traits._names``.
+                self._types.append(
+                    TypeDecl(name, ALIAS, tparams=names, bases=(target,), outer=module.number)
+                )
             case "impl_item":
                 self._impl(reader, node, module)
             case "macro_definition":
@@ -166,7 +174,9 @@ class _File:
                 self.items(reader, named(body), self._open(name, module))
 
     def _symbol(self, reader: BodyReader, node: Any, name: str) -> str | None:
-        return self._ids.at(node, name) if not reader.base else self._ids.on(reader.line(node), name)
+        return (
+            self._ids.at(node, name) if not reader.base else self._ids.on(reader.line(node), name)
+        )
 
     def _use(
         self, reader: BodyReader, node: Any, prefix: tuple[str, ...], module: _Module, mods: Any

@@ -12,6 +12,9 @@ from typing import Any
 from ...types import NULL, Type, parts, rebuilt, substitute
 from .traits import Traits, is_variable
 
+#: A body with more variables than this has its bounds used only as they are written.
+_MAX_VARIABLES = 5000
+
 
 class _Bound(dict[Any, Type]):
     """What each variable stands for, followed to its end."""
@@ -94,14 +97,37 @@ class Inference:
                 elif bound[0] == "f":
                     self.unify(t, bound)
                 else:
-                    self.unify(self._traits.implements(t, bound[1]), bound)
+                    self._fulfil(t, bound)
+
+    def _fulfil(self, t: Type, bound: Type) -> None:
+        """Learn from the one impl that gives *t* the trait *bound*."""
+        assert bound is not None
+        ways = [
+            (impl, fixed)
+            for impl, fixed in self._traits.ways(t, bound[1])
+            if self._traits.match(impl.trait, bound, impl.info.key, dict(fixed))
+        ]
+        ways = [way for way in ways if not way[0].is_blanket] or ways
+        if len(ways) != 1:
+            if not ways:
+                self.unify(self._traits.implements(t, bound[1]), bound)
+            return
+        impl, fixed = ways[0]
+        left = [p for p in impl.info.params if fixed.get(p) is None]
+        if left and self._count < _MAX_VARIABLES:
+            # ``impl<A, V: FromIterator<A>> FromIterator<Option<A>> for Option<V>``
+            fixed = {**fixed, **{p: self.fresh() for p in left}}
+            for param in impl.info.params:
+                for needed in self._traits.declared_bounds(param):
+                    self.needs(fixed[param], substitute(needed, fixed))
+        self.unify(self._traits.settled(substitute(impl.trait, fixed)), bound)
 
     # -- Learning ----------------------------------------------------------
 
     def unify(self, a: Type, b: Type) -> bool:
         """Make *a* and *b* one type. What does not fit is left as it is."""
         a, b = self._shallow(a), self._shallow(b)
-        if a is None or b is None or a == b or a == NULL or b == NULL:
+        if a is None or b is None or a in (b, NULL) or b == NULL:
             return True
         if is_variable(a):
             return self._bind(a, b)
