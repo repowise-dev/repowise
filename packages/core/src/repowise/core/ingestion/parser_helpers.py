@@ -834,8 +834,8 @@ def _count_arguments(arg_node: Node) -> int:
     ways (``comment``, ``line_comment``, ``block_comment``), hence the
     substring test rather than a fixed set.
     """
-    if arg_node.type == "annotated_lambda":
-        # Kotlin ``foo { .. }``: the lambda is the only argument.
+    if arg_node.type in ("annotated_lambda", "generator_expression"):
+        # Kotlin ``foo { .. }``, Python ``foo(x for x in xs)``: the only argument.
         return 1
     types = [child.type for child in arg_node.children]
     listed = sum(1 for t in types if t not in _LIST_SIGNS and "comment" not in t)
@@ -1269,6 +1269,17 @@ def _apex_literal_type(node: Node, src: str) -> str | None:
     if node.type == "int":
         return "Long" if node_text(node, src).endswith(("l", "L")) else "Integer"
     return _APEX_LITERAL_TYPES.get(node.type)
+
+
+def _innermost_by_line(symbol_ranges: list[tuple[int, int, str]]) -> list[str | None]:
+    """:func:`_find_enclosing_symbol` of every line, for a file that asks often."""
+    held: list[str | None] = [None] * (max((r[1] for r in symbol_ranges), default=0) + 1)
+    # The widest first, so that the narrower ones and then the first of two win.
+    for start, end, sym_id in sorted(
+        reversed(symbol_ranges), key=lambda r: r[1] - r[0], reverse=True
+    ):
+        held[start : end + 1] = [sym_id] * (end + 1 - start)
+    return held
 
 
 def _find_enclosing_symbol(

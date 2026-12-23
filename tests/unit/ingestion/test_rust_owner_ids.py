@@ -202,14 +202,23 @@ def test_a_trait_method_dispatches_to_an_owned_implementation(tmp_path: Path) ->
     }
 
 
-def test_a_call_that_names_no_impl_is_left_open(tmp_path: Path) -> None:
-    text = _ERROR + _SECOND + "pub fn run(e: std::io::Error) -> Error { Error::from(e) }\n"
-    graph = _graph({"lib.rs": text}, tmp_path)
-    assert not any(
-        d.get("edge_type") == "calls" for *_, d in graph.out_edges("lib.rs::run", data=True)
-    )
-    (call,) = open_calls(graph)
-    assert (call.name, call.reason, call.closed) == ("from", "overload", True)
+@pytest.mark.parametrize("error", ["io", "fmt"])
+def test_a_call_reaches_the_impl_that_takes_its_argument(error: str, tmp_path: Path) -> None:
+    text = f"{_ERROR}{_SECOND}pub fn run(e: std::{error}::Error) -> Error {{ Error::from(e) }}\n"
+    graph = _graph({"src/lib.rs": text}, tmp_path)
+    called = [
+        v
+        for _, v, d in graph.out_edges("src/lib.rs::run", data=True)
+        if d.get("edge_type") == "calls"
+    ]
+    assert called == [f"src/lib.rs::Error::from#impl(From<std_{error}_Error>)"]
+
+
+def test_a_call_whose_argument_is_not_known_is_left_open(tmp_path: Path) -> None:
+    text = f"{_ERROR}{_SECOND}pub fn run() -> Error {{ Error::from(unknown!()) }}\n"
+    graph = _graph({"src/lib.rs": text}, tmp_path)
+    (call,) = [c for c in open_calls(graph) if c.name == "from"]
+    assert (call.reason, call.closed) == ("overload", True)
     assert len(call.candidates) == 2
 
 
@@ -267,7 +276,7 @@ _KINDS = (
     [
         ("pub fn run() { Mode::Auto(1); }", ["Auto#in(Mode)"]),
         ("pub fn run() { Color::Auto(1); }", ["Auto#in(Color)"]),
-        ("use crate::kinds::Mode::*;\npub fn run() { Auto(1); }", []),
+        ("use crate::kinds::Mode::*;\npub fn run() { Auto(1); }", ["Auto#in(Mode)"]),
         ("pub fn run() { Color::Begin(1); }", ["Begin#in(Color)"]),
         ("pub fn run() { Begin(1); }", ["Begin"]),
     ],
@@ -369,3 +378,59 @@ def test_an_update_that_only_reorders_equals_a_full_build(
     for text in (head + second + first, head + first + second):
         _, wrong, _ = repo.update({**files, path: text})
         assert wrong == []
+
+
+@pytest.mark.parametrize("block", ['extern "C"', 'unsafe extern "C"'])
+def test_an_extern_function_leads_to_its_c_definition(tmp_path: Path, block: str) -> None:
+    files = {
+        "src/lib.rs": block + ' {\n    pub fn user_agent() -> *const u8;\n}\n'
+        "pub fn run() { unsafe { user_agent(); } }\n",
+        "export.c": 'const char *user_agent(void)\n{\n\treturn "x";\n}\n',
+    }
+    graph = _graph(files, tmp_path)
+    assert "export.c::user_agent" in graph.successors("src/lib.rs::run")
+
+
+def test_a_trait_method_stays_the_callee(tmp_path: Path) -> None:
+    files = {
+        "store.rs": "pub trait Store { fn put(&self); }\npub fn run(s: &dyn Store) { s.put(); }\n",
+        "other.rs": "use crate::store::run;\npub struct Store;\nimpl Store { pub fn put(&self) {} }\n",
+        "lib.rs": "mod store;\nmod other;\n",
+    }
+    callees = _graph(files, tmp_path).successors("store.rs::run")
+    assert [c for c in callees if c.endswith("put")] == ["store.rs::Store::put"]
+
+
+_TWINS = {
+    "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+    "src/main.rs": '#[cfg(unix)]\n#[path = "unix.rs"]\nmod imp;\n'
+    '#[cfg(windows)]\n#[path = "windows.rs"]\nmod imp;\nmod run;\nfn main() { imp::f(); }\n',
+    "src/run.rs": "pub fn run() { crate::imp::f(); }\n",
+    "src/unix.rs": "pub fn f() {}\n",
+    "src/windows.rs": "pub fn g() {}\n",
+    "src/other.rs": "pub fn f() {}\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "woken"),
+    [
+        ("src/windows.rs", "pub fn g() {}\npub fn f() {}\n", True),
+        ("src/main.rs", _TWINS["src/main.rs"].replace("windows.rs", "other.rs"), True),
+        ("src/unix.rs", "pub fn h() {}\n", True),
+        ("src/windows.rs", "pub fn g() { let _ = 1; }\n", False),
+    ],
+    ids=["gains the name", "another path", "loses the name", "body only"],
+)
+def test_an_update_of_one_file_of_a_module_with_two(
+    path: str, text: str, woken: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parse_in_process(monkeypatch)
+    repo = PatchedRepo(tmp_path, _TWINS)
+    # There and back: the way back takes away what the first update added.
+    for files in ({**_TWINS, path: text}, _TWINS):
+        plan, wrong, moved = repo.update(files)
+        assert wrong == []
+        assert ("src/run.rs" in moved) == woken
+        # Rust has no patch for a changed surface: only a body edit is patched.
+        assert plan.eligible is not woken

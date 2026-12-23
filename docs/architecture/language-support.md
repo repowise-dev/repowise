@@ -508,7 +508,7 @@ The tiers, highest evidence first:
 | Confidence | Origins | Evidence |
 |:---:|---|---|
 | 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
-| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP) the types of the receiver and the arguments say what the call runs |
+| 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP, Rust) the types of the receiver and the arguments say what the call runs |
 | 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
 | 0.88 | `package_alias`, `module_alias`, `crate_root`, `receiver_import`, `receiver_typed_import`, `receiver_field_import`, `receiver_extension_import`, `receiver_chain_import`, `return_type_import` | The receiver, chained field, returned type, or target resolved through an imported file or scoped alias |
 | 0.85 | `import_merged`, `same_target` | In *some* imported file, or some sibling translation unit; which one is unattributed |
@@ -530,7 +530,7 @@ auditable: an origin that cannot separate them cannot be measured.
 
 ### The type engine
 
-A language with an engine is not resolved by the tiers. C#, Python, PHP and GDScript have one. The
+A language with an engine is not resolved by the tiers. C#, Python, PHP, GDScript and Rust have one. The
 parser lowers each file to compact facts while the tree is open
 (`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
 
@@ -539,9 +539,10 @@ parser lowers each file to compact facts while the tree is open
 | `facts.py` | The shapes a file is stored as: its header (types, members, imports) and its bodies |
 | `index.py` | The declared types of the repo, their bases, members and signatures, read on demand |
 | `overloads.py`, `relate.py` | Which member the arguments fit, by the language's conversions and tie-break rules |
-| `walk.py` | Types every expression of a body and answers each call in it |
+| `walk.py` | Types every expression of a C# body and answers each call in it |
 | `languages/csharp.py` | What only C# does: name lookup, `await`, `foreach`, tuples, target typing |
-| `stubs/csharp.cs` | Signatures of the framework types whose results repo code calls on |
+| `languages/rust/` | What only Rust does: modules and crates (`modules.py`), impls and traits (`traits.py`), types that later code decides (`inference.py`), and its own reading of a body (`reading.py`) |
+| `stubs/csharp.cs`, `stubs/rust.rs` | Signatures of the library types whose results repo code calls on |
 | `definitions.py` | Reads a body whose lowering already says which assignments reach each use of a name |
 | `languages/python/` | What only Python does: modules and star imports, the method resolution order, descriptors, decorators, generics, `isinstance` narrowing |
 | `stubs/python/` | Signatures of the standard library functions whose results repo code calls on |
@@ -556,6 +557,12 @@ Python has no overloads to choose between, but a name can hold one of several
 things. The call then gets an edge to each function it may run, up to four. A value
 nobody can type (an argument without an annotation, an attribute set from outside,
 a class with an unread base) gives no edge.
+
+A class loaded by its name (`Cart = get_class("shop.cart", "Cart")`) is followed where
+the function hands back what `import_module`, Django's or Werkzeug's `import_string`,
+or Django's `apps.get_model` gives it, directly or through other functions of the
+repo, and the text names one class of the repo. A name built at run time, or one that
+fits two classes, gives no edge.
 
 A call on an object of an installed package counts as known to run nothing of the
 repo. It is left undecided instead where the repo itself may supply the member: code
@@ -645,6 +652,8 @@ Two directions, deliberately separate:
   *possible* dispatch target, not a proven override. `method_implements` could
   not be reused, it runs implementor → interface, and this edge has to point the
   other way for a traversal starting at the base to reach the implementation.
+  A base with more than 24 implementations gets no edges; dead code still counts each
+  of them as used when the base method is (`overridden_members`).
 
 ---
 
@@ -1075,13 +1084,18 @@ a function that writes no return type, a member another object's code assigns.
 
 A class whose script a scene, a resource, an autoload or a `preload` names is linked
 to it, and dead code counts a call on something of unknown type as a possible use of
-every function with that name.
+every function with that name. A function is also used where the engine calls it:
+`_ready` and its kind on any class, `_initialize` and `_finalize` in a script that
+extends `SceneTree` or `MainLoop`, `_run` in an `EditorScript`. A script that loads a
+path it computes (`load(DIR + name)`) could load any script of its project, so nothing
+there is reported above 0.4 as an unreachable file or unused public name.
 
 A `[connection ... to="Player" method="_on_hit"]` binds to the method symbol by
 resolving the `to` node path to the script attached to that node or to its
-nearest scripted ancestor. It is refused, with no edge, when the node is absent,
-when nothing on that chain carries a script, when the script would come from
-another scene's `instance=ExtResource(...)`, or when the resolved script declares
+nearest scripted ancestor. A node that is an `instance=ExtResource(...)` of another
+scene runs the script of that scene's root. The connection is refused, with no edge, when the node is absent,
+when nothing on that chain carries a script, when a node above it is an instance of
+another scene, or when the resolved script declares
 no such function. It is never matched on the method name alone.
 
 A `uid://` reference resolves through the `.uid` sidecar Godot writes for

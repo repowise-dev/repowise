@@ -101,10 +101,11 @@ def _parent_path(path: str, nodes: dict[str, _SceneNode]) -> str | None:
 
 
 def resolve_handler_node(to: str, nodes: dict[str, _SceneNode]) -> tuple[str | None, str]:
-    """Return ``(ext_resource id of the script that runs *to*, reason)``.
+    """Return ``(ext_resource id of what runs *to*, reason)``.
 
-    The reason is a short tag naming the refusal when the id is None, so a
-    caller counting refusals does not have to re-derive why.
+    ``"ok"`` comes with the id of a script, ``"instanced_scene"`` with the id of the
+    scene *to* is an instance of, whose root runs the handler. The id is None where the
+    handler has no known script, and the reason names the refusal.
     """
     path = "." if to in ("", ".") else to
     if path not in nodes:
@@ -118,10 +119,9 @@ def resolve_handler_node(to: str, nodes: dict[str, _SceneNode]) -> tuple[str | N
         if node.script_id is not None:
             return node.script_id, "ok"
         if node.instance_id is not None:
-            # The script lives in the instanced scene, which this file does
-            # not name. Climbing past it would attribute the handler to an
-            # ancestor that does not own it.
-            return None, "instanced_scene"
+            # The script lives in the instanced scene. Climbing past it would
+            # attribute the handler to an ancestor that does not own it.
+            return node.instance_id if path == (to or ".") else None, "instanced_scene"
         path = _parent_path(path, nodes)
     return None, "no_script"
 

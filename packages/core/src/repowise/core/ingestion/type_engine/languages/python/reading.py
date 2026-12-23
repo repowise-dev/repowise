@@ -16,6 +16,7 @@ from ...facts import Body, Expr
 from ...index import MemberInfo
 from ...types import NULL, Type, parameters_in, substitute
 from ...values import Hit, leaving
+from .loaders import loaded
 from .modules import spellings
 from .operations import Argument, Operations, as_class, over
 from .program import Program, from_library, function_name, produced, rest_of
@@ -39,6 +40,10 @@ class PythonReader(Definitions):
         self._program = program
         self._path = member.place.path
         self._ops = Operations(program, level)
+
+    @property
+    def program(self) -> Program:
+        return self._program
 
     def type_of(self, value: Any) -> Type:
         return leaving(value)
@@ -344,7 +349,8 @@ class PythonReader(Definitions):
                 return over(self.read(expr[2][0][1], env), lambda t: ("y", t))
         if target == ("x", "typing.NewType", ()) and len(expr[2]) == 2:
             return self.read(expr[2][1][1], env)
-        return self._ops.call(target, [self._argument(env, *arg) for arg in expr[2]])
+        given = self._ops.call(target, [self._argument(env, *arg) for arg in expr[2]])
+        return (loaded(self, target, expr[2]) or given) if given in (None, SOME_CLASS) else given
 
     def _argument(self, env: Frame, label: str | None, expr: Any) -> Argument:
         def read() -> Type:

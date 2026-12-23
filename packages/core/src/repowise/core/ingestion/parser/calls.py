@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import replace
+from typing import NamedTuple
 
 from tree_sitter import Node
 
@@ -20,6 +21,7 @@ from ..parser_helpers import (
     _cpp_explicit_template_call,
     _elixir_call_is_definitional,
     _find_enclosing_symbol,
+    _innermost_by_line,
     _objc_call_is_block_variable,
     _objc_message_selector,
     _overload_arguments,
@@ -482,15 +484,35 @@ def _extract_calls(
 
     # Each call as ``(site, call)``; see ``_fold_receiverless_twins``.
     calls: list[tuple[tuple[int, int, str], CallSite]] = []
+    scopes = _Scopes(symbol_ranges, _innermost_by_line(symbol_ranges), nested)
     for capture_dict in matches:
         if "call.site" not in capture_dict:
             continue
         found = _call_from_match(
-            capture_dict, config, file_info.language, src, call_builtins, symbol_ranges, nested
+            capture_dict, config, file_info.language, src, call_builtins, scopes
         )
         if found is not None:
             calls.append(found)
     return _dedupe_calls(_fold_receiverless_twins(calls))
+
+
+class _Scopes(NamedTuple):
+    """The symbols of a file by their lines, to find the one a call is made in."""
+
+    ranges: list[tuple[int, int, str]]
+    #: The innermost symbol of each line.
+    innermost: list[str | None]
+    #: The lines of the Python functions and classes inside a function.
+    nested: list[tuple[int, int]]
+
+    def caller_of(self, site_node: Node) -> str | None:
+        line = site_node.start_point[0] + 1
+        if any(start <= line <= end for start, end in self.nested):
+            defining = definition_time_scopes(site_node)
+            if defining:
+                spans = [span for span in self.ranges if span[:2] not in defining]
+                return _find_enclosing_symbol(line, spans)
+        return self.innermost[line] if line < len(self.innermost) else None
 
 
 def _call_from_match(
@@ -499,11 +521,9 @@ def _call_from_match(
     language: str,
     src: str,
     call_builtins: frozenset[str],
-    symbol_ranges: list[tuple[int, int, str]],
-    nested: list[tuple[int, int]],
+    scopes: _Scopes,
 ) -> tuple[tuple[int, int, str], CallSite] | None:
-    """One call match as ``(site key, CallSite)``, or None to drop it. *nested* has the
-    lines of the Python functions and classes inside a function."""
+    """One call match as ``(site key, CallSite)``, or None to drop it."""
     site_nodes = capture_dict.get("call.site", [])
     target_nodes = capture_dict.get("call.target", [])
     if not site_nodes or not target_nodes:
@@ -551,22 +571,20 @@ def _call_from_match(
         return None
     scope_nodes = capture_dict.get("call.scope", [])
     line = site_node.start_point[0] + 1
-    if any(start <= line <= end for start, end in nested):
-        defining = definition_time_scopes(site_node)
-        if defining:
-            symbol_ranges = [span for span in symbol_ranges if span[:2] not in defining]
     has_object = _OBJECT_TESTS.get(language)
+    # A Rust chain whose inner call has no name to give (``f()().m()``) has an object too.
+    chained = receiver_call is not None if language == "rust" else bool(receiver_call_nodes)
     on_unnamed_object = (
         has_object is not None
         and receiver_name is None
-        and not receiver_call_nodes
+        and not chained
         and has_object(site_node)
     )
     arguments, argument_count = _call_arguments(language, site_node, arg_nodes)
     call = CallSite(
         target_name=target_name,
         receiver_name=receiver_name,
-        caller_symbol_id=_find_enclosing_symbol(line, symbol_ranges),
+        caller_symbol_id=scopes.caller_of(site_node),
         line=line,
         argument_count=argument_count,
         receiver_call=receiver_call,
@@ -680,11 +698,27 @@ def _csharp_call_has_object(site_node: Node) -> bool:
     )
 
 
+def _rust_call_has_object(site_node: Node) -> bool:
+    """Is this Rust call written on something (``a()?.m()``), whatever it is?
+
+    As for Java, asked only of a match with no receiver. In macro tokens the ``.`` or
+    ``::`` before the name says there is an object.
+    """
+    if site_node.type == "identifier":
+        before = site_node.prev_sibling
+        return before is not None and before.type in (".", "::")
+    function = site_node.child_by_field_name("function")
+    if function is not None and function.type == "generic_function":
+        function = function.child_by_field_name("function")
+    return function is not None and function.type == "field_expression"
+
+
 #: Whether a call is written on an object, by the languages whose query also matches
 #: a call on one it gives no receiver for.
 _OBJECT_TESTS: dict[str, Callable[[Node], bool]] = {
     "java": _java_object_is_unnamed,
     "csharp": _csharp_call_has_object,
+    "rust": _rust_call_has_object,
 }
 
 
@@ -705,7 +739,7 @@ def _rust_token_call(name: Node, target_name: str) -> tuple[str, str | None] | N
     The name must be followed by a ``(...)`` group, not ``[...]``, ``!`` or
     ``{...}``. Before it, nothing is a bare call, ``a::b::`` a path and
     ``self.`` or ``x.`` a receiver. Any other shape (a chained receiver, a
-    turbofish) is dropped rather than read as a bare call, and so are a macro
+    turbofish) is a call on an object without a name. Dropped are a macro
     definition's body, a template rather than code that runs, an attribute
     (``#[cfg(all(unix))]``), which calls nothing, and a name the tokens
     declare (``fn foo(``, ``struct S(``) or a closure type (``dyn Fn(i32)``).
@@ -721,8 +755,7 @@ def _rust_token_call(name: Node, target_name: str) -> tuple[str, str | None] | N
         return None
     if before is None or before.type not in (".", "::"):
         return target_name, None
-    receiver = _rust_token_receiver(before)
-    return None if receiver is None else (target_name, receiver)
+    return target_name, _rust_token_receiver(before)
 
 
 def _rust_tokens_run(node: Node) -> bool:
@@ -793,7 +826,12 @@ def _call_names(
     # ``loader.all()``) is the receiver's own: only a receiver-less call can
     # mean the builtin. Ceiling: other languages still drop it, until each
     # one's builtin list is checked against its member calls.
-    if target_name in call_builtins and not (language in ("perl", "python") and receiver_nodes):
+    # Rust's builtins are all macros, so only ``name!`` can mean one.
+    if (
+        target_name in call_builtins
+        and not (language in ("perl", "python") and receiver_nodes)
+        and not (language == "rust" and site_node.type != "macro_invocation")
+    ):
         return None
     # Elixir: a definition head (`add(a, b)` in `def add(a, b)`) and a module
     # attribute (`@doc "..."`) are both ``call`` nodes; left in, every function

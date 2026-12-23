@@ -260,6 +260,22 @@
   arguments: (arguments) @call.arguments
 ) @call.site
 
+; Method call on any other expression: foo()?.m(), x.await.m(), x[0].m(), (a).m(),
+; "s".m(), K::X.m(). The object has no name to capture.
+(call_expression
+  function: (field_expression
+    value: [
+      (array_expression) (await_expression) (block) (boolean_literal) (char_literal)
+      (float_literal) (generic_function) (if_expression) (index_expression) (integer_literal)
+      (macro_invocation) (match_expression) (parenthesized_expression) (raw_string_literal)
+      (scoped_identifier) (string_literal) (struct_expression) (try_expression)
+      (tuple_expression) (unit_expression) (unsafe_block)
+    ]
+    field: (field_identifier) @call.target
+  )
+  arguments: (arguments) @call.arguments
+) @call.site
+
 ; Turbofish function call: foo::<T>(args)
 (call_expression
   function: (generic_function

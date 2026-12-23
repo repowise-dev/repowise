@@ -69,7 +69,6 @@ from ..symbol_identity import (
 )
 from ..type_names import (
     POINTER_LIKE_MEMBERS,
-    RUST_SHARED_MEMBERS,
     bare_type_name,
     is_resolvable_type_name,
     type_qualifier,
@@ -91,7 +90,7 @@ from .java import _JAVA_TYPE_PARAMETERS, JavaTypeVisibility, _header_type_parame
 from .php import PhpTypes
 from .python import PythonTypes
 from .ranges import RangeVariableTypes, _is_its_own_container  # noqa: F401
-from .rust import RustReturnTypes
+from .rust_scope import RustScopes
 
 # Languages whose extensions the extension index holds, keyed on the type extended.
 # Pascal's are ``class``/``record helper for T`` methods.
@@ -167,7 +166,6 @@ _CHAIN_SELF: dict[str, str | None] = {
     "dart": "this",
     "java": "this",
     "kotlin": "this",
-    "rust": "self",
 }
 # Fields walked after the head, at most: ``h.f1.f2.f3.m()``.
 _MAX_CHAIN_FIELDS = 3
@@ -315,19 +313,6 @@ def _type_symbols(symbols: Sequence[Symbol]) -> list[Symbol]:
     ]
 
 
-def _rust_own_type_names(parsed: ParsedFile | None) -> frozenset[str]:
-    """The types a Rust file declares, which no `use` of its module may also bind.
-
-    Rust refuses a `use` of a name its module declares, so beside a same-file
-    type that `use` sits in a nested module (`use super::T`). An `impl` of an
-    imported type declares none. Ceiling: a nested module's own `use` of a name
-    the file declares at top level is read as the file's type.
-    """
-    if parsed is None or parsed.file_info.language != "rust":
-        return frozenset()
-    return frozenset(s.name for s in parsed.symbols if s.kind in _TYPE_KINDS and s.kind != "impl")
-
-
 def _types_by_name(parsed: ParsedFile) -> dict[str, list[str]]:
     """``{name: [type symbol ids]}`` for the types one file declares."""
     by_name: dict[str, list[str]] = {}
@@ -375,7 +360,7 @@ class ReceiverTypingMixin(
     GDScriptTypes,
     PhpTypes,
     GoReturnTypes,
-    RustReturnTypes,
+    RustScopes,
     RangeVariableTypes,
     CallbackParameterTypes,
     CppFieldOwners,
@@ -400,7 +385,6 @@ class ReceiverTypingMixin(
         self._body_types: dict[tuple[str, str], dict[str, str | None]] = {}
         self._field_types: dict[str, dict[str, dict[str, str | None]]] = {}
         # {file: {class_id: {field: type}}} for fields held through an Arc/Rc.
-        self._wrapped_fields: dict[str, dict[str, dict[str, str | None]]] = {}
         self._range_scans: dict[str, RangeScan] = {}
         # Dart callbacks per file, and per body once typed from their receivers.
         self._callback_scans: dict[str, tuple[DartCallback, ...]] = {}
@@ -1167,19 +1151,12 @@ class ReceiverTypingMixin(
         if len(fields) > _MAX_CHAIN_FIELDS or not all(fields):
             return None
         found = self._chain_head(file_path, caller_id, language, head, call.line)
-        holder = found
         for field in fields:
             if found is None:
                 return None
-            holder, found = found, self._chain_hop(found, field, language)
+            found = self._chain_hop(found, field, language)
         if found is None:
             return None
-        if (
-            fields
-            and holder is not None
-            and self._holds_a_wrapper(holder, fields[-1], call, language)
-        ):
-            return None  # ``self.store.clone()`` on an ``Arc<Store>`` field
 
         _, class_id, tier = found
         sym_id = self._declares(class_id, call.target_name)
@@ -1579,12 +1556,9 @@ class ReceiverTypingMixin(
         refusing exactly those is what keeps ``p.get()`` off a repo's own
         ``Foo::get`` -- at the cost of an arrow call that really did mean one.
         Asked only of a type that was unwrapped. A field is read in its
-        class's span, which may sit in a header. Rust auto-derefs an ``Arc``
-        or ``Rc`` for every method but its own: ``a.clone()`` clones the
-        handle, never the ``Foo`` it holds.
+        class's span, which may sit in a header.
         """
-        members = {"cpp": POINTER_LIKE_MEMBERS, "rust": RUST_SHARED_MEMBERS}.get(language)
-        if members is None or call.target_name not in members:
+        if language != "cpp" or call.target_name not in POINTER_LIKE_MEMBERS:
             return False
         owner_file, owner = file_path, caller_id
         if scope == "field":
@@ -1595,25 +1569,6 @@ class ReceiverTypingMixin(
         return receiver_name in unwrapped_names_in_span(
             self._declarations_for(owner_file, language), *span
         )
-
-    def _holds_a_wrapper(
-        self, holder: tuple[str, str, str], field: str, call: CallSite, language: str
-    ) -> bool:
-        """``_means_the_wrapper`` for a chain's last field, read off *holder*'s class.
-
-        Rust only: a C++ chain names no operator either, but its chains were
-        never asked this and are left as they were.
-        """
-        if language != "rust" or call.target_name not in RUST_SHARED_MEMBERS:
-            return False
-        class_file, class_id, _ = holder
-        by_class = self._wrapped_fields.get(class_file)
-        if by_class is None:
-            parsed = self._parsed_files.get(class_file)
-            wrapped = [d for d in self._declarations_for(class_file, language) if d.unwrapped]
-            by_class = _fields_by_class(wrapped, parsed.symbols if parsed else (), language)
-            _store_capped(self._wrapped_fields, class_file, by_class, _SOURCE_CACHE_FILES)
-        return field in by_class.get(class_id, {})
 
     def _body_typed_call(self, caller_id: str, sym_id: str, tier: str, line: int) -> ResolvedCall:
         """Stamp an edge whose receiver was typed from the calling body or module scope."""
@@ -1759,7 +1714,7 @@ class ReceiverTypingMixin(
             bound = (*imp.local_names, imp.module_path.rsplit(".", 1)[-1])
             found.update(name for name in bound if name and name != "*")
 
-        names = frozenset(found) - _rust_own_type_names(parsed)
+        names = frozenset(found)
         _store_capped(self._external_names, file_path, names, _SOURCE_CACHE_FILES)
         return names
 
@@ -1820,7 +1775,7 @@ class ReceiverTypingMixin(
         that makes the name unanswerable, as for any declaration. A name a
         declaration already types keeps that reading untouched.
 
-        A Rust name may be rebound (a `let` shadows), so one the
+        A name may be rebound, so one the
         body also binds other than by a call assignment is skipped, and one
         whose call assignments do not all yield a type is unanswerable. So is
         a C++ one: sibling blocks reuse a name, and the body is read as one
@@ -1847,7 +1802,7 @@ class ReceiverTypingMixin(
                 type_id = self._site_returned_type_id(file_path, site, assignment.awaited)
             if type_id is not None:
                 record_type(types, assignment.name, type_id)
-            elif language in ("cpp", "rust"):
+            elif language == "cpp":
                 types[assignment.name] = None
 
     def _add_destructured_locals(
@@ -1946,7 +1901,7 @@ class ReceiverTypingMixin(
         package the callee's file imports as ``pkg``; exactly one type there
         must carry the name. A slice, map or external type yields None.
 
-        A Rust call is *awaited* when a ``?`` or ``.unwrap()`` unwraps it. Any other language's declared return type is
+        Any other language's declared return type is
         read by ``_written_returned_class``. Overloads that disagree
         on what they return type nothing.
         """
@@ -1964,8 +1919,6 @@ class ReceiverTypingMixin(
             return None
         if symbol.language == "go":
             return self._go_returned_type_id(symbol, path)
-        if symbol.language == "rust":
-            return self._rust_returned_type_id(symbol, path, awaited)
         return self._written_returned_class(symbol, path, awaited)
 
     def _overloads_disagree(self, symbol: Symbol, path: str, argument_count: int | None) -> bool:

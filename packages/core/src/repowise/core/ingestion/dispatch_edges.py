@@ -185,6 +185,53 @@ def _same_overload(base: str, impl: str) -> bool:
     return base_arity is None or impl_arity is None or base_arity == impl_arity
 
 
+def _may_run(graph, base: str, impl: str, ancestor: str) -> bool:
+    """Whether a call of *base*, a method of *ancestor*, may run its namesake *impl*."""
+    node = graph.nodes[impl]
+    return (
+        impl != base
+        and not _is_constructor(node["name"], ancestor, node.get("language"))
+        and _same_overload(base, impl)
+        and _answers_for(graph, impl, ancestor)
+    )
+
+
+def overridden_members(graph, member: str) -> list[str]:
+    """The base methods a call of which may run *member*, however many others answer too.
+
+    An edge says so for most. A base with more implementations than
+    :data:`_MAX_IMPLEMENTATIONS` has none, and a reader that takes a missing edge for
+    "called by nobody" has to ask here. Not for Go, whose methods can sit in another
+    file than their type.
+    """
+    node = graph.nodes[member]
+    if node.get("language") not in DISPATCH_LANGUAGES - {"go"}:
+        return []
+    name = node.get("name")
+    found: list[str] = []
+    for owner, _, data in graph.in_edges(member, data=True):
+        if data.get("edge_type") != "has_method":
+            continue
+        if member not in _methods_by_name(graph, owner).get(name, ()):
+            continue
+        ancestors = heritage_ancestors(
+            owner, lambda t: _parents_of(graph, t), max_expand_depth=_MAX_EXPAND_DEPTH
+        )
+        for ancestor in sorted(ancestors - {owner}):
+            bases = _methods_by_name(graph, ancestor).get(name, ())
+            found += [base for base in bases if _may_run(graph, base, member, ancestor)]
+    return found
+
+
+def _parents_of(graph, type_id: str) -> list[str]:
+    return sorted(
+        parent
+        for _, parent, data in graph.out_edges(type_id, data=True)
+        if graph.nodes[parent].get("node_type") == "symbol"
+        and _is_parent_edge(graph, type_id, parent, data)
+    )
+
+
 def _within_cap(graph, impls: set[str], cap: int) -> set[str]:
     """*impls*, those left without the classes local to a function, or none over *cap*."""
     if len(impls) > cap:
@@ -249,15 +296,11 @@ def resolve_override_dispatch(
                 continue
             for name, bases in methods_of(ancestor).items():
                 impls = child_methods.get(name)
-                if impls is None or _is_constructor(name, ancestor, node.get("language")):
+                if impls is None:
                     continue
                 for base in bases:
                     candidates[base].update(
-                        impl
-                        for impl in impls
-                        if impl != base
-                        and _same_overload(base, impl)
-                        and _answers_for(graph, impl, ancestor)
+                        impl for impl in impls if _may_run(graph, base, impl, ancestor)
                     )
 
     added = 0

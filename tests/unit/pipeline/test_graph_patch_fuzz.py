@@ -32,7 +32,6 @@ _REACH_CHECKED = {"imports", "move_file"}
 #: across files. One that starts to must also make the planner see it.
 _UNREAD = {
     "javascript": {"field_type"},
-    "rust": {"field_type", "initialiser"},
     "c": {"return_type", "initialiser"},
     "cpp": {"initialiser"},
     "kotlin": {"initialiser"},
