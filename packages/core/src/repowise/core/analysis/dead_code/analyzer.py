@@ -24,6 +24,7 @@ import structlog
 
 from ...code_origin import code_origin
 from ...ids import UNREAD_USES_ATTR
+from ...ingestion.dispatch_edges import overridden_members
 from ...ingestion.languages.text_loads import PAGE_SUFFIXES
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ...ingestion.open_calls import OpenCalls
@@ -80,6 +81,7 @@ from .finding_helpers import (  # noqa: F401  (moved helpers re-exported)
     _symbol_span,
 )
 from .go_name_uses import drop_go_package_uses
+from .godot_scripts import computed_loads
 from .jvm_reflections import drop_reflections_findings
 from .kotlin_multiplatform import settle_platform_declarations
 from .load_time_calls import mark_load_time_calls
@@ -243,6 +245,8 @@ class DeadCodeAnalyzer:
         self._dynamic_import_files = find_dynamic_import_files(
             parsed_files or {}, source_map
         ) | find_dynamic_edge_files(graph)
+        godot_loaders, godot_folders = computed_loads(self._parsed_files, self._source_map)
+        self._dynamic_import_files |= godot_loaders
         # Parent directories of the above, precomputed once.
         #
         # the unreachable-file pass asks "does any dynamic-import file sit
@@ -259,7 +263,7 @@ class DeadCodeAnalyzer:
         # or update them together.
         self._dynamic_import_dirs: set[str] = {
             str(Path(dif).parent) for dif in self._dynamic_import_files
-        }
+        } | godot_folders
         self._jsx_namespace_files: set[str] = _find_jsx_namespace_files(
             parsed_files or {}, source_map
         )
@@ -911,7 +915,11 @@ class DeadCodeAnalyzer:
                 return True
             if pred != node and pred not in visiting and self._has_inbound_use(pred, visiting):
                 return True
-        return False
+        # A base method with too many implementations for edges still runs each of them.
+        return any(
+            base not in visiting and self._has_inbound_use(base, visiting)
+            for base in overridden_members(self.graph, node)
+        )
 
     def _undecided_callers(self, node: str) -> set[str]:
         """The callers of a call left open between *node* and others: one of them runs."""
