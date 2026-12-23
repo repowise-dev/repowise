@@ -44,10 +44,13 @@ _CSHARP_GRPC_GATE = re.compile(
 #: A Go file that talks gRPC or Connect: it imports the runtime, or a generated
 #: package. The second alone is common, where another file dials the connection
 #: (`pb "shop/genproto"`), and is told by a `...pb` alias or a path segment
-#: generated code is kept under.
+#: generated code is kept under. The protobuf runtime sits under such a segment
+#: without being one, and `return "proto"` is shaped like an aliased import.
 _GO_GRPC_GATE = re.compile(
     r'"(?:google\.golang\.org/grpc|connectrpc\.com/connect|github\.com/bufbuild/connect-go)[/"]'
-    r'|^[ \t]*(?:import[ \t]+)?(?:\w*pb[ \t]+"[^"\s]+"'
+    r'|^[ \t]*(?!return\b|(?:import[ \t]+)?(?:\w+[ \t]+)?'
+    r'"(?:google\.golang\.org|github\.com/(?:golang|gogo))/protobuf[/"])'
+    r'(?:import[ \t]+)?(?:\w*pb[ \t]+"[^"\s]+"'
     r'|(?:\w+[ \t]+)?"(?:[^"\s]{0,200}/)?(?:[\w-]{0,80}(?:pb|grpc|connect)|genproto|protogen|protos?|protobuf|gen)'
     r'(?:/[^"\s]{0,200})?")[ \t]*(?://.*)?$',
     re.MULTILINE,

@@ -66,7 +66,8 @@ RABBITMQ = TopicDialect(
         # the key names. `(message)` and `(message, m -> ...)` name nothing.
         TopicCall(
             head=re.compile(
-                r"rabbitTemplate\.convertAndSend\s*\((?![^,()]*,\s*(?:[\w$]+|\([^()]*\))\s*->)"
+                r"rabbitTemplate\.convertAndSend\s*\((?![^,()]*,\s*"
+                r"(?:\(\s*[\w$.]*MessagePostProcessor\s*\)|(?:[\w$]+|\([^()]*\))\s*->))"
             ),
             role="provider",
             label="rabbitTemplate.convertAndSend",

@@ -164,10 +164,25 @@ class TestPythonAndGoKeepTheirOwnRules:
             ('\tapi "github.com/acme/shop/generated/api"', "api.NewCachedClient(c)"),
             # Prose that names the runtime is not an import of it.
             ('var kind = "proto"', "s3.NewReplicaClient()"),
+            ('\treturn "proto"', "resty.NewWithClient(hc)"),
+            ('\tcase "proto":', "resty.NewWithClient(hc)"),
+            # The protobuf runtime carries messages, not service clients.
+            ('\t"google.golang.org/protobuf/proto"', "resty.NewWithClient(hc)"),
+            ('\t"google.golang.org/protobuf/types/known/timestamppb"', "resty.NewWithClient(hc)"),
+            ('\ttspb "google.golang.org/protobuf/types/known/timestamppb"', "resty.NewWithClient(hc)"),
+            ('import "github.com/golang/protobuf/proto"', "resty.NewWithClient(hc)"),
+            ('import gogo "github.com/gogo/protobuf/proto"', "resty.NewWithClient(hc)"),
         ],
     )
     def test_go_constructor_without_a_grpc_import_is_no_client(self, line: str, call: str) -> None:
         assert _extract(".go", f"{line}\nc := {call}\n") == []
+
+    @pytest.mark.parametrize(
+        "line", ['\tpb "github.com/acme/shop/hello"', '\t"google.golang.org/grpc"']
+    )
+    def test_the_protobuf_runtime_beside_a_real_import_keeps_the_client(self, line: str) -> None:
+        src = f'import (\n\t"google.golang.org/protobuf/proto"\n{line}\n)\nc := pb.NewGreeterClient(conn)\n'
+        assert [r[0] for r in _extract(".go", src)] == ["grpc::Greeter/*"]
 
 
 class TestJavaQualifiedBase:
