@@ -8,6 +8,9 @@ No imports from ``parser``, so there is no import cycle.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
+from functools import lru_cache
+from operator import itemgetter
 from pathlib import Path
 
 import structlog
@@ -676,8 +679,13 @@ def _template_parameter_names(parameters: Node, src: str) -> list[str | None]:
     return names
 
 
+@lru_cache(maxsize=8)  # asked for every symbol of a file in turn
+def _module_of(file_path: str) -> str:
+    return Path(file_path).with_suffix("").as_posix().replace("/", ".")
+
+
 def _build_qualified_name(file_path: str, parent_name: str | None, name: str) -> str:
-    module = Path(file_path).with_suffix("").as_posix().replace("/", ".")
+    module = _module_of(file_path)
     if parent_name:
         return f"{module}.{parent_name.replace('::', '.')}.{name}"
     return f"{module}.{name}"
@@ -1254,17 +1262,19 @@ def _find_enclosing_symbol(
     line: int,
     symbol_ranges: list[tuple[int, int, str]],
 ) -> str | None:
-    """Find the innermost symbol whose line range contains *line*."""
+    """Find the innermost symbol whose line range contains *line*, the first of two equal ones.
+
+    *symbol_ranges* is sorted by start, so the nearest start above is asked first.
+    """
     best_id: str | None = None
     best_span = float("inf")
 
-    for start, end, sym_id in symbol_ranges:
-        if start > line:
-            break
-        if start <= line <= end:
-            span = end - start
-            if span < best_span:
-                best_span = span
-                best_id = sym_id
+    for at in range(bisect_right(symbol_ranges, line, key=itemgetter(0)) - 1, -1, -1):
+        start, end, sym_id = symbol_ranges[at]
+        if start < line - best_span:
+            break  # one that starts here and reaches *line* is longer
+        if end >= line and end - start <= best_span:
+            best_span = end - start
+            best_id = sym_id
 
     return best_id

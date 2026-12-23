@@ -18,6 +18,8 @@ _TEMPLATES = frozenset({"template", "template-covariant", "template-contravarian
 _USED = _TEMPLATES | frozenset(
     ["param", "return", "var", "property", "property-read", "property-write", "method", "mixin", "extends", "implements", "use", "template-extends", "template-implements", "template-use", "type", "import-type"]
 )
+#: Whether a comment has any of them, before it is taken apart.
+_SAYS = re.compile(rf"@(?:(?:phpstan|psalm|phan)-)?(?:{'|'.join(sorted(_USED))})\b")
 _MAX_TOKENS = 400
 
 
@@ -52,12 +54,10 @@ _NONE = Doc()
 
 def read_doc(comment: str | None, names: Names) -> Doc:
     """The docblock *comment*. Its type parameters are left in scope in *names*."""
-    if comment is None or "@" not in comment or not comment.startswith("/**"):
+    if comment is None or not comment.startswith("/**") or _SAYS.search(comment) is None:
         return _NONE
     text = _FRAME.sub("", comment)
     tags = list(_TAG.finditer(text))
-    if not any(m["tag"] in _USED for m in tags):
-        return _NONE
     ends = [m.start() for m in tags[1:]] + [len(text)]
     held = [(m["tag"], m["tool"], text[m.end() : end]) for m, end in zip(tags, ends, strict=True)]
     made = Doc()
@@ -122,7 +122,7 @@ def _property(made: Doc, body: str, names: Names) -> None:
 
 
 def _method(made: Doc, body: str, names: Names) -> None:
-    types = _Types(body, names)
+    types = _Types(body, names, whole=True)
     static = types.word("static") and not types.sees("name", "(")
     if static is False:
         types.at = 0
@@ -169,17 +169,33 @@ _READERS: dict[str, Any] = {
 }
 
 
+_OPENS = frozenset("(<{[")
+_CLOSES = frozenset(")>}]")
+#: What a type can end in. A name right behind one belongs to the text that follows.
+_TYPE_ENDS = frozenset({"name", "text", *_CLOSES, "[]"})
+
+
 class _Types:
     """Reads types from the start of *text*, stopping where they end."""
 
-    def __init__(self, text: str, names: Names) -> None:
+    def __init__(self, text: str, names: Names, whole: bool = False) -> None:
+        """*whole*: more than a type and a name stand in *text*."""
         self._names = names
+        depth, before = 0, ""
         self._tokens: list[tuple[str, str, int, int]] = []
         self.at = at = 0
         while len(self._tokens) < _MAX_TOKENS and (m := _TOKEN.match(text, at)) is not None:
             kind = str(m.lastgroup)
-            self._tokens.append((kind, m[kind], m.start(kind), m.end()))
+            value = m[kind]
+            self._tokens.append((kind, value, m.start(kind), m.end()))
             at = m.end()
+            if value in _OPENS:
+                depth += 1
+            elif value in _CLOSES:
+                depth -= 1
+            elif kind == "name" and before in _TYPE_ENDS and depth == 0 and not whole:
+                break  # the words behind the type
+            before = kind if kind != "sign" else value
 
     @property
     def done(self) -> bool:

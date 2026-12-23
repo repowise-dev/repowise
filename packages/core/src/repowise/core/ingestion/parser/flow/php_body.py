@@ -4,11 +4,22 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from types import MappingProxyType
-from typing import Any
+from typing import Any, ClassVar
 
-from .definitions import State, ref
+from .definitions import State, Unit, ref
 from .php_doc import read_doc
-from .php_expr import ExpressionReader, named, path_of, text, variable
+from .php_expr import (
+    ExpressionReader,
+    Function,
+    member,
+    named,
+    operands,
+    path_of,
+    readers,
+    text,
+    variable,
+)
+from .php_names import Names
 
 _CLASSES = frozenset(
     {"class_declaration", "interface_declaration", "trait_declaration", "enum_declaration"}
@@ -22,6 +33,7 @@ _ASSIGNMENTS = frozenset(
 _CALLS = frozenset(
     {"function_call_expression", "member_call_expression", "scoped_call_expression"}
 )
+_LOOPS = frozenset({"foreach_statement", "for_statement", "while_statement", "do_statement"})
 #: Assertions of test and guard libraries: where the class and the value stand.
 _ASSERTIONS = {"assertinstanceof": (0, 1), "isinstanceof": (1, 0)}
 
@@ -29,12 +41,23 @@ _ASSERTIONS = {"assertinstanceof": (0, 1), "isinstanceof": (1, 0)}
 class BodyReader(ExpressionReader):
     """Reads the statements of one function, or of one file."""
 
+    #: ``_do_<kind>`` by kind.
+    _statements: ClassVar[dict[str, Any]] = {}
     #: The ``@var`` lines in front of the statement being read.
     said: Mapping[str, Any] = MappingProxyType({})
+
+    def __init_subclass__(cls) -> None:
+        super().__init_subclass__()
+        cls._statements = readers(cls, "_do_")
 
     def declaration(self, node: Any) -> None:
         """A class or function declared among the statements."""
         raise NotImplementedError
+
+    def __init__(self, names: Names, unit: Unit, function: Function) -> None:
+        super().__init__(names, unit, function)
+        #: What each loop binds, by where it starts.
+        self._bound: dict[int, frozenset[str]] = {}
 
     def closure_body(self, node: Any) -> None:
         self.block(node)
@@ -54,16 +77,16 @@ class BodyReader(ExpressionReader):
         if kind in _CLASSES or kind == "function_definition":
             self.declaration(node)
             return
-        written = text(comment)
+        written = text(comment) if comment is not None else ""
         # What ``@var`` says of the statement below it, by variable, "" for none.
         self.said = read_doc(written, self.names).var if "@var" in written else {}
         said = self.said
         for name, t in said.items():
             if name and t is not None:
                 self.bind(f"${name}", ("typed", t, None))
-        reader = getattr(self, f"_do_{kind}", None)
+        reader = self._statements.get(kind)
         if reader is not None:
-            reader(node)
+            reader(self, node)
         else:
             for part in named(node):
                 self.read(part)
@@ -75,7 +98,7 @@ class BodyReader(ExpressionReader):
         inner = named(node)
         if not inner or inner[0].type not in _ASSIGNMENTS:
             return
-        path = path_of(inner[0].child_by_field_name("left"))
+        path = path_of(operands(inner[0])[0])
         if path is None or path not in self.state.names:
             return
         t = said.get(path[1:]) or said.get("")
@@ -141,12 +164,42 @@ class BodyReader(ExpressionReader):
         """The states that leave the loop or switch early, whichever way."""
         return [*self.function.breaks.pop(), *self.function.continues.pop()]
 
+    def _bound_in(self, node: Any) -> frozenset[str]:
+        """Every variable and path the loop *node* binds."""
+        known = self._bound.get(node.start_byte)
+        if known is not None:
+            return known
+        found: set[str] = set()
+        pending = [node]
+        while pending:
+            at = pending.pop()
+            kind = at.type
+            if kind in _FUNCTIONS or kind in _CLASSES:
+                continue
+            if kind in _ASSIGNMENTS:
+                found.update(_paths(operands(at)[0]))
+            elif kind == "foreach_statement":
+                body = at.child_by_field_name("body")
+                for target in [c for c in named(at) if c != body][1:]:
+                    found.update(_paths(target))
+            elif kind == "catch_clause" and at.child_by_field_name("name") is not None:
+                found.update(_paths(at.child_by_field_name("name")))
+            elif kind in ("unset_statement", "global_declaration"):
+                for target in named(at):
+                    found.update(_paths(target))
+            if kind in _LOOPS and at is not node:
+                found |= self._bound_in(at)
+            elif at.named_child_count:
+                pending += at.named_children
+        bound = self._bound[node.start_byte] = frozenset(found)
+        return bound
+
     def _head(self, node: Any, before: State) -> tuple[State, dict[str, int]]:
         """The state at the head of a loop: what its body binds is a definition of its
         own there, what came before the loop or what a turn of it left."""
         head = before.copy()
         heads: dict[str, int] = {}
-        for path in _bound_in(node):
+        for path in sorted(self._bound_in(node)):
             if "." in path:
                 head.forget_paths(path)
                 head.names.pop(path, None)
@@ -262,7 +315,7 @@ class BodyReader(ExpressionReader):
 
     def _asserted(self, call: Any) -> None:
         """Behind an assertion, what it asserts holds."""
-        name = text(call.child_by_field_name("function") or call.child_by_field_name("name"))
+        name = text(call.children[0] if call.type == "function_call_expression" else member(call)[1])
         name = name.lstrip("\\").lower()
         if name != "assert" and name not in _ASSERTIONS:
             return
@@ -336,29 +389,6 @@ class BodyReader(ExpressionReader):
             if self.state.names.get(path) != after.names[path]:
                 del after.names[path]
         return after
-
-
-def _bound_in(node: Any) -> Iterator[str]:
-    """Every variable and path a loop binds, once each."""
-    found: dict[str, None] = {}
-    pending = [node]
-    while pending:
-        at = pending.pop()
-        if at.type in _FUNCTIONS or at.type in _CLASSES:
-            continue
-        if at.type in _ASSIGNMENTS:
-            found.update(dict.fromkeys(_paths(at.child_by_field_name("left"))))
-        elif at.type == "foreach_statement":
-            body = at.child_by_field_name("body")
-            for target in [c for c in named(at) if c != body][1:]:
-                found.update(dict.fromkeys(_paths(target)))
-        elif at.type == "catch_clause" and at.child_by_field_name("name") is not None:
-            found.update(dict.fromkeys(_paths(at.child_by_field_name("name"))))
-        elif at.type in ("unset_statement", "global_declaration"):
-            for target in named(at):
-                found.update(dict.fromkeys(_paths(target)))
-        pending += at.named_children
-    yield from sorted(found)
 
 
 def _paths(target: Any) -> Iterator[str]:

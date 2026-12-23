@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, ClassVar
 
+from ...language_data import get_builtin_calls
 from ...type_engine.facts import Expr, TRef
 from ...type_engine.limits import MAX_NESTING
 from .definitions import State, Unit, ref
@@ -14,19 +15,30 @@ from .php_names import Names
 _CLASS_NAMES = frozenset({"name", "qualified_name", "relative_name", "relative_scope"})
 _MEMBERS = frozenset({"member_access_expression", "nullsafe_member_access_expression"})
 _METHODS = frozenset({"member_call_expression", "nullsafe_member_call_expression"})
-_LITERALS = {
-    "integer": "int",
-    "float": "float",
-    "boolean": "bool",
-    "string": "string",
-    "heredoc": "string",
-    "nowdoc": "string",
-    "encapsed_string": "string",
-    "shell_command_expression": "string",
+_STRING: Expr = ("lit", "string")
+_BOOL: Expr = ("lit", "bool")
+_INT: Expr = ("lit", "int")
+#: Literals with nothing inside to read.
+_LEAVES: dict[str, Expr] = {
+    "integer": _INT,
+    "float": ("lit", "float"),
+    "boolean": _BOOL,
+    "null": ("null",),
+    "nowdoc": _STRING,
+    "name": None,  # a constant
+    "qualified_name": None,
 }
+#: Strings that may have expressions inside.
+_TEXTS = frozenset({"heredoc", "encapsed_string", "shell_command_expression"})
 _TRUTHS = frozenset(["==", "!=", "===", "!==", "<", ">", "<=", ">=", "<>", "&&", "||", "and", "or", "xor", "!"])
 _CASTS = {"int": "int", "integer": "int", "string": "string", "bool": "bool", "float": "float"}
+#: Pieces of a string that are only text.
+_PLAIN = frozenset({"string_content", "escape_sequence"})
 _CLASS_TEXT = re.compile(r"\\{0,2}(?:[A-Z]\w*\\{1,2})+[A-Z]\w*")
+#: Functions whose calls are no edges and are not looked up.
+_BUILTINS = get_builtin_calls("php")
+#: After this many calls in a row, what they give is a definition of its own.
+_LINKS = 24
 #: Array literals with more entries are read as a plain list of one element type.
 _MAX_SHAPE = 24
 
@@ -37,6 +49,28 @@ def text(node: Any) -> str:
 
 def named(node: Any) -> list[Any]:
     return [c for c in node.named_children if c.type != "comment"]
+
+
+# A node keeps its list of children, so these find in one step what takes a lookup for
+# each field, which stays the way where a comment or a brace stands in between.
+
+
+def member(node: Any) -> tuple[Any, Any]:
+    """What stands before the arrow or colons of a member read or called, and its name."""
+    found = node.children
+    if 3 <= len(found) <= 4 and found[1].type != "comment" and found[2].type != "comment":
+        return found[0], found[2]
+    owner = node.child_by_field_name("object") or node.child_by_field_name("scope")
+    return owner, node.child_by_field_name("name")
+
+
+def operands(node: Any) -> tuple[Any, str, Any]:
+    """The left side, the operator and the right side of an operation or assignment."""
+    found = node.children
+    if len(found) == 3 and not found[1].is_named:
+        return found[0], found[1].type.lower(), found[2]
+    op = node.child_by_field_name("operator")
+    return node.child_by_field_name("left"), text(op).lower(), node.child_by_field_name("right")
 
 
 def variable(node: Any) -> str | None:
@@ -51,13 +85,14 @@ def path_of(node: Any) -> str | None:
     kind = node.type
     if kind == "variable_name":
         return variable(node)
-    if kind in _MEMBERS or (kind in _METHODS and not named(node.child_by_field_name("arguments"))):
-        name = node.child_by_field_name("name")
-        head = path_of(node.child_by_field_name("object")) if name.type == "name" else None
-        call = "()" if kind in _METHODS else ""
+    called = kind in _METHODS
+    if kind in _MEMBERS or (called and not named(node.children[-1])):
+        owner, name = member(node)
+        head = path_of(owner) if name.type == "name" else None
+        call = "()" if called else ""
         return f"{head}.{text(name)}{call}" if head else None
     if kind == "scoped_property_access_expression":
-        scope, name = node.child_by_field_name("scope"), node.child_by_field_name("name")
+        scope, name = member(node)
         own = scope.type in _CLASS_NAMES and text(scope).lower() in ("self", "static")
         held = variable(name) if own and name.type == "variable_name" else None
         return f"self::.{held}" if held else None
@@ -78,6 +113,11 @@ def written_key(node: Any) -> str | None:
         if len(body) == 1 and body[0].type == "string_content":
             return text(body[0])
     return None
+
+
+def readers(cls: type, prefix: str) -> dict[str, Any]:
+    """The methods of *cls* that read one kind of node each, by the kind."""
+    return {n.removeprefix(prefix): getattr(cls, n) for n in dir(cls) if n.startswith(prefix)}
 
 
 #: ``(...)`` with room for spaces.
@@ -107,6 +147,12 @@ class Function:
 class ExpressionReader:
     """Reads expressions where they stand, in the state there."""
 
+    #: ``_read_<kind>`` by kind.
+    _readers: ClassVar[dict[str, Any]] = {}
+
+    def __init_subclass__(cls) -> None:
+        cls._readers = readers(cls, "_read_")
+
     def __init__(self, names: Names, unit: Unit, function: Function) -> None:
         self.names = names
         self.unit = unit
@@ -125,6 +171,9 @@ class ExpressionReader:
 
     def anonymous_class(self, node: Any) -> Expr:
         raise NotImplementedError
+
+    def called(self, call: Any, name: str, at: int, line: int, owner: Any) -> None:
+        """A call was read: of *name*, which stands at byte *at*."""
 
     def assigned_property(self, owner: Any, name: str, number: int) -> None:
         """An object's property was assigned."""
@@ -172,18 +221,16 @@ class ExpressionReader:
         if path is None:
             return
         self.bind(path, ("assigned", held, value))
-        name = target.child_by_field_name("name")
-        owner = target.child_by_field_name("object") or target.child_by_field_name("scope")
+        owner, name = member(target)
         self.assigned_property(owner, f"${text(name).lstrip('$')}", self.unit.define(value))
 
     def _declared(self, target: Any) -> Expr:
         """The property *target* as its class declares it."""
-        name = target.child_by_field_name("name")
+        owner, name = member(target)
         if target.type == "scoped_property_access_expression":
-            scope = self.scope(target.child_by_field_name("scope"))
-            return ("prop", scope, f"${text(name).lstrip('$')}")
-        owner = self.read(target.child_by_field_name("object"))
-        return ("prop", owner, f"${text(name)}") if name.type == "name" else self.read(name)
+            return ("prop", self.scope(owner), f"${text(name).lstrip('$')}")
+        held = self.read(owner)
+        return ("prop", held, f"${text(name)}") if name.type == "name" else self.read(name)
 
     def _assign_element(self, target: Any, value: Expr) -> None:
         """``$a[k] = value``: *$a* is the array it was, with one more element."""
@@ -211,12 +258,11 @@ class ExpressionReader:
 
     def _keep_element(self, target: Any, value: Expr) -> None:
         """What ``$this->list[] = $x`` says of the property."""
-        if value is not None and value[0] == "put" and target.type != "variable_name":
-            owner = target.child_by_field_name("object") or target.child_by_field_name("scope")
-            name = text(target.child_by_field_name("name")).lstrip("$")
-            if owner is not None and target.type not in _METHODS:
-                alone = ("put", ("shape", (), ()), *value[2:])
-                self.assigned_property(owner, f"${name}", self.unit.define(alone))
+        of = target.type in _MEMBERS or target.type == "scoped_property_access_expression"
+        if of and value is not None and value[0] == "put":
+            owner, name = member(target)
+            alone = ("put", ("shape", (), ()), *value[2:])
+            self.assigned_property(owner, f"${text(name).lstrip('$')}", self.unit.define(alone))
 
     def _assign_parts(self, target: Any, value: Expr) -> None:
         source = ref((self.unit.define(value),))
@@ -250,34 +296,50 @@ class ExpressionReader:
     # -- Expressions -------------------------------------------------------
 
     def read(self, node: Any) -> Expr:
-        if node is None or self.unit.depth >= MAX_NESTING:
+        if node is None:
             return None
-        self.unit.depth += 1
-        try:
-            kind = node.type
-            reader = getattr(self, f"_read_{kind}", None)
-            if reader is not None:
-                made: Expr = reader(node)
-                return made
-            written = _LITERALS.get(kind)
-            for child in named(node):
-                self.read(child)
-            return ("lit", written) if written is not None else None
-        finally:
-            self.unit.depth -= 1
+        kind = node.type
+        if kind in _LEAVES:
+            return _LEAVES[kind]
+        unit = self.unit
+        if unit.depth >= MAX_NESTING:
+            return None
+        unit.depth += 1
+        reader = self._readers.get(kind)
+        made: Expr = None
+        if reader is not None:
+            made = reader(self, node)
+        else:
+            for child in node.named_children:
+                if child.type not in _PLAIN:
+                    self.read(child)
+            if kind in _TEXTS:
+                made = _STRING
+        unit.depth -= 1
+        return made
 
-    def site(self, name: Any, target: Expr) -> None:
-        """Keep what the call written with *name* runs."""
+    def site(self, call: Any, name: Any, target: Expr, owner: Any = None) -> None:
+        """Keep the *call* written with *name*, of a member of *owner*, and what it runs."""
         last = named(name)[-1] if name.type in ("qualified_name", "relative_name") else name
-        self.unit.sites.setdefault(last.start_byte, (last.start_point[0] + 1, target))
+        at = last.start_byte
+        if at in self.unit.sites:
+            return  # read again behind a test
+        called = text(last)
+        if owner is None and called in _BUILTINS:
+            return
+        line = call.start_point[0] + 1
+        self.unit.sites[at] = (line, target)
+        self.called(call, called, at, line, owner)
 
-    def _read_null(self, _node: Any) -> Expr:
-        return ("null",)
+    def _read_comment(self, _node: Any) -> Expr:
+        return None
 
     def _read_string(self, node: Any) -> Expr:
         """A string that may name a class keeps its text."""
+        if b"\\" not in node.text:
+            return _STRING
         name = written_key(node)
-        return ("lit", "string", name) if name is not None and _CLASS_TEXT.fullmatch(name) else ("lit", "string")
+        return ("lit", "string", name) if name is not None and _CLASS_TEXT.fullmatch(name) else _STRING
 
     def _read_parenthesized_expression(self, node: Any) -> Expr:
         inner = named(node)
@@ -285,22 +347,25 @@ class ExpressionReader:
 
     def _read_variable_name(self, node: Any) -> Expr:
         name = variable(node)
-        if name == "$this" and name not in self.state.names:
-            return ("this",)
         if name is None:
             return None
-        return self._held(name)
+        held = self._held(name)
+        return ("this",) if held is None and name == "$this" else held
 
     _read_by_ref = _read_parenthesized_expression
 
     def _held(self, path: str) -> Expr:
-        if path in self.function.shared:
-            return ref((self.function.shared[path],))
-        ids = self.state.names.get(path)
-        return ref(ids) if ids else None
+        function = self.function
+        if path in function.shared:
+            return ("use", (function.shared[path],))
+        ids = function.state.names.get(path)
+        return ("use", ids) if ids else None
 
     def _read_member_access_expression(self, node: Any) -> Expr:
-        return self._known(node, text(node.child_by_field_name("name")), self._declared(node))
+        held = self._declared(node)
+        if not self.ends:
+            return held
+        return self._known(node, text(member(node)[1]), held)
 
     _read_nullsafe_member_access_expression = _read_member_access_expression
     _read_scoped_property_access_expression = _read_member_access_expression
@@ -353,43 +418,55 @@ class ExpressionReader:
     # -- Calls -------------------------------------------------------------
 
     def _read_function_call_expression(self, node: Any) -> Expr:
-        callee, written = node.child_by_field_name("function"), node.child_by_field_name("arguments")
+        callee, written = node.children[0], node.children[-1]
         if callee.type in ("name", "qualified_name", "relative_name"):
             target: Expr = ("func", self.names.functions(text(callee)))
-            self.site(callee, target)
+            self.site(node, callee, target)
         else:
             target = self.read(callee)
         return self._called(target, written)
 
     def _read_member_call_expression(self, node: Any) -> Expr:
-        owner = self.read(node.child_by_field_name("object"))
-        made = self._method_call(node, owner)
-        return self._known(node, f"{text(node.child_by_field_name('name'))}()", made) if self.ends else made
+        links = []
+        owner = node
+        while owner.type in _METHODS:
+            call = owner
+            owner, name = member(call)
+            links.append((call, name))
+        made = self.read(owner)
+        # From the first call of the chain on, so that a long one nests nothing here.
+        for i, (call, name) in enumerate(reversed(links), 1):
+            if i % _LINKS == 0:
+                made = ref((self.unit.define(made),))
+            made = self._method_call(call, name, made)
+            if self.ends:
+                made = self._known(call, f"{text(name)}()", made)
+        return made
 
     _read_nullsafe_member_call_expression = _read_member_call_expression
 
     def _read_scoped_call_expression(self, node: Any) -> Expr:
-        scope = node.child_by_field_name("scope")
+        scope, name = member(node)
         parent = scope.type in _CLASS_NAMES and text(scope).lower() == "parent"
-        return self._method_call(node, ("parent", self.scope(scope)) if parent else self.scope(scope))
+        held = self.scope(scope)
+        return self._method_call(node, name, ("parent", held) if parent else held)
 
-    def _method_call(self, node: Any, owner: Expr) -> Expr:
-        name, written = node.child_by_field_name("name"), node.child_by_field_name("arguments")
+    def _method_call(self, node: Any, name: Any, owner: Expr) -> Expr:
         target: Expr = None
         if name.type == "name":
             target = ("method", owner, f"{text(name).lower()}()")
-            self.site(name, target)
+            self.site(node, name, target, node.children[0])
         else:
             self.read(name)
-        return self._called(target, written)
+        return self._called(target, node.children[-1])
 
     def _read_object_creation_expression(self, node: Any) -> Expr:
         inner = named(node)
         if inner[0].type == "anonymous_class":
             return self.anonymous_class(inner[0])
         held = self.scope(inner[0])
-        if inner[0].type in _CLASS_NAMES:
-            self.site(inner[0], held)
+        if inner[0].type in ("name", "qualified_name"):
+            self.site(node, inner[0], held)
         written = next((c for c in inner if c.type == "arguments"), None)
         return ("new", held, self.arguments(written, held) if written is not None else ())
 
@@ -519,7 +596,7 @@ class ExpressionReader:
     # -- Operators ---------------------------------------------------------
 
     def _read_assignment_expression(self, node: Any) -> Expr:
-        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+        left, _, right = operands(node)
         value = self.read(right)
         self.assign(left, value)
         path = path_of(left)
@@ -528,8 +605,7 @@ class ExpressionReader:
     _read_reference_assignment_expression = _read_assignment_expression
 
     def _read_augmented_assignment_expression(self, node: Any) -> Expr:
-        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
-        op = text(node.child_by_field_name("operator"))
+        left, op, right = operands(node)
         before, value = self.read(left), self.read(right)
         if op == "??=":
             made: Expr = ("coalesce", before, value)
@@ -541,8 +617,7 @@ class ExpressionReader:
         return made
 
     def _read_binary_expression(self, node: Any) -> Expr:
-        left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
-        op = text(node.child_by_field_name("operator")).lower()
+        left, op, right = operands(node)
         if op == "instanceof":
             self.read(left)
             self.scope(right)
@@ -667,11 +742,6 @@ class ExpressionReader:
         self.function.yields.append(value)
         return None
 
-    def _read_name(self, node: Any) -> Expr:
-        return None  # a constant
-
-    _read_qualified_name = _read_name
-
     # -- Tests -------------------------------------------------------------
 
     def assume(self, test: Any, truth: bool) -> State:
@@ -689,8 +759,7 @@ class ExpressionReader:
         return self.state.copy()
 
     def _assume_binary(self, test: Any, truth: bool) -> State:
-        left, right = test.child_by_field_name("left"), test.child_by_field_name("right")
-        op = text(test.child_by_field_name("operator")).lower()
+        left, op, right = operands(test)
         if op in ("&&", "and", "||", "or"):
             both = (op in ("&&", "and")) == truth
             held = self.state
@@ -713,10 +782,11 @@ class ExpressionReader:
         return self.state.copy()
 
     def _assume_call(self, test: Any, truth: bool) -> State:
-        name = text(test.child_by_field_name("function")).lower().lstrip("\\")
-        given = [named(a)[-1] for a in named(test.child_by_field_name("arguments")) if named(a)]
-        if name in ("is_a", "is_subclass_of") and len(given) >= 2:
-            return self.narrowed(given[0], self.read(given[1]), truth)
+        name = text(test.children[0]).lower().lstrip("\\")
+        if name in ("is_a", "is_subclass_of"):
+            given = [named(a)[-1] for a in named(test.children[-1]) if named(a)]
+            if len(given) >= 2:
+                return self.narrowed(given[0], self.read(given[1]), truth)
         return self.state.copy()
 
     def narrowed(self, subject: Any, wanted: Expr, truth: bool) -> State:
@@ -745,7 +815,7 @@ def _class_asked(node: Any) -> Any:
         inner = named(node)
         if inner[0].type not in _CLASS_NAMES and text(inner[-1]).lower() == "class":
             return inner[0]
-    called = node.child_by_field_name("function") if node.type == "function_call_expression" else None
+    called = node.children[0] if node.type == "function_call_expression" else None
     if text(called).lower().lstrip("\\") == "get_class":
         given = [named(a)[-1] for a in named(node.child_by_field_name("arguments")) if named(a)]
         return given[0] if len(given) == 1 else None

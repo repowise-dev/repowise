@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...extractors.bindings.php import php_use_clauses
+from ...models import CallSite
 from ...type_engine.facts import (
     REST,
     UNREAD,
@@ -49,7 +50,10 @@ _VAGUE: frozenset[TRef] = frozenset({None, UNREAD, ("arr", None), ("n", "Generat
 
 def lower_php(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
     file = _File(ids, source.decode("utf-8", "replace"))
-    file.read(root)
+    try:
+        file.read(root)
+    finally:
+        ids.calls = [file.calls[at] for at in sorted(file.calls)]
     return file.facts()
 
 
@@ -89,6 +93,8 @@ class _File:
         self.functions: dict[str, list[Member]] = {}
         self.bodies: list[Body] = []
         self.anonymous = 0
+        #: Every call, by where the called name stands.
+        self.calls: dict[int, CallSite] = {}
 
     def read(self, root: Any) -> None:
         unit = Unit()
@@ -96,7 +102,7 @@ class _File:
         self.main = Member("<main>", "function", body=self.keep(unit))
 
     def keep(self, unit: Unit) -> int:
-        starts = sorted(unit.sites, key=lambda at: (isinstance(at, tuple), at))
+        starts = sorted(unit.sites)  # type: ignore[type-var]  # none is a decorator
         sites = tuple((start, unit.sites[start][0]) for start in starts)
         root = (tuple(unit.defs), tuple(unit.sites[start][1] for start in starts))
         self.bodies.append(Body(root, sites))
@@ -140,6 +146,32 @@ class DefinitionReader(BodyReader):
         self._class(node, name)
         return ("new", ("class", ("own", name)), given)
 
+    def called(self, call: Any, name: str, at: int, line: int, owner: Any) -> None:
+        file, written = self.file, call.children[-1]
+        receiver = None
+        if owner is not None:
+            receiver = text(owner).strip().lstrip("$")
+            if receiver in ("self", "static"):
+                receiver = "this"
+        file.calls[at] = CallSite(
+            name,
+            receiver,
+            file.ids.around(line),
+            line,
+            len(named(written)) if written.type == "arguments" else None,
+            start_byte=at,
+        )
+
+    def _attributes(self, node: Any) -> None:
+        """The arguments of the attributes in front of *node*, for the calls in them."""
+        if not node.children or node.children[0].type != "attribute_list":
+            return
+        for group in named(node.children[0]):
+            for attribute in named(group):
+                written = attribute.child_by_field_name("parameters")
+                if written is not None:
+                    self.arguments(written, None)
+
     def assigned_property(self, owner: Any, name: str, number: int) -> None:
         if self.owner is not None and text(owner).lower() in ("$this", "self", "static"):
             self.owner.assigned.setdefault(name, []).append((self.unit, number))
@@ -150,6 +182,7 @@ class DefinitionReader(BodyReader):
         names = self.names
         outer = names.tparams, names.aliases, names.parent
         names.tparams, names.aliases, names.parent = frozenset(), {}, None
+        self._attributes(node)
         doc = read_doc(self.comment(node), names)
         clauses = {c.type: named(c) for c in named(node)}
         parents = [self.type(c) for c in clauses.get("base_clause", ())]
@@ -198,6 +231,8 @@ class DefinitionReader(BodyReader):
         return [_with_args(t, doc.bases) for t in used]
 
     def _member(self, node: Any, held: _Class) -> None:
+        if node.type != "method_declaration":
+            self._attributes(node)
         if node.type == "method_declaration":
             name = text(node.child_by_field_name("name"))
             held.members.append(self._function(node, name, held))
@@ -284,9 +319,11 @@ class DefinitionReader(BodyReader):
         self, node: Any, called: str, held: _Class | None, unit: Unit, doc: Doc
     ) -> tuple[tuple[Param, ...], Function]:
         reader = DefinitionReader(self.file, unit, held)
+        reader._attributes(node)
         params = []
         written = node.child_by_field_name("parameters")
         for i, param in enumerate(named(written) if written is not None else ()):
+            reader._attributes(param)
             name = variable(param.child_by_field_name("name")) or ""
             rest = REST if param.type == "variadic_parameter" else None
             default = param.child_by_field_name("default_value")

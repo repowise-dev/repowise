@@ -70,11 +70,14 @@ _NOT_NEWLINE_RE = re.compile(r"[^\n]")
 
 def blank_php_comments(text: str) -> str:
     """*text* with every comment blanked to spaces, strings and newlines kept."""
-    return _without_comments(text)[0]
+    return _STRING_OR_COMMENT_RE.sub(
+        lambda m: m.group() if m.group()[0] in "'\"" else _NOT_NEWLINE_RE.sub(" ", m.group()),
+        text,
+    )
 
 
-def _without_comments(text: str) -> tuple[str, str]:
-    """*text* as :func:`blank_php_comments` gives it, and its comments one below the other."""
+def _split_comments(text: str) -> tuple[str, str]:
+    """The code of *text* and its comments, one below the other."""
     comments: list[str] = []
 
     def blank(m: re.Match[str]) -> str:
@@ -82,7 +85,7 @@ def _without_comments(text: str) -> tuple[str, str]:
         if found[0] in "'\"":
             return found
         comments.append(found)
-        return _NOT_NEWLINE_RE.sub(" ", found)
+        return " "
 
     return _STRING_OR_COMMENT_RE.sub(blank, text), "\n".join(comments)
 
@@ -218,7 +221,7 @@ def resolve_php_same_namespace_refs(
     scan = set(texts) if scan_paths is None else set(texts) & scan_paths
     # Code first, so a name used in code gets its real hint. ``emit_scope_edges``
     # skips any pair already linked, so the comments only add files no code names.
-    split = sorted((path, *_without_comments(texts[path])) for path in scan)
+    split = sorted((path, *_split_comments(texts[path])) for path in scan)
     added = emit_scope_edges(
         graph,
         [(path, code) for path, code, _ in split],
