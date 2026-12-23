@@ -9,8 +9,7 @@
 import { useState } from "react";
 import { neighbourWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
-import { NOTE } from "./system-answers";
-import { MICRO_LABEL } from "./system-map-filters";
+import { MICRO_LABEL, NOTE } from "./system-answers";
 import type { NeighbourRow, Neighbours } from "./system-view";
 
 /** Rows a side lists before "Show more". */

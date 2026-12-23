@@ -16,7 +16,6 @@ import { routeKey, type ContractRef, type LoadLinksBetween } from "./link-eviden
 import { dataWords, linkWords, providesWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
 import { buildPartPrompt } from "./part-prompt";
-import { MICRO_LABEL } from "./system-map-filters";
 import { serviceDiagnostics, serviceResolver } from "./system-map-model";
 import { RouteRow } from "./system-map-route-row";
 import { answersFor, type AnswerRow, type PartAnswers, type SystemPart, type SystemView } from "./system-view";
@@ -42,6 +41,7 @@ export interface SystemPageHost {
 
 export const TEXT_LINK =
   "cursor-pointer text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
+export const MICRO_LABEL = "font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-secondary)]";
 export const NOTE = "text-xs leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]";
 const ROW_NAME =
   "group flex w-full cursor-pointer items-start gap-1.5 text-left text-[15px] leading-snug text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";

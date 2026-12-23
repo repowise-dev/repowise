@@ -5,7 +5,7 @@
 
 import { formatNumber } from "../../lib/format";
 import type { SystemEdge } from "@repowise-dev/types/workspace";
-import { nodeKindStyle } from "./node-kinds";
+import { nodeKindLabel } from "./node-kinds";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${formatNumber(n)} ${n === 1 ? one : many}`;
 
@@ -54,7 +54,7 @@ export const SYSTEM_PAGE_COPY = {
 
   /** The words before each end's file in an evidence row: the consumer's, then the provider's. */
   ends: (kind: string): readonly [string, string] => ENDS[kind] ?? ["called from", "served by"],
-  kind: (kind: string) => nodeKindStyle(kind).label,
+  kind: (kind: string) => nodeKindLabel(kind),
   partCount: (n: number) => plural(n, "part"),
 
   mapLabel: "Map",

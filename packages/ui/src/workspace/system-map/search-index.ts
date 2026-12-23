@@ -2,15 +2,13 @@
  * Map search as data: services and groups matched over the loaded graph with
  * Fuse (the Architecture graph's search, `use-graph-search.ts`), routes from
  * contract links the host loads, resolved to the services that serve and call
- * them. A pick is a level change: a service is focused, a group opened, a
- * route compared between its top caller and its provider. Pure, no React.
+ * them. Pure, no React.
  */
 
 import Fuse from "fuse.js";
 import type { SystemGraph, WorkspaceContractLinkEntry } from "@repowise-dev/types";
 import { routeName } from "./link-evidence";
 import { serviceResolver, type ServiceResolver } from "./system-map-model";
-import { compareServices, focusService, openContainer, type MapViewState } from "./view-state";
 
 /** The link fields a route hit reads; the contracts endpoint's link rows fit. */
 export type SystemMapRouteLink = Pick<
@@ -153,11 +151,4 @@ export function routeHits(
         matchedFile: r.file,
       };
     });
-}
-
-/** The level a pick lands on. */
-export function pickToView(view: MapViewState, hit: SearchHit): MapViewState {
-  if (hit.kind === "service") return focusService(view, hit.id);
-  if (hit.kind === "group") return openContainer({ ...view, focus: null, between: null }, hit.id);
-  return hit.consumer ? compareServices({ ...view, focus: null }, hit.consumer, hit.provider) : focusService(view, hit.provider);
 }
