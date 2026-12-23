@@ -341,6 +341,19 @@ async def repo_identifiers(session: AsyncSession, repo: Any) -> tuple[str, ...]:
     return (repo.id, repo.name)
 
 
+async def repositories_named(session: AsyncSession, repo_id: str) -> set[str]:
+    """The repositories a request's *repo_id* means, by the rule of
+    :func:`repo_identifiers`: the one with that id, else those with that name."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence import crud
+    from repowise.core.persistence.models import Repository
+
+    if await crud.get_repository(session, repo_id) is not None:
+        return {repo_id}
+    return set(await session.scalars(select(Repository.id).where(Repository.name == repo_id)))
+
+
 async def _repo_identifiers(request: Request, repo_id: str) -> tuple[str, ...]:
     """:func:`repo_identifiers` of the repo stored as *repo_id*, or the id alone."""
     from repowise.core.persistence import crud

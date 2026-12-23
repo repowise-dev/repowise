@@ -473,7 +473,7 @@ async def _persist_async(
                 degraded.append(f"Page count: {exc}")
 
         try:
-            fts = FullTextSearch(engine)
+            fts = FullTextSearch(engine, repository_id=repo_id)
             await fts.ensure_index()
             await fts.index_pages(generated_pages)
         except Exception as exc:

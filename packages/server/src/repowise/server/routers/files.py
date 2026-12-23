@@ -50,7 +50,6 @@ from repowise.server.routers.git import _hotspot_from_row
 from repowise.server.schemas.files import PinDocResponse
 from repowise.server.schemas.git import file_attribution_fields
 from repowise.server.services.document_symbols import DOCUMENT_SYMBOL_LIMIT, load_document_symbols
-from repowise.server.services.page_lookup import find_page
 
 router = APIRouter(
     prefix="/api/repos",
@@ -314,20 +313,7 @@ async def pin_file_doc(
         raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
 
     page_id = f"file_page:{file_path}"
-    page = await find_page(session, page_id)
-    if page is not None and page.repository_id != repo_id:
-        # ``Page.id`` is ``"{page_type}:{target_path}"`` and therefore global, so
-        # two repositories holding the same path share one id. The doc tab
-        # already refuses to read the other repository's row
-        # (``file_detail``); pinning it was still possible, which let one
-        # repository's Doc tab mark another repository's page as pinned.
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"A page for {file_path} already belongs to a different "
-                "repository; refusing to pin it"
-            ),
-        )
+    page = await crud.get_page(session, repo_id, page_id)
     if page is None:
         # Lightweight "wanted" row: template provenance means it reads as
         # unwritten (so the heuristics know there is nothing yet), and the

@@ -19,6 +19,7 @@ under. Every way of disagreeing resolves toward re-extraction.
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,12 @@ import pytest
 from repowise.core.workspace import contracts as contracts_mod
 from repowise.core.workspace.config import ContractConfig, RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import ContractStore, run_contract_extraction
-from repowise.core.workspace.update.phases import analysis_config_changed, stamp_analysis_config
+from repowise.core.workspace.system_graph import load_system_graph
+from repowise.core.workspace.update.phases import (
+    analysis_config_changed,
+    run_cross_repo_hooks,
+    stamp_analysis_config,
+)
 
 REPO_SOURCE = {
     "svc/api.py": ('router = APIRouter(prefix="/api")\n\n\n@router.get("/users")\ndef users(): ...\n'),
@@ -347,6 +353,29 @@ async def test_unindexed_repo_leaves_no_phantom_rows(
 
     assert second.rows_for_repo("beta") == []
     assert "beta" not in second.repo_provenance
+
+
+async def test_a_folder_that_cannot_be_listed_keeps_the_system_graph(
+    workspace: WorkspaceConfig, tmp_path: Path, deny_listing: Callable
+) -> None:
+    """Extraction stops there; the graph is rebuilt from the contracts still on disk."""
+
+    def ends() -> tuple[int, int]:
+        """The contract ends on the graph's nodes."""
+        graph = load_system_graph(tmp_path)
+        assert graph is not None
+        return sum(n.provider_count for n in graph.nodes), sum(
+            n.consumer_count for n in graph.nodes
+        )
+
+    await run_cross_repo_hooks(workspace, tmp_path, ["alpha", "beta"])
+    before = ends()
+    assert all(before)
+
+    deny_listing(tmp_path / "alpha" / "svc")
+    await run_cross_repo_hooks(workspace, tmp_path, ["alpha"])
+
+    assert ends() == before
 
 
 # ---------------------------------------------------------------------------

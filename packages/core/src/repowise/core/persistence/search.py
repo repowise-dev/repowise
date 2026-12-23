@@ -8,7 +8,7 @@ The backend is detected automatically from the engine dialect.
 
 Usage::
 
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repo.id)
     await fts.ensure_index()           # idempotent — safe to call at startup
     await fts.index("id", "Title", "content …", summary="…", target_path="a/b.py")
     results = await fts.search("decorator pattern", limit=5)
@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal
 
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.sql import text
 
@@ -38,6 +39,7 @@ from repowise.core.fts_query import meaningful_terms as _meaningful_terms
 from .batches import chunked
 from .database import ReadOnlyStoreError, hold_schema_lock, is_read_only
 from .information_floor import information_floor, meets_information_floor, substantive_text
+from .sql import file_is_read_only
 
 
 @dataclass
@@ -51,6 +53,9 @@ class SearchResult:
     score: float
     snippet: str
     search_type: Literal["vector", "fulltext"]
+    #: The repository holding the page: an id names a page only within one.
+    #: None from a store that belongs to a single repository and does not know it.
+    repository_id: str | None = None
 
 
 _SNIPPET_LEN = 200
@@ -81,6 +86,10 @@ _LEADING_HEADINGS = re.compile(r"\A(?:[ \t]*(?:#{1,6}(?:[ \t][^\n]*)?)?[ \t]*\r?
 # ``digest`` is the page's agent material (questions, identifiers, signals),
 # kept out of ``content`` so the reader does not scroll past it and indexed here
 # so retrieval still finds the page by those words.
+#
+# ``repository_id`` is stored, not indexed: indexed, it would count as a match
+# and move every score. It stays last, so the weights of the columns before it
+# keep their place.
 PAGE_FTS_COLUMNS = (
     "page_id",
     "title",
@@ -89,16 +98,18 @@ PAGE_FTS_COLUMNS = (
     "target_path",
     "vocabulary",
     "digest",
+    "repository_id",
 )
 
 PAGE_FTS_DDL = (
     "CREATE VIRTUAL TABLE IF NOT EXISTS page_fts "
-    "USING fts5(page_id UNINDEXED, title, content, summary, target_path, vocabulary, digest)"
+    "USING fts5(page_id UNINDEXED, title, content, summary, target_path, vocabulary, digest, "
+    "repository_id UNINDEXED)"
 )
 
-_PAGE_FTS_INSERT_SQL = (
-    "INSERT INTO page_fts(page_id, title, content, summary, target_path, vocabulary, digest) "
-    "VALUES (:pid, :title, :content, :summary, :target_path, :vocabulary, :digest)"
+_PAGE_FTS_INTO = f"INSERT INTO page_fts({', '.join(PAGE_FTS_COLUMNS)}) "
+_PAGE_FTS_INSERT_SQL = _PAGE_FTS_INTO + (
+    "VALUES (:pid, :title, :content, :summary, :target_path, :vocabulary, :digest, :repo_id)"
 )
 
 # Page-metadata key for a file page's vocabulary (field names, string
@@ -118,8 +129,8 @@ _VOCABULARY_SQL = (
 _ID_CHUNK = 500
 
 
-async def _delete_page_ids(conn: Any, page_ids: Sequence[str]) -> None:
-    """Delete the rows for *page_ids* on an already-open connection.
+async def _delete_page_ids(conn: Any, repository_id: str, page_ids: Sequence[str]) -> None:
+    """Delete one repository's rows for *page_ids* on an already-open connection.
 
     Takes the connection rather than opening one so a caller that also
     inserts can put both halves in the same transaction.
@@ -129,13 +140,18 @@ async def _delete_page_ids(conn: Any, page_ids: Sequence[str]) -> None:
         placeholders = ", ".join(f":p{i}" for i in range(len(chunk)))
         params = {f"p{i}": pid for i, pid in enumerate(chunk)}
         await conn.execute(
-            text(f"DELETE FROM page_fts WHERE page_id IN ({placeholders})"),
-            params,
+            text(
+                f"DELETE FROM page_fts WHERE page_id IN ({placeholders}) "
+                "AND repository_id = :repo_id"
+            ),
+            {"repo_id": repository_id, **params},
         )
 
 
-async def _stored_vocabulary(conn: Any, page_ids: Sequence[str]) -> dict[str, str]:
-    """``page_id -> vocabulary`` from ``wiki_pages``; ``{}`` without that table."""
+async def _stored_vocabulary(
+    conn: Any, repository_id: str, page_ids: Sequence[str]
+) -> dict[str, str]:
+    """One repository's ``page_id -> vocabulary``; ``{}`` without ``wiki_pages``."""
     if not await FullTextSearch._page_table_exists(conn):
         return {}
     found: dict[str, str] = {}
@@ -144,20 +160,24 @@ async def _stored_vocabulary(conn: Any, page_ids: Sequence[str]) -> dict[str, st
         placeholders = ", ".join(f":p{i}" for i in range(len(chunk)))
         params = {f"p{i}": pid for i, pid in enumerate(chunk)}
         rows = await conn.execute(
-            text(f"SELECT id, {_VOCABULARY_SQL} FROM wiki_pages WHERE id IN ({placeholders})"),
-            params,
+            text(
+                f"SELECT id, {_VOCABULARY_SQL} FROM wiki_pages "
+                f"WHERE id IN ({placeholders}) AND repository_id = :repo_id"
+            ),
+            {"repo_id": repository_id, **params},
         )
         found.update({r[0]: r[1] or "" for r in rows.fetchall()})
     return found
 
 
-# An indexed row whose page is gone from ``wiki_pages``. Counting and deleting
+# An indexed row whose page is gone from its repository. Counting and deleting
 # share the predicate so the number reported is exactly the number removed.
 # ``NOT EXISTS`` rather than ``NOT IN``: the subquery's column is a primary key
 # and can never be NULL today, but ``NOT IN`` returns no rows at all the day one
 # is, which would turn this into a silent no-op instead of a visible failure.
 _ORPHAN_PREDICATE = (
-    "NOT EXISTS (SELECT 1 FROM wiki_pages p WHERE p.id = page_fts.page_id)"
+    "NOT EXISTS (SELECT 1 FROM wiki_pages p "
+    "WHERE p.id = page_fts.page_id AND p.repository_id = page_fts.repository_id)"
 )
 _ORPHAN_COUNT_SQL = f"SELECT count(*) FROM page_fts WHERE {_ORPHAN_PREDICATE}"
 _ORPHAN_DELETE_SQL = f"DELETE FROM page_fts WHERE {_ORPHAN_PREDICATE}"
@@ -195,14 +215,21 @@ _SCORE_EPSILON = 1e-6
 
 # Per-column bm25 weights, in ``PAGE_FTS_COLUMNS`` order: title and
 # target_path name the file a page is about, content and summary only mention
-# it, and ``digest`` weighs like the prose it indexes. ``page_id`` is
-# UNINDEXED and contributes nothing, but bm25() takes one weight per column,
-# so it still needs one. bm25() ignores a weight past the
+# it, and ``digest`` weighs like the prose it indexes. ``page_id`` and
+# ``repository_id`` are UNINDEXED and contribute nothing, but bm25() takes one
+# weight per column, so they still need one. bm25() ignores a weight past the
 # last column and defaults a missing one to 1.0, so the arity is checked by
 # test_search_fts_columns rather than by anything raising here. The vocabulary
 # is a bag of words, so it counts for less than prose written about the file.
-_BM25_COLUMN_WEIGHTS = (0.0, 4.0, 1.0, 1.0, 3.0, 0.5, 1.0)
+_BM25_COLUMN_WEIGHTS = (0.0, 4.0, 1.0, 1.0, 3.0, 0.5, 1.0, 0.0)
 _BM25_SCORE = "bm25(page_fts, " + ", ".join(str(w) for w in _BM25_COLUMN_WEIGHTS) + ")"
+
+
+def _repository_filter(column: str, repository_id: str | None) -> tuple[str, dict[str, Any]]:
+    """SQL keeping one repository's rows. Empty for a search across the store."""
+    if repository_id is None:
+        return "", {}
+    return f" AND {column} = :repo_id", {"repo_id": repository_id}
 
 
 def _path_filter(column: str, path_prefix: str | None) -> tuple[str, dict[str, Any]]:
@@ -330,6 +357,11 @@ class PageFtsState(StrEnum):
     STALE = "stale"  # another column set: only :meth:`FullTextSearch.ensure_index` repairs it
 
 
+async def _page_fts_columns(conn: Any) -> list[str]:
+    info = await conn.execute(text("PRAGMA table_info(page_fts)"))
+    return [r[1] for r in info.fetchall()]
+
+
 async def page_fts_state(engine: AsyncEngine) -> PageFtsState:
     """Read the state of ``page_fts`` without writing. SQLite only.
 
@@ -337,8 +369,7 @@ async def page_fts_state(engine: AsyncEngine) -> PageFtsState:
     that cannot write (a store opened read-only) checks this instead.
     """
     async with engine.connect() as conn:
-        info = await conn.execute(text("PRAGMA table_info(page_fts)"))
-        columns = [r[1] for r in info.fetchall()]
+        columns = await _page_fts_columns(conn)
     if not columns:
         return PageFtsState.MISSING
     if columns == list(PAGE_FTS_COLUMNS):
@@ -346,8 +377,28 @@ async def page_fts_state(engine: AsyncEngine) -> PageFtsState:
     return PageFtsState.STALE
 
 
+async def upgrade_page_fts(engine: AsyncEngine) -> bool:
+    """Bring ``page_fts`` to this version's columns; False when it could not be. SQLite only.
+
+    For ``init_db``, so commands that never call ``ensure_index`` find the
+    column their writes name. It logs instead of raising: an index left behind
+    degrades keyword search, not the store.
+    """
+    try:
+        await FullTextSearch(engine)._upgrade_sqlite_schema()
+    except (RuntimeError, DBAPIError) as exc:
+        _log.warning("page_fts was not upgraded: %s", exc)
+        return False
+    return True
+
+
 class FullTextSearch:
-    """Full-text search backed by SQLite FTS5 or PostgreSQL tsvector."""
+    """Full-text search backed by SQLite FTS5 or PostgreSQL tsvector.
+
+    Bound to one repository by *repository_id* or :meth:`for_repository`.
+    Unbound, it searches every repository in the store and maintains the index,
+    but refuses to write, delete or list pages.
+    """
 
     def __init__(
         self,
@@ -356,23 +407,35 @@ class FullTextSearch:
         repository_id: str | None = None,
         page_fts: PageFtsState | None = None,
     ) -> None:
-        """*page_fts* is the index state a read-only opener read; anything but
-        present makes :meth:`search` answer empty instead of erroring. None, the
-        default, is a writer that runs :meth:`ensure_index` itself."""
+        """*page_fts* is the index state a read-only opener read; None, the
+        default, reads it on each search. Anything but present makes
+        :meth:`search` answer empty instead of erroring."""
         self._engine = engine
         self._page_fts = page_fts
-        # Set on a store several repositories share: search() reads this one's
-        # pages unless a call names another.
         self._repository_id = repository_id
         self._dialect = engine.dialect.name  # "sqlite" or "postgresql"
-        # term → how many pages it matches. "" is the corpus size.
-        self._df_cache: OrderedDict[str, int] = OrderedDict()
+        # (repository or None for the store, term) → how many pages it matches.
+        # "" is the corpus size. Shared by the copies for_repository() makes.
+        self._df_cache: OrderedDict[tuple[str | None, str], int] = OrderedDict()
         self._warned_missing_fields = False
         # Pages this instance kept out of the index for saying too little.
         # A counter, not a line per page: a corpus-wide write would print
         # thousands. The total is what says whether the floor is set sanely.
         self.skipped_below_floor = 0
         self._floor_sample: list[str] = []
+
+    def _bound_repository(self) -> str:
+        """The repository whose pages a write, delete or listing touches.
+
+        Two repositories can hold one page id, so without it a write for one
+        would replace or remove the other's row.
+        """
+        if not self._repository_id:
+            raise ValueError(
+                "FullTextSearch needs a repository to write, delete or list pages: "
+                "pass repository_id or use for_repository()"
+            )
+        return self._repository_id
 
     async def ensure_index(self) -> None:
         """Create the FTS index if it does not exist (idempotent).
@@ -383,16 +446,23 @@ class FullTextSearch:
         For PostgreSQL the GIN index is created by the Alembic migration; this
         recreates it when absent, which is what a store built before the
         migration existed needs.
+
+        A read-only SQLite file keeps the index it has.
         """
         if is_read_only(self._engine):
             raise ReadOnlyStoreError(
                 "ensure_index writes page_fts; this store was opened read-only"
             )
         if self._dialect == "sqlite":
-            async with self._engine.begin() as conn:
-                await conn.execute(text(PAGE_FTS_DDL))
-            await self._upgrade_sqlite_schema()
-            await self.prune_orphans()
+            try:
+                async with self._engine.begin() as conn:
+                    await conn.execute(text(PAGE_FTS_DDL))
+                await self._upgrade_sqlite_schema()
+                await self.prune_orphans()
+            except DBAPIError as exc:
+                if not file_is_read_only(exc):
+                    raise
+                _log.warning("page_fts is left as it is: %s", exc.orig)
         elif self._dialect == "postgresql":
             async with self._engine.begin() as conn:
                 # IF NOT EXISTS alone still races a concurrent creator.
@@ -407,20 +477,12 @@ class FullTextSearch:
     async def _upgrade_sqlite_schema(self) -> None:
         """Rebuild ``page_fts`` when it predates a column, refilling from SQL.
 
-        FTS5 has no ``ALTER TABLE``, so widening the index means dropping it
-        and writing every row again. The rows themselves cannot supply the new
-        columns — the old index never held them — so the refill reads
-        ``wiki_pages``, which is the system of record for every indexed
-        field (the vocabulary from ``metadata_json``).
-
-        The table is created with ``IF NOT EXISTS`` by three separate callers,
-        so without this an upgraded install would keep its old shape
-        indefinitely and quietly search fewer fields than it writes.
+        FTS5 has no ``ALTER TABLE``, and the old rows cannot supply a new
+        column, so this drops the table and refills it from ``wiki_pages``.
         """
         async with self._engine.connect() as conn:
-            info = await conn.execute(text("PRAGMA table_info(page_fts)"))
-            columns = [r[1] for r in info.fetchall()]
-            if list(columns) == list(PAGE_FTS_COLUMNS):
+            columns = await _page_fts_columns(conn)
+            if columns == list(PAGE_FTS_COLUMNS):
                 return
             missing = [c for c in PAGE_FTS_COLUMNS if c not in columns]
             if not missing:
@@ -432,11 +494,8 @@ class FullTextSearch:
                 )
 
             if not await self._page_table_exists(conn):
-                # The refill has nothing to read. Leaving the old index in
-                # place is the only move that keeps search answering, and it
-                # must not raise: every command opens the store through here,
-                # so an exception would take the whole CLI down over an index
-                # that is still perfectly usable on its old shape.
+                # Nothing to refill from: the old index still answers searches,
+                # and raising here would stop every command.
                 _log.warning(
                     "page_fts is on an older column set but wiki_pages is missing; "
                     "leaving the index alone"
@@ -449,22 +508,16 @@ class FullTextSearch:
             page_count = int(page_rows.scalar() or 0)
             live_rows = await conn.execute(text(f"SELECT count(*) FROM wiki_pages {_LIVE_PAGES}"))
             live_count = int(live_rows.scalar() or 0)
-            orphan_count = await self._count_orphans(conn)
+            # By id alone: the table being replaced may not name the repository.
+            orphans = await conn.execute(
+                text(
+                    "SELECT count(*) FROM page_fts WHERE page_id NOT IN (SELECT id FROM wiki_pages)"
+                )
+            )
+            orphan_count = int(orphans.scalar() or 0)
 
-        # The rebuild is a delete followed by a refill from a different table,
-        # so an index holding more rows than ``wiki_pages`` used to be refused
-        # here on the theory that refilling would delete searchable pages.
-        # It does not. Every excess row is a row whose ``page_id`` has no page
-        # behind it: the page was swept from SQL and the FTS delete that should
-        # have followed never ran, because it runs after the commit, outside
-        # the transaction, on a best-effort path (issue #1309). A hit on one of
-        # those answers in full and then 404s when the reader opens it, so
-        # dropping it is the repair, not the damage.
-        #
-        # What the refusal actually cost was every command: ``serve``,
-        # ``doctor --repair`` and the MCP server all open the store through
-        # ``ensure_index``, so the error told the user to run the one command
-        # it had already killed. Rebuild, and say what was discarded.
+        # Excess rows do not stop the rebuild: a row with no page behind it
+        # answers a search but cannot be opened.
         if orphan_count:
             _log.warning(
                 "Dropping %d orphaned page_fts row(s) with no wiki_pages row behind "
@@ -472,9 +525,7 @@ class FullTextSearch:
                 orphan_count,
             )
         elif indexed_count > page_count:
-            # Excess the orphan scan cannot explain: duplicate rows for pages
-            # that do exist. The refill writes one row per page and fixes it,
-            # but it is worth a line — nothing in normal operation writes two.
+            # Duplicate rows for live pages: the refill writes one row per page.
             _log.warning(
                 "page_fts holds %d rows for %d pages with no orphans among them; "
                 "the rebuild will collapse the duplicates",
@@ -488,15 +539,19 @@ class FullTextSearch:
             live_count,
         )
         async with self._engine.begin() as conn:
+            # The driver opens no transaction for DDL. Without one, a process
+            # killed after the DROP leaves an empty index that reads as current.
+            await conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if await _page_fts_columns(conn) == list(PAGE_FTS_COLUMNS):
+                return  # another process rebuilt it while this one waited
             await conn.execute(text("DROP TABLE page_fts"))
             await conn.execute(text(PAGE_FTS_DDL))
             await conn.execute(
                 text(
-                    "INSERT INTO page_fts"
-                    "(page_id, title, content, summary, target_path, vocabulary, digest) "
+                    f"{_PAGE_FTS_INTO}"
                     "SELECT id, COALESCE(title,''), COALESCE(content,''), "
                     "       COALESCE(summary,''), COALESCE(target_path,''), "
-                    f"      {_VOCABULARY_SQL}, COALESCE(digest,'') "
+                    f"      {_VOCABULARY_SQL}, COALESCE(digest,''), repository_id "
                     f"FROM wiki_pages {_LIVE_PAGES}"
                 )
             )
@@ -518,33 +573,19 @@ class FullTextSearch:
 
     @staticmethod
     async def _count_orphans(conn) -> int:
-        """How many indexed rows name a page ``wiki_pages`` no longer has."""
+        """How many indexed rows name a page their repository no longer has."""
         row = await conn.execute(text(_ORPHAN_COUNT_SQL))
         return int(row.scalar() or 0)
 
     async def prune_orphans(self) -> int:
         """Delete indexed rows whose page is gone. Returns how many went.
 
-        Six places delete pages from SQL and then delete their FTS rows
-        afterwards: the two writes cannot share a transaction, because on
-        SQLite the index lives in the same file as the session and writing to
-        it while the session holds the write lock raises "database is locked".
-        So the SQL delete is durable and the FTS delete is best-effort, and
-        anything that ends the process in between — a Ctrl-C, a crash, a lock
-        that did not clear — leaves a row indexed forever. Nothing reconciled
-        them, so the residue only ever grew; issue #1309 is a store that
-        reached 113 indexed rows against 24 pages that way.
+        The index shares its file with the session, so its delete runs after the
+        page delete commits and an interrupted run can skip it. The row left
+        behind takes a result slot and cannot be opened.
 
-        An orphan is not inert. Search hydrates a hit's title and snippet from
-        the FTS row itself, so an orphan answers a query in full and 404s when
-        the reader clicks it, while holding a slot a live page wanted.
-
-        Called from :meth:`ensure_index`, which every command runs on the way
-        in, so an interrupted sweep heals on the next command instead of
-        becoming permanent. The scan is read-only and the write transaction is
-        opened only when there is something to delete: the common case is no
-        orphans, and taking the write lock to discover that would put every
-        command in the way of every other one.
+        The scan only reads. The write lock is taken only when a row must go,
+        because every command runs this through :meth:`ensure_index`.
         """
         if self._dialect != "sqlite":
             # The GIN index is an expression over ``wiki_pages`` itself. It
@@ -579,22 +620,13 @@ class FullTextSearch:
     ) -> None:
         """Add or replace a page in the FTS index.
 
-        *summary* and *target_path* are optional so a caller written against
-        the older three-column index keeps working, but omitting them is
-        logged: the row it writes looks healthy and can never be found by
-        either field, which is a ranking regression with no symptom. Nine
-        places inside repowise write this index and every one of them passes
-        both — an omission is a call site that was missed, not a choice.
-
-        An empty *string* is a different thing and is not warned about: some
-        page types genuinely have no summary.
+        Omitting *summary* or *target_path* is logged: the page can then never
+        be found by that field. An empty string is not, since some page types
+        have no summary.
 
         A page below the information floor is not indexed, and any row it
-        already had is deleted. Ten places write this index, so the decision
-        lives in :meth:`index_many` rather than at each of them — one that
-        skipped the check would keep re-admitting the pages the others
-        exclude, and nothing would report the disagreement. The page itself is
-        untouched: it stays in ``wiki_pages`` and stays a valid link target.
+        already had is deleted. The page itself stays in ``wiki_pages`` and
+        stays a valid link target.
         """
         await self.index_many([(page_id, title, content, summary, target_path, digest)])
 
@@ -632,6 +664,7 @@ class FullTextSearch:
         A page id repeated inside *pages* keeps its last entry, which is what
         the per-page loop this replaces would have left on disk.
         """
+        repository_id = self._bound_repository()
         if not pages:
             return
 
@@ -659,6 +692,7 @@ class FullTextSearch:
                     "target_path": target_path or "",
                     "vocabulary": "",
                     "digest": digest or "",
+                    "repo_id": repository_id,
                 }
             else:
                 self._count_skipped_below_floor(page_id, content)
@@ -670,9 +704,10 @@ class FullTextSearch:
             return
 
         async with self._engine.begin() as conn:
-            await _delete_page_ids(conn, list(deletions))
+            await _delete_page_ids(conn, repository_id, list(deletions))
             if insertions:
-                for pid, vocabulary in (await _stored_vocabulary(conn, list(insertions))).items():
+                stored = await _stored_vocabulary(conn, repository_id, list(insertions))
+                for pid, vocabulary in stored.items():
                     insertions[pid]["vocabulary"] = vocabulary
                 await conn.execute(text(_PAGE_FTS_INSERT_SQL), list(insertions.values()))
 
@@ -729,42 +764,40 @@ class FullTextSearch:
 
     async def delete(self, page_id: str) -> None:
         """Remove a page from the FTS index."""
-        if self._dialect == "sqlite":
-            async with self._engine.begin() as conn:
-                await conn.execute(
-                    text("DELETE FROM page_fts WHERE page_id = :pid"),
-                    {"pid": page_id},
-                )
+        await self.delete_many([page_id])
 
     async def delete_many(self, page_ids: list[str]) -> None:
         """Remove multiple pages from the FTS index in a single transaction."""
+        repository_id = self._bound_repository()
         if not page_ids:
             return
         if self._dialect == "sqlite":
             async with self._engine.begin() as conn:
-                await _delete_page_ids(conn, page_ids)
+                await _delete_page_ids(conn, repository_id, page_ids)
         # PostgreSQL: rows deleted via CASCADE automatically remove from GIN index.
 
     async def list_indexed_ids(self) -> set[str]:
-        """Return the set of page IDs currently in the FTS index.
+        """Return the repository's page IDs currently in the FTS index.
 
         Used by ``repowise doctor --repair`` to detect three-store
         inconsistencies.
         """
+        params = {"repo_id": self._bound_repository()}
         if self._dialect == "sqlite":
-            async with self._engine.connect() as conn:
-                rows = await conn.execute(text("SELECT page_id FROM page_fts"))
-                return {r[0] for r in rows.fetchall()}
-        # PostgreSQL: all live wiki_pages rows are automatically indexed via GIN,
-        # excluding tombstones retained for stale-path tracking.
-        async with self._engine.connect() as conn:
-            rows = await conn.execute(
-                text("SELECT id FROM wiki_pages WHERE freshness_status != 'tombstone'")
+            sql = "SELECT page_id FROM page_fts WHERE repository_id = :repo_id"
+        else:
+            # PostgreSQL: all live wiki_pages rows are automatically indexed via
+            # GIN, excluding tombstones retained for stale-path tracking.
+            sql = (
+                "SELECT id FROM wiki_pages "
+                "WHERE repository_id = :repo_id AND freshness_status != 'tombstone'"
             )
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(text(sql), params)
             return {r[0] for r in rows.fetchall()}
 
     def for_repository(self, repository_id: str) -> FullTextSearch:
-        """This index read for one repository's pages, sharing the term counts."""
+        """This index bound to one repository, sharing the term counts."""
         scoped = copy.copy(self)
         scoped._repository_id = repository_id
         return scoped
@@ -782,7 +815,8 @@ class FullTextSearch:
         Args:
             query: Natural-language search query.
             limit: Maximum number of results to return.
-            repository_id: Optional repository ID to narrow the search scope.
+            repository_id: Search this repository instead of the bound one. Neither
+                means every repository in the store; each hit names its own.
             path_prefix: Only pages whose target path is this directory or
                 under it. Applied in the query, so all *limit* rows can match.
 
@@ -791,7 +825,10 @@ class FullTextSearch:
         """
         if not query.strip():
             return []
-        if self._page_fts not in (None, PageFtsState.PRESENT):
+        state = self._page_fts
+        if state is None and self._dialect == "sqlite":
+            state = await page_fts_state(self._engine)
+        if state not in (None, PageFtsState.PRESENT):
             return []  # a read-only store without a usable index: nothing to match
         if repository_id is None:
             repository_id = self._repository_id
@@ -804,37 +841,43 @@ class FullTextSearch:
             query, limit, repository_id=repository_id, path_prefix=path_prefix
         )
 
-    async def _document_frequency(self, conn, term: str) -> int:
-        """How many indexed pages *term* matches. ``""`` is the corpus size.
+    async def _cached_count(
+        self, conn, repository_id: str | None, term: str, sql: str, params: dict[str, Any]
+    ) -> int:
+        """Run a term-count statement once per (repository, term).
 
-        Cached per instance: a term's frequency only moves when the corpus is
-        rewritten, and questions reuse vocabulary heavily, so the count query
-        is paid roughly once per distinct word this process ever sees.
+        A term's frequency only moves when the corpus is rewritten, and
+        questions reuse vocabulary heavily, so each count is paid roughly once
+        per distinct word this process ever sees.
         """
-        if term in self._df_cache:
-            self._df_cache.move_to_end(term)
-            return self._df_cache[term]
-
-        if term:
-            sql = "SELECT count(*) FROM page_fts WHERE page_fts MATCH :q"
-            params = {"q": _match_term(term)}
-        else:
-            sql = "SELECT count(*) FROM page_fts"
-            params = {}
+        key = (repository_id, term)
+        if key in self._df_cache:
+            self._df_cache.move_to_end(key)
+            return self._df_cache[key]
         try:
             row = await conn.execute(text(sql), params)
             count = int(row.scalar() or 0)
         except Exception:
-            # A term FTS5 refuses to parse must not fail the search: treat it as
-            # rare so it stays in the expression, where it either matches or is
-            # rejected there instead.
+            # A term the backend refuses to parse must not fail the search:
+            # treat it as rare so it stays in the expression, where it either
+            # matches or is rejected there instead.
             _log.warning("Could not count pages matching %r", term, exc_info=True)
             count = 0
 
-        self._df_cache[term] = count
+        self._df_cache[key] = count
         while len(self._df_cache) > _DF_CACHE_MAX:
             self._df_cache.popitem(last=False)
         return count
+
+    async def _document_frequency(self, conn, term: str, repository_id: str | None = None) -> int:
+        """How many indexed pages *term* matches. ``""`` is the corpus size."""
+        scoped, params = _repository_filter("repository_id", repository_id)
+        where = "1"
+        if term:
+            where = "page_fts MATCH :q"
+            params["q"] = _match_term(term)
+        sql = f"SELECT count(*) FROM page_fts WHERE {where}{scoped}"
+        return await self._cached_count(conn, repository_id, term, sql, params)
 
     async def _build_selective_query(self, query: str, df) -> str:
         """``_build_fts5_query`` with this corpus's term frequencies resolved.
@@ -860,30 +903,18 @@ class FullTextSearch:
         repository_id: str | None = None,
         path_prefix: str | None = None,
     ) -> list:
-        scoped, scope_params = _path_filter("f.target_path", path_prefix)
-        if repository_id is not None:
-            rows = await conn.execute(
-                text(
-                    f"SELECT f.page_id, f.title, f.content, {_BM25_SCORE} "
-                    "FROM page_fts f "
-                    "JOIN wiki_pages p ON p.id = f.page_id "
-                    f"WHERE page_fts MATCH :q AND p.repository_id = :repo_id{scoped} "
-                    f"ORDER BY {_BM25_SCORE} "
-                    "LIMIT :lim"
-                ),
-                {"q": fts_query, "lim": limit, "repo_id": repository_id, **scope_params},
-            )
-        else:
-            rows = await conn.execute(
-                text(
-                    f"SELECT f.page_id, f.title, f.content, {_BM25_SCORE} "
-                    "FROM page_fts f "
-                    f"WHERE page_fts MATCH :q{scoped} "
-                    f"ORDER BY {_BM25_SCORE} "
-                    "LIMIT :lim"
-                ),
-                {"q": fts_query, "lim": limit, **scope_params},
-            )
+        in_repo, repo_params = _repository_filter("f.repository_id", repository_id)
+        in_path, path_params = _path_filter("f.target_path", path_prefix)
+        rows = await conn.execute(
+            text(
+                f"SELECT f.repository_id, f.page_id, f.title, f.content, {_BM25_SCORE} "
+                "FROM page_fts f "
+                f"WHERE page_fts MATCH :q{in_repo}{in_path} "
+                f"ORDER BY {_BM25_SCORE} "
+                "LIMIT :lim"
+            ),
+            {"q": fts_query, "lim": limit, **repo_params, **path_params},
+        )
         return list(rows.fetchall())
 
     async def _search_sqlite(
@@ -897,7 +928,7 @@ class FullTextSearch:
         async with self._engine.connect() as conn:
 
             async def df(term: str) -> int:
-                return await self._document_frequency(conn, term)
+                return await self._document_frequency(conn, term, repository_id)
 
             fts_query = await self._build_selective_query(query, df)
             raw = await self._matching_rows(
@@ -911,7 +942,7 @@ class FullTextSearch:
             if len(raw) < limit:
                 widened = _build_fts5_query(query)
                 if widened != fts_query:
-                    seen = {r[0] for r in raw}
+                    seen = {(r[0], r[1]) for r in raw}
                     extra = [
                         r
                         for r in await self._matching_rows(
@@ -921,7 +952,7 @@ class FullTextSearch:
                             repository_id=repository_id,
                             path_prefix=path_prefix,
                         )
-                        if r[0] not in seen
+                        if (r[0], r[1]) not in seen
                     ]
                     if extra:
                         _log.debug(
@@ -936,22 +967,18 @@ class FullTextSearch:
         if not raw:
             return []
 
-        page_ids = [r[0] for r in raw]
-        rank_by_id = {r[0]: r[3] for r in raw}
-        content_by_id = {r[0]: r[2] for r in raw}
-        title_by_id = {r[0]: r[1] for r in raw}
-
+        page_ids = list(dict.fromkeys(r[1] for r in raw))
         async with self._engine.connect() as conn:
             placeholders = ", ".join(f":id{i}" for i in range(len(page_ids)))
             params = {f"id{i}": pid for i, pid in enumerate(page_ids)}
             page_rows = await conn.execute(
                 text(
-                    f"SELECT id, page_type, target_path FROM wiki_pages "
+                    f"SELECT repository_id, id, page_type, target_path FROM wiki_pages "
                     f"WHERE id IN ({placeholders})"
                 ),
                 params,
             )
-            meta = {r[0]: (r[1], r[2]) for r in page_rows.fetchall()}
+            meta = {(r[0], r[1]): (r[2], r[3]) for r in page_rows.fetchall()}
 
         results = []
         # Rows can come from two MATCH expressions, whose BM25 scales are not
@@ -960,71 +987,59 @@ class FullTextSearch:
         # keeping a caller that sorts by score in agreement with one that reads
         # the list in order.
         previous: float | None = None
-        for pid in page_ids:
-            page_type, target_path = meta.get(pid, ("", ""))
-            score = -(rank_by_id[pid] or 0.0)  # FTS5 rank is negative
+        for owner, pid, title, content, rank in raw:
+            page_type, target_path = meta.get((owner, pid), ("", ""))
+            score = -(rank or 0.0)  # FTS5 rank is negative
             if previous is not None and score > previous:
                 score = previous * (1 - _SCORE_EPSILON)
             previous = score
             results.append(
                 SearchResult(
                     page_id=pid,
-                    title=title_by_id[pid],
+                    title=title,
                     page_type=page_type,
                     target_path=target_path,
                     score=score,
-                    snippet=snippet_around(content_by_id[pid], query),
+                    snippet=snippet_around(content, query),
                     search_type="fulltext",
+                    repository_id=owner,
                 )
             )
         return results
 
-    async def _pg_document_frequency(self, conn, term: str) -> int:
-        """Pages matching *term* in PostgreSQL. ``""`` is the corpus size.
-
-        Shares :attr:`_df_cache` with the SQLite path; an instance only ever
-        talks to one backend.
-        """
-        if term in self._df_cache:
-            self._df_cache.move_to_end(term)
-            return self._df_cache[term]
-
+    async def _pg_document_frequency(
+        self, conn, term: str, repository_id: str | None = None
+    ) -> int:
+        """Pages matching *term* in PostgreSQL. ``""`` is the corpus size."""
+        scoped, params = _repository_filter("repository_id", repository_id)
+        matches = ""
         if term:
-            sql = (
-                f"SELECT count(*) FROM wiki_pages "
-                f"WHERE freshness_status != 'tombstone' "
-                f"  AND {PG_FTS_EXPRESSION} @@ to_tsquery('english', :q)"
-            )
-            params = {"q": _pg_term(term)}
-        else:
-            sql = "SELECT count(*) FROM wiki_pages WHERE freshness_status != 'tombstone'"
-            params = {}
-        try:
-            row = await conn.execute(text(sql), params)
-            count = int(row.scalar() or 0)
-        except Exception:
-            _log.warning("Could not count pages matching %r", term, exc_info=True)
-            count = 0
+            matches = f" AND {PG_FTS_EXPRESSION} @@ to_tsquery('english', :q)"
+            params["q"] = _pg_term(term)
+        sql = (
+            "SELECT count(*) FROM wiki_pages "
+            f"WHERE freshness_status != 'tombstone'{scoped}{matches}"
+        )
+        return await self._cached_count(conn, repository_id, term, sql, params)
 
-        self._df_cache[term] = count
-        while len(self._df_cache) > _DF_CACHE_MAX:
-            self._df_cache.popitem(last=False)
-        return count
-
-    async def _build_ts_query(self, conn, query: str) -> str:
+    async def _build_ts_query(self, conn, query: str, repository_id: str | None = None) -> str:
         """OR-joined ``to_tsquery`` expression over this query's kept terms."""
+
+        async def df(term: str) -> int:
+            return await self._pg_document_frequency(conn, term, repository_id)
+
         terms = _meaningful_terms(query)
         if not terms:
             return ""
-        total = await self._pg_document_frequency(conn, "")
+        total = await df("")
         kept = terms
         if total > 0:
             selective = []
             for term in terms:
-                if await self._pg_document_frequency(conn, term) <= _DF_CEILING * total:
+                if await df(term) <= _DF_CEILING * total:
                     selective.append(term)
             if len(selective) < _MIN_KEPT_TERMS:
-                counts = {t: await self._pg_document_frequency(conn, t) for t in terms}
+                counts = {t: await df(t) for t in terms}
                 selective = sorted(terms, key=counts.__getitem__)[:_MIN_KEPT_TERMS]
             kept = selective
         return " | ".join(_pg_term(t) for t in kept)
@@ -1052,37 +1067,24 @@ class FullTextSearch:
         same way.
         """
         async with self._engine.connect() as conn:
-            ts_query = await self._build_ts_query(conn, query)
+            ts_query = await self._build_ts_query(conn, query, repository_id)
             if not ts_query:
                 return []
-            scoped, scope_params = _path_filter("target_path", path_prefix)
-            if repository_id is not None:
-                rows = await conn.execute(
-                    text(
-                        f"SELECT id, title, content, page_type, target_path, "
-                        f"  ts_rank({PG_FTS_EXPRESSION}, to_tsquery('english', :q)) AS rank "
-                        f"FROM wiki_pages "
-                        f"WHERE {PG_FTS_EXPRESSION} @@ to_tsquery('english', :q) "
-                        f"  AND freshness_status != 'tombstone' "
-                        f"  AND repository_id = :repo_id{scoped} "
-                        f"ORDER BY rank DESC "
-                        f"LIMIT :lim",
-                    ),
-                    {"q": ts_query, "lim": limit, "repo_id": repository_id, **scope_params},
-                )
-            else:
-                rows = await conn.execute(
-                    text(
-                        f"SELECT id, title, content, page_type, target_path, "
-                        f"  ts_rank({PG_FTS_EXPRESSION}, to_tsquery('english', :q)) AS rank "
-                        f"FROM wiki_pages "
-                        f"WHERE {PG_FTS_EXPRESSION} @@ to_tsquery('english', :q) "
-                        f"  AND freshness_status != 'tombstone'{scoped} "
-                        f"ORDER BY rank DESC "
-                        f"LIMIT :lim",
-                    ),
-                    {"q": ts_query, "lim": limit, **scope_params},
-                )
+            in_repo, repo_params = _repository_filter("repository_id", repository_id)
+            in_path, path_params = _path_filter("target_path", path_prefix)
+            rows = await conn.execute(
+                text(
+                    f"SELECT id, title, content, page_type, target_path, "
+                    f"  ts_rank({PG_FTS_EXPRESSION}, to_tsquery('english', :q)) AS rank, "
+                    f"  repository_id "
+                    f"FROM wiki_pages "
+                    f"WHERE {PG_FTS_EXPRESSION} @@ to_tsquery('english', :q) "
+                    f"  AND freshness_status != 'tombstone'{in_repo}{in_path} "
+                    f"ORDER BY rank DESC "
+                    f"LIMIT :lim",
+                ),
+                {"q": ts_query, "lim": limit, **repo_params, **path_params},
+            )
             raw = rows.fetchall()
 
         return [
@@ -1094,6 +1096,7 @@ class FullTextSearch:
                 score=float(r[5]),
                 snippet=snippet_around(r[2], query),
                 search_type="fulltext",
+                repository_id=r[6],
             )
             for r in raw
         ]

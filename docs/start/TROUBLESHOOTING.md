@@ -50,6 +50,14 @@ model call for the ones you have, even if you switched provider.
 means the run did not finish (run `repowise init --resume`) or the repo is
 Index only (run `repowise update --full`).
 
+**`Cannot list the folder ...`.** The user running repowise may not open that
+folder, so the run stops with exit code 1 and leaves the stored index as it
+was, instead of treating the files in it as deleted. Restore read and search
+access (`chmod u+rx <folder>`), or exclude the folder in `.repowiseIgnore`,
+then run the command again. A folder git tracks nothing in, such as a
+service's private data folder, is skipped with a warning. Without git, every
+unlistable folder that is not excluded stops the run.
+
 **Memory or time on a very large repository.** Options, roughly in order of
 effect:
 
