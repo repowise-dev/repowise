@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { useFormatter, useTranslations } from "next-intl";
@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@repowise
 import { seriesColor } from "@repowise-dev/ui/shared/series";
 import { workspacePrompt } from "@repowise-dev/ui/onboarding/first-prompts";
 import { getOnboardingState, updateOnboardingState } from "@/lib/api/setup";
-import { getWorkspaceSetup, type WorkspaceSetupResponse } from "@/lib/api/workspace";
+import { getWorkspaceFirstCalls, getWorkspaceSetup, type WorkspaceSetupResponse } from "@/lib/api/workspace";
 import { getMetaVersion } from "@/lib/api/meta";
 import { isNewBrowser, markVersionSeen, sessionMomentTaken, takeSessionMoment } from "@/lib/release-moment";
 import { decideWelcome } from "@/lib/welcome-moment";
@@ -193,14 +193,27 @@ export function WorkspaceWelcomeDialog({
 }
 
 /** The members' setup while the dialog is open; while `watching` (step 2),
- *  it checks for the first call until one lands on any member. */
+ *  it checks for the first call until one lands on any member. Only the calls
+ *  are asked for again: the full setup reads every member's index. */
 function useWorkspaceFirstCall(open: boolean, watching: boolean) {
   const [polling, setPolling] = useState(false);
-  const { data: setup } = useSWR(open ? ["workspace-setup", "welcome"] : null, () => getWorkspaceSetup(), {
+  const { data: loaded } = useSWR(open ? ["workspace-setup", "welcome"] : null, () => getWorkspaceSetup(), {
+    revalidateOnFocus: false,
+    shouldRetryOnError: false,
+  });
+  const { data: calls } = useSWR(open ? ["workspace-first-calls", "welcome"] : null, getWorkspaceFirstCalls, {
+    revalidateOnMount: false,
     revalidateOnFocus: false,
     shouldRetryOnError: false,
     refreshInterval: polling ? FIRST_CALL_POLL_MS : 0,
   });
+  const setup = useMemo(
+    () =>
+      loaded && calls
+        ? { ...loaded, repos: loaded.repos.map((r) => ({ ...r, first_call_at: r.first_call_at ?? calls[r.alias] ?? null })) }
+        : loaded,
+    [loaded, calls],
+  );
   const firstCall = firstWorkspaceCall(setup);
   useEffect(() => {
     setPolling(watching && Boolean(setup) && !firstCall);

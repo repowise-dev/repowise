@@ -57,6 +57,7 @@ from repowise.server.schemas.actions import (
     WorkspaceCrossRepoAction,
     WorkspaceRepoActions,
     WorkspaceSetupRepo,
+    WorkspaceFirstCallsResponse,
     WorkspaceSetupResponse,
 )
 from repowise.server.schemas.workspace import WorkspaceLinksBetweenResponse
@@ -802,6 +803,32 @@ async def get_workspace_setup(
         offer="finish_setup" if any(r.offer for r in repos) else None,
         prompt=render_finish_setup_workspace(waiting, flavor) if waiting else None,
     )
+
+
+@router.get("/setup/first-calls", response_model=WorkspaceFirstCallsResponse)
+async def get_workspace_first_calls(
+    request: Request,
+    ws_config=Depends(get_workspace_config),
+) -> WorkspaceFirstCallsResponse:
+    """``first_call_at`` of ``/setup`` alone, for a page that waits for it.
+
+    Reads each member's savings ledger and opens no index, so it can be asked
+    every few seconds in a workspace where ``/setup`` takes longer than that.
+    """
+    _require_workspace(ws_config)
+    ws_root = getattr(request.app.state, "workspace_root", None)
+    calls = await asyncio.to_thread(_first_calls, ws_config, Path(ws_root)) if ws_root else {}
+    return WorkspaceFirstCallsResponse(first_calls=calls)
+
+
+def _first_calls(ws_config: Any, ws_root: Path) -> dict[str, str]:
+    from repowise.core.analysis.actions.setup import agent_usage
+
+    calls = {
+        member.alias: agent_usage((ws_root / member.path).resolve())["first_call_at"]
+        for member in ws_config.repos
+    }
+    return {alias: at for alias, at in calls.items() if at}
 
 
 async def _member_setup(request: Request, member, repo_id: str | None) -> WorkspaceSetupRepo:

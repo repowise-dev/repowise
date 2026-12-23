@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   welcomeSeen: {} as Record<string, string>,
   updateOnboardingState: vi.fn(),
   getWorkspaceSetup: vi.fn(),
+  getWorkspaceFirstCalls: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(mocks.search) }));
@@ -36,7 +37,10 @@ vi.mock("@/lib/api/setup", () => ({
   connectSetupAgent: vi.fn(),
   setSetupHook: vi.fn(),
 }));
-vi.mock("@/lib/api/workspace", () => ({ getWorkspaceSetup: mocks.getWorkspaceSetup }));
+vi.mock("@/lib/api/workspace", () => ({
+  getWorkspaceSetup: mocks.getWorkspaceSetup,
+  getWorkspaceFirstCalls: mocks.getWorkspaceFirstCalls,
+}));
 vi.mock("@/lib/api/meta", () => ({ getMetaVersion: async () => ({ server_version: "0.62.0" }) }));
 
 import {
@@ -78,6 +82,7 @@ beforeEach(() => {
   mocks.welcomeSeen = {};
   mocks.updateOnboardingState.mockResolvedValue({});
   mocks.getWorkspaceSetup.mockResolvedValue({ repos: [member("payments-api", null)], essentials_done: 0, open: 0 });
+  mocks.getWorkspaceFirstCalls.mockResolvedValue({});
 });
 afterEach(() => {
   cleanup();
@@ -142,7 +147,7 @@ describe("WorkspaceWelcomeDialog", () => {
     expect(screen.queryByText("7.9")).toBeNull();
   });
 
-  it("checks for the first call on any member while step 2 waits", async () => {
+  it("asks only for the first calls while step 2 waits, until one lands", async () => {
     vi.useFakeTimers();
     try {
       wrap(<WorkspaceWelcomeDialog open onOpenChange={vi.fn()} facts={FACTS} />);
@@ -150,19 +155,23 @@ describe("WorkspaceWelcomeDialog", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10);
       });
-      mocks.getWorkspaceSetup.mockResolvedValue({
-        repos: [member("payments-api", "2026-11-20T10:00:00Z")],
-        essentials_done: 0,
-        open: 0,
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(FIRST_CALL_POLL_MS + 50);
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(50);
-      });
-      expect(mocks.getWorkspaceSetup.mock.calls.length).toBeGreaterThan(1);
+      const poll = () =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(FIRST_CALL_POLL_MS + 50);
+        });
+      await poll();
+      expect(mocks.getWorkspaceFirstCalls).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("Waiting for its first call")).toBeTruthy();
+
+      mocks.getWorkspaceFirstCalls.mockResolvedValue({ "payments-api": "2026-11-20T10:00:00Z" });
+      await poll();
       expect(screen.getByText(/^First call /)).toBeTruthy();
+      expect(screen.queryByText("Waiting for its first call")).toBeNull();
+
+      await poll();
+      await poll();
+      expect(mocks.getWorkspaceFirstCalls).toHaveBeenCalledTimes(2);
+      expect(mocks.getWorkspaceSetup).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
