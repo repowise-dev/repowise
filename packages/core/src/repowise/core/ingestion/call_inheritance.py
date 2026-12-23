@@ -18,12 +18,12 @@ _EXTERNAL_PREFIX = "external:"
 _MAX_ANCESTOR_EXPAND_DEPTH = 3
 
 def _is_super_call(call: CallSite, language: str) -> bool:
-    """Java's, Apex's and Kotlin's ``super.m()``.
+    """Java's and Apex's ``super.m()``.
 
     Pascal's ``inherited m`` arrives with ``super`` as its receiver
     (languages/pascal_names.py).
     """
-    return language in ("java", "apex", "kotlin", "pascal") and call.receiver_name == "super"
+    return language in ("java", "apex", "pascal") and call.receiver_name == "super"
 
 
 def _c3_merge(sequences: list[tuple[str, ...]]) -> list[str] | None:
@@ -83,18 +83,16 @@ class InheritanceMixin:
         return None
 
     def _qualified_super(self, caller_id: str, qualifier: str) -> tuple[str | None, int]:
-        """Where ``S.super.m()`` (Java) or ``super<S>.m()`` (Kotlin) starts its walk.
+        """Where ``S.super.m()`` starts its walk, and how many classes it skips.
 
-        Also how many classes it skips. Java's ``S`` names an enclosing class,
-        whose superclass is meant, or a direct superinterface of the caller's
-        class, whose own ``m`` is. Kotlin's ``S`` is always a direct supertype.
+        ``S`` names an enclosing class, whose superclass is meant, or a direct
+        superinterface of the caller's class, whose own ``m`` is.
         """
         def named(type_id: str) -> bool:
             return getattr(self._symbols_by_id.get(type_id), "name", None) == qualifier
 
         class_id = self._caller_class_id(caller_id)
-        kotlin = getattr(self._symbols_by_id.get(caller_id), "language", None) == "kotlin"
-        node = "" if kotlin else class_id
+        node = class_id
         while "::" in node:
             if named(node):
                 return node, 1

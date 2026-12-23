@@ -655,7 +655,11 @@ class KotlinReader(Caller):
         done, t = self.run(scopes, site, args, given, env, wanted, strict=unread)
         if not done:
             self.settle(args)
-            t = self._unwritten(made, name, site, len(args))
+            t = None
+            if made is None and None not in env.at.receivers:
+                self.answer(site, Answer(unknown="name"))
+            else:
+                t = self._unwritten(made, name, site, len(args))
             if t is None and name[:1].isupper():
                 # The constructor of a class nobody read.
                 t = self.kt.names.type(name, given, env.at, self.index)

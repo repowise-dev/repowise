@@ -202,7 +202,8 @@ def _number(node: Any) -> Expr:
         value = int(written, 0) if written[:2] in ("0x", "0b") else int(written)
     except ValueError:
         return ("lit", INT)
-    return ("lit", INT if value < 1 << 31 else LONG, value)
+    # Only an ``Int`` is also a ``Long`` where one is asked for.
+    return ("lit", INT, value) if value < 1 << 31 else ("lit", LONG)
 
 
 def _is_generic_call(node: Any) -> bool:

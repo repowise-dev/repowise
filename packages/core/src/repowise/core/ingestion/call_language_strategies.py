@@ -20,11 +20,10 @@ from .call_receiver_typing import (
     _store_capped,
 )
 from .extractors.tcl import tcl_scope
-from .lang_helpers.kotlin_lambdas import in_lambda
 from .languages.perl_packages import PerlImport, PerlPackageIndex
 from .languages.receiver_types import dart_named_constructors
 from .languages.tcl_sources import TclSourceIndex
-from .models import CallSite, NamedBinding, ParsedFile, Symbol
+from .models import CallSite, ParsedFile, Symbol
 from .open_calls import Undecided
 from .resolved_call import ResolvedCall
 from .resolvers.jvm_gradle import (
@@ -238,18 +237,6 @@ def _is_free_function(symbol: Symbol | None) -> bool:
     )
 
 
-def _gradle_script_receiver(path: str) -> str | None:
-    """The ``this`` a Gradle Kotlin script's own code runs with."""
-    if not path.endswith(".gradle.kts"):
-        return None
-    return "Settings" if path.rpartition("/")[2] == "settings.gradle.kts" else "Project"
-
-
-_JVM_STRATEGIES = _LanguageCallStrategies(
-    free=("_resolve_jvm_same_package",),
-    member=("_resolve_jvm_receiver_same_package",),
-)
-
 # C++ reaches the typed fallback and registers no `member` strategy, so an
 # `obj->m()` is looked for in the caller's own file, in what it includes, and
 # then in the global pair index. `c` shares this object and is excluded a layer
@@ -272,14 +259,9 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
         member=("_resolve_go_package_call", "_resolve_go_package_var_call"),
         member_fallback=_TYPED_RECEIVER,
     ),
-    # Kotlin shares the JVM tiers and the typed-receiver fallback. Java takes
-    # the uniqueness-gated package tier, Kotlin the open one; see
-    # ``_resolve_java_same_package_unique`` for why that is a language rule.
     # A Java member call never reaches the bare-name tiers: measured on jsoup
-    # and gson, they bound such calls at 0.38 site precision. Kotlin is
-    # unmeasured, so it keeps both defaults.
-    "java": replace(
-        _JVM_STRATEGIES,
+    # and gson, they bound such calls at 0.38 site precision.
+    "java": _LanguageCallStrategies(
         free=("_resolve_java_same_package_unique",),
         member=("_resolve_java_member_type_call", "_resolve_jvm_receiver_same_package"),
         member_fallback=_TYPED_RECEIVER,
@@ -287,8 +269,6 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
         inherited_typed_receiver=True,
         inherited_fields=True,
     ),
-    # A chained call keeps no bare-name fallback: ``.send()`` on a result the
-    # return type does not type is not the repo's ``send``.
     "kotlin": _LanguageCallStrategies(engine="_kotlin_engine"),
     "csharp": _LanguageCallStrategies(
         inherited_fields=True,
@@ -1281,44 +1261,19 @@ class LanguageStrategiesMixin:
         self._jvm_index = build_jvm_workspace_index(_Ctx(self._repo_path, self._parsed_files))
         return self._jvm_index
 
-    def _resolve_jvm_same_package(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-    ) -> ResolvedCall | None:
-        """Resolve a bare call to a symbol defined in a same-package sibling.
-
-        JVM files in the same package share a namespace — an unqualified
-        identifier ``Helper`` may be a class or method defined in any sibling
-        file of the same package, with no import statement.
-        """
-        return self._jvm_same_package(file_path, call, caller_id, unique_only=False)
-
     def _resolve_java_same_package_unique(
         self,
         file_path: str,
         call: CallSite,
         caller_id: str,
     ) -> ResolvedCall | None:
-        """Same tier as ``_resolve_jvm_same_package``, refusing on ambiguity.
+        """A bare call to a symbol one same-package sibling declares, with no import.
 
-        Java-only because Kotlin has package-scope top-level and extension
-        functions, so a bare name there really is a package lookup; Java has
-        none, so it is a static import, an inherited member, or a member call
+        Refused where two declare it, since a Java bare name is no package
+        lookup: it is a static import, an inherited member, or a member call
         whose receiver the grammar dropped. Refusing is not deleting: the chain
         continues into the import tiers.
         """
-        return self._jvm_same_package(file_path, call, caller_id, unique_only=True)
-
-    def _jvm_same_package(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-        *,
-        unique_only: bool,
-    ) -> ResolvedCall | None:
         index = self._get_jvm_index()
         if index is None:
             return None
@@ -1327,12 +1282,9 @@ class LanguageStrategiesMixin:
             for sibling in self._same_package_siblings(index, file_path)
             if (sym_id := self._package_symbol(sibling, call.target_name, caller_id)) is not None
         )
-        if unique_only:
-            # Two siblings declare it and, for Java, nothing here can tell them apart.
-            first, second = next(found, None), next(found, None)
-            sym_id = first[1] if first is not None and second is None else None
-        else:
-            sym_id = self._most_visible(file_path, found)
+        # Two siblings declare it and nothing here can tell them apart.
+        first, second = next(found, None), next(found, None)
+        sym_id = first[1] if first is not None and second is None else None
         if sym_id is None:
             return None
         return ResolvedCall(caller_id, sym_id, 0.90, call.line, "same_package")
@@ -1404,54 +1356,6 @@ class LanguageStrategiesMixin:
         if parent is not None and symbol.name != parent and symbol.kind not in _TYPE_KINDS:
             sym_id = self._file_top_level.get(sibling, {}).get(name)
         return None if sym_id == caller_id or sym_id in self._non_callable_ids else sym_id
-
-    def _resolve_kotlin_labelled_this(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-    ) -> ResolvedCall | None:
-        """``this@X.m()``: ``X`` labels the enclosing class or extension function whose ``this`` is meant.
-
-        The innermost enclosing symbol named ``X`` answers. A class's own
-        member wins, else the one its ancestors declare; an extension
-        function's ``this`` is its receiver type. A lambda label names no
-        symbol, so its call is left unresolved.
-        """
-        receiver = call.receiver_name or ""
-        if not receiver.startswith("this@"):
-            return None
-        label = receiver[len("this@") :]
-        scope = caller_id
-        while "::" in scope:
-            symbol = self._symbols_by_id.get(scope)
-            if symbol is not None and symbol.name == label:
-                return self._labelled_this_call(file_path, call, caller_id, symbol)
-            scope = outer_scope(scope)
-        return None
-
-    def _labelled_this_call(
-        self, file_path: str, call: CallSite, caller_id: str, labelled: Symbol
-    ) -> ResolvedCall | None:
-        """The member *call* names on the ``this`` of *labelled*, a class or an extension."""
-        if labelled.kind in _TYPE_KINDS:
-            sym_id = self._declares(labelled.id, call.target_name)
-            origin = "self_scope"
-            if sym_id is None:
-                sym_id = self._ancestor_method(
-                    labelled.id, call.target_name, caller_id, class_chain_first=True
-                )
-                origin = "self_inherited"
-            if sym_id is None or self._refuses_recursion(sym_id, caller_id, call):
-                return None
-            return ResolvedCall(caller_id, sym_id, 0.93, call.line, origin)
-        if labelled.kind in _FUNCTION_KINDS and labelled.extension_receiver:
-            found = self._typed_receiver_target(
-                file_path, call, caller_id, labelled.extension_receiver
-            )
-            if found is not None:
-                return self._body_typed_call(caller_id, found[0], found[1], call.line)
-        return None
 
     def _resolve_jvm_receiver_same_package(
         self,
@@ -1897,166 +1801,3 @@ class LanguageStrategiesMixin:
             found = dart_named_constructors(body, self._symbols_by_id[class_id].name)
             _store_capped(self._dart_constructors, class_id, found, _BODY_TYPE_CACHE_ENTRIES)
         return found
-
-    def _extension_receiver_member_call(
-        self, file_path: str, call: CallSite, caller_id: str
-    ) -> ResolvedCall | None:
-        """A bare call in a Kotlin extension, read as ``this.name(..)`` on the extended type.
-
-        Inside ``fun A.run() = go()`` the implicit ``this`` is an ``A``, and a
-        member of ``A`` (or of one of its ancestors) beats any top-level name an
-        import brings in. Only a repo class the name resolves to uniquely is
-        asked, and only outside a lambda, whose receiver a text scan cannot
-        type. A receiver with no such member answers nothing, so the later
-        tiers run as before.
-        """
-        if call.receiver_name or call.receiver_call is not None or call.scope_name:
-            return None
-        caller = self._symbols_by_id.get(caller_id)
-        if caller is None or caller.language != "kotlin" or caller.kind not in _FUNCTION_KINDS:
-            return None
-        receiver = self._kotlin_receiver(caller)
-        if receiver is None or self._call_in_lambda(file_path, call, caller):
-            return None
-        class_ids = {
-            sym_id
-            for sym_id in self._global_symbols.get(receiver, ())
-            if (symbol := self._symbols_by_id.get(sym_id)) is not None
-            and symbol.kind in _TYPE_KINDS
-        }
-        if len(class_ids) != 1:
-            return None
-        class_id = next(iter(class_ids))
-        own = self._declares(class_id, call.target_name)
-        if self._is_member(own, caller_id):
-            return ResolvedCall(caller_id, own, 0.95, call.line, "enclosing_class")
-        inherited = self._ancestor_method(class_id, call.target_name, caller_id)
-        if self._is_member(inherited, caller_id):
-            return ResolvedCall(caller_id, inherited, 0.90, call.line, "enclosing_inherited")
-        return None
-
-    def _is_member(self, sym_id: str | None, caller_id: str) -> bool:
-        """Is *sym_id* a real member, not the caller or an extension of the type?"""
-        symbol = self._symbols_by_id.get(sym_id or "")
-        return symbol is not None and sym_id != caller_id and not symbol.extension_receiver
-
-    def _lacks_extension_receiver(self, file_path: str, call: CallSite, callee_id: str) -> bool:
-        """Is *callee_id* a Kotlin extension this bare call has no receiver for?
-
-        Written bare, ``digest(..)`` reaches ``fun AuthenticationConfig.digest``
-        only where the implicit ``this`` is that type: in a member or an
-        extension of it or of a subtype, or in a lambda, whose receiver
-        (``routing { .. }``) a text scan cannot type and so never refuses.
-        """
-        receiver = self._extension_receiver(callee_id)
-        if receiver is None:
-            return False
-        caller = self._symbols_by_id.get(call.caller_symbol_id or "")
-        if receiver in self._receivers_in_scope(file_path, caller):
-            return False
-        return not self._call_in_lambda(file_path, call, caller)
-
-    def _imported_extension_by_receiver(
-        self, file_path: str, call: CallSite, binding: NamedBinding, published: str
-    ) -> str | None:
-        """The declaration of an imported Kotlin name this bare call has a receiver for.
-
-        ``import okio.internal.commonIndexOf`` resolves to every file of the
-        package that declares it. Each receiver's first declaration is a
-        candidate (an ``expect`` and its ``actual`` share one) and the implicit
-        ``this`` picks: None when more than one fits or none does.
-        """
-        if call.receiver_name or self._language_of(file_path) != "kotlin":
-            return published
-        by_receiver = self._declarations_by_receiver(binding, call.target_name)
-        if len(by_receiver) < 2:
-            return published
-        fits = [
-            sym_id
-            for sym_id in by_receiver.values()
-            if not self._lacks_extension_receiver(file_path, call, sym_id)
-        ]
-        return fits[0] if len(fits) == 1 else None
-
-    def _declarations_by_receiver(self, binding: NamedBinding, name: str) -> dict[str | None, str]:
-        """Each receiver's first declaration of *name* among the files *binding* resolved to."""
-        by_receiver: dict[str | None, str] = {}
-        for path in binding.candidate_files:
-            sym_id = self._imported_symbol(replace(binding, source_file=path), name)
-            if sym_id is None or (symbol := self._symbols_by_id.get(sym_id)) is None:
-                continue
-            by_receiver.setdefault(self._kotlin_receiver(symbol), sym_id)
-        return by_receiver
-
-    def _extension_receiver(self, callee_id: str) -> str | None:
-        """The repo class a Kotlin extension needs as ``this``.
-
-        None for an external receiver (``List<String>``, a library base the
-        caller may extend) or an alias: no repo class says which callers
-        have one, so nothing is refused.
-        """
-        callee = self._symbols_by_id.get(callee_id)
-        if callee is None or callee.language != "kotlin" or callee.kind not in _FUNCTION_KINDS:
-            return None
-        receiver = self._kotlin_receiver(callee)
-        return receiver if receiver in self._known_type_names else None
-
-    def _receivers_in_scope(self, file_path: str, caller: Symbol | None) -> set[str]:
-        """The bare type names ``this`` may be outside any lambda of *caller*."""
-        if caller is not None:
-            return self._implicit_receivers(caller)
-        script = _gradle_script_receiver(file_path)
-        return {script} if script else set()
-
-    def _call_in_lambda(self, file_path: str, call: CallSite, caller: Symbol | None) -> bool:
-        """Is *call* inside a lambda of *caller*? True when the text cannot tell."""
-        lines = self._text_of(file_path).splitlines()
-        start = caller.start_line if caller is not None else 1
-        if not 1 <= start <= call.line <= len(lines):
-            return True
-        last = lines[call.line - 1]
-        at = re.search(rf"(?<![\w.]){re.escape(call.target_name)}\b", last)
-        source = "\n".join([*lines[start - 1 : call.line - 1], last[: at.start() if at else 0]])
-        return in_lambda(source, caller is not None and caller.kind in _FUNCTION_KINDS)
-
-    def _kotlin_receiver(self, symbol: Symbol) -> str | None:
-        """The type a Kotlin function extends, as the parser read it off its header."""
-        return symbol.extension_receiver
-
-    def _implicit_receivers(self, caller: Symbol) -> set[str]:
-        """The bare type names ``this`` may be inside *caller*."""
-        extended = self._kotlin_receiver(caller) if caller.language == "kotlin" else None
-        names = {extended} if extended else set()
-        names.update(self._names_of_classes(self._receiver_classes(caller)))
-        parsed = self._parsed_files.get(self._symbol_paths_by_id.get(caller.id, ""))
-        names.update(
-            bare_type_name(h.parent_name)
-            for h in (parsed.heritage if parsed else ())
-            if h.child_name in names
-        )
-        return names
-
-    def _receiver_classes(self, caller: Symbol) -> list[str]:
-        """The class whose code *caller* is, then each outer class an ``inner`` one sees."""
-        if caller.kind in _TYPE_KINDS:
-            class_id = caller.id
-        elif caller.parent_name:
-            class_id = self._caller_class_id(caller.id)
-        else:
-            return []
-        found = []
-        while (symbol := self._symbols_by_id.get(class_id)) is not None:
-            found.append(class_id)
-            if "inner" not in symbol.modifiers:
-                break
-            class_id = outer_scope(class_id)
-        return found
-
-    def _names_of_classes(self, class_ids: list[str]) -> set[str]:
-        """The names of *class_ids* and of their repo ancestors."""
-        return {
-            symbol.name
-            for class_id in class_ids
-            for symbol in map(self._symbols_by_id.get, (class_id, *self._ancestors_of(class_id)))
-            if symbol is not None
-        }

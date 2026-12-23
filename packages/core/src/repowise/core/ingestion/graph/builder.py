@@ -66,12 +66,6 @@ def _clear_resolved_imports(parsed: ParsedFile) -> None:
             binding.source_file = None
 
 
-def _record_candidates(imp: Import, targets: tuple[str, ...]) -> None:
-    """Give *imp*'s bindings every file it resolved to, when there is more than one."""
-    for binding in imp.bindings:
-        binding.candidate_files = targets if len(targets) > 1 else ()
-
-
 def _merge_load_kind(data: dict[str, Any], imp: Import) -> None:
     """Fold one more import into an edge's ``type_only`` / ``deferred`` /
     ``guarded`` marks, by :func:`~repowise.core.ingestion.models.combine_load_kinds`
@@ -662,7 +656,6 @@ class GraphBuilder(
             for imp, targets in zip(parsed.imports, resolved, strict=True):
                 if targets:
                     imp.resolved_file = targets[0]
-                _record_candidates(imp, targets)
                 for target in targets:
                     file_imports.add(target)
                     self._add_import_edge(path, target, imp, _unit_fanout, _own_dir)

@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from repowise.core.ingestion.call_resolver import CallResolver
-from repowise.core.ingestion.lang_helpers.kotlin_lambdas import in_lambda
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import parse_file
 from repowise.core.ingestion.type_names import kotlin_extension_receiver
@@ -136,22 +135,6 @@ class TestReceiverShape:
     )
     def test_kotlin_extension_receiver(self, header: str, name: str, receiver) -> None:
         assert kotlin_extension_receiver(header, name) == receiver
-
-
-class TestLambdaScan:
-    @pytest.mark.parametrize(
-        ("source", "has_body", "inside"),
-        [
-            ("fun a() {\n  routing {\n    ", True, True),
-            ("fun a() {\n  if (x) {\n    ", True, False),
-            ('fun a() {\n  val s = "{"\n  ', True, False),
-            ("fun a() = rule.collect(name) {\n  ", True, True),
-            ("fun a(x: Int = 1): Int {\n  list.forEach { it }\n  ", True, False),
-            ("plugins {\n  ", False, True),
-        ],
-    )
-    def test_in_lambda(self, source: str, has_body: bool, inside: bool) -> None:
-        assert in_lambda(source, has_body) is inside
 
 
 TYPED = """\

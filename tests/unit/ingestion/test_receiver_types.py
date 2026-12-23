@@ -1332,19 +1332,6 @@ class PlainParamViewModel(
     assert "App.kt::Nested::nestedData" not in calls_by_caller
 
 
-def test_kotlin_class_header_ignores_nested_comments_and_quoted_braces() -> None:
-    from repowise.core.ingestion.call_receiver_typing import _kotlin_class_body_start
-
-    source = """class ViewModel(
-        /* don't treat /* nested { */ this as a body */
-        callback: () -> Unit = {},
-        param: Repo
-    ) /* don't count { */ {
-        val result = param.load()
-    }"""
-    assert _kotlin_class_body_start(source, 10, 16) == 14
-
-
 def test_kotlin_plain_constructor_parameter_after_default_lambda(tmp_path: Path) -> None:
     """A plain constructor parameter following a default lambda expression is typed for property initializers."""
     from repowise.core.ingestion.call_resolver import CallResolver

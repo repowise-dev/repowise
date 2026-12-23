@@ -1,0 +1,274 @@
+"""Kotlin calls answered from types. A case marks the calls it asks about as ``«n»name(...)``
+and says which definitions each one runs."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from repowise.core.ingestion.call_resolver import CallResolver
+from repowise.core.ingestion.models import FileInfo, ParsedFile
+from repowise.core.ingestion.parser import ASTParser
+
+_MARK = re.compile("«(\\w+)»")
+
+
+def _parsed(files: dict[str, str], root: Path = Path(".")) -> dict[str, ParsedFile]:
+    parsed = {}
+    for path, text in files.items():
+        plain = _MARK.sub("", text).encode()
+        info = FileInfo(
+            path=path,
+            abs_path=str(root / path),
+            language="java" if path.endswith(".java") else "kotlin",
+            size_bytes=len(plain),
+            git_hash="",
+            last_modified=datetime.now(),
+            is_test=False,
+            is_config=False,
+            is_api_contract=False,
+            is_entry_point=False,
+        )
+        parsed[path] = ASTParser().parse_file(info, plain)
+    return parsed
+
+
+def _ask(files: dict[str, str], root: Path | None = None) -> dict[str, str]:
+    """What each marked call runs, as ``Class.function``; ``?reason`` where nobody can say."""
+    parsed = _parsed(files, root or Path("."))
+    resolver = CallResolver(parsed, {path: set() for path in parsed}, repo_path=root)
+    found: dict[str, str] = {}
+    for path, text in files.items():
+        for mark in _MARK.finditer(text):
+            at = len(_MARK.sub("", text[: mark.start()]).encode())
+            answer = resolver._engine_for(path).answers(path)[at]
+            names = sorted(s.partition("::")[2].replace("::", ".") for s in answer.symbols)
+            unknown = f"?{answer.unknown}" if answer.unknown else "outside"
+            found[mark[1]] = " ".join(names) or unknown
+    return found
+
+
+def _one(text: str) -> dict[str, str]:
+    return _ask({"app/m.kt": "package app\n" + text})
+
+
+_HTML = """
+class Table {
+    fun row(block: Row.() -> Unit) {}
+    fun close() {}
+}
+class Row { fun cell(text: String) {} }
+fun table(block: Table.() -> Unit) {}
+fun close() {}
+fun row(n: Int) {}
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("table { «1»close() }", "Table.close"),
+        ("table { row { «1»cell(\"a\") } }", "Row.cell"),
+        ("table { row { «1»close() } }", "Table.close"),
+        ("table { «1»row(1) }", "row"),
+        ("«1»close()", "close"),
+        ("val t = Table(); t.apply { «1»close() }", "Table.close"),
+        ("val t = Table(); with(t) { «1»close() }", "Table.close"),
+        ("val t = Table(); t.let { it.«1»close() }", "Table.close"),
+        ("val t = Table(); t.also { x -> x.«1»close() }", "Table.close"),
+        ("Table().run { this }.«1»close()", "Table.close"),
+    ],
+)
+def test_a_lambda_brings_the_receiver_its_function_declares(body: str, expected: str) -> None:
+    assert _one(_HTML + f"fun f() {{ {body} }}") == {"1": expected}
+
+
+def test_a_lambda_of_an_unread_function_reaches_no_member_by_its_name() -> None:
+    found = _one("import lib.build\n" + _HTML + "fun f() { build { «1»close(); «2»cell(\"a\") } }")
+    assert found == {"1": "close", "2": "?receiver"}
+
+
+_SHOP = """
+open class Item {
+    fun cost(): Int = 1
+    open fun name(): String = ""
+}
+class Book : Item() {
+    override fun name(): String = "b"
+    fun pages(): Int = 2
+}
+class Shelf(val items: List<Item>, val books: Map<String, Book>) {
+    val first: Item? = null
+    fun book(): Book = Book()
+}
+fun Item.label(): String = name()
+fun Book.label(): String = name()
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("s.items.first().«1»cost()", "Item.cost"),
+        ("s.items.map { it.«1»cost() }", "Item.cost"),
+        ("for (i in s.items) i.«1»cost()", "Item.cost"),
+        ("s.books[\"a\"]!!.«1»pages()", "Book.pages"),
+        ("s.books.values.filter { it.«1»pages() > 1 }", "Book.pages"),
+        ("for ((_, b) in s.books) b.«1»pages()", "Book.pages"),
+        ("s.book().«1»pages()", "Book.pages"),
+        ("s.first?.«1»cost()", "Item.cost"),
+        ("val i = s.first ?: return\n i.«1»cost()", "Item.cost"),
+        ("val i = s.first\n if (i is Book) i.«1»pages()", "Book.pages"),
+        ("when (val i = s.first) { is Book -> i.«1»pages()\n else -> {} }", "Book.pages"),
+        ("val i = s.first as Book\n i.«1»pages()", "Book.pages"),
+        ("listOf(Book()).maxByOrNull { it.«1»pages() }", "Book.pages"),
+        ("val b by lazy { Book() }\n b.«1»pages()", "Book.pages"),
+    ],
+)
+def test_a_receiver_is_typed_through_the_code_that_made_it(body: str, expected: str) -> None:
+    assert _one(_SHOP + f"fun f(s: Shelf) {{ {body} }}") == {"1": expected}
+
+
+def test_the_nearest_extension_answers_and_a_member_hides_it() -> None:
+    found = _one(
+        _SHOP
+        + "fun Item.cost(): Int = 9\n"
+        + "fun f(i: Item, b: Book) { i.«1»label(); b.«2»label(); i.«3»cost() }"
+    )
+    assert found == {"1": "label", "2": "label#1(Book)", "3": "Item.cost"} or (
+        found["1"] != found["2"] and found["3"] == "Item.cost"
+    )
+
+
+@pytest.mark.parametrize(
+    ("argument", "parameter"),
+    [
+        ("1", "Int"),
+        ("0xff", "Int"),
+        ("1_000L", "Long"),
+        ("0b1010L", "Long"),
+        ("1.0", "Double"),
+        ("1e10", "Double"),
+        ("1.0f", "Float"),
+        ("3000000000", "Long"),
+        ("'a'", "Char"),
+        ('"a$n"', "String"),
+        ("n > 1", "Boolean"),
+        ("n + 1L", "Long"),
+    ],
+)
+def test_an_argument_chooses_its_overload(argument: str, parameter: str) -> None:
+    kinds = ("Boolean", "Char", "Double", "Float", "Int", "Long", "String")
+    text = "".join(f"fun take(x: {kind}) {{}}\n" for kind in kinds)
+    found = _one(text + f"fun f(n: Int) {{ «1»take({argument}) }}")
+    assert found["1"].endswith(f"({parameter})")
+
+
+@pytest.mark.parametrize(
+    "value", ["(a + b)", "a[1]", "a()", "(-a)", "a.let { (p, _) -> p }", "(a..b)", "(a to b).first"]
+)
+def test_a_value_is_typed_through_operators(value: str) -> None:
+    declared = """
+class V(val x: Int) {
+    fun go() {}
+    operator fun plus(o: V): V = o
+    operator fun get(i: Int): V = this
+    operator fun invoke(): V = this
+    operator fun unaryMinus(): V = this
+    operator fun component1(): V = this
+    operator fun component2(): Int = x
+    operator fun rangeTo(o: V): V = o
+}
+"""
+    assert _one(declared + f"fun f(a: V, b: V) {{\n    {value}.«1»go()\n}}") == {"1": "V.go"}
+
+
+def test_only_an_operator_is_called_like_a_function() -> None:
+    found = _one(
+        "class Use {\n    operator fun invoke() {}\n}\nclass Not {\n    fun invoke() {}\n}\n"
+        "fun f(use: Use, not: Not) { «1»use(); «2»not() }"
+    )
+    assert found["1"] == "Use.invoke"
+    assert found["2"] != "Not.invoke"
+
+
+def test_generated_functions_have_their_own_symbols() -> None:
+    found = _one(
+        "data class P(val a: P?, val b: Int)\nenum class E { ONE; fun go() {} }\n"
+        "fun f(p: P) { p.«1»copy(b = 2); p.copy().a?.«2»copy(); E.«3»valueOf(\"ONE\").«4»go() }"
+    )
+    assert found == {"1": "P.copy", "2": "P.copy", "3": "E.valueOf", "4": "E.go"}
+
+
+def test_a_name_is_read_through_aliases_and_imports() -> None:
+    found = _ask(
+        {
+            "a/a.kt": "package a\nclass Repo { fun load() {} }\nfun Repo.sync() {}\nfun make() = Repo()\n",
+            "b/b.kt": "package b\nfun make() = 1\nfun other() {}\n",
+            "app/m.kt": "package app\nimport a.Repo as Store\nimport a.make\nimport a.sync\n"
+            "typealias R = Store\n"
+            "fun f(r: R) { r.«1»load(); r.«2»sync(); «3»make().«4»load(); «5»other() }\n",
+        }
+    )
+    assert found["1"] == found["4"] == "Repo.load"
+    assert (found["2"], found["3"]) == ("sync", "make")
+    assert found["5"] == "?name"
+
+
+def test_this_and_super_name_the_class_they_stand_in() -> None:
+    found = _one(
+        "open class A {\n    open fun go() {}\n}\n"
+        "class B : A() {\n"
+        "    override fun go() {\n        super.«1»go()\n    }\n"
+        "    fun String.x() {\n        this@B.«2»go()\n    }\n"
+        "    inner class C {\n        fun go() {\n            this@B.«3»go()\n            «4»go()\n        }\n    }\n"
+        "}\n"
+    )
+    assert found == {"1": "A.go", "2": "B.go", "3": "B.go", "4": "C.go"}
+
+
+def test_a_constructor_parameter_is_seen_by_initializers_and_not_by_functions() -> None:
+    found = _one(
+        "class Repo { fun load() = 1 }\n"
+        "class V(\n    /* don't /* nested { */ read this */\n    done: () -> Unit = {},\n    repo: Repo\n) /* { */ {\n"
+        "    val data = repo.«1»load()\n"
+        "    init { repo.«2»load() }\n"
+        "    fun f() { repo.«3»load() }\n"
+        "}\n"
+    )
+    assert found["1"] == found["2"] == "Repo.load"
+    assert found["3"] != "Repo.load"
+
+
+def test_a_java_class_is_called_by_its_header(tmp_path: Path) -> None:
+    files = {
+        "app/J.java": "package app;\npublic class J {\n"
+        "    public static J make() { return new J(); }\n"
+        "    public String getName() { return \"\"; }\n"
+        "    public void go(Runnable r) {}\n"
+        "}\n",
+        "app/m.kt": "package app\nfun f() { J.«1»make(); J().«2»go { }; J().«3»getName() }\n",
+    }
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    assert _ask(files, tmp_path) == {"1": "J.make", "2": "J.go", "3": "J.getName"}
+
+
+def test_a_type_outside_the_repo_is_not_a_namesake_and_an_unread_base_decides_nothing() -> None:
+    found = _ask(
+        {
+            "app/m.kt": "package app\nimport lib.Client\nimport lib.Base\n"
+            "class Mine {\n    fun send() {}\n}\n"
+            "class Sub : Base() {\n    fun own() {}\n}\n"
+            "class Odd : Gone()\n"
+            "fun f(c: Client, s: Sub, o: Odd) {\n"
+            "    c.«1»send()\n    s.«2»own()\n    s.«3»send()\n    o.«4»send()\n}\n",
+            # Declared in the repo, where ``app`` does not see it.
+            "far/g.kt": "package far\nopen class Gone\n",
+        }
+    )
+    assert found == {"1": "outside", "2": "Sub.own", "3": "outside", "4": "?member"}

@@ -28,7 +28,6 @@ from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.graph.builder import GraphBuilder
 from repowise.core.ingestion.models import FileInfo, ParsedFile, Symbol
 from repowise.core.ingestion.parser import ASTParser
-from repowise.core.ingestion.parser_helpers import _kotlin_number_type
 from repowise.core.ingestion.return_types import signature_parameter_range, signature_parameters
 from repowise.core.ingestion.symbol_identity import (
     base_symbol_id,
@@ -2604,14 +2603,3 @@ class TestJavaNamedArguments:
         assert ("acme/Box.java::Box::call2", "acme/Box.java::Box::add#1(T)") in edges
 
 
-@pytest.mark.parametrize(
-    ("literal", "kotlin_type"),
-    [
-        ("1", "Int"), ("0xff", "Int"), ("1_000L", "Long"), ("0b1010L", "Long"), ("1.0", "Double"),
-        ("1e10", "Double"), ("1.0f", "Float"), ("3000000000", None), ("0xffffffff", None), ("1u", None),
-    ],
-)
-def test_a_kotlin_number_literal_types_only_what_no_expected_type_changes(
-    literal: str, kotlin_type: str | None
-) -> None:
-    assert _kotlin_number_type(literal.lower().replace("_", "")) == kotlin_type
