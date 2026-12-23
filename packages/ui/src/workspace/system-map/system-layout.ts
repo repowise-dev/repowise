@@ -8,11 +8,11 @@
  * a drawing fits has to be known before the first paint.
  */
 
-export const BOX_WIDTH = 160;
+export const BOX_WIDTH = 188;
 export const BOX_HEIGHT = 52;
 const ROW = 70;
-const COLUMN_MIN = 196;
-const COLUMN_MAX = 260;
+const COLUMN_MIN = 224;
+const COLUMN_MAX = 280;
 const MARGIN_Y = 16;
 /** Room for the selection outline at the sides. */
 const MARGIN_X = 5;

@@ -11,7 +11,7 @@ import { cn } from "../../lib/cn";
 import type { SystemPageCopy } from "./page-copy";
 import { BOX_HEIGHT, BOX_WIDTH, layoutSystem, type LayoutLine, type SystemLayout } from "./system-layout";
 import { linkFrom, linkTo, type SystemLink, type SystemPart, type SystemView } from "./system-view";
-import { linkWords } from "./link-words";
+import { linkWords, providesWords } from "./link-words";
 
 interface DrawnLine extends LayoutLine {
   links: SystemLink[];
@@ -144,11 +144,8 @@ export function SystemDrawing({ drawing, view, selected: chosen, onSelect, copy 
 
 function boxDetail(part: SystemPart, repos: number, copy: SystemPageCopy): string {
   if (repos > 1 && part.name !== part.repo) return copy.inRepo(part.repo);
-  return part.provides > 0 ? copy.serves(part.provides) : copy.kind(part.kind);
+  return providesWords(part, copy) || copy.kind(part.kind);
 }
-
-/** Past this many characters a name takes the smaller size, so it stays whole. */
-const LONG_NAME = 16;
 
 interface BoxProps {
   part: SystemPart;
@@ -172,10 +169,10 @@ function Box({ part, kind, style, detail, pressed, faded, onClick }: BoxProps) {
       className={cn(
         "absolute flex cursor-pointer flex-col justify-center rounded-md border border-[var(--color-border-hover)] bg-[var(--color-bg-surface)] px-2 text-left leading-tight hover:bg-[var(--color-bg-elevated)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]",
         pressed && "outline outline-2 outline-offset-2 outline-[var(--color-accent-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] focus-visible:ring-offset-[5px] focus-visible:ring-offset-[var(--color-bg-root)] focus-visible:outline-[var(--color-accent-primary)]",
-        faded && "opacity-45",
+        faded && "border-[var(--color-border-default)] bg-transparent",
       )}
     >
-      <span className={cn("block w-full truncate font-semibold text-[var(--color-text-primary)]", part.name.length > LONG_NAME ? "text-xs" : "text-[15px]")}>{part.name}</span>
+      <span className={cn("block w-full truncate text-[15px]", faded ? "text-[var(--color-text-secondary)]" : "font-semibold text-[var(--color-text-primary)]")}>{part.name}</span>
       <span className="block w-full truncate text-xs text-[var(--color-text-secondary)]">{detail}</span>
     </button>
   );

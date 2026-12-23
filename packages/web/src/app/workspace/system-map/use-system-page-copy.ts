@@ -12,6 +12,7 @@ const PLAIN = (Object.keys(SYSTEM_PAGE_COPY) as (keyof SystemPageCopy)[]).filter
   (key): key is PlainKey => typeof SYSTEM_PAGE_COPY[key] === "string",
 );
 const REASONS = new Set(["no_provider", "external_host", "internal_only", "unlinked", "ambiguous_provider"]);
+const PROVIDED = new Set(["http", "grpc", "socket", "topic", "data"]);
 const KINDS = new Set(["service", "frontend", "worker", "library", "external"]);
 const UNITS = new Set(["http", "grpc", "socket", "event", "db"]);
 
@@ -40,7 +41,7 @@ export function useSystemPageCopy(): SystemPageCopy {
       neighbourCount: (parts, links) => t("neighbourCount", { parts, links }),
       systemSize: (parts, repos) => t("systemSize", { parts, repos }),
       inRepo: (repo) => t("inRepo", { repo }),
-      serves: (n) => t("serves", { n }),
+      provided: (type, n) => t(`provided.${PROVIDED.has(type) ? type : "other"}`, { n }),
       notFound: (names) => t("notFound", { names }),
       packagesOnly: (names) => t("packagesOnly", { names }),
       gone: (id) => t("gone", { id }),

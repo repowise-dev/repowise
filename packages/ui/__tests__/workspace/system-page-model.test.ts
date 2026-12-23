@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SystemEdge, SystemGraph, SystemNode } from "@repowise-dev/types/workspace";
 import { WHOLE_SYSTEM, parseSystemPage, writeSystemPage } from "../../src/workspace/system-map/page-state";
 import { SYSTEM_PAGE_COPY } from "../../src/workspace/system-map/page-copy";
-import { linkWords } from "../../src/workspace/system-map/link-words";
+import { linkWords, neighbourWords, providesWords } from "../../src/workspace/system-map/link-words";
 import { BOX_HEIGHT, BOX_WIDTH, layoutSystem, type LayoutLine } from "../../src/workspace/system-map/system-layout";
 import { answersFor, buildSystemView, neighbours, unlinkedParts } from "../../src/workspace/system-map/system-view";
 import { makeSyntheticSystemGraph } from "./fixtures/synthetic-system-graph";
@@ -34,6 +34,21 @@ describe("system view", () => {
     expect(view.parts.map((p) => p.label)).toEqual(["alone", "bill / api", "lib", "shop / api", "shop / jobs"]);
   });
 
+  it("gives every part and system a name of its own, and a folder like src its parent", () => {
+    const at = (id: string, group: string) => node(id, group);
+    const { parts, systems } = buildSystemView(
+      graph(
+        [at("a::api", "linked:1"), at("b::api", "linked:1"), at("c::api", "linked:2"), at("c::x/api", "linked:2"), at("d::cart/src", "g3"), at("d::web", "g3")],
+        [edge("a::api", "b::api")],
+        [{ id: "linked:1", label: "api" }, { id: "linked:2", label: "api" }, { id: "g3", label: "Shop" }],
+      ),
+    );
+    expect(parts.map((p) => p.label)).toEqual(["a / api", "b / api", "c / api", "c / x/api", "d / cart/src", "d / web"]);
+    expect(parts.find((p) => p.id === "d::cart/src")!.name).toBe("cart/src");
+    // The linked systems go by their most used part.
+    expect(systems.map((x) => x.label)).toEqual(["Shop", "b / api", "c / api"]);
+  });
+
   it("folds the call kinds of a pair and leaves packages and co-changes out of the links", () => {
     expect(view.links.map((l) => [l.id, l.edges.length])).toEqual([
       ["shop::api->bill::api:calls", 2],
@@ -56,9 +71,18 @@ describe("system view", () => {
 
   it("folds neighbours by system, and opens the part when only one is involved", () => {
     const usedBy = neighbours(view, new Set(["bill::api"]), "usedBy");
-    expect(usedBy).toEqual({ rows: [{ open: { system: "g1" }, label: "Shop", parts: 2, links: 5 }], parts: 2 });
+    expect(usedBy).toMatchObject({ rows: [{ open: { system: "g1" }, label: "Shop", parts: 2 }], parts: 2 });
+    expect(neighbourWords(usedBy.rows[0]!, SYSTEM_PAGE_COPY)).toBe("2 parts, 2 connections");
     const uses = neighbours(view, new Set(["shop::api", "shop::jobs"]), "uses");
-    expect(uses.rows).toEqual([{ open: { part: "bill::api" }, label: "bill / api", parts: 1, links: 5 }]);
+    expect(uses.rows).toMatchObject([{ open: { part: "bill::api" }, label: "bill / api", parts: 1 }]);
+    // One connection says what it carries instead of counting itself.
+    const one = neighbours(view, new Set(["shop::jobs"]), "uses");
+    expect(neighbourWords(one.rows[0]!, SYSTEM_PAGE_COPY)).toBe("1 topic");
+  });
+
+  it("says what a part provides by kind, and nothing when the graph does not", () => {
+    const { parts } = buildSystemView(graph([{ ...node("a"), provides: { data: 1, http: 27 } }, { ...node("b"), provider_count: 18 }], []));
+    expect(parts.map((p) => providesWords(p, SYSTEM_PAGE_COPY))).toEqual(["1 table, 27 routes", ""]);
   });
 
   it("counts distinct routes, and says when the stored list was cut", () => {

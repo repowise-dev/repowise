@@ -13,7 +13,7 @@ import { ChevronRight } from "lucide-react";
 import { AiPromptButton } from "../../health/ai-prompt-button";
 import { cn } from "../../lib/cn";
 import { routeKey, type ContractRef, type LoadLinksBetween } from "./link-evidence";
-import { dataWords, linkWords } from "./link-words";
+import { dataWords, linkWords, providesWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
 import { buildPartPrompt } from "./part-prompt";
 import { MICRO_LABEL } from "./system-map-filters";
@@ -119,7 +119,7 @@ function PartHeader(props: SystemAnswersProps & { answers: PartAnswers; impact: 
   const A = LinkComponent ?? "a";
   // A repository that is one part already gives its name in the heading.
   const where = part.path ? `${part.repo}/${part.path}` : part.repo !== part.name && part.repo;
-  const facts = [copy.kind(part.kind), where, part.provides > 0 && copy.serves(part.provides)];
+  const facts = [copy.kind(part.kind), where, providesWords(part, copy)];
   const packages = [
     answers.importsFrom.length > 0 && copy.importsFrom(nameList(answers.importsFrom, view, copy)),
     answers.importedBy.length > 0 && copy.importedBy(nameList(answers.importedBy, view, copy)),

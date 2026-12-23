@@ -7,6 +7,7 @@
  */
 
 import { useState } from "react";
+import { neighbourWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
 import { NOTE } from "./system-answers";
 import { MICRO_LABEL } from "./system-map-filters";
@@ -86,7 +87,7 @@ function Side({ side, title, onOpen, copy }: { side: SideState; title: string; o
           <li key={JSON.stringify(row.open)}>
             <button type="button" onClick={() => onOpen(row.open)} title={row.label} className={ROW} style={{ height: ROW_HEIGHT }}>
               <span className="min-w-0 truncate text-[15px] text-[var(--color-text-primary)]">{row.label}</span>
-              <span className="shrink-0 text-xs tabular-nums text-[var(--color-text-secondary)]">{copy.neighbourCount(row.parts, row.links)}</span>
+              <span className="shrink-0 text-xs tabular-nums text-[var(--color-text-secondary)]">{neighbourWords(row, copy)}</span>
             </button>
           </li>
         ))}

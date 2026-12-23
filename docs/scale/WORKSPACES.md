@@ -299,7 +299,7 @@ The System Map answers what a service is connected to and what a change to it ca
 - **Answers for the selected service**, under the drawing: **Called by**, **Calls**, **Data and queues**, and **If it changes** (its [blast radius](#cross-repo-blast-radius)). Open a row for each route with the file and line of the call and of the code that serves it.
 - **A table** of every service, with or without links.
 
-A service with no link says "No link found yet". That is a gap in what was read, not proof that nothing calls it. When nothing was found to or from a service, **If it changes** says it cannot tell instead of counting zero.
+A service with no connection says "No connection found yet". That is a gap in what was read, not proof that nothing calls it. When nothing was found to or from a service, **If it changes** says it cannot tell instead of counting zero.
 
 The selection is in the URL, so a view can be shared. Links made for the earlier map open the same service or system.
 

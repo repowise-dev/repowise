@@ -20,8 +20,8 @@ export interface SystemPart {
   kind: SystemNode["kind"];
   repo: string;
   path: string | null;
-  /** Contracts it serves. */
-  provides: number;
+  /** What it provides, by contract type; empty when the graph does not say. */
+  provides: Record<string, number>;
   /** Id of the system it belongs to; its own id when it is in no group. */
   system: string;
 }
@@ -64,14 +64,30 @@ function roleOf(edge: SystemEdge): LinkRole | null {
   return edge.kind === "event" ? "messages" : "calls";
 }
 
-/** Which bare names need more than themselves, and what to put there. */
+/** Folders that say where code is kept, not what it is. */
+const PLAIN_FOLDERS = new Set(["src", "source", "app", "lib", "main", "server", "service", "code"]);
+
+/**
+ * A part's name on its box: "cartservice/src" where the folder alone would say
+ * nothing. Only what is shown: dependency rules match the stored name.
+ */
+function shownName(n: SystemNode): string {
+  if (!n.service_path || !PLAIN_FOLDERS.has(n.name.toLowerCase())) return n.name;
+  return n.service_path.split("/").slice(-2).join("/");
+}
+
+/** The name in running text: with the repository when there are several, and the whole path when that is still taken. */
 function labeller(nodes: readonly SystemNode[], repos: number): (n: SystemNode) => string {
+  const short = (n: SystemNode) => {
+    const name = shownName(n);
+    return !n.service_path || n.name === n.repo || repos === 1 ? name : `${n.repo} / ${name}`;
+  };
   const seen = new Map<string, number>();
-  for (const n of nodes) seen.set(n.name, (seen.get(n.name) ?? 0) + 1);
+  for (const n of nodes) seen.set(short(n), (seen.get(short(n)) ?? 0) + 1);
   return (n) => {
-    if (!n.service_path || n.name === n.repo) return n.name;
-    if (repos > 1) return `${n.repo} / ${n.name}`;
-    return seen.get(n.name)! > 1 ? n.service_path : n.name;
+    const label = short(n);
+    if (seen.get(label) === 1 || !n.service_path) return label;
+    return repos > 1 ? `${n.repo} / ${n.service_path}` : n.service_path;
   };
 }
 
@@ -94,8 +110,23 @@ function buildLinks(graph: SystemGraph, known: ReadonlyMap<string, unknown>) {
   return { links: [...links.values()].sort((a, b) => compareText(a.id, b.id)), imports };
 }
 
+/**
+ * A system found from links carries the name of its most used part, and names
+ * such as `api` repeat across repositories, so it takes that part's label.
+ */
+function systemLabel(system: SystemGroup, byId: ReadonlyMap<string, SystemPart>, links: readonly SystemLink[]): string {
+  if (!system.id.startsWith("linked:")) return system.label;
+  const named = new Set(system.parts.filter((id) => byId.get(id)!.name === system.label));
+  if (!named.size) return system.label;
+  const users = new Map<string, number>();
+  for (const l of links) if (named.has(l.provider)) users.set(l.provider, (users.get(l.provider) ?? 0) + 1);
+  const [first] = [...named].sort((a, b) => (users.get(b) ?? 0) - (users.get(a) ?? 0) || compareText(a, b));
+  return byId.get(first!)!.label;
+}
+
 function buildSystems(graph: SystemGraph, parts: readonly SystemPart[], links: readonly SystemLink[]): SystemGroup[] {
   const labels = new Map((graph.groups ?? []).map((g) => [g.id, g.label]));
+  const byId = new Map(parts.map((p) => [p.id, p]));
   const systems = new Map<string, SystemGroup>();
   const systemOf = new Map<string, string>();
   for (const p of parts) {
@@ -117,6 +148,7 @@ function buildSystems(graph: SystemGraph, parts: readonly SystemPart[], links: r
     systems.get(user)!.uses.add(provider);
     systems.get(provider)!.usedBy.add(user);
   }
+  for (const s of systems.values()) s.label = systemLabel(s, byId, links);
   return [...systems.values()].sort((a, b) => b.usedBy.size - a.usedBy.size || compareText(a.label, b.label));
 }
 
@@ -126,12 +158,12 @@ export function buildSystemView(graph: SystemGraph): SystemView {
   const parts = graph.nodes
     .map<SystemPart>((n) => ({
       id: n.id,
-      name: n.name,
+      name: shownName(n),
       label: label(n),
       kind: n.kind,
       repo: n.repo,
       path: n.service_path,
-      provides: n.provider_count,
+      provides: n.provides ?? {},
       system: n.group ?? n.id,
     }))
     .sort((a, b) => compareText(a.label, b.label) || compareText(a.id, b.id));
@@ -208,7 +240,8 @@ export interface NeighbourRow {
   open: { part: string } | { system: string };
   label: string;
   parts: number;
-  links: number;
+  /** The connections it folds: one per pair of parts and role. */
+  links: SystemLink[];
 }
 
 export interface Neighbours {
@@ -218,14 +251,14 @@ export interface Neighbours {
 
 /** Who links to `ids` from outside ("usedBy"), or what they link to ("uses"), most links first. */
 export function neighbours(view: SystemView, ids: ReadonlySet<string>, side: "usedBy" | "uses"): Neighbours {
-  const folded = new Map<string, { parts: Set<string>; links: number }>();
+  const folded = new Map<string, { parts: Set<string>; links: SystemLink[] }>();
   for (const link of view.links) {
     const [near, far] = side === "usedBy" ? [link.provider, link.user] : [link.user, link.provider];
     if (!ids.has(near) || ids.has(far)) continue;
     const key = view.byId.get(far)!.system;
-    const row = folded.get(key) ?? { parts: new Set<string>(), links: 0 };
+    const row = folded.get(key) ?? { parts: new Set<string>(), links: [] };
     row.parts.add(far);
-    row.links += linkCount(link);
+    row.links.push(link);
     folded.set(key, row);
   }
   const rows = [...folded].map<NeighbourRow>(([system, row]) => {
@@ -237,6 +270,7 @@ export function neighbours(view: SystemView, ids: ReadonlySet<string>, side: "us
       links: row.links,
     };
   });
-  rows.sort((a, b) => b.links - a.links || compareText(a.label, b.label));
+  const weight = (r: NeighbourRow) => r.links.reduce((n, l) => n + linkCount(l), 0);
+  rows.sort((a, b) => weight(b) - weight(a) || compareText(a.label, b.label));
   return { rows, parts: rows.reduce((n, r) => n + r.parts, 0) };
 }

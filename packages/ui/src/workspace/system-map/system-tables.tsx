@@ -9,6 +9,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
+import { providesWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
 import { TEXT_LINK, nameList } from "./system-answers";
 import { linkFrom, linkTo, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
@@ -116,7 +117,7 @@ export function PartsTable({ title, parts, view, selected, onShow, copy }: Parts
       rows={rows.map(({ part, near: n }) => ({
         id: part.id,
         name: part.label,
-        detail: part.provides > 0 ? `${copy.kind(part.kind)}, ${copy.serves(part.provides)}` : copy.kind(part.kind),
+        detail: [copy.kind(part.kind), providesWords(part, copy)].filter(Boolean).join(", "),
         on: part.id === selected,
         onOpen: () => onShow(part.id),
         cells: [names(n?.calledBy), names(n?.calls), names(n?.data)],
@@ -164,7 +165,7 @@ export function SystemsTable({ systems, onOpen, copy }: SystemsTableProps) {
     <FactTable
       title={copy.systems}
       copy={copy}
-      columns={[{ label: copy.colSystem }, ...[copy.colParts, copy.colUsedBy, copy.colUses].map((label) => ({ label, end: true }))]}
+      columns={[{ label: copy.colSystem }, ...[copy.colParts, copy.colUsedBySystems, copy.colUsesSystems].map((label) => ({ label, end: true }))]}
       rows={systems.map((s) => ({
         id: s.id,
         name: s.label,

@@ -68,9 +68,12 @@ export default function SystemMapPage() {
   }, [repoGraph]);
   const counts = useMemo(() => {
     if (!graph?.nodes.length) return null;
-    const estate = t("estate", { parts: graph.nodes.length, repos: new Set(graph.nodes.map((n) => n.repo)).size });
+    const repos = new Set(graph.nodes.map((n) => n.repo)).size;
+    // A repository nothing was found in has no part, and is named under the map.
+    const all = Math.max(repoGraph?.nodes.length ?? 0, repos);
+    const estate = t(all > repos ? "estateOf" : "estate", { parts: graph.nodes.length, repos, all });
     return t("count", { estate, links: buildSystemView(graph).links.length });
-  }, [graph, t]);
+  }, [graph, repoGraph, t]);
 
   return (
     <PageShell title={t("title")} icon={<Waypoints />} description={counts ?? t("description")} maxWidth="wide">

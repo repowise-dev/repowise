@@ -61,7 +61,7 @@ describe("system page", () => {
     mount();
     const map = within(screen.getByRole("group", { name: "Map" }));
     expect(map.getAllByRole("button").map((b) => b.getAttribute("aria-label")!.split(",")[0]).sort()).toEqual(["cart", "orders", "web"]);
-    expect(screen.getByText("No link found yet for alone. This is a gap in what was read, not proof that nothing calls it.")).toBeInTheDocument();
+    expect(screen.getByText("No connection found yet for alone. This is a gap in what was read, not proof that nothing calls it.")).toBeInTheDocument();
     expect(within(screen.getByRole("table")).getAllByRole("rowheader")).toHaveLength(4);
     expect(screen.getByText("Likely, check the evidence")).toBeInTheDocument();
   });
@@ -81,7 +81,7 @@ describe("system page", () => {
 
   it("says it cannot tell when no link was found, and never counts zero", async () => {
     mount({}, { part: "alone" });
-    expect(await screen.findByText(/^Cannot tell\. No link was found/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Cannot tell\. No connection was found/)).toBeInTheDocument();
     expect(screen.getByText("No caller found. Callers outside this workspace are not counted.")).toBeInTheDocument();
     expect(screen.queryByText(/Can affect/)).toBeNull();
   });

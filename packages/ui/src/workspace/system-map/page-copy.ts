@@ -18,11 +18,20 @@ const UNIT: Record<string, [string, string]> = {
   db: ["table", "tables"],
 };
 
+/** What a part provides, singular and plural, by contract type. */
+const PROVIDED: Record<string, [string, string]> = {
+  http: ["route", "routes"],
+  grpc: ["gRPC service", "gRPC services"],
+  socket: ["socket channel", "socket channels"],
+  topic: ["topic", "topics"],
+  data: ["table", "tables"],
+};
+
 const UNMATCHED_REASON: Record<string, string> = {
   no_provider: "to a route not found here",
   external_host: "to a third-party host",
   internal_only: "inside its own service",
-  unlinked: "with a provider that did not link",
+  unlinked: "with a provider that did not match",
   ambiguous_provider: "to a route several repositories serve",
 };
 
@@ -54,13 +63,13 @@ export const SYSTEM_PAGE_COPY = {
   colSystem: "System",
   colPart: "Part",
   colParts: "Parts",
-  colUsedBy: "Used by",
-  colUses: "Uses",
+  colUsedBySystems: "Systems using it",
+  colUsesSystems: "Systems it uses",
   colCalledBy: "Called by",
   colCalls: "Calls",
   colData: "Data and queues",
   colChange: "If it changes",
-  tooLarge: "Too many parts and links to draw at a readable size. Open a system or a part to see what surrounds it.",
+  tooLarge: "Too many parts and connections to draw at a readable size. Open a system or a part to see what surrounds it.",
   moreNames: (n: number) => `and ${formatNumber(n)} more`,
   showAll: (n: number) => `Show all ${formatNumber(n)}`,
   showMore: (n: number) => `Show ${formatNumber(n)} more`,
@@ -72,13 +81,13 @@ export const SYSTEM_PAGE_COPY = {
   usesParts: (parts: number) => `Uses ${plural(parts, "part")}`,
   usedByNone: "No user found",
   usesNone: "Uses nothing found",
-  neighbourCount: (parts: number, links: number) => (parts > 1 ? `${plural(parts, "part")}, ${plural(links, "link")}` : plural(links, "link")),
-  neighbourNote: "Links are calls, messages and shared tables found in code.",
+  neighbourCount: (parts: number, links: number) => (parts > 1 ? `${plural(parts, "part")}, ${plural(links, "connection")}` : plural(links, "connection")),
+  neighbourNote: "Connections are calls, messages and shared tables that were found.",
   systemSize: (parts: number, repos: number) => `${plural(parts, "part")} in ${plural(repos, "repository", "repositories")}`,
   inRepo: (repo: string) => `in ${repo}`,
-  serves: (n: number) => `serves ${plural(n, "contract")}`,
+  provided: (type: string, n: number) => plural(n, ...(PROVIDED[type] ?? ["other contract", "other contracts"])),
 
-  notFound: (names: string) => `No link found yet for ${names}. This is a gap in what was read, not proof that nothing calls it.`,
+  notFound: (names: string) => `No connection found yet for ${names}. This is a gap in what was read, not proof that nothing calls it.`,
   packagesOnly: (names: string) => `Linked only as packages: ${names}.`,
   gone: (id: string) => `${id} is not on this map any more.`,
   exact: "Matched",
@@ -110,7 +119,7 @@ export const SYSTEM_PAGE_COPY = {
 
   impactLoading: "Checking what depends on it",
   impactFailed: "Could not check what depends on it.",
-  impactUnknown: "Cannot tell. No link was found to or from this part, so what depends on it was not seen.",
+  impactUnknown: "Cannot tell. No connection was found to or from this part, so what depends on it was not seen.",
   impactNone: "Nothing found that depends on it. A caller that was not read would not show here.",
   impactCount: (n: number) => `Can affect ${plural(n, "part")}.`,
   impactListed: (n: number) => `The list holds the ${formatNumber(n)} most affected.`,
@@ -119,7 +128,7 @@ export const SYSTEM_PAGE_COPY = {
 
   evidenceLoading: "Loading the evidence",
   evidenceFailed: "Could not load the evidence.",
-  evidenceNone: "No stored evidence for this link.",
+  evidenceNone: "No stored evidence for this connection.",
   evidenceMore: (shown: number, total: number) => `Showing ${formatNumber(shown)} of ${formatNumber(total)}.`,
   showPart: (name: string) => `Show ${name}`,
 
