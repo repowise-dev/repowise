@@ -92,13 +92,14 @@ REGISTRATIONS = GraphPass(
 )
 
 # Go has no ``implements`` keyword: a concrete type is connected to the
-# interfaces its method set satisfies.
+# interfaces its method set satisfies. Read off every file's methods, so a
+# refreshing patch derives them all again.
 GO_INTERFACES = GraphPass(
     "go_interfaces",
     lambda builder, run: builder._resolve_go_interface_satisfaction(progress=run.progress),
     edge_types=frozenset({"method_implements"}),
     patch=Reach.NOTHING,
-    refresh=Reach.NOTHING,
+    refresh=Reach.EVERYTHING,
 )
 
 # Reads only the graph, after heritage. A seeded edge cannot tell whether a

@@ -257,6 +257,45 @@ def test_a_body_edit_that_retypes_a_field_reaches_its_chained_callers(
     _assert_equals_full(tree, patched, tmp_path)
 
 
+_GO_VARIANTS = {
+    "go.mod": "module example.com/x\n\ngo 1.21\n",
+    "ping_linux.go": "package x\n\nfunc Ping() {}\n",
+    "ping.go": "//go:build windows\n\npackage x\n\nfunc Ping() {}\n",
+    "table_linux.go": "package x\n\nfunc Table() {\n\tPing()\n}\n",
+    "other.go": "package x\n\nfunc Other() {}\n",
+}
+_GO_METHODS = {
+    "go.mod": "module example.com/x\n\ngo 1.21\n",
+    "store.go": "package x\n\ntype Store interface {\n\tGet() int\n\tPut(n int)\n}\n\ntype Disk struct{}\n",
+    "get.go": "//go:build linux\n\npackage x\n\nfunc (d *Disk) Get() int { return 1 }\n",
+    "put.go": "//go:build windows\n\npackage x\n\nfunc (d *Disk) Put(n int) {}\n",
+    "other.go": "package x\n\nfunc Other() {}\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("files", "path", "tag", "gained"),
+    [
+        # ``Table`` is built for Linux only, so it can now reach either ``Ping``.
+        pytest.param(_GO_VARIANTS, "ping.go", "!darwin", ("table_linux.go::Table", "ping.go::Ping"), id="call"),
+        # One build now holds both methods, so a call to ``Store.Put`` can run ``Disk.Put``.
+        pytest.param(_GO_METHODS, "put.go", "linux", ("store.go::Store::Put", "put.go::Disk::Put"), id="interface"),
+    ],
+)
+def test_a_changed_go_build_constraint_reaches_the_files_it_joins(
+    tmp_path: Path, files: dict[str, str], path: str, tag: str, gained: tuple[str, str]
+) -> None:
+    tree, seed = _index(tmp_path, files)
+    (tree / path).write_text(files[path].replace("windows", tag))
+
+    patched = _patch(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert gained not in {(u, v) for u, v, _ in seed["edges"]}
+    assert patched.graph().has_edge(*gained)
+    _assert_equals_full(tree, patched, tmp_path)
+
+
 def test_a_missing_field_record_falls_back(tmp_path: Path) -> None:
     tree = tmp_path / "repo"
     _write(tree, _FIELDS_PY)

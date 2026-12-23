@@ -65,12 +65,13 @@ def changed_field_names(
     (``None``), and so does a Go named container type whose container changed
     (``type methodTrees []methodTree``): a range over it reads the declaration
     through fields, parameters and return types no name of the edit spells.
-    Added and removed files count every field they declare. A
+    Added and removed files count every field they declare. A Go file whose build
+    constraint changed counts every name it declares. A
     C/C++ file's other source-read facts are compared the same way
     (:mod:`repowise.core.ingestion.cpp_cross_file_facts`), adding the names
     that reach a fact that changed.
     """
-    from .resolution_cache import GO_CONTAINER_FIELD, field_types
+    from .resolution_cache import GO_BUILD_CONSTRAINT, GO_CONTAINER_FIELD, field_types
     from .surface import is_inert
 
     names: set[str] = set()
@@ -83,17 +84,27 @@ def changed_field_names(
         after = field_types(parsed, source_map.get(path)) if parsed is not None else {}
         if before is None or after is None:
             return None
-        for class_id in set(before) | set(after):
-            old, new = before.get(class_id, {}), after.get(class_id, {})
-            changed = {f for f in set(old) | set(new) if old.get(f, 0) != new.get(f, 0)}
-            if GO_CONTAINER_FIELD in changed:
-                return None
-            names |= changed
+        changed = _changed_fields(before, after)
+        if GO_CONTAINER_FIELD in changed:
+            return None
+        if GO_BUILD_CONSTRAINT in changed:
+            changed.remove(GO_BUILD_CONSTRAINT)
+            changed.update(sym.name for sym in (parsed.symbols if parsed is not None else ()))
+        names |= changed
         fact_names = _changed_fact_names(path, parsed, entry, source_map)
         if fact_names is None:
             return None
         names |= fact_names
     return names
+
+
+def _changed_fields(before: dict[str, dict], after: dict[str, dict]) -> set[str]:
+    """The fields some class of the file gained, lost or declares with another type."""
+    changed: set[str] = set()
+    for class_id in set(before) | set(after):
+        old, new = before.get(class_id, {}), after.get(class_id, {})
+        changed |= {f for f in set(old) | set(new) if old.get(f, 0) != new.get(f, 0)}
+    return changed
 
 
 def _changed_fact_names(
