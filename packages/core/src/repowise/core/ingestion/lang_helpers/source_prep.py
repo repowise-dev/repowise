@@ -300,7 +300,8 @@ _CPP_CTOR_INIT_RE = re.compile(rb"\s*(?:noexcept\b\s*(?:\([^()]*\))?\s*)?:(?!:)"
 # and an out-of-line ``JPH_INLINE Vec3 Quat::f()`` lands in class ``Vec3``.
 # Group 1 or 2 is the macro run. After ``static`` or ``inline`` a macro may take
 # arguments and end its line, as no statement starts so
-# (``static inline PRINTF_LIKE(1)\nconst char *f(``). What follows must be a whole typed declarator: a
+# (``static inline PRINTF_LIKE(1)\nconst char *f(``). What follows must be a
+# whole typed declarator: a
 # type with a lowercase letter (or a one-letter template parameter), then the
 # function's name and ``(``; or ``explicit`` and a constructor's name. So a
 # macro that is itself the type keeps its place: ``UINT32 Size()``,

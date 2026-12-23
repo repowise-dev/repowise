@@ -589,13 +589,7 @@ def _call_from_match(
         argument_count=argument_count,
         receiver_call=receiver_call,
         start_byte=target_nodes[0].start_byte,
-        argument_types=(
-            _argument_literal_types(arguments, src, language)
-            if arguments
-            else ()
-            if language == "cpp" and _cpp_explicit_template_call(site_node)
-            else None
-        ),
+        argument_types=_written_types(language, site_node, arguments, src),
         argument_names=_argument_names(arguments, src, language) if arguments else None,
         scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
         namespace=tcl_namespace,
@@ -646,6 +640,15 @@ def _split_tcl_command(name: str) -> tuple[str, str | None]:
         return name, None
     qualifier, _, leaf = name.rpartition("::")
     return leaf, qualifier or "::"
+
+
+def _written_types(
+    language: str, site_node: Node, arguments: list[Node], src: str
+) -> tuple[str | None, ...] | None:
+    """The types the arguments show; empty for a C++ call written with template arguments."""
+    if arguments:
+        return _argument_literal_types(arguments, src, language)
+    return () if language == "cpp" and _cpp_explicit_template_call(site_node) else None
 
 
 def _call_arguments(

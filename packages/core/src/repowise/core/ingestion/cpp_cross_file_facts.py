@@ -77,9 +77,7 @@ def _macro_facts(text: str, lines: list[str], parsed: Any) -> set[tuple[str, str
             continue
         if macro_calls_itself(lines, sym):
             facts.add((sym.name, "calls itself"))
-        if sym.name in library and defined_under_condition(
-            text.encode(), sym.start_line, sym.name
-        ):
+        if sym.name in library and defined_under_condition(text.encode(), sym.start_line, sym.name):
             facts.add((sym.name, "conditional"))
     return facts
 
