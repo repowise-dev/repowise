@@ -323,22 +323,24 @@ class Caller(Evaluator):
                 if fits:
                     best = self.chooser.best(fits, args, self.path)
                     return True, self._settled(best, site, args, env, wanted)
-                for t in scope.targets:
-                    if not t.member.library and not t.extends:
-                        misfits[t.symbol] = t
-                        near += [t] * (self.chooser.placed(t, args) is not None)
+                own = [t for t in scope.targets if not (t.member.library or t.extends)]
+                misfits.update((t.symbol, t) for t in own)
+                near += self.chooser.countable(own, args)
             unread = unread or any(value.type is None for value in scope.values)
             done, given = self._run_other(scope, site, args, env, wanted)
             if done:
                 return True, given
-            refused += [v for v in scope.values if self.index.function_type(v.type) is not None]
+            refused += filter(self._is_called, scope.values)
         if unread:
             return self.invoked(None, site, args, env)
         if strict or not (misfits or refused):
             return False, None
-        if refused and not misfits:
-            return self.invoked(refused[0].type, site, args, env, wanted, refused[0].symbol)
-        return True, self._misfit(misfits, [] if refused else near, site, args)
+        if misfits:
+            return True, self._misfit(misfits, [] if refused else near, site, args)
+        return self.invoked(refused[0].type, site, args, env, wanted, refused[0].symbol)
+
+    def _is_called(self, value: Held) -> bool:
+        return self.index.function_type(value.type) is not None
 
     def _run_other(
         self, scope: Scoped, site: int | None, args: list[Given], env: Env, wanted: Type

@@ -532,20 +532,14 @@ class KotlinReader(Caller):
         """``Foo::bar``, answered with the function it names."""
         _, held, name, site = expr
         if held is None:
-            found, local = env.find(name)
-            if found and isinstance(local, Group):
-                return self._ref_to([(h, None) for h in local.hits], None, site, wanted)
-            return self._ref_to(self._first_targets(self.free(name, env)), None, site, wanted)
+            return self._ref_to(self._free_targets(name, env), None, site, wanted)
         on = self.read(held, env)
         t = on.type if isinstance(on, TypeName) else self.type_of(on)
         if t is None or t[0] == "x":
             self.answer(site, OUTSIDE if t is not None else Answer(unknown="receiver"))
             return None
-        if isinstance(on, TypeName):
-            inside = self.statics(t, name)[1]
-            made = self._first_targets(s for i in inside for s in self.constructed(i, env))
-            if made:
-                return self._ref_to(made, None, site, wanted)
+        if isinstance(on, TypeName) and (made := self._made_inside(t, name, env)):
+            return self._ref_to(made, None, site, wanted)
         #: What it is called on where that is its first parameter.
         first = t if isinstance(on, TypeName) and self.instance(on) != t else None
         for hit in self.index.members(t, name).hits:
@@ -553,6 +547,18 @@ class KotlinReader(Caller):
                 self._answer_members(site, (hit.member,))
                 return ("f", (first,) if first is not None else (), self.held(hit), False, None)
         return self._ref_to(self._first_targets(self.on(t, name, env)), first, site, wanted)
+
+    def _free_targets(self, name: str, env: Env) -> list[Any]:
+        """What ``::name`` may stand for."""
+        found, local = env.find(name)
+        if found and isinstance(local, Group):
+            return [(hit, None) for hit in local.hits]
+        return self._first_targets(self.free(name, env))
+
+    def _made_inside(self, t: Type, name: str, env: Env) -> list[Any]:
+        """The constructors of the type *name* inside *t*."""
+        inside = self.statics(t, name)[1]
+        return self._first_targets(s for info in inside for s in self.constructed(info, env))
 
     @staticmethod
     def _first_targets(scopes: Iterable[Scoped]) -> list[Any]:

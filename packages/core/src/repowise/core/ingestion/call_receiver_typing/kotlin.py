@@ -13,7 +13,6 @@ from ..type_engine.facts import REST, Header, Member, Param
 from ..type_engine.languages.kotlin.frontend import kotlin_engine
 from ..type_engine.neighbours import neighbour_header
 
-
 #: The rank in its module of a source set that a file may see, but nothing read says so.
 _UNREAD_SET = 30
 #: More than any rank in one module.

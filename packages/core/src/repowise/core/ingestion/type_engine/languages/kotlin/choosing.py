@@ -114,6 +114,10 @@ class Chooser:
 
     # -- Does it take the arguments ----------------------------------------
 
+    def countable(self, targets: Sequence[Target], args: Sequence[Given]) -> list[Target]:
+        """Those of *targets* that take this many arguments, by these names."""
+        return [t for t in targets if self.placed(t, args) is not None]
+
     def placed(self, target: Target, args: Sequence[Given]) -> list[int] | None:
         """The parameter of *target* each argument goes to, None where they do not fit."""
         member = target.member
