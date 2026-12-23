@@ -61,7 +61,8 @@ def _parse_language(parser: ASTParser, language: str) -> dict:
                 assert mention.pop("header_of") is None
         # What the type engine reads has its own tests.
         packed = row.pop("flow")
-        assert (packed is not None) == (info.language in ("csharp", "php", "python", "rust"))
+        engines = ("csharp", "kotlin", "php", "python", "rust")
+        assert (packed is not None) == (info.language in engines)
         out[rel] = _plain(row)
     return out
 

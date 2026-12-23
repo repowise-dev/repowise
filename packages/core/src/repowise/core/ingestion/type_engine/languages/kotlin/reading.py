@@ -625,6 +625,8 @@ class KotlinReader(Caller):
         t = self.index.instance(info)
         if name is not None:
             env.names[name] = TypeName(t)
+            if not info.params:
+                env.at = replace(env.at, params={**env.at.params, name: t})
         assert t is not None
         receivers = (t, ("o", *t[1:]), *env.at.receivers)
         read = []

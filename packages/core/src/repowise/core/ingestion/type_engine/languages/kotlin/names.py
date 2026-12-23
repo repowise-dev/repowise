@@ -61,7 +61,7 @@ class Names:
         self._rank = rank
         self._library_names: dict[str, list[Any]] | None = None
         self._spaces: frozenset[str] | None = None
-        self._local: dict[str, dict[str, TypeInfo]] = {}
+        self._local: dict[str, dict[str, list[TypeInfo]]] = {}
 
     # -- What a package holds ----------------------------------------------
 
@@ -289,9 +289,9 @@ class Names:
         if owner is not None:
             index.log.ask(("type", name))
         while owner is not None:
-            if owner.name == name and owner.kind != "package":
+            if owner.name.partition("<")[0] == name and owner.kind != "package":
                 return owner
-            found = nested(owner, name) or self._local_types(owner, name)
+            found = nested(owner, name) or self._local_types(owner, name, at.line)
             if found:
                 return found[0]
             if owner.kind != "package" and any(f.decl.bases for f in owner.fragments):
@@ -301,15 +301,18 @@ class Names:
             owner = owner.outer
         return None
 
-    def _local_types(self, owner: TypeInfo, name: str) -> list[TypeInfo]:
-        """The classes that bodies of *owner* declare as *name*."""
+    def _local_types(self, owner: TypeInfo, name: str, line: int) -> list[TypeInfo]:
+        """The class that a body of *owner* declares as *name*. Of several the nearest one
+        before *line*, where the local class that asks starts."""
         held = self._local.get(owner.key)
         if held is None:
             held = self._local[owner.key] = {}
             for (inside, _), info in owner.nested.items():
                 if "local" in info.mods and not inside.startswith("<"):
-                    held[inside.partition("<")[0]] = info
-        return [held[name]] if name in held else []
+                    held.setdefault(inside.partition("<")[0], []).append(info)
+        same = held.get(name, [])
+        before = [info for info in same if info.fragments[0][1] <= line]
+        return before[-1:] or same[:1]
 
     def expanded(self, info: TypeInfo, targs: tuple[Type, ...], index: Index) -> Type:
         """An instance of *info*, or of what the ``typealias`` *info* stands for."""

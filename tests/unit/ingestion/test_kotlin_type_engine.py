@@ -429,3 +429,14 @@ def test_this_in_a_lambda_with_a_receiver_is_that_receiver() -> None:
 def test_the_defaults_of_a_local_function_are_read() -> None:
     text = "fun one() = 1\nfun f() {\n    fun local(p: Int = «1»one()) {}\n    local()\n}\n"
     assert _one(text) == {"1": "one"}
+
+
+def test_a_written_type_means_the_local_class_of_its_own_function() -> None:
+    text = "open class A {\n    fun go() {}\n}\nopen class B {\n    fun go() {}\n}\nclass T {\n"
+    for number, (name, base) in enumerate((("one", "A"), ("two", "B")), 1):
+        text += (
+            f"    fun {name}() {{\n        class Item : {base}() {{\n"
+            f"            fun me(o: Item) {{\n                o.«{number}»go()\n            }}\n"
+            f"        }}\n        val i: Item = Item()\n        i.«{number + 2}»go()\n    }}\n"
+        )
+    assert _one(text + "}\n") == {"1": "A.go", "2": "B.go", "3": "A.go", "4": "B.go"}
