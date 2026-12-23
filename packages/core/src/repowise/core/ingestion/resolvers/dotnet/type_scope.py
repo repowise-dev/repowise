@@ -15,7 +15,7 @@ an outer declaration imports.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -89,15 +89,19 @@ class _Offer(NamedTuple):
     """What the usings of one declaration offer for a name."""
 
     #: The repo's types of the name in an imported namespace.
-    imported: list[RepoType]
+    imported: tuple[RepoType, ...]
     #: Whether the framework surely has one too.
     clash: bool
     #: The namespaces outside the repo that have the name, and how sure that is.
-    holding: Sequence[tuple[str, str]]
+    holding: tuple[tuple[str, str], ...]
     #: Whether a type imported by ``using static`` has a nested one.
     nested: bool
     #: Whether an imported namespace is one nobody read.
     unknown: bool
+
+
+#: For a name none of the usings has, as most are, by whether one of them is unread.
+_NOTHING = {unread: _Offer((), False, (), False, unread) for unread in (False, True)}
 
 
 class AliasName(NamedTuple):
@@ -161,7 +165,8 @@ class FileScope:
         #: Namespaces known to be outside the repo, whose types need not be.
         self._external = imported | project.packages
         self._external_prefixes = with_enclosing(self._external)
-        self._levels: dict[int, tuple[tuple[tuple[str, ...], Usings], ...]] = {}
+        #: By the declarations around a line.
+        self._levels: dict[tuple[int, ...], tuple[tuple[tuple[str, ...], Usings], ...]] = {}
         #: What the usings of each declaration (by id, all held above) offer for a name.
         self._offered: dict[tuple[int, str], _Offer] = {}
 
@@ -276,13 +281,12 @@ class FileScope:
 
     def _levels_at(self, line: int) -> tuple[tuple[tuple[str, ...], Usings], ...]:
         """``(namespaces, usings)`` per enclosing declaration, innermost first; the file last."""
-        found = self._levels.get(line)
+        inside = tuple([i for i, b in enumerate(self._blocks) if b.start <= line <= b.end])
+        found = self._levels.get(inside)
         if found is None:
             levels: list[tuple[tuple[str, ...], Usings]] = [(("",), self._root)]
             around = ""
-            for block in self._blocks:
-                if not block.start <= line <= block.end:
-                    continue
+            for block in map(self._blocks.__getitem__, inside):
                 chain, name = [], block.name.rpartition(".")[0]
                 while name and name != around:
                     chain.append(name)
@@ -291,7 +295,7 @@ class FileScope:
                 levels.append((tuple(chain), Usings()))
                 levels.append(((block.name,), block.usings))
                 around = block.name
-            found = self._levels[line] = tuple(reversed(levels))
+            found = self._levels[inside] = tuple(reversed(levels))
         return found
 
     def _member_type(
@@ -348,12 +352,16 @@ class FileScope:
         return self._nested(namespace, head, "namespace", parts), True
 
     def _offer(self, usings: Usings, head: str, declared: tuple[RepoType, ...]) -> _Offer:
-        imported = [t for t in declared if _imports(usings, t)]
+        imported = tuple([t for t in declared if _imports(usings, t)])
         held = [
             (ns, self._catalog.holds(ns, head, self._frames))
             for ns in dict.fromkeys(usings.namespaces)
         ]
-        holding = [(ns, how) for ns, how in held if how is not None]
+        holding = tuple([(ns, how) for ns, how in held if how is not None])
+        nested = any(self._catalog.nested_in(t, head) for t in usings.statics)
+        unknown = any(map(self._is_unknown, usings.namespaces))
+        if not (imported or holding or nested):
+            return _NOTHING[unknown]
         # C# refuses a name that two imported namespaces declare. A repo type in the
         # framework's own namespace (a polyfill) goes before the framework's.
         own = {t.namespace for t in imported}
@@ -361,8 +369,8 @@ class FileScope:
             imported,
             any(how == "certain" and ns not in own for ns, how in holding),
             holding,
-            any(self._catalog.nested_in(t, head) for t in usings.statics),
-            any(map(self._is_unknown, usings.namespaces)),
+            nested,
+            unknown,
         )
 
     def _is_held(self, usings: Usings, name: str) -> bool:

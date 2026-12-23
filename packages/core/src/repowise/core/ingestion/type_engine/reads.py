@@ -67,3 +67,16 @@ class ReadLog:
                     seen.add(reader)
                     pending.append(reader)
         return files
+
+
+class NoLog(ReadLog):
+    """For a build that nobody asks what it read: the log is a tenth of its memory."""
+
+    def ask(self, key: Key) -> None:
+        pass
+
+    def enter(self, reader: Reader) -> None:
+        pass
+
+    def leave(self) -> None:
+        pass

@@ -4,8 +4,10 @@ from datetime import datetime
 from pathlib import Path
 
 import networkx as nx
+import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
+from repowise.core.ingestion.dynamic_hints import python_path_loads
 from repowise.core.ingestion.dynamic_hints.python_imports import PythonDynamicHints
 from repowise.core.ingestion.dynamic_hints.python_path_loads import (
     loaded_files,
@@ -830,3 +832,37 @@ def test_class_body_open_binding_does_not_block_call_in_method() -> None:
         '        return open(Path(__file__).parent / "a.txt")\n'
     )
     assert _loaded("pkg/m.py", source, {"pkg/a.txt"}) == ["pkg/a.txt"]
+
+
+@pytest.mark.parametrize(
+    ("source", "parsed"),
+    [
+        ("from importlib.resources import files\nx = files('p').joinpath('a').read_text()\n", True),
+        ("import importlib_resources as r\nx = open (r.files('p') / 'a')\n", True),
+        ("here = __file__\nx = open(here)\n", True),
+        ("here = __file__\n", False),
+        ("rows = list_files(root)\nx = open(rows[0])\n", False),
+        ("x = open('a.txt')\n", False),
+    ],
+)
+def test_only_a_file_that_names_a_place_and_a_read_is_parsed(
+    source: str, parsed: bool, monkeypatch
+) -> None:
+    seen: list[bytes] = []
+    real = python_path_loads.parse_python
+    monkeypatch.setattr(
+        python_path_loads, "parse_python", lambda blob: seen.append(blob) or real(blob)
+    )
+    _candidates("pkg/m.py", source)
+    assert bool(seen) is parsed
+
+
+def test_a_test_file_is_never_parsed_for_its_loads(tmp_path: Path, monkeypatch) -> None:
+    def _boom(_blob: bytes):
+        raise AssertionError("only production files can make these edges")
+
+    monkeypatch.setattr(python_path_loads, "parse_python", _boom)
+    assert (
+        _edges(tmp_path, {"tests/test_debug.py": _DEBUG, "tests/templates/scripts.js": _JS})
+        == set()
+    )
