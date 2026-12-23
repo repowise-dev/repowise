@@ -664,11 +664,20 @@ class DeadCodeAnalyzer:
             return findings
 
         reasons = dict(self._unindexed_source_files)
+
+        def _fmt_names(paths: list[str]) -> str:
+            names = ", ".join(paths[:3])
+            if len(paths) > 3:
+                names += f" (+{len(paths) - 3} more)"
+            return names
+
         # Sorted so the same skipped set always yields the same evidence text.
-        skipped = sorted(path for path, _ in self._unindexed_source_files)
-        skipped_names = ", ".join(skipped[:3])
-        if len(self._unindexed_source_files) > 3:
-            skipped_names += f" (+{len(self._unindexed_source_files) - 3} more)"
+        actually_skipped = sorted(
+            path for path, reason in self._unindexed_source_files if reason != "unparsed_doc"
+        )
+        unparsed_docs = sorted(
+            path for path, reason in self._unindexed_source_files if reason == "unparsed_doc"
+        )
 
         for finding in findings:
             # Match symbols, never broad path stems such as "index" or "app".
@@ -691,14 +700,20 @@ class DeadCodeAnalyzer:
             if importer_path:
                 finding.confidence = min(finding.confidence, IMPORTED_BY_UNREAD_FILE_CONFIDENCE)
                 finding.safe_to_delete = False
-                if all(reason == "unparsed_doc" for _, reason in self._unindexed_source_files):
+                if actually_skipped and unparsed_docs:
                     finding.evidence.append(
-                        f"A file whose references are not parsed ({skipped_names}) imports "
+                        f"A file that was not indexed ({_fmt_names(actually_skipped)}) or whose "
+                        f"references are not parsed ({_fmt_names(unparsed_docs)}) imports "
                         f"'{importer_path}', so its uses could not be checked"
+                    )
+                elif unparsed_docs:
+                    finding.evidence.append(
+                        f"A file whose references are not parsed ({_fmt_names(unparsed_docs)}) "
+                        f"imports '{importer_path}', so its uses could not be checked"
                     )
                 else:
                     finding.evidence.append(
-                        f"A file that was not indexed ({skipped_names}) imports "
+                        f"A file that was not indexed ({_fmt_names(actually_skipped)}) imports "
                         f"'{importer_path}', so its uses could not be checked"
                     )
                 continue

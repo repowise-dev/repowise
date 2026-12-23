@@ -243,3 +243,24 @@ class TestIndexedRstDeadCodeEvidence:
         assert unreferenced.evidence == []
         assert internal.safe_to_delete is True
         assert internal.evidence == []
+
+    def test_mixed_skips_label_rst_and_unindexed_files_separately(self, tmp_path: Path) -> None:
+        (tmp_path / "index.tsx").write_text(
+            'import "@/registry/blocks/login/page"\n', encoding="utf-8"
+        )
+        (tmp_path / "guide.rst").write_text("Guide\n=====\n", encoding="utf-8")
+        finding = _finding(
+            symbol_name=None,
+            file_path="registry/blocks/login/page.tsx",
+            kind=DeadCodeKind.UNREACHABLE_FILE,
+        )
+        _analyzer(
+            tmp_path,
+            [("index.tsx", "generated"), ("guide.rst", "unparsed_doc")],
+        )._clamp_for_unindexed_importers([finding])
+
+        assert finding.safe_to_delete is False
+        assert any(
+            "not indexed (index.tsx)" in e and "whose references are not parsed (guide.rst)" in e
+            for e in finding.evidence
+        )

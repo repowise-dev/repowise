@@ -188,6 +188,14 @@ class TraversalStats:
     """
     unknown_language_files_truncated: bool = False
     """True once the cap above dropped a name, so a reader can say "at least"."""
+    unparsed_doc_files: list[SkippedSourceFile] = field(default_factory=list)
+    """Indexed passthrough docs (``.rst``) kept for the dead-code clamp.
+
+    Separate from ``unknown_language_files`` so a documentation-heavy repo
+    never crowds out genuinely skipped unknown-language files from the cap.
+    """
+    unparsed_doc_files_truncated: bool = False
+    """True once the cap above dropped an unparsed doc path."""
     unindexed_submodules: list[dict[str, str]] = field(default_factory=list)
     """``{"path", "url"}`` of each ``.gitmodules`` entry this walk skipped.
 
@@ -224,7 +232,11 @@ class TraversalStats:
             *(
                 (s.path, s.reason)
                 for s in sorted(
-                    (*self.skipped_source_files, *self.unknown_language_files),
+                    (
+                        *self.skipped_source_files,
+                        *self.unknown_language_files,
+                        *self.unparsed_doc_files,
+                    ),
                     key=lambda s: s.path,
                 )
             ),
@@ -1079,17 +1091,6 @@ class FileTraverser:
                 self._count("skipped_binary")
                 return None
         if language not in (None, "unknown"):
-            # Indexed passthrough RST files are not parsed for symbol references,
-            # so keep passing them to dead-code analysis without counting them as
-            # skipped unknown-language files.
-            if language == "rst":
-                with self._count_lock:
-                    if not self._record_skipped_source(
-                        self.stats.unknown_language_files,
-                        _MAX_UNKNOWN_LANGUAGE_PATHS,
-                        SkippedSourceFile(rel_str, size_bytes // 1024, "unparsed_doc"),
-                    ):
-                        self.stats.unknown_language_files_truncated = True
             return language
         language = shebang_language or _detect_by_shebang(abs_path)
         if language == "unknown" and abs_path.suffix.lower() not in self._keep_unparsed:
@@ -1148,6 +1149,17 @@ class FileTraverser:
         language = self._resolve_language(abs_path, rel_str, size_bytes)
         if language is None or self._skip_generated(abs_path, rel_str, language):
             return None
+        if language == "rst":
+            # Indexed passthrough RST files are not parsed for symbol references,
+            # so keep passing them to dead-code analysis in their own capped list
+            # without crowding out truly skipped unknown-language files.
+            with self._count_lock:
+                if not self._record_skipped_source(
+                    self.stats.unparsed_doc_files,
+                    _MAX_UNKNOWN_LANGUAGE_PATHS,
+                    SkippedSourceFile(rel_str, size_bytes // 1024, "unparsed_doc"),
+                ):
+                    self.stats.unparsed_doc_files_truncated = True
         extractor_name, extractor_version = _extractor_identity(abs_path, language)
 
         manifest_entry = (
