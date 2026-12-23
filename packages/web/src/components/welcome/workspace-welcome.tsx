@@ -193,19 +193,23 @@ export function WorkspaceWelcomeDialog({
 }
 
 /** The members' setup while the dialog is open; while `watching` (step 2),
- *  it checks for the first call until one lands on any member. Only the calls
- *  are asked for again: the full setup reads every member's index. */
+ *  it checks for the first call until one lands on any member. The full setup
+ *  reads every member's index, so it is asked again only while a member has no
+ *  row to show, which may since have become readable. */
 function useWorkspaceFirstCall(open: boolean, watching: boolean) {
   const [polling, setPolling] = useState(false);
+  const [missing, setMissing] = useState(false);
   const { data: loaded } = useSWR(open ? ["workspace-setup", "welcome"] : null, () => getWorkspaceSetup(), {
     revalidateOnFocus: false,
     shouldRetryOnError: false,
+    refreshInterval: polling && missing ? FIRST_CALL_POLL_MS : 0,
   });
-  const { data: calls } = useSWR(open ? ["workspace-first-calls", "welcome"] : null, getWorkspaceFirstCalls, {
-    revalidateOnFocus: false,
-    shouldRetryOnError: false,
-    refreshInterval: polling ? FIRST_CALL_POLL_MS : 0,
-  });
+  // A failed answer reads as "no call yet": SWR stops an interval on an error.
+  const { data: calls } = useSWR(
+    open ? ["workspace-first-calls", "welcome"] : null,
+    () => getWorkspaceFirstCalls().catch((): Record<string, string> => ({})),
+    { revalidateOnFocus: false, dedupingInterval: 0, refreshInterval: polling ? FIRST_CALL_POLL_MS : 0 },
+  );
   const setup = useMemo(
     () =>
       loaded && calls
@@ -216,6 +220,7 @@ function useWorkspaceFirstCall(open: boolean, watching: boolean) {
   const firstCall = firstWorkspaceCall(setup);
   useEffect(() => {
     setPolling(watching && Boolean(setup) && !firstCall);
+    setMissing(Boolean(setup?.repos.some((r) => r.status !== "available")));
   }, [watching, setup, firstCall]);
   return { setup: setup ?? null, firstCall };
 }

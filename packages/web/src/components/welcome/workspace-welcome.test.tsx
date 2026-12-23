@@ -201,6 +201,56 @@ describe("WorkspaceWelcomeDialog", () => {
     }
   });
 
+  it("shows a member that becomes readable during the wait", async () => {
+    vi.useFakeTimers();
+    try {
+      const setup = (status: "available" | "unavailable") => ({
+        repos: [{ ...member("payments-api", null), status }],
+        essentials_done: 0,
+        open: 0,
+      });
+      mocks.getWorkspaceSetup.mockResolvedValue(setup("unavailable"));
+      wrap(<WorkspaceWelcomeDialog open onOpenChange={vi.fn()} facts={FACTS} />);
+      fireEvent.click(screen.getByRole("button", { name: "Next: your agent" }));
+      const wait = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      await wait(10);
+      mocks.getWorkspaceSetup.mockResolvedValue(setup("available"));
+      mocks.getWorkspaceFirstCalls.mockResolvedValue({ "payments-api": "2026-11-20T10:00:00Z" });
+      await wait(FIRST_CALL_POLL_MS + 50);
+      expect(screen.getByText(/^First call /)).toBeTruthy();
+      expect(mocks.getWorkspaceSetup).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps asking after a failed answer, at its own pace under the app's request sharing", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getWorkspaceFirstCalls.mockRejectedValueOnce(new Error("busy"));
+      render(
+        <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 60_000 }}>
+          <WorkspaceWelcomeDialog open onOpenChange={vi.fn()} facts={FACTS} />
+        </SWRConfig>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Next: your agent" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(screen.getByText("Waiting for its first call")).toBeTruthy();
+      mocks.getWorkspaceFirstCalls.mockResolvedValue({ "payments-api": "2026-11-20T10:00:00Z" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(FIRST_CALL_POLL_MS + 50);
+      });
+      expect(screen.getByText(/^First call /)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("finds the first call across members", () => {
     expect(firstWorkspaceCall(null)).toBeNull();
     expect(
