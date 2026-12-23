@@ -3386,7 +3386,7 @@
   },
   "systemMap": {
     "title": "系统地图",
-    "description": "服务及它们之间的带类型关系，每次工作区更新都会从代码与 git 历史重建。",
+    "description": "此工作区中的调用关系，每次更新时从代码读取。",
     "count": "{estate}，{links, plural, =0 {尚未找到连接} other {之间有 # 条连接}}。",
     "estate": "{repos, plural, other {# 个仓库}}中的{parts, plural, other { # 个部件}}",
     "empty": "此工作区中尚未找到服务",

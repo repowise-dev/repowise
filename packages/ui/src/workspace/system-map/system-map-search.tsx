@@ -113,7 +113,10 @@ function SearchResults({ id, optionId, search, copy, name }: SearchResultsProps)
                 className={`flex cursor-pointer flex-col rounded px-2 py-1 ${i === search.active ? "bg-[var(--color-bg-inset)]" : "hover:bg-[var(--color-bg-inset)]"}`}
               >
                 <span className={`truncate text-[var(--color-text-primary)] ${hit.kind === "route" ? "font-mono text-xs" : "text-[15px]"}`}>{hit.label}</span>
-                <span className="truncate text-xs text-[var(--color-text-secondary)]">{hitDetail(hit, copy, name)}</span>
+                {/* A repository that is one service would say its name twice. */}
+                {hitDetail(hit, copy, name) !== hit.label && (
+                  <span className="truncate text-xs text-[var(--color-text-secondary)]">{hitDetail(hit, copy, name)}</span>
+                )}
               </div>
             ))}
           </div>

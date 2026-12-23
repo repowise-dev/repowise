@@ -3573,7 +3573,7 @@
   },
   "systemMap": {
     "title": "System map",
-    "description": "Services and the typed relationships between them, rebuilt from code and git history on every workspace update.",
+    "description": "What calls what in this workspace, read from its code on every update.",
     "count": "{estate}, {links, plural, =0 {no connections found yet} one {# connection between them} other {# connections between them}}.",
     "estate": "{parts, plural, one {# part} other {# parts}} in {repos, plural, one {# repository} other {# repositories}}",
     "empty": "No services found in this workspace yet",
