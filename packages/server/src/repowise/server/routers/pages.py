@@ -36,6 +36,7 @@ from repowise.server.schemas import (
     PageSummaryResponse,
     PageVersionResponse,
 )
+from repowise.server.services.page_lookup import find_page
 
 logger = structlog.get_logger(__name__)
 
@@ -96,7 +97,7 @@ async def _get_page_or_successor(session: AsyncSession, page_id: str, response: 
     Returns ``None`` when neither the page nor a successor exists — callers
     raise the 404, so a genuine miss can never be turned into a success here.
     """
-    page = await crud.get_page(session, page_id)
+    page = await find_page(session, page_id)
     if page is not None:
         successor = await retired_page_successor(session, page)
         if successor is None:
@@ -125,7 +126,7 @@ async def _get_page_or_successor(session: AsyncSession, page_id: str, response: 
     if successor_id is None:
         return None
 
-    successor = await crud.get_page(session, successor_id)
+    successor = await find_page(session, successor_id)
     if successor is None:
         # The table points at a page this index did not produce. Every inbound
         # link to the retired id is stranded, so say so rather than 404ing mute.
@@ -283,11 +284,14 @@ async def get_page_versions_by_query(
     session: AsyncSession = Depends(get_db_session),
 ) -> list[PageVersionResponse]:
     """Get version history for a wiki page (page_id as query param)."""
-    if scoped_repo_id(request) is not None:
-        page = await crud.get_page(session, page_id)
-        if page is None or await _outside_scope(request, session, page.repository_id):
-            raise HTTPException(status_code=404, detail="Page not found")
-    versions = await crud.get_page_versions(session, page_id, limit=limit)
+    page = await find_page(session, page_id)
+    if scoped_repo_id(request) is not None and (
+        page is None or await _outside_scope(request, session, page.repository_id)
+    ):
+        raise HTTPException(status_code=404, detail="Page not found")
+    if page is None:
+        return []
+    versions = await crud.get_page_versions(session, page.repository_id, page_id, limit=limit)
     return [PageVersionResponse.from_orm(v) for v in versions]
 
 
@@ -307,7 +311,7 @@ async def update_page_notes(
 ) -> PageResponse:
     """Set or clear the human-curated note pinned above a page's generated
     content. Notes survive regeneration, so this never touches versions."""
-    page = await crud.get_page(session, page_id)
+    page = await find_page(session, page_id)
     if page is None or await _outside_scope(request, session, page.repository_id):
         raise HTTPException(status_code=404, detail="Page not found")
     note = (body.human_notes or "").strip()
@@ -350,7 +354,7 @@ async def regenerate_page_by_query(
     """
     from repowise.server.routers.repos import _accepted, _ensure_no_active_job, _launch_job_task
 
-    page = await crud.get_page(session, page_id)
+    page = await find_page(session, page_id)
     if page is None or await _outside_scope(request, session, page.repository_id):
         raise HTTPException(status_code=404, detail="Page not found")
 

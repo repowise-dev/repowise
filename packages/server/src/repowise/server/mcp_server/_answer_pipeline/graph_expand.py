@@ -149,11 +149,12 @@ def _seed_neighbors(
 
 
 async def _neighbor_pages(
-    session: Any, neighbors: set[str]
+    session: Any, repo_id: str, neighbors: set[str]
 ) -> tuple[list[Any], dict[str, float]]:
     """File-page rows of *neighbors*, and each neighbour's PageRank."""
     page_res = await session.execute(
         select(Page.target_path, Page.summary, Page.page_type).where(
+            Page.repository_id == repo_id,
             Page.target_path.in_(sorted(neighbors)),
             Page.page_type == "file_page",
         )
@@ -162,6 +163,7 @@ async def _neighbor_pages(
 
     pr_res = await session.execute(
         select(GraphNode.node_id, GraphNode.pagerank).where(
+            GraphNode.repository_id == repo_id,
             GraphNode.node_id.in_(sorted(neighbors)),
             GraphNode.node_type == "file",
         )
@@ -235,7 +237,7 @@ async def expand_via_graph(
         neighbors = _seed_neighbors(graph, set(seed_paths), existing, exclude_spec)
         if not neighbors:
             return hits
-        page_rows, pr_by_path = await _neighbor_pages(session, neighbors)
+        page_rows, pr_by_path = await _neighbor_pages(session, repo_id, neighbors)
 
     if not page_rows:
         return hits
