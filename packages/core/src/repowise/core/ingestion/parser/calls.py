@@ -531,7 +531,7 @@ def _call_from_match(
         argument_count=argument_count,
         receiver_call=receiver_call,
         start_byte=target_nodes[0].start_byte,
-        argument_types=_argument_literal_types(arguments, src, language) if arguments else None,
+        argument_types=_written_types(language, site_node, arguments, src),
         argument_names=_argument_names(arguments, src, language) if arguments else None,
         scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
         namespace=tcl_namespace,
@@ -583,6 +583,15 @@ def _split_tcl_command(name: str) -> tuple[str, str | None]:
         return name, None
     qualifier, _, leaf = name.rpartition("::")
     return leaf, qualifier or "::"
+
+
+def _written_types(
+    language: str, site_node: Node, arguments: list[Node], src: str
+) -> tuple[str | None, ...] | None:
+    """The types the arguments show; empty for a C++ call written with template arguments."""
+    if arguments:
+        return _argument_literal_types(arguments, src, language)
+    return () if language == "cpp" and _cpp_explicit_template_call(site_node) else None
 
 
 def _call_arguments(
@@ -743,6 +752,25 @@ def _rust_token_receiver(joint: Node) -> str | None:
     return "::".join(reversed(path)) or None
 
 
+def _cpp_reads_as_comparison(target_node: Node) -> bool:
+    """Is ``f<..>(x)`` written ``a < b > (c)`` or ``a < b && c > (d)``?
+
+    The grammar has no names to tell the two apart. A template's ``<`` follows its name.
+    """
+    named = target_node.parent
+    if named is None or named.type != "template_function":
+        return False
+    arguments = named.child_by_field_name("arguments")
+    if arguments is None or arguments.start_byte != target_node.end_byte:
+        return True
+    return any(
+        child.type == "binary_expression"
+        and (operator := child.child_by_field_name("operator")) is not None
+        and operator.type in ("&&", "||")
+        for child in arguments.named_children
+    )
+
+
 def _call_names(
     capture_dict: dict,
     site_node: Node,
@@ -772,7 +800,11 @@ def _call_names(
         target_name in call_builtins
         and not (language in ("perl", "python") and receiver_nodes)
         and not (language == "rust" and site_node.type != "macro_invocation")
+        # A header may define its own ``assert`` or ``free``; the resolver asks the includes.
+        and not (language in ("c", "cpp") and target_node.parent == site_node)
     ):
+        return None
+    if language == "cpp" and _cpp_reads_as_comparison(target_node):
         return None
     # Elixir: a definition head (`add(a, b)` in `def add(a, b)`) and a module
     # attribute (`@doc "..."`) are both ``call`` nodes; left in, every function
