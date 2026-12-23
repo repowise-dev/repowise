@@ -69,10 +69,10 @@ class _SqlAnalysisMixin(AnalysisIndexStore):
     async def recompute_git_percentiles(self, repository_id: str) -> int:
         return await crud.recompute_git_percentiles(self._session, repository_id)
 
-    async def save_dead_code_findings(
+    async def replace_dead_code_findings(
         self, repository_id: str, findings: list[dict]
     ) -> None:
-        await crud.save_dead_code_findings(self._session, repository_id, findings)
+        await crud.replace_dead_code_findings(self._session, repository_id, findings)
 
     async def get_dead_code_findings(
         self,
