@@ -697,7 +697,7 @@ class RustReader:
     def _put(self, t: Type, fixed: Mapping[Any, Type]) -> Type:
         return self._traits.settled(substitute(t, fixed))
 
-    def _called(self, callee: Any, env: _Env) -> tuple[_Callee | Type, Any]:
+    def _what_runs(self, callee: Any, env: _Env) -> tuple[_Callee | Type, Any]:
         """What a call that is no method call runs, and its site where it has a name."""
         if callee[0] == "name" and not env.find(callee[1])[0]:
             return self._callee(((callee[1], callee[2] or None),), env), callee[3]
@@ -715,7 +715,7 @@ class RustReader:
             return None
         if callee[0] == "member" and callee[4] is not None:
             return self._method_call(callee, args, env, wanted)
-        found, site = self._called(callee, env)
+        found, site = self._what_runs(callee, env)
         if isinstance(found, _Callee):
             if found.picks:
                 self._ran[id(callee)] = found.picks[0].member

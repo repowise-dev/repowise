@@ -415,10 +415,7 @@ class Traits:
         for impl in ways:
             if first is not None and not impl.rivals(first):
                 continue
-            info = self._index.info(impl.trait)
-            if info is None or not any(p is not None and p[2] == name for p in info.params):
-                continue
-            fixed = self._fits(impl, base)
+            fixed = self._fits(impl, base) if self._declares(impl.trait, name) else None
             if fixed is None or not self.match(impl.trait, trait, impl.info.key, fixed):
                 continue
             given = self._associated(impl.trait, None, name) or self._given(impl.info, name)
@@ -428,6 +425,11 @@ class Traits:
                 return None
             known, first = found, first or impl
         return known
+
+    def _declares(self, trait: Type, name: str) -> bool:
+        """Whether *trait* itself has the associated type *name*."""
+        info = self._index.info(trait)
+        return info is not None and any(p is not None and p[2] == name for p in info.params)
 
     def _associated(self, trait: Type, key: str | None, name: str) -> Type:
         info = self._index.info(trait)
