@@ -436,8 +436,8 @@ def _scan_python(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
     Each project the repo ships is read: its ``pyproject.toml`` (PEP 621,
     optional dependencies, Poetry and its groups) and the ``requirements*.txt``
     beside it. Names compare in their PEP 503 spelling. A Poetry path
-    dependency or a uv path source resolves by that path alone, as an npm
-    ``file:`` spec does.
+    dependency, a uv path source or a requirements path install
+    (``-e ../api``) resolves by that path alone, as an npm ``file:`` spec does.
     """
     for rel_dir in index.python_by_repo.get(alias, ()):
         base = repo_path / rel_dir
@@ -449,6 +449,24 @@ def _scan_python(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
         for key, version, manifest in _python_requirements(base, repo_path):
             if key not in pathed:
                 yield _name_dep(index, alias, "pypi", key, version, manifest, "pip_package")
+        for manifest, ref in _requirements_path_refs(base, repo_path):
+            yield _path_dep(index, alias, base, ref, manifest, "pip_path")
+
+
+def _requirements_path_refs(base: Path, repo_path: Path) -> Iterator[tuple[str, str]]:
+    """``(manifest, ref)`` for every local path a requirements file installs."""
+    try:
+        filenames = sorted(f.name for f in base.iterdir() if f.is_file())
+    except OSError:
+        return
+    for filename in filenames:
+        if _is_requirements_manifest(filename):
+            yield from pypi.requirements_path_refs(base / filename, repo_path)
+
+
+def _is_requirements_manifest(filename: str) -> bool:
+    lower = filename.lower()
+    return lower.startswith("requirements") and lower.endswith(".txt")
 
 
 def _cmake_manifests(index: _ManifestIndex, alias: str, root: Path) -> Iterator[Path]:

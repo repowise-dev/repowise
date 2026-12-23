@@ -156,6 +156,37 @@ def _parse_requirements(
     return records
 
 
+_EDITABLE_LINE = re.compile(r"^(?:-e|--editable)[= ]\s*(?P<arg>\S.*)$")
+
+
+def requirements_path_refs(manifest_path: Path, repo_root: Path) -> list[tuple[str, str]]:
+    """``(declared_in, ref)`` for every local path a requirements file installs.
+
+    ``-e ../api``, ``--editable ../api`` and a bare ``../api`` all install a
+    sibling from disk, so the workspace pass can link the two repos by that
+    path alone. Extras (``../api[dev]``) are ignored, and options that merely
+    name a file or an index (``-r``, ``-c``, ``--index-url``), URL and VCS
+    arguments included, install nothing from a local path.
+    """
+    try:
+        text = manifest_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    declared_in = manifest_path.relative_to(repo_root).as_posix()
+    refs: list[tuple[str, str]] = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        match = _EDITABLE_LINE.match(line)
+        arg = match.group("arg").strip() if match else line
+        # Only a relative path can name a sibling repo; every other argument
+        # (a package name, a URL, a VCS spec) reads as a distribution.
+        if arg.startswith("."):
+            refs.append((declared_in, arg.split("[", 1)[0].rstrip()))
+    return refs
+
+
 def _add_pep508(
     records: list[ExternalSystemRecord],
     seen: set[str],
