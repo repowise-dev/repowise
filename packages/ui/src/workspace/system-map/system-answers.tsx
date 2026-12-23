@@ -96,16 +96,17 @@ export function SystemAnswers(props: SystemAnswersProps) {
       <LinkRow key={row.link.id} {...props} row={row} caption={words(row)} open={open.has(row.partner)} onToggle={() => toggle(row.partner)} />
     ));
   const links = (r: AnswerRow) => linkWords(r.link, copy);
+  const reach = (list: AnswerRow[]) => list.findIndex((r) => r.partner === openWith);
 
   return (
     <div className="flex flex-col gap-4">
       <PartHeader {...props} answers={answers} impact={impact} />
       <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-[1.3fr_1.3fr_1fr_1fr]">
-        <Column title={copy.colCalledBy} empty={copy.calledByNone} copy={copy} rows={rows(answers.calledBy, links)} />
-        <Column title={copy.colCalls} empty={copy.callsNone} copy={copy} rows={rows(answers.calls, links)}>
+        <Column title={copy.colCalledBy} empty={copy.calledByNone} copy={copy} reach={reach(answers.calledBy)} rows={rows(answers.calledBy, links)} />
+        <Column title={copy.colCalls} empty={copy.callsNone} copy={copy} reach={reach(answers.calls)} rows={rows(answers.calls, links)}>
           {unmatched.unmatched > 0 && <p className={NOTE}>{copy.unmatchedCalls(unmatched.unmatched, reasonList(unmatched.unmatchedByReason, copy))}</p>}
         </Column>
-        <Column title={copy.colData} empty={copy.dataNone} copy={copy} rows={rows(answers.data, (r) => dataWords(r.link, part.id, copy))} />
+        <Column title={copy.colData} empty={copy.dataNone} copy={copy} reach={reach(answers.data)} rows={rows(answers.data, (r) => dataWords(r.link, part.id, copy))} />
         <ImpactColumn impact={impact} view={view} copy={copy} onShow={props.onShow} />
       </div>
     </div>
@@ -118,7 +119,7 @@ function PartHeader(props: SystemAnswersProps & { answers: PartAnswers; impact: 
   const A = LinkComponent ?? "a";
   // A repository that is one part already gives its name in the heading.
   const where = part.path ? `${part.repo}/${part.path}` : part.repo !== part.name && part.repo;
-  const facts = [part.kind, where, part.provides > 0 && copy.serves(part.provides)];
+  const facts = [copy.kind(part.kind), where, part.provides > 0 && copy.serves(part.provides)];
   const packages = [
     answers.importsFrom.length > 0 && copy.importsFrom(nameList(answers.importsFrom, view, copy)),
     answers.importedBy.length > 0 && copy.importedBy(nameList(answers.importedBy, view, copy)),
@@ -131,7 +132,7 @@ function PartHeader(props: SystemAnswersProps & { answers: PartAnswers; impact: 
         </h2>
         <span className="font-mono text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">{facts.filter(Boolean).join(" · ")}</span>
         <span className="flex items-center gap-4 text-xs font-medium">
-          <AiPromptButton label={copy.copyPrompt} copyText={() => buildPartPrompt({ part, view, answers, impact })} />
+          <AiPromptButton label={copy.copyPrompt} copiedLabel={copy.promptCopied} failedLabel={copy.promptFailed} copyText={() => buildPartPrompt({ part, view, answers, impact })} />
           {home && (
             <A href={home} className={TEXT_LINK}>
               {copy.openRepo}
@@ -155,11 +156,14 @@ interface ColumnProps {
   /** Said above the rows. */
   lede?: string;
   copy: SystemPageCopy;
+  /** Row that must be on screen, or -1. */
+  reach?: number;
   children?: ReactNode;
 }
 
-function Column({ title, rows, empty, lede, copy, children }: ColumnProps) {
-  const [all, setAll] = useState(false);
+function Column({ title, rows, empty, lede, copy, reach = -1, children }: ColumnProps) {
+  const [chosen, setAll] = useState<boolean | null>(null);
+  const all = chosen ?? reach >= COLUMN_ROWS;
   const hidden = rows.length - COLUMN_ROWS;
   const said = rows.length > 0 ? lede : empty;
   return (
@@ -229,7 +233,7 @@ function EdgeEvidence({ edge, copy, loadLinksBetween, contractHref, LinkComponen
     <>
       <ul className="m-0 list-none p-0">
         {routes.rows.map((r, i) => (
-          <RouteRow key={`${routeKey(r)}#${i}`} row={r} contractHref={contractHref} LinkComponent={LinkComponent} />
+          <RouteRow key={`${routeKey(r)}#${i}`} row={r} ends={copy.ends(edge.kind)} contractHref={contractHref} LinkComponent={LinkComponent} />
         ))}
       </ul>
       {routes.total > routes.rows.length && <p className={NOTE}>{copy.evidenceMore(routes.rows.length, routes.total)}</p>}

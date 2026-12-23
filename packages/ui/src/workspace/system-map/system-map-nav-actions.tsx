@@ -11,6 +11,7 @@ import type { SystemMapNavCopy } from "./nav-copy";
 import { SystemMapSearch } from "./system-map-search";
 import type { MapSearch } from "./use-system-map-search";
 import type { MapNavigation } from "./use-map-navigation";
+import { SYSTEM_PAGE_COPY } from "./page-copy";
 
 export interface SystemMapNavActionsProps {
   nav: MapNavigation;
@@ -22,7 +23,7 @@ export interface SystemMapNavActionsProps {
 export function SystemMapNavActions({ nav, search, copy, name }: SystemMapNavActionsProps) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <SystemMapSearch search={search} inputRef={nav.searchRef} copy={copy} name={name} />
+      <SystemMapSearch search={search} inputRef={nav.searchRef} copy={{ ...copy, partCount: SYSTEM_PAGE_COPY.partCount }} name={name} />
       <Segmented
         label={copy.displayLabel}
         value={nav.display}

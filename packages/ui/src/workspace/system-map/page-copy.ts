@@ -5,6 +5,7 @@
 
 import { formatNumber } from "../../lib/format";
 import type { SystemEdge } from "@repowise-dev/types/workspace";
+import { nodeKindStyle } from "./node-kinds";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${formatNumber(n)} ${n === 1 ? one : many}`;
 
@@ -25,6 +26,11 @@ const UNMATCHED_REASON: Record<string, string> = {
   ambiguous_provider: "to a route several repositories serve",
 };
 
+const ENDS: Record<string, readonly [string, string]> = {
+  event: ["received in", "sent from"],
+  db: ["used in", "defined in"],
+};
+
 export const SYSTEM_PAGE_COPY = {
   searchLabel: "Find a service, system or route",
   searchServices: "Services",
@@ -34,6 +40,11 @@ export const SYSTEM_PAGE_COPY = {
   searchRoutesLoading: "Searching routes",
   routeCallers: (consumer: string, others: number) => (others > 0 ? `${consumer} and ${formatNumber(others)} more call it` : `${consumer} calls it`),
   routeProvider: (provider: string) => `served by ${provider}`,
+
+  /** The words before each end's file in an evidence row: the consumer's, then the provider's. */
+  ends: (kind: string): readonly [string, string] => ENDS[kind] ?? ["called from", "served by"],
+  kind: (kind: string) => nodeKindStyle(kind).label,
+  partCount: (n: number) => plural(n, "part"),
 
   mapLabel: "Map",
   allSystems: "All systems",
@@ -57,6 +68,8 @@ export const SYSTEM_PAGE_COPY = {
 
   usedByCount: (systems: number, parts: number) => `Used by ${plural(systems, "system")}, ${plural(parts, "part")}`,
   usesCount: (systems: number, parts: number) => `Uses ${plural(systems, "system")}, ${plural(parts, "part")}`,
+  usedByParts: (parts: number) => `Used by ${plural(parts, "part")}`,
+  usesParts: (parts: number) => `Uses ${plural(parts, "part")}`,
   usedByNone: "No user found",
   usesNone: "Uses nothing found",
   neighbourCount: (parts: number, links: number) => (parts > 1 ? `${plural(parts, "part")}, ${plural(links, "link")}` : plural(links, "link")),
@@ -76,6 +89,8 @@ export const SYSTEM_PAGE_COPY = {
   clear: "Clear",
   openRepo: "Open repository",
   copyPrompt: "Plan a change",
+  promptCopied: "Copied",
+  promptFailed: "Couldn't copy",
   calledByNone: "No caller found. Callers outside this workspace are not counted.",
   callsNone: "No call found.",
   dataNone: "None found.",

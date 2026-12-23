@@ -10,7 +10,6 @@
 
 import type { SystemEdge, SystemGraph, SystemNode } from "@repowise-dev/types/workspace";
 import { edgeFamilyOf, linkWeight } from "./edge-families";
-import { nodeKindStyle } from "./node-kinds";
 
 export interface SystemPart {
   id: string;
@@ -18,7 +17,7 @@ export interface SystemPart {
   name: string;
   /** The name in running text and lists: "repo / name" where the bare name would not say which. */
   label: string;
-  kind: string;
+  kind: SystemNode["kind"];
   repo: string;
   path: string | null;
   /** Contracts it serves. */
@@ -129,7 +128,7 @@ export function buildSystemView(graph: SystemGraph): SystemView {
       id: n.id,
       name: n.name,
       label: label(n),
-      kind: nodeKindStyle(n.kind).label,
+      kind: n.kind,
       repo: n.repo,
       path: n.service_path,
       provides: n.provider_count,

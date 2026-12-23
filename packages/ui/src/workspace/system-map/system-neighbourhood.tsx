@@ -38,7 +38,7 @@ export function SystemNeighbourhood({ title, heading, detail, usedBy, uses, onOp
   return (
     <div className="flex flex-col gap-3">
       <div className="grid grid-cols-1 items-center gap-5 md:grid-cols-[minmax(0,1fr)_72px_minmax(180px,230px)_72px_minmax(0,1fr)] md:gap-0">
-        <Side side={left} title={usedBy.rows.length ? copy.usedByCount(usedBy.rows.length, usedBy.parts) : copy.usedByNone} onOpen={onOpen} copy={copy} />
+        <Side side={left} title={usedBy.rows.length ? (heading ? copy.usedByCount(usedBy.rows.length, usedBy.parts) : copy.usedByParts(usedBy.parts)) : copy.usedByNone} onOpen={onOpen} copy={copy} />
         <Wires count={left.lines} height={height} from="left" />
         <div className="order-first rounded-md border border-[var(--color-border-hover)] bg-[var(--color-bg-surface)] px-4 py-3 md:order-none">
           <Title tabIndex={-1} className="text-lg font-semibold leading-snug text-[var(--color-text-primary)] outline-none [overflow-wrap:anywhere]">
@@ -47,7 +47,7 @@ export function SystemNeighbourhood({ title, heading, detail, usedBy, uses, onOp
           <p className="mt-1 text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">{detail}</p>
         </div>
         <Wires count={right.lines} height={height} from="right" />
-        <Side side={right} title={uses.rows.length ? copy.usesCount(uses.rows.length, uses.parts) : copy.usesNone} onOpen={onOpen} copy={copy} />
+        <Side side={right} title={uses.rows.length ? (heading ? copy.usesCount(uses.rows.length, uses.parts) : copy.usesParts(uses.parts)) : copy.usesNone} onOpen={onOpen} copy={copy} />
       </div>
       <p className={NOTE}>{copy.neighbourNote}</p>
     </div>

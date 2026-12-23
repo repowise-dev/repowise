@@ -120,4 +120,28 @@ describe("system page", () => {
     expect(screen.getByRole("heading", { level: 2, name: first.textContent! })).toHaveFocus();
     expect(screen.getByRole("navigation", { name: "All systems" })).toBeInTheDocument();
   });
+
+  it("leads back from a system to the whole drawing, and keeps the focus on the page", () => {
+    const graph = { ...shop, nodes: shop.nodes.map((n) => ({ ...n, group: n.id === "alone" ? null : "g" })), groups: [{ id: "g", label: "Shop", member_count: 3 }] } as unknown as SystemGraph;
+    const changed = mount({ graph }, { system: "g" });
+    fireEvent.click(screen.getByRole("button", { name: "All systems" }));
+    expect(changed).toHaveBeenLastCalledWith(WHOLE_SYSTEM, false);
+    expect(screen.getByRole("group", { name: "Map" })).toBeInTheDocument();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("shows the opened partner even past the rows a column lists", () => {
+    const callers = Array.from({ length: 12 }, (_, i) => `c${String(i).padStart(2, "0")}`);
+    const graph = { nodes: ["api", ...callers].map(node), edges: callers.map((c) => edge(c, "api")) } as unknown as SystemGraph;
+    mount({ graph }, { part: "api", with: "c11" });
+    expect(column("Called by").getByRole("button", { name: /^c11/ })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("words a topic's evidence as sent and received, not called and served", async () => {
+    const row = { kind: "event", direction: "a_to_b", evidence: "contract", link: { contract_id: "topic::paid", contract_type: "topic", provider_repo: "cart", provider_file: "send.py", consumer_repo: "orders", consumer_file: "read.py" } };
+    const load = vi.fn(async () => ({ total: 1, totals: [], links: [row] }) as unknown as ServiceLinksBetween);
+    mount({ loadLinksBetween: load }, { part: "cart", with: "orders" });
+    expect(await screen.findByText(/received in/)).toHaveTextContent("received in orders/read.py");
+    expect(screen.getByText(/sent from/)).toHaveTextContent("sent from cart/send.py");
+  });
 });

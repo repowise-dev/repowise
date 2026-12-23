@@ -12,6 +12,7 @@ const PLAIN = (Object.keys(SYSTEM_PAGE_COPY) as (keyof SystemPageCopy)[]).filter
   (key): key is PlainKey => typeof SYSTEM_PAGE_COPY[key] === "string",
 );
 const REASONS = new Set(["no_provider", "external_host", "internal_only", "unlinked", "ambiguous_provider"]);
+const KINDS = new Set(["service", "frontend", "worker", "library", "external"]);
 const UNITS = new Set(["http", "grpc", "socket", "event", "db"]);
 
 /** The system page's words from the catalog. */
@@ -22,12 +23,20 @@ export function useSystemPageCopy(): SystemPageCopy {
     const phrases: Pick<SystemPageCopy, PhraseKey> = {
       routeCallers: (consumer, others) => (others > 0 ? t("routeCallers", { consumer, others }) : t("routeCaller", { consumer })),
       routeProvider: (provider) => t("routeProvider", { provider }),
+      ends: (kind) => {
+        const of = kind === "event" || kind === "db" ? kind : "calls";
+        return [t(`ends.${of}.consumer`), t(`ends.${of}.provider`)];
+      },
+      kind: (kind) => t(`kind.${KINDS.has(kind) ? kind : "service"}`),
+      partCount: (n) => t("partCount", { n }),
       partsIn: (system) => t("partsIn", { system }),
       moreNames: (n) => t("moreNames", { n }),
       showAll: (n) => t("showAll", { n }),
       showMore: (n) => t("showMore", { n }),
       usedByCount: (systems, parts) => t("usedByCount", { systems, parts }),
       usesCount: (systems, parts) => t("usesCount", { systems, parts }),
+      usedByParts: (parts) => t("usedByParts", { parts }),
+      usesParts: (parts) => t("usesParts", { parts }),
       neighbourCount: (parts, links) => t("neighbourCount", { parts, links }),
       systemSize: (parts, repos) => t("systemSize", { parts, repos }),
       inRepo: (repo) => t("inRepo", { repo }),

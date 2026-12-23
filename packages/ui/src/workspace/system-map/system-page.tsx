@@ -102,9 +102,12 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
   useEffect(() => {
     if (!goToAnswer.current) return;
     goToAnswer.current = false;
-    root.current?.querySelector<HTMLElement>("h2[tabindex]")?.focus({ preventScroll: true });
-    root.current?.scrollIntoView?.({ block: "start" });
-  }, [state.part, state.system]);
+    const answer = root.current?.querySelector<HTMLElement>("h2[tabindex]");
+    answer?.focus({ preventScroll: true });
+    // Under a drawing the answer starts far down the page.
+    if (drawing && state.part) answer?.scrollIntoView?.({ block: "center" });
+    else root.current?.scrollIntoView?.({ block: "start" });
+  }, [state.part, state.system, state.with, drawing]);
 
   const show = useCallback((id: string) => go({ part: id }), [go]);
   const openSystem = useCallback(
@@ -113,6 +116,11 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
   );
   const open = useCallback((at: NeighbourRow["open"]) => go(at), [go]);
   const clear = useCallback(() => onStateChange(WHOLE_SYSTEM, !drawing), [onStateChange, drawing]);
+  // For a control that goes away with the answer it clears, so the focus is not lost with it.
+  const leave = useCallback(() => {
+    clear();
+    root.current?.focus({ preventScroll: true });
+  }, [clear]);
   useKeys(searchBox, () => {
     if (!state.part && !state.system) return false;
     clear();
@@ -132,9 +140,10 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
 
   const tableParts = system ? system.parts.map((id) => view.byId.get(id)!) : view.parts;
   return (
-    <div ref={root} className="flex flex-col gap-6">
+    <div ref={root} tabIndex={-1} className="flex flex-col gap-6 outline-none">
       <SystemMapSearch search={search} inputRef={searchBox} copy={copy} name={nameOf} />
-      {!drawing && (part || system) && <Trail part={part} view={view} onAll={clear} onSystem={openSystem} copy={copy} />}
+      {/* A part picked on the drawing is cleared beside its name. */}
+      {(system || (!drawing && part)) && <Trail part={part} view={view} onAll={leave} onSystem={openSystem} copy={copy} />}
       {missing && <p className={NOTE}>{copy.gone(missing)}</p>}
 
       {drawing && !system && (
@@ -161,7 +170,7 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
           openWith={state.with}
           onOpenWith={(partner) => onStateChange({ part: part.id, with: partner, system: null }, false)}
           onShow={show}
-          onClear={clear}
+          onClear={leave}
           copy={copy}
         />
       )}
@@ -249,5 +258,5 @@ function SystemHood({ system, ...rest }: HoodProps & { system: SystemGroup }) {
 
 function PartHood({ part, ...rest }: HoodProps & { part: SystemPart }) {
   const ids = useMemo(() => [part.id], [part.id]);
-  return <Hood heading={false} ids={ids} title={part.name} detail={part.name === part.repo ? part.kind : rest.copy.inRepo(part.repo)} {...rest} />;
+  return <Hood heading={false} ids={ids} title={part.name} detail={part.name === part.repo ? rest.copy.kind(part.kind) : rest.copy.inRepo(part.repo)} {...rest} />;
 }

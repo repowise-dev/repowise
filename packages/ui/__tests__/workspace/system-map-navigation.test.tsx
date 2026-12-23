@@ -135,7 +135,7 @@ describe("a pick is a level change", () => {
   it("focuses a service, opens a group, and compares a route's caller with its provider", () => {
     const from: MapViewState = { ...ESTATE_VIEW, between: { a: "x", b: "y" } };
     expect(pickToView(from, { kind: "service", id: "webapp", label: "webapp", detail: "" })).toMatchObject({ focus: "webapp", between: null });
-    expect(pickToView({ ...ESTATE_VIEW, focus: "webapp" }, { kind: "group", id: "tag:ordering", label: "Ordering", detail: "" })).toMatchObject({
+    expect(pickToView({ ...ESTATE_VIEW, focus: "webapp" }, { kind: "group", id: "tag:ordering", label: "Ordering", parts: 1 })).toMatchObject({
       open: ["tag:ordering"],
       focus: null,
     });

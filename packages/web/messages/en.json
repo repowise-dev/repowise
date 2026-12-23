@@ -3574,7 +3574,7 @@
   "systemMap": {
     "title": "System map",
     "description": "Services and the typed relationships between them, rebuilt from code and git history on every workspace update.",
-    "count": "{estate}, {links, plural, =0 {no links found yet} one {# link between them} other {# links between them}}.",
+    "count": "{estate}, {links, plural, =0 {no connections found yet} one {# connection between them} other {# connections between them}}.",
     "estate": "{parts, plural, one {# part} other {# parts}} in {repos, plural, one {# repository} other {# repositories}}",
     "empty": "No services found in this workspace yet. Run a workspace update to read its repositories.",
     "failed": "Could not load the system map.",
@@ -3591,6 +3591,32 @@
     "allSystems": "All systems",
     "systems": "Systems, most used first",
     "allParts": "All parts",
+    "ends": {
+      "calls": {
+        "consumer": "called from",
+        "provider": "served by"
+      },
+      "event": {
+        "consumer": "received in",
+        "provider": "sent from"
+      },
+      "db": {
+        "consumer": "used in",
+        "provider": "defined in"
+      }
+    },
+    "kind": {
+      "service": "Service",
+      "frontend": "Frontend",
+      "worker": "Worker",
+      "library": "Library",
+      "external": "External"
+    },
+    "partCount": "{n, plural, one {# part} other {# parts}}",
+    "usedByParts": "Used by {parts, plural, one {# part} other {# parts}}",
+    "usesParts": "Uses {parts, plural, one {# part} other {# parts}}",
+    "promptCopied": "Copied",
+    "promptFailed": "Couldn't copy",
     "partsIn": "Parts in {system}",
     "colSystem": "System",
     "colPart": "Part",

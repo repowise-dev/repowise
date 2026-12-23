@@ -17,6 +17,8 @@ import { formatNumber } from "../../lib/format";
 
 export interface RouteRowProps {
   row: ServiceLinkEntry;
+  /** The words before the consumer's and the provider's file. */
+  ends?: readonly [string, string] | undefined;
   contractHref?: ((ref: ContractRef) => string) | undefined;
   LinkComponent?: ElementType | undefined;
 }
@@ -55,16 +57,16 @@ function StrategyNote({ strategy }: { strategy: string | null | undefined }) {
   ) : null;
 }
 
-function Evidence({ row }: { row: ServiceLinkEntry }) {
+function Evidence({ row, ends = ["called from", "served by"] }: Pick<RouteRowProps, "row" | "ends">) {
   const l = row.link;
   if (l) {
     return (
       <>
         <span className={MONO}>
-          called from <FilePath path={`${l.consumer_repo}/${l.consumer_file}`} line={row.consumer_line} mode="full" />
+          {ends[0]} <FilePath path={`${l.consumer_repo}/${l.consumer_file}`} line={row.consumer_line} mode="full" />
         </span>
         <span className={MONO}>
-          served by <FilePath path={`${l.provider_repo}/${l.provider_file}`} line={row.provider_line} mode="full" />
+          {ends[1]} <FilePath path={`${l.provider_repo}/${l.provider_file}`} line={row.provider_line} mode="full" />
         </span>
         <StrategyNote strategy={l.strategy} />
       </>
@@ -93,7 +95,7 @@ export function RouteRow(props: RouteRowProps) {
   return (
     <li className="flex flex-col gap-0.5 py-2">
       <Title {...props} />
-      <Evidence row={props.row} />
+      <Evidence row={props.row} ends={props.ends} />
     </li>
   );
 }

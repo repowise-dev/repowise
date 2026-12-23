@@ -4,14 +4,14 @@ import type { SystemEdge } from "@repowise-dev/types/workspace";
 import type { SystemPageCopy } from "./page-copy";
 import type { SystemLink } from "./system-view";
 
-/** Core keeps at most this many distinct refs on an edge (`MAX_EDGE_REFS`); at the cap there may be more. */
+/** Core keeps the refs of an edge's first links only (`MAX_EDGE_REFS`); past that there may be more. */
 const REFS_KEPT = 50;
 
 /** Distinct routes, topics or tables behind an edge. An edge without its refs counts its links. */
 function edgeWords(edge: SystemEdge, copy: SystemPageCopy): string {
   const refs = edge.contract_refs ? new Set(edge.contract_refs).size : edge.ref_count;
   const n = refs || Math.max(edge.weight, 1);
-  return copy.count(edge, n, refs !== undefined && refs >= REFS_KEPT);
+  return copy.count(edge, n, Boolean(refs) && edge.weight > REFS_KEPT);
 }
 
 export function linkWords(link: SystemLink, copy: SystemPageCopy): string {

@@ -3404,6 +3404,32 @@
     "allSystems": "全部系统",
     "systems": "系统，按被使用次数排序",
     "allParts": "全部部件",
+    "ends": {
+      "calls": {
+        "consumer": "调用位置",
+        "provider": "提供位置"
+      },
+      "event": {
+        "consumer": "接收位置",
+        "provider": "发送位置"
+      },
+      "db": {
+        "consumer": "使用位置",
+        "provider": "定义位置"
+      }
+    },
+    "kind": {
+      "service": "服务",
+      "frontend": "前端",
+      "worker": "后台任务",
+      "library": "库",
+      "external": "外部"
+    },
+    "partCount": "{n, number} 个部件",
+    "usedByParts": "被 {parts, number} 个部件使用",
+    "usesParts": "使用 {parts, number} 个部件",
+    "promptCopied": "已复制",
+    "promptFailed": "无法复制",
     "partsIn": "{system} 中的部件",
     "colSystem": "系统",
     "colPart": "部件",

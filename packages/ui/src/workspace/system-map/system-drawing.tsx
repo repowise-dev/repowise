@@ -129,6 +129,7 @@ export function SystemDrawing({ drawing, view, selected: chosen, onSelect, copy 
           <Box
             key={part.id}
             part={part}
+            kind={copy.kind(part.kind)}
             style={{ left: x, top: y, width: BOX_WIDTH, height: BOX_HEIGHT }}
             detail={near.get(part.id) ?? boxDetail(part, repos, copy)}
             pressed={part.id === selected}
@@ -143,7 +144,7 @@ export function SystemDrawing({ drawing, view, selected: chosen, onSelect, copy 
 
 function boxDetail(part: SystemPart, repos: number, copy: SystemPageCopy): string {
   if (repos > 1 && part.name !== part.repo) return copy.inRepo(part.repo);
-  return part.provides > 0 ? copy.serves(part.provides) : part.kind;
+  return part.provides > 0 ? copy.serves(part.provides) : copy.kind(part.kind);
 }
 
 /** Past this many characters a name takes the smaller size, so it stays whole. */
@@ -151,6 +152,7 @@ const LONG_NAME = 16;
 
 interface BoxProps {
   part: SystemPart;
+  kind: string;
   style: React.CSSProperties;
   detail: string;
   pressed: boolean;
@@ -158,13 +160,13 @@ interface BoxProps {
   onClick: () => void;
 }
 
-function Box({ part, style, detail, pressed, faded, onClick }: BoxProps) {
+function Box({ part, kind, style, detail, pressed, faded, onClick }: BoxProps) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={pressed}
-      aria-label={`${part.label}, ${part.kind}, ${detail}`}
+      aria-label={`${part.label}, ${kind}, ${detail}`}
       title={part.label}
       style={style}
       className={cn(

@@ -64,9 +64,12 @@ describe("system view", () => {
   it("counts distinct routes, and says when the stored list was cut", () => {
     const some = { ...edge("a", "b", "http", 9), contract_refs: ["r1", "r2", "r1"] };
     const cut = { ...edge("a", "b", "http", 90), contract_refs: Array.from({ length: 50 }, (_, i) => `r${i}`) };
+    // Repeats fill the stored list too, so few distinct routes can still be a part of them.
+    const repeats = { ...cut, contract_refs: Array.from({ length: 50 }, (_, i) => `r${i % 8}`) };
     const words = (e: SystemEdge) => linkWords({ id: "", user: "a", provider: "b", role: "calls", edges: [e] }, SYSTEM_PAGE_COPY);
     expect(words(some)).toBe("2 routes");
     expect(words(cut)).toBe("50 routes or more");
+    expect(words(repeats)).toBe("8 routes or more");
   });
 });
 

@@ -22,7 +22,7 @@ export type SystemMapRouteLoader = (query: string) => Promise<readonly SystemMap
 
 export type SearchHit =
   | { kind: "service"; id: string; label: string; detail: string }
-  | { kind: "group"; id: string; label: string; detail: string }
+  | { kind: "group"; id: string; label: string; parts: number }
   | {
       kind: "route";
       id: string;
@@ -41,9 +41,11 @@ interface Entry {
   detail: string;
 }
 
+type GroupEntry = Omit<Entry, "detail"> & { parts: number };
+
 export interface MapSearchIndex {
   services: Fuse<Entry>;
-  groups: Fuse<Entry>;
+  groups: Fuse<GroupEntry>;
   /** Owner of a file, kept only when it is a service on the map. */
   resolve: (repo: string, file: string) => string | null;
 }
@@ -53,7 +55,7 @@ export const SEARCH_LIMIT = 6;
 /** Below this many characters nothing is searched; one letter matches most of an estate. */
 export const SEARCH_MIN_CHARS = 2;
 
-const byLabel = (a: Entry, b: Entry) => (a.label < b.label ? -1 : a.label > b.label ? 1 : a.id < b.id ? -1 : 1);
+const byLabel = (a: Omit<Entry, "detail">, b: Omit<Entry, "detail">) => (a.label < b.label ? -1 : a.label > b.label ? 1 : a.id < b.id ? -1 : 1);
 
 /**
  * One index per graph. Entries are fed in label order, so equal scores keep
@@ -65,7 +67,7 @@ export function buildSearchIndex(graph: Pick<SystemGraph, "nodes" | "groups">): 
     .map((n) => ({ id: n.id, label: n.name, detail: n.service_path ? `${n.repo}/${n.service_path}` : n.repo }))
     .sort(byLabel);
   const groups = (graph.groups ?? [])
-    .map((g) => ({ id: g.id, label: g.label, detail: `${g.member_count} parts` }))
+    .map((g) => ({ id: g.id, label: g.label, parts: g.member_count }))
     .sort(byLabel);
   const options = {
     keys: [
@@ -78,7 +80,7 @@ export function buildSearchIndex(graph: Pick<SystemGraph, "nodes" | "groups">): 
   };
   return {
     services: new Fuse(services, options),
-    groups: new Fuse(groups, options),
+    groups: new Fuse(groups, { ...options, keys: options.keys.slice(0, 2) }),
     resolve: onMap(serviceResolver(graph), new Set(graph.nodes.map((n) => n.id))),
   };
 }

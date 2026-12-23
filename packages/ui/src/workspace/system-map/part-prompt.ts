@@ -27,8 +27,8 @@ export interface PartPromptArgs {
   impact: Impact;
 }
 
-function section(title: string, lines: readonly string[], none: string): string {
-  const more = lines.length - MAX_ROWS;
+function section(title: string, lines: readonly string[], none: string, total = lines.length): string {
+  const more = total - Math.min(lines.length, MAX_ROWS);
   const shown = [...lines.slice(0, MAX_ROWS), ...(more > 0 ? [`...and ${more} more not listed here`] : [])];
   return `\n## ${title}\n\n${lines.length ? bulletList(shown) : none}`;
 }
@@ -41,6 +41,7 @@ function impactSection({ impact, view }: PartPromptArgs): string {
     title,
     impact.impacted.map((n) => `**${view.byId.get(n.id)?.label ?? n.name}** (\`${n.id}\`), ${n.distance === 1 ? "directly" : `${n.distance} steps away`}`),
     none,
+    impact.total_impacted,
   );
 }
 

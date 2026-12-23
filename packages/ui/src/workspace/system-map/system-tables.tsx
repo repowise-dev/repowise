@@ -116,7 +116,7 @@ export function PartsTable({ title, parts, view, selected, onShow, copy }: Parts
       rows={rows.map(({ part, near: n }) => ({
         id: part.id,
         name: part.label,
-        detail: part.provides > 0 ? `${part.kind}, ${copy.serves(part.provides)}` : part.kind,
+        detail: part.provides > 0 ? `${copy.kind(part.kind)}, ${copy.serves(part.provides)}` : copy.kind(part.kind),
         on: part.id === selected,
         onOpen: () => onShow(part.id),
         cells: [names(n?.calledBy), names(n?.calls), names(n?.data)],
