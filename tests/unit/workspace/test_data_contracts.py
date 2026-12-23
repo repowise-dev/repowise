@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.contracts import normalize_contract_id
 from repowise.core.workspace.extractors.data import DataExtractor
 from repowise.core.workspace.extractors.data.names import (
@@ -1025,3 +1027,39 @@ class TestQualifiedTableConsumers:
         contracts = DataExtractor().extract(api, "api") + DataExtractor().extract(worker, "worker")
         links = match_contracts(contracts)
         assert [(k.provider_repo, k.consumer_repo) for k in links] == [("api", "worker")]
+
+
+@pytest.mark.parametrize(
+    ("name", "code", "tables"),
+    [
+        ("a.py", """cur.execute("SELECT * FROM read_parquet('x')")""", set()),
+        ("b.py", """cur.execute("SELECT * FROM items JOIN read_csv ('{p}') r ON {on}")""", {"items"}),
+        ("c.py", 'cur.execute("SELECT * FROM orders (NOLOCK)")', {"orders"}),
+        ("d.py", 'cur.execute("INSERT INTO orders(id) VALUES ({v})")', {"orders"}),
+        (
+            "Purge.java",
+            'String q = "WITH stale AS (SELECT id FROM orders WHERE age > 30) " // old\n'
+            '    + "DELETE FROM audit_log WHERE id IN (SELECT id FROM stale)";',
+            {"orders", "audit_log"},
+        ),
+        (
+            "e.py",
+            'q = (f"WITH stale AS (SELECT id FROM {t} JOIN orders) "\n'
+            '     f"SELECT id FROM stale")',
+            {"orders"},
+        ),
+        # A later, separate statement does not see the WITH of the first.
+        (
+            "f.py",
+            'run("WITH stale AS (SELECT id FROM orders) SELECT * FROM stale")\n'
+            'run("SELECT * FROM stale")',
+            {"orders", "stale"},
+        ),
+        # Joined text that is not SQL as a whole is still read piece by piece.
+        ("G.java", 'log("query: " + "SELECT * FROM orders");', {"orders"}),
+        ("H.java", 'q = "DELETE FROM items;\\n" + "INSERT INTO orders VALUES (1)";', {"items", "orders"}),
+    ],
+)
+def test_sql_string_tables(tmp_path: Path, name: str, code: str, tables: set[str]) -> None:
+    _write(tmp_path, name, code)
+    assert {key.split("::")[1] for key, _ in _data(tmp_path)} == tables

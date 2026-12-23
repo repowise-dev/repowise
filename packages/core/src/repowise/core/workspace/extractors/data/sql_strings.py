@@ -7,7 +7,8 @@ Precision rules (this is where the false links would come from):
    not inside a string carrying a verb shape.
 2. When the literal parses under sqlglot, table names come from the AST (the
    high-precision path). When parsing fails (interpolation placeholders break
-   the grammar), a verb-anchored regex extracts the table token instead; a name the
+   the grammar), a verb-anchored regex extracts the table token instead, but not a table
+   function (``FROM read_parquet(...)``); a name the
    literal binds with ``WITH`` is not a table on either path. The target of an
    ``INSERT``, ``UPDATE`` or ``DELETE`` is a table on the regex path, as
    PostgreSQL reads it, though a ``WITH`` binds its name; the parsed path reads
@@ -275,6 +276,14 @@ _VERB_TABLE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("delete", re.compile(r"\bDELETE\s+FROM\s+" + _TABLE_TOKEN, re.IGNORECASE)),
 )
 _WRITE_VERBS = frozenset({"insert", "update", "delete"})
+# ``read_parquet(`` after a FROM or JOIN name: a table function. T-SQL also writes the lock
+# hints of a table that way, ``orders (NOLOCK)``.
+_TABLE_FUNCTION_RE = re.compile(
+    r"\s*\((?!\s*(?:NOLOCK|READUNCOMMITTED|READCOMMITTED|READCOMMITTEDLOCK|REPEATABLEREAD"
+    r"|SERIALIZABLE|SNAPSHOT|HOLDLOCK|UPDLOCK|XLOCK|ROWLOCK|PAGLOCK|TABLOCK|TABLOCKX|READPAST"
+    r"|NOWAIT|NOEXPAND|FORCESEEK|FORCESCAN|INDEX)\b)",
+    re.IGNORECASE,
+)
 
 # Identifier-shaped tokens a naive FROM/JOIN capture can grab instead of a
 # table name: SQL keywords (``FROM (SELECT``) and English stopwords from prose
@@ -652,18 +661,45 @@ def _jpql_positions(content: str) -> tuple[list[int], list[int]]:
     return named, [m.start() for m in _JPQL_QUERY_RE.finditer(content)]
 
 
+_LINE_COMMENT_RE = re.compile(r"(?://|#)[^\n]*")
+# What joins two literals into one string: ``+``, PHP's ``.``, a line splice, or nothing (Python,
+# Ruby). The next literal's prefix (``f``, ``$``) may follow.
+_JOIN_RE = re.compile(r"(?:[+.\\]\s*)?(?:[fFrRbBuU]{1,2}|\$)?")
+_WHITESPACE_ESCAPE_RE = re.compile(r"\\[nrt]")
+
+
+def _joined_literals(content: str) -> Iterator[tuple[str, int]]:
+    """Literals joined in the source, as one text when that reads as SQL, else one by one."""
+    run: list[tuple[str, int]] = []
+    end = 0
+
+    def flush() -> list[tuple[str, int]]:
+        if len(run) > 1:
+            joined = _WHITESPACE_ESCAPE_RE.sub(" ", "".join(text for text, _ in run))
+            if _looks_like_sql(joined, cpp=False):
+                return [(joined, run[0][1])]
+        return run
+
+    for m in _STRING_RE.finditer(content):
+        if run and not _JOIN_RE.fullmatch(
+            _LINE_COMMENT_RE.sub("", content[end : m.start()]).strip()
+        ):
+            yield from flush()
+            run = []
+        run.append((next(g for g in m.groups() if g is not None), m.start()))
+        end = m.end()
+    yield from flush()
+
+
 def _candidate_literals(content: str, cpp: bool) -> Iterator[tuple[str, int]]:
-    """``(text, offset)`` of each string literal. C/C++ joins adjacent literals and reads
-    MySQL ``REPLACE INTO`` as ``INSERT INTO``."""
+    """``(text, offset)`` of each string literal, joined literals as one. C/C++ reads MySQL
+    ``REPLACE INTO`` as ``INSERT INTO``."""
     if cpp:
         return (
             (_CPP_REPLACE_INTO_RE.sub(r"\1INSERT", s, count=1) if "REPLACE" in s else s, start)
             for s, start in _cpp_literals(content)
         )
-    return (
-        (next(g for g in m.groups() if g is not None), m.start())
-        for m in _STRING_RE.finditer(content)
-    )
+    return _joined_literals(content)
 
 
 def _looks_like_sql(s: str, cpp: bool) -> bool:
@@ -745,6 +781,8 @@ class SqlStringsDialect:
         for verb, pattern in _VERB_TABLE_RES:
             for m in pattern.finditer(literal):
                 name = m.group(1)
+                if verb in ("select", "join") and _TABLE_FUNCTION_RE.match(literal, m.end()):
+                    continue
                 schema, table = split_qualified(name)
                 # The target of a write is a table, though a WITH binds its name. Only an
                 # unqualified name is bound, as on the parsed path.
