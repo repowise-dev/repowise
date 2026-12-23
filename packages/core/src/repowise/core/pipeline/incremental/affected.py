@@ -122,6 +122,19 @@ def _changed_fact_names(
     return {name for name, _fact in (before or frozenset()) ^ (after or frozenset())}
 
 
+def _fields_of(resolutions: dict[str, tuple], types: Collection[str]) -> set[str]:
+    """Every field the saved records give a type of one of these names."""
+    if not types:
+        return set()
+    return {
+        name
+        for entry in resolutions.values()
+        for type_id, declared in (entry[2] or {}).items()
+        if type_id.rpartition("::")[2] in types
+        for name in declared
+    }
+
+
 def _resolvable(parsed: Any) -> bool:
     """Whether a build has anything of *parsed* to resolve against other files."""
     return any(
@@ -564,6 +577,7 @@ def expand_scope(
     # What a file passes on through its imports reaches only its importers.
     passing = [p for p in plan.module_imports_changed if _importers(seed, owners, [p])]
     carried |= _passed_on_names(parsed_files, resolutions, targets_of, passing)
+    carried |= _fields_of(resolutions, plan.retyped)
     names = set(plan.names) | carried | _imported_names_seen(seed, owners, plan.import_names)
     # A changed default export travels under whatever name a re-export gives
     # it; ``default`` itself is spelled by syntax, not by the code reaching it.
