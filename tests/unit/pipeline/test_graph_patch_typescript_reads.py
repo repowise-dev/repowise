@@ -125,3 +125,70 @@ def test_what_was_looked_for_in_vain_is_found_once_it_is_there(
     tmp_path: Path, edits: dict[str, str]
 ) -> None:
     _check(tmp_path, _MISSES, edits)
+
+
+_BARREL = _files("""
+=== src/types.ts
+export class Foo { run() { return 1; } }
+export class Bar { run() { return 2; } }
+=== src/kit/early.ts
+export const nothing = 1;
+=== src/kit/made.ts
+import { Foo } from '../types';
+export function make() { return new Foo(); }
+function hidden() { return new Foo(); }
+class Inside { run() { return 3; } }
+=== src/kit/nested/first.ts
+import { Foo } from '../../types';
+export function nested() { return new Foo(); }
+=== src/kit/nested/second.ts
+import { Bar } from '../../types';
+export function deep() { return new Bar(); }
+=== src/kit/nested/index.ts
+export * from './first';
+=== src/kit/index.ts
+export * from './early';
+export * from './made';
+export * from './nested';
+=== src/use.ts
+import { deep, hidden, Inside, late, make, nested } from './kit';
+export function useMake() { make().run(); }
+export function useNested() { nested().run(); }
+export function useDeep() { deep().run(); }
+export function useLate() { late().run(); }
+export function useHidden() { hidden().run(); }
+export function useInside() { new Inside().run(); }
+""")
+_GIVES_BAR = "import { Bar } from '../types';\nexport function %s() { return new Bar(); }\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        pytest.param("early", None, _GIVES_BAR % "late", id="a module declares the name"),
+        pytest.param("made", "function make", "function other", id="a module no longer declares it"),
+        pytest.param("early", None, _GIVES_BAR % "make", id="a module before it declares the name too"),
+        pytest.param("made", "function hidden", "export function hidden", id="a function is exported"),
+        pytest.param("made", "class Inside", "export class Inside", id="a class is exported"),
+        pytest.param("made", "export function make", "function make", id="it is no longer exported"),
+        pytest.param(
+            "nested/index", None, "export * from './first';\nexport * from './second';\n", id="a star more"
+        ),
+        pytest.param("nested/index", None, "export const none = 1;\n", id="a star less"),
+        pytest.param("nested/index", "./first", "./second", id="a star leads elsewhere"),
+        pytest.param(
+            "index", "export * from './early';", _GIVES_BAR % "make", id="an export of the barrel hides a star"
+        ),
+        pytest.param(
+            "index",
+            "export * from './early';",
+            "export { deep as make } from './nested/second';",
+            id="a named export of the barrel hides a star",
+        ),
+    ],
+)
+def test_a_change_behind_a_barrel_reaches_who_asked_it(
+    tmp_path: Path, path: str, old: str | None, new: str
+) -> None:
+    file = f"src/kit/{path}.ts"
+    _check(tmp_path, _BARREL, {file: _BARREL[file].replace(old, new) if old else new})

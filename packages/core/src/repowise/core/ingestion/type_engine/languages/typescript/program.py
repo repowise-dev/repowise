@@ -7,7 +7,7 @@ and each is asked for on its own.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 from ...definitions import NEVER, join
 from ...facts import Expr
@@ -31,6 +31,15 @@ _MAX_HOPS = 20
 
 def from_library(path: str) -> bool:
     return path.startswith(LIBRARY)
+
+
+class Stars(NamedTuple):
+    """The modules that ``export *`` shows."""
+
+    #: By the file of the module, the file that names it and the name written there.
+    shown: dict[str, tuple[str, str]]
+    #: ``(file, module as written, what it is)`` of those that nobody read, in full or at all.
+    outside: tuple[tuple[str, str, Any], ...]
 
 
 def is_static(member: MemberInfo) -> bool:
@@ -63,49 +72,59 @@ class Program:
             return under or [m for m in found if "export" in m.decl.mods]
         return [m for m in found if m.decl.kind != "export"]
 
-    def _stars(self, path: str, *, types: bool = False) -> tuple[tuple[str, str, Any], ...]:
-        """``(file, module as written, where it leads)`` of each module whose exports *path*
-        shows with its own, itself or through another. Each is there once: modules may
-        export each other."""
+    def _stars(self, path: str, *, types: bool = False) -> Stars:
+        """The modules whose exports *path* shows with its own, itself or through another.
+        Each is there once: modules may export each other."""
 
-        def compute() -> tuple[tuple[str, str, Any], ...]:
-            found, seen, pending = [], {path}, [path]
+        def compute() -> Stars:
+            shown: dict[str, tuple[str, str]] = {}
+            outside, seen, pending = [], {path}, [path]
+            starring = frozenset(self.index.exporting("*"))
             while pending:
                 at = pending.pop()
+                if at not in starring:
+                    continue
+                self.index.log.ask(("imports", at))
                 inner = []
                 for star in self.index.exported(at, "*"):
                     if "type" in star.decl.mods and not types:
                         continue
                     module = star.decl.value[1]
-                    self.index.log.ask(("import", at, module))
                     source: Any = self.modules.target(at, module)
-                    if source is not None and source[0] == "m":
-                        if source[1] in seen:
-                            continue
+                    if source is None or source[0] == "x":
+                        outside.append((at, module, source))
+                    elif source[0] == "m" and source[1] not in seen:
                         seen.add(source[1])
                         inner.append(source[1])
-                    found.append((at, module, source))
+                        shown[source[1]] = (at, module)
+                        if from_library(source[1]):
+                            outside.append((at, module, ("x", source[1][1:])))
                 pending += reversed(inner)
-            return tuple(found)
+            return Stars(shown, tuple(outside))
 
-        return self.index.answer(("stars", path, types), compute, ())
+        return self.index.answer(("stars", path, types), compute, Stars({}, ()))
+
+    def _starred(self, stars: Stars, name: str) -> list[str]:
+        """Which of *stars* may show *name*, in their order. A barrel can have hundreds of
+        modules, so each name is looked for where it is declared."""
+        if not stars.shown:
+            return []
+        held = {*self.index.exporting(name), *self.index.exporting("export=")}
+        held.update(info.home for info in self.index.declared(name, 0))
+        return [at for at in stars.shown if at in held] if held else []
 
     def _through_stars(
         self, path: str, name: str, look: Callable[[str], Type], *, types: bool = False
     ) -> Type:
         """What *look* finds as *name* in a module that *path* shows the exports of. One
         that nobody read may have the name as well."""
-        outside: list[Any] = []
-        for _, _, source in self._stars(path, types=types):
-            if source is None or source[0] == "x":
-                outside.append(source)
-            elif (found := look(source[1])) != MISSING:
+        stars = self._stars(path, types=types)
+        for at in self._starred(stars, name):
+            if (found := look(at)) != MISSING:
                 return found
-            elif from_library(source[1]):
-                outside.append(("x", source[1][1:]))
-        if not outside:
+        if not stars.outside:
             return MISSING
-        only = outside[0] if len(outside) == 1 else None
+        only = stars.outside[0][2] if len(stars.outside) == 1 else None
         return ("x", f"{only[1]}.{name}", ()) if only is not None else None
 
     def _value(self, path: str, held: Sequence[MemberInfo]) -> Type:
@@ -245,10 +264,11 @@ class Program:
                 return self._named(place, shown, told, foreign, hops + 1)
         if held or name == "default" or not module:
             return None
+        stars = self._stars(place)
+        ways = [stars.shown[at] for at in self._starred(stars, name) if self._held(at, name, exported=True)]
+        ways += [(around, written) for around, written, source in stars.outside if source is None]
         shown = (
-            self._named(around, ("import", written, name), told, foreign, hops + 1)
-            for around, written, source in self._stars(place)
-            if source is None or (source[0] == "m" and self._held(source[1], name, exported=True))
+            self._named(around, ("import", written, name), told, foreign, hops + 1) for around, written in ways
         )
         return next((found for found in shown if found is not None), None)
 
