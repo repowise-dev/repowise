@@ -315,6 +315,9 @@ The code decides. Read the named modules when a list here disagrees.
   `[[tool.setuptools.ext-modules]]` in `pyproject.toml`) or an Unreal Engine
   module (every source under the directory holding a `*.Build.cs`) lists it.
   Otherwise it is capped at `0.30`.
+- **Xcode bridging headers.** An Objective-C header that a `project.pbxproj`
+  names in `SWIFT_OBJC_BRIDGING_HEADER` is never reported. A path with a build
+  variable other than `SRCROOT` or `PROJECT_DIR` is not read.
 - **Unindexed importers.** An unreachable file that a file Repowise could not
   index imports by path (a generated registry index, for example) is capped at
   `0.30` with an evidence line naming the import. Its unused exports keep their

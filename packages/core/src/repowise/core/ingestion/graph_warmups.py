@@ -439,7 +439,8 @@ _SWIFT_ENTRY_RE = None  # compiled lazily inside _warmup_swift
 
 
 def _warmup_swift(ctx: ResolverContext) -> None:
-    """Stamp ``is_entry_point`` on Swift files carrying an entry attribute.
+    """Stamp ``is_entry_point`` on Swift files carrying an entry attribute, and
+    ``build_listed`` on the bridging headers Xcode projects name.
 
     ``@main`` / ``@UIApplicationMain`` / ``@NSApplicationMain`` mark the
     process entry type; no call edge ever points at it, so without the
@@ -458,6 +459,9 @@ def _warmup_swift(ctx: ResolverContext) -> None:
     source_map = getattr(ctx, "source_map", None)
     if graph is None:
         return
+    # Not with the C/C++ stamps: a repo whose headers are all Objective-C runs
+    # no C/C++ warmup. This one runs after it, so its reset keeps these.
+    _stamp_xcode_bridging_headers(ctx, graph)
     for path, parsed in parsed_files.items():
         if parsed.file_info.language != "swift":
             continue
@@ -959,6 +963,36 @@ def _stamp_cpp_build_listed(ctx: ResolverContext, graph: Any, index: Any) -> Non
                 pass
 
     _stamp_cpp_script_listed(ctx, graph, root)
+
+
+#: ``SWIFT_OBJC_BRIDGING_HEADER = "App/App-Bridging-Header.h";``, also with a
+#: condition: ``"SWIFT_OBJC_BRIDGING_HEADER[sdk=iphoneos*]" = App.h;``.
+_BRIDGING_HEADER_RE = re.compile(
+    r"""\bSWIFT_OBJC_BRIDGING_HEADER(?:\[[^\]\n]*\])*"?\s*=\s*(?:"([^"\n]*)"|([^";\s]+))\s*;"""
+)
+_XCODE_PROJECT_DIR_RE = re.compile(r"^\$(?:\((?:SRCROOT|PROJECT_DIR)\)|\{(?:SRCROOT|PROJECT_DIR)\})/+")
+
+
+def _stamp_xcode_bridging_headers(ctx: ResolverContext, graph: Any) -> None:
+    """Stamp the Objective-C headers an Xcode project hands to Swift as build_listed.
+
+    The path is relative to the folder that holds the ``.xcodeproj``. One with
+    any other build variable is skipped.
+    """
+    if ctx.repo_path is None:
+        return
+    root = ctx.repo_path.resolve()
+    for pbxproj, xcodeproj_dir in _scan_rel(ctx, root, "project.pbxproj"):
+        try:
+            content = pbxproj.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        project_dir = posixpath.dirname(xcodeproj_dir)
+        for quoted, bare in _BRIDGING_HEADER_RE.findall(content):
+            header = _XCODE_PROJECT_DIR_RE.sub("", quoted or bare)
+            rel = None if "$" in header else _listed_path(header, project_dir, ".")
+            if rel in graph.nodes:
+                graph.nodes[rel]["build_listed"] = True
 
 
 def _stamp_cpp_script_listed(ctx: ResolverContext, graph: Any, root: Any) -> None:

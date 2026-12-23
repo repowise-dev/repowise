@@ -65,6 +65,8 @@ _READ_NAMES = frozenset(
         "PublicAPI.Shipped.txt", "compile_commands.json",
         # build scripts naming the C/C++ sources they compile
         "SConscript", "SConstruct", "setup.py",
+        # Xcode project naming a Swift target's bridging header
+        "project.pbxproj",
         "AndroidManifest.xml", "web.xml", "spring.factories",
         "cumulusci.yml", "dbt_project.yml",
         ".luaurc", "plugin.cfg",
