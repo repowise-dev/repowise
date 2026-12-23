@@ -271,7 +271,7 @@ Look up any value Repowise computes while indexing, analyzing, generating and se
 | Contract type | API surface kind. | `http`, `grpc`, `topic` |
 | Contract role | Whether the source provides or consumes it. | `provider`, `consumer` |
 | Contract confidence | Extraction confidence. | `0.8` |
-| Service boundary | Monorepo service path a contract belongs to. | `services/billing` |
+| Service | The part of a monorepo a contract belongs to: a package's folder, or its manifest when two packages share a folder. | `services/billing` |
 | Normalized contract ID | Canonical ID used for matching. | `http::GET::/Api/Users/ -> http::GET::/api/users` |
 | Contract link | A matched provider-consumer pair across repos or services. `match_type` is `exact`, `candidate` or `manual`. | `{provider_repo: "api", consumer_repo: "web", match_type: "exact"}` |
 | Contract store | Saved as `contracts.json`. | `{contracts: [...], contract_links: [...]}` |

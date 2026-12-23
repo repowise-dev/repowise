@@ -746,7 +746,7 @@ Any of `alias`, `path`, `absolute_path` passes unchanged as `repo`. Single-repo 
 
 ### `get_blast_radius`
 
-Impacted services with `score` (0 to 1 relative path weight, uncalibrated), `distance` (hops), `structural` (real dependency vs co-change only) and edge kinds. Also `impact_score_semantics`, `impacted_repos`, `structural_count`, `behavioral_count`, `total_impacted`, unresolved targets, and `evidence`. `symbol_targets[].consumers[]` names consuming symbols per contract link, each with a `get_change_risk`-shaped `tests` block.
+Impacted services with `score` (0 to 1 relative path weight, uncalibrated), `distance` (hops), `structural` (real dependency vs co-change only) and edge kinds. Also `impact_score_semantics`, `impacted_repos`, `structural_count`, `behavioral_count`, `total_impacted`, unresolved targets, and `evidence`. `symbol_targets[].relation` is `registers` when the symbol registers one or more of the routes and what handles those has no symbol. `symbol_targets[].consumers[]` names consuming symbols per contract link, each with a `get_change_risk`-shaped `tests` block.
 
 ### `get_architecture`
 

@@ -103,10 +103,9 @@ async def _components(root: Path, changed: list[str], session: Any, repo_id: str
     from repowise.core.components.store import (
         component_rollups,
         load_repo_components,
-        workspace_services,
     )
 
-    repo = await load_repo_components(session, repo_id, root, services=workspace_services(root))
+    repo = await load_repo_components(session, repo_id, root)
     wanted = set(changed)
     touched = [
         c for c in repo.resolved.components if wanted & set(repo.resolved.files.get(c.name, ()))

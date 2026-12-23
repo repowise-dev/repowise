@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from repowise.core.workspace import repo_contracts
 from repowise.core.workspace.repo_contracts import (
     repo_contracts_path,
     run_repo_contract_extraction,
 )
+from tests.unit.workspace._repo_index import store_units
 
 _ROUTE = """from fastapi import FastAPI
 
@@ -59,6 +63,7 @@ def mono(tmp_path: Path) -> Path:
     (repo / "README.md").write_text("# mono\n")
     _git(repo, "init", "-q")
     _commit(repo, "init")
+    asyncio.run(store_units(repo))
     return repo
 
 
@@ -68,6 +73,10 @@ def _run(repo: Path) -> repo_contracts.RepoContractsResult:
 
 def _store(repo: Path) -> dict:
     return json.loads(repo_contracts_path(repo).read_text(encoding="utf-8"))
+
+
+def _services(repo: Path) -> dict[str, str | None]:
+    return {c["file_path"]: c.get("service") for c in _store(repo)["contracts"]}
 
 
 def _head(repo: Path) -> str:
@@ -170,11 +179,76 @@ def test_an_uncommitted_edit_to_a_non_contract_file_reuses(mono: Path) -> None:
     assert not _run(mono).extracted
 
 
-def test_a_new_service_marker_re_extracts(mono: Path) -> None:
+def test_a_manifest_that_adds_a_service_moves_its_rows(mono: Path) -> None:
+    """No source file changed: the units alone say the rows are placed wrong."""
     _run(mono)
-    (mono / "web" / "src" / "go.mod").write_text("module x\n")
+    (mono / "web" / "src" / "package.json").write_text('{"name": "api-client"}\n')
+    _commit(mono, "split the client out")
+    asyncio.run(store_units(mono))
 
     assert _run(mono).extracted
+    assert _services(mono) == {"services/api/app.py": "services/api", "web/src/api.ts": "web/src"}
+
+
+def test_a_manifest_that_removes_a_service_moves_its_rows(mono: Path) -> None:
+    _run(mono)
+    (mono / "services" / "api" / "pyproject.toml").unlink()
+    (mono / "web" / "package.json").unlink()
+    _commit(mono, "one program")
+    asyncio.run(store_units(mono))
+
+    assert _run(mono).extracted
+    assert set(_services(mono).values()) == {None}
+    assert not _store(mono)["contract_links"]
+    assert not _run(mono).extracted
+
+
+def test_a_manifest_edit_that_leaves_the_services_alone_reuses(mono: Path) -> None:
+    _run(mono)
+    (mono / "services" / "api" / "pyproject.toml").write_text('[project]\nname = "users-api"\n')
+    _commit(mono, "rename")
+    asyncio.run(store_units(mono))
+
+    assert not _run(mono).extracted
+
+
+def test_an_index_from_before_units_were_stored_keeps_its_services(mono: Path) -> None:
+    _run(mono)
+    before = _services(mono)
+    with closing(sqlite3.connect(mono / ".repowise" / "wiki.db")) as conn:
+        for table in ("build_unit_files", "build_unit_deps", "build_units"):
+            conn.execute(f"DROP TABLE {table}")
+        conn.execute("UPDATE repositories SET graph_edges_parser_fingerprint = 'older'")
+        conn.commit()
+
+    (mono / "services" / "api" / "app.py").write_text(_ROUTE + "\n# note\n")
+    _commit(mono, "note")
+    assert _run(mono).extracted
+    assert _services(mono) == before
+
+    asyncio.run(store_units(mono))  # what the next update does
+    assert _run(mono).extracted
+    assert set(_services(mono).values()) == {"services/api", "web"}
+
+
+def test_an_unreadable_index_keeps_the_services_it_had(
+    mono: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run(mono)
+    before = _services(mono)
+
+    async def _locked(*_a, **_k):
+        raise OperationalError("select", {}, Exception("database is locked"))
+
+    with monkeypatch.context() as locked:
+        locked.setattr("repowise.core.build_units.services.load_repo_services", _locked)
+        assert not _run(mono).extracted
+        (mono / "services" / "api" / "app.py").write_text(_ROUTE + "\n# note\n")
+        _commit(mono, "note")
+        assert _run(mono).extracted
+        assert _services(mono) == before
+    assert _run(mono).extracted  # its services were not known, so they are read again
+    assert _services(mono) == before
 
 
 def test_outside_git_every_run_extracts(tmp_path: Path) -> None:
@@ -198,17 +272,11 @@ def test_an_edit_to_an_ignored_service_name_file_re_extracts(mono: Path) -> None
     assert _run(mono).extracted
 
 
-def test_a_first_source_file_of_a_boundary_only_language_re_extracts(mono: Path) -> None:
-    _run(mono)
-    (mono / "web" / "src" / "Main.scala").write_text("object Main\n")
-
-    assert _run(mono).extracted
-
-
 def test_rows_read_before_the_index_existed_are_read_again(
     mono: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _run(mono)  # no wiki.db yet
+    monkeypatch.setattr(repo_contracts, "_has_index", lambda _p: False)
+    _run(mono)
     assert not _run(mono).extracted
     monkeypatch.setattr(repo_contracts, "_has_index", lambda _p: True)
 

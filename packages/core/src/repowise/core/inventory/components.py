@@ -31,12 +31,12 @@ async def component_inventory(
 ) -> dict[str, Any]:
     """The inventory document for one indexed repository."""
     from repowise.core.components.ownership import Activity, assess_component
-    from repowise.core.components.store import load_repo_components, workspace_services
+    from repowise.core.components.store import load_repo_components
     from repowise.core.ownership.directory import team_directories
     from repowise.core.persistence.models import GraphNode
 
     root = Path(repo_root)
-    found = await load_repo_components(session, repository_id, root, services=workspace_services(root))
+    found = await load_repo_components(session, repository_id, root)
     declared = team_directories.get().load(root)
     nodes = (
         await session.execute(

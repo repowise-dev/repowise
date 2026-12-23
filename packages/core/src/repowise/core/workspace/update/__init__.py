@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from .phases import (
     _analysis_and_extraction_phases,
-    _boundaries_phase,
     _breaking_change_phase,
     _conformance_phase,
     _log_phase,
     _refresh_contract_facts,
     _run_phases,
+    _services_phase,
     _system_graph_phase,
     analysis_config_changed,
     run_cross_repo_hooks,
