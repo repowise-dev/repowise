@@ -6,12 +6,21 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
+from rich.markup import escape
 
 from repowise.cli.helpers import CommandTarget, console, run_async
 from repowise.core.pipeline.incremental.prune import PRUNE_REFUSED_AT
+
+if TYPE_CHECKING:
+    from .command import UpdateOutcome
+
+
+def _print_member_error(alias: str, error: str) -> None:
+    # Escaped: a driver message can hold "[SQL: ...]", which reads as markup.
+    console.print(f"    [red]✗ {escape(alias)}: {escape(error)}[/red]")
 
 
 def _print_repo_result(result: Any) -> None:
@@ -24,7 +33,7 @@ def _print_repo_result(result: Any) -> None:
     from repowise.core.update_lock import format_lock_age, lock_is_suspect
 
     if result.error:
-        console.print(f"    [red]✗ {result.alias}: {result.error}[/red]")
+        _print_member_error(result.alias, result.error)
     elif result.skipped_reason == "in_flight":
         # Surface skipped-because-in-flight as a yellow note rather than a
         # silent skip. Single-flight is the noise-fix path, so the user
@@ -61,7 +70,7 @@ def _workspace_update(
     no_cost_tracking: bool = False,
     progress: str = "rich",
     include_working_tree: bool = False,
-) -> bool:
+) -> UpdateOutcome:
     """Update stale repos in a workspace.
 
     Takes a resolved :class:`CommandTarget` so the caller has full control
@@ -104,11 +113,22 @@ def _workspace_update(
         include_working_tree=include_working_tree,
         verbose=verbose,
     )
+    failed: list[str] = []
     if not dry_run and scan.up_to_date_repos:
-        _reconcile_up_to_date(ws_root, scan.up_to_date_repos)
+        broken = _reconcile_up_to_date(ws_root, scan.up_to_date_repos)
+        for entry in ws_config.repos:
+            error = broken.get((ws_root / entry.path).resolve())
+            if error is not None:
+                failed.append(entry.alias)
+                _print_member_error(entry.alias, error)
+    up_to_date = scan.up_to_date_count - len(failed)
+    if up_to_date and not verbose:
+        console.print(f"  [dim]{up_to_date} repo(s) up to date[/dim]")
+    console.print()
 
     if scan.stale_count == 0:
-        console.print("[green]All repos are up to date.[/green]")
+        if not failed:
+            console.print("[green]All repos are up to date.[/green]")
         if not dry_run:
             _rerun_analysis_if_config_changed(ws_root, ws_config, started_at)
             _refresh_workspace_editor_project_files(
@@ -117,11 +137,11 @@ def _workspace_update(
                 repo_filter=repo_alias,
                 agents_md=agents_md,
             )
-        return False
+        return _workspace_outcome(prune_held=False, failed=failed)
 
     if dry_run:
         console.print(f"[yellow]Dry run: {scan.stale_count} repo(s) would be updated.[/yellow]")
-        return False
+        return _workspace_outcome(prune_held=False, failed=failed)
 
     # Repos that want docs take the full single-repo docs path; an all
     # index-only workspace stays on the fast parallel path below.
@@ -131,6 +151,7 @@ def _workspace_update(
             ws_config=ws_config,
             repo_filter=repo_alias,
             docs_aliases=scan.docs_aliases,
+            failed=failed,
             start=start,
             started_at=started_at,
             agents_md=agents_md,
@@ -151,11 +172,29 @@ def _workspace_update(
         ws_root,
         ws_config,
         repo_alias,
+        failed=failed,
         start=start,
         started_at=started_at,
         agents_md=agents_md,
         include_working_tree=include_working_tree,
     )
+
+
+def _workspace_outcome(*, prune_held: bool, failed: list[str]) -> UpdateOutcome:
+    """How the run ended, naming on the last line the members that failed.
+
+    Each one's reason was printed where it failed.
+    """
+    from .command import UpdateOutcome
+
+    if failed:
+        console.print(
+            f"[yellow]Finished with gaps:[/yellow] {len(failed)} repo(s) failed to update "
+            f"({escape(', '.join(failed))}). The reason is above."
+        )
+    if prune_held:
+        return UpdateOutcome.PRUNE_REFUSED
+    return UpdateOutcome.MEMBERS_FAILED if failed else UpdateOutcome.REGENERATED
 
 
 def _rerun_analysis_if_config_changed(ws_root: Path, ws_config: Any, started_at: datetime) -> None:
@@ -233,9 +272,6 @@ def _scan_workspace(
                 continue
         console.print(f"  {entry.alias:<20} {repo.status}")
 
-    if scan.up_to_date_count and not verbose:
-        console.print(f"  [dim]{scan.up_to_date_count} repo(s) up to date[/dim]")
-    console.print()
     return scan
 
 
@@ -319,8 +355,10 @@ def _wants_docs_update(
     return resolve_docs_mode(repo_state) == "deterministic"
 
 
-def _reconcile_up_to_date(ws_root: Path, up_to_date_repos: list[tuple[Path, str]]) -> None:
-    """Reconcile the DB freshness stamp of up-to-date repos.
+def _reconcile_up_to_date(
+    ws_root: Path, up_to_date_repos: list[tuple[Path, str]]
+) -> dict[Path, str]:
+    """Reconcile the DB freshness stamp of up-to-date repos; the error of each that failed.
 
     Staleness is measured against the workspace config, but the server and the
     MCP freshness check read each repo DB's head_commit, which the all-up-to-date
@@ -329,19 +367,24 @@ def _reconcile_up_to_date(ws_root: Path, up_to_date_repos: list[tuple[Path, str]
     the others are opened.
     """
     from repowise.core.workspace import reconcile_repo_head_commit
+    from repowise.core.workspace.update import member_error
 
     from .member_refresh import is_unchanged, load_member_stamps
 
     stamps = load_member_stamps(ws_root)
     moved = [(path, head) for path, head in up_to_date_repos if not is_unchanged(path, stamps)]
-    if not moved:
-        return
+    errors: dict[Path, str] = {}
 
     async def _reconcile() -> None:
         for repo_path, head in moved:
-            await reconcile_repo_head_commit(repo_path, head)
+            try:
+                await reconcile_repo_head_commit(repo_path, head)
+            except Exception as exc:
+                errors[repo_path] = member_error(exc)
 
-    run_async(_reconcile())
+    if moved:
+        run_async(_reconcile())
+    return errors
 
 
 def _workspace_index_only_update(
@@ -349,11 +392,12 @@ def _workspace_index_only_update(
     ws_config: Any,
     repo_alias: str | None,
     *,
+    failed: list[str],
     start: float,
     started_at: datetime,
     agents_md: bool | None,
     include_working_tree: bool,
-) -> bool:
+) -> UpdateOutcome:
     """Update every stale repo on the fast parallel index-only path."""
     from repowise.core.workspace import update_workspace
 
@@ -385,8 +429,9 @@ def _workspace_index_only_update(
         inherit_workspace_distill_verdict((ws_root / entry.path).resolve())
 
     updated = sum(1 for r in results if r.updated)
-    errors = sum(1 for r in results if r.error)
-    skipped = sum(1 for r in results if r.skipped_reason)
+    # A member can fail its restamp and then its update: name it once.
+    failed = list(dict.fromkeys([*failed, *(r.alias for r in results if r.error)]))
+    skipped = sum(1 for r in results if r.skipped_reason and r.alias not in failed)
     total_files = sum(r.file_count for r in results if r.updated)
     total_symbols = sum(r.symbol_count for r in results if r.updated)
 
@@ -405,12 +450,14 @@ def _workspace_index_only_update(
         ws_name=ws_root.name,
         updated=updated,
         skipped=skipped,
-        errors=errors,
+        errors=len(failed),
         total_files=total_files,
         total_symbols=total_symbols,
         elapsed=time.monotonic() - start,
     )
-    return any(getattr(r, "prune_refused", False) for r in results)
+    return _workspace_outcome(
+        prune_held=any(getattr(r, "prune_refused", False) for r in results), failed=failed
+    )
 
 
 _BREAKING_DETAIL_LINES = 3
@@ -423,8 +470,6 @@ def _print_breaking_changes(ws_root: Path, started_at: datetime) -> None:
     ours when it was stamped after we started; an older one belongs to a
     previous update and saying nothing beats attributing it here.
     """
-    from rich.markup import escape
-
     from repowise.core.workspace.breaking_change import load_breaking_change_report
 
     report = load_breaking_change_report(ws_root)
@@ -488,7 +533,7 @@ class _DocsTally:
     """How the docs members' single-repo updates ended."""
 
     updated: int = 0
-    failed: int = 0
+    failed: list[str] = field(default_factory=list)
     prune_held: bool = False
     deferred: int = 0  # bailed on another update's single-flight lock
     noop: int = 0  # already current / nothing to regenerate
@@ -502,6 +547,7 @@ def _workspace_docs_update(
     ws_config: Any,
     repo_filter: str | None,
     docs_aliases: set[str],
+    failed: list[str],
     start: float,
     started_at: datetime,
     agents_md: bool | None,
@@ -517,7 +563,7 @@ def _workspace_docs_update(
     no_cost_tracking: bool,
     progress: str,
     include_working_tree: bool = False,
-) -> bool:
+) -> UpdateOutcome:
     """Update a workspace where at least one stale repo wants docs.
 
     Docs repos (``docs_aliases``) run through the full single-repo update
@@ -601,8 +647,16 @@ def _workspace_docs_update(
         repo_filter=repo_filter,
         agents_md=agents_md,
     )
-    _print_docs_update_summary(core_results, docs, ws_root, start=start, started_at=started_at)
-    return docs.prune_held or any(getattr(r, "prune_refused", False) for r in core_results)
+    failed = list(
+        dict.fromkeys([*failed, *(r.alias for r in core_results if r.error), *docs.failed])
+    )
+    _print_docs_update_summary(
+        core_results, docs, len(failed), ws_root, start=start, started_at=started_at
+    )
+    return _workspace_outcome(
+        prune_held=docs.prune_held or any(getattr(r, "prune_refused", False) for r in core_results),
+        failed=failed,
+    )
 
 
 def _update_core_members(
@@ -651,6 +705,8 @@ def _update_docs_members(
     ws_root: Path, ws_config: Any, docs_aliases: set[str], update_kwargs: dict[str, Any]
 ) -> _DocsTally:
     """Docs members, one at a time, through the full single-repo update."""
+    from repowise.core.workspace.update import member_error
+
     from .command import UpdateOutcome, run_update
 
     tally = _DocsTally()
@@ -662,15 +718,16 @@ def _update_docs_members(
         try:
             outcome = run_update(path=str(repo_path), **update_kwargs)
         except Exception as exc:
-            tally.failed += 1
-            console.print(f"    [red]✗ {entry.alias}: {exc}[/red]")
+            tally.failed.append(entry.alias)
+            _print_member_error(entry.alias, member_error(exc))
             continue
         # A deferred run regenerated nothing, and run_update already printed
         # its in-flight note. Only a real regeneration feeds the cross-repo pass.
         if outcome == UpdateOutcome.DEFERRED:
             tally.deferred += 1
         elif outcome == UpdateOutcome.PRUNE_REFUSED:
-            tally.failed += 1
+            # Its docs were regenerated; only the sync pointers were held back.
+            tally.updated += 1
             tally.prune_held = True
         elif outcome == UpdateOutcome.REGENERATED:
             tally.updated += 1
@@ -680,7 +737,7 @@ def _update_docs_members(
     return tally
 
 
-def _docs_update_summary(core_updated: int, deferred: int, docs: _DocsTally) -> str:
+def _docs_update_summary(core_updated: int, deferred: int, docs: _DocsTally, failed: int) -> str:
     parts: list[str] = []
     if docs.updated:
         parts.append(f"{docs.updated} with docs regenerated")
@@ -690,14 +747,15 @@ def _docs_update_summary(core_updated: int, deferred: int, docs: _DocsTally) -> 
         parts.append(f"{deferred} deferred to an in-flight update")
     if docs.noop:
         parts.append(f"{docs.noop} already current")
-    if docs.failed:
-        parts.append(f"[red]{docs.failed} failed[/red]")
+    if failed:
+        parts.append(f"[red]{failed} failed[/red]")
     return ", ".join(parts) if parts else "nothing to update"
 
 
 def _print_docs_update_summary(
     core_results: list[Any],
     docs: _DocsTally,
+    failed: int,
     ws_root: Path,
     *,
     start: float,
@@ -707,7 +765,7 @@ def _print_docs_update_summary(
     core_updated = sum(1 for r in core_results if r.updated)
     core_deferred = sum(1 for r in core_results if r.skipped_reason == "in_flight")
     deferred = docs.deferred + core_deferred
-    summary = _docs_update_summary(core_updated, deferred, docs)
+    summary = _docs_update_summary(core_updated, deferred, docs, failed)
     console.print()
     # "Complete" would overclaim while the real regeneration runs elsewhere.
     if docs.prune_held or any(getattr(r, "prune_refused", False) for r in core_results):
