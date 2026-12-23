@@ -477,7 +477,7 @@ class CallSite:
 
     @property
     def on_unnamed_object(self) -> bool:
-        """A Java call on an object no pattern names (``a.b.m()``, ``arr[0].m()``).
+        """A Java or Rust call on an object no pattern names (``arr[0].m()``, ``f()?.m()``).
 
         Only repo-wide uniqueness binds it. A call with a receiver never is one.
         """

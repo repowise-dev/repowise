@@ -528,10 +528,12 @@ def _call_from_match(
         if defining:
             symbol_ranges = [span for span in symbol_ranges if span[:2] not in defining]
     on_unnamed_object = (
-        language == "java"
-        and receiver_name is None
-        and not receiver_call_nodes
-        and _java_object_is_unnamed(site_node)
+        receiver_name is None
+        and receiver_call is None
+        and (
+            (language == "java" and not receiver_call_nodes and _java_object_is_unnamed(site_node))
+            or (language == "rust" and _rust_object_is_unnamed(target_nodes[0]))
+        )
     )
     arguments, argument_count = _call_arguments(language, site_node, arg_nodes)
     call = CallSite(
@@ -656,7 +658,7 @@ def _rust_token_call(name: Node, target_name: str) -> tuple[str, str | None] | N
     The name must be followed by a ``(...)`` group, not ``[...]``, ``!`` or
     ``{...}``. Before it, nothing is a bare call, ``a::b::`` a path and
     ``self.`` or ``x.`` a receiver. Any other shape (a chained receiver, a
-    turbofish) is dropped rather than read as a bare call, and so are a macro
+    turbofish) is a call on an object without a name. Dropped are a macro
     definition's body, a template rather than code that runs, an attribute
     (``#[cfg(all(unix))]``), which calls nothing, and a name the tokens
     declare (``fn foo(``, ``struct S(``) or a closure type (``dyn Fn(i32)``).
@@ -672,8 +674,20 @@ def _rust_token_call(name: Node, target_name: str) -> tuple[str, str | None] | N
         return None
     if before is None or before.type not in (".", "::"):
         return target_name, None
-    receiver = _rust_token_receiver(before)
-    return None if receiver is None else (target_name, receiver)
+    return target_name, _rust_token_receiver(before)
+
+
+def _rust_object_is_unnamed(target: Node) -> bool:
+    """Is *target* called on something its call has no text for (``a()?.m()``)?
+
+    Asked only of a call with no receiver. In macro tokens the ``.`` or ``::``
+    before the name says there is an object.
+    """
+    parent = target.parent
+    if parent is not None and parent.type == "token_tree":
+        before = target.prev_sibling
+        return before is not None and before.type in (".", "::")
+    return parent is not None and parent.type == "field_expression"
 
 
 def _rust_tokens_run(node: Node) -> bool:
@@ -744,7 +758,12 @@ def _call_names(
     # ``loader.all()``) is the receiver's own: only a receiver-less call can
     # mean the builtin. Ceiling: other languages still drop it, until each
     # one's builtin list is checked against its member calls.
-    if target_name in call_builtins and not (language in ("perl", "python") and receiver_nodes):
+    # Rust's builtins are all macros, so only ``name!`` can mean one.
+    if (
+        target_name in call_builtins
+        and not (language in ("perl", "python") and receiver_nodes)
+        and not (language == "rust" and site_node.type != "macro_invocation")
+    ):
         return None
     # Elixir: a definition head (`add(a, b)` in `def add(a, b)`) and a module
     # attribute (`@doc "..."`) are both ``call`` nodes; left in, every function
