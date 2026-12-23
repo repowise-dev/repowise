@@ -35,6 +35,7 @@ async def make_repo_index(
     graph_edges: Sequence[tuple[str, str, str]] = (),
     coverage: Sequence[tuple[str, str, str]] = (),
     call_sites: Mapping[str, Sequence[Any]] | None = None,
+    calls_complete: bool = True,
 ) -> RepoIndex:
     """Persist *symbols_by_file* to ``repo``'s wiki.db and open it.
 
@@ -48,7 +49,7 @@ async def make_repo_index(
     ``(source, target, edge_type)`` rows, and *coverage* are
     ``(test_id, test_file, source_file)`` triples written through
     :func:`save_test_coverage` so a measured row exists. *call_sites* is a
-    graph build's ``external_call_sites``, stored with the current stamp.
+    graph build's ``external_call_sites``, stamped where *calls_complete*.
     """
     (repo / ".repowise").mkdir(parents=True, exist_ok=True)
     engine, session_factory = await open_repo_db(repo)
@@ -121,7 +122,12 @@ async def make_repo_index(
             )
         if call_sites is not None:
             await replace_external_call_sites(
-                session, _REPO_ID, call_sites, scope=None, live_paths=list(call_sites)
+                session,
+                _REPO_ID,
+                call_sites,
+                scope=None,
+                live_paths=list(call_sites),
+                complete=calls_complete,
             )
         await session.commit()
     await engine.dispose()

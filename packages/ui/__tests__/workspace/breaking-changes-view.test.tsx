@@ -122,6 +122,23 @@ describe("BreakingChangesView", () => {
     );
   });
 
+  it("links each function of one file that calls the changed export", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const base = change();
+    const impacted_consumers = ["Shop.java::Shop::a", "Shop.java::Shop::b"].map((symbol_id) => ({
+      ...base.impacted_consumers[0]!,
+      file: "Shop.java",
+      symbol_id,
+    }));
+    render(<BreakingChangesView report={report([{ ...base, impacted_consumers }])} links={links} />);
+    expect(screen.getAllByText(/Shop\.java/).map((a) => a.getAttribute("href"))).toEqual(
+      impacted_consumers.map((c) => links.symbolHref("web", c.symbol_id)),
+    );
+    // React reports two rows with one key here.
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
   it("falls back to the file route when a side has no symbol id", () => {
     const c = change({
       provider_symbol_id: null,

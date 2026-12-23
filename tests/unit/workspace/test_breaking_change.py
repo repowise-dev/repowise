@@ -261,15 +261,19 @@ def test_impact_resolves_service_node_id_from_consumer_service():
 
 
 @pytest.mark.parametrize(
-    ("ctype", "functions", "impacted"),
-    [("code", ["b", None, "a"], [None, "a", "b"]), ("http", ["b", "a"], ["b"])],
+    ("ctype", "callers", "impacted"),
+    [
+        ("code", [(None, ["b", "a"])], ["a", "b"]),
+        ("http", [("b", []), ("a", [])], ["b"]),
+    ],
 )
 def test_each_function_of_a_file_that_calls_a_removed_export_is_a_consumer(
-    ctype, functions, impacted
+    ctype, callers, impacted
 ):
     cid = f"{ctype}::lib::Client.charge"
     links = [
-        replace(_link(cid, ctype, c_file="src/Shop.java"), consumer_symbol_id=f) for f in functions
+        replace(_link(cid, ctype), consumer_symbol_id=f, consumer_symbol_ids=ids)
+        for f, ids in callers
     ]
     report = detect_breaking_changes(_store([_provider(cid, ctype)], links), _store())
     assert [c.symbol_id for c in report.changes[0].impacted_consumers] == impacted

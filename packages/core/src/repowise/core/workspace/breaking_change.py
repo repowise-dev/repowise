@@ -43,7 +43,6 @@ from repowise.core.workspace.contracts import (
     Contract,
     ContractLink,
     ContractStore,
-    consumer_caller_key,
     normalize_contract_id,
 )
 
@@ -827,15 +826,12 @@ def _resolve_impacted(
     for a ``code`` link per calling function too.
     """
     links = current_links.get(norm_id) or previous_links.get(norm_id) or []
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str, str | None]] = set()
     consumers: list[ImpactedConsumer] = []
-    for lk in links:
+    callers = [(lk, s) for lk in links for s in lk.callers()]
+    for lk, symbol_id in callers:
         node_id = _node_id(lk.consumer_repo, lk.consumer_service)
-        key = (
-            node_id,
-            lk.consumer_file,
-            consumer_caller_key(lk.contract_type, lk.consumer_symbol_id),
-        )
+        key = (node_id, lk.consumer_file, symbol_id if lk.consumer_symbol_ids else None)
         if key in seen:
             continue
         seen.add(key)
@@ -846,7 +842,7 @@ def _resolve_impacted(
                 node_id=node_id,
                 file=lk.consumer_file,
                 symbol=lk.consumer_symbol,
-                symbol_id=lk.consumer_symbol_id,
+                symbol_id=symbol_id,
                 match_type=lk.match_type,
                 confidence=lk.confidence,
             )

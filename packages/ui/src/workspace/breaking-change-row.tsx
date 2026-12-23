@@ -134,7 +134,7 @@ export function BreakingChangeRow({
           </div>
           {change.impacted_consumers.map((c) => (
             <ConsumerLine
-              key={`${c.node_id}:${c.file}`}
+              key={`${c.node_id}:${c.symbol_id ?? c.file}`}
               consumer={c}
               {...(onSelectNode ? { onSelectNode } : {})}
               {...(links ? { links } : {})}

@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from repowise.core.workspace.contracts import (
     Contract,
     ContractLink,
-    consumer_caller_key,
     normalize_contract_id,
     same_service,
 )
@@ -40,7 +39,7 @@ class MatchState:
     provider_index: dict[str, list[Contract]]
     consumers: list[Contract]
     links: list[ContractLink] = field(default_factory=list)
-    seen: set[tuple[str, ...]] = field(default_factory=set)
+    seen: dict[tuple[str, ...], ContractLink] = field(default_factory=dict)
     matched: set[int] = field(default_factory=set)
     #: Service-level edges for consumers whose target repo is known but whose
     #: route is not (:func:`.http.service_pass`); never mixed into ``links``.
@@ -114,17 +113,19 @@ class MatchState:
             normalize_contract_id(consumer.contract_id),
             consumer.repo,
             consumer.file_path,
-            consumer_caller_key(consumer.contract_type, consumer.symbol_id),
             provider.repo,
             provider.file_path,
             normalize_contract_id(provider.contract_id) if via_alias else "",
         )
-        if dedup_key in self.seen:
+        is_call = consumer.contract_type == "code" and consumer.symbol_id
+        callers = [consumer.symbol_id] if is_call else []
+        if (linked := self.seen.get(dedup_key)) is not None:
             # The same call written twice in one file: already linked, so later
             # passes must not place it again.
             self.matched.add(id(consumer))
+            known = linked.consumer_symbol_ids
+            known += [c for c in callers if c not in known]
             return False
-        self.seen.add(dedup_key)
         self.links.append(
             ContractLink(
                 contract_id=provider.contract_id,
@@ -144,7 +145,8 @@ class MatchState:
                 consumer_file=consumer.file_path,
                 consumer_symbol=consumer.symbol_name,
                 provider_symbol_id=provider.symbol_id,
-                consumer_symbol_id=consumer.symbol_id,
+                consumer_symbol_id=None if callers else consumer.symbol_id,
+                consumer_symbol_ids=callers,
                 consumer_service=consumer.service,
                 consumer_contract_id=(
                     consumer.contract_id if consumer.contract_id != provider.contract_id else None
@@ -152,6 +154,7 @@ class MatchState:
                 strategy=strategy,
             )
         )
+        self.seen[dedup_key] = self.links[-1]
         self.matched.add(id(consumer))
         return True
 

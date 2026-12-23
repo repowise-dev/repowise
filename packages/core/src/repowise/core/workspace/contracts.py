@@ -248,6 +248,10 @@ class ContractLink:
     #: a display label. None when the contract never bound to one.
     provider_symbol_id: str | None = None
     consumer_symbol_id: str | None = None
+    #: Where Java calls make a ``code`` link, in place of ``consumer_symbol_id``:
+    #: each method or class of ``consumer_file`` that calls the export. A link is
+    #: one per file, so what counts links counts files.
+    consumer_symbol_ids: list[str] = field(default_factory=list)
     #: The consumer's own contract id when it is not spelled like the
     #: provider's ``contract_id``: a queue bound to the exchange that id names,
     #: or a path matched across case, a wildcard method or a mount prefix.
@@ -255,6 +259,10 @@ class ContractLink:
     consumer_contract_id: str | None = None
     #: The matching rule that made this link, a :class:`.origins.LinkStrategy`.
     strategy: str | None = None
+
+    def callers(self) -> list[str | None]:
+        """Each function of the consumer file the link names, or one None where it names none."""
+        return [*self.consumer_symbol_ids] or [self.consumer_symbol_id]
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -265,10 +273,11 @@ class ContractLink:
         for optional in (
             "provider_symbol_id",
             "consumer_symbol_id",
+            "consumer_symbol_ids",
             "consumer_contract_id",
             "strategy",
         ):
-            if d[optional] is None:
+            if d[optional] in (None, []):
                 del d[optional]
         return d
 
@@ -290,15 +299,11 @@ class ContractLink:
             consumer_service=data.get("consumer_service"),
             provider_symbol_id=data.get("provider_symbol_id"),
             consumer_symbol_id=data.get("consumer_symbol_id"),
+            consumer_symbol_ids=data.get("consumer_symbol_ids", []),
             consumer_contract_id=data.get("consumer_contract_id"),
             # A store written before strategies existed: read its match_type.
             strategy=data.get("strategy") or legacy_strategy(match_type),
         )
-
-
-def consumer_caller_key(contract_type: str, symbol_id: str | None) -> str:
-    """A consumer's key beside its file: a ``code`` consumer is one per calling function."""
-    return (symbol_id or "") if contract_type == "code" else ""
 
 
 @dataclass
@@ -743,9 +748,9 @@ async def run_contract_extraction(
     code_surface = CodeSurface()
     if to_extract and workspace_index is not None:
         await workspace_index.ensure({*to_extract, *(p.repo for p in packages[0])})
-        if any(package.ecosystem == "maven" for package in packages[0]):
-            await workspace_index.load_java_calls()
         if contract_config.detect_code_api:
+            if any(package.ecosystem == "maven" for package in packages[0]):
+                await workspace_index.load_java_calls()
             code_surface = await asyncio.to_thread(
                 build_code_surface,
                 repo_paths,

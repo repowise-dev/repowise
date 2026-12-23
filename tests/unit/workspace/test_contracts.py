@@ -1258,9 +1258,16 @@ class TestMatchContracts:
         assert links[0].provider_repo == "backend"
         assert links[0].consumer_repo == "frontend"
 
-    def test_two_functions_of_a_file_are_one_link_for_a_route(self) -> None:
-        callers = [self._contract(repo="app", role="consumer", symbol_id=f"f.py::{name}") for name in "ab"]
-        assert len(match_contracts([self._contract(repo="lib"), *callers])) == 1
+    def test_only_the_link_of_a_code_call_lists_the_callers(self) -> None:
+        ends = [{"contract_type": t, "contract_id": f"{t}::x"} for t in ("code", "http")]
+        contracts = [self._contract(repo="lib", **end) for end in ends]
+        calls = {"repo": "app", "role": "consumer"}
+        contracts += [self._contract(symbol_id=f"f.py::{n}", **calls, **end) for end in ends for n in "abb"]
+        written = [link.to_dict() for link in match_contracts(contracts)]
+        assert [(w.get("consumer_symbol_id"), w.get("consumer_symbol_ids")) for w in written] == [
+            (None, ["f.py::a", "f.py::b"]),
+            ("f.py::a", None),
+        ]
 
     def test_same_repo_same_service_filtered(self) -> None:
         contracts = [

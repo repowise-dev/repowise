@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.external_systems import maven_model
+from repowise.core.persistence import crud
 from repowise.core.workspace.breaking_change import detect_breaking_changes
 from repowise.core.workspace.code_api import (
     CODE_CONTRACT_TYPE,
@@ -29,9 +31,9 @@ from repowise.core.workspace.code_api import (
     find_published_packages,
 )
 from repowise.core.workspace.config import ContractConfig, RepoEntry, WorkspaceConfig
-from repowise.core.workspace.contracts import ContractStore, run_contract_extraction
+from repowise.core.workspace.contracts import ContractLink, ContractStore, run_contract_extraction
 from repowise.core.workspace.extractors.base import make_exclude_predicate
-from repowise.core.workspace.repo_index import RepoIndex, WorkspaceIndex
+from repowise.core.workspace.repo_index import WorkspaceIndex
 
 from ._repo_index import make_repo_index
 
@@ -558,35 +560,29 @@ def _java(module: str, name: str, body: str) -> dict[str, str]:
     return {path: f"package {package};\n{body}\n"}
 
 
-async def _jvm_index(repo: Path, alias: str, *, calls: bool = True):
-    """The index of *repo*, with the edges and, with *calls*, the call rows a real graph build writes."""
+async def _jvm_index(repo: Path, alias: str, *, stamped: bool = True):
+    """The index of *repo*, with the import edges and call rows a real graph build writes."""
     builder = GraphBuilder(repo)
     for info in FileTraverser(repo).traverse():
         builder.add_file(ASTParser().parse_file(info, (repo / info.path).read_bytes()))
-    graph = builder.build()
     edges = [
         (source, target, list(data.get("imported_names", [])))
-        for source, target, data in graph.edges(data=True)
+        for source, target, data in builder.build().edges(data=True)
         if data.get("edge_type") == "imports" and target.startswith("external:")
-    ]
-    heritage = [
-        (source, target, data["edge_type"])
-        for source, target, data in graph.edges(data=True)
-        if data.get("edge_type") in ("extends", "implements")
     ]
     return await make_repo_index(
         repo,
         _parse(repo),
         alias=alias,
         external_edges=edges,
-        graph_edges=heritage,
-        call_sites=builder.external_call_sites or {} if calls else None,
+        call_sites=builder.external_call_sites or {},
+        calls_complete=stamped,
     )
 
 
-async def _jvm_surface(root: Path, *aliases: str, unstored: str = ""):
-    """The code surface of the repos *aliases* of *root*, with no call rows stored for *unstored*."""
-    indexes = {alias: await _jvm_index(root / alias, alias, calls=alias != unstored) for alias in aliases}
+async def _jvm_surface(root: Path, *aliases: str, unstamped: str = ""):
+    """The code surface of the repos *aliases* of *root*; the call rows of *unstamped* have no stamp."""
+    indexes = {a: await _jvm_index(root / a, a, stamped=a != unstamped) for a in aliases}
     try:
         await (workspace := WorkspaceIndex(indexes)).load_java_calls()
         return build_code_surface({a: root / a for a in indexes}, workspace, make_exclude_predicate())
@@ -816,70 +812,34 @@ class TestJvmModules:
         assert jvm_surface.stats["app"]["code_calls_unknown"] == 1
 
 
-#: The classes of the module `client` of the repo `billing`. `Sender.name` is a type, so it declares no
-#: method of the name; `Spare` gives the file of `Bag` an `extends` row.
+#: The classes of the repo `billing`.
 BILLING = {
-    "com.acme.billing.Sender": (
-        "public class Sender { public void ping() {} public static class name {}"
-        " public static class Inner { public void charge(String id) {} } }"
-    ),
+    "com.acme.billing.Sender": "public class Sender { public void ping() {} }",
     "com.acme.billing.Client": (
-        "public class Client extends Sender implements java.io.Serializable, Cloneable {\n public void charge(String id) {}"
-        " public String toString(int n) { return null; } public String name() { return null; }"
-        " public static Client create() { return new Client(); }"
+        "public class Client extends Sender {\n public void charge(String id) {} public static Client create() { return null; }"
         " public static class Builder { public Client build() { return null; } } }"
     ),
     "com.acme.billing.Point": "public record Point(int x) implements Comparable<Point> { public int compareTo(Point p) { return 0; } }",
-    "com.acme.billing.Color": "public enum Color { RED; public void paint() {} public String name(int n) { return null; }"
-    " public static Color[] values(int n) { return null; } }",
-    "com.acme.billing.Remote": "import java.util.*;\npublic class Remote extends ArrayList<String> { public void go() {} }",
     "com.acme.billing.Twin": "public class Twin { public void x() {} }",
-    "com.acme.billing.RemoteKid": "public class RemoteKid extends Remote { public void run() {} }",
-    "com.acme.billing.Bag": "import java.util.*;\nimport java.io.File;\npublic class Bag { public void hop() {}"
-    " public static class In extends ArrayList<String> { public void hop() {} } }\nclass Spare extends ArrayList<String> {}",
-    "com.acme.billing.Both": "import java.util.*;\nimport static java.util.Map.*;\npublic class Both extends ArrayList<String> { public void hop() {} }",
-    "com.acme.billing.Pingable": "public interface Pingable { void beep(int n); }",
-    "com.acme.billing.Horn": "public class Horn implements Pingable { public void beep(int n) {} public void beep(String s) {} }",
-    "com.acme.billing.Statics": "import static java.util.Collections.*;\nimport static java.util.Map.*;\npublic class Statics { public void order() {} }",
-    "com.acme.billing.Chain": "public class Chain { public static class L0 { public void mark(int n) {} }"
-    " public static class L1 extends L0 {} public static class L2 extends L1 {} public static class L3 extends L2 {}"
-    " public static class L4 extends L3 {} public static class L5 extends L4 { public void mark(String s) {} } }",
 }
 #: The body of a method of the repo `orders`, and the exports its calls consume.
 JAVA_CALLS = {
-    'Client.create(); Client c = new Client(); c.charge("a"); c.name(); Client.Builder b = null; b.build();': {
-        "Client.create", "Client", "Client.charge", "Client.name", "Client.Builder.build"
+    'Client.create(); Client c = new Client(); c.charge("a"); Client.Builder b = null; b.build();': {
+        "Client.create", "Client", "Client.charge", "Client.Builder.build"
     },
-    "Point p = new Point(1); p.compareTo(p);": {"Point.Point"},
-    "Client c = null; c.ping(); c.toString(1); Sender s = null; s.gone();": set(),
-    "Color c = null; c.paint(); c.name(); Color.values();": {"Color.paint"},
-    "Twin t = null; t.x();": set(),
-    "RemoteKid r = null; r.run();": set(),
-    "Bag b = null; b.hop();": {"Bag.hop"},
-    "Bag.In b = null; b.hop();": set(),
-    "Both b = null; b.hop();": set(),
-    'Horn h = null; h.beep("s");': set(),
-    "Statics s = null; s.order();": {"Statics.order"},
-    "Chain.L5 d = null; d.mark(1);": set(),
+    "Point p = new Point(1); p.compareTo(p);": {"Point.Point", "Point.compareTo"},
+    "Client c = null; c.ping(); c.toString(); Twin t = null; t.x();": set(),
 }
 
 
 @pytest.fixture(scope="module")
 def jvm_calls(tmp_path_factory: pytest.TempPathFactory):
-    """`billing` publishes `client`, not `server`; each body of `orders` is a file of its own; no call of `legacy` is stored."""
+    """`billing` and `twin` publish `Twin`; each body of `orders` is a file of its own; the calls of `legacy` have no stamp."""
     root = tmp_path_factory.mktemp("calls")
-    modules = "<modules><module>client</module><module>server</module></modules>"
-    boot = "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>"
-    _write(
-        root / "billing",
-        {
-            "pom.xml": _pom("parent", f"<packaging>pom</packaging>{modules}{DEPLOYS}"),
-            "client/pom.xml": _pom("client", parent="parent"),
-            "server/pom.xml": _pom("server", boot, parent="parent"),
-            **{f: t for n, body in BILLING.items() for f, t in _java("client", n, body).items()},
-            **_java("server", "com.acme.billing.Twin", BILLING["com.acme.billing.Twin"]),
-        },
-    )
+    billing = {f: t for n, body in BILLING.items() for f, t in _java("", n, body).items()}
+    twin = _java("", "com.acme.billing.Twin", BILLING["com.acme.billing.Twin"])
+    _write(root / "billing", {"pom.xml": _pom("client", DEPLOYS), **billing})
+    _write(root / "twin", {"pom.xml": _pom("twin", DEPLOYS), **twin})
     _write(
         root / "orders",
         {
@@ -891,7 +851,7 @@ def jvm_calls(tmp_path_factory: pytest.TempPathFactory):
         _write(root / "orders", _java("", f"com.shop.C{n}", f"import com.acme.billing.*;\nclass C{n} {{\n void run() {{ {body} }} }}"))
     _write(root / "legacy", _java("", "com.shop.Old", 'import com.acme.billing.Client;\nclass Old { void a(Client c) { c.charge("x"); } }'))
 
-    return asyncio.run(_jvm_surface(root, "billing", "orders", "legacy", unstored="legacy"))
+    return asyncio.run(_jvm_surface(root, "billing", "twin", "orders", "legacy", unstamped="legacy"))
 
 
 class TestJvmCalls:
@@ -913,42 +873,31 @@ class TestJvmCalls:
         assert all(c.origin == "package_export" and c.meta == meta for c in called)
 
     def test_the_calls_that_consume_and_the_calls_that_cannot_are_counted(self, jvm_calls):
-        counted = jvm_calls.stats["orders"]
-        assert (counted["code_consumer_calls"], counted["code_unresolved_calls"]) == (12, 11)
+        orders, legacy = jvm_calls.stats["orders"], jvm_calls.stats["legacy"]
+        assert (orders["code_consumer_calls"], orders["code_unresolved_calls"]) == (9, 2)
+        assert (legacy["code_consumer_calls"], legacy["code_calls_unknown"]) == (1, 1)
 
-    def test_a_file_whose_calls_are_not_stored_is_counted(self, jvm_calls):
-        assert not [c for c in jvm_calls.for_repo("legacy") if c.line]
-        assert jvm_calls.stats["legacy"]["code_calls_unknown"] == 1
-
-    async def test_a_call_into_a_repo_whose_calls_cannot_be_read_is_not_settled(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    async def test_a_repo_whose_calls_cannot_be_read_keeps_them_unknown(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ):
-        read = RepoIndex.load_java_calls
-
-        async def load(index: RepoIndex) -> None:
-            if index.alias == "lib":
-                raise OSError("unreadable")
-            await read(index)
-
-        monkeypatch.setattr(RepoIndex, "load_java_calls", load)
+        monkeypatch.setattr(crud, "list_external_call_sites", AsyncMock(side_effect=OSError))
         _write(tmp_path / "lib", {"pom.xml": _pom("client", DEPLOYS), **_java("", "com.acme.Client", f"public class Client {{ {CHARGE} }}")})
-        shop = 'import com.acme.Client;\nclass Shop { void a() { new Client().charge("x"); } }'
-        _write(tmp_path / "app", _java("", "com.shop.Shop", shop))
-        surface = await _jvm_surface(tmp_path, "lib", "app")
-        assert [c.contract_id for c in surface.for_repo("app") if c.line] == ["code::com.acme:client::com.acme.Client"]
-        assert surface.stats["app"]["code_unresolved_calls"] == 1
+        _write(tmp_path / "app", _java("", "com.shop.Shop", "import com.acme.Client;\nclass Shop {}"))
+        _write(tmp_path / "web", {"index.ts": "export function go() {}\n"})
+        surface = await _jvm_surface(tmp_path, "lib", "app", "web")
+        assert surface.stats["app"]["code_calls_unknown"] == 1
+        assert sorted(r.args[0] for r in caplog.records if "Java calls" in r.msg) == ["app", "lib"]
 
-    async def test_a_link_names_each_function_that_calls_a_published_method(
+    async def test_the_link_of_a_file_lists_each_function_that_calls_the_method(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
         lib, app = tmp_path / "lib", tmp_path / "app"
-        shop = 'import com.acme.Client;\nclass Shop { void a(Client c) { c.charge("x"); }\n void b(Client c) { c.charge("y"); } }'
+        shop = 'import com.acme.Client;\nclass Shop { void a(Client c) { c.charge("x"); }\n void b(Client c) { c.charge("y");\n c.charge("z"); } }'
         _write(lib, {"pom.xml": _pom("client", DEPLOYS), **_java("", "com.acme.Client", f"public class Client {{ {CHARGE} }}")})
         _write(app, _java("", "com.shop.Shop", shop))
         store = await _extract_both(tmp_path, await _jvm_index(lib, "lib"), await _jvm_index(app, "app"), monkeypatch)
 
-        charge = "code::com.acme:client::com.acme.Client.charge"
         file = "src/main/java/com/shop/Shop.java"
-        assert sorted(
-            (link.consumer_symbol_id or "") for link in store.contract_links if link.contract_id == charge
-        ) == ["", f"{file}::Shop::a", f"{file}::Shop::b"]
+        [link] = [x for x in store.contract_links if x.contract_id.endswith(".charge")]
+        assert (link.consumer_symbol_id, link.consumer_symbol_ids) == (None, [f"{file}::Shop::a", f"{file}::Shop::b"])
+        assert ContractLink.from_dict(link.to_dict()) == link
