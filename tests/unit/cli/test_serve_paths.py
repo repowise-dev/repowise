@@ -73,16 +73,36 @@ def embed_env(monkeypatch, tmp_path) -> dict:
         return state["answers"].pop(0)
 
     monkeypatch.setattr(_embedder.click, "prompt", fake_prompt)
-    # The menu is asked only on a terminal.
-    monkeypatch.setattr(_embedder.sys.stdin, "isatty", lambda: True, raising=False)
+    # The menu is asked only on a console.
+    monkeypatch.setattr(_embedder, "stdin_is_console", lambda: True)
     return state
 
 
 def test_no_terminal_skips_the_embedder_menu(embed_env, monkeypatch) -> None:
-    monkeypatch.setattr(_embedder.sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(_embedder, "stdin_is_console", lambda: False)
     _embedder._setup_embedder()
     assert embed_env["prompts"] == []
     assert "REPOWISE_EMBEDDER" not in _embedder.os.environ
+
+
+def test_windows_nul_stdin_skips_the_embedder_menu(embed_env, monkeypatch, capsys) -> None:
+    """``< NUL`` passes ``isatty()`` on Windows, but nobody can answer the menu."""
+    from repowise.cli import _stdio
+
+    class _Nul(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(_embedder, "stdin_is_console", _stdio.stdin_is_console)
+    monkeypatch.setattr(sys, "stdin", _Nul())
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(_stdio, "_windows_console", lambda stream: False)
+
+    _embedder._setup_embedder()
+
+    assert embed_env["prompts"] == []
+    assert "REPOWISE_EMBEDDER" not in _embedder.os.environ
+    assert "No embedder set" in capsys.readouterr().out
 
 
 def _saved_global(tmp_path: Path) -> dict:

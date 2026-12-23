@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 import click
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.helpers import console, load_config
 
 _GLOBAL_CONFIG_DIR = Path.home() / ".repowise"
@@ -32,7 +32,7 @@ def _setup_embedder() -> None:
     """
     if os.environ.get("REPOWISE_EMBEDDER") or _restore_saved_embedder():
         return
-    if not sys.stdin.isatty():
+    if not stdin_is_console():
         # Nobody can answer: an agent or a script started serve. A prompt here
         # reads EOF and aborts the whole server.
         console.print(
