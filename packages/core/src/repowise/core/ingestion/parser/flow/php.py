@@ -12,6 +12,7 @@ and ``TITLE``. The functions of a namespace are the members of one type,
 from __future__ import annotations
 
 from typing import Any
+from zlib import crc32
 
 from ...extractors.bindings.php import php_use_clauses
 from ...models import CallSite
@@ -48,7 +49,7 @@ _VAGUE: frozenset[TRef] = frozenset({None, UNREAD, ("arr", None), ("n", "Generat
 
 
 def lower_php(root: Any, source: bytes, ids: SymbolIds) -> FlowFacts:
-    file = _File(ids, source.decode("utf-8", "replace"))
+    file = _File(ids, source)
     try:
         file.read(root)
     finally:
@@ -84,9 +85,11 @@ class _Class:
 
 
 class _File:
-    def __init__(self, ids: SymbolIds, source: str) -> None:
+    def __init__(self, ids: SymbolIds, source: bytes) -> None:
         self.ids = ids
-        self.source = source
+        self.source = source.decode("utf-8", "replace")
+        #: Tells an anonymous class from the one at the same place of another file.
+        self.mark = f"{crc32(source):08x}"
         self.names = Names()
         self.types: list[TypeDecl] = []
         self.functions: dict[str, list[Member]] = {}
@@ -140,7 +143,7 @@ class DefinitionReader(BodyReader):
     def anonymous_class(self, node: Any) -> Expr:
         written = next((c for c in named(node) if c.type == "arguments"), None)
         given = self.arguments(written, None) if written is not None else ()
-        name = f"class@{self.file.anonymous}"
+        name = f"class@{self.file.mark}:{self.file.anonymous}"
         self.file.anonymous += 1
         self._class(node, name)
         return ("new", ("class", ("own", name)), given)
