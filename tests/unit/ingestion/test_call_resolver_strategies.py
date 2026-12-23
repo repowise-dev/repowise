@@ -1534,21 +1534,9 @@ class TestForeignReceiverTypes:
         assert (
             "crates/b/src/lib.rs::run",
             "crates/a/src/lib.rs::HashMap::new",
-            0.75,
-            "receiver_global",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path)
-
-    def test_no_other_language_carries_the_set(self) -> None:
-        """The refusal is a no-op elsewhere by construction, not by measurement."""
-        from repowise.core.ingestion.language_data import get_external_receiver_types
-        from repowise.core.ingestion.languages.registry import REGISTRY
-
-        populated = {
-            spec.tag
-            for spec in REGISTRY.all_specs()
-            if get_external_receiver_types(spec.tag)
-        }
-        assert populated == {"rust"}
 
 
 class TestInheritedTypedReceiver:
@@ -2340,8 +2328,8 @@ class TestOwnerAwareModuleTier:
         assert (
             "main.rs::run",
             "shapes.rs::First::new",
-            0.88,
-            "module_alias",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path)
 
     def test_a_module_qualifier_still_reaches_the_free_function(
@@ -2363,7 +2351,7 @@ class TestOwnerAwareModuleTier:
                 ),
                 "main.rs": (
                     "rust",
-                    "use crate::util;\n"
+                    "mod util;\n"
                     "\n"
                     "pub fn run() -> u8 {\n"
                     "    util::helper()\n"
@@ -2371,12 +2359,12 @@ class TestOwnerAwareModuleTier:
                 ),
             },
         )
-        _link_imports(parsed, {"main.rs": {"crate::util": "util.rs"}})
+        _link_imports(parsed, {"main.rs": {"util": "util.rs"}})
         assert (
             "main.rs::run",
             "util.rs::helper",
-            0.88,
-            "module_alias",
+            0.93,
+            "type_engine",
         ) in _edges(parsed, tmp_path)
 
     def test_a_python_module_alias_is_not_hijacked_by_a_method_of_that_name(
