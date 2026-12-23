@@ -193,6 +193,7 @@ _CHECKS = (
     "  public static class In {\n    public static void deep(int x) {}\n  }\n}\n"
 )
 
+
 @pytest.mark.parametrize(
     ("opened", "body", "expected"),
     [
@@ -212,7 +213,9 @@ def test_a_static_wildcard_import_opens_a_type(
             f"package p;\nimport static {opened}.*;\nclass When {{\n  void make() {{ {body} }}\n}}\n"
         ),
     }
-    assert f"src/main/java/q/Checks.java::{expected}" in _calls(tmp_path, files, "When.java::When::make")
+    assert f"src/main/java/q/Checks.java::{expected}" in _calls(
+        tmp_path, files, "When.java::When::make"
+    )
 
 
 def test_same_named_nested_classes_keep_their_own_members(tmp_path: Path) -> None:
@@ -247,7 +250,10 @@ def test_a_record_inherits_an_interface_default_method(tmp_path: Path) -> None:
     [
         ("package p;\npublic class Base {\n  private void check(int x) {}\n}\n", "extends Base"),
         ("package r;\npublic class Base {\n  void check(int x) {}\n}\n", "extends r.Base"),
-        ("package p;\npublic interface Base {\n  static void check(int x) {}\n}\n", "implements Base"),
+        (
+            "package p;\npublic interface Base {\n  static void check(int x) {}\n}\n",
+            "implements Base",
+        ),
     ],
 )
 def test_a_member_that_is_not_inherited_does_not_hide_a_static_import(
@@ -255,7 +261,7 @@ def test_a_member_that_is_not_inherited_does_not_hide_a_static_import(
 ) -> None:
     where = "../r/Base.java" if base.startswith("package r") else "Base.java"
     imported = "import static q.Checks.check;\n"
-    when = "class When {} {{\n  void make() {{ check(1); }}\n}}\n".format(heading)
+    when = f"class When {heading} {{\n  void make() {{ check(1); }}\n}}\n"
     files = {
         where: base,
         "../q/Checks.java": _CHECKS,

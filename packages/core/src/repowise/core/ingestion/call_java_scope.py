@@ -104,7 +104,9 @@ class JavaClassScopeMixin:
         """Can *call* mean the method a tier *found* by its name? False only when it cannot."""
         callee = self._symbols_by_id.get(found.callee_id)
         inherited = found.origin == "enclosing_inherited"
-        if not (inherited or found.origin in _NAME_ONLY_ORIGINS) or not self._is_java_method(callee):
+        if not (inherited or found.origin in _NAME_ONLY_ORIGINS) or not self._is_java_method(
+            callee
+        ):
             return True
         # Only a call from inside an anonymous class is answered with its member.
         owner = None if is_anonymous_member(callee) else self._java_owner(callee.id)
@@ -326,7 +328,10 @@ class JavaClassScopeMixin:
         if bodies is None:
             bodies = self._java_text_bodies[file_path] = class_bodies(self._text_of(file_path))
         return {
-            name for body in bodies if body.start <= call.line <= body.end for name in body.supertypes
+            name
+            for body in bodies
+            if body.start <= call.line <= body.end
+            for name in body.supertypes
         }
 
     def _java_body_type(self, file_path: str, body: _TypeBody, caller_id: str) -> str | None:
