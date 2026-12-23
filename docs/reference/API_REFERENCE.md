@@ -255,7 +255,7 @@ endpoint returns the object. These shapes repeat:
 | `{event_id, status: "accepted"}` with `200` | All three webhooks | The stored event's id, not a job id |
 | `X-Repowise-Redirected-From: <requested id>` response header | `GET /api/pages/{page_id}` and `/api/pages/lookup` | A retired page id resolved to its successor. The header names the id that was asked for |
 | `{detail: {status: "retired", reason, superseded_by, archive_id, archive_url, page_id}}` with `410` | The same page readers, with an explicit `repo_id`, when an archived page has no redirect | The live page is gone. `archive_url` reads that retirement |
-| `{detail: {status: "ambiguous", page_id, candidates: [{repository_id, name}]}}` with `409` | Every `/api/pages/` route that takes one page id, reads and writes, when `repo_id` is left out | Several repositories the caller can reach hold this page id. Repeat the request with one candidate's `repository_id` as `repo_id` |
+| `{detail: {status: "ambiguous", page_id, candidates: [{repository_id, name}]}}` with `409` | Every `/api/pages/` route that takes one page id, reads and writes, when `repo_id` is left out or is a name several repositories share | Several repositories the caller can reach hold this page id, or the page a retired id leads to. Repeat the request with one candidate's `repository_id` as `repo_id` |
 
 Retired pages have their own readers:
 
