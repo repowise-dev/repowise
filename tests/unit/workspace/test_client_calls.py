@@ -692,6 +692,22 @@ def test_a_base_with_a_path_of_its_own_keeps_it(tmp_path: Path, name: str, sourc
     assert found == ["http::GET::/api/x"]
 
 
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("a.py", 'import requests\nAPI = "https://h.example/v1"\ndef f(p):\n    requests.get(f"{API}{p}")\n'),
+        ("b.py", 'import requests\nAPI = "http://users/api"\ndef f(p):\n    requests.get(API + p)\n'),
+        ("a.js", "const API = `http://${HOST}/api`;\nconst f = (m, p) => fetch(`${API}${p}`);\n"),
+        ("a.rb", 'API = "http://#{h}/api"\ndef f(p)\n  HTTParty.get("#{API}#{p}")\nend\n'),
+    ],
+)
+def test_a_base_with_only_the_callers_path_glued_on_is_no_call(
+    tmp_path: Path, name: str, source: str
+) -> None:
+    (tmp_path / name).write_text(source, encoding="utf-8")
+    assert [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"] == []
+
+
 def test_a_base_on_a_literal_host_with_an_open_port_brings_its_host(tmp_path: Path) -> None:
     source = "const API = `http://localhost:${PORT}/api`;\nfetch(`${API}/x`);\n"
     (tmp_path / "a.js").write_text(source, encoding="utf-8")

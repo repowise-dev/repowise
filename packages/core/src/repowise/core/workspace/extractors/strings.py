@@ -516,13 +516,13 @@ def inline_names(text: str, names: dict[str, str]) -> str:
 
 _LEADING_NAME_RE = re.compile(r"\$\{\s*([$\w.]+)\s*\}")
 # A base with a literal path after its host: `http://host/api`, `http://${host}/api`, `${HOST}/api`.
+# *literal* is a host that is written out, its port open or not (`http://127.0.0.1:${port}`).
 _BASE_WITH_PATH_RE = re.compile(
-    r"(?P<host>(?:https?:)?//[^/]+|\$\{[^{}]+\}(?:://[^/]+)?)(?P<path>/[^/${}?#][^${}?#]*)"
+    r"(?P<host>(?P<literal>(?:https?:)?//[^/${}]*[\w\]](?::\$\{[^{}]+\})?)"
+    r"|(?:https?:)?//[^/]+|\$\{[^{}]+\}(?:://[^/]+)?)(?P<path>/[^/${}?#][^${}?#]*)"
 )
 
 
-# The hole of `127.0.0.1:${port}/x`, right after a literal host.
-OPEN_PORT_RE = re.compile(r"(?<=[\w\]]):\$\{[^{}]*\}(?=/|$)")
 _WORD_RE = re.compile(r"[\w$]+")
 _ASSIGNED_RE = re.compile(r"(?<![\w$.])([\w$]+)\s*[-+*/|&?:]{0,2}=(?![=>~])")
 # The names each captures are bound by a function, a block or a loop. Spans are
@@ -570,6 +570,7 @@ def url_on_base(url: str, syntax: StringSyntax, constants: dict[str, str], conte
     literal host comes along; one that is not keeps the base's own name, which
     is what places the call (``${API}/api/users``). A base that is a host alone,
     whose path has a hole, or whose name is bound again (:func:`_rebound_names`) stays as it is.
+    So does one with a hole glued on (``${API}${path}``): a wrapper, whose path is its caller's.
     """
     m = _LEADING_NAME_RE.match(url)
     raw = _lookup(m.group(1), constants, syntax) if m else None
@@ -578,9 +579,10 @@ def url_on_base(url: str, syntax: StringSyntax, constants: dict[str, str], conte
     if base is None or m.group(1).lstrip("$") in _rebound_names(content):
         return url
     rest = url[m.end() :]
+    if rest.startswith("${"):
+        return url
     path = base["path"].rstrip("/") if rest.startswith("/") else base["path"]
-    literal = "${" not in OPEN_PORT_RE.sub("", base["host"])
-    return (base["host"] if literal else m.group()) + path + rest
+    return (base["literal"] or m.group()) + path + rest
 
 
 def string_constants(
