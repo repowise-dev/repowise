@@ -17,10 +17,13 @@ import json
 import os
 import re
 import subprocess
+import time
 import uuid
 from collections.abc import Iterator
 from functools import lru_cache, partial
 from typing import Any
+
+import structlog
 
 from repowise.core.providers.llm.agent_cli import (
     EXEC_TIMEOUT_SECONDS,
@@ -36,11 +39,14 @@ from repowise.core.providers.llm.base import (
     ProviderError,
     ProviderModelOption,
 )
-from repowise.core.reasoning import ReasoningMode
+from repowise.core.reasoning import REASONING_MODES, ReasoningMode, normalize_reasoning
+
+log = structlog.get_logger(__name__)
 
 _DEFAULT_MODEL_LABEL = "opencode/default"
 _EXEC_TIMEOUT_SECONDS = EXEC_TIMEOUT_SECONDS
 _CATALOG_TIMEOUT_SECONDS = 10
+_VARIANT_ATTEMPTS = 3
 
 _OPENCODE_READONLY_CONFIG = json.dumps(
     {
@@ -174,6 +180,93 @@ def _load_opencode_model_catalog(opencode_cmd: str) -> list[str] | None:
     return _parse_models_output(completed.stdout) or None
 
 
+def _parse_model_variants(output: str) -> dict[str, tuple[str, ...]]:
+    """``provider/model`` -> variant ids, from OpenCode v2's ``GET /api/model``."""
+    try:
+        rows = json.loads(output).get("data")
+    except (ValueError, AttributeError):
+        return {}
+    variants: dict[str, tuple[str, ...]] = {}
+    for row in rows if isinstance(rows, list) else ():
+        if isinstance(row, dict) and row.get("providerID") and row.get("id"):
+            variants[f"{row['providerID']}/{row['id']}"] = tuple(
+                v["id"]
+                for v in row.get("variants") or ()
+                if isinstance(v, dict) and isinstance(v.get("id"), str)
+            )
+    return variants
+
+
+class _VariantsUnavailableError(Exception):
+    """The variants could not be read this time, which says nothing about a model."""
+
+
+def _is_opencode_v1(opencode_cmd: str) -> bool:
+    try:
+        completed = subprocess.run(
+            [opencode_cmd, "--version"],
+            capture_output=True,
+            check=False,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=_CATALOG_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    version = re.search(r"(\d+)\.\d+", completed.stdout)
+    return version is not None and int(version.group(1)) < 2
+
+
+def _load_opencode_variants(opencode_cmd: str) -> dict[str, tuple[str, ...]] | None:
+    """Each model's variants, or None when they could not be read."""
+    try:
+        return _read_opencode_variants(opencode_cmd)
+    except _VariantsUnavailableError:
+        return None
+
+
+@lru_cache(maxsize=4)
+def _read_opencode_variants(opencode_cmd: str) -> dict[str, tuple[str, ...]]:
+    """Each model's variants; empty on OpenCode v1, which has none to select.
+
+    A server that has just started answers with an empty list until its
+    providers load, so an empty answer is asked for again. A failed read
+    raises, which keeps it out of the cache: the next page reads again.
+    """
+    for attempt in range(_VARIANT_ATTEMPTS):
+        if attempt:
+            time.sleep(1)
+        try:
+            completed = subprocess.run(
+                [opencode_cmd, "api", "GET", "/api/model"],
+                capture_output=True,
+                check=False,
+                encoding="utf-8",
+                errors="replace",
+                stdin=subprocess.DEVNULL,
+                timeout=_CATALOG_TIMEOUT_SECONDS,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise _VariantsUnavailableError from exc
+        if completed.returncode != 0:
+            if _is_opencode_v1(opencode_cmd):
+                return {}
+            raise _VariantsUnavailableError
+        if variants := _parse_model_variants(completed.stdout):
+            return variants
+    raise _VariantsUnavailableError
+
+
+def _variant_modes(variants: tuple[str, ...]) -> tuple[ReasoningMode, ...]:
+    """The reasoning modes a model's variants cover; ``off`` is its ``none``."""
+    return tuple(
+        mode
+        for mode in REASONING_MODES
+        if mode != "auto" and ("none" if mode == "off" else mode) in variants
+    )
+
+
 def _opencode_model_options(
     opencode_cmd: str,
 ) -> tuple[ProviderModelOption, ...]:
@@ -200,12 +293,13 @@ def _opencode_model_options(
             notes="uses opencode config",
         )
     ]
+    variants = _load_opencode_variants(opencode_cmd) or {}
     for model in sorted(catalog):
         options.append(
             ProviderModelOption(
                 model=_model_label(model),
                 label=model,
-                reasoning_modes=("auto",),
+                reasoning_modes=("auto", *_variant_modes(variants.get(model, ()))),
                 recommended=False,
                 source="local",
                 notes="",
@@ -241,6 +335,31 @@ class OpenCodeProvider(AgentCliProvider):
     def available_model_options(self) -> tuple[ProviderModelOption, ...]:
         return _opencode_model_options(self._executable)
 
+    def supported_reasoning_modes(self) -> tuple[ReasoningMode, ...]:
+        if not self._model:
+            return ("auto",)
+        variants = _load_opencode_variants(self._executable) or {}
+        return ("auto", *_variant_modes(variants.get(self._model, ())))
+
+    def _model_selector(self, reasoning: ReasoningMode) -> str | None:
+        """``provider/model``, plus ``#variant`` for a mode the model has.
+
+        A mode it lacks is warned about and left out, as the Claude CLI
+        provider does. So is any mode on ``opencode/default``: a variant
+        belongs to a named model. When the variants could not be read the mode
+        is sent, since only OpenCode's own list can rule it out.
+        """
+        mode = normalize_reasoning(reasoning)
+        if mode == "auto":
+            return self._model
+        variants = _load_opencode_variants(self._executable) if self._model else {}
+        if variants is None or mode in _variant_modes(variants.get(self._model or "", ())):
+            return f"{self._model}#{'none' if mode == 'off' else mode}"
+        log.warning(
+            "opencode.reasoning.unsupported", model=self.model_name, requested=mode, using="auto"
+        )
+        return self._model
+
     @contextlib.contextmanager
     def working_dir(self) -> Iterator[str]:
         # The repo is the subprocess cwd. OpenCode CLI v2 removed ``--dir``
@@ -257,8 +376,9 @@ class OpenCodeProvider(AgentCliProvider):
             "--title",
             f"repowise_auto_{uuid.uuid4().hex}",
         ]
-        if self._model:
-            cmd.extend(["--model", self._model])
+        selector = self._model_selector(reasoning)
+        if selector:
+            cmd.extend(["--model", selector])
         return cmd
 
     def build_stdin(self, system_prompt: str, user_prompt: str) -> str:

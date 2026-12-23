@@ -114,8 +114,10 @@ opencode models opencode  # models from the opencode provider
 
 ### Reasoning
 
-The opencode provider does not pass reasoning effort flags. OpenCode
-handles reasoning internally through its own model/agent configuration.
+With OpenCode v2 and a named model, `--reasoning` picks the model's variant of
+that name (`--model provider/model#high`), and `off` picks `none`. `auto` leaves
+OpenCode's own setting. A level the model has no variant for is **warned about
+and ignored**, as is any level with `opencode/default` or OpenCode v1.
 
 ## Security
 
@@ -132,7 +134,7 @@ handles reasoning internally through its own model/agent configuration.
 | CLI command | `opencode run` | `codex exec` |
 | Auth | OpenCode providers | `codex login` |
 | Output format | JSONL via `--format json` | JSONL via `--json` |
-| Reasoning modes | Not passed (OpenCode manages it) | `model_reasoning_effort` mapping |
+| Reasoning modes | Model variant (OpenCode v2) | `model_reasoning_effort` mapping |
 | Sandbox | OpenCode manages its own | `--sandbox read-only` |
 | Model discovery | `opencode models` | `codex debug models --bundled` |
 | MCP host integration | `opencode.jsonc`, `AGENTS.md` (Good tier) | `.codex/config.toml`, hooks, plugin, prompts (Full tier) |

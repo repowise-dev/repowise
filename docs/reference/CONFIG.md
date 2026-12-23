@@ -142,7 +142,7 @@ Applies to documentation generation on reasoning-capable chat models.
   vLLM or SGLang servers and send `reasoning.effort=none` to OpenRouter.
 - `minimal` to `max` request that effort where the model supports it.
 - A provider or model that cannot honour an explicit mode fails before any
-  API call.
+  API call. The Claude Code and OpenCode CLIs warn and ignore it instead.
 
 ### `max_tokens`
 

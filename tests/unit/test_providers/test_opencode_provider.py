@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import subprocess
 from typing import Any
 
 import pytest
@@ -527,3 +528,119 @@ def test_model_catalog_probe_never_inherits_stdin(monkeypatch):
     opencode._load_opencode_model_catalog.cache_clear()
     assert opencode._load_opencode_model_catalog("opencode-stdin-probe") is None
     assert seen["stdin"] is subprocess.DEVNULL
+
+
+# ---------------------------------------------------------------------------
+# Reasoning variants
+# ---------------------------------------------------------------------------
+
+_LUNA = "opencode/openai/gpt-6-luna"
+
+
+@pytest.fixture
+def _variants(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda _cmd: "opencode")
+    monkeypatch.setattr(
+        "repowise.core.providers.llm.opencode._load_opencode_variants",
+        lambda _cmd: {"openai/gpt-6-luna": ("none", "low", "high", "persistent")},
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "reasoning", "selector"),
+    [
+        (_LUNA, "auto", "openai/gpt-6-luna"),
+        (_LUNA, "high", "openai/gpt-6-luna#high"),
+        (_LUNA, "off", "openai/gpt-6-luna#none"),
+        # No such variant, or a model OpenCode does not list: warned and ignored.
+        (_LUNA, "max", "openai/gpt-6-luna"),
+        ("opencode/other/model", "high", "other/model"),
+        ("opencode/default", "high", None),
+    ],
+)
+def test_reasoning_picks_the_models_variant(_variants, tmp_path, model, reasoning, selector):
+    cmd = OpenCodeProvider(model=model, repo_path=tmp_path).build_command("sys", reasoning)
+
+    assert (cmd[cmd.index("--model") + 1] if "--model" in cmd else None) == selector
+
+
+def test_model_options_list_variants_as_modes(_variants, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "repowise.core.providers.llm.opencode._load_opencode_model_catalog",
+        lambda _cmd: ["openai/gpt-6-luna"],
+    )
+
+    options = OpenCodeProvider(repo_path=tmp_path).available_model_options()
+
+    assert options[0].reasoning_modes == ("auto",)
+    assert options[1].reasoning_modes == ("auto", "off", "none", "low", "high")
+
+
+def test_a_failed_variant_read_keeps_the_mode(monkeypatch, tmp_path):
+    monkeypatch.setattr("shutil.which", lambda _cmd: "opencode")
+    monkeypatch.setattr(
+        "repowise.core.providers.llm.opencode._load_opencode_variants", lambda _cmd: None
+    )
+
+    named = OpenCodeProvider(model=_LUNA, repo_path=tmp_path).build_command("sys", "high")
+    default = OpenCodeProvider(repo_path=tmp_path).build_command("sys", "high")
+
+    assert named[named.index("--model") + 1] == "openai/gpt-6-luna#high"
+    assert "--model" not in default
+
+
+def _run_variants(
+    monkeypatch, replies: list[tuple[int, str] | Exception], reads: int = 1
+) -> tuple[list[dict | None], int]:
+    """What *reads* lookups return, and how many times the CLI ran for them."""
+    from repowise.core.providers.llm import opencode
+
+    calls: list[list[str]] = []
+
+    def fake_run(args, **_kwargs):
+        calls.append(args)
+        reply = replies[len(calls) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return subprocess.CompletedProcess(args, *reply, "")
+
+    monkeypatch.setattr(opencode.subprocess, "run", fake_run)
+    monkeypatch.setattr(opencode.time, "sleep", lambda _s: None)
+    opencode._read_opencode_variants.cache_clear()
+    try:
+        found = [opencode._load_opencode_variants("opencode-variants-probe") for _ in range(reads)]
+        return found, len(calls)
+    finally:
+        opencode._read_opencode_variants.cache_clear()
+
+
+_LOW = json.dumps(
+    {"data": [{"providerID": "openai", "id": "gpt-6-luna", "variants": [{"id": "low"}]}]}
+)
+
+
+def test_variants_are_asked_for_again_while_the_server_starts(monkeypatch):
+    replies = [(0, json.dumps({"data": []})), (0, _LOW)]
+
+    assert _run_variants(monkeypatch, replies) == ([{"openai/gpt-6-luna": ("low",)}], 2)
+
+
+def test_opencode_v1_has_no_variants_to_read(monkeypatch):
+    # The version settles it, so the second lookup is answered from the cache.
+    assert _run_variants(monkeypatch, [(1, ""), (0, "1.14.19")], reads=2) == ([{}, {}], 2)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        [subprocess.TimeoutExpired("opencode", 10)],
+        [(1, ""), (0, "opencode v2.6.7")],
+        [(0, json.dumps({"data": []}))] * 3,
+    ],
+    ids=["timeout", "v2 error", "still empty"],
+)
+def test_a_failed_variant_read_is_not_remembered(monkeypatch, failure):
+    found, calls = _run_variants(monkeypatch, [*failure, (0, _LOW)], reads=2)
+
+    assert found == [None, {"openai/gpt-6-luna": ("low",)}]
+    assert calls == len(failure) + 1
