@@ -469,6 +469,8 @@ async def load_services_by_repo(repo_paths: Mapping[str, Path]) -> dict[str, Rep
                 if repo is None:
                     return NO_SERVICES
                 # Only an index this build wrote can say that the repo has none.
+                # Ceiling: a repo of Dockerfile folders alone, new to the workspace
+                # with an older index, is one service until it is indexed again.
                 current = repo.graph_edges_parser_fingerprint == graph_fingerprint()
                 if not current and not await has_build_units(session, repo.id):
                     _log.info("'%s' keeps its services until it is indexed again", alias)

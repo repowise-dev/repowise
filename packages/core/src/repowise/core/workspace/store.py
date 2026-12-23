@@ -349,7 +349,7 @@ async def _read(session: Any, repo_path: Path) -> RepoRows:
         )
     ]
     resolved = (
-        await load_repo_components(session, repo.id, repo_path)
+        await load_repo_components(session, repo.id, repo_path, in_workspace=True)
     ).resolved
     rows.components = [
         (
