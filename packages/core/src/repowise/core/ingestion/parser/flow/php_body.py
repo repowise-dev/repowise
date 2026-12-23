@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
+from .definitions import State, ref
 from .php_doc import read_doc
 from .php_expr import ExpressionReader, named, path_of, text, variable
-from .definitions import State, ref
 
 _CLASSES = frozenset(
     {"class_declaration", "interface_declaration", "trait_declaration", "enum_declaration"}

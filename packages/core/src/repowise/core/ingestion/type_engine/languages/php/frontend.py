@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 from ...definitions import NEVER, Frame
@@ -12,6 +12,7 @@ from ...facts import Expr, Header, TRef
 from ...frontend import LIBRARY, Place
 from ...index import Ancestors, Index, MemberInfo, TypeInfo
 from ...types import Type
+from .magic import magic
 from .program import Program
 from .reading import Magic, PhpReader
 from .values import MISSING
@@ -21,8 +22,8 @@ class Php:
     #: No class is the base of every other, and no answer names this one.
     root: Type = ("c", "", ())
 
-    def __init__(self, magic: Magic) -> None:
-        self._magic = magic
+    def __init__(self, given: Magic) -> None:
+        self._magic = given
         self._asked: Program | None = None
 
     def _program(self, index: Index) -> Program:
@@ -72,8 +73,9 @@ class Php:
 
 def php_engine(library: Mapping[str, Header], files: Mapping[str, bytes]) -> TypeEngine:
     """The engine of the PHP files of a repo. A class has one full name in all of them."""
-    home: Callable[[str], str] = lambda path: LIBRARY if path.startswith(LIBRARY) else ""
     stubs = [(f"{LIBRARY}{name}", header) for name, header in library.items()]
-    from .magic import magic
+
+    def home(path: str) -> str:
+        return LIBRARY if path.startswith(LIBRARY) else ""
 
     return TypeEngine(Php(magic), Header(), files.items(), home, stubs)  # type: ignore[arg-type]

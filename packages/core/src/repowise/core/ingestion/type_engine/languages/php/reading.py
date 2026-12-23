@@ -12,7 +12,7 @@ from typing import Any
 
 from ...definitions import NEVER, Definitions, Frame, arms, join, kept
 from ...evaluate import OUTSIDE, Answer, LimitError
-from ...facts import REST, Body, Expr
+from ...facts import REST, Body
 from ...index import MemberInfo
 from ...types import NULL, Type, bounded, mentions, parameters_in, substitute
 from .program import Found, Program, received
@@ -21,7 +21,6 @@ from .values import (
     BOTH,
     EMPTY,
     MISSING,
-    full_name,
     is_array,
     is_object,
     is_scalar,
@@ -427,10 +426,10 @@ class PhpReader(Definitions):
                 break
             wanted.append(arm[1])
         found = self.tested(held, wanted, truth)
-        if truth and wanted and len(wanted) == 1 and found == wanted[0] and is_object(held):
-            # Neither class is known to be the other: the object is both.
-            if held != wanted[0] and self.subclass(wanted[0], held) is False:
-                return ("x", BOTH, (wanted[0], held))
+        one = truth and wanted and len(wanted) == 1 and is_object(held) and held != wanted[0]
+        if one and wanted and found == wanted[0] and self.subclass(found, held) is False:
+            # Neither class is the other, so the object is both.
+            return ("x", BOTH, (found, held))
         return found
 
 

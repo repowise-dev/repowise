@@ -16,8 +16,7 @@ _TOKEN = re.compile(
 )
 _TEMPLATES = frozenset({"template", "template-covariant", "template-contravariant"})
 _USED = _TEMPLATES | frozenset(
-    "param return var property property-read property-write method mixin extends implements use "
-    "template-extends template-implements template-use type import-type".split()
+    ["param", "return", "var", "property", "property-read", "property-write", "method", "mixin", "extends", "implements", "use", "template-extends", "template-implements", "template-use", "type", "import-type"]
 )
 _MAX_TOKENS = 400
 
@@ -165,7 +164,7 @@ _READERS: dict[str, Any] = {
     "method": _method,
     "mixin": _mixin,
     **dict.fromkeys(
-        "extends implements use template-extends template-implements template-use".split(), _base
+        ["extends", "implements", "use", "template-extends", "template-implements", "template-use"], _base
     ),
 }
 

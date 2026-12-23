@@ -6,9 +6,9 @@ from typing import Any
 
 from ...type_engine.facts import Expr, TRef
 from ...type_engine.limits import MAX_NESTING
+from .definitions import State, Unit, ref
 from .php_doc import read_doc
 from .php_names import Names
-from .definitions import State, Unit, ref
 
 _CLASS_NAMES = frozenset({"name", "qualified_name", "relative_name", "relative_scope"})
 _MEMBERS = frozenset({"member_access_expression", "nullsafe_member_access_expression"})
@@ -23,7 +23,7 @@ _LITERALS = {
     "encapsed_string": "string",
     "shell_command_expression": "string",
 }
-_TRUTHS = frozenset("== != === !== < > <= >= <> && || and or xor !".split())
+_TRUTHS = frozenset(["==", "!=", "===", "!==", "<", ">", "<=", ">=", "<>", "&&", "||", "and", "or", "xor", "!"])
 _CASTS = {"int": "int", "integer": "int", "string": "string", "bool": "bool", "float": "float"}
 #: Array literals with more entries are read as a plain list of one element type.
 _MAX_SHAPE = 24
@@ -293,7 +293,7 @@ class ExpressionReader:
                 entries.append((self._keyed(inner[0]), self.read(inner[1])))
             else:
                 entries.append((None, self.read(inner[0])))
-        plain = all(key is None or key[0] == "lit" and len(key) > 2 for key, _ in entries)
+        plain = all(key is None or (key[0] == "lit" and len(key) > 2) for key, _ in entries)
         if entries and plain and not spread and len(entries) <= _MAX_SHAPE:
             keys = tuple(str(i) if key is None else key[2] for i, (key, _) in enumerate(entries))
             return ("shape", keys, tuple(value for _, value in entries))
