@@ -289,8 +289,8 @@ async def test_reused_live_identity_does_not_inherit_retired_history(async_sessi
         model_name="new",
         provider_name="new",
     )
-    assert (await crud.get_page(session, "module_page:old")).version == 1
-    assert await crud.get_page_versions(session, "module_page:old") == []
+    assert (await crud.get_page(session, repo.id, "module_page:old")).version == 1
+    assert await crud.get_page_versions(session, repo.id, "module_page:old") == []
     assert (
         json.loads((await _archived(session, "module_page:old"))["record_json"])["content"]
         == "Unique original prose"
@@ -310,8 +310,8 @@ async def test_caller_rollback_keeps_live_data_and_removes_retirement(session_fa
             await crud.retire_pages(session, repo.id, ["module_page:old"], "deselected")
             raise RuntimeError("abort persistence")
     async with get_session(session_factory) as session:
-        assert (await crud.get_page(session, "module_page:old")).content == "Unique original prose"
-        assert len(await crud.get_page_versions(session, "module_page:old")) == 1
+        assert (await crud.get_page(session, repo.id, "module_page:old")).content == "Unique original prose"
+        assert len(await crud.get_page_versions(session, repo.id, "module_page:old")) == 1
         assert (await session.execute(select(PageArchive.id))).all() == []
 
 
@@ -337,7 +337,7 @@ async def test_successor_relationship_requires_a_live_same_repository_target(
     )
     assert (await _archived(session, "module_page:old"))["superseded_by"] is None
     if target_exists_elsewhere:
-        assert (await crud.get_page(session, "module_page:target")).human_notes == "Foreign notes"
+        assert (await crud.get_page(session, other.id, "module_page:target")).human_notes == "Foreign notes"
 
 
 @pytest.mark.parametrize("tied", [False, True])

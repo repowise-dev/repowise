@@ -86,8 +86,8 @@ async def test_a_loaded_snapshot_leaves_the_session_when_trimmed(async_session):
     repo = await insert_repo(async_session)
     kwargs = make_page_kwargs(repo.id)
     await _rewrite(async_session, kwargs, 4)
-    oldest = (await get_page_versions(async_session, kwargs["page_id"]))[-1]
-    await prune_page_versions(async_session, 1, repository_id=repo.id)
+    oldest = (await get_page_versions(async_session, repo.id, kwargs["page_id"]))[-1]
+    await prune_page_versions(async_session, repo.id, 1)
     await async_session.flush()
     assert await async_session.get(PageVersion, oldest.id) is None
 
@@ -97,8 +97,8 @@ async def test_a_rewrite_keeps_only_the_newest_versions(async_session):
     kwargs = make_page_kwargs(repo.id)
     await _rewrite(async_session, kwargs, DEFAULT_PAGE_VERSIONS_KEEP + 6)
 
-    versions = await get_page_versions(async_session, kwargs["page_id"])
-    page = await get_page(async_session, kwargs["page_id"])
+    versions = await get_page_versions(async_session, repo.id, kwargs["page_id"])
+    page = await get_page(async_session, repo.id, kwargs["page_id"])
     assert len(versions) == DEFAULT_PAGE_VERSIONS_KEEP
     # The newest ones survive, ending right below the live page.
     assert [v.version for v in versions] == list(
@@ -115,7 +115,7 @@ async def test_the_repo_config_sets_the_cap(async_session, tmp_path):
     await _rewrite(async_session, kwargs, 6)
     await _rewrite(async_session, other, 4)
 
-    assert [v.version for v in await get_page_versions(async_session, kwargs["page_id"])] == [5, 4]
+    assert [v.version for v in await get_page_versions(async_session, repo.id, kwargs["page_id"])] == [5, 4]
     assert await _count(async_session, other["page_id"]) == 2
 
 
@@ -163,7 +163,7 @@ async def test_the_batch_write_trims_every_page_it_snapshotted(async_session, tm
         await async_session.commit()
 
     for pid in ids:
-        assert [v.version for v in await get_page_versions(async_session, pid)] == [4, 3]
+        assert [v.version for v in await get_page_versions(async_session, repo.id, pid)] == [4, 3]
 
 
 async def test_a_full_prune_trims_old_history_and_is_idempotent(async_session, tmp_path):
@@ -174,19 +174,19 @@ async def test_a_full_prune_trims_old_history_and_is_idempotent(async_session, t
     await _rewrite(async_session, other, 3)
     assert await _count(async_session) == 7 + 2
 
-    assert await prune_page_versions(async_session, 3, repository_id=repo.id) == 4
+    assert await prune_page_versions(async_session, repo.id, 3) == 4
     await async_session.commit()
-    assert [v.version for v in await get_page_versions(async_session, kwargs["page_id"])] == [
+    assert [v.version for v in await get_page_versions(async_session, repo.id, kwargs["page_id"])] == [
         7,
         6,
         5,
     ]
     assert await _count(async_session, other["page_id"]) == 2
 
-    assert await prune_page_versions(async_session, 3, repository_id=repo.id) == 0
+    assert await prune_page_versions(async_session, repo.id, 3) == 0
     # The live pages are untouched.
-    assert (await get_page(async_session, kwargs["page_id"])).content == "body 7"
-    assert (await get_page(async_session, other["page_id"])).content == "body 2"
+    assert (await get_page(async_session, repo.id, kwargs["page_id"])).content == "body 7"
+    assert (await get_page(async_session, repo.id, other["page_id"])).content == "body 2"
 
 
 async def test_a_full_prune_leaves_other_repositories_alone(async_session, tmp_path):
@@ -197,7 +197,7 @@ async def test_a_full_prune_leaves_other_repositories_alone(async_session, tmp_p
     await _rewrite(async_session, a, 5)
     await _rewrite(async_session, b, 5)
 
-    await prune_page_versions(async_session, 1, repository_id=first.id)
+    await prune_page_versions(async_session, first.id, 1)
     await async_session.commit()
     assert await _count(async_session, a["page_id"]) == 1
     assert await _count(async_session, b["page_id"]) == 4
