@@ -55,9 +55,9 @@ from repowise.server.schemas import (
 from repowise.server.schemas.actions import (
     WorkspaceActionsResponse,
     WorkspaceCrossRepoAction,
+    WorkspaceFirstCallsResponse,
     WorkspaceRepoActions,
     WorkspaceSetupRepo,
-    WorkspaceFirstCallsResponse,
     WorkspaceSetupResponse,
 )
 from repowise.server.schemas.workspace import WorkspaceLinksBetweenResponse
@@ -810,10 +810,11 @@ async def get_workspace_first_calls(
     request: Request,
     ws_config=Depends(get_workspace_config),
 ) -> WorkspaceFirstCallsResponse:
-    """``first_call_at`` of ``/setup`` alone, for a page that waits for it.
+    """When each member was first called, for a page that waits for it.
 
     Reads each member's savings ledger and opens no index, so it can be asked
-    every few seconds in a workspace where ``/setup`` takes longer than that.
+    every few seconds in a workspace where ``/setup`` takes longer than that. A
+    member ``/setup`` calls unavailable can have a time here: the ledger is its own file.
     """
     _require_workspace(ws_config)
     ws_root = getattr(request.app.state, "workspace_root", None)
@@ -824,11 +825,15 @@ async def get_workspace_first_calls(
 def _first_calls(ws_config: Any, ws_root: Path) -> dict[str, str]:
     from repowise.core.analysis.actions.setup import agent_usage
 
-    calls = {
-        member.alias: agent_usage((ws_root / member.path).resolve())["first_call_at"]
-        for member in ws_config.repos
-    }
-    return {alias: at for alias, at in calls.items() if at}
+    calls: dict[str, str] = {}
+    for member in ws_config.repos:
+        try:
+            first = agent_usage((ws_root / member.path).resolve())["first_call_at"]
+        except OSError:
+            continue  # One unreadable member must not stop the wait for the others.
+        if first:
+            calls[member.alias] = first
+    return calls
 
 
 async def _member_setup(request: Request, member, repo_id: str | None) -> WorkspaceSetupRepo:

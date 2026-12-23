@@ -202,7 +202,6 @@ function useWorkspaceFirstCall(open: boolean, watching: boolean) {
     shouldRetryOnError: false,
   });
   const { data: calls } = useSWR(open ? ["workspace-first-calls", "welcome"] : null, getWorkspaceFirstCalls, {
-    revalidateOnMount: false,
     revalidateOnFocus: false,
     shouldRetryOnError: false,
     refreshInterval: polling ? FIRST_CALL_POLL_MS : 0,
@@ -210,7 +209,7 @@ function useWorkspaceFirstCall(open: boolean, watching: boolean) {
   const setup = useMemo(
     () =>
       loaded && calls
-        ? { ...loaded, repos: loaded.repos.map((r) => ({ ...r, first_call_at: r.first_call_at ?? calls[r.alias] ?? null })) }
+        ? { ...loaded, repos: loaded.repos.map((r) => (r.status === "available" ? { ...r, first_call_at: r.first_call_at ?? calls[r.alias] ?? null } : r)) }
         : loaded,
     [loaded, calls],
   );

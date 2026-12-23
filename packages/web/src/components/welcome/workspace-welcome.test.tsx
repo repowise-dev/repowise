@@ -160,7 +160,8 @@ describe("WorkspaceWelcomeDialog", () => {
           await vi.advanceTimersByTimeAsync(FIRST_CALL_POLL_MS + 50);
         });
       await poll();
-      expect(mocks.getWorkspaceFirstCalls).toHaveBeenCalledTimes(1);
+      // Once on open, once from the poll.
+      expect(mocks.getWorkspaceFirstCalls).toHaveBeenCalledTimes(2);
       expect(screen.getByText("Waiting for its first call")).toBeTruthy();
 
       mocks.getWorkspaceFirstCalls.mockResolvedValue({ "payments-api": "2026-11-20T10:00:00Z" });
@@ -170,8 +171,31 @@ describe("WorkspaceWelcomeDialog", () => {
 
       await poll();
       await poll();
-      expect(mocks.getWorkspaceFirstCalls).toHaveBeenCalledTimes(2);
+      expect(mocks.getWorkspaceFirstCalls).toHaveBeenCalledTimes(3);
       expect(mocks.getWorkspaceSetup).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps waiting when only a member it cannot show was called", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.getWorkspaceSetup.mockResolvedValue({
+        repos: [member("payments-api", null), { ...member("ledger-worker", null), status: "unavailable" as const }],
+        essentials_done: 0,
+        open: 0,
+      });
+      mocks.getWorkspaceFirstCalls.mockResolvedValue({ "ledger-worker": "2026-11-20T10:00:00Z" });
+      wrap(<WorkspaceWelcomeDialog open onOpenChange={vi.fn()} facts={FACTS} />);
+      fireEvent.click(screen.getByRole("button", { name: "Next: your agent" }));
+      for (const ms of [10, FIRST_CALL_POLL_MS + 50, FIRST_CALL_POLL_MS + 50]) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      }
+      expect(screen.getByText("Waiting for its first call")).toBeTruthy();
+      expect(mocks.getWorkspaceFirstCalls).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }

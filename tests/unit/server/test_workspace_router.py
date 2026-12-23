@@ -2132,6 +2132,15 @@ class TestGetWorkspaceSetup:
         assert data == {"first_calls": {"backend": "2026-11-20T10:00:00Z"}}
         assert asked == [(tmp_path / m.path).resolve() for m in _make_ws_config().repos]
 
+        # A member whose ledger cannot be read is left out, not a failed poll.
+        def broken(root):
+            if Path(root).name != "backend":
+                raise PermissionError(root)
+            return usage(root)
+
+        monkeypatch.setattr(setup_rules, "agent_usage", broken)
+        assert workspace._first_calls(_make_ws_config(), tmp_path) == data["first_calls"]
+
         async with AsyncClient(
             transport=ASGITransport(app=_make_workspace_app()), base_url="http://test"
         ) as c:
