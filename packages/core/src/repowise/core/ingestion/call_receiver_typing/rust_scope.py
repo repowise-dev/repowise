@@ -50,19 +50,22 @@ class RustCrates:
         self._files = files
         #: The source directory of the crate a name means in a file.
         self._source_of = source_of
+        self._symbols: dict[str, frozenset[str]] = {}
 
     @cached_property
-    def _children(self) -> dict[str, dict[str, str]]:
-        """The files of the modules each file declares, by name."""
-        return {
-            path: {
-                name: held.resolved_file
-                for held in parsed.imports
-                if (name := _declared_module(held)) and held.resolved_file in self._files
-            }
-            for path, parsed in sorted(self._files.items())
-            if parsed.file_info.language == "rust"
-        }
+    def _children(self) -> dict[str, dict[str, tuple[str, ...]]]:
+        """The files of the modules each file declares, by name. Several where a ``#[path]``
+        names another one for each build."""
+        found: dict[str, dict[str, tuple[str, ...]]] = {}
+        for path, parsed in sorted(self._files.items()):
+            if parsed.file_info.language != "rust":
+                continue
+            children = found[path] = {}
+            for held in parsed.imports:
+                name, file = _declared_module(held), held.resolved_file
+                if name and file in self._files and file not in children.get(name, ()):
+                    children[name] = (*children.get(name, ()), file)
+        return found
 
     @cached_property
     def _declared(self) -> dict[str, str]:
@@ -70,7 +73,7 @@ class RustCrates:
         found: dict[str, str] = {}
         # A file two roots declare belongs to the library: ``lib.rs`` sorts before ``main.rs``.
         for path, children in self._children.items():
-            for child in children.values():
+            for child in (file for files in children.values() for file in files):
                 if child != path:
                     found.setdefault(child, path)
         return found
@@ -94,10 +97,22 @@ class RustCrates:
         if inside:
             for folder in self._folders(path):
                 found = found or _probe_rust_path("/".join((folder, *inside)), [name], self._paths)
-        found = found or self._children.get(path, {}).get(name)
+        found = found or next(iter(self._children.get(path, {}).get(name, ())), None)
         if not inside:
             found = found or _probe_rust_path(_rust_module_dir(path), [name], self._paths)
         return found if found != path else None
+
+    def children(self, path: str, name: str) -> tuple[str, ...]:
+        return self._children.get(path, {}).get(name, ())
+
+    def name_in(self, above: str, path: str) -> str | None:
+        held = self._children.get(above, {})
+        return next((name for name, files in held.items() if path in files), None)
+
+    def has_symbol(self, path: str, symbol_id: str) -> bool:
+        if path not in self._symbols:
+            self._symbols[path] = frozenset(s.id for s in self._files[path].symbols)
+        return symbol_id in self._symbols[path]
 
     @staticmethod
     def _folders(path: str) -> tuple[str, ...]:
@@ -144,7 +159,7 @@ class RustCrates:
         while pending:
             path = pending.pop()
             yield path
-            inner = set(self._children.get(path, {}).values()) - seen
+            inner = {f for held in self._children.get(path, {}).values() for f in held} - seen
             seen |= inner
             pending += sorted(inner)
 

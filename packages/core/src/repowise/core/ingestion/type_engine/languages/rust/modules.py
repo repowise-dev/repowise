@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from typing import Any, Protocol
 
+from ....symbol_identity import file_of_symbol
 from ...frontend import LIBRARY, Place
 from ...index import Index, MemberInfo
 
@@ -46,6 +47,15 @@ class Crates(Protocol):
     def child(self, path: str, inside: Inside, name: str) -> str | None:
         """The file of the module *name* that the file *path* declares *inside* a module."""
 
+    def children(self, path: str, name: str) -> tuple[str, ...]:
+        """Every file that a ``mod name;`` anywhere in the file *path* stands for."""
+
+    def name_in(self, above: str, path: str) -> str | None:
+        """What the file *above* calls the module that *path* is."""
+
+    def has_symbol(self, path: str, symbol_id: str) -> bool:
+        """Whether the file *path* declares *symbol_id*."""
+
     def parents(self, path: str) -> Iterable[tuple[str, Inside]]:
         """Where the module *path* is may be declared, the likeliest first. Nothing for the
         root of a crate."""
@@ -62,6 +72,7 @@ class Modules:
         self._index = index
         self._crates = crates
         self._parents: dict[str, Scope | None] = {}
+        self._twins: dict[str, tuple[str, ...]] = {}
 
     # -- Scopes ------------------------------------------------------------
 
@@ -113,6 +124,45 @@ class Modules:
             if around and any(m.decl.kind == "mod" for m in self._index.own(around, name)):
                 return above, key
         return None
+
+    # -- One module, a file per build --------------------------------------
+
+    def twins(self, path: str) -> tuple[str, ...]:
+        """The files that other builds read for the module *path* is: ``mod imp;`` stands
+        twice in one module, with a ``#[path]`` each, or a module around it does."""
+        if path not in self._twins:
+            self._twins[path] = ()  # Two files that declare each other end here.
+            self._twins[path] = self._find_twins(path)
+        return self._twins[path]
+
+    def _find_twins(self, path: str) -> tuple[str, ...]:
+        above = self._parent((path, None))
+        if above is None:
+            return ()
+        name = self._crates.name_in(above[0], path)
+        if name is None:
+            return ()
+        files = self._crates.children(above[0], name)
+        written = sum(m.decl.kind == "mod" for m in self._members(above, name))
+        # Modules of one name in two inline modules of the file are not the same one.
+        found = [f for f in files if f != path] if len(files) <= written else []
+        for twin in self.twins(above[0]) if above[1] is None else ():
+            child = self._crates.child(twin, (), name)
+            if child is not None and child != path:
+                found.append(child)
+        return tuple(dict.fromkeys(found))
+
+    def in_every_build(self, symbols: tuple[str, ...], at: Scope) -> tuple[str, ...]:
+        """*symbols*, called at *at*, with those of their names in the :meth:`twins` of
+        their files. Code of one build stays in it."""
+        found = dict.fromkeys(symbols)
+        for symbol in symbols:
+            path = file_of_symbol(symbol)
+            twins = self.twins(path) if path != at[0] else ()
+            if twins and all(path != around[0] for around in self._ancestors(at)):
+                named = ((twin, twin + symbol[len(path) :]) for twin in twins)
+                found |= dict.fromkeys(s for twin, s in named if self._crates.has_symbol(twin, s))
+        return tuple(found)
 
     @staticmethod
     def _inside(scope: Scope) -> Inside:
@@ -272,6 +322,8 @@ class Modules:
                 if found is not None:
                     return found
                 pending += [t for t, public in self._globs(inside) if public or private]
+                if inside[1] is None and not private:
+                    pending += [("module", twin, None) for twin in self.twins(inside[0])]
         return None
 
     def _ancestors(self, scope: Scope) -> Iterator[Scope]:
@@ -352,6 +404,9 @@ class Modules:
                     found = ("module", *above) if above is not None else None
                 elif name != "self":
                     found = self.named(scope, name, inside)
+                    if found is None and scope[1] is None:
+                        others = (self.named((f, None), name, inside) for f in self.twins(scope[0]))
+                        found = next((item for item in others if item is not None), None)
                     if found is None and inside == MACROS and scope == self._root(scope[0]):
                         found = self._exported_macro(scope, name)
                     if found is None and inside == TYPES and scope[1] is None:

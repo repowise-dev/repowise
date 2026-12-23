@@ -965,3 +965,45 @@ def test_a_boxed_function_and_a_later_value(asked: Asked) -> None:
 """
     )
     assert found == {"boxed": "A::g@2", "later": "B::g@4"}
+
+
+_IMP = "pub struct File; impl File { pub fn open() -> File { File } pub fn read(&self) {} }\n"
+_UNIX = '#[cfg(unix)]\n#[path = "unix/mod.rs"]\nmod imp;\n'
+_WINDOWS = '#[cfg(windows)]\n#[path = "windows/mod.rs"]\nmod imp;\n'
+
+
+@pytest.mark.parametrize("declared", [_UNIX + _WINDOWS, _WINDOWS + _UNIX])
+def test_a_module_with_a_file_per_build_is_called_in_each(asked: Asked, declared: str) -> None:
+    calls = "imp::/*free*/f(); imp::File::/*typed*/open()./*method*/read(); imp::/*one*/only();"
+    found = asked(
+        {
+            "src/lib.rs": f"{declared}pub fn go() {{ {calls} imp::deep::/*below*/d(); }}\n",
+            "src/unix/mod.rs": f"{_IMP}pub mod deep;\npub fn f() {{ /*own*/g(); }}\nfn g() {{}}\n",
+            "src/windows/mod.rs": f"{_IMP}pub mod deep;\npub fn f() {{}}\nfn g() {{}}\n"
+            "pub fn only() {}\n",
+            "src/unix/deep.rs": "pub fn d() { super::/*up*/f(); }\n",
+            "src/windows/deep.rs": "pub fn d() {}\n",
+        }
+    )
+    assert {mark: set(answer.split()) for mark, answer in found.items()} == {
+        "free": {"src/unix.rs::f@3", "src/windows.rs::f@3"},
+        "typed": {"src/unix.rs::File::open@1", "src/windows.rs::File::open@1"},
+        "method": {"src/unix.rs::File::read@1", "src/windows.rs::File::read@1"},
+        "one": {"src/windows.rs::only@5"},
+        "below": {"src/unix/deep.rs::d@1", "src/windows/deep.rs::d@1"},
+        # Code of one build calls its own.
+        "own": {"g@4"},
+        "up": {"src/unix.rs::f@3"},
+    }
+
+
+def test_modules_of_one_name_in_two_modules_are_not_one(asked: Asked) -> None:
+    found = asked(
+        {
+            "src/lib.rs": 'mod a { #[path = "x.rs"] pub mod imp; }\nmod b { pub mod imp; }\n'
+            "fn go() { b::imp::/*b*/f(); }\n",
+            "src/a/x.rs": "pub fn f() {}\n",
+            "src/b/imp.rs": "pub fn f() {}\n",
+        }
+    )
+    assert found == {"b": "src/b/imp.rs::f@1"}

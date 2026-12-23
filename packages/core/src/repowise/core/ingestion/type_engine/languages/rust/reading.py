@@ -927,7 +927,7 @@ class RustReader:
             if info is None or info.library:
                 self._answers[site] = OUTSIDE
             else:
-                self._answers[site] = Answer((info.symbol_id,)) if info.symbol_id else _NO_SYMBOL
+                self._answers[site] = self._runs((info.symbol_id,))
             return
         members = [p.member for p in callee.picks]
         if all(m.library for m in members):
@@ -939,7 +939,16 @@ class RustReader:
         if len(impls) > 1 and len(symbols) > 1 and not self._same_impl(members):
             self._answers[site] = Answer(unknown="overload", candidates=named, closed=True)
         else:
-            self._answers[site] = Answer(named) if named else _NO_SYMBOL
+            self._answers[site] = self._runs(named)
+
+    def _runs(self, symbols: tuple[str | None, ...]) -> Answer:
+        """The answer of a call that runs *symbols*, or their like in another build."""
+        named = tuple(s for s in symbols if s is not None)
+        if not named:
+            return _NO_SYMBOL
+        return Answer(
+            self._modules.in_every_build(named, self._modules.scope_of(self._member.place))
+        )
 
     def _same_impl(self, members: list[MemberInfo]) -> bool:
         """Whether *members* are of one impl, written once per build setting."""
@@ -1004,8 +1013,7 @@ class RustReader:
         found = self._modules.macro(names, self._modules.scope_of(env.at)) if names else None
         member = self._index.member(found[1]) if found and found[0] == "macro" else None
         if member is not None:
-            symbol = member.decl.symbol_id
-            self._answers[site] = Answer((symbol,)) if symbol else _NO_SYMBOL
+            self._answers[site] = self._runs((member.decl.symbol_id,))
             self._each(args, env)
             return None
         name = names[-1] if names else ""
