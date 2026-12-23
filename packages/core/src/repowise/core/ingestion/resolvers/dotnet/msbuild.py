@@ -23,7 +23,7 @@ from xml.etree import ElementTree as ET
 
 import structlog
 
-from repowise.core.fs_walk import glob_via, is_unity_state_dir
+from repowise.core.fs_walk import UNITY_STATE_DIR_NAMES, glob_via, is_unity_state_dir
 from repowise.core.ingestion.declared_versions import DeclaredVersion, json_key_line
 from repowise.core.ingestion.xml_lines import parse_with_lines
 
@@ -670,4 +670,7 @@ def path_has_dotnet_scan_skip_dir(path: Path, repo_root: Path) -> bool:
         repo_root, parts = Path(path.anchor), path.parts
     if any(part.casefold() in _DOTNET_SCAN_SKIP_DIRS_CASEFOLDED for part in parts):
         return True
-    return any(is_unity_state_dir(repo_root.joinpath(*parts[: i + 1])) for i in range(len(parts) - 1))
+    return any(
+        part in UNITY_STATE_DIR_NAMES and is_unity_state_dir(repo_root.joinpath(*parts[: i + 1]))
+        for i, part in enumerate(parts[:-1])
+    )
