@@ -37,7 +37,10 @@ async def save_coverage_files(
     provenance: CoverageProvenance | None = None,
     ingested_at: datetime | None = None,
 ) -> None:
-    """Replace coverage rows for *repository_id* with *files*, and record the ingest.
+    """Replace the indexed files' coverage rows with *files*, and record the ingest.
+
+    A report made while a file is out of the index says nothing about that
+    file, so its row stays unless *files* names it.
 
     Mirrors the delete-then-insert pattern used by the health writers for the
     per-file rows; the ingest row is appended, with the repo-wide figures of
@@ -56,14 +59,19 @@ async def save_coverage_files(
 
     p = provenance or CoverageProvenance()
     at = ingested_at or _now_utc()
-    await session.execute(delete(CoverageFile).where(CoverageFile.repository_id == repository_id))
+    columns = [_row_columns(f) for f in files]
+    mine = CoverageFile.repository_id == repository_id
+    await session.execute(delete(CoverageFile).where(mine, on_indexed_file(CoverageFile)))
+    paths = [c["file_path"] for c in columns]
+    for i in range(0, len(paths), _BATCH_SIZE):
+        batch = CoverageFile.file_path.in_(paths[i : i + _BATCH_SIZE])
+        await session.execute(delete(CoverageFile).where(mine, batch))
     if await _ingest_is_single_row(session):
         await session.execute(
             delete(CoverageIngest).where(CoverageIngest.repository_id == repository_id)
         )
     await session.flush()
 
-    columns = [_row_columns(f) for f in files]
     await _record_ingest(
         session,
         repository_id,

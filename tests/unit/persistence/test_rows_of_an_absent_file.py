@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import delete, select
 
+from repowise.core.analysis.health.coverage import file_coverage
 from repowise.core.analysis.health.finding_identity import (
     finding_public_id,
     legacy_finding_public_id,
@@ -22,6 +23,7 @@ from repowise.core.persistence.crud import (
     get_health_findings,
     load_coverage_for_repo,
     load_coverage_map,
+    save_coverage_files,
     upsert_page,
 )
 from repowise.core.persistence.crud.analysis.coverage import has_branch_lines
@@ -153,6 +155,21 @@ async def test_no_list_or_total_shows_a_file_until_it_is_back(async_session, rep
     assert seen.pop("coverage") == {GONE}
     assert set(map(frozenset, seen.values())) == {frozenset({HERE, GONE})}
     assert (await get_coverage_summary(async_session, repo_id))["file_count"] == 1
+
+
+async def test_an_ingest_replaces_an_absent_files_coverage_only_by_name(
+    async_session, repo_id
+) -> None:
+    async def ingest(*paths: str) -> dict[str, float]:
+        files = [file_coverage(path, [1], [1]) for path in paths]
+        await save_coverage_files(async_session, repo_id, files, source_format="lcov")
+        rows = await async_session.execute(
+            select(CoverageFile.file_path, CoverageFile.line_coverage_pct)
+        )
+        return dict(rows.tuples().all())
+
+    assert await ingest(HERE) == {GONE: 50.0, HERE: 100.0}
+    assert await ingest(GONE) == {GONE: 100.0}
 
 
 async def test_a_dismissed_zombie_package_shows_while_its_folder_has_a_file(async_session) -> None:

@@ -830,7 +830,7 @@ dir); `updated_at`.
 ### `health_snapshots` and `coverage_files`
 
 Snapshots keep the latest 50 per repo (`HEALTH_SNAPSHOT_RETENTION`,
-`crud/analysis/health/snapshots.py`). `coverage_files` is overwritten per `coverage add`;
+`crud/analysis/health/snapshots.py`). `coverage_files` is overwritten per `coverage add`, for the indexed files;
 its `covered_lines_json` lets `coverage_gap` name the exact uncovered surface.
 
 ### Rows of a file outside the index
