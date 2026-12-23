@@ -26,6 +26,7 @@ from ....models import HealthFinding, _new_uuid, _now_utc
 from ..._shared import _BATCH_SIZE
 from ...graph import get_test_file_paths
 from .._notes import KEEP, next_note
+from ..index_presence import finding_in_index
 from ..shown import gated_counts, shown
 from .exclude import _filter_excluded_paths, health_exclude_spec
 
@@ -333,6 +334,8 @@ async def get_health_findings(
     statuses = [s.strip() for s in status.split(",") if s.strip()]
     if "all" not in statuses:
         q = q.where(HealthFinding.status.in_(statuses or ["open"]))
+    if statuses != ["open"]:
+        q = q.where(finding_in_index(HealthFinding))
     if dimension is None and exclude_dimensions:
         q = q.where(
             or_(
