@@ -96,6 +96,7 @@ def read_contracts(name: str, repo: Path) -> list[Any]:
 def services_of(repo: Path, paths: set[str]) -> Any:
     """The services an index of *repo* would store, from the build units of its files."""
     import networkx as nx
+
     from repowise.core.build_units.collect import collect_build_units
     from repowise.core.build_units.services import services_from_units
     from repowise.core.ingestion.resolvers.context import ResolverContext

@@ -419,6 +419,8 @@ conformance:
 
 `allow: false` (the default) makes a **deny** rule, so a matching dependency is a violation. `allow: true` is an **exception** that permits an otherwise denied edge. Only structural edges (HTTP, gRPC, event, package, db) are checked, never co-change.
 
+A rule that names a repo covers each of its services, so it also applies to links between two services of that repo.
+
 ### Dependency cycles
 
 Even with no rules, conformance reports **circular dependencies** among services over structural edges (`A -> B -> ... -> A`). A cycle through an event edge still counts. Each cycle lists the edge kind of every leg (`leg_kinds`) and how many legs are asynchronous (`async_legs`).
