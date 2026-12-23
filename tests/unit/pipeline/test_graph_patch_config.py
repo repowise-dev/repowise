@@ -28,6 +28,9 @@ from repowise.core.pipeline.incremental.resolution_cache import (
     load_resolutions,
     save_resolutions,
 )
+from tests.unit._graph_parity import graph_of as _graph
+from tests.unit._graph_parity import snapshot as _snapshot
+from tests.unit._graph_parity import write_files as _write
 
 _PACKAGE = {
     "name": "web",
@@ -79,45 +82,6 @@ _TREE = {
     ".github/actions/setup/action.yml": "runs:\n  using: composite\n  steps:\n    - run: ./scripts/test.sh\n      shell: bash\n",
     "scripts/test.sh": "#!/bin/sh\nyarn jest src/fmt.ts\n",
 }
-
-
-def _write(root: Path, files: dict[str, str | None]) -> None:
-    for rel, text in files.items():
-        path = root / rel
-        if text is None:
-            path.unlink()
-            # Like a checkout, which leaves no empty directory behind.
-            parent = path.parent
-            while parent != root and not any(parent.iterdir()):
-                parent.rmdir()
-                parent = parent.parent
-            continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-
-
-def _norm(value: Any) -> Any:
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return tuple(sorted((_norm(v) for v in value), key=repr))
-    if isinstance(value, dict):
-        return tuple(sorted((k, _norm(v)) for k, v in value.items()))
-    return value
-
-
-def _graph(graph_builder: Any) -> tuple[dict, dict]:
-    g = graph_builder.graph()
-    return (
-        {n: _norm(d) for n, d in g.nodes(data=True)},
-        {(u, v): _norm(d) for u, v, d in g.edges(data=True)},
-    )
-
-
-def _snapshot(graph_builder: Any) -> dict[str, list]:
-    g = graph_builder.graph()
-    return {
-        "nodes": [(n, dict(d)) for n, d in g.nodes(data=True)],
-        "edges": [(u, v, dict(d)) for u, v, d in g.edges(data=True)],
-    }
 
 
 @pytest.fixture

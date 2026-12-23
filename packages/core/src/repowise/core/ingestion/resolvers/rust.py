@@ -169,8 +169,9 @@ def resolve_rust_import(
             if resolved is not None:
                 return resolved
 
-    # External crate
-    return ctx.add_external_node(module_path)
+    # External crate. A re-export hop only looks for a file: its caller
+    # drops any other answer, and a node made here would stay without an edge.
+    return None if _reexport_depth else ctx.add_external_node(module_path)
 
 
 def _crate_root_file(crate_src_dir: str, files: Container[str]) -> str | None:
@@ -243,7 +244,7 @@ def _follow_crate_root_reexport(
         else:
             continue
         resolved = resolve_rust_import(target_mp, root_path, ctx, _reexport_depth=1)
-        if resolved is not None and not resolved.startswith("external:"):
+        if resolved is not None:
             return resolved
     return None
 
