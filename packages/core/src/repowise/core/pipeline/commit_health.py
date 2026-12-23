@@ -23,12 +23,17 @@ a later one instead of staying "not analysed" until a full index.
 Every commit a scan reaches ends with a delta row or a marker
 (``git_commit_health_scans``), so "pending" is the commits in the window with
 neither: once a backlog has drained, the commits the update itself captured.
-The update spends :data:`UPDATE_BUDGET_SECONDS` inline under a strict budget,
-passing over a commit whose estimated cost no longer fits; one no inline
-budget fits is marked ``deferred`` for a full-budget scan. The rest drains in
-a detached process once the update has returned (:mod:`.commit_health_drain`).
-Nothing depends on that process finishing: each run writes what it scanned,
-and the next run, inline or drained, resumes from the rows and markers.
+A commit whose comparison failed has neither and is tried again by each run, but
+is not a reason to start a drain.
+The update scans the commits it captured itself, then up to
+:data:`BACKLOG_PER_UPDATE` older ones, and spends up to
+:data:`UPDATE_BUDGET_SECONDS` inline under a strict budget, passing over a
+commit whose estimated cost no longer fits; one no inline budget fits is marked
+``deferred`` for a full-budget scan. The rest drains in a detached process once
+the update has returned (:mod:`.commit_health_drain`). Where that process never
+survives (a one-shot container), the older commits drain a few per update, and
+only the ``deferred`` ones wait for a full index. Each run writes what it
+scanned, and the next, inline or drained, resumes from the rows and markers.
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -51,10 +57,14 @@ DEFAULT_COMMIT_LIMIT = 150
 #: order of magnitude with diff size, so a count alone bounds nothing.
 DEFAULT_BUDGET_SECONDS = 300.0
 
-#: Wall clock one update spends inline (~2-5 s a commit). Whatever it leaves,
-#: a backlog after an analyzer bump included, drains in the background
-#: (:mod:`.commit_health_drain`) at :data:`DEFAULT_BUDGET_SECONDS`.
+#: Wall clock one update spends inline (~2-5 s a commit). Whatever it leaves
+#: drains in the background (:mod:`.commit_health_drain`) at
+#: :data:`DEFAULT_BUDGET_SECONDS`.
 UPDATE_BUDGET_SECONDS = 10.0
+
+#: Older commits one update scans inline after its own, so a backlog shrinks
+#: even where no background process survives.
+BACKLOG_PER_UPDATE = 2
 
 
 def _env_number(name: str, default: float) -> float:
@@ -129,11 +139,18 @@ async def _pending_shas(
     return pending, any(sha in deferred for sha in shas)
 
 
-async def _scan(repo_path: str, pending: list[str], budget: float, *, strict: bool = False) -> Any:
+async def _scan(
+    repo_path: str,
+    pending: list[str],
+    budget: float,
+    *,
+    strict: bool = False,
+    enough: int | None = None,
+) -> Any:
     from repowise.core.analysis.change_health.commit_scan import scan_commits
 
     scan = await asyncio.to_thread(
-        scan_commits, repo_path, pending, budget_seconds=budget, strict=strict
+        scan_commits, repo_path, pending, budget_seconds=budget, strict=strict, enough=enough
     )
     if scan.exhausted_budget:
         logger.info(
@@ -255,7 +272,13 @@ async def pending_window(
 
 
 async def scan_window(
-    session_factory: Any, repo_id: str, repo_path: str, budget: float, *, strict: bool = False
+    session_factory: Any,
+    repo_id: str,
+    repo_path: str,
+    budget: float,
+    *,
+    strict: bool = False,
+    first: Collection[str] | None = None,
 ) -> dict[str, int]:
     """Scan the store's newest unscanned commits for *budget* seconds, then write the rows.
 
@@ -264,15 +287,20 @@ async def scan_window(
     for the scan. The window is the newest :data:`DEFAULT_COMMIT_LIMIT` commits
     in the store, the same window a full index seeds, newest first: the commits
     a reader opens first are covered first, and a backlog older than the window
-    is not chased. *strict* is :func:`scan_commits`'s. The caller holds the
-    commit-health lock.
+    is not chased. *strict* is :func:`scan_commits`'s. *first* are scanned before
+    the others, of which only :data:`BACKLOG_PER_UPDATE` are then scanned. The
+    caller holds the commit-health lock.
     """
     from repowise.core.persistence import get_session
 
     pending, waiting = await pending_window(session_factory, repo_id, repo_path, strict=strict)
+    enough = None
+    if first is not None:
+        pending.sort(key=lambda sha: sha not in first)  # stable: newest first in each part
+        enough = sum(sha in first for sha in pending) + BACKLOG_PER_UPDATE
     stats = _nothing()
     if pending:
-        scan = await _scan(repo_path, pending, budget, strict=strict)
+        scan = await _scan(repo_path, pending, budget, strict=strict, enough=enough)
         if scan.delta_rows or scan.mark_rows:
             async with get_session(session_factory) as session:
                 await _store(session, repo_id, scan)
@@ -290,6 +318,7 @@ async def refresh_commit_health_after_update(
     *,
     budget: float | None = None,
     background: bool = False,
+    captured: Collection[str] | None = None,
 ) -> dict[str, int]:
     """The update's scan, run once its persist transaction has committed.
 
@@ -299,7 +328,9 @@ async def refresh_commit_health_after_update(
     afterwards (a throwaway database) passes a full budget instead. The
     default budget is strict when a drain can take the commits it passes
     over; with background drains off it is the only scan, so it keeps
-    reaching large commits. When a
+    reaching large commits. For the same reason *captured*, the commits this
+    run added, come first and bound the inline scan only when a drain can take
+    the rest; ``None`` scans the window. When a
     drain already holds the scan lock the inline scan is skipped: the drain
     re-reads the window each round, and *background* queues one more behind it.
 
@@ -326,6 +357,7 @@ async def refresh_commit_health_after_update(
                 repo_path,
                 budget_seconds(UPDATE_BUDGET_SECONDS) if budget is None else budget,
                 strict=strict,
+                first=captured if strict else None,
             )
         except Exception as exc:
             logger.debug("commit_health_refresh_failed", error=str(exc))
