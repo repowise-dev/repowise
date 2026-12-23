@@ -1519,7 +1519,7 @@ and carries on.
 | `REPOWISE_COPILOT_CLI_CONCURRENCY` | `4` | >= 1 (clamped) | How many Copilot CLI calls run at once. |
 | `REPOWISE_OPENCODE_CONCURRENCY` | `4` | >= 1 (clamped) | How many OpenCode CLI calls run at once. |
 | `REPOWISE_OLLAMA_NUM_CTX` | unset | > 0 | Context window for Ollama. Unset uses the model's own. |
-| `REPOWISE_CONFIG_DIR` | `~/.repowise` |  | Folder holding the saved global provider choice (provider_config.json). |
+| `REPOWISE_CONFIG_DIR` | `~/.repowise` |  | Folder holding the user-level config: provider_config.json and config.yaml. |
 | `REPOWISE_ALLOW_PRIVATE_BASE_URL` | off | `1`, `on`, `true`, `yes` | Allow authenticated callers to set provider base URLs on private or loopback networks (local keyless callers always may). |
 <!-- END GENERATED settings:env-providers -->
 

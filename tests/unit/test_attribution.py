@@ -137,7 +137,9 @@ def test_agents_are_the_intersection(home: Path, tmp_path: Path) -> None:
 def test_do_not_track_forces_capture_off(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _write(home / ".repowise" / "config.yaml", "attribution:\n  capture: notes\n  agents: [codex]\n")
+    _write(
+        home / ".repowise" / "config.yaml", "attribution:\n  capture: notes\n  agents: [codex]\n"
+    )
     repo = _repo(tmp_path, "attribution:\n  capture: notes\n  agents: [codex]\n")
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     settings = load_attribution_settings(repo)
@@ -175,6 +177,17 @@ def test_attribution_enabled_follows_config_edits(home: Path, tmp_path: Path) ->
     assert attribution_enabled(repo) is False
     assert attribution_enabled(None) is True
     assert attribution_enabled(MagicMock()) is True  # not a path: user file only
+
+
+def test_home_opt_out_holds_when_the_config_dir_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path / "home"))
+    _write(tmp_path / "home" / ".repowise" / "config.yaml", "attribution:\n  enabled: false\n")
+    (tmp_path / "isolated").mkdir()
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "isolated"))
+    assert attribution.user_config_path() == tmp_path / "home" / ".repowise" / "config.yaml"
+    assert attribution_enabled(None) is False
 
 
 # ---------------------------------------------------------------------------

@@ -271,9 +271,6 @@ def _strict_graph_build(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("REPOWISE_STRICT_GRAPH", "1")
 
 
-_REAL_HOME = Path.home()
-
-
 @pytest.fixture(autouse=True)
 def _isolate_provider_config(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
@@ -281,20 +278,15 @@ def _isolate_provider_config(
     """Keep a developer's ``~/.repowise`` provider and embedder settings out.
 
     Every LLM resolver reads ``provider_config.json`` (global default, stored
-    keys) and the embedder resolver reads ``~/.repowise/config.yaml``, so real
-    ones on the machine would decide what a test resolves. A test that moves
-    ``Path.home`` on purpose still gets its own home.
+    keys) and the embedder resolver reads ``config.yaml``, both from
+    ``REPOWISE_CONFIG_DIR``, so real ones on the machine would decide what a
+    test resolves. A test that writes a home config deletes the variable.
     """
     scratch = tmp_path_factory.mktemp("provider-config")
     monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(scratch))
-    from repowise.core.providers.embedding import resolve as embedding_resolve
+    from repowise.core.providers.llm import resolve as llm_resolve
 
-    def _global_embedder_config() -> Path:
-        home = Path.home()
-        return (scratch if home == _REAL_HOME else home / ".repowise") / "config.yaml"
-
-    monkeypatch.setattr(embedding_resolve, "global_config_path", _global_embedder_config)
-    sys.modules["repowise.core.providers.llm.resolve"].clear_cache()
+    llm_resolve.clear_cache()
 
 
 @pytest.fixture(autouse=True)

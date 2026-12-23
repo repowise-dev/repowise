@@ -64,9 +64,9 @@ _EMBED_ENV = (
 def embed_env(monkeypatch, tmp_path) -> dict:
     """Clean embedder env, a tmp global config dir and a scripted prompt."""
     _own_env(monkeypatch, *_EMBED_ENV)
-    monkeypatch.setattr(_embedder, "_GLOBAL_CONFIG_DIR", tmp_path / "global")
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "global"))
     state: dict = {"config": {}, "answers": [], "prompts": []}
-    monkeypatch.setattr(_embedder, "load_config", lambda _p: state["config"])
+    monkeypatch.setattr(_embedder, "read_global_embedder_config", lambda: state["config"])
 
     def fake_prompt(text, default=None, **_kw):
         state["prompts"].append((text.strip(), default))
@@ -173,6 +173,14 @@ def test_blank_key_saves_choice_only_and_merges_existing(embed_env, tmp_path) ->
     assert os.environ["REPOWISE_EMBEDDER"] == "openrouter"
     assert "OPENROUTER_API_KEY" not in os.environ
     assert _saved_global(tmp_path) == {"other": 1, "embedder": "openrouter"}
+
+
+def test_saving_to_a_config_dir_that_is_a_file_is_not_fatal(monkeypatch, tmp_path) -> None:
+    not_a_dir = tmp_path / "config-dir"
+    not_a_dir.write_text("", encoding="utf-8")
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(not_a_dir))
+    _embedder._save_global_embedder("openai", "sk-x")
+    assert not_a_dir.is_file()
 
 
 def test_get_or_prompt_api_key_unknown_embedder_is_blank() -> None:
