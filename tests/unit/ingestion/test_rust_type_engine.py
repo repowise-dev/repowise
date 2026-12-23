@@ -525,3 +525,15 @@ def test_a_library_may_stand_beside_its_manifest(asked: Asked) -> None:
         }
     )
     assert found == {"new": "helper/lib.rs::Runner::new@3", "go": "helper/lib.rs::Runner::go@4"}
+
+
+def test_a_variant_is_found_through_an_alias_and_an_import(asked: Asked) -> None:
+    found = asked("""pub mod kinds {
+    pub enum Color { Auto(u8) }
+    pub enum Mode { Auto(u8) }
+}
+use kinds::Mode as M;
+use kinds::Color::Auto;
+fn run() { M::/*alias*/Auto(1); /*direct*/Auto(1); }
+""")
+    assert found == {"alias": "kinds::Auto#in(Mode)@3", "direct": "kinds::Auto#in(Color)@2"}
