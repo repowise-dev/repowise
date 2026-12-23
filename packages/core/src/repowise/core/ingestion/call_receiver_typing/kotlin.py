@@ -6,14 +6,11 @@ from functools import cache
 
 from repowise.core.code_origin import path_origin
 
-from ..models import ParsedFile
 from ..parser.flow import library_modules
 from ..resolvers.jvm_gradle import declaration_rank
-from ..return_types import signature_parameters
 from ..type_engine.engine import TypeEngine
-from ..type_engine.facts import REST, Header, Member, Param
 from ..type_engine.languages.kotlin.frontend import kotlin_engine
-from ..type_engine.neighbours import neighbour_header
+from ..type_engine.languages.kotlin.java import java_header
 
 #: The rank in its module of a source set that a file may see, but nothing read says so.
 _UNREAD_SET = 30
@@ -30,8 +27,15 @@ class KotlinTypes:
             for path, parsed in parsed_files.items()
             if parsed.file_info.language == "kotlin" and parsed.flow is not None
         }
+        declared = {
+            symbol.name
+            for parsed in parsed_files.values()
+            if parsed.file_info.language in ("java", "kotlin")
+            for symbol in parsed.symbols
+            if symbol.kind in ("class", "interface", "enum")
+        }
         java = [
-            (path, _java_header(parsed, self._java_package(path)))
+            (path, java_header(parsed, self._java_package(path), declared))
             for path, parsed in parsed_files.items()
             if parsed.file_info.language == "java"
         ]
@@ -74,32 +78,3 @@ class KotlinTypes:
         if test and path_origin(importer) == "production":
             far += 3
         return far * _MODULE + 2 * rank + test
-
-
-def _java_header(parsed: ParsedFile, space: str) -> Header:
-    """What a Java file declares, by name and number of parameters."""
-    derived = frozenset(relation.child_name for relation in parsed.heritage)
-    header = neighbour_header(
-        parsed.symbols, derived, lambda _: False, lambda _: False, marks_static=True
-    )
-    takes = {
-        symbol.id: _parameters(signature_parameters(symbol.signature or ""))
-        for symbol in parsed.symbols
-        if symbol.kind in ("method", "function")
-    }
-
-    def counted(member: Member) -> Member:
-        known = takes.get(member.symbol_id or "")
-        return member if known is None else member._replace(params=known)
-
-    return Header(
-        tuple(t._replace(space=space, members=tuple(map(counted, t.members))) for t in header.types)
-    )
-
-
-def _parameters(written: list[str] | None) -> tuple[Param, ...] | None:
-    if written is None:
-        return None
-    return tuple(
-        Param(f"p{i}", None, REST if "..." in one else None) for i, one in enumerate(written)
-    )

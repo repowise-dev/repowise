@@ -13,10 +13,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...facts import REST, Param
 from ...index import Index, MemberInfo, TypeInfo
-from ...relate import FREE, SAME, Bindings, Relations
+from ...relate import FREE, SAME, Bindings, Relations, same_name
 from ...types import Type, agrees, erase, substitute
 from ...values import Deferred, Hit
 from .known import ANY, INT, NUMBERS, UNSIGNED
+from .names import is_neighbour
 
 if TYPE_CHECKING:
     from .frontend import Kotlin
@@ -236,6 +237,8 @@ class Chooser:
             return FREE
         if arg.literal and to in _LITERALS:
             return SAME if to == INT else 1
+        if arg.type[0] == "f" and self._is_java_interface(to):
+            return FREE
         return self._relate.converts(arg.type, to)
 
     def _widened(self, wanted: Type, given: Type, bound: Bindings, own: str) -> bool:
@@ -251,14 +254,17 @@ class Chooser:
         """Whether a parameter of the type *wanted* takes a lambda of this shape."""
         function = self._index.function_type(wanted)
         if function is None:
-            info = self._index.info(wanted)
-            java = info is not None and info.kind == "interface" and "neighbour" in info.mods
-            return self._lang.may_be_function(wanted) or java
+            return self._lang.may_be_function(wanted) or self._is_java_interface(wanted)
         if value.expr[0] != "lambda" or function[1] is None:
             return True
         count = len(function[1]) - bool(function[3])
         names = value.expr[1]
         return count <= 1 if names is None else len(names) in (count, len(function[1]))
+
+    def _is_java_interface(self, t: Type) -> bool:
+        """Whether a function may go where the Java type *t* is asked for."""
+        info = self._index.info(t)
+        return info is not None and info.kind == "interface" and is_neighbour(info)
 
     def _keeps_bounds(self, target: Target, holders: Sequence[Type], bound: Bindings) -> bool:
         for param in holders:
@@ -274,6 +280,17 @@ class Chooser:
                     return False
         return True
 
+    @staticmethod
+    def leans(fit: Fit, args: Sequence[Given]) -> bool:
+        """Whether *fit* takes *args* only as far as anybody read their types."""
+        to, given = fit.receiver, fit.target.receiver
+        if to is not None and to[0] == "x" and given is not None and given[0] == "c":
+            return fit.distance == FREE
+        return any(
+            arg.type is None and arg.open is None and p is not None and p[0] == "c" and p != ANY
+            for arg, p in zip(args, fit.wanted, strict=True)
+        )
+
     # -- Which is better ---------------------------------------------------
 
     def _not_overridden(self, fits: list[Fit]) -> list[Fit]:
@@ -286,7 +303,7 @@ class Chooser:
                 and not k.target.extends
                 and not fit.target.extends
                 and len(k.target.member.decl.params) == len(fit.target.member.decl.params)
-                and all(map(agrees, k.wanted, fit.wanted))
+                and all(map(self._equal, k.wanted, fit.wanted))
                 for k in kept
             ):
                 kept.append(fit)
@@ -303,12 +320,17 @@ class Chooser:
             for f in fits[1:]
         )
 
-    @staticmethod
-    def _equal(a: Type, b: Type) -> bool:
+    def _equal(self, a: Type, b: Type) -> bool:
         if agrees(a, b):
             return True
         if a is None or b is None or a[0] != b[0]:
             return False
+        if a[0] == "x":
+            return same_name(a, b)
+        if a[0] == "f":
+            # Each function names its own type parameters in what it takes.
+            one, two = (*(a[1] or ()), a[2]), (*(b[1] or ()), b[2])
+            return len(one) == len(two) and all(map(self._equal, one, two))
         return a[0] == "v" or (a[0] == "c" and a[1].partition("|")[2] == b[1].partition("|")[2])
 
     def _better(self, a: Fit, b: Fit, args: Sequence[Given]) -> bool:

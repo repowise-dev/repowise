@@ -290,6 +290,142 @@ def test_a_constructor_parameter_is_seen_by_initializers_and_not_by_functions() 
     assert found["3"] != "Repo.load"
 
 
+def _on_disk(files: dict[str, str], root: Path) -> dict[str, str]:
+    """:func:`_ask`, where the packages of Java files are read from the disk."""
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(_MARK.sub("", text), encoding="utf-8")
+    return _ask(files, root)
+
+
+_STORE = """package lib;
+import android.os.Parcelable;
+import java.util.List;
+public class Store<T> {
+    public static Store open(String id) { return null; }
+    public static Store open(String id, Config config) { return null; }
+    public static Store open(String id, int mode) { return null; }
+    public boolean put(String key, boolean value) { return true; }
+    public boolean put(String key, final @Nullable String value) { return true; }
+    public boolean put(String key, byte[] value) { return true; }
+    public boolean put(String key, Parcelable value) { return true; }
+    public Config config() { return null; }
+    public Row.Cell cell() { return null; }
+    public T first() { return null; }
+    public List<String> names() { return null; }
+    public void on(Hook hook) {}
+    public void on(String name) {}
+    public void all(String... names) {}
+    public void all(int[] numbers) {}
+}
+"""
+_AROUND = {
+    "lib/Store.java": _STORE,
+    "lib/Config.java": "package lib;\npublic class Config { public void save() {} }\n",
+    "lib/Row.java": "package lib;\npublic class Row {\n"
+    "    public static class Cell { public void save() {} }\n}\n",
+    "lib/Hook.java": "package lib;\npublic interface Hook { void run(String s); }\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        ('Store.«1»open("a", made())', 6),
+        ('Store.«1»open("a", 1)', 7),
+        ('Store.open("a").«1»put(name(), true)', 8),
+        ('Store.open("a").«1»put(name(), name())', 9),
+        ('Store.open("a").«1»put(name(), ByteArray(1))', 10),
+        ('Store.open("a").«1»put(name(), parcel())', 11),
+        ('Store.open("a").«1»on { }', 16),
+        ('val h: (String) -> Unit = {}; Store.open("a").«1»on(h)', 16),
+        ('Store.open("a").«1»on(name())', 17),
+        ('Store.open("a").«1»all("a", "b")', 18),
+        ('Store.open("a").«1»all(intArrayOf(1))', 19),
+    ],
+)
+def test_the_types_of_a_java_method_choose_between_its_overloads(
+    tmp_path: Path, body: str, line: int
+) -> None:
+    files = {
+        **_AROUND,
+        "app/m.kt": "package app\nimport lib.*\nimport android.os.Parcelable\n"
+        'fun made() = Config()\nfun name(): String = ""\n'
+        f"fun parcel(): Parcelable = TODO()\nfun f() {{ {body} }}\n",
+    }
+    _on_disk(files, tmp_path)
+    parsed = _parsed(files, tmp_path)
+    at = {s.id: s.start_line for s in parsed["lib/Store.java"].symbols}
+    engine = CallResolver(parsed, {p: set() for p in parsed}, repo_path=tmp_path)._engine_for(
+        "app/m.kt"
+    )
+    text = files["app/m.kt"]
+    answer = engine.answers("app/m.kt")[len(text[: text.index("«")].encode())]
+    assert [at[s] for s in answer.symbols] == [line]
+
+
+def test_what_a_java_method_gives_is_known(tmp_path: Path) -> None:
+    found = _on_disk(
+        {
+            **_AROUND,
+            "app/m.kt": "package app\nimport lib.Store\nclass Own { fun save() {} }\n"
+            "fun f() {\n"
+            '    val s = Store.open("a")\n    s.config().«1»save()\n    s.cell().«2»save()\n'
+            "    s.first().«3»save()\n    s.config().«4»gone()\n}\n",
+        },
+        tmp_path,
+    )
+    assert found == {"1": "Config.save", "2": "Cell.save", "3": "?receiver", "4": "?member"}
+
+
+def test_a_nearer_function_that_fits_by_an_unread_type_leaves_the_call_open() -> None:
+    found = _one(
+        "import lib.Headers\nimport lib.read\n"
+        "fun minOf(a: Long, b: Int): Long = a\n"
+        "fun Headers.toSortedMap() {}\n"
+        "fun f(n: Long, m: Map<String, String>, h: Headers) {\n"
+        "    «1»minOf(n, 1)\n    «2»minOf(n, read())\n"
+        "    h.«3»toSortedMap()\n    m.«4»toSortedMap()\n    «5»minOf(n, n)\n}\n"
+    )
+    assert found == {
+        "1": "minOf",
+        "2": "?overload",
+        "3": "toSortedMap",
+        "4": "?overload",
+        "5": "outside",
+    }
+
+
+def test_one_function_of_two_source_sets_is_the_one_of_the_file(tmp_path: Path) -> None:
+    text = (
+        "package app\ninternal inline fun <R> wrap(n: Int, block: (String) -> R): R = block(\"\")\n"
+    )
+    found = _on_disk(
+        {
+            "build.gradle.kts": "kotlin { jvm() }\n",
+            "src/oneMain/kotlin/a.kt": text + 'fun f() { «1»wrap(1) { "" } }\n',
+            "src/twoMain/kotlin/b.kt": text,
+        },
+        tmp_path,
+    )
+    assert found["1"] == "wrap"
+
+
+def test_a_java_method_and_its_kotlin_override_are_one(tmp_path: Path) -> None:
+    """The type both take is unread, and named in full on one side only."""
+    found = _on_disk(
+        {
+            "app/Base.java": "package app;\nimport android.os.Bundle;\n"
+            "public class Base { public void start(Bundle b) {} }\n",
+            "app/m.kt": "package app\nimport android.os.*\n"
+            "class Own : Base() { override fun start(b: Bundle) {} }\n"
+            "fun f(o: Own, b: Bundle) { o.«1»start(b) }\n",
+        },
+        tmp_path,
+    )
+    assert found == {"1": "Own.start"}
+
+
 def test_a_java_class_is_called_by_its_header(tmp_path: Path) -> None:
     files = {
         "app/J.java": "package app;\npublic class J {\n"
@@ -299,10 +435,7 @@ def test_a_java_class_is_called_by_its_header(tmp_path: Path) -> None:
         "}\n",
         "app/m.kt": "package app\nfun f() { J.«1»make(); J().«2»go { }; J().«3»getName() }\n",
     }
-    for path, text in files.items():
-        (tmp_path / path).parent.mkdir(exist_ok=True)
-        (tmp_path / path).write_text(text, encoding="utf-8")
-    assert _ask(files, tmp_path) == {"1": "J.make", "2": "J.go", "3": "J.getName"}
+    assert _on_disk(files, tmp_path) == {"1": "J.make", "2": "J.go", "3": "J.getName"}
 
 
 def test_a_type_outside_the_repo_is_not_a_namesake_and_an_unread_base_decides_nothing() -> None:

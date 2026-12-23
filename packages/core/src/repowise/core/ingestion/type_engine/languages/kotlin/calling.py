@@ -316,12 +316,20 @@ class Caller(Evaluator):
         refused: list[Held] = []
         #: Whether a value of the name has a type nobody could say.
         unread = False
+        scopes = iter(scopes)
         for scope in scopes:
             if scope.targets:
                 self.spend(len(scope.targets))
                 fits = self.chooser.fitting(scope.targets, args, targs)
                 if fits:
                     best = self.chooser.best(fits, args, self.path)
+                    if any(self.chooser.leans(fit, args) for fit in best):
+                        # A farther function may be the one, where it takes them too.
+                        far = [t for other in scopes for t in other.targets]
+                        if also := self.chooser.fitting(far, args, targs):
+                            self.settle(args)
+                            self._undecided_of(site, [*best, *also])
+                            return True, None
                     return True, self._settled(best, site, args, env, wanted)
                 own = [t for t in scope.targets if not (t.member.library or t.extends)]
                 misfits.update((t.symbol, t) for t in own)
@@ -338,6 +346,10 @@ class Caller(Evaluator):
         if misfits:
             return True, self._misfit(misfits, [] if refused else near, site, args)
         return True, self._refused(list(dict.fromkeys(refused)), site, args, env, wanted)
+
+    def _undecided_of(self, site: int | None, fits: Iterable[Fit]) -> None:
+        symbols = dict.fromkeys(f.target.symbol for f in fits if f.target.symbol is not None)
+        self.answer(site, Answer(unknown="overload", candidates=tuple(symbols)))
 
     def _is_called(self, value: Held) -> bool:
         return self.index.function_type(value.type) is not None
