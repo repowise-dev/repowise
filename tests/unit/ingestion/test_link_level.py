@@ -1,0 +1,65 @@
+"""``link_level`` sorts every resolution origin into guess, unmeasured or proven."""
+
+from __future__ import annotations
+
+import pytest
+
+from repowise.core.ingestion.models import RESOLUTION_ORIGIN_VALUES
+from repowise.core.ingestion.resolution_basis import (
+    GUESSED_ORIGINS,
+    RETIRED_GUESSES,
+    STRONG_CALL_ORIGINS,
+    STRONG_CALL_ORIGINS_BY_LANGUAGE,
+    link_level,
+)
+
+#: Written by a language rule and never checked by hand. A new origin fails the test
+#: below until somebody puts it here or in one of the sets of ``resolution_basis``.
+UNMEASURED = {
+    "crate_root",
+    "enclosing_class",
+    "enclosing_inherited",
+    "import_merged",
+    "package_alias",
+    "receiver_chain_import",
+    "receiver_chain_same_file",
+    "receiver_extension_import",
+    "receiver_extension_same_file",
+    "receiver_field_import",
+    "receiver_field_same_file",
+    "receiver_field_same_package",
+    "receiver_import",
+    "receiver_same_file",
+    "receiver_same_package",
+    "receiver_typed_same_package",
+    "return_type_same_file",
+    "return_type_same_package",
+    "same_package",
+    "same_target",
+    "scoped_name",
+    "self_inherited",
+}
+
+
+def test_every_origin_has_a_level() -> None:
+    assert GUESSED_ORIGINS - RETIRED_GUESSES | STRONG_CALL_ORIGINS | UNMEASURED == (
+        RESOLUTION_ORIGIN_VALUES
+    )
+    assert not GUESSED_ORIGINS & STRONG_CALL_ORIGINS
+    levels = {o: link_level(o) for o in RESOLUTION_ORIGIN_VALUES | RETIRED_GUESSES}
+    assert {o for o, level in levels.items() if level == "guess"} == GUESSED_ORIGINS
+    assert {o for o, level in levels.items() if level == "proven"} == STRONG_CALL_ORIGINS
+    assert {o for o, level in levels.items() if level == "unmeasured"} == UNMEASURED
+
+
+def test_a_language_may_prove_more() -> None:
+    java = STRONG_CALL_ORIGINS_BY_LANGUAGE["java"]
+    assert java <= UNMEASURED
+    assert {link_level(o, "java") for o in java} == {"proven"}
+    assert link_level("same_package", "kotlin") == "unmeasured"
+    assert link_level("global_unique", "java") == "guess"
+
+
+@pytest.mark.parametrize("origin", [None, "pascal_property_accessor", "a_word_from_a_newer_index"])
+def test_an_old_or_undeclared_origin_is_unmeasured(origin: str | None) -> None:
+    assert link_level(origin) == "unmeasured"

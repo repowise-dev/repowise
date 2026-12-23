@@ -509,6 +509,12 @@ views of the same data, and that is what makes the stamping checkable against th
 existing numbers. A `NULL` origin on an edge means the row predates the
 vocabulary, not "unknown".
 
+How far a link can be trusted is a second question with one owner:
+`link_level(origin, caller_language)` in `ingestion/resolution_basis.py` answers
+`guess` (a name match with no scope evidence), `proven` (the origin's calls were checked
+by hand and were right) or `unmeasured` (everything else, a `NULL` origin included). A
+reader picks its own policy from the level and never lists origins itself.
+
 The tiers, highest evidence first:
 
 | Confidence | Origins | Evidence |
