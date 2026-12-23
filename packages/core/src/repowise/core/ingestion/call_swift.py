@@ -263,6 +263,11 @@ class SwiftCallsMixin:
                     if s is not symbol
                     and s.start_line <= symbol.start_line
                     and symbol.end_line <= s.end_line
+                    # Two on the same lines would each be the other's host.
+                    and (
+                        not is_local_definition(s)
+                        or (s.start_line, s.end_line) != (symbol.start_line, symbol.end_line)
+                    )
                 ]
                 if around:
                     hosts[symbol.id] = min(around, key=lambda s: s.end_line - s.start_line)
