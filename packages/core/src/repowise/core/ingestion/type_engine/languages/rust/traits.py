@@ -399,7 +399,8 @@ class Traits:
             fixed = self._fits(impl, base)
             if fixed is None or not self.match(impl.trait, trait, impl.info.key, fixed):
                 continue
-            found = self.settled(substitute(self._given(impl.info, name), fixed))
+            given = self._associated(impl.trait, None, name) or self._given(impl.info, name)
+            found = self.settled(substitute(given, fixed))
             if found is None or (known is not None and known != found):
                 # What several impls say differently, or one says unread, is left open.
                 return None
@@ -545,15 +546,31 @@ class Traits:
     def lacks(self, t: Type, name: str) -> bool:
         """Whether it is certain that nothing of the repo is meant by *name* on *t*, for
         which nothing was found."""
-        if t is None or is_variable(t) or t[0] == "p" or not self._impls(t).closed:
+        if t is None or is_variable(t) or t[0] == "p":
+            return False
+        if not self._impls(t).closed and (not self._is_outside(t) or self._in_traits(name)):
+            # What is added to a type from outside can only be of a trait.
             return False
         bounds = self.declared_bounds(t) if t[0] == "v" else ()
         if t[0] == "v" and not bounds:
             # A bound that nothing is known of is not among them.
             return False
-        if any(self._bounds_hold(i, t) is None for i, _ in self._declaring(t, name) if i.is_blanket):
+        if any(
+            self._bounds_hold(i, t) is None for i, _ in self._declaring(t, name) if i.is_blanket
+        ):
             return False
-        return not any(self._is_given_here(trait, name) for trait in (t, *bounds, *self._traits_of(t)))
+        return not any(
+            self._is_given_here(trait, name) for trait in (t, *bounds, *self._traits_of(t))
+        )
+
+    def _in_traits(self, name: str) -> bool:
+        """Whether a trait of the repo declares a *name*."""
+
+        def compute() -> frozenset[str]:
+            traits = (i for i in self._index.types.values() if i.kind == "trait")
+            return frozenset(held for i in traits if not i.library for held in i.members)
+
+        return name in self._index.answer(("in_traits",), compute, frozenset())
 
     def _is_given_here(self, trait: Type, name: str) -> bool:
         """Whether an impl of the repo gives a trait from outside its *name*."""

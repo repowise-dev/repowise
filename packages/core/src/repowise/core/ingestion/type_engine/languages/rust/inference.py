@@ -12,6 +12,9 @@ from typing import Any
 from ...types import NULL, Type, parts, rebuilt, substitute
 from .traits import Traits, is_variable
 
+#: The impls that led to a bound, each with the type it was used for.
+Trail = frozenset[tuple[str, Type]]
+
 #: A body with more variables than this has its bounds used only as they are written.
 _MAX_VARIABLES = 5000
 
@@ -31,7 +34,7 @@ class Inference:
         self._bound = _Bound()
         self._count = 0
         #: Variables with a bound that has not been used yet.
-        self._waiting: list[tuple[Type, Type]] = []
+        self._waiting: list[tuple[Type, Type, Trail]] = []
         self._changed = False
 
     def fresh(self) -> Type:
@@ -46,10 +49,10 @@ class Inference:
             return rebuilt(t, self.filled)
         return t
 
-    def needs(self, variable: Type, bound: Type) -> None:
+    def needs(self, variable: Type, bound: Type, trail: Trail = frozenset()) -> None:
         """*variable* has the trait or is the function *bound*."""
         if bound is not None and bound[0] in ("c", "f"):
-            self._waiting.append((variable, bound))
+            self._waiting.append((variable, bound, trail))
             self._changed = True
 
     # -- What is known -----------------------------------------------------
@@ -78,7 +81,7 @@ class Inference:
             return t
         if t is None or not is_variable(t):
             return None
-        held = (bound for variable, bound in self._waiting if self._shallow(variable) == t)
+        held = (bound for variable, bound, _ in self._waiting if self._shallow(variable) == t)
         found = next((b for b in held if b is not None and b[0] == "f"), None)
         return self.full(found)
 
@@ -87,25 +90,27 @@ class Inference:
         while self._changed:
             self._changed = False
             waiting, self._waiting = self._waiting, []
-            for variable, bound in waiting:
+            for variable, bound, trail in waiting:
                 t = self.full(variable)
                 assert bound is not None
                 if t is None or t == NULL:
                     continue
                 if is_variable(t) or t[0] == "p":
-                    self._waiting.append((variable, bound))
+                    self._waiting.append((variable, bound, trail))
                 elif bound[0] == "f":
                     self.unify(t, bound)
                 else:
-                    self._fulfil(t, bound)
+                    self._fulfil(t, bound, trail)
 
-    def _fulfil(self, t: Type, bound: Type) -> None:
+    def _fulfil(self, t: Type, bound: Type, trail: Trail) -> None:
         """Learn from the one impl that gives *t* the trait *bound*."""
         assert bound is not None
         ways = [
             (impl, fixed)
             for impl, fixed in self._traits.ways(t, bound[1])
-            if self._traits.match(self._traits.trait_of(impl.info), bound, impl.info.key, dict(fixed))
+            if self._traits.match(
+                self._traits.trait_of(impl.info), bound, impl.info.key, dict(fixed)
+            )
         ]
         ways = [way for way in ways if not way[0].is_blanket] or ways
         if len(ways) != 1:
@@ -113,13 +118,17 @@ class Inference:
                 self.unify(self._traits.implements(t, bound[1]), bound)
             return
         impl, fixed = ways[0]
+        used = (impl.info.key, t)
+        if used in trail:
+            # ``impl<S: Service> Service for &mut S`` asks for what it gives.
+            return
         left = [p for p in impl.info.params if fixed.get(p) is None]
         if left and self._count < _MAX_VARIABLES:
             # ``impl<A, V: FromIterator<A>> FromIterator<Option<A>> for Option<V>``
             fixed = {**fixed, **{p: self.fresh() for p in left}}
             for param in impl.info.params:
                 for needed in self._traits.declared_bounds(param):
-                    self.needs(fixed[param], substitute(needed, fixed))
+                    self.needs(fixed[param], substitute(needed, fixed), trail | {used})
         self.unify(self._traits.settled(substitute(self._traits.trait_of(impl.info), fixed)), bound)
 
     # -- Learning ----------------------------------------------------------

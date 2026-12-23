@@ -93,6 +93,8 @@ _PLAIN_ATTRIBUTES = frozenset(
     {"allow", "cfg", "deny", "deprecated", "doc", "expect", "forbid", "must_use"}
     | {"non_exhaustive", "repr", "warn"}
 )
+#: Macros that hold items in the braces of each branch.
+_BRANCHES = frozenset({"cfg_if", "cfg_select"})
 #: Macros that name types and add nothing to them.
 _PLAIN_MACROS = frozenset({"lazy_static", "thread_local"})
 
@@ -184,7 +186,7 @@ class _File:
         declares = False
         trees = [c for c in node.children if c.type == "token_tree"]
         called = reader.text(node.child_by_field_name("macro")).rpartition("::")[2]
-        if called == "cfg_if":
+        if called in _BRANCHES:
             trees = [c for tree in trees for c in tree.children if c.type == "token_tree"]
         for tree in trees:
             opened = tree.children[0]

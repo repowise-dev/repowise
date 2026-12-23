@@ -11,6 +11,7 @@ import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.call_resolver import CallResolver
+from repowise.core.ingestion.type_engine.languages.rust.inference import Inference
 
 _MARK = re.compile(r"/\*(\w+)\*/")
 
@@ -694,7 +695,9 @@ fn f() { S::/*made*/mk()./*trait*/call(); }
 
 
 def test_a_place_without_a_name_keeps_its_type(asked: Asked) -> None:
-    found = asked(_AB + """enum E { P(A, B) }
+    found = asked(
+        _AB
+        + """enum E { P(A, B) }
 fn f(pairs: Vec<(A, B)>, (_, p): (A, B), e: E, o: Option<(A, B)>) {
     for (_, b) in &pairs { b./*loop*/g(); }
     pairs.iter().for_each(|(_, b)| b./*closure*/g());
@@ -702,7 +705,8 @@ fn f(pairs: Vec<(A, B)>, (_, p): (A, B), e: E, o: Option<(A, B)>) {
     if let Some((_, b)) = o { b./*nested*/g(); }
     p./*param*/g();
 }
-""")
+"""
+    )
     assert set(found.values()) == {"B::g@4"}
 
 
@@ -752,13 +756,17 @@ fn f(w: W) { w./*method*/render(); W::/*path*/render(&w); w./*default*/other(); 
 
 
 def test_a_trait_of_the_library_is_asked_only_where_it_is_named(asked: Asked) -> None:
-    text = _AB + "fn f(x: Rc<RefCell<A>>) { x.borrow()./*shared*/g(); x.borrow_mut()./*mut*/g(); }\n"
+    text = (
+        _AB + "fn f(x: Rc<RefCell<A>>) { x.borrow()./*shared*/g(); x.borrow_mut()./*mut*/g(); }\n"
+    )
     found = asked("use std::rc::Rc;\nuse std::cell::RefCell;\n" + text)
     assert set(found.values()) == {"A::g@4"}
 
 
 def test_an_operator_gives_what_the_fitting_impl_says(asked: Asked) -> None:
-    found = asked(_AB + """use std::ops::{Index, Mul, Neg};
+    found = asked(
+        _AB
+        + """use std::ops::{Index, Mul, Neg};
 impl Mul<f64> for A { type Output = A; fn mul(self, o: f64) -> A { self } }
 impl Mul<B> for A { type Output = B; fn mul(self, o: B) -> B { o } }
 impl Mul<A> for f64 { type Output = B; fn mul(self, o: A) -> B { B } }
@@ -769,7 +777,8 @@ fn f(a: A, b: B, k: f64) {
     (a * k)./*scaled*/g(); (a * 2.0)./*number*/g(); (a * b)./*product*/g(); (k * a)./*left*/g();
     (-a)./*negated*/g(); a[0]./*at*/g(); a["x"]./*key*/g(); (a * unknown())./*open*/g();
 }
-""")
+"""
+    )
     of_a, of_b = "A::g@2", "B::g@4"
     assert found == {
         "scaled": of_a,
@@ -847,12 +856,70 @@ fn f<P: Pool>(p: P) { p.get()./*bound*/send(); }
     assert found == {"bound": "Conn::send@1"}
 
 
+def test_a_bound_that_names_the_associated_type_of_another(asked: Asked) -> None:
+    found = asked("""pub trait Service<R> { type Error; fn ready(&self); }
+pub struct M<S, F> { inner: S, f: F }
+impl<S, F, R, E> Service<R> for M<S, F> where S: Service<R>, F: FnOnce(S::Error) -> E {
+    type Error = E;
+    fn ready(&self) { self.inner./*bound*/ready(); }
+}
+""")
+    assert found == {"bound": "Service::ready@1"}
+
+
+def test_an_impl_that_asks_for_what_it_gives_is_used_once(
+    asked: Asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = 0
+    fresh = Inference.fresh
+
+    def counted(self: Inference) -> object:
+        nonlocal made
+        made += 1
+        return fresh(self)
+
+    monkeypatch.setattr(Inference, "fresh", counted)
+    found = asked("""pub trait Service<R> { fn call(&mut self, r: R); }
+impl<S, R> Service<R> for &mut S where S: Service<R> { fn call(&mut self, r: R) {} }
+pub struct W<S>(S);
+impl<S> W<S> { fn run<R>(&mut self, r: R) where S: Service<R> { go(&mut self.0, r); } }
+fn go<S: Service<R>, R>(s: S, r: R) { s./*bound*/call(r); }
+""")
+    assert found["bound"].endswith("@1")
+    assert made < 100
+
+
+def test_what_a_macro_adds_to_a_type_from_outside_is_of_a_trait(asked: Asked) -> None:
+    found = asked("""use geo::Point;
+pub trait Value { fn blend(&self) {} }
+macro_rules! value { ($($t:ty),*) => { $(impl Value for $t {})* } }
+value!(Point);
+fn f(p: Point) { Point::/*path*/new(); p./*own*/scale(); p./*trait*/blend(); }
+""")
+    assert found == {"path": "outside", "own": "outside", "trait": "?receiver"}
+
+
+def test_items_in_the_branches_of_a_macro(asked: Asked) -> None:
+    branches = {
+        "if": "cfg_if! { if #[cfg(unix)] { mod unix; pub use unix::*; } }",
+        "select": "cfg_select! { unix => { mod unix; pub use unix::*; } _ => {} }",
+    }
+    for text in branches.values():
+        found = asked(
+            {"src/lib.rs": f"{text}\nfn f() {{ /*held*/g(); }}\n", "src/unix.rs": "pub fn g() {}\n"}
+        )
+        assert found == {"held": "src/unix.rs::g@1"}
+
+
 def test_a_boxed_function_and_a_later_value(asked: Asked) -> None:
-    found = asked(_AB + """fn f(make: Box<dyn Fn() -> A>, c: bool) {
+    found = asked(
+        _AB
+        + """fn f(make: Box<dyn Fn() -> A>, c: bool) {
     make()./*boxed*/g();
     let y;
     if c { y = B; } else { y = B; }
     y./*later*/g();
 }
-""")
+"""
+    )
     assert found == {"boxed": "A::g@2", "later": "B::g@4"}
