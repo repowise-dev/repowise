@@ -247,6 +247,9 @@ class HealthReport:
     # Per-function blame rollup rows (``git_function_blame``), derived from the
     # FULL-tier blame index. Empty on ESSENTIAL tier / when blame is absent.
     function_blame_rows: list[dict] = field(default_factory=list)
+    # The same rollup over every blamed file (``FunctionBlameRollup``). Set only
+    # by an update that walked the full Git history.
+    full_function_blame: Any | None = None
     # The repo-wide function-mod p80 this run computed over every walked
     # function. Set only when the run actually saw the whole repo, so an
     # incremental run never offers its changed-files subset for storage.

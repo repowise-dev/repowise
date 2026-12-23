@@ -7,7 +7,7 @@ every public name, so existing imports are unaffected.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1089,15 +1089,19 @@ async def replace_git_function_blame_for_files(
     session: AsyncSession,
     repository_id: str,
     rows: list[dict],
+    paths: Iterable[str] = (),
 ) -> None:
     """Upsert *rows*, then drop the other stored rows of the files they cover.
+
+    *paths* names files that were re-blamed even if none of their functions
+    has a row now.
 
     Rows key on the function's symbol id, so a re-blamed file whose function
     moved or vanished kept the old id's row beside the new one, and every
     repo-wide rollup over the table (``function_mod_p80``) counted it.
     """
     keep = {row.get("symbol_id", "") for row in rows}
-    paths = sorted({row.get("file_path", "") for row in rows} - {""})
+    paths = sorted({*paths, *(row.get("file_path", "") for row in rows)} - {""})
     stale: list[str] = []
     for start in range(0, len(paths), _BATCH_SIZE):
         stored = await session.execute(

@@ -8,7 +8,7 @@ once in :data:`INCREMENTAL_STEPS` (inside the session) and
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -329,6 +329,18 @@ async def persist_nodes(ctx: IncrementalPersist) -> None:
         await persist_graph_nodes(ctx.session, ctx.repo_id, ctx.graph_builder, timings=ctx.timings)
 
 
+async def persist_function_blame(ctx: IncrementalPersist) -> None:
+    from repowise.core.persistence.crud import replace_git_function_blame_for_files
+
+    blame = ctx.partial_health_report.full_function_blame
+    if blame.error is not None:
+        raise blame.error
+    with timed(ctx.timings, "persist.function_blame"):
+        await replace_git_function_blame_for_files(
+            ctx.session, ctx.repo_id, blame.rows, blame.paths
+        )
+
+
 async def persist_health(ctx: IncrementalPersist) -> None:
     with timed(ctx.timings, "persist.health"):
         await persist_partial_health(
@@ -601,6 +613,20 @@ DEAD_CODE_FAILED_STEP = Step(
     range_scoped=True,
 )
 
+#: Shared with the docs-mode writer. Runs only after a full Git walk.
+FUNCTION_BLAME_STEP = Step(
+    "Function blame persist",
+    persist_function_blame,
+    when=lambda ctx: getattr(ctx.partial_health_report, "full_function_blame", None) is not None,
+    range_scoped=True,
+)
+
+
+def git_history_persisted(failed_steps: Iterable[str]) -> bool:
+    """Whether every row a full Git walk refreshes reached the store."""
+    return not {"Git persist", FUNCTION_BLAME_STEP.name}.intersection(failed_steps)
+
+
 #: Shared with the docs-mode writer. Skipped when no graph build ran here.
 EXTERNAL_CALLS_STEP = Step(
     "External call sites persist",
@@ -647,6 +673,7 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.doc_drift_report is not None,
     ),
     Step("Graph nodes persist", persist_nodes),
+    FUNCTION_BLAME_STEP,
     Step(
         "Health persist",
         persist_health,

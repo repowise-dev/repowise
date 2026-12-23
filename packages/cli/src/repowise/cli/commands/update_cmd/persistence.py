@@ -457,6 +457,8 @@ def _stamp_git_history(
     """Record git history coverage and version when this run walked full history."""
     if full_git_summary is None:
         return
+    from repowise.core.pipeline.incremental.persist_index import git_history_persisted
+
     coverage = getattr(full_git_summary, "history_coverage", None)
     if coverage is not None:
         new_state["git_history_coverage"] = coverage.to_dict()
@@ -464,7 +466,7 @@ def _stamp_git_history(
         new_state.pop("git_history_coverage", None)
     # Every row was rewritten under the current rules, unless they never
     # reached the store; then the next update walks again.
-    if "Git persist" not in failed_steps:
+    if git_history_persisted(failed_steps):
         new_state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
 
 

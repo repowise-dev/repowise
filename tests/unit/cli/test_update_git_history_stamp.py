@@ -179,6 +179,58 @@ def test_history_rewalk_restores_all_git_rows_without_source_changes(
     assert _git_table_rows(repo) == expected
 
 
+@pytest.mark.parametrize("workspace", [False, True])
+def test_a_failed_blame_rollup_leaves_the_history_to_be_walked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workspace: bool
+) -> None:
+    """Stamped as refreshed, the unchanged files would keep their old rows for good."""
+    from repowise.core.analysis.health import function_blame_rollup
+    from repowise.core.update_lock import release_own_update_lock
+
+    repo, _ = _indexed_functions(tmp_path)
+    expected = _git_table_rows(repo, clear=True)
+    _current(repo, **{GIT_HISTORY_VERSION_KEY: GIT_HISTORY_VERSION - 1})
+
+    def update() -> bool:
+        if not workspace:
+            _invoke_update(repo)
+            release_own_update_lock(repo)  # held until the process exits
+            return load_state(repo)[GIT_HISTORY_VERSION_KEY] == GIT_HISTORY_VERSION
+        from repowise.core.workspace.update import update_single_repo_index
+
+        return asyncio.run(update_single_repo_index(repo)).git_history_refreshed
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("rollup broke")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(function_blame_rollup, "build_function_blame_rows", broken)
+        assert not update()
+    assert not _git_table_rows(repo)["git_function_blame"]
+
+    assert update()
+    assert _git_table_rows(repo)["git_function_blame"] == expected["git_function_blame"]
+
+
+def test_history_rewalk_drops_the_rows_of_a_file_that_has_none_now(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.analysis.health import function_blame_rollup
+
+    repo, _ = _indexed_functions(tmp_path)
+    build = function_blame_rollup.build_function_blame_rows
+    monkeypatch.setattr(
+        function_blame_rollup,
+        "build_function_blame_rows",
+        lambda *a, **k: [row for row in build(*a, **k) if row["file_path"] != "b.py"],
+    )
+    _current(repo, **{GIT_HISTORY_VERSION_KEY: GIT_HISTORY_VERSION - 1})
+
+    _invoke_update(repo)
+
+    assert {row[1] for row in _git_table_rows(repo)["git_function_blame"]} == {"a.py", "c.py"}
+
+
 def test_incremental_update_preserves_unchanged_function_blame(tmp_path: Path) -> None:
     from sqlalchemy import select
 

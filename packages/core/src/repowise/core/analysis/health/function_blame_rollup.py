@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from repowise.core.ingestion.symbol_identity import make_symbol_id
@@ -46,6 +47,19 @@ COMMIT_SET_LIMIT = 50
 CommitEntry = tuple[str, int, int, list[str]]
 # What Split File reads: ``(start_line, end_line, shas)`` per function.
 CommitSpan = tuple[int, int, frozenset[str]]
+
+
+@dataclass(frozen=True)
+class FunctionBlameRollup:
+    """Every live blame index rolled up after a full Git walk.
+
+    *rows* replace all stored rows of *paths*, so a file whose functions no
+    longer yield any loses its old ones. *error* is set when the rollup failed.
+    """
+
+    rows: list[dict]
+    paths: frozenset[str]
+    error: Exception | None = None
 
 
 def has_blame_index(meta: dict) -> bool:

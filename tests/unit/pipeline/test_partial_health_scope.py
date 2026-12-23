@@ -9,7 +9,10 @@ to 249 files and cost two thirds of the health pass.
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.analysis.health.biomarkers import registered_biomarkers
+from repowise.core.analysis.health.function_blame_rollup import FunctionBlameRollup
 from repowise.core.analysis.health.scoring import dimensions_for
 from repowise.core.pipeline.incremental import _performance_only_config
 
@@ -203,9 +206,14 @@ def test_the_walk_reaches_the_sinks_of_every_rescored_loop_owner(monkeypatch) ->
     assert [r["symbol_id"] for r in health.function_facts] == ["changed.py::f", "owner.py::f"]
 
 
-def _full_history_run(
-    monkeypatch, *, health: bool, analyze, blame=lambda: [{"file_path": "unchanged.py"}]
-):
+_BLAME = FunctionBlameRollup([{"file_path": "unchanged.py"}], frozenset({"unchanged.py"}))
+
+
+def _raise():
+    raise RuntimeError("boom")
+
+
+def _full_history_run(monkeypatch, *, health: bool, analyze, blame=lambda: _BLAME):
     """``run_partial_analysis`` on one changed file after a full git walk."""
     from types import SimpleNamespace
 
@@ -240,15 +248,17 @@ def test_a_full_history_walk_does_not_revive_the_skipped_health_pass(monkeypatch
     ran: list[bool] = []
     report = _full_history_run(monkeypatch, health=False, analyze=lambda: ran.append(True))
     assert not ran
-    assert report.function_blame_rows == [{"file_path": "unchanged.py"}]
+    assert report.full_function_blame is _BLAME
 
 
-def test_a_failed_health_pass_keeps_the_refreshed_blame(monkeypatch) -> None:
-    def analyze():
-        raise RuntimeError("boom")
-
-    report = _full_history_run(monkeypatch, health=True, analyze=analyze)
-    assert report.function_blame_rows == [{"file_path": "unchanged.py"}]
+@pytest.mark.parametrize("setup_fails", [False, True])
+def test_a_failed_health_pass_keeps_the_refreshed_blame(monkeypatch, setup_fails: bool) -> None:
+    if setup_fails:
+        monkeypatch.setattr(
+            "repowise.core.analysis.execution_graph.ExecutionGraphIndex", lambda _graph: _raise()
+        )
+    report = _full_history_run(monkeypatch, health=True, analyze=_raise)
+    assert report.full_function_blame is _BLAME
 
 
 def test_a_failed_blame_rollup_keeps_the_health_report(monkeypatch) -> None:
@@ -259,10 +269,30 @@ def test_a_failed_blame_rollup_keeps_the_health_report(monkeypatch) -> None:
     passed = HealthReport(
         repo_id="", analyzed_at=datetime.now(UTC), function_blame_rows=[{"file_path": "a.py"}]
     )
-
-    def blame():
-        raise RuntimeError("boom")
-
-    report = _full_history_run(monkeypatch, health=True, analyze=lambda: passed, blame=blame)
+    report = _full_history_run(monkeypatch, health=True, analyze=lambda: passed, blame=_raise)
     assert report is passed
     assert report.function_blame_rows == [{"file_path": "a.py"}]
+    assert str(report.full_function_blame.error) == "boom"
+
+
+def test_a_file_that_could_not_be_walked_is_not_reported_as_blamed(monkeypatch) -> None:
+    """A failed walk reads as no functions, and must not cost the file its rows."""
+    from types import SimpleNamespace
+
+    from repowise.core.analysis.health import HealthAnalyzer, function_blame_rollup
+
+    files = [
+        SimpleNamespace(file_info=SimpleNamespace(path=path, abs_path=path))
+        for path in ("read.py", "unread.py")
+    ]
+    walked = [
+        (files[0], SimpleNamespace(functions=[object()])),
+        (files[1], SimpleNamespace(functions=[])),
+    ]
+    monkeypatch.setattr(function_blame_rollup, "has_blame_index", lambda _meta: True)
+    monkeypatch.setattr(function_blame_rollup, "build_function_blame_rows", lambda *_a: [])
+    monkeypatch.setattr(HealthAnalyzer, "_target_files", lambda self, _changed: files)
+    monkeypatch.setattr(HealthAnalyzer, "_walk_files", lambda self, *_a, **_k: walked)
+
+    blame = HealthAnalyzer(None, parsed_files=files).analyze_function_blame()
+    assert (blame.rows, blame.paths) == ([], {"read.py"})

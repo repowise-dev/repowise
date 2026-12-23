@@ -20,6 +20,7 @@ from repowise.core.pipeline.incremental.persist_index import (
     BUILD_UNITS_STEP,
     DEAD_CODE_FAILED_STEP,
     EXTERNAL_CALLS_STEP,
+    FUNCTION_BLAME_STEP,
     IncrementalPersist,
     capture_commits,
     index_doc_sections_fts,
@@ -388,6 +389,7 @@ FULL_UPDATE_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.doc_drift_report is not None,
     ),
     Step("Graph nodes persist", persist_nodes),
+    FUNCTION_BLAME_STEP,
     Step(
         "Health persist",
         persist_health,

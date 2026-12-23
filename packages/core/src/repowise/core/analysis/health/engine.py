@@ -88,6 +88,7 @@ from .walk_cache import HealthWalkCache
 
 if TYPE_CHECKING:
     from ..function_test_map import FunctionTests
+    from .function_blame_rollup import FunctionBlameRollup
 
 log = structlog.get_logger(__name__)
 
@@ -541,14 +542,20 @@ class HealthAnalyzer:
             timings=timings,
         )
 
-    def analyze_function_blame(self, config: dict | None = None) -> list[dict]:
+    def analyze_function_blame(self, config: dict | None = None) -> FunctionBlameRollup:
         """Roll up every live blame index without widening health scoring.
 
         A complete Git-history refresh covers unchanged functions too. Reuse
         the native walker/cache and configured vocabulary, but do not run
         biomarkers, duplication or refactoring for that wider population.
+
+        Raises when the rollup fails: no rows must mean that there are none.
         """
-        from .function_blame_rollup import has_blame_index
+        from .function_blame_rollup import (
+            FunctionBlameRollup,
+            build_function_blame_rows,
+            has_blame_index,
+        )
 
         targets = [
             pf
@@ -556,9 +563,13 @@ class HealthAnalyzer:
             if has_blame_index(self.git_meta_map.get(pf.file_info.path) or {})
         ]
         if not targets:
-            return []
+            return FunctionBlameRollup([], frozenset())
         walked = self._walk_files(targets, _RunConfig.read(config).vocab, None, partial=True)
-        return self._function_blame_rows(walked)
+        return FunctionBlameRollup(
+            build_function_blame_rows(walked, self.git_meta_map),
+            # A failed walk also reads as no functions; that file keeps its rows.
+            frozenset(pf.file_info.path for pf, fcx in walked if fcx.functions),
+        )
 
     async def analyze_async(
         self,
