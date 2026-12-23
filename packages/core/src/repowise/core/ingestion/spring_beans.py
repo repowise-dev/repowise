@@ -22,18 +22,16 @@ Ceilings, by what the code looks like:
   is the one the array Spring injects holds.
 - Where a configuration overrides a ``@Bean`` method without ``@Bean``, the method given is the one
   that carries ``@Bean``, not the override Spring calls.
-- A bean that no Java declaration of the repository shows may carry the same label, and win over
-  the repository's or be a second candidate: the bean given is then wrong. Such a bean is one a
-  library on the class path declares, one the repository registers in code (``registerBean``,
-  ``registerSingleton``, ``registerBeanDefinition``), one of a registrar that extends a library
-  class, one a stereotype of the repository names through ``@AliasFor`` on an element other
-  than ``value``, one of an XML file that the code loads otherwise than by ``@ImportResource``,
-  or one a Groovy or Scala file declares.
-- A name or a qualifier that is no string literal, an ``@ImportResource``, an annotation of the
-  repository's own that carries ``@Qualifier`` or ``@Bean``, a Kotlin file that names a stereotype,
-  ``@Bean`` or a qualifier, and a Java or Kotlin file that names ``ImportBeanDefinitionRegistrar``,
-  ``ImportSelector``, ``DeferredImportSelector`` or ``BeanDefinitionRegistryPostProcessor``, also
-  in a comment or a string, may hide any label: the repository gets no bean.
+- A bean whose label is not read is ignored. Where it carries the label of a point, Spring does not
+  start, or chooses between the two beans (by ``@Primary``, by the name of the point, or as the
+  later of one bean name), and the bean given may be wrong. Such a bean is one whose name or
+  qualifier is no string literal (``@Bean(NAME)``), one that a Kotlin, Groovy, Scala or XML file
+  declares, one that the repository registers in code (``registerBean``, an
+  ``ImportBeanDefinitionRegistrar``, an ``ImportSelector``), one that gets ``@Bean`` or
+  ``@Qualifier`` through an annotation of the repository, one that a stereotype names through
+  ``@AliasFor`` on an element other than ``value``, or one that a library on the class path
+  declares. An annotation that a Kotlin file declares is not read either.
+- A label is compared as written: one with an escape is another label than the text it stands for.
 - A file whose Spring annotations are all written with a space or a comment after ``@``, which
   Java allows, is not read, nor is an annotation of the repository declared so: a bean declared
   there is hidden, and the bean given may be wrong.
@@ -96,8 +94,8 @@ STEREOTYPES = frozenset(
 #: stereotype too, as Spring's scan reads ``@Named`` and ``@ManagedBean`` only where they are written.
 WITH_COMPONENT = STEREOTYPES - {"Named", "ManagedBean"}
 QUALIFIERS = frozenset(("Qualifier", "Named"))
-#: The annotations a file must hold to declare a label or a point, or to hide one.
-ANNOTATIONS = STEREOTYPES | QUALIFIERS | {"Bean", "ImportResource"}
+#: The annotations a file must hold to declare a label or a point.
+ANNOTATIONS = STEREOTYPES | QUALIFIERS | {"Bean"}
 _TYPES = _TYPE_DECLARATIONS | {"annotation_type_declaration"}
 _NAMED = ("class_declaration", "record_declaration")
 _WALK = _TYPES | {
@@ -125,25 +123,21 @@ _MANY = frozenset(
         "Stream",
     )
 )
-# Beans the repository registers outside its Java declarations, with names that are not read.
-_REGISTRARS = re.compile(
-    r"\b(?:ImportBeanDefinitionRegistrar|(?:Deferred)?ImportSelector|BeanDefinitionRegistryPostProcessor)\b"
-)
 _Holders = tuple[frozenset[str], ...]
 
 
 class Declaration(NamedTuple):
     """A type with annotations, or a ``@Bean`` method.
 
-    *names* and *qualifiers* are None where one is no literal. *values* are the literal ``value``
-    of each other annotation (None where it is no literal), as a stereotype of the repository's
-    own may name the bean. *builds*: Spring may call the ``@Bean`` method for its bean (it has no
-    element that takes it out of autowiring). *inner_of*: for a member class that is not static,
-    the annotations of each class that holds it, out to the first that is static or top level.
+    A name, a qualifier or a value that is not read is None, the label of no point. *values* are
+    the ``value`` of each other annotation, as a stereotype of the repository's own may name the
+    bean. *builds*: Spring may call the ``@Bean`` method for its bean (it has no element that takes
+    it out of autowiring). *inner_of*: for a member class that is not static, the annotations of
+    each class that holds it, out to the first that is static or top level.
     """
 
-    names: tuple[str, ...] | None
-    qualifiers: tuple[str, ...] | None
+    names: tuple[str | None, ...]
+    qualifiers: tuple[str | None, ...]
     notes: frozenset[str]
     values: tuple[tuple[str, str | None], ...]
     line: int = 0
@@ -170,22 +164,17 @@ class Point(NamedTuple):
 
 
 def _string(node: Any, src: str) -> str | None:
-    text = node_text(node, src)
-    # A text block or an escape is read as no literal rather than taken as written.
-    ok = node is not None and node.type == "string_literal"
-    return text[1:-1] if ok and "\\" not in text and text[:3] != '"""' else None
+    return node_text(node, src)[1:-1] if node and node.type == "string_literal" else None
 
 
-def _strings(node: Any, src: str) -> list[str] | None:
+def _strings(node: Any, src: str) -> list[str | None]:
     items = node.named_children if node.type == "element_value_array_initializer" else [node]
-    values = [_string(item, src) for item in items if "comment" not in item.type]
-    return None if None in values else values
+    return [_string(item, src) for item in items]
 
 
-def _qualifiers(notes: dict[str, Any], src: str) -> tuple[str, ...] | None:
+def _qualifiers(notes: dict[str, Any], src: str) -> tuple[str | None, ...]:
     values = (_argument(notes.get(n), src, "value") for n in ("Qualifier", "Named"))
-    strings = [_string(v, src) for v in values if v is not None]
-    return None if None in strings else tuple(strings)
+    return tuple(_string(v, src) for v in values)
 
 
 def _notes(node: Any, src: str) -> dict[str, Any]:
@@ -211,13 +200,12 @@ def _bean(method: Any, bean: Any, src: str, inner_of: _Holders) -> Declaration:
     name = node_text(method.child_by_field_name("name"), src)
     args = bean.child_by_field_name("arguments")
     given = {k: v for k in _BEAN_ELEMENTS if (v := _argument(bean, src, k)) is not None}
-    strings = [_strings(given[k], src) for k in ("name", "value") if k in given]
-    names = None if None in strings else tuple(s for found in strings for s in found) or (name,)
+    names = [s for k in ("name", "value") if k in given for s in _strings(given[k], src)]
     elements = sum("comment" not in a.type for a in args.named_children) if args else 0
     notes = _notes(method, src)
     typ = _typed(method, src)
     return Declaration(
-        names,
+        tuple(names or [name]),
         _qualifiers(notes, src),
         frozenset(notes),
         (),
@@ -230,14 +218,14 @@ def _bean(method: Any, bean: Any, src: str, inner_of: _Holders) -> Declaration:
     )
 
 
-def _class_names(cls: str, notes: dict[str, Any], src: str) -> tuple[str, ...] | None:
+def _class_names(cls: str, notes: dict[str, Any], src: str) -> tuple[str | None, ...]:
     for s in sorted(notes.keys() & STEREOTYPES):
         # The value of an advice is its base packages, and its bean name is its name.
         if (value := _argument(notes[s], src, "name" if "Advice" in s else "value")) is not None:
             found = _string(value, src)
             # An empty value names no bean, and Spring names the class.
             if found != "":
-                return (found,) if found else None
+                return (found,)
     # java.beans.Introspector.decapitalize of the name with its outer classes, Outer.Inner, and a
     # dot for each $, as AnnotationBeanNameGenerator names a class.
     name = cls.replace("$", ".")
@@ -261,9 +249,9 @@ def _points(
             or annotations.keys() - _POINT_ANNOTATIONS
             or not _required(annotations, src)
         )
-        found = None if open_ else _qualifiers(annotations, src)
+        found = () if open_ else filter(None, _qualifiers(annotations, src))
         # Spring injects only a bean that carries every value, so the one carrier of any value is the only candidate.
-        line, qualifier = decl.start_point[0] + 1, found[0] if found else None
+        line, qualifier = decl.start_point[0] + 1, next(iter(found), None)
         return Point(cls, frozenset(notes), line, typ, qualifier, constructor, inner_of)
 
     points = [
@@ -302,11 +290,12 @@ def _type(
     # A member class of an interface is static; that of a class, an enum or a record is not, unless
     # it says so.
     inner_of = host if is_class and "static" not in kinds else ()
-    if notes:
+    # An annotation type is no bean.
+    if notes and node.type != "annotation_type_declaration":
         values = tuple(
-            (n, _string(v, src))
+            (n, _string(_argument(a, src, "value"), src))
             for n, a in notes.items()
-            if n not in ANNOTATIONS and (v := _argument(a, src, "value")) is not None
+            if n not in ANNOTATIONS
         )
         names = _class_names(full, notes, src) if node.type in _NAMED else ()
         declarations.append(Declaration(names, _qualifiers(notes, src), frozenset(notes), values))
@@ -340,21 +329,11 @@ def read(text: str) -> tuple[tuple[Declaration, ...], tuple[Point, ...]]:
     return tuple(declarations), tuple(points)
 
 
-def _labels(
-    d: Declaration, stereotypes: frozenset[str], qualifiers: frozenset[str]
-) -> tuple[str, ...] | None:
-    # None where the code does not give the labels.
-    # An annotation type that carries @Bean makes bean methods that are not read.
-    hidden = qualifiers | {"ImportResource"} | ({"Bean"} if d.method is None else set())
-    if d.qualifiers is None or d.notes & hidden:
-        return None
-    found = d.qualifiers
+def _labels(d: Declaration, stereotypes: frozenset[str]) -> set[str | None]:
+    found = {*d.qualifiers}
     if d.method is not None or d.notes & (STEREOTYPES | stereotypes):
-        values = [v for n, v in d.values if n in stereotypes]
-        if d.names is None or None in values:
-            return None
-        found += (*d.names, *values)
-    return tuple(dict.fromkeys(found))
+        found.update(d.names, (v for n, v in d.values if n in stereotypes))
+    return found
 
 
 def _hosted(inner_of: _Holders, stereotypes: frozenset[str]) -> bool:
@@ -381,51 +360,21 @@ def _injected(
     return (path, bean) if found and not bean.notes >= QUALIFIERS else None
 
 
-def _own_annotations(texts: Mapping[str, str]) -> dict[str, tuple[frozenset[str], frozenset[str]]]:
-    # Per file, the repository's own annotations that carry a stereotype of @Component, and those
-    # that carry @Qualifier, as the file can mean them.
-    source = {p: t.encode("utf-8", "replace") for p, t in texts.items()}
+def _own_stereotypes(texts: Mapping[str, str]) -> dict[str, frozenset[str]]:
+    # Per file, the repository's own annotations that carry a stereotype of @Component, as the file
+    # can mean them.
+    def carries(blobs: list[str], seen: frozenset[str]) -> bool:
+        # Spring's scan reads no annotation that is not retained at run time.
+        known = (bare_type_name(b) in WITH_COMPONENT or b in seen for b in decorator_bases(blobs))
+        return "RUNTIME" in " ".join(blobs) and any(known)
 
-    def carrying(wanted: frozenset[str]) -> dict[str, frozenset[str]]:
-        def carries(blobs: list[str], seen: frozenset[str]) -> bool:
-            # Spring's scan reads no annotation that is not retained at run time.
-            known = (bare_type_name(b) in wanted or b in seen for b in decorator_bases(blobs))
-            return "RUNTIME" in " ".join(blobs) and any(known)
-
-        meta = MetaAnnotations(source, carries)
-        return {
-            p: frozenset(
-                bare_type_name(n) for n in meta.visible_in(p) if "." not in n or f"@{n}" in text
-            )
-            for p, text in texts.items()
-        }
-
-    stereotypes, qualifiers = carrying(WITH_COMPONENT), carrying(QUALIFIERS)
-    return {p: (stereotypes[p], qualifiers[p]) for p in texts}
-
-
-def _carriers(
-    texts: Mapping[str, str], own: dict[str, Any], tests: Container[str], read_file: Any
-) -> tuple[Any, ...] | None:
-    names = "|".join(map(re.escape, ANNOTATIONS.union(*(s | q for s, q in own.values()))))
-    gate = re.compile(rf"@(?:[\w.]+\.)?(?:{names})\b")
-    points: dict[str, tuple[Point, ...]] = {}
-    # A bean of a test file is in no context of main code. A label that is not known hides any bean.
-    carriers: dict[str, list[tuple[str, Declaration, bool]]] = {}
-    unknown: set[bool] = set()
-    for path, text in texts.items():
-        if gate.search(text):
-            # A bean of a Kotlin file is not read, and may carry any label.
-            if not path.endswith(".java"):
-                return None
-            declarations, points[path] = read_file(path, text)
-            for declaration in declarations:
-                found = _labels(declaration, *own[path])
-                if found is None:
-                    unknown.add(path in tests)
-                for label in found or ():
-                    carriers.setdefault(label, []).append((path, declaration, path in tests))
-    return points, carriers, unknown
+    meta = MetaAnnotations({p: t.encode("utf-8", "replace") for p, t in texts.items()}, carries)
+    return {
+        p: frozenset(
+            bare_type_name(n) for n in meta.visible_in(p) if "." not in n or f"@{n}" in text
+        )
+        for p, text in texts.items()
+    }
 
 
 def bindings(
@@ -436,30 +385,27 @@ def bindings(
 ) -> list[tuple[str, Point, str, Declaration]]:
     """The ``@Bean`` method Spring injects at each point of a repository: ``(path, point, path, bean)``.
 
-    *texts* are its Java and Kotlin files by path. *same_type* tells whether the type of a point
-    and the type of its bean method, as written, are one: ``(path, point, path, bean)``. *tests*
-    are the paths of its test files, *read_file* reads a file as :func:`read` does, such as from a
-    cache.
+    *texts* are its Java files by path. *same_type* tells whether the type of a point and the type
+    of its bean method, as written, are one: ``(path, point, path, bean)``. *tests* are the paths
+    of its test files, *read_file* reads a file as :func:`read` does, such as from a cache.
     """
-    if any(_REGISTRARS.search(text) for text in texts.values()):
-        return []
-    own = _own_annotations(texts)
-    read_all = _carriers(texts, own, tests, read_file)
-    if read_all is None:
-        return []
-    points, carriers, unknown = read_all
+    own = _own_stereotypes(texts)
+    names = "|".join(map(re.escape, ANNOTATIONS.union(*own.values())))
+    gate = re.compile(rf"@(?:[\w.]+\.)?(?:{names})\b")
+    found = {path: read_file(path, text) for path, text in texts.items() if gate.search(text)}
+    carriers: dict[str | None, list[tuple[str, Declaration, frozenset[str]]]] = {}
+    for path, (declarations, _) in found.items():
+        for declaration in declarations:
+            for label in _labels(declaration, own[path]):
+                carriers.setdefault(label, []).append((path, declaration, own[path]))
     bound = []
-    for path, found_points in points.items():
-        test = path in tests
-        if any(t <= test for t in unknown):
-            continue
-        for point in found_points:
+    for path, (_, points) in found.items():
+        for point in points:
+            # A bean of a test file is in no context of main code.
             candidates = [
-                (p, d, own[p][0])
-                for p, d, t in carriers.get(point.qualifier or "", ())
-                if test or not t
+                c for c in carriers.get(point.qualifier, ()) if path in tests or c[0] not in tests
             ]
-            chosen = _injected(point, own[path][0], candidates)
+            chosen = _injected(point, own[path], candidates)
             if chosen is not None and same_type(path, point, *chosen):
                 bound.append((path, point, *chosen))
     return bound

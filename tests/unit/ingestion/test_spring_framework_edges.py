@@ -380,10 +380,17 @@ class TestSpringBeanMethodEdges:
             pytest.param({"Use.java": _USE.replace("ledger", "offersClient")}, (_CTOR, "Config.java::Config::offersClient"), id="a bean named by its method"),
             pytest.param({"Use.java": _USE.replace("@Component", "@Named")}, (_CTOR, _LEDGER), id="@Named makes a class a bean"),
             pytest.param({"Use.java": _USE.replace("@Component", "@ManagedBean")}, (_CTOR, _LEDGER), id="@ManagedBean makes a class a bean"),
-            pytest.param({"Use.java": _USE.replace("@Component", "@Mine"), "Mine.java": _HEAD + _RT + "@org.springframework.stereotype.Component @interface Mine {}\n"}, (_CTOR, _LEDGER), id="a stereotype of the repository"),
+            pytest.param({"Use.java": _USE.replace("@Component", "@Mine"), "Mine.java": _HEAD + _RT + "@Base @interface Mine {}\n" + _RT + "@org.springframework.stereotype.Component @interface Base {}\n"}, (_CTOR, _LEDGER), id="a stereotype of the repository, through another"),
             pytest.param({"Config.java": (_CONFIG % "").replace("@Qualifier", '@Profile("dev") @Qualifier')}, (_CTOR, _LEDGER), id="under a profile"),
             pytest.param({"Config.java": (_CONFIG % "").replace('@Bean @Qualifier("ledger")', '@Bean(name = {"a", "ledger"}, /* closes */ destroyMethod = "close") @Qualifier("ledger")')}, (_CTOR, _LEDGER), id="a name that the bean method gives, also as its qualifier"),
-            pytest.param({"Config.java": (_CONFIG % "").replace('@Qualifier("ledger")', '(name = {"a", // the old name\n    "ledger"})')}, (_CTOR, _LEDGER), id="a comment in the names of a bean method"),
+            pytest.param({"Config.java": (_CONFIG % "").replace('@Qualifier("ledger")', '(name = {Names.X, "ledger"})')}, (_CTOR, _LEDGER), id="a name beside one that is no literal"),
+            pytest.param({"Config.java": _CONFIG % "  @Bean(Names.X) @Qualifier(ledger) Client ledger() { return null; }\n"}, (_CTOR, _LEDGER), id="a bean method whose name is no literal is not named by its method"),
+            pytest.param({"Ledger.java": _HEAD + "@Component(Names.X) class Ledger {}\n"}, (_CTOR, _LEDGER), id="a class whose bean name is no literal is not named by its class"),
+            pytest.param({"Tag.java": _HEAD + '@Qualifier("ledger") @interface Tag {}\n'}, (_CTOR, _LEDGER), id="an annotation type is no bean"),
+            pytest.param({"K.kt": "@Service class Ledger {}\n", "Other.java": _HEAD + '@ImportResource("beans.xml") class Other implements ImportBeanDefinitionRegistrar {\n  @Bean @Tag Runnable a() { return null; }\n  @MyBean Runnable b() { return null; }\n}\n' + _RT + "@Qualifier @interface Tag {}\n" + _RT + "@Bean @interface MyBean {}\n"}, (_CTOR, _LEDGER), id="beans that are not read are ignored"),
+            pytest.param({"Config.java": None, _T + "Config.java": _CONFIG % "", _T + "UseTest.java": _USE.replace("Use", "UseTest")}, (_T + "UseTest.java::UseTest::UseTest", _T + "Config.java::Config::ledgerClient"), id="a bean of a test file is no bean of main code"),
+            pytest.param({"Use.java": None, _T + "UseTest.java": _USE.replace("Use", "UseTest")}, (_T + "UseTest.java::UseTest::UseTest", _LEDGER), id="a bean of main code is a bean of test code"),
+            pytest.param({"Config.java": _CONFIG % "" + "@Deprecated class Ledger {}\n"}, (_CTOR, _LEDGER), id="a class with no stereotype is no bean"),
             pytest.param({"Config.java": _CONFIG % '  @Bean("other") Client ledger() { return null; }\n'}, (_CTOR, _LEDGER), id="a bean method that gives a name is not named by its method"),
             pytest.param({"Other.java": _HEAD + '@Component("") class Other {}\n'}, (_CTOR, _LEDGER), id="an empty bean name names the class"),
             pytest.param({"Outer.java": _HEAD + "class Outer {\n  @Service static class Ledger {}\n}\n"}, (_CTOR, _LEDGER), id="a member class is named with its outer class"),
@@ -393,14 +400,13 @@ class TestSpringBeanMethodEdges:
             pytest.param({"Config.java": _CONFIG % '  void f() {\n    @Configuration class Local { @Bean @Qualifier("ledger") Client a() { return null; } }\n  }\n  enum E { A { @Configuration class In { @Bean @Qualifier("ledger") Client b() { return null; } } } }\n'}, (_CTOR, _LEDGER), id="a class of a method or an enum constant is no carrier"),
             pytest.param({**_MINE, "b/Use.java": "package b;\n" + _USE.replace("@Component", "@a.Mine")}, ("b/Use.java::Use::Use", _LEDGER), id="a stereotype of the repository with its package"),
             pytest.param({"Use.java": _FIELD.replace("@Autowired", "@Autowired(required = true)")}, ("Use.java::Use", _LEDGER), id="a field that is required"),
-            pytest.param({"K.kt": "class K\n"}, (_CTOR, _LEDGER), id="a Kotlin file with no Spring annotation"),
             pytest.param({"Use.java": _HOSTED % ("@Mine", "", ""), "Mine.java": _HEAD + _RT + "@Component @interface Mine {}\n"}, (_CTOR, _LEDGER), id="a member class that is not static, of a class with a stereotype of the repository"),
             pytest.param(_APP, (_CTOR, _LEDGER), id="a type of the repository, imported at both"),
             pytest.param({"Config.java": _CONFIG.replace(_HEAD, _HEAD + "import com.lib.Client;\n") % "", "Use.java": _USE.replace("Client client", "com.lib.Client client")}, (_CTOR, _LEDGER), id="the type written in full at the point and imported by the bean"),
         ],
     )  # fmt: skip
     def test_the_one_carrier_of_the_qualifier_is_bound(
-        self, tmp_path: Path, files: dict[str, str], edge: tuple[str, str]
+        self, tmp_path: Path, files: dict[str, str | None], edge: tuple[str, str]
     ) -> None:
         assert _bean_edges(tmp_path, files) == {edge}
 
@@ -408,24 +414,13 @@ class TestSpringBeanMethodEdges:
         "files",
         [
             pytest.param({"Config.java": _CONFIG % '  @Bean("ledger") Client other() { return null; }\n'}, id="a bean name and a qualifier"),
-            pytest.param({"Tag.java": _HEAD + '@Qualifier("ledger") @interface Tag {}\n'}, id="an annotation type with a qualifier carries it"),
             pytest.param({"Ledger.java": _HEAD + "@Service record Ledger() {}\n"}, id="a record bean is named by its record"),
             pytest.param({"Other.java": _HEAD + '@Component("ledger") class Other {}\n'}, id="a class bean is named by its stereotype"),
             pytest.param({"Ledger.java": _HEAD + '@Component("") class Ledger {}\n'}, id="a class bean with an empty name is named by its class"),
             pytest.param({"Config.java": (_CONFIG % "").replace("ledger", "URLClient"), "Use.java": _USE.replace("ledger", "URLClient"), "URLClient.java": _HEAD + "@Service class URLClient {}\n"}, id="a class bean named URLClient, not uRLClient"),
-            pytest.param({"Config.java": _CONFIG % '  @Bean("a\\u0062") Client x() { return null; }\n'}, id="an escape"),
-            pytest.param({"Config.java": _CONFIG % '  @Bean("""\n    a""") Client x() { return null; }\n'}, id="a text block"),
-            pytest.param({"Config.java": _CONFIG % "  @Bean @Qualifier(Names.X) Client x() { return null; }\n"}, id="a qualifier that is no literal"),
             pytest.param({"Config.java": (_CONFIG % "").replace("@Bean @", "@Bean(autowireCandidate = false) @")}, id="a bean element that takes it out of autowiring"),
-            pytest.param({"Res.java": _HEAD + '@ImportResource("beans.xml") class Res {}\n'}, id="an XML file of beans"),
-            *[pytest.param({"Reg.java": _HEAD + f"class Reg implements {name} {{}}\n"}, id=name) for name in ("ImportBeanDefinitionRegistrar", "DeferredImportSelector", "BeanDefinitionRegistryPostProcessor")],
-            pytest.param({"K.kt": "@Service class K\n"}, id="a Kotlin bean"),
-            pytest.param({"K.kt": "class K : ImportSelector\n"}, id="a registrar named in a Kotlin file"),
             pytest.param({"Config.java": (_CONFIG % "").replace('@Qualifier("ledger")', '(destroyMethod = "close")'), "Use.java": _USE.replace("ledger", "close")}, id="a destroy method names no bean"),
             pytest.param({"Mine.java": _HEAD + _RT + "@Component @interface Mine { String value(); }\n", "Other.java": _HEAD + '@Mine("ledger") class Other {}\n'}, id="a stereotype of the repository names a bean so"),
-            pytest.param({"Mine.java": _HEAD + _RT + "@Component @interface Mine { String value(); }\n", "Other.java": _HEAD + "@Mine(Names.X) class Other {}\n"}, id="a stereotype of the repository with no literal value"),
-            pytest.param({"Tag.java": _HEAD + _RT + "@Qualifier @interface Tag {}\n", "Other.java": _HEAD + "@Configuration class Other {\n  @Bean @Tag Client x() { return null; }\n}\n"}, id="a qualifier of the repository"),
-            pytest.param({"MyBean.java": _HEAD + _RT + "@Bean @interface MyBean {}\n", "Other.java": _HEAD + '@Configuration class Other {\n  @MyBean @Qualifier("ledger") Client x() { return null; }\n}\n'}, id="an annotation of the repository that carries @Bean"),
             pytest.param({"Use.java": _USE.replace(_HEAD, _HEAD + "import com.app.Client;\n")}, id="another type of the same simple name, imported"),
             pytest.param({"Config.java": None, "Use.java": None, "a/Config.java": "package a;\n" + _ALONE % (_CONFIG % "").removeprefix(_HEAD), "b/Use.java": "package b;\n" + _ALONE % _USE.removeprefix(_HEAD)}, id="two types that no file declares and no import gives"),
             pytest.param({"Use.java": _USE.replace("{}\n}", "{}\n  static class Client {}\n}")}, id="a type the point's class declares"),
@@ -462,19 +457,6 @@ class TestSpringBeanMethodEdges:
         self, tmp_path: Path, files: dict[str, str]
     ) -> None:
         assert _bean_edges(tmp_path, files) == set()
-
-    @pytest.mark.parametrize(
-        ("files", "bound"),
-        [
-            pytest.param({"Config.java": None, _T + "Config.java": _CONFIG % "", _T + "UseTest.java": _USE.replace("Use", "UseTest")}, [(_T + "UseTest.java::UseTest::UseTest", _T + "Config.java::Config::ledgerClient")], id="a bean of a test file is no bean of main code"),
-            pytest.param({_T + "Other.java": _HEAD + "@Component(Names.X) class Other {}\n", _T + "UseTest.java": _USE.replace("Use", "UseTest")}, [(_CTOR, _LEDGER)], id="a name that is no literal in a test file hides test code only"),
-            pytest.param({"Other.java": _HEAD + "@Component(Names.X) class Other {}\n", "Config.java": None, _T + "Config.java": _CONFIG % "", _T + "UseTest.java": _USE.replace("Use", "UseTest")}, [], id="a name that is no literal in main code hides test code too"),
-        ],
-    )  # fmt: skip
-    def test_beans_of_test_files_and_of_main_code(
-        self, tmp_path: Path, files: dict[str, str | None], bound: list[tuple[str, str]]
-    ) -> None:
-        assert _bean_edges(tmp_path, files) == set(bound)
 
     @pytest.mark.parametrize(
         ("host", "inside", "kind", "bound"),

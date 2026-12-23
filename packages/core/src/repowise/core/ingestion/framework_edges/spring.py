@@ -548,7 +548,7 @@ def _add_bean_method_edges(
     texts = {
         path: source_text(path, parsed, ctx.source_map or {})
         for path, parsed in parsed_files.items()
-        if parsed.file_info.language in ("java", "kotlin")
+        if parsed.file_info.language == "java"
     }
     tests = {path for path in texts if parsed_files[path].file_info.is_test}
     scans = scans_of(ctx)
