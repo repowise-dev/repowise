@@ -1,4 +1,6 @@
-"""How much of a language's call graph rests on a guess.
+"""How far a call link can be trusted, and how much of a call graph rests on a guess.
+
+:func:`link_level` is the one classification of a link; each reader picks its own policy.
 
 Dead code reads it off the in-memory graph before calling a finding deletion-ready, the
 MCP tools attach it beside an empty callers list from the stored edges. A call without an
@@ -8,7 +10,7 @@ edge is not in it: :mod:`.open_calls` says what those could run.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 #: Guessed origins no resolver writes any more. An index built before that holds them
 #: until its files are resolved again. They can go when no such index can be opened.
@@ -31,13 +33,62 @@ GUESSED_ORIGINS: frozenset[str] = frozenset(
     }
 )
 
+#: Origins whose call edges were all real in a hand-checked sample.
+STRONG_CALL_ORIGINS: frozenset[str] = frozenset(
+    {
+        "same_file",
+        "import_scoped",
+        "self_scope",
+        "receiver_typed_same_file",
+        "receiver_typed_import",
+        "module_alias",
+        "return_type_import",
+        "type_engine",
+    }
+)
+
+#: Origins that count as strong for one calling language only. A Java package needs no
+#: import, so its same-package forms bind as exactly as the import forms above; Kotlin,
+#: Go, C# and Apex write ``same_package`` too and were not measured.
+STRONG_CALL_ORIGINS_BY_LANGUAGE: Mapping[str, frozenset[str]] = {
+    "java": frozenset(
+        {
+            "same_package",
+            "receiver_same_package",
+            "receiver_typed_same_package",
+            "receiver_field_same_package",
+            "return_type_same_package",
+        }
+    ),
+}
+
+#: ``guess``: a name match with no scope evidence. ``proven``: checked by hand and right.
+#: ``unmeasured``: everything else. A language rule resolved it, but no sample shows it is
+#: right; ``import_merged`` is known to be wrong at times.
+LinkLevel = Literal["guess", "unmeasured", "proven"]
+
+
+def link_level(origin: str | None, caller_language: str | None = None) -> LinkLevel:
+    """How far a link of *origin*, made from code in *caller_language*, can be trusted.
+
+    ``None`` (a row older than the vocabulary) and a word this version does not know
+    are ``unmeasured``.
+    """
+    if origin in GUESSED_ORIGINS:
+        return "guess"
+    if origin in STRONG_CALL_ORIGINS or origin in STRONG_CALL_ORIGINS_BY_LANGUAGE.get(
+        caller_language or "", ()
+    ):
+        return "proven"
+    return "unmeasured"
+
 
 def guessed_share(origins: Mapping[str | None, int]) -> float | None:
     """Share of calls that are guessed, or None with no call."""
     total = sum(origins.values())
     if not total:
         return None
-    return sum(n for origin, n in origins.items() if origin in GUESSED_ORIGINS) / total
+    return sum(n for origin, n in origins.items() if link_level(origin) == "guess") / total
 
 
 def call_origins_by_language(graph: Any) -> dict[str, dict[str | None, int]]:
