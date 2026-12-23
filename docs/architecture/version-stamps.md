@@ -118,6 +118,8 @@ instead and need no bump; the row says when they do not.
 | `_ANSWER_SCHEMA_VERSION` | `server/mcp_server/tool_answer/config.py` | Cached `get_answer` payloads below it are ignored and answered again | The stored answer payload or what synthesis writes into it changes |
 | `_OVERLAY_VERSION` | `core/workspace/cross_repo.py` | `cross_repo_edges.json` from an older version is discarded and rebuilt on the next workspace update | The meaning of a persisted cross-repo field changes |
 | `_KG_SCHEMA_VERSION` | `core/analysis/knowledge_graph.py` | `knowledge-graph.json` below it is ignored and the knowledge graph rebuilt | The file's schema changes |
+| `BREAKING_CHANGES_VERSION` | `core/workspace/breaking_change.py` | The next workspace update runs the workspace analysis again, commits or not, and rewrites `breaking_changes.json` | What the file holds changes, or the rules that call a change breaking |
+| `SYSTEM_GRAPH_VERSION` | `core/workspace/system_graph.py` | The next workspace update runs the workspace analysis again, commits or not, and rewrites `system_graph.json` | What the file holds changes, or the rules that choose its services and links |
 | `SCHEMA_VERSION` | `core/workspace/store.py` | `workspace.db` with another version is rebuilt | Any table change |
 
 ## Schema and format IDs
