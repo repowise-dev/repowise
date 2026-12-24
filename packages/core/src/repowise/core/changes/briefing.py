@@ -1355,9 +1355,8 @@ async def briefing(
         kept = None
     wanted = prose and bool(facts.rows) and prose_wanted(root)
     # A key waiting out a failed call starts no task: polling it would read "writing" for ever.
-    task = _start(
-        factory, repo_id, root, req, facts, wanted and not kept and not _RUNS.cooling((repo_id, key or ""))
-    )
+    write = wanted and not kept and not _RUNS.cooling((repo_id, key or ""))
+    task = _start(factory, repo_id, root, req, facts, write)
     if task is not None and await _RUNS.waited(task, wait):
         window, facts, key, kept = await _read(factory, repo_id, root, req, prose)
         kept = (kept or _prose_for(task, key)) if prose else None
