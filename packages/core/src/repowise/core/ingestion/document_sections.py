@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.code_origin import code_origin
+from repowise.core.code_origin import code_origin, is_low_value_document
 from repowise.core.ingestion.document_extractors import is_extracted_document, source_fingerprint
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.markdown_fence import fence_after
@@ -561,7 +561,9 @@ async def _sync_candidate(
     if item is None or not (root / rel_path).is_file():
         return [], []
     raw_bytes, fp = item
-    if code_origin(rel_path, raw_bytes, repo_root=root) in _SKIPPED_ORIGINS:
+    if is_low_value_document(rel_path) or code_origin(
+        rel_path, raw_bytes, repo_root=root
+    ) in _SKIPPED_ORIGINS:
         stale = [op.id for op in old_pages]
         await _delete_section_rows(session, repo_id, stale)
         return [], stale

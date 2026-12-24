@@ -1762,6 +1762,26 @@ def is_benchmark_function(path: str, name: str) -> bool:
     return False
 
 
+_LOW_VALUE_DOCUMENT_STEMS = frozenset({"changes", "changelog", "history", "news"})
+
+
+def is_low_value_document(path: str) -> bool:
+    """True for conduct and changelog-style documents by file name.
+
+    ``CODE_OF_CONDUCT*`` and ``CHANGES`` / ``CHANGELOG`` / ``HISTORY`` /
+    ``NEWS`` (any extension, any depth), matched case-insensitively on the
+    file name. These are policy and release notes, not documentation a
+    reader searches for, so sectioning them only competes with real docs.
+    A changelog-named file under ``docs/`` that holds real prose is an
+    accepted loss of this name-only rule.
+    """
+    base = PurePosixPath(path.replace(os.sep, "/")).name.lower()
+    if base.startswith("code_of_conduct"):
+        return True
+    stem = base.split(".", 1)[0]
+    return stem in _LOW_VALUE_DOCUMENT_STEMS
+
+
 def code_origin(
     path: str,
     text: str | bytes | None = None,
