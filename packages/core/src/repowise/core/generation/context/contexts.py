@@ -225,6 +225,9 @@ class RepoOverviewContext:
     # table they feed reads the same on every render. Empty when the repository
     # has no packages to tabulate.
     package_stats: list[dict] = field(default_factory=list)
+    # The root manifest's own description. The page written without a model
+    # quotes it when the README has no introduction. "" when there is none.
+    description: str = ""
 
 
 @dataclass

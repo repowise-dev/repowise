@@ -133,8 +133,8 @@ free-tier, CI and [air-gapped runs](../start/OFFLINE.md) want.
 
 A keyless run builds every page from structure. What the repository does is not
 in its structure, so the overview quotes the README's introduction, with the
-lines it comes from. A model adds the subsystem
-prose, written answers from `get_answer` (keyless, it returns ranked, cited
+lines it comes from, or the root manifest's description when the README has
+none. A model adds the subsystem prose, written answers from `get_answer` (keyless, it returns ranked, cited
 evidence), and decisions read from pull requests, history and comments.
 Decisions from inline markers and ADR files are mined either way. Semantic
 search comes from an embedder, which is separate from the model and runs

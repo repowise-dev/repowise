@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import structlog
@@ -23,6 +23,7 @@ from repowise.core.ingestion.package_roots import (
 from repowise.core.ingestion.special_handlers import iter_docker_stages
 from repowise.core.ingestion.symbol_identity import is_type_forward_declaration
 from repowise.core.ingestion.symbol_use import is_test_caller, symbol_use, symbol_use_edges
+from repowise.core.ingestion.workspace_members import root_description
 
 from ...co_change import STRUCTURAL_UNEXPLAINED, parse_partners
 from ..categories import file_category
@@ -943,6 +944,7 @@ class ContextAssembler:
             decision_records=decision_records or [],
             package_stats=package_stats,
             material=material,
+            description=(root_description(Path(self._repo_path)) or "") if self._repo_path else "",
         )
 
     # ------------------------------------------------------------------
