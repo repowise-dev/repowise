@@ -678,3 +678,37 @@ def test_the_stored_map_is_built_again_when_a_repo_has_other_services() -> None:
         for services in ({"shop": one}, {"shop": two}, None)
     }
     assert len(prints) == 3
+
+
+def test_a_call_placed_by_a_settings_value_reaches_the_service_the_value_names(tmp_path: Path) -> None:
+    shop, services = _monorepo(tmp_path)
+    (shop / "docker-compose.yml").write_text(
+        "services:\n"
+        "  gateway: {build: ./gateway}\n"
+        "  orders: {build: ./services/orders}\n"
+        "  users:\n"
+        "    build: ./services/users\n"
+        "    environment: {GATEWAY_URL: 'http://gateway/api', ORDERS_URL: 'http://orders/api'}\n"
+    )
+    for folder in ("gateway", "services/orders", "services/users"):
+        (shop / folder / "Dockerfile").write_text("FROM scratch\nCMD run\n")
+    names = build_service_name_map({"shop": shop}, None, services)
+
+    def call(file: str, token: str) -> Contract:
+        meta = {"host": "localhost", "default_base": "/api", "base_token": token}
+        path = f"services/users/{file}"
+        return _in("services/users", _http("shop", "consumer", "/api/orders/{param}", file=path, **meta))
+
+    contracts = [
+        _in("services/orders", _http("shop", "provider", "/orders/{param}")),
+        _in("services/users", _http("shop", "provider", "/orders/{param}", file="u.js")),
+        call("through.py", "GATEWAY_URL"),
+        call("direct.py", "ORDERS_URL"),
+    ]
+    annotate_consumer_targets(contracts, {}, names, services)
+    assert [c.meta.get("target_repo") for c in contracts[2:]] == ["shop", "shop"]
+    links = run_matching(contracts, names.routes).links
+    routed = [lk for lk in links if lk.strategy == LinkStrategy.GATEWAY_ROUTE]
+    assert [(lk.consumer_file, lk.provider_service) for lk in routed] == [
+        ("services/users/through.py", "services/orders")
+    ]

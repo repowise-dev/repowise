@@ -29,18 +29,25 @@ class _Set(NamedTuple):
     file: str
 
 
+class Place(NamedTuple):
+    """Where a host leads: a repo and, when known, its service, or *outside* the workspace."""
+
+    repo: str | None
+    service: str | None = None
+    outside: bool = False
+
+
 class SettingValues:
     """The settings of each repo's programs, from the deploy files *names* was read from.
 
-    *place* gives the repo a host names, or None, and whether the host is known to be
-    outside the workspace. *services* are those of each repo, as the run view has them:
-    a workload can be placed by the name of a service's folder.
+    *place* gives where a host leads. *services* are those of each repo, as the run view
+    has them: a workload can be placed by the name of a service's folder.
     """
 
     def __init__(
         self,
         names: ServiceNameMap,
-        place: Callable[[str], tuple[str | None, bool]],
+        place: Callable[[str], Place],
         services: Mapping[str, RepoServices],
     ) -> None:
         self._names = names
@@ -72,14 +79,16 @@ class SettingValues:
         if not rows:
             return known if known is not None and self._is_own_env_file(known, call) else None
         places = {self._place(row.host) for row in rows}
-        repo, outside = places.pop() if len(places) == 1 else (None, False)
+        repos = {(p.repo, p.outside) for p in places}
+        repo, outside = repos.pop() if len(repos) == 1 else (None, False)
         if outside:
             return ServiceName(rows[0].host, HOST, "", rows[0].source, rows[0].file)
         if repo is None:
             return None
         # The map keeps one path a key: another program's may be another one, so then none is known.
         path = known.value_path if known is not None and known.repo == repo else None
-        return ServiceName(key, ENV, repo, rows[0].source, rows[0].file, path)
+        service = places.pop().service if len(places) == 1 else None
+        return ServiceName(key, ENV, repo, rows[0].source, rows[0].file, path, service)
 
     def _rows(self, repo: str, key: str, file: str) -> list[_Set]:
         """What the program *file* is in is given; what all are for code no one program holds."""

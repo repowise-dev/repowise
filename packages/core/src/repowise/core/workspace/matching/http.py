@@ -48,7 +48,7 @@ from repowise.core.workspace.service_names import (
 
 from .base_paths import DECLARED_PATH, put_base_path
 from .common import find_matching_keys, internal, own_repo_first, prefer_target_repo, spans_repos
-from .setting_values import SettingValues
+from .setting_values import Place, SettingValues
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -302,9 +302,12 @@ def annotate_consumer_targets(
         bases[b.repo].add(normalize_http_path(b.path))
     tails = _route_tails(contracts, bases)
 
-    def place(host: str) -> tuple[str | None, bool]:
-        repo = sb.get(host) or _place_host(host, repo_aliases, names)[0]
-        return repo, repo is None and _is_outside(host, repo_aliases, names)
+    def place(host: str) -> Place:
+        if given := sb.get(host):
+            return Place(given)
+        repo, _, via = _place_host(host, repo_aliases, names)
+        outside = repo is None and _is_outside(host, repo_aliases, names)
+        return Place(repo, via.service if via is not None else None, outside)
 
     values = SettingValues(names, place, services_by_repo or {})
     for c in contracts:
