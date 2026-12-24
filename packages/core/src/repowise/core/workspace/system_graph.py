@@ -4,9 +4,9 @@ Workspace mode already detects contracts, package dependencies, and file-level
 co-changes, but each is a flat list. This module folds them into a single
 service-granular graph:
 
-* **Nodes are services**, not repos. A monorepo with three service boundaries
-  yields three nodes; the repo is a grouping attribute on each node. A repo with
-  no detected sub-boundary collapses to one repo-root node.
+* **Nodes are services**, not repos. A monorepo whose contracts sit in three
+  services yields three nodes; the repo is a grouping attribute on each node. A repo
+  with no service below its root collapses to one repo-root node.
 * **Edges are typed and honest.** Every edge carries its ``kind`` (http / grpc /
   event / package / co_change / db), ``match_type`` (exact / candidate / manual /
   inferred), the ``strategy`` that made its strongest link (see :mod:`.origins`;
@@ -19,7 +19,7 @@ Edge direction is uniform: **source depends on / calls target.** A consumer
 points to the provider it calls; a dependent repo points to the repo it imports.
 
 The graph is built once during ``repowise update --workspace`` (where contracts,
-the cross-repo overlay, and service boundaries are all in hand) and persisted to
+the cross-repo overlay, and each repo's services are all in hand) and persisted to
 ``.repowise-workspace/system_graph.json``. The map (Phase 2), blast radius, the
 DSM, and the MCP/CLI surfaces are all *views* over this one artifact — none of
 them re-derives the graph. Each reads it through :meth:`SystemGraph.adjacency`,
@@ -522,7 +522,7 @@ def build_system_graph(
 ) -> SystemGraph:
     """Assemble the service-granular system graph (pure, no I/O).
 
-    Nodes are derived from each contract's service boundary; edges from matched
+    Nodes are the services holding a contract or an edge's end; edges come from matched
     contract links (consumer→provider), service-level links (a consumer to the
     repo its host names, no route known; :attr:`.origins.LinkStrategy.HOST_ONLY`),
     package dependencies (dependent→dependency), and cross-repo co-changes
