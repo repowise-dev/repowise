@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MermaidDiagram } from "../../src/wiki/mermaid-diagram.js";
-import { estimateDiagramSize } from "../../src/wiki/mermaid-size.js";
+import { estimateDiagramSize, orientForColumn } from "../../src/wiki/mermaid-size.js";
 
 const mermaid = vi.hoisted(() => ({
   initialize: vi.fn(),
@@ -164,5 +164,27 @@ describe("MermaidDiagram actions", () => {
     expect(text).not.toContain("var(--color");
     expect(text).toContain("<text>var(--label)</text>");
     click.mockRestore();
+  });
+});
+
+describe("orientForColumn", () => {
+  const chain = (dir: string, n: number) =>
+    `flowchart ${dir}\n` +
+    Array.from({ length: n - 1 }, (_, i) => `  S${i}["Stage number ${i}"] -->|passes this on| S${i + 1}`).join("\n");
+
+  it("turns a chain too wide to read, and leaves the rest of its source alone", () => {
+    expect(orientForColumn(chain("LR", 8))).toBe(chain("TB", 8));
+    const { w } = estimateDiagramSize(orientForColumn(chain("LR", 8)));
+    expect(w).toBeLessThan(400);
+  });
+
+  it("keeps a chart that fits, a fan that turning would widen, and other kinds", () => {
+    const fan =
+      "flowchart LR\n" +
+      Array.from({ length: 12 }, (_, i) => `  A["${"wide ".repeat(8)}"] --> B${i}["${"label ".repeat(8)}"]`).join("\n") +
+      `\n  B0 -->|${"x".repeat(60)}| C\n  C -->|y| D`;
+    for (const chart of [chain("LR", 3), fan, "sequenceDiagram\n  a->>b: hi", chain("TB", 8)]) {
+      expect(orientForColumn(chart)).toBe(chart);
+    }
   });
 });

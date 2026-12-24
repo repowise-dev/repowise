@@ -22,6 +22,7 @@ from repowise.cli.commands.update_cmd.deterministic import (
     load_spotlight_render_keys,
     with_stored_git_meta,
 )
+from repowise.core.generation.interlinking import stored_titles
 from repowise.core.ingestion.change_detector import AffectedPages, ChangeDetector, FileDiff
 from repowise.core.persistence import create_engine, create_session_factory, get_session
 from repowise.core.persistence.crud import (
@@ -115,7 +116,26 @@ def test_prior_bodies_only_for_rerendered_files(tmp_path: Path) -> None:
     assert set(prior) == {"file_page:a.py", "symbol_spotlight:a.py::f", "file_page:b.py"}
     assert prior["file_page:a.py"].content == "body of a.py"
     assert prior["symbol_spotlight:a.py::f"].content == "body of a.py::f"
-    assert prior["file_page:b.py"] is None
+    # The rest carry what a link to them needs: their name and state, no body.
+    assert prior["file_page:b.py"].content == ""
+    assert prior["file_page:b.py"].title == "b.py"
+
+
+def test_an_update_links_to_the_stored_pages_it_does_not_render(tmp_path: Path) -> None:
+    _seed(
+        tmp_path,
+        git_rows=[],
+        pages=[
+            ("file_page:a.py", "a.py"),
+            ("file_page:b.py", "b.py"),
+            ("module_page:Core", "Core"),
+        ],
+    )
+    prior = load_prior_page_ids(tmp_path, content_paths=["a.py"])
+
+    live = stored_titles(prior)
+
+    assert live == {"file_page:a.py": "a.py", "file_page:b.py": "b.py", "module_page:Core": "Core"}
 
 
 def test_stored_pages_of_another_repository_are_left_out(tmp_path: Path) -> None:
