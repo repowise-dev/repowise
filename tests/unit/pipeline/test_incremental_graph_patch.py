@@ -2601,6 +2601,16 @@ _TYPED_CALLS = {
             id="another-factory",
         ),
         pytest.param(_add("requests/README.md", "# r\n"), "use.py", set(), id="the-repo-takes-the-name"),
+        pytest.param(
+            _add(
+                "sub.py",
+                "import httpx\nfrom client import Api\n\n\nclass Sub(Api):\n"
+                "    def __init__(self):\n        self.c = httpx.Client()\n",
+            ),
+            "use.py",
+            set(),
+            id="a-subclass-elsewhere-makes-it-again",
+        ),
     ],
 )
 def test_calls_on_a_library_value_follow_an_edit_where_it_is_made(
