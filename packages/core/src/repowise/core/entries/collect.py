@@ -26,6 +26,7 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices, servic
 from repowise.core.entry_candidacy import GLUE_STEMS
 from repowise.core.git_refs import project_name
 from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.ingestion.models import TS_JS_LANGUAGES
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
 
 from .declared import declared_entries, text_commands
@@ -44,8 +45,9 @@ _UNNAMED = frozenset({"main", "__main__", "program", "app", "index", "server"})
 _MODULE_LANGUAGES = frozenset(
     {"python", "php", "typescript", "javascript", "vue", "svelte", "astro"}
 )
-# ``Startup.cs`` is loaded by the ``Program.cs`` beside it.
 _MAIN_GUARD = re.compile(r"if __name__ == ")
+_JS_EXPORT = re.compile(r"\s*export\b|.*\bexports\b")
+# ``Startup.cs`` is loaded by the ``Program.cs`` beside it.
 _LIBRARY_STEMS = GLUE_STEMS | {"__init__", "Startup"}
 _COMMAND_PARSERS = ("external:argparse", "external:commander")
 _ROLE_KINDS = {"scheduled_job": JOB, "event_consumer": CONSUMER}
@@ -134,7 +136,7 @@ def _programs(
             yield Entry(node, PROGRAM, p.name, p.manifest, file=p.path)
     started = _one_each(
         graph,
-        {f.path: f.language for f in files if _starts_a_program(graph, f)},
+        {f.path: f.language for f in files if _starts_a_program(graph, f, read)},
         installed,
         services,
         read,
@@ -163,7 +165,7 @@ def _manifest_folders(services: RepoServices) -> list[str]:
     )
 
 
-def _starts_a_program(graph: Any, info: Any) -> bool:
+def _starts_a_program(graph: Any, info: Any, read: LineReader) -> bool:
     """A code file ingestion flagged as a start, and not a library's front or a
     file a web framework loads (its server is the program, not the file)."""
     node = graph.nodes.get(info.path, {}) if info.path in graph else {}
@@ -172,13 +174,21 @@ def _starts_a_program(graph: Any, info: Any) -> bool:
     spec = REGISTRY.get(info.language)
     if spec is None or not spec.is_code or spec.is_infra:
         return False
-    # PHP's ``index.php`` is the page a web server runs.
-    front = info.is_application_main or info.language == "php"
-    if PurePosixPath(info.path).stem in _LIBRARY_STEMS and not front:
+    if PurePosixPath(info.path).stem in _LIBRARY_STEMS and not (
+        info.is_application_main or _is_run_index(info, read)
+    ):
         return False
     return info.language not in _MODULE_LANGUAGES or not any(
         source.startswith("framework:") for source in graph.predecessors(info.path)
     )
+
+
+def _is_run_index(info: Any, read: LineReader) -> bool:
+    """Whether an ``index`` file is run: PHP's is the page a web server runs, and a
+    script's gives its importers nothing."""
+    if info.language == "php":
+        return True
+    return info.language in TS_JS_LANGUAGES and not any(map(_JS_EXPORT.match, read(info.path)))
 
 
 def _one_each(

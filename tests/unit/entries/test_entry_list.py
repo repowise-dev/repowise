@@ -155,6 +155,20 @@ def test_a_file_another_program_loads_is_not_a_program(tmp_path: Path) -> None:
     assert [node for (kind, _), node in listed.items() if kind == "program"] == ["app/main.py"]
 
 
+@pytest.mark.parametrize("front", ["new Server().listen();\n", "module.exports = Server;\n"])
+def test_an_index_that_exports_nothing_is_the_program(tmp_path: Path, front: str) -> None:
+    listed = _listed(
+        tmp_path / "pay",
+        {
+            "package.json": '{"name": "pay", "main": "index.js"}',
+            "index.js": "const Server = require('./server');\n" + front,
+            "server.js": "class Server { listen() {} }\nmodule.exports = Server;\n",
+        },
+    )
+    programs = {node for (kind, _), node in listed.items() if kind == "program"}
+    assert programs == (set() if "exports" in front else {"index.js"})
+
+
 def test_a_program_its_own_modules_import_back_is_one(tmp_path: Path) -> None:
     listed = _listed(
         tmp_path,
