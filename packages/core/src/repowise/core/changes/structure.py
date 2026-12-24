@@ -1057,7 +1057,7 @@ _GO_ONE_SYSTEM = re.compile(
 )
 
 
-_GO_BUILD = re.compile(r"^//(?:go:build|\s*\+build)\s", re.MULTILINE)
+_GO_BUILD = re.compile(r"^//(?:go:build|[ \t]*\+build)[ \t]", re.MULTILINE)
 
 
 def _one_unit(path: str, other: str, head_text: Mapping[str, str]) -> bool:
