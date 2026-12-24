@@ -1056,7 +1056,8 @@ async def test_how_it_works_grounds_identifiers_found_only_in_exact_evidence() -
     response = GeneratedResponse(
         content=(
             "`ExactWorker.dispatch` hands work to `ExactQueue.finish`; "
-            "`FabricatedWorker.run` is not real."
+            "`FabricatedWorker.run` is not real. Full walkthrough: **Stored page**. "
+            "Full walkthrough: **Removed page**."
         ),
         input_tokens=100,
         output_tokens=30,
@@ -1065,10 +1066,12 @@ async def test_how_it_works_grounds_identifiers_found_only_in_exact_evidence() -
     config = GenerationConfig(source_evidence_token_budget=500)
 
     page = await PageGenerator(provider, ContextAssembler(config), config).generate_onboarding_page(
-        spec, signals
+        spec, replace(signals, page_titles=("Stored page",))
     )
 
     assert page is not None
+    assert "**Stored page**" in page.content
+    assert "Removed page" not in page.content
     assert "`ExactWorker.dispatch`" in page.content
     assert "`ExactQueue.finish`" in page.content
     assert "`FabricatedWorker.run`" not in page.content

@@ -119,13 +119,21 @@ parsed structure and signatures, what the subject imports and what imports it,
 ownership and churn signals, its significant commits, and the pages it should
 link to. The result explains *why* instead of restating *what*.
 
+What the model wrote on the overview and the onboarding pages is then held
+against that material, with no second model call. A citation of lines the prompt
+did not show, the name of a page that does not exist and an empty code block are
+taken out, and the sentence around them stays. Text reused from an earlier run
+is checked too.
+
 #### Keyless runs
 
 `repowise init` never requires a key. Without one it renders the whole wiki from
 structure and exits 0. Ask for it explicitly with `--no-prose`, which is what
 free-tier, CI and [air-gapped runs](../start/OFFLINE.md) want.
 
-A keyless run builds every page from structure. A model adds the subsystem
+A keyless run builds every page from structure. What the repository does is not
+in its structure, so the overview quotes the README's introduction, with the
+lines it comes from. A model adds the subsystem
 prose, written answers from `get_answer` (keyless, it returns ranked, cited
 evidence), and decisions read from pull requests, history and comments.
 Decisions from inline markers and ADR files are mined either way. Semantic

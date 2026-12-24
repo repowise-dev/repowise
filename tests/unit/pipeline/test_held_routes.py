@@ -261,6 +261,29 @@ def test_a_full_index_stores_the_routes_it_read_before_generation(
 
 
 APP = FILES["api/app.py"]
+ACTIX = """use actix_web::{web, App};
+
+pub fn app() -> App {
+    App::new().route("/ping", web::get().to(ping))
+}
+
+pub async fn ping() {}
+"""
+ACTIX_SCOPE = """use actix_web::{web, App};
+mod pings;
+
+pub fn app() -> App {
+    App::new().service(web::scope("/api").configure(pings::routes))
+}
+"""
+ACTIX_PINGS = """use actix_web::web;
+
+pub fn routes(cfg: &mut web::ServiceConfig) {
+    cfg.service(web::resource("/ping").route(web::get().to(ping)));
+}
+
+pub async fn ping() {}
+"""
 MOUNTED = FILES["main.go"].replace("\tr.Run()", "\tsystem.InitSkills(r)\n\tr.Run()")
 
 #: (what an update brings, the files it writes or deletes, the paths then served). Each builds on
@@ -296,6 +319,27 @@ EDITS: list[tuple[str, dict[str, str | None], set[str]]] = [
         {"/tools", "/items"},
     ),
     ("a route file deleted", {"web/app.js": None}, {"/tools"}),
+    ("a Rust route added", {"rs/src/main.rs": ACTIX}, {"/tools", "/ping"}),
+    (
+        "its function now for tests only",
+        {"rs/src/main.rs": ACTIX.replace("pub fn app", "#[cfg(test)]\npub fn app")},
+        {"/tools"},
+    ),
+    (
+        "a Rust route under another file's scope",
+        {"rs/src/main.rs": ACTIX_SCOPE, "rs/src/pings.rs": ACTIX_PINGS},
+        {"/tools", "/api/ping"},
+    ),
+    (
+        "that scope moved, in the other file only",
+        {"rs/src/main.rs": ACTIX_SCOPE.replace("/api", "/v2")},
+        {"/tools", "/v2/ping"},
+    ),
+    (
+        "the function it named now called something else",
+        {"rs/src/pings.rs": ACTIX_PINGS.replace("fn routes", "fn all_routes")},
+        {"/tools", "/ping"},
+    ),
 ]
 
 
@@ -505,8 +549,8 @@ def test_an_upgrade_that_moves_origins_does_not_hold_the_stored_rows(
     _write(repo, {"README.md": "# App\n"})
     _update(repo)
     updated = _stored(repo)
-    # The run's own read, then one against the origins the re-score stored.
-    assert reads == [True, False]
+    # The run's own read judged by the origins the re-score then stored.
+    assert reads == [True]
     assert _paths(updated) == {"/base", "/tools", "/items"}
     assert updated == _reread(repo)
 

@@ -115,10 +115,12 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 | Go | gin, echo, chi, fiber, gorilla/mux, net/http | net/http |
 | C# | ASP.NET (attribute routing and minimal APIs) | HttpClient (typed, named and wrapper clients), Refit, YARP `MapForwarder`, UnityWebRequest, Best.HTTP |
 | Ruby | Rails (`config/routes.rb`), Sinatra, Grape | HTTParty, RestClient, Faraday, Net::HTTP |
-| Rust | Axum, Actix, Rocket | reqwest |
+| Rust | Axum and Actix `.route(...)`, Actix `web::resource(...)`, Actix and Rocket route macros (`#[get("/path")]`), under the prefixes of Axum `.nest`, Actix `web::scope` and Rocket `.mount`, across files | reqwest |
 | Apex | `@RestResource` classes | `HttpRequest` callouts |
 | C# (Azure Functions) | `[HttpTrigger]` routes under `/api` | |
 | Any | OpenAPI 3.x and Swagger 2.0 documents | |
+
+Routes and calls in test code are left out, in test files and in a Rust file's `#[cfg(test)]` and `#[test]` items.
 
 An OpenAPI 3 operation's route is its path under the path of the document's `servers` URL, so `/owners` under `http://localhost:9966/petclinic/api` is `/petclinic/api/owners`. Swagger 2.0 reads `basePath` the same way. When the servers list names different paths, the operations stay at the root.
 
@@ -141,6 +143,7 @@ In Python, a `requests`, `httpx` or `aiohttp` call is also resolved through the 
 | C# | EF Core models and migrations | SQL strings |
 | Ruby | ActiveRecord | SQL strings |
 | C / C++ | | SQL strings |
+| Rust | | SQL strings (sqlx, rusqlite, tokio-postgres) |
 
 **gRPC, topics and sockets:**
 
@@ -158,6 +161,8 @@ A topic, queue or route name is read when it is a literal or a constant the same
 Data contracts use the id `data::<table>` and render as a `db` edge in the [system graph](#system-graph). Their consumer side (SQL strings) is lower-confidence than the ORM providers, and they get table-level removal checks only.
 
 C and C++ SQL strings include adjacent compile-time literals. As a prefix/suffix heuristic, printf placeholders attached to a literal identifier are omitted: `item%s` reads `item`, and `shard%02d` reads `shard`. Fully dynamic names, names with placeholders inside a component, underscore-delimited fragments and names with a dynamic schema are skipped. The scanner does not evaluate preprocessor conditions, so it also reads strings in `#if 0` blocks.
+
+In Rust, a query is read from a string or raw string, in a macro such as `sqlx::query!` or in a call. The text of a `const` or `static` counts for the functions of the same file that read it. Test modules and test functions are left out. Diesel and SeaORM queries, which hold no SQL text, are not read.
 
 Over REST, `GET /api/workspace/contracts` lists contracts and links (filter by `contract_type`, `repo`, `role`), and `GET /api/workspace/contracts/detail` returns one contract with its schema.
 
@@ -631,7 +636,7 @@ repowise watch --workspace
 
 ### How do I re-run just the cross-repo analysis?
 
-Run `repowise update --workspace`. It re-runs the cross-repo analysis when any repo changed, when the `contracts:` or `conformance:` block of `.repowise-workspace.yaml` changed, or when an upgraded Repowise reads or stores it differently. Editing `service_bases` or `manual_links` re-links the stored contracts without re-reading any repo. The other `contracts:` settings re-extract every repo. `repowise init .` re-indexes every repo, so it is not the way to refresh this.
+Run `repowise update --workspace`. It re-runs the cross-repo analysis when any repo changed, when the `contracts:` or `conformance:` block of `.repowise-workspace.yaml` changed, or when an upgraded Repowise reads or stores it differently. After an upgrade that changes how the graph is built, it also rebuilds the graph of every repo once, with or without a new commit. Editing `service_bases` or `manual_links` re-links the stored contracts without re-reading any repo. The other `contracts:` settings re-extract every repo. `repowise init .` re-indexes every repo, so it is not the way to refresh this.
 
 ### Does the MCP server handle multiple repos?
 

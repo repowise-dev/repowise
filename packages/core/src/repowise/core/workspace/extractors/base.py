@@ -136,8 +136,8 @@ class ScanContext:
     ``index`` is the repo's read-only symbol table, when the repo has one.
     Every dialect may ignore it and read ``content`` exactly as before.
 
-    ``imports`` says which file of the repo a JS or TS import names, from the importing
-    file and the specifier as written; None for a package or a module nobody has.
+    ``imports`` says which file of the repo a JS or TS import, or a Rust path, names, from the
+    importing file and the specifier as written; None for a package or a module nobody has.
 
     Gates and comments are read here once per file, however many dialects
     ask: :meth:`has_any` memoizes each token, and the comment mask is built
