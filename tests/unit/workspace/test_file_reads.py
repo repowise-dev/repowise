@@ -107,6 +107,14 @@ _FILES = {
     "web/orders.ts": (
         "import axios from 'axios';\nimport { API } from '@/config';\naxios.get(`${API}/orders`);\n"
     ),
+    # A wrapper on that base, and a file that calls it beside a `fetch` of its own.
+    "web/send.ts": (
+        "import { API } from '@/config';\n"
+        "export const send = (path, options) => fetch(`${API}${path}`, { method: 'PUT', ...options });\n"
+    ),
+    "web/save.ts": (
+        "import { send } from './send';\nsend('/carts');\nfetch('/health');\n"
+    ),
 }
 
 
@@ -237,6 +245,11 @@ def _move(rel: str, to: str) -> Callable[[Path], object]:
         _swap("web/endpoints.ts", "/v1/ping", "/v2/ping"),
         _drop("web/http.ts"),
         _move("web/endpoints.ts", "web/urls.ts"),
+        # A wrapper other files call: its method, its path, its own base.
+        _swap("web/send.ts", "'PUT'", "'PATCH'"),
+        _swap("web/send.ts", "${API}${path}", "${API}/shop${path}"),
+        _swap("web/send.ts", "@/config", "../other/config"),
+        _drop("web/send.ts"),
         # A base two files away, and what the import of it leads to.
         _swap("web/env.ts", "/base/v1", "/base/v2"),
         _swap("web/config.ts", "./env", "../other/config"),
