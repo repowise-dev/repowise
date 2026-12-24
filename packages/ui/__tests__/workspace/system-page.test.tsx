@@ -57,11 +57,12 @@ function mount(props: Partial<SystemPageProps> = {}, start: Partial<SystemPageSt
 const column = (name: string) => within(screen.getByRole("region", { name }));
 
 describe("system page", () => {
-  it("draws the linked parts, says what has no link, and lists every part", () => {
+  it("draws every part, says what has no link, and lists them all", () => {
     mount();
     const map = within(screen.getByRole("group", { name: "Map" }));
-    expect(map.getAllByRole("button").map((b) => b.getAttribute("aria-label")!.split(",")[0]).sort()).toEqual(["cart", "orders", "web"]);
-    expect(screen.getByText("No connection found yet for alone. This is a gap in what was read, not proof that nothing calls it.")).toBeInTheDocument();
+    expect(map.getAllByRole("button").map((b) => b.getAttribute("aria-label")!.split(",")[0]).sort()).toEqual(["alone", "cart", "orders", "web"]);
+    expect(map.getByRole("group", { name: "No connection found yet: 1" })).toContainElement(map.getByRole("button", { name: /^alone,/ }));
+    expect(screen.getByText("No connection found yet for alone.")).toBeInTheDocument();
     expect(within(screen.getByRole("table")).getAllByRole("rowheader")).toHaveLength(4);
     expect(screen.getByText("Likely, check the evidence")).toBeInTheDocument();
   });
@@ -71,9 +72,9 @@ describe("system page", () => {
     fireEvent.click(within(screen.getByRole("group", { name: "Map" })).getByRole("button", { name: /^cart,/ }));
     expect(changed).toHaveBeenLastCalledWith({ part: "cart", with: null, system: null }, false);
     fireEvent.click(column("Called by").getByRole("button", { name: /web/ }));
-    const route = (await screen.findByText("GET /carts/{param}")).closest("li")!;
-    expect(route).toHaveTextContent("called from web/web/client.js:40");
-    expect(route).toHaveTextContent("served by cart/cart/api.py:12");
+    const route = (await screen.findByText("/carts/{…}")).closest("li")!;
+    // One row: the calling line, then the serving one.
+    expect([...route.querySelectorAll("[title]")].map((e) => e.getAttribute("title"))).toEqual(["called from web/web/client.js:40", "served by cart/cart/api.py:12"]);
     expect(changed).toHaveBeenLastCalledWith({ part: "cart", with: "web", system: null }, false);
     // The publisher, seen from the reader and from itself.
     expect(column("Data and queues").getByText("sends 1 topic")).toBeInTheDocument();
@@ -81,7 +82,8 @@ describe("system page", () => {
 
   it("says it cannot tell when no link was found, and never counts zero", async () => {
     mount({}, { part: "alone" });
-    expect(await screen.findByText(/^Cannot tell\. No connection was found/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "What if this changes?" }));
+    expect((await screen.findAllByText(/^Cannot tell\. No connection was found/)).length).toBeGreaterThan(0);
     expect(screen.getByText("No caller found. Callers outside this workspace are not counted.")).toBeInTheDocument();
     expect(screen.queryByText(/Can affect/)).toBeNull();
   });
@@ -91,8 +93,9 @@ describe("system page", () => {
       { loadImpact: impact({ total_impacted: 2, impacted: [{ id: "web", name: "web", distance: 1 }, { id: "orders", name: "orders", distance: 2 }] as never }) },
       { part: "cart" },
     );
-    expect(await screen.findByText("Can affect 2 services.")).toBeInTheDocument();
-    expect(column("If it changes").getAllByRole("button").map((b) => b.textContent)).toEqual(["webdirectly", "orders2 steps away"]);
+    fireEvent.click(screen.getByRole("button", { name: "What if this changes?" }));
+    expect(await column("If it changes").findByText(/^Can affect 2 parts\./)).toBeInTheDocument();
+    expect(column("If it changes").getAllByRole("button").map((b) => b.textContent)).toEqual(["ordersdirectly", "webdirectly"]);
   });
 
   it("clears with Escape, and leaves Escape alone when nothing is open", () => {
@@ -141,22 +144,64 @@ describe("system page", () => {
     const row = { kind: "event", direction: "a_to_b", evidence: "contract", link: { contract_id: "topic::paid", contract_type: "topic", provider_repo: "cart", provider_file: "send.py", consumer_repo: "orders", consumer_file: "read.py" } };
     const load = vi.fn(async () => ({ total: 1, totals: [], links: [row] }) as unknown as ServiceLinksBetween);
     mount({ loadLinksBetween: load }, { part: "cart", with: "orders" });
-    expect(await screen.findByText(/received in/)).toHaveTextContent("received in orders/read.py");
-    expect(screen.getByText(/sent from/)).toHaveTextContent("sent from cart/send.py");
+    expect(await screen.findByTitle("received in orders/read.py")).toBeInTheDocument();
+    expect(screen.getByTitle("sent from cart/send.py")).toBeInTheDocument();
   });
 
-  it("blames the screen, not the parts, when only a phone cannot hold the drawing", () => {
+  it("draws on a phone too, with the answers under the map", () => {
     const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(358);
-    mount();
-    expect(screen.getByText(/needs a wider screen/)).toBeTruthy();
-    expect(screen.queryByText(/Too many services/)).toBeNull();
+    mount({}, { part: "cart" });
+    expect(screen.getByRole("group", { name: "Map" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "cart" })).toBeInTheDocument();
     width.mockRestore();
+  });
+
+  it("walks a change step by step, and Escape ends the walk before it clears the part", () => {
+    const changed = mount({ loadImpact: undefined }, { part: "cart" });
+    fireEvent.click(screen.getByRole("button", { name: "What if this changes?" }));
+    const bar = within(screen.getByRole("region", { name: "If cart changes" }));
+    expect(bar.getByText("Step 1 of 1: orders, web")).toBeInTheDocument();
+    fireEvent.click(bar.getByRole("button", { name: "Back" }));
+    expect(bar.getByText("It starts here.")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "If cart changes" })).toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(changed).toHaveBeenLastCalledWith(WHOLE_SYSTEM, false);
+  });
+
+  it("follows a request to what it reaches, and says when it goes nowhere", () => {
+    mount({}, { part: "web" });
+    fireEvent.click(screen.getByRole("button", { name: "Follow a request" }));
+    expect(column("What a request reaches").getByText(/^Reaches 2 parts\./)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("region", { name: "What a request reaches" })).toBeNull();
+  });
+
+  it("filters kinds and links, and never calls a hidden link no connection", () => {
+    mount();
+    const links = within(screen.getByRole("group", { name: "Links" }));
+    fireEvent.click(links.getByRole("button", { name: /^Calls/ }));
+    fireEvent.click(links.getByRole("button", { name: /^Messages/ }));
+    const map = within(screen.getByRole("group", { name: "Map" }));
+    expect(map.getByRole("group", { name: "Linked only by calls, messages (not shown): 3" })).toBeInTheDocument();
+    expect(map.getByRole("group", { name: "No connection found yet: 1" })).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("group", { name: "Show" })).getByRole("button", { name: /^Service/ }));
+    expect(screen.getByText(/^Every part is hidden/)).toBeInTheDocument();
+  });
+
+  it("links a part and its files to the pages of its repository", async () => {
+    mount({ repoHref: (r) => `/r/${r}`, partHref: (r) => `/r/${r}/code`, fileHref: (r, f) => (r === "web" ? `/r/${r}/f/${f}` : null) }, { part: "cart", with: "web" });
+    expect(screen.getByRole("link", { name: "Open repository" })).toHaveAttribute("href", "/r/cart");
+    expect(screen.getByRole("link", { name: "Open in Architecture" })).toHaveAttribute("href", "/r/cart/code");
+    expect(await screen.findByRole("link", { name: "called from web/web/client.js:40" })).toHaveAttribute("href", "/r/web/f/web/client.js");
+    expect(screen.queryByRole("link", { name: /cart\/api\.py/ })).toBeNull();
   });
 
   it("names the repositories nothing was found in", () => {
     const reason = { code: "repos_without_contracts", state: "partial", message: "server words", subjects: ["docs"] };
     mount({ evidence: { state: "partial", summary: "server words", reasons: [reason] } as unknown as SystemPageProps["evidence"] });
-    expect(screen.getByText("Nothing that calls or is called was found in docs.")).toBeTruthy();
+    expect(screen.getByText("Partial evidence: nothing that calls or is called was found in docs.")).toBeTruthy();
   });
 
   it("says once that a part is linked only by a package", () => {

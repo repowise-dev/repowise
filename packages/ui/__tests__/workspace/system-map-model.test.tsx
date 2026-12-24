@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
-import type { GraphEvidence, SystemEdge, SystemGraph, SystemNode } from "@repowise-dev/types/workspace";
+import type { SystemEdge, SystemGraph, SystemNode } from "@repowise-dev/types/workspace";
 import { edgeFamilyOf, linkWeight } from "../../src/workspace/system-map/edge-families";
 import { edgeKindStyle } from "../../src/workspace/system-map/edge-kinds";
-import { nodeKindLabel } from "../../src/workspace/system-map/node-kinds";
-import { SystemMapEvidenceNotice } from "../../src/workspace/system-map/system-map-evidence-notice";
+import { nodeKind } from "../../src/workspace/system-map/node-kinds";
 import { serviceDiagnostics, serviceResolver } from "../../src/workspace/system-map/system-map-model";
 
 function node(id: string, repo: string, service_path: string | null = null): SystemNode {
@@ -88,42 +86,6 @@ describe("kind registries", () => {
 
   it("names a kind it knows and falls back for one it does not", () => {
     expect([edgeKindStyle("grpc").label, edgeKindStyle("quantum").label]).toEqual(["gRPC", "Link"]);
-    expect([nodeKindLabel("frontend"), nodeKindLabel("quantum")]).toEqual(["Frontend", "Service"]);
-  });
-});
-
-describe("SystemMapEvidenceNotice", () => {
-  const evidence = (state: GraphEvidence["state"], summary: string): GraphEvidence => ({
-    state,
-    determined: state !== "insufficient",
-    summary,
-    reasons: [],
-    services: 3,
-    runtime_edges: 0,
-    build_edges: 2,
-    providers: 4,
-    consumers: 1,
-  });
-
-  it("renders nothing when the evidence is measured or absent", () => {
-    const { container, rerender } = render(<SystemMapEvidenceNotice evidence={evidence("measured", "")} />);
-    expect(container).toBeEmptyDOMElement();
-    rerender(<SystemMapEvidenceNotice evidence={null} />);
-    expect(container).toBeEmptyDOMElement();
-  });
-
-  it("names the state and the reason as one sentence", () => {
-    const { rerender } = render(
-      <SystemMapEvidenceNotice evidence={evidence("partial", "every detected dependency is a build reference")} />,
-    );
-    expect(screen.getByRole("status")).toHaveTextContent("Partial evidence");
-    expect(screen.getByText("Every detected dependency is a build reference.")).toBeInTheDocument();
-    rerender(
-      <SystemMapEvidenceNotice
-        evidence={evidence("insufficient", "no service carries a contract")}
-        insufficientLabel="Unknown here"
-      />,
-    );
-    expect(screen.getByRole("status")).toHaveTextContent("Unknown here");
+    expect([nodeKind("frontend").label, nodeKind("quantum").label, nodeKind("toString").label]).toEqual(["Web app", "Service", "Service"]);
   });
 });

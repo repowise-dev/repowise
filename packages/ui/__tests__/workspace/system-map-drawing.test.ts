@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import type { SystemEdge, SystemGraph, SystemNode } from "@repowise-dev/types/workspace";
+import { connectionsOf, countView, filterOptions, startingFilter, type MapFilter } from "../../src/workspace/system-map/connections";
+import { boxDetail, drawSystem, isDrawable, type Drawing } from "../../src/workspace/system-map/draw-map";
+import { dataWords } from "../../src/workspace/system-map/link-words";
+import { SYSTEM_PAGE_COPY as copy } from "../../src/workspace/system-map/page-copy";
+import { pointOn } from "../../src/workspace/system-map/system-layout";
+import { buildSystemView, type LinkRole, type SystemView } from "../../src/workspace/system-map/system-view";
+import { estimateText, fitText } from "../../src/workspace/system-map/text-fit";
+import { traceFrom } from "../../src/workspace/system-map/trace";
+import { makeSyntheticSystemGraph } from "./fixtures/synthetic-system-graph";
+
+const node = (id: string, over: Partial<Omit<SystemNode, "kind">> & { kind?: string } = {}): SystemNode => {
+  const [repo, path] = id.split("::");
+  return { id, repo, service_path: path ?? null, name: path?.split("/").at(-1) ?? repo, kind: "service", provider_count: 0, consumer_count: 0, ...over } as SystemNode;
+};
+const edge = (source: string, target: string, kind = "http", over: Partial<SystemEdge> = {}): SystemEdge =>
+  ({ id: `${source}->${target}:${kind}`, source, target, kind, weight: 1, match_type: "exact", confidence: 1, contract_refs: [], ...over }) as unknown as SystemEdge;
+const viewOf = (nodes: SystemNode[], edges: SystemEdge[]): SystemView => buildSystemView({ nodes, edges } as unknown as SystemGraph);
+const withRoles = (view: SystemView, ...roles: LinkRole[]): MapFilter => ({ hidden: new Set(), roles: new Set([...startingFilter(view).roles, ...roles]) });
+const draw = (view: SystemView, room = 1000, filter = startingFilter(view)) => drawSystem(view, { filter, room, measure: estimateText, copy });
+const titles = (d: Drawing) => d.bands.map((b) => [b.title, b.parts.map((p) => p.part.id).sort()]);
+
+/** Lines that run through a box that is not one of their ends. */
+function throughBoxes({ layout, lines }: Drawing): string[] {
+  return layout.lines.flatMap(({ id, curves }) => {
+    const { from, to } = lines.get(id)!;
+    const points = curves.flatMap((c) => Array.from({ length: 41 }, (_, i) => pointOn(c, i / 40)));
+    return [...layout.boxes].flatMap(([box, b]) =>
+      box !== from && box !== to && points.some(([x, y]) => x > b.x && x < b.x + b.width && y > b.y && y < b.y + b.height) ? [`${id} through ${box}`] : [],
+    );
+  });
+}
+
+const LONG = "acme-warehouse-reports";
+
+describe("text on the map", () => {
+  it("keeps an ordinary long name whole, on more lines when it needs them", () => {
+    const view = viewOf([node(`mono::plugins/${LONG}`, { kind: "plugin" }), node("mono::core")], [edge(`mono::plugins/${LONG}`, "mono::core", "package")]);
+    for (const room of [326, 1000]) {
+      const drawing = draw(view, room);
+      const parts = drawing.bands.flatMap((b) => b.parts);
+      expect(parts.find((p) => p.part.name === LONG)!.name.join("")).toBe(LONG);
+      for (const p of parts) {
+        const { width } = drawing.layout.boxes.get(p.part.id)!;
+        for (const line of p.name) expect(estimateText(line, { size: 15, weight: 600 })).toBeLessThan(width - 40);
+      }
+    }
+  });
+
+  it("breaks after a hyphen, and shortens only what no number of lines would hold", () => {
+    const width = (t: string) => t.length * 10;
+    expect(fitText("acme-warehouse-reports", 160, 2, width)).toEqual({ lines: ["acme-warehouse-", "reports"], cut: false });
+    expect(fitText("ab", 160, 1, width)).toEqual({ lines: ["ab"], cut: false });
+    const long = fitText("x".repeat(90), 160, 2, width);
+    expect(long.cut).toBe(true);
+    expect(long.lines.every((l) => width(l) <= 160)).toBe(true);
+  });
+
+  it("does not say the name twice", () => {
+    const { parts } = viewOf([node(`mono::plugins/${LONG}`, { kind: "plugin" }), node("mono::core"), node("mono::apps/x", { name: "web" })], []);
+    const said = Object.fromEntries(parts.map((p) => [p.id, boxDetail(p, copy)]));
+    expect(said).toEqual({ [`mono::plugins/${LONG}`]: "plugins", "mono::core": "Service", "mono::apps/x": "apps/x" });
+  });
+});
+
+describe("lines of the map", () => {
+  it("run around the boxes they pass, and stay in the room given", () => {
+    const pairs = [["cli", "api"], ["api", "core"], ["cli", "core"], ["web", "api"], ["web", "core"], ["bot", "api"], ["core", "store"], ["bot", "store"], ["web", "auth"], ["auth", "core"]];
+    const view = viewOf([...new Set(pairs.flat())].map((id) => node(id)), pairs.map(([a, b]) => edge(a!, b!)));
+    for (const room of [326, 700, 1100]) {
+      const drawing = draw(view, room);
+      expect(throughBoxes(drawing)).toEqual([]);
+      expect(drawing.layout.width).toBeLessThanOrEqual(room);
+    }
+  });
+
+  it("keep clear of the boxes in a large system", () => {
+    const view = buildSystemView(makeSyntheticSystemGraph({ services: 60, edges: 110, groups: 6 }));
+    expect(throughBoxes(draw(view, 1000))).toEqual([]);
+  });
+
+  it("are one per pair and kind, with both ends marked when links run both ways", () => {
+    const { links } = viewOf([node("a"), node("b")], [edge("a", "b"), edge("b", "a"), edge("a", "b", "db")]);
+    expect(connectionsOf(links).map((l) => [l.role, l.arrows, l.links.length])).toEqual([["calls", "both", 2], ["data", "to", 1]]);
+  });
+
+  it("put a caller above what it calls", () => {
+    const { layout } = draw(viewOf(["web", "api", "db"].map((id) => node(id)), [edge("web", "api"), edge("api", "db")]));
+    const y = (id: string) => layout.boxes.get(id)!.y;
+    expect([y("web") < y("api"), y("api") < y("db")]).toEqual([true, true]);
+  });
+});
+
+describe("bands and filters", () => {
+  const table = { strategy: "shared_table" } as Partial<SystemEdge>;
+  const view = viewOf(
+    [node("web"), node("api"), node("lib", { kind: "library" }), node("rep"), node("alone")],
+    [edge("web", "api"), edge("api", "lib", "package"), edge("api", "rep", "db", table)],
+  );
+
+  it("shows run-time links first, and says what else links the parts left over", () => {
+    expect(titles(draw(view))).toEqual([
+      ["Front: no caller found", ["web"]],
+      ["Services", ["api"]],
+      ["Shared code, linked by packages (not shown): 1", ["lib"]],
+      ["Linked only by same table name (not shown): 1", ["rep"]],
+      ["No connection found yet: 1", ["alone"]],
+    ]);
+  });
+
+  it("does not count one table name in two parts as data between them", () => {
+    expect(countView(view)).toEqual({ parts: 5, repos: 5, connections: 1 });
+    expect(filterOptions(view, copy).roles).toEqual([{ role: "calls", count: 1 }, { role: "packages", count: 1 }, { role: "tables", count: 1 }]);
+    expect(traceFrom(view, "rep", "change").steps).toEqual([["rep"]]);
+  });
+
+  it("words a query on a table another part declares as likely", () => {
+    const { links } = viewOf([node("a"), node("b")], [edge("a", "b", "db", { contract_refs: ["t1", "t2"] })]);
+    expect([dataWords(links[0]!, "a", copy), dataWords(links[0]!, "b", copy)]).toEqual(["likely uses 2 tables it defines", "likely uses 2 tables defined here"]);
+  });
+
+  it("does not claim that a part another one calls has no caller", () => {
+    const loop = viewOf([node("a"), node("b")], [edge("a", "b"), edge("b", "a")]);
+    expect(draw(loop).bands[0]!.title).toBe("Front");
+  });
+
+  it("starts with packages when nothing else links the parts, and reads well with many", () => {
+    const plugins = Array.from({ length: 14 }, (_, i) => node(`mono::plugins/acme-plugin-${i}`, { kind: "plugin" }));
+    const mono = viewOf([node("mono::cli"), node("mono::core"), ...plugins], [edge("mono::cli", "mono::core", "package"), ...plugins.map((p) => edge(p.id, "mono::core", "package"))]);
+    const drawing = draw(mono, 900);
+    expect(drawing.lines.size).toBe(15);
+    expect(throughBoxes(drawing)).toEqual([]);
+    expect(drawing.layout.width).toBeLessThanOrEqual(900);
+  });
+
+  it("draws no parts, and parts with no links", () => {
+    expect(draw(viewOf([], [])).bands).toEqual([]);
+    expect(titles(draw(viewOf([node("a"), node("b")], [])))).toEqual([["No connection found yet: 2", ["a", "b"]]]);
+    expect(isDrawable(buildSystemView(makeSyntheticSystemGraph({ services: 140, edges: 400, groups: 20 })))).toBe(false);
+  });
+});
+
+describe("a trace", () => {
+  const view = viewOf(["web", "api", "mail", "lib"].map((id) => node(id)), [edge("web", "api"), edge("mail", "api", "event"), edge("api", "lib", "package")]);
+
+  const steps = (part: string, mode: "change" | "request") => traceFrom(view, part, mode).steps.map((s) => s.sort());
+
+  it("carries a change back over calls and on with messages, and a request forward", () => {
+    // `mail` depends on `api`, which sends to it.
+    expect(steps("api", "change")).toEqual([["api"], ["mail", "web"]]);
+    expect(steps("web", "request")).toEqual([["web"], ["api"], ["mail"]]);
+    expect(steps("lib", "change")).toEqual([["lib"], ["api"], ["mail", "web"]]);
+  });
+});

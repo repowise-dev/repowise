@@ -11,8 +11,8 @@ import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
 import { placeWords, providesWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
-import { TEXT_LINK, nameList } from "./system-answers";
-import { countRepos, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
+import { TEXT_LINK } from "./map-styles";
+import { countRepos, nameList, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
 
 /** Rows a table lists before "Show all". */
 const TABLE_ROWS = 25;

@@ -12,16 +12,22 @@ const PLAIN = (Object.keys(SYSTEM_PAGE_COPY) as (keyof SystemPageCopy)[]).filter
   (key): key is PlainKey => typeof SYSTEM_PAGE_COPY[key] === "string",
 );
 const REASONS = new Set(["no_provider", "external_host", "internal_only", "unlinked", "ambiguous_provider"]);
-const PROVIDED = new Set(["http", "grpc", "socket", "topic", "data"]);
-const KINDS = new Set(["service", "frontend", "worker", "library", "external", "app", "job", "client", "gateway", "topic", "store", "outside", "unplaced"]);
+const PROVIDED = new Set(["http", "grpc", "socket", "topic", "data", "code"]);
+const KINDS = new Set([
+  ...["service", "app", "web", "frontend", "cli", "client", "gateway", "worker", "job", "library", "plugin"],
+  ...["database", "store", "cache", "search", "queue", "topic", "external", "outside", "unplaced"],
+]);
 const RELATIONS = new Set(["publishes", "delivers", "writes", "reads", "uses"]);
-const UNITS = new Set(["http", "grpc", "grpc_service", "socket", "event", "db"]);
+const UNITS = new Set(["http", "grpc", "grpc_service", "socket", "event", "db", "same_table", "package", "co_change"]);
+const NOTES = new Set(["no_deploy_files", "nothing_found", "libraries_not_read"]);
 
 /** The system page's words from the catalog. */
 export function useSystemPageCopy(): SystemPageCopy {
   const t = useTranslations("systemMap");
   return useMemo(() => {
     const plain = Object.fromEntries(PLAIN.map((key) => [key, t(key)])) as Pick<SystemPageCopy, PlainKey>;
+    // Lower case in the middle of a sentence; it changes nothing in Chinese.
+    const listed = (words: readonly string[]) => words.join(t("listComma")).toLowerCase();
     const phrases: Pick<SystemPageCopy, PhraseKey> = {
       routeCallers: (consumer, others) => (others > 0 ? t("routeCallers", { consumer, others }) : t("routeCaller", { consumer })),
       routeProvider: (provider) => t("routeProvider", { provider }),
@@ -34,6 +40,20 @@ export function useSystemPageCopy(): SystemPageCopy {
         return [t(`ends.${of}.consumer`), t(`ends.${of}.provider`)];
       },
       kind: (kind) => t(`kind.${KINDS.has(kind) ? kind : "service"}`),
+      role: (role) => t(`role.${role}`),
+      bandOutside: (n) => t("bandOutside", { n }),
+      bandShared: (n, by) => (by.length ? t("bandSharedBy", { n, roles: listed(by) }) : t("bandShared", { n })),
+      bandHidden: (n, by) => (by.length ? t("bandHiddenBy", { n, roles: listed(by) }) : t("bandHidden", { n })),
+      bandLoose: (n) => t("bandLoose", { n }),
+      traceChange: (name) => t("traceChange", { name }),
+      traceRequest: (name) => t("traceRequest", { name }),
+      traceStep: (at, last) => t("traceStep", { at, last }),
+      namesOrHistory: (names) => t("namesOrHistory", { names }),
+      note: (code, names) => (NOTES.has(code) ? t(`note.${code}`, { names }) : null),
+      notRead: (repo) => t("notRead", { repo }),
+      unread: (what, n) => t(`unread.${what}`, { n }),
+      reachCount: (n) => t("reachCount", { n }),
+      changedTogether: (n) => t("changedTogether", { n }),
       partCount: (n) => t("partCount", { n }),
       partsIn: (system) => t("partsIn", { system }),
       moreNames: (n) => t("moreNames", { n }),
@@ -49,8 +69,8 @@ export function useSystemPageCopy(): SystemPageCopy {
       nothingRead: (repos) => t("nothingRead", { repos }),
       packagesOnly: (names) => t("packagesOnly", { names }),
       likely: (what) => t("likely", { what }),
-      importsFrom: (names) => t("importsFrom", { names }),
-      importedBy: (names) => t("importedBy", { names }),
+      importsFrom: (what) => t("importsFrom", { what }),
+      importedBy: (what) => t("importedBy", { what }),
       unmatchedReason: (reason, n) => t(`unmatchedReason.${REASONS.has(reason) ? reason : "other"}`, { n }),
       unmatchedCalls: (n, reasons) => t("unmatchedCalls", { n, reasons }),
       publishesTo: (what) => t("publishesTo", { what }),

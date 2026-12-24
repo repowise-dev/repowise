@@ -1,10 +1,9 @@
 "use client";
 
 /**
- * The system page: search first, then the drawing when it fits at a readable
- * size, otherwise systems with their direct neighbours. Selecting a part
- * answers four questions under it, with file and line, and the table of every
- * part is always there.
+ * The system page: the map in bands with the chosen part's answers beside it,
+ * or, when there is too much to draw at a readable size, systems with their
+ * direct neighbours. The table of every part is always there.
  *
  * Presentation only. The host fetches the graph, keeps `state` in its URL and
  * passes loaders for the evidence and the impact of a part.
@@ -13,18 +12,41 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { GraphEvidence, RunView, SystemGraph } from "@repowise-dev/types/workspace";
 import { claimCommandPaletteShortcut } from "../../lib/command-palette-scope";
+import { startingFilter, type MapFilter } from "./connections";
+import { isDrawable } from "./draw-map";
+import { traceWords } from "./link-words";
+import { NOTE, TEXT_LINK } from "./map-styles";
 import { SYSTEM_PAGE_COPY, type SystemPageCopy } from "./page-copy";
 import { WHOLE_SYSTEM, type SystemPageState } from "./page-state";
+import { NO_GRAPH, buildView } from "./run-view";
 import type { SearchHit, SystemMapRouteLoader } from "./search-index";
 import { shortcutFor } from "./shortcuts";
-import { NOTE, SystemAnswers, TEXT_LINK, nameList, type SystemPageHost } from "./system-answers";
-import { DrawingKey, SystemDrawing, drawSystem, type Drawing } from "./system-drawing";
-import { SystemMapEvidenceNotice } from "./system-map-evidence-notice";
+import { SystemAnswers, type SystemPageHost } from "./system-answers";
+import { SystemCanvas, type ShownTrace } from "./system-canvas";
+import { boxOf } from "./system-drawing";
 import { SystemMapSearch } from "./system-map-search";
 import { SystemNeighbourhood } from "./system-neighbourhood";
 import { PartsTable, SystemsTable } from "./system-tables";
-import { buildRunSystemView } from "./run-view";
-import { buildSystemView, countRepos, isShared, namesOnly, neighbours, unlinkedParts, type NeighbourRow, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
+import {
+  RUN_ROLES,
+  answersFor,
+  countRepos,
+  isOutside,
+  isShared,
+  nameList,
+  namesOnly,
+  neighbours,
+  unlinkedParts,
+  type NeighbourRow,
+  type PartAnswers,
+  type SystemGroup,
+  type SystemPart,
+  type SystemView,
+} from "./system-view";
+import { textMeasurer, type Measure } from "./text-fit";
+import { traceFrom, wentOver, type TraceMode } from "./trace";
+import { unreadByRepo, unreadWords } from "./unread";
+import { useImpact, type Impact } from "./use-impact";
 import { useSystemMapSearch } from "./use-system-map-search";
 
 export interface SystemPageProps extends SystemPageHost {
@@ -32,6 +54,8 @@ export interface SystemPageProps extends SystemPageHost {
   graph?: SystemGraph | undefined;
   /** What runs, when it was worked out; the page then shows that instead of the graph's services. */
   runView?: RunView | null | undefined;
+  /** A run view whose outside systems are shown with the graph's services, when it does not replace them. */
+  outsideFrom?: RunView | null | undefined;
   state: SystemPageState;
   /**
    * `navigates` is true when the change replaces what is on screen (a system or
@@ -47,10 +71,11 @@ export interface SystemPageProps extends SystemPageHost {
 /** Images the note names before "and N more": it is the only place that lists them. */
 const UNPLACED_NAMES = 12;
 
-const NO_GRAPH = { nodes: [], edges: [] } as unknown as SystemGraph;
-
 /** The width before it can be measured, and where nothing has a size (tests). */
 const ASSUMED_WIDTH = 1100;
+
+/** From here the panel stands beside the map; below it, under it. */
+const WIDE = 860;
 
 function useWidth(ref: RefObject<HTMLElement | null>): number {
   const [width, setWidth] = useState(ASSUMED_WIDTH);
@@ -65,6 +90,24 @@ function useWidth(ref: RefObject<HTMLElement | null>): number {
     return () => observer.disconnect();
   }, [ref]);
   return width;
+}
+
+/** Measures text in the page's own fonts, again once they have loaded. */
+function useMeasure(): Measure {
+  const read = () => {
+    if (typeof document === "undefined") return textMeasurer("sans-serif", "monospace");
+    const style = getComputedStyle(document.documentElement);
+    return textMeasurer(style.getPropertyValue("--font-sans") || "sans-serif", style.getPropertyValue("--font-mono") || "monospace");
+  };
+  const [measure, setMeasure] = useState<Measure>(read);
+  useEffect(() => {
+    let live = true;
+    void document.fonts?.ready.then(() => live && setMeasure(read));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return measure;
 }
 
 /** `/` and Ctrl/Cmd+K search, Escape clears; the rules for when a key counts are `shortcutFor`'s. */
@@ -90,37 +133,44 @@ function useKeys(search: RefObject<HTMLInputElement | null>, clear: () => boolea
 
 /** The part and the system the state names, and whether it names one that is not here. */
 function chosenIn(view: SystemView, state: SystemPageState) {
-  const part = state.part ? (view.byId.get(state.part) ?? view.byService.get(state.part)?.[0]) : undefined;
+  const part = state.part ? (view.byId.get(state.part) ?? view.byService.get(state.part)?.[0] ?? view.parts.find((p) => p.run?.hosts.some((h) => h.id === state.part))) : undefined;
   const system = state.system ? view.systemById.get(state.system) : undefined;
   const missing = Boolean((state.part && !part) || (state.system && !system));
   return { part, system, missing };
 }
 
-/** Every way to move on the page. A choice made away from the drawing brings its answer into view and takes the focus there. */
-function useMoves(root: RefObject<HTMLElement | null>, state: SystemPageState, onStateChange: SystemPageProps["onStateChange"], drawn: boolean) {
+/** Where the answers of a part are: beside the map, under it, or on their own. */
+type AnswerPlace = "beside" | "under" | "alone";
+
+/** Every way to move on the page. A choice made away from the map brings its answer into view and takes the focus there. */
+function useMoves(root: RefObject<HTMLElement | null>, state: SystemPageState, onStateChange: SystemPageProps["onStateChange"], place: AnswerPlace, drawn: boolean) {
   const { part, system, with: partner } = state;
-  const toAnswer = useCallback(() => {
-    const answer = root.current?.querySelector<HTMLElement>("h2[tabindex]");
-    answer?.focus({ preventScroll: true });
-    // Under a drawing the answer starts far down the page.
-    if (drawn && part) answer?.scrollIntoView?.({ block: "center" });
-    else root.current?.scrollIntoView?.({ block: "start" });
-  }, [root, part, drawn]);
-  const waiting = useRef(false);
+  const toAnswer = useCallback(
+    (focus: boolean) => {
+      const answer = root.current?.querySelector<HTMLElement>("h2[tabindex]");
+      if (focus) answer?.focus({ preventScroll: true });
+      if (place === "under" && part) answer?.scrollIntoView?.({ block: "center" });
+      else if (place === "beside") root.current?.querySelector("[data-map]")?.scrollIntoView?.({ block: "nearest" });
+      else root.current?.scrollIntoView?.({ block: "start" });
+    },
+    [root, part, place],
+  );
+  const waiting = useRef<{ focus: boolean } | null>(null);
   const go = useCallback(
-    (next: Partial<SystemPageState>, stay = false) => {
+    (next: Partial<SystemPageState>, onMap = false) => {
       const to = { ...WHOLE_SYSTEM, ...next };
       // Choosing what is already open changes nothing to wait for.
-      if (to.part === part && to.system === system && to.with === partner) return stay ? undefined : toAnswer();
-      waiting.current = !stay;
+      if (to.part === part && to.system === system && to.with === partner) return onMap ? undefined : toAnswer(true);
+      // A box keeps the focus; its answer beside it is already in view.
+      waiting.current = onMap && place === "beside" ? null : { focus: !onMap };
       onStateChange(to, !drawn);
     },
-    [onStateChange, drawn, part, system, partner, toAnswer],
+    [onStateChange, drawn, place, part, system, partner, toAnswer],
   );
   useEffect(() => {
-    if (!waiting.current) return;
-    waiting.current = false;
-    toAnswer();
+    const wait = waiting.current;
+    waiting.current = null;
+    if (wait) toAnswer(wait.focus);
   }, [part, system, partner, toAnswer]);
 
   const show = useCallback((id: string) => go({ part: id }), [go]);
@@ -133,8 +183,8 @@ function useMoves(root: RefObject<HTMLElement | null>, state: SystemPageState, o
   // For a control that goes away with the answer it clears, so the focus is not lost with it.
   const leave = useCallback(() => {
     clear();
-    root.current?.focus({ preventScroll: true });
-  }, [root, clear]);
+    ((part && root.current && boxOf(root.current, part)) || root.current)?.focus({ preventScroll: true });
+  }, [root, clear, part]);
   const pick = useCallback(
     (hit: SearchHit) => {
       if (hit.kind === "group") go({ system: hit.id });
@@ -146,54 +196,132 @@ function useMoves(root: RefObject<HTMLElement | null>, state: SystemPageState, o
   return { go, show, openSystem, open, clear, leave, pick };
 }
 
-export function SystemPage({ graph = NO_GRAPH, runView, state, onStateChange, loadRoutes, evidence, copy = SYSTEM_PAGE_COPY, ...host }: SystemPageProps) {
+interface TraceState {
+  part: string;
+  mode: TraceMode;
+  at: number;
+}
+
+/** The trace asked for on the open part. It ends when another part is opened. */
+function useTrace(view: SystemView, part: SystemPart | undefined, answers: PartAnswers | null, impact: Impact, copy: SystemPageCopy) {
+  const [state, setState] = useState<TraceState | null>(null);
+  const live = state && state.part === part?.id ? state : null;
+  const mode = live?.mode ?? null;
+  const trace = useMemo(() => (mode && part ? traceFrom(view, part.id, mode, impact) : null), [view, part, mode, impact]);
+  const tracing: ShownTrace | null =
+    live && trace && answers
+      ? { mode: live.mode, start: live.part, trace, at: Math.min(live.at, trace.steps.length - 1), said: traceWords(live.mode, trace, impact, answers, copy) }
+      : null;
+  return {
+    tracing,
+    /** Starts a trace on its first step, or ends it when it is the one shown. */
+    toggle: (next: TraceMode) => part && setState(mode === next ? null : { part: part.id, mode: next, at: 1 }),
+    step: (at: number) => live && setState({ ...live, at }),
+    stop: () => setState(null),
+  };
+}
+
+/** A trace is drawn over every kind of link it follows, whatever the reader had turned off. */
+function filterWith(filter: MapFilter, tracing: ShownTrace | null, view: SystemView): MapFilter {
+  if (!tracing) return filter;
+  const steps = new Map(tracing.trace.steps.flatMap((ids, step) => ids.map((id) => [id, step] as const)));
+  const over = view.others.filter((l) => wentOver([l], tracing.mode, steps)).map((l) => l.role);
+  return { hidden: new Set(), roles: new Set([...filter.roles, ...RUN_ROLES, ...over]) };
+}
+
+export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onStateChange, loadRoutes, evidence, copy = SYSTEM_PAGE_COPY, ...host }: SystemPageProps) {
   const root = useRef<HTMLDivElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
   const width = useWidth(root);
-  const view = useMemo(() => (runView ? buildRunSystemView(runView, graph) : buildSystemView(graph)), [runView, graph]);
-  const drawing = useMemo(() => drawSystem(view, width), [view, width]);
+  const measure = useMeasure();
+  const view = useMemo(() => buildView(graph, runView, outsideFrom), [runView, graph, outsideFrom]);
+  const drawable = useMemo(() => isDrawable(view), [view]);
   const { part, system, missing } = chosenIn(view, state);
-  const { go, show, openSystem, open, clear, leave, pick } = useMoves(root, state, onStateChange, drawing !== null);
-  useKeys(searchBox, () => {
-    if (!state.part && !state.system) return false;
-    clear();
-    return true;
-  });
-  const search = useSystemMapSearch(graph, view, pick, loadRoutes);
-  const nameOf = useCallback((id: string) => view.byId.get(id)?.label ?? id, [view]);
   const chosen = part ?? system;
   const selected = part?.id ?? null;
-  // An open system stands in for the drawing, and lists stand in for one that does not fit.
-  const drawn = system ? null : drawing;
+  // An open system stands in for the map, and lists stand in for one that does not fit.
+  const drawn = drawable && !system;
   const listed = !drawn && !chosen;
+  const wide = width >= WIDE;
+  const { go, show, openSystem, open, clear, leave, pick } = useMoves(root, state, onStateChange, !drawn ? "alone" : wide ? "beside" : "under", drawable);
+
+  const answers = useMemo(() => (selected ? answersFor(view, selected) : null), [view, selected]);
+  const impact = useImpact(host.loadImpact, part?.service ?? null);
+  const { tracing, ...trace } = useTrace(view, part, answers, impact, copy);
+  const [chosenFilter, setFilter] = useState<{ view: SystemView; filter: MapFilter } | null>(null);
+  const filter = useMemo(() => (chosenFilter?.view === view ? chosenFilter.filter : startingFilter(view)), [chosenFilter, view]);
+  const shown = useMemo(() => filterWith(filter, tracing, view), [filter, tracing, view]);
+
+  useKeys(searchBox, () => {
+    if (tracing) trace.stop();
+    else if (state.part || state.system) clear();
+    else return false;
+    return true;
+  });
+  const diagnostics = host.diagnostics ?? graph.diagnostics;
+  const unread = useMemo(() => unreadByRepo(diagnostics), [diagnostics]);
+  const search = useSystemMapSearch(graph, view, pick, loadRoutes);
+  const nameOf = useCallback((id: string) => view.byId.get(id)?.label ?? id, [view]);
+  const searchField = <SystemMapSearch search={search} inputRef={searchBox} copy={copy} name={nameOf} />;
+  const panel = part && answers && (
+    <SystemAnswers
+      key={part.id}
+      {...host}
+      part={part}
+      view={view}
+      graph={graph}
+      answers={answers}
+      impact={impact}
+      unread={part.repo ? unreadWords(part.repo, unread, view.notes, copy) : []}
+      tracing={tracing}
+      onTrace={trace.toggle}
+      openWith={state.with && (view.byId.has(state.with) ? state.with : (view.byService.get(state.with)?.[0]?.id ?? null))}
+      onOpenWith={(partner) => onStateChange({ part: part.id, with: partner, system: null }, false)}
+      onShow={show}
+      onClear={leave}
+      narrow={drawn && wide}
+      copy={copy}
+    />
+  );
 
   return (
     <div ref={root} tabIndex={-1} className="flex flex-col gap-6 outline-none">
-      <SystemMapSearch search={search} inputRef={searchBox} copy={copy} name={nameOf} />
+      {!drawn && searchField}
       {!drawn && chosen && <Trail part={part} view={view} onAll={leave} onSystem={openSystem} copy={copy} />}
       {missing && <p className={NOTE}>{copy.gone}</p>}
 
-      {drawn && (
-        <WholeDrawing drawing={drawn} view={view} selected={selected} evidence={evidence} onSelect={(id) => go({ part: id }, true)} onClear={clear} copy={copy} />
-      )}
-      {!drawn && <Surroundings part={part} system={system} view={view} onOpen={open} copy={copy} />}
-      {part && (
-        <SystemAnswers
-          key={part.id}
-          {...host}
-          part={part}
+      {drawn ? (
+        <SystemCanvas
           view={view}
-          graph={graph}
-          openWith={state.with && (view.byId.has(state.with) ? state.with : (view.byService.get(state.with)?.[0]?.id ?? null))}
-          onOpenWith={(partner) => onStateChange({ part: part.id, with: partner, system: null }, false)}
-          onShow={show}
-          onClear={leave}
+          selected={selected}
+          filter={shown}
+          onFilter={(next) => {
+            trace.stop();
+            setFilter({ view, filter: next });
+          }}
+          tracing={tracing}
+          onStep={trace.step}
+          onDone={trace.stop}
+          // Choosing the same part again clears it.
+          onSelect={(id) => (id === selected ? clear() : go({ part: id }, true))}
+          onClear={clear}
+          width={width}
+          wide={wide}
+          measure={measure}
+          unread={unread}
+          panel={panel}
+          search={searchField}
           copy={copy}
         />
+      ) : (
+        <>
+          <Surroundings part={part} system={system} view={view} onOpen={open} copy={copy} />
+          {panel}
+        </>
       )}
-      {listed && <SystemsList view={view} width={width} onOpen={openSystem} copy={copy} />}
+      {listed && <SystemsList view={view} onOpen={openSystem} copy={copy} />}
+      {(drawn || listed) && <Gaps view={view} evidence={evidence} copy={copy} />}
       <Parts view={view} system={system} selected={selected} onShow={show} copy={copy} />
-      {listed && <Gaps view={view} evidence={evidence} copy={copy} />}
       <p role="status" className="sr-only">
         {chosen ? copy.announcePart(chosen.label) : copy.announceAll}
       </p>
@@ -201,35 +329,12 @@ export function SystemPage({ graph = NO_GRAPH, runView, state, onStateChange, lo
   );
 }
 
-interface WholeDrawingProps {
-  drawing: Drawing;
-  view: SystemView;
-  selected: string | null;
-  evidence: GraphEvidence | null | undefined;
-  onSelect: (id: string) => void;
-  onClear: () => void;
-  copy: SystemPageCopy;
-}
-
-/** The drawing with its key and, until a part is chosen, what was not found. Choosing the same part again clears it. */
-function WholeDrawing({ drawing, view, selected, evidence, onSelect, onClear, copy }: WholeDrawingProps) {
-  return (
-    <div className="flex flex-col gap-3">
-      <SystemDrawing drawing={drawing} view={view} selected={selected} onSelect={(id) => (id === selected ? onClear() : onSelect(id))} copy={copy} />
-      <DrawingKey drawing={drawing} copy={copy} />
-      {!selected && <Gaps view={view} evidence={evidence} copy={copy} />}
-    </div>
-  );
-}
-
-/** What stands in for a drawing that does not fit: why, and the systems to open. */
-function SystemsList({ view, width, onOpen, copy }: { view: SystemView; width: number; onOpen: (s: SystemGroup) => void; copy: SystemPageCopy }) {
-  // On a phone the screen is the reason, not the number of parts.
-  const tooNarrow = useMemo(() => width < ASSUMED_WIDTH && drawSystem(view, ASSUMED_WIDTH) !== null, [view, width]);
+/** What stands in for a map that does not fit: why, and the systems to open. */
+function SystemsList({ view, onOpen, copy }: { view: SystemView; onOpen: (s: SystemGroup) => void; copy: SystemPageCopy }) {
   const systems = view.systems.filter((s) => s.parts.length > 1);
   return (
     <>
-      {view.links.length > 0 && <p className={NOTE}>{tooNarrow ? copy.tooNarrow : systems.length > 0 ? copy.tooLarge : copy.tooLargeParts}</p>}
+      <p className={NOTE}>{systems.length > 0 ? copy.tooLarge : copy.tooLargeParts}</p>
       {systems.length > 0 && <SystemsTable systems={systems} onOpen={onOpen} copy={copy} />}
     </>
   );
@@ -239,32 +344,57 @@ function SystemsList({ view, width, onOpen, copy }: { view: SystemView; width: n
 function Parts({ view, system, ...rest }: { view: SystemView; system: SystemGroup | undefined; selected: string | null; onShow: (id: string) => void; copy: SystemPageCopy }) {
   const { copy } = rest;
   // An image that was not placed has nothing to say in a row; the note under the map names it.
-  const parts = system ? system.parts.map((id) => view.byId.get(id)!) : view.parts.filter((p) => p.kind !== "unplaced");
+  const parts = system ? system.parts.map((id) => view.byId.get(id)!) : view.parts.filter((p) => p.kind !== "unplaced").sort((a, b) => Number(isOutside(a)) - Number(isOutside(b)));
   const all = parts.some(isShared) ? copy.allWithOthers : copy.allParts;
   return <PartsTable key={system?.id ?? ""} title={system ? copy.partsIn(system.label) : all} parts={parts} view={view} {...rest} />;
 }
 
-/** What was not found, in words, with how far the evidence reaches. */
+/** What the reader of the running parts could not find, one sentence per reason. */
+function noteWords(view: SystemView, copy: SystemPageCopy): string[] {
+  const byCode = new Map<string, string[]>();
+  const out: string[] = [];
+  for (const { code, repo, text } of view.notes) {
+    if (repo && copy.note(code, repo)) byCode.set(code, [...(byCode.get(code) ?? []), repo]);
+    else out.push(`${text}.`);
+  }
+  return [...[...byCode].map(([code, repos]) => copy.note(code, nameList(repos, view, copy))!), ...out];
+}
+
+/** How far the stored evidence reaches, without what the sentences beside it already say. */
+function evidenceWords(view: SystemView, evidence: GraphEvidence | null | undefined, said: ReadonlySet<string>, copy: SystemPageCopy): string | null {
+  if (!evidence || evidence.state === "measured") return null;
+  const reasons = evidence.reasons
+    .filter((r) => !said.has(r.code))
+    .map((r) => (r.code === "repos_without_contracts" && r.subjects.length ? copy.nothingRead(nameList(r.subjects, view, copy)) : r.message));
+  return reasons.length ? `${evidence.state === "insufficient" ? copy.evidenceInsufficient : copy.evidencePartial}: ${reasons.join("; ")}.` : null;
+}
+
+/** What was not found, in words. */
 function Gaps({ view, evidence, copy }: { view: SystemView; evidence: GraphEvidence | null | undefined; copy: SystemPageCopy }) {
-  const { packagesOnly, notFound } = useMemo(() => unlinkedParts(view), [view]);
-  const unplaced = view.parts.filter((p) => p.kind === "unplaced");
-  // The parts nothing links to, or only packages do, are named above; the notice keeps the other reasons.
-  const named: Record<string, boolean> = {
-    isolated_services: notFound.length > 0,
-    services_without_runtime_edge: packagesOnly.length > 0,
-  };
-  const reasons = evidence?.reasons.filter((r) => !named[r.code]) ?? [];
-  const said = (r: GraphEvidence["reasons"][number]) =>
-    r.code === "repos_without_contracts" && r.subjects.length ? copy.nothingRead(nameList(r.subjects, view, copy)) : r.message;
-  const names = (parts: SystemPart[]) => nameList(parts.map((p) => p.id), view, copy);
+  const { packagesOnly, namesOrHistory, notFound } = useMemo(() => unlinkedParts(view), [view]);
   if (namesOnly(view)) return <p className={NOTE}>{copy.namesOnly}</p>;
+  const names = (parts: SystemPart[], limit?: number) => nameList(parts.map((p) => p.id), view, copy, limit);
+  const unplaced = view.parts.filter((p) => p.kind === "unplaced");
+  const covered = new Set([...(notFound.length ? ["isolated_services"] : []), ...(packagesOnly.length ? ["services_without_runtime_edge"] : [])]);
+  const lines = [
+    notFound.length > 0 && copy.notFound(names(notFound)),
+    packagesOnly.length > 0 && copy.packagesOnly(names(packagesOnly)),
+    namesOrHistory.length > 0 && copy.namesOrHistory(names(namesOrHistory)),
+    unplaced.length > 0 && copy.notPlaced(names(unplaced, UNPLACED_NAMES)),
+    view.parts.some(isOutside) && copy.outsideNote,
+    ...noteWords(view, copy),
+    evidenceWords(view, evidence, covered, copy),
+  ].filter(Boolean);
   return (
-    <div className="flex flex-col gap-1">
-      {notFound.length > 0 && <p className={NOTE}>{copy.notFound(names(notFound))}</p>}
-      {unplaced.length > 0 && <p className={NOTE}>{copy.notPlaced(nameList(unplaced.map((p) => p.id), view, copy, UNPLACED_NAMES))}</p>}
-      {packagesOnly.length > 0 && <p className={NOTE}>{copy.packagesOnly(names(packagesOnly))}</p>}
-      {view.notes.length > 0 && <p className={NOTE}>{view.notes.join(". ")}.</p>}
-      <SystemMapEvidenceNotice evidence={evidence && { ...evidence, summary: reasons.map(said).join("; ") }} partialLabel={copy.evidencePartial} insufficientLabel={copy.evidenceInsufficient} />
+    <div className="-mt-2 flex flex-col gap-0.5 [overflow-wrap:anywhere]">
+      <p className={NOTE}>
+        <strong className="font-semibold text-[var(--color-text-primary)]">{copy.notEverything}</strong> {copy.missingLine}
+      </p>
+      {lines.map((line) => (
+        <p key={String(line)} className={NOTE}>
+          {line}
+        </p>
+      ))}
     </div>
   );
 }

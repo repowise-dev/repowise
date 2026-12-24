@@ -4,7 +4,9 @@
  */
 
 import { formatNumber } from "../../lib/format";
-import { nodeKindLabel } from "./node-kinds";
+import { nodeKind } from "./node-kinds";
+import type { LinkRole } from "./system-view";
+import type { UnreadWhat } from "./unread";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${formatNumber(n)} ${n === 1 ? one : many}`;
 
@@ -16,6 +18,9 @@ const UNIT: Record<string, [string, string]> = {
   socket: ["socket channel", "socket channels"],
   event: ["topic", "topics"],
   db: ["table", "tables"],
+  same_table: ["same table name", "same table names"],
+  package: ["import", "imports"],
+  co_change: ["file pair", "file pairs"],
 };
 
 /** What a part provides, singular and plural, by contract type. */
@@ -25,6 +30,7 @@ const PROVIDED: Record<string, [string, string]> = {
   socket: ["socket channel", "socket channels"],
   topic: ["topic", "topics"],
   data: ["table", "tables"],
+  code: ["export", "exports"],
 };
 
 const UNMATCHED_REASON: Record<string, string> = {
@@ -35,17 +41,30 @@ const UNMATCHED_REASON: Record<string, string> = {
   ambiguous_provider: "to a route several repositories serve",
 };
 
-/** Kinds only the run view has; the system graph's come from the node-kind registry. */
-const RUN_KIND: Record<string, string> = {
-  app: "Service",
-  worker: "Worker",
-  job: "Job",
-  client: "Client",
-  gateway: "Gateway",
-  topic: "Topic",
-  store: "Data store",
-  outside: "Outside this workspace",
-  unplaced: "Not placed",
+const ROLE: Record<LinkRole, string> = {
+  calls: "Calls",
+  messages: "Messages",
+  data: "Data",
+  packages: "Packages",
+  tables: "Same table name",
+  history: "Shared history",
+};
+
+/** Kinds of link in the middle of a sentence. */
+const rolesIn = (roles: readonly string[]) => roles.join(", ").toLowerCase();
+
+const UNREAD: Record<UnreadWhat, (n: number) => string> = {
+  messages: (n) => `${plural(n, "file")} with messages in a form that could not be read.`,
+  calls: (n) => `${plural(n, "file")} with calls in a form that could not be read.`,
+  addresses: (n) => `${plural(n, "call")} to an address that could not be read.`,
+  topics: (n) => `${plural(n, "message")} to a topic whose name could not be read.`,
+  routes: (n) => `${plural(n, "route")} whose full path could not be read.`,
+};
+
+const NOTE: Record<string, (names: string) => string> = {
+  no_deploy_files: (names) => `No deploy file found in ${names}.`,
+  nothing_found: (names) => `Nothing that runs was found in ${names}.`,
+  libraries_not_read: (names) => `What the services of ${names} ship could not be read, so calls in its shared code may be missing.`,
 };
 
 const RELATION: Record<string, string> = {
@@ -75,7 +94,7 @@ export const SYSTEM_PAGE_COPY = {
 
   /** The words before each end's file in an evidence row: the consumer's, then the provider's. */
   ends: (kind: string): readonly [string, string] => ENDS[kind] ?? ["called from", "served by"],
-  kind: (kind: string) => RUN_KIND[kind] ?? nodeKindLabel(kind),
+  kind: (kind: string) => nodeKind(kind).label,
   /** What a unit does with a topic or a store. */
   relation: (kind: string) => RELATION[kind] ?? "uses it",
   fromConfig: "from its configuration",
@@ -95,6 +114,44 @@ export const SYSTEM_PAGE_COPY = {
   partCount: (n: number) => plural(n, "service"),
 
   mapLabel: "Map",
+  showKinds: "Show",
+  showLinks: "Links",
+  role: (role: LinkRole) => ROLE[role],
+  allHidden: "Every part is hidden. Turn on a kind above to see it.",
+  zoomIn: "Zoom in",
+  zoomOut: "Zoom out",
+  zoomFit: "Fit",
+
+  bandNoCaller: "Front: no caller found",
+  bandFront: "Front",
+  bandServices: "Services",
+  bandServicesAndCode: "Services and the code they use",
+  /** "Found in code": a system reached only through its own package may be missing. */
+  bandOutside: (n: number) => `Outside this workspace, found in code: ${formatNumber(n)}`,
+  outsideNote: "Outside systems are those whose address was found in code. One used only through its own package can be missing.",
+  /** Links are named only when the filter leaves them out. */
+  bandShared: (n: number, roles: readonly string[]) => (roles.length ? `Shared code, linked by ${rolesIn(roles)} (not shown): ${formatNumber(n)}` : `Shared code: ${formatNumber(n)}`),
+  bandHidden: (n: number, roles: readonly string[]) =>
+    roles.length ? `Linked only by ${rolesIn(roles)} (not shown): ${formatNumber(n)}` : `Linked only to parts that are hidden: ${formatNumber(n)}`,
+  bandLoose: (n: number) => `No connection found yet: ${formatNumber(n)}`,
+
+  keyLine: "Call or data use, thicker for more",
+  keyMessage: "Message",
+  keyPackage: "Package import",
+  keyTable: "Same table name, not a call",
+  keyHistory: "Files changed together",
+
+  whatIf: "What if this changes?",
+  followRequest: "Follow a request",
+  traceChange: (name: string) => `If ${name} changes`,
+  traceRequest: (name: string) => `A request from ${name}`,
+  traceStart: "It starts here.",
+  traceStep: (at: number, last: number) => `Step ${formatNumber(at)} of ${formatNumber(last)}`,
+  traceNone: "Nothing found further on. A link that was not read would not show here.",
+  stepsMissing: "Steps may be missing: not every connection is found.",
+  traceBack: "Back",
+  traceNext: "Next step",
+  traceDone: "Done",
   backToAll: "Show all",
   systems: "Systems, most used first",
   allParts: "All services",
@@ -109,10 +166,12 @@ export const SYSTEM_PAGE_COPY = {
   colCalledBy: "Called by",
   colCalls: "Calls",
   colData: "Data and queues",
+  colOutside: "Outside systems, found in code",
   colChange: "If it changes",
+  colReach: "What a request reaches",
+  colOthers: "Also linked by",
   tooLarge: "Too many services and connections to draw at a readable size. Open a system or a service to see what surrounds it.",
   tooLargeParts: "Too many services and connections to draw at a readable size. Open a service to see what surrounds it.",
-  tooNarrow: "The drawing needs a wider screen. Open a service to see what surrounds it.",
   moreNames: (n: number) => `and ${formatNumber(n)} more`,
   showAll: (n: number) => `Show all ${formatNumber(n)}`,
   showMore: (n: number) => `Show ${formatNumber(n)} more`,
@@ -129,26 +188,36 @@ export const SYSTEM_PAGE_COPY = {
   inRepo: (repo: string) => `in ${repo}`,
   provided: (type: string, n: number) => plural(n, ...(PROVIDED[type] ?? ["other contract", "other contracts"])),
 
-  notFound: (names: string) => `No connection found yet for ${names}. This is a gap in what was read, not proof that nothing calls it.`,
+  notEverything: "Not everything is found.",
+  missingLine: "A missing line is a gap in what was read, not proof that two parts never talk.",
+  notFound: (names: string) => `No connection found yet for ${names}.`,
   nothingRead: (repos: string) => `nothing that calls or is called was found in ${repos}`,
   packagesOnly: (names: string) => `Linked only as packages: ${names}.`,
+  namesOrHistory: (names: string) => `Linked only by a table name or shared history: ${names}.`,
+  /** What the reader of the running parts could not find, by its code; null for a code this build does not know. */
+  note: (code: string, names: string): string | null => NOTE[code]?.(names) ?? null,
+  /** Opens the list of what was not read near a part. */
+  notRead: (repo: string) => `Some files in ${repo} could not be read`,
+  unread: (what: UnreadWhat, n: number) => UNREAD[what](n),
   gone: "What this link names is not on this map.",
   exact: "Found",
   candidate: "Likely, check the evidence",
-  noDirection: "No arrow head: which way the data goes is not known",
+  noDirection: "No arrow: direction not known",
   evidencePartial: "Partial evidence",
   evidenceInsufficient: "Not determined",
 
   clear: "Clear",
   openRepo: "Open repository",
+  openCode: "Open in Architecture",
   copyPrompt: "Plan a change",
   promptCopied: "Copied",
   promptFailed: "Couldn't copy",
   calledByNone: "No caller found. Callers outside this workspace are not counted.",
+  callsNoneInside: "No call to another part found.",
   callsNone: "No call found.",
   dataNone: "None found.",
-  importsFrom: (names: string) => `Imports packages from ${names}.`,
-  importedBy: (names: string) => `Its packages are imported by ${names}.`,
+  importsFrom: (what: string) => `${what} from it`,
+  importedBy: (what: string) => `${what} of this`,
   /** One reason some calls matched nothing, after their count. */
   unmatchedReason: (reason: string, n: number) => `${formatNumber(n)} ${UNMATCHED_REASON[reason] ?? "for another reason"}`,
   unmatchedCalls: (n: number, reasons: string) => `${plural(n, "more call")} matched nothing in this workspace: ${reasons}.`,
@@ -164,14 +233,16 @@ export const SYSTEM_PAGE_COPY = {
   impactLoading: "Checking what depends on it",
   impactFailed: "Could not check what depends on it.",
   impactUnknown: "Cannot tell. No connection was found to or from this service, so what depends on it was not seen.",
-  impactNotFollowed: "Cannot tell. This check does not follow the kind of link listed here yet.",
   impactNone: "Nothing found that depends on it. A caller that was not read would not show here.",
-  impactCount: (n: number) => `Can affect ${plural(n, "service")}.`,
-  impactNotRead: "Worked out for services only.",
+  impactCount: (n: number) => `Can affect ${plural(n, "part")}.`,
+  reachCount: (n: number) => `Reaches ${plural(n, "part")}.`,
   impactListed: (n: number) => `The list holds the ${formatNumber(n)} most affected.`,
   impactDirect: "directly",
   impactSteps: (n: number) => `${plural(n, "step")} away`,
 
+  /** Before the manifest that names a package. */
+  declaredIn: "declared in",
+  changedTogether: (n: number) => `Changed together in ${plural(n, "commit")}`,
   evidenceLoading: "Loading the evidence",
   evidenceFailed: "Could not load the evidence.",
   evidenceNone: "No stored evidence for this connection.",

@@ -9,8 +9,11 @@
  * call or the data: a message runs from its publisher to its reader.
  */
 
-import type { RunEdge, RunEvidence, RunNode, SystemEdge, SystemGraph, SystemNode } from "@repowise-dev/types/workspace";
+import type { RunEdge, RunEvidence, RunNode, RunView, SystemEdge, SystemGraph } from "@repowise-dev/types/workspace";
 import { edgeFamilyOf, linkWeight } from "./edge-families";
+import { nodeKind } from "./node-kinds";
+import type { OutsideHost } from "./outside";
+import type { SystemPageCopy } from "./page-copy";
 
 export interface SystemPart {
   id: string;
@@ -18,7 +21,8 @@ export interface SystemPart {
   name: string;
   /** The name in running text and lists: "repo / name" where the bare name would not say which. */
   label: string;
-  kind: SystemNode["kind"] | RunNode["kind"];
+  /** A key of the node-kind registry; a newer server may send one it does not hold. */
+  kind: string;
   /** Null for what no repository holds: a topic, a store, an outside system. */
   repo: string | null;
   path: string | null;
@@ -33,6 +37,8 @@ export interface SystemPart {
 }
 
 export interface RunFacts {
+  /** Its role when running. The part's `kind` can say more: a `store` that is a cache. */
+  role: RunNode["kind"];
   /** It can run, and no deploy file starts it. */
   noDeployFile: boolean;
   /** A deploy file names it. */
@@ -42,12 +48,18 @@ export interface RunFacts {
   /** The libraries it ships, as system-graph services. */
   libraries: { service: string; name: string }[];
   evidence: RunEvidence[];
+  /** The hosts an outside company stands for, when there are several. */
+  hosts: OutsideHost[];
   /** A topic no reader, or no sender, was found for. */
   unread: boolean;
   unwritten: boolean;
 }
 
-export type LinkRole = "calls" | "messages" | "data";
+/** What a link is. The first three happen at run time. The rest are imports, two parts that name one table, and files that change together. */
+export type LinkRole = "calls" | "messages" | "data" | "packages" | "tables" | "history";
+
+export const RUN_ROLES: readonly LinkRole[] = ["calls", "messages", "data"];
+export const LINK_ROLES: readonly LinkRole[] = [...RUN_ROLES, "packages", "tables", "history"];
 
 export interface SystemLink {
   id: string;
@@ -80,6 +92,8 @@ export interface LinkFact {
   evidence: { source: string; target: string; kind: string } | { rows: RunEvidence[]; total: number };
 }
 
+export type RunViewNote = RunView["notes"][number];
+
 export interface SystemGroup {
   id: string;
   label: string;
@@ -94,13 +108,14 @@ export interface SystemView {
   byId: ReadonlyMap<string, SystemPart>;
   /** The parts that run a system-graph service, for ids that come from the graph; one that answers calls before a job or worker. */
   byService: ReadonlyMap<string, readonly SystemPart[]>;
+  /** The run-time links. */
   links: SystemLink[];
-  /** Package imports: a build dependency, listed in words and never drawn. */
-  imports: { user: string; provider: string }[];
+  /** What joins parts without running between them: drawn only when asked for. */
+  others: SystemLink[];
   systems: SystemGroup[];
   systemById: ReadonlyMap<string, SystemGroup>;
-  /** What the reader could not find, in its own sentences. */
-  notes: string[];
+  /** What the reader could not find, by reason and repository. */
+  notes: RunViewNote[];
 }
 
 /** Core keeps the refs of an edge's first links only (`MAX_EDGE_REFS`); past that there may be more. */
@@ -111,19 +126,22 @@ function factOf(edge: SystemEdge): LinkFact {
   const refs = edge.contract_refs ? new Set(edge.contract_refs).size : edge.ref_count;
   return {
     id: edge.id,
-    unit: edge.whole_services ? "grpc_service" : edge.kind,
+    unit: edge.whole_services ? "grpc_service" : edge.strategy === "shared_table" ? "same_table" : edge.kind,
     count: refs || linkWeight(edge),
     atLeast: Boolean(refs) && edge.weight > REFS_KEPT,
     weight: linkWeight(edge),
-    likely: edge.match_type === "candidate",
+    // A query is linked to every repository that declares a table of that name, so which one it means is not certain.
+    likely: edge.match_type === "candidate" || roleOf(edge) === "data",
     evidence: { source: edge.source, target: edge.target, kind: edge.kind },
   };
 }
 
-function roleOf(edge: SystemEdge): LinkRole | null {
+function roleOf(edge: SystemEdge): LinkRole {
   const family = edgeFamilyOf(edge);
-  if (family === "data") return "data";
-  if (family !== "runtime") return null;
+  // Two parts that both declare a table share a name, which is not data going from one to the other.
+  if (family === "data") return edge.strategy === "shared_table" ? "tables" : "data";
+  if (family === "build") return "packages";
+  if (family === "history") return "history";
   return edge.kind === "event" ? "messages" : "calls";
 }
 
@@ -157,23 +175,22 @@ export function labeller(nodes: readonly Named[]): (n: Named) => string {
 
 export const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-function buildLinks(graph: SystemGraph, known: ReadonlyMap<string, unknown>) {
+/** The graph's links, and what else joins its parts. */
+export function buildLinks(graph: Pick<SystemGraph, "edges">, known: { has(id: string): boolean }): { links: SystemLink[]; others: SystemLink[] } {
   const links = new Map<string, SystemLink>();
-  const imports: SystemView["imports"] = [];
   for (const edge of graph.edges) {
     const { source: user, target: provider } = edge;
     if (user === provider || !known.has(user) || !known.has(provider)) continue;
-    if (edgeFamilyOf(edge) === "build") imports.push({ user, provider });
     const role = roleOf(edge);
-    if (!role) continue;
     const id = `${user}->${provider}:${role}`;
     // A message leaves its publisher, which its reader depends on.
     const [from, to] = role === "messages" ? [provider, user] : [user, provider];
-    const link = links.get(id) ?? { id, user, provider, role, from, to, arrows: "to", facts: [] };
+    const link = links.get(id) ?? { id, user, provider, role, from, to, arrows: role === "history" || role === "tables" ? "none" : "to", facts: [] };
     link.facts.push(factOf(edge));
     links.set(id, link);
   }
-  return { links: [...links.values()].sort((a, b) => compareText(a.id, b.id)), imports };
+  const all = [...links.values()].sort((a, b) => compareText(a.id, b.id));
+  return { links: all.filter((l) => RUN_ROLES.includes(l.role)), others: all.filter((l) => !RUN_ROLES.includes(l.role)) };
 }
 
 /**
@@ -219,15 +236,15 @@ function buildSystems(graph: Pick<SystemGraph, "groups">, parts: readonly System
 }
 
 /** The view of parts and links that are already built: the lookups and the systems they form. */
-export function assembleView(graph: Pick<SystemGraph, "groups">, unsorted: SystemPart[], links: SystemLink[], imports: SystemView["imports"]): SystemView {
+export function assembleView(graph: Pick<SystemGraph, "groups">, unsorted: SystemPart[], links: SystemLink[], others: SystemLink[]): SystemView {
   const parts = unsorted.sort((a, b) => compareText(a.label, b.label) || compareText(a.id, b.id));
   const systems = buildSystems(graph, parts, links);
   const byService = new Map<string, SystemPart[]>();
-  const background = (p: SystemPart) => Number(p.kind === "job" || p.kind === "worker");
+  const background = (p: SystemPart) => Number(p.kind === "job" || p.kind === "worker" || p.run?.role === "job" || p.run?.role === "worker");
   for (const p of [...parts].sort((a, b) => background(a) - background(b))) {
     if (p.service) byService.set(p.service, [...(byService.get(p.service) ?? []), p]);
   }
-  return { parts, byId: new Map(parts.map((p) => [p.id, p])), byService, links, imports, systems, systemById: new Map(systems.map((s) => [s.id, s])), notes: [] };
+  return { parts, byId: new Map(parts.map((p) => [p.id, p])), byService, links, others, systems, systemById: new Map(systems.map((s) => [s.id, s])), notes: [] };
 }
 
 export function buildSystemView(graph: SystemGraph): SystemView {
@@ -243,13 +260,24 @@ export function buildSystemView(graph: SystemGraph): SystemView {
     provides: n.provides ?? {},
     system: n.group ?? n.id,
   }));
-  const { links, imports } = buildLinks(graph, new Map(graph.nodes.map((n) => [n.id, n])));
-  return assembleView(graph, parts, links, imports);
+  const { links, others } = buildLinks(graph, new Set(graph.nodes.map((n) => n.id)));
+  return assembleView(graph, parts, links, others);
+}
+
+/** A system no repository here holds. */
+export function isOutside(part: SystemPart): boolean {
+  return nodeKind(part.kind).place === "outside";
+}
+
+/** The run-time links between the parts themselves. */
+export function linksInside(view: SystemView): SystemLink[] {
+  return view.links.filter((l) => !isOutside(view.byId.get(l.user)!) && !isOutside(view.byId.get(l.provider)!));
 }
 
 /** What services use and no repository holds as code: a topic, a store, an outside system. */
 export function isShared(part: SystemPart): boolean {
-  return part.kind === "topic" || part.kind === "store" || part.kind === "outside" || part.kind === "external";
+  const { place } = nodeKind(part.kind);
+  return place === "data" || place === "outside";
 }
 
 /** The repositories a set of nodes comes from. */
@@ -276,45 +304,52 @@ export interface PartAnswers {
   calls: AnswerRow[];
   /** Messages and tables, either way. */
   data: AnswerRow[];
-  importsFrom: string[];
-  importedBy: string[];
+  /** What it uses outside, whatever the link. */
+  outside: AnswerRow[];
+  /** Imports, table names and shared history, either way. */
+  others: AnswerRow[];
 }
 
 /** The questions that make sense for a kind of part: nothing calls a topic, and what an outside system calls is not read. */
 export function questionsFor(kind: SystemPart["kind"]): { calledBy: boolean; calls: boolean; data: boolean } {
-  const named = kind === "topic" || kind === "store" || kind === "unplaced";
-  return { calledBy: !named, calls: !named && kind !== "outside", data: kind !== "outside" && kind !== "unplaced" };
+  const { place } = nodeKind(kind);
+  const named = place === "data" || kind === "unplaced";
+  return { calledBy: !named, calls: !named && place !== "outside", data: place !== "outside" && kind !== "unplaced" };
 }
 
 export function answersFor(view: SystemView, id: string): PartAnswers {
-  const out: PartAnswers = { calledBy: [], calls: [], data: [], importsFrom: [], importedBy: [] };
-  for (const link of view.links) {
+  const out: PartAnswers = { calledBy: [], calls: [], data: [], outside: [], others: [] };
+  for (const link of [...view.links, ...view.others]) {
     if (link.user !== id && link.provider !== id) continue;
     const partner = link.user === id ? link.provider : link.user;
-    const rows = link.role !== "calls" ? out.data : link.user === id ? out.calls : out.calledBy;
-    rows.push({ partner, link });
-  }
-  for (const i of view.imports) {
-    if (i.user === id) out.importsFrom.push(i.provider);
-    if (i.provider === id) out.importedBy.push(i.user);
+    if (!RUN_ROLES.includes(link.role)) out.others.push({ partner, link });
+    else if (link.user === id && isOutside(view.byId.get(partner)!)) out.outside.push({ partner, link });
+    else if (link.role !== "calls") out.data.push({ partner, link });
+    else (link.user === id ? out.calls : out.calledBy).push({ partner, link });
   }
   const heaviest = (a: AnswerRow, b: AnswerRow) =>
     linkCount(b.link) - linkCount(a.link) || compareText(view.byId.get(a.partner)!.label, view.byId.get(b.partner)!.label);
-  for (const rows of [out.calledBy, out.calls, out.data]) rows.sort(heaviest);
+  for (const rows of [out.calledBy, out.calls, out.data, out.outside, out.others]) rows.sort(heaviest);
   return out;
 }
 
 /** Only names several units can write are left: a view that holds none of the units using them. */
 export function namesOnly(view: SystemView): boolean {
-  return view.parts.length > 0 && view.parts.every((p) => p.kind === "topic" || p.kind === "outside");
+  return view.parts.length > 0 && view.parts.every((p) => p.run?.role === "topic" || isOutside(p));
 }
 
-/** Parts with no run-time link: the ones only other packages import, and the ones nothing was read for. */
-export function unlinkedParts(view: SystemView): { packagesOnly: SystemPart[]; notFound: SystemPart[] } {
-  const linked = new Set(view.links.flatMap((l) => [l.user, l.provider]));
-  const imported = new Set(view.imports.flatMap((i) => [i.user, i.provider]));
-  const rest = view.parts.filter((p) => !linked.has(p.id) && p.kind !== "unplaced");
-  return { packagesOnly: rest.filter((p) => imported.has(p.id)), notFound: rest.filter((p) => !imported.has(p.id)) };
+/** Parts with no run-time link: the ones packages link, the ones only shared history or a table name does, and the ones nothing was found for. */
+export function unlinkedParts(view: SystemView): { packagesOnly: SystemPart[]; namesOrHistory: SystemPart[]; notFound: SystemPart[] } {
+  const ends = (links: readonly SystemLink[]) => new Set(links.flatMap((l) => [l.user, l.provider]));
+  const linked = ends(view.links);
+  const imported = ends(view.others.filter((l) => l.role === "packages"));
+  const together = ends(view.others.filter((l) => l.role !== "packages"));
+  const rest = view.parts.filter((p) => !linked.has(p.id) && p.kind !== "unplaced" && !isOutside(p));
+  return {
+    packagesOnly: rest.filter((p) => imported.has(p.id)),
+    namesOrHistory: rest.filter((p) => !imported.has(p.id) && together.has(p.id)),
+    notFound: rest.filter((p) => !imported.has(p.id) && !together.has(p.id)),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -359,4 +394,14 @@ export function neighbours(view: SystemView, ids: ReadonlySet<string>, side: "us
   const weight = (r: NeighbourRow) => r.links.reduce((n, l) => n + linkCount(l), 0);
   rows.sort((a, b) => weight(b) - weight(a) || compareText(a.label, b.label));
   return { rows, parts: rows.reduce((n, r) => n + r.parts, 0) };
+}
+
+/** Names a sentence lists before "and N more". */
+const SENTENCE_NAMES = 5;
+
+/** "a, b, c and 4 more". */
+export function nameList(ids: readonly string[], view: SystemView, copy: Pick<SystemPageCopy, "moreNames">, limit = SENTENCE_NAMES): string {
+  const names = ids.slice(0, limit).map((id) => view.byId.get(id)?.label ?? id);
+  const rest = ids.length - names.length;
+  return rest > 0 ? `${names.join(", ")} ${copy.moreNames(rest)}` : names.join(", ");
 }
