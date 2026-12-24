@@ -67,6 +67,7 @@ class SchemaScripts:
             p
             for p in providers
             if p.repo != reader.repo
+            or p.meta.get("schema") == "alter"  # a step on a script no row names
             or (
                 p.file_path not in other
                 if p.meta.get("schema") == "create"

@@ -170,3 +170,14 @@ def test_a_partial_script_does_not_hide_the_model_of_the_readers_own_service() -
     settings = [c for c in rows[:-1] if c.contract_id == "data::settings"]
     kept = run_matching(rows).schema_scripts.of_own_database(settings, rows[-1])
     assert {c.file_path for c in kept} == {CONFIG, "sql/delta/v2.sql", "biz/settings.py"}
+
+
+def test_a_delta_that_alters_the_table_is_not_judged_as_a_model() -> None:
+    delta = "sql/delta/portal-v2.sql"
+    rows = [
+        *TWO_DATABASES,
+        _row("provider", delta, "settings", schema="alter"),
+        *(_row("consumer", f"tools/{t}.py", t) for t in ("cluster", "release")),
+        *_reads("portal", "settings", "role", "favorite"),
+    ]
+    assert _scripts_of("settings", rows) == {"portal": {PORTAL, delta}}
