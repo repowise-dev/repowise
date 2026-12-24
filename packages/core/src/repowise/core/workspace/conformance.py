@@ -35,7 +35,7 @@ import json
 import logging
 import posixpath
 from collections.abc import Callable, Collection
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -343,15 +343,15 @@ def _covering(
         return covers, None
     # Of those covered now, the ones that only took the name.
     took = [n for n in now if not (_covers_place(n, pattern) or had_it(n))]
-    recorded = any(n.former for n in was) or not now
+    certain = [n for n in now if n not in took]
+    always = [pattern] if any(n.repo == pattern for n in certain) else [n.id for n in certain]
     renaming = Renaming(
         tuple((n.name, n.service_path or "") for n in was),
-        tuple(n.id for n in (took if recorded else took or now)),
+        tuple(n.id for n in took),
+        always=tuple(always),
     )
-    if not recorded:
+    if now and not any(n.former for n in was):
         renaming = renaming.strict(exempts=allow)
-        if allow and not took:
-            renaming = replace(renaming, covers="current")  # only what *was* is in doubt
     ids = {n.id for n in now}
     if renaming.covers != "both":
         ids -= {n.id for n in took}
@@ -498,7 +498,7 @@ def pattern_changes(
                 f"The pattern '{text}' in a rule now also covers {listed(came)}, as service "
                 "names changed. Write an id to name one service."
             )
-    return out
+    return list(dict.fromkeys(out))
 
 
 def build_conformance_report(

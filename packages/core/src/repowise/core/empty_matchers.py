@@ -34,6 +34,8 @@ class Renaming:
     #: ``earlier`` is what had it. The others are for when nothing stored says which one
     #: was meant: ``current`` is what has it now.
     covers: Literal["earlier", "current", "both", "neither"] = "earlier"
+    #: What the name covers whichever was meant, such as the repo whose alias it is.
+    always: tuple[str, ...] = ()
 
     @property
     def kept(self) -> bool:
@@ -57,15 +59,22 @@ class Renaming:
     def sentence(self, where: str, text: str) -> str:
         names = listed([f"'{name}'" for name, _ in self.was])
         was = listed([f"'{name}'" + (f" ({at})" if at else "") for name, at in self.was])
-        if not self.now:
-            return (
-                f"{where}: '{text}' is now called {was}. "
-                "It still covers that. Write the new name."
-            )
         now = listed([f"'{one}'" for one in self.now])
         write = f"Write {names} for the first, or {now} for the other."
-        if text in self.now:  # a repo's alias, which has no longer form
-            write = f"Write {names} if you mean the first."
+        if not self.now:
+            write = "Write the new name."
+        if self.always:
+            always = listed([f"'{one}'" for one in self.always])
+            others = f"{names} or {now}" if self.now else names
+            write = f"It covers {always} either way, so keep this rule and add one for {others}."
+        if not self.now and self.kept:
+            return f"{where}: '{text}' is now called {was}. It still covers that. {write}"
+        if not self.now:
+            does = "covers" if self.covers == "both" else "does not cover"
+            return (
+                f"{where}: '{text}' could also mean {was}, by the name it had up to 0.65. "
+                f"It {does} that until you write it out. {write}"
+            )
         if self.kept:
             return (
                 f"{where}: '{text}' meant {was} before the names changed, and it still "

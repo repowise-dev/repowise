@@ -634,8 +634,32 @@ def test_a_repo_s_alias_always_covers_the_repo(allow: bool) -> None:
     found = [v.source for v in check_conformance(graph, rules)]
     assert found == (["shop::apps/web"] if allow else ["shop::apps/web", "web"])
     (said,) = rule_matchers(graph, rules).renamed
-    assert said.sentence().endswith("Write 'dashboard' if you mean the first.")
-    assert said.renaming.covers == ("current" if allow else "both")
+    assert said.sentence().endswith(
+        "It covers 'web' either way, so keep this rule and add one for 'dashboard'."
+    )
+    assert said.renaming.covers == ("neither" if allow else "both")
+
+
+@pytest.mark.parametrize("former", [None, ("web",)])
+def test_the_message_never_says_to_drop_a_repo_the_name_covers(former) -> None:
+    nodes = [
+        SystemNode("web", "web", None, "web"),
+        SystemNode("shop::apps/web", "shop", "apps/web", "dashboard", former=former),
+        SystemNode("shop::x", "shop", "x", "web", former=former and ("x",)),
+    ]
+    rules = [ConformanceRule(source="web", target="*")]
+    (said,) = rule_matchers(_graph(nodes, []), rules).renamed
+    assert "It covers 'web' either way, so keep this rule" in said.sentence()
+    assert said.renaming.now == ("shop::x",)
+
+
+def test_a_repo_of_several_services_is_named_by_its_alias() -> None:
+    nodes = [SystemNode(f"web::{n}", "web", n, n) for n in "abcd"]
+    nodes.append(SystemNode("shop::apps/web", "shop", "apps/web", "dashboard"))
+    (said,) = rule_matchers(
+        _graph(nodes, []), [ConformanceRule(source="web", target="*")]
+    ).renamed
+    assert said.renaming.always == ("web",)
 
 
 def test_a_pattern_says_which_services_new_names_brought_in(tmp_path: Path) -> None:
