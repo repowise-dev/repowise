@@ -398,6 +398,13 @@ def _stands_for(name: str, known: list[Mapping[str, Any]]) -> tuple[str, Renamin
     at = next((r for r in named if str(r.get("root", "")).lower() == name), None)
     if at and not holder:
         return str(at["name"]).lower(), None
+    return _moved(name, named, holder)
+
+
+def _moved(
+    name: str, named: list[Mapping[str, Any]], holder: Mapping[str, Any] | None
+) -> tuple[str, Renaming | None]:
+    """What *name* covers when components besides its *holder* had it before."""
     recorded = _with_name(name, "meant_by", named, holder)
     was = recorded or _with_name(name, "former", named, holder)
     # With several and no holder the name covers nothing, and the check says that.
