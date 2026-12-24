@@ -8,17 +8,18 @@
  */
 
 import { useEffect, useMemo, useState, type ElementType, type ReactNode } from "react";
-import type { CrossRepoBlastRadius, ExtractionDiagnostics, SystemEdge, SystemGraph } from "@repowise-dev/types/workspace";
+import type { ExtractionDiagnostics, RunEvidence, SystemGraph } from "@repowise-dev/types/workspace";
 import { ChevronRight } from "lucide-react";
 import { AiPromptButton } from "../../health/ai-prompt-button";
 import { cn } from "../../lib/cn";
+import { FilePath } from "../../shared/file-path";
 import { routeKey, type ContractRef, type LoadLinksBetween } from "./link-evidence";
-import { dataWords, linkWords, providesWords } from "./link-words";
+import { dataWords, impactSentence, linkWords, providesWords, topicGaps } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
 import { buildPartPrompt } from "./part-prompt";
 import { serviceDiagnostics, serviceResolver } from "./system-map-model";
 import { RouteRow } from "./system-map-route-row";
-import { answersFor, type AnswerRow, type PartAnswers, type SystemPart, type SystemView } from "./system-view";
+import { answersFor, questionsFor, type AnswerRow, type LinkFact, type PartAnswers, type SystemPart, type SystemView } from "./system-view";
 import { useEdgeRoutes } from "./use-edge-routes";
 import { useImpact, type Impact, type LoadImpact } from "./use-impact";
 
@@ -76,7 +77,7 @@ export interface SystemAnswersProps extends SystemPageHost {
 export function SystemAnswers(props: SystemAnswersProps) {
   const { part, view, graph, copy, openWith, onOpenWith } = props;
   const answers = useMemo(() => answersFor(view, part.id), [view, part.id]);
-  const impact = useImpact(props.loadImpact, part.id);
+  const impact = useImpact(props.loadImpact, part.service);
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set(openWith ? [openWith] : []));
   useEffect(() => {
     if (openWith) setOpen((prior) => (prior.has(openWith) ? prior : new Set([...prior, openWith])));
@@ -87,27 +88,41 @@ export function SystemAnswers(props: SystemAnswersProps) {
     setOpen(next);
     onOpenWith(next.has(partner) ? partner : null);
   };
+  // Known per service, so only the first program of a service says it.
+  const speaks = part.service !== null && view.byService.get(part.service)?.[0]?.id === part.id;
   const unmatched = useMemo(
-    () => serviceDiagnostics(props.diagnostics ?? graph.diagnostics, part.id, serviceResolver(graph)),
-    [props.diagnostics, graph, part.id],
+    () => serviceDiagnostics(props.diagnostics ?? graph.diagnostics, part.service ?? "", serviceResolver(graph)),
+    [props.diagnostics, graph, part.service],
   );
   const rows = (list: AnswerRow[], words: (row: AnswerRow) => string) =>
     list.map((row) => (
       <LinkRow key={row.link.id} {...props} row={row} caption={words(row)} open={open.has(row.partner)} onToggle={() => toggle(row.partner)} />
     ));
   const links = (r: AnswerRow) => linkWords(r.link, copy);
+  const asks = questionsFor(part.kind);
+  const gaps = topicGaps(part, answers.data, copy);
   const reach = (list: AnswerRow[]) => list.findIndex((r) => r.partner === openWith);
 
   return (
     <div className="flex flex-col gap-4">
       <PartHeader {...props} answers={answers} impact={impact} />
-      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-[1.3fr_1.3fr_1fr_1fr]">
-        <Column title={copy.colCalledBy} empty={copy.calledByNone} copy={copy} reach={reach(answers.calledBy)} rows={rows(answers.calledBy, links)} />
-        <Column title={copy.colCalls} empty={copy.callsNone} copy={copy} reach={reach(answers.calls)} rows={rows(answers.calls, links)}>
-          {unmatched.unmatched > 0 && <p className={NOTE}>{copy.unmatchedCalls(unmatched.unmatched, reasonList(unmatched.unmatchedByReason, copy))}</p>}
-        </Column>
-        <Column title={copy.colData} empty={copy.dataNone} copy={copy} reach={reach(answers.data)} rows={rows(answers.data, (r) => dataWords(r.link, part.id, copy))} />
-        <ImpactColumn impact={impact} view={view} copy={copy} onShow={props.onShow} />
+      <div className={cn("grid grid-cols-1 gap-6 sm:grid-cols-2", props.loadImpact && asks.calls ? "lg:grid-cols-[1.3fr_1.3fr_1fr_1fr]" : "lg:grid-cols-3")}>
+        {asks.calledBy && <Column title={copy.colCalledBy} empty={copy.calledByNone} copy={copy} reach={reach(answers.calledBy)} rows={rows(answers.calledBy, links)} />}
+        {asks.calls && (
+          <Column title={copy.colCalls} empty={copy.callsNone} copy={copy} reach={reach(answers.calls)} rows={rows(answers.calls, links)}>
+            {speaks && unmatched.unmatched > 0 && <p className={NOTE}>{copy.unmatchedCalls(unmatched.unmatched, reasonList(unmatched.unmatchedByReason, copy))}</p>}
+          </Column>
+        )}
+        {asks.data && (
+          <Column title={copy.colData} empty={gaps.length ? "" : copy.dataNone} copy={copy} reach={reach(answers.data)} rows={rows(answers.data, (r) => dataWords(r.link, part.id, copy))}>
+            {gaps.map((gap) => (
+              <p key={gap} className={NOTE}>
+                {gap}
+              </p>
+            ))}
+          </Column>
+        )}
+        {props.loadImpact && <ImpactColumn impact={impact} answers={answers} view={view} copy={copy} onShow={props.onShow} />}
       </div>
     </div>
   );
@@ -115,12 +130,14 @@ export function SystemAnswers(props: SystemAnswersProps) {
 
 function PartHeader(props: SystemAnswersProps & { answers: PartAnswers; impact: Impact }) {
   const { part, view, copy, repoHref, LinkComponent, onClear, answers, impact } = props;
-  const home = repoHref?.(part.repo) ?? null;
+  const home = (part.repo && repoHref?.(part.repo)) || null;
   const A = LinkComponent ?? "a";
   // A repository that is one part already gives its name in the heading.
   const where = part.path ? `${part.repo}/${part.path}` : part.repo !== part.name && part.repo;
-  const facts = [copy.kind(part.kind), where, providesWords(part, copy)];
+  const { run } = part;
+  const facts = [copy.kind(part.kind), where, run?.what, run?.deployed && copy.deployed, run?.noDeployFile && copy.noDeployFile, providesWords(part, copy)];
   const packages = [
+    run && run.libraries.length > 0 && copy.ships(run.libraries.map((l) => l.name).join(", ")),
     answers.importsFrom.length > 0 && copy.importsFrom(nameList(answers.importsFrom, view, copy)),
     answers.importedBy.length > 0 && copy.importedBy(nameList(answers.importedBy, view, copy)),
   ].filter(Boolean);
@@ -144,6 +161,11 @@ function PartHeader(props: SystemAnswersProps & { answers: PartAnswers; impact: 
         </span>
       </div>
       {packages.length > 0 && <p className={NOTE}>{packages.join(" ")}</p>}
+      {run?.evidence[0] && (
+        <p className={NOTE}>
+          {copy.readFrom} <EvidencePath row={run.evidence[0]} />: {run.evidence[0].says}
+        </p>
+      )}
     </header>
   );
 }
@@ -212,8 +234,8 @@ function LinkRow({ row, caption, open, onToggle, ...props }: LinkRowProps) {
       </button>
       {open && (
         <div className="pl-5 pt-1">
-          {row.link.edges.map((edge) => (
-            <EdgeEvidence key={edge.id} edge={edge} {...props} />
+          {row.link.facts.map((fact) => (
+            <Evidence key={fact.id} fact={fact} {...props} />
           ))}
           <button type="button" onClick={() => onShow(row.partner)} className={cn(TEXT_LINK, "pt-1 text-left text-xs font-medium")}>
             {copy.showPart(label)}
@@ -224,7 +246,38 @@ function LinkRow({ row, caption, open, onToggle, ...props }: LinkRowProps) {
   );
 }
 
-function EdgeEvidence({ edge, copy, loadLinksBetween, contractHref, LinkComponent }: SystemPageHost & { edge: SystemEdge; copy: SystemPageCopy }) {
+function EvidencePath({ row }: { row: RunEvidence }) {
+  return <FilePath path={row.repo ? `${row.repo}/${row.file}` : row.file} line={row.line} mode="full" />;
+}
+
+type EvidenceProps = SystemPageHost & { copy: SystemPageCopy };
+
+function Evidence({ fact, ...props }: EvidenceProps & { fact: LinkFact }) {
+  const { evidence } = fact;
+  return "rows" in evidence ? <ReadRows {...evidence} copy={props.copy} /> : <EdgeEvidence edge={evidence} {...props} />;
+}
+
+/** Evidence that came with the link: what a line says, and where. */
+function ReadRows({ rows, total, copy }: { rows: RunEvidence[]; total: number; copy: SystemPageCopy }) {
+  if (!rows.length) return <p className={NOTE}>{copy.evidenceNone}</p>;
+  return (
+    <>
+      <ul className="m-0 list-none p-0">
+        {rows.map((row, i) => (
+          <li key={i} className="flex flex-col gap-0.5 py-2 text-xs text-[var(--color-text-secondary)]">
+            <span className="text-[var(--color-text-primary)] [overflow-wrap:anywhere]">{row.says}</span>
+            <span className="font-mono">
+              <EvidencePath row={row} />
+            </span>
+          </li>
+        ))}
+      </ul>
+      {total > rows.length && <p className={NOTE}>{copy.evidenceMore(rows.length, total)}</p>}
+    </>
+  );
+}
+
+function EdgeEvidence({ edge, copy, loadLinksBetween, contractHref, LinkComponent }: EvidenceProps & { edge: { source: string; target: string; kind: string } }) {
   const routes = useEdgeRoutes(loadLinksBetween, edge, EVIDENCE_ROWS);
   if (routes?.loading) return <p className={NOTE}>{copy.evidenceLoading}</p>;
   if (routes?.error) return <p className={NOTE}>{copy.evidenceFailed}</p>;
@@ -241,29 +294,26 @@ function EdgeEvidence({ edge, copy, loadLinksBetween, contractHref, LinkComponen
   );
 }
 
-function isUndetermined(impact: CrossRepoBlastRadius): boolean {
-  return impact.total_impacted === 0 && (impact.undetermined_targets?.length ?? 0) > 0;
-}
-
-/** What a change can affect. An impact that could not be judged says so instead of counting zero. */
-function impactSentence(impact: Impact, copy: SystemPageCopy): string {
-  if (impact === "loading") return copy.impactLoading;
-  if (impact === "failed") return copy.impactFailed;
-  if (isUndetermined(impact)) return copy.impactUnknown;
-  return impact.total_impacted === 0 ? copy.impactNone : copy.impactCount(impact.total_impacted);
-}
-
-function ImpactColumn({ impact, view, copy, onShow }: { impact: Impact; view: SystemView; copy: SystemPageCopy; onShow: (id: string) => void }) {
-  const said = impactSentence(impact, copy);
+function ImpactColumn({ impact, answers, view, copy, onShow }: { impact: Impact; answers: PartAnswers; view: SystemView; copy: SystemPageCopy; onShow: (id: string) => void }) {
+  const said = impactSentence(impact, answers, copy);
   const listed = typeof impact === "string" ? [] : impact.impacted;
   const total = typeof impact === "string" ? 0 : impact.total_impacted;
-  const rows = listed.map((n) => (
-    <li key={n.id} className="py-2">
-      <button type="button" onClick={() => onShow(n.id)} className={ROW_NAME}>
-        <RowText name={view.byId.get(n.id)?.label ?? n.name} caption={n.distance === 1 ? copy.impactDirect : copy.impactSteps(n.distance)} />
-      </button>
-    </li>
-  ));
+  const rows = listed.map((n) => {
+    // Impact is by service. Several parts can run one, and a library is run by none on its own.
+    const at = view.byId.has(n.id) ? [view.byId.get(n.id)!] : (view.byService.get(n.id) ?? []);
+    const text = <RowText name={at.map((p) => p.label).join(", ") || n.name} caption={n.distance === 1 ? copy.impactDirect : copy.impactSteps(n.distance)} />;
+    return (
+      <li key={n.id} className="py-2">
+        {at.length ? (
+          <button type="button" onClick={() => onShow(at[0]!.id)} className={ROW_NAME}>
+            {text}
+          </button>
+        ) : (
+          text
+        )}
+      </li>
+    );
+  });
   return (
     <Column title={copy.colChange} empty={said} lede={said} copy={copy} rows={rows}>
       {total > rows.length && rows.length > 0 && <p className={NOTE}>{copy.impactListed(rows.length)}</p>}

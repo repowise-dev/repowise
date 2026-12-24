@@ -450,6 +450,15 @@ class TestWrappersReadWithTheirBase:
         )
         assert rows == [(2, "http::GET::/api/v1/orders"), (3, "http::POST::/api/mine")]
 
+    async def test_a_wrapper_that_hands_its_options_on_keeps_its_imported_base(self, tmp_path):
+        rows, _ = await self._calls(
+            tmp_path,
+            "async function apiFetch(path: string, options: RequestInit = {}) {\n"
+            "  const init = buildInit(options);\n  return fetch(`${API}${path}`, init);\n}\n"
+            "apiFetch('/orders');\napiFetch('/orders', { method: 'DELETE' });\n",
+        )
+        assert rows == [(6, "http::GET::/api/v1/orders"), (7, "http::DELETE::/api/v1/orders")]
+
     async def test_a_call_whose_method_is_built_elsewhere_is_counted(self, tmp_path):
         rows, unresolved = await self._calls(
             tmp_path,
