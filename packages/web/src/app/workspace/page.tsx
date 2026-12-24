@@ -178,11 +178,13 @@ export default async function WorkspaceDashboardPage() {
   const indexed = repos.filter(
     (r) => statusOf(r) === "indexed" && !firstIndexRunning.has(r.alias),
   );
+  // Every figure here is about links between repositories, not all that were found.
+  const linksBetween = contracts ? (contracts.links_between_repos ?? contracts.total_links) : null;
   const welcome: WorkspaceWelcomeFacts = {
     name: workspace.workspace_name ?? null,
     repoCount: indexed.length,
     fileCount: totals.files,
-    contractLinks: contracts?.links_between_repos ?? null,
+    contractLinks: linksBetween,
     topCoChange: topPair
       ? { a: topPair.source_repo, b: topPair.target_repo, sessions: topPair.frequency }
       : null,
@@ -220,7 +222,7 @@ export default async function WorkspaceDashboardPage() {
     },
     {
       label: t("ribbon.contractLinks"),
-      value: contracts ? formatNumber(contracts.total_links) : "—",
+      value: linksBetween === null ? "—" : formatNumber(linksBetween),
       // No href: a linked ribbon cell drops its `sub`, and the sentence under
       // the figure is worth more than a second route to the section below,
       // which already carries its own link.
@@ -309,6 +311,7 @@ export default async function WorkspaceDashboardPage() {
             <ConnectionsSection
               t={t}
               contracts={hasContracts ? contracts : null}
+              linksBetween={linksBetween ?? 0}
               pairs={pairs}
               totalPairs={coChanges?.total ?? pairs.length}
               failed={coChangesFailed}
@@ -332,12 +335,14 @@ export default async function WorkspaceDashboardPage() {
 function ConnectionsSection({
   t,
   contracts,
+  linksBetween,
   pairs,
   totalPairs,
   failed,
 }: {
   t: Translator;
-  contracts: { total_contracts: number; total_links: number; by_type: Record<string, number> } | null;
+  contracts: { total_contracts: number; by_type: Record<string, number> } | null;
+  linksBetween: number;
   pairs: WorkspaceCoChangeEntry[];
   totalPairs: number;
   failed: boolean;
@@ -361,7 +366,7 @@ function ConnectionsSection({
           <p className="max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)]">
             {t("contractsDescription", {
               contracts: contracts.total_contracts,
-              links: contracts.total_links,
+              links: linksBetween,
             })}
           </p>
           <ContractTypeCounts byType={contracts.by_type} />
