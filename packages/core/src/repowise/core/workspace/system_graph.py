@@ -961,7 +961,7 @@ async def run_system_graph_build(
     )
 
     diagnostics = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
-    await mark_missing_routes(diagnostics, store, _indexed_repo_paths(ws_config, workspace_root))
+    await mark_missing_routes(diagnostics, store, repo_paths)
     graph = build_system_graph(
         store.contracts,
         store.contract_links,
