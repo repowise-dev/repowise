@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from .analysis.change_risk.features import _git, split_revspec
+from .analysis.git_cli import _git, split_revspec
 from .forges import parse_remote
 
 __all__ = [
@@ -40,6 +40,7 @@ __all__ = [
     "refs_containing",
     "refs_merged_into",
     "resolve",
+    "shallow_status",
     "toplevel",
     "tracked_paths",
     "tracked_paths_at",
@@ -175,9 +176,15 @@ def change_base(repo_path: str, revspec: str) -> str:
     return resolve(repo_path, base)
 
 
+def shallow_status(repo_path: str) -> bool | None:
+    """Git's shallow flag, or ``None`` if it cannot confirm either state."""
+    answer = _read(repo_path, ["rev-parse", "--is-shallow-repository"])
+    return {"true": True, "false": False}.get(answer)
+
+
 def is_shallow(repo_path: str) -> bool:
     """Whether the clone is shallow; ``False`` when git cannot answer."""
-    return _read(repo_path, ["rev-parse", "--is-shallow-repository"]) == "true"
+    return shallow_status(repo_path) is True
 
 
 def current_branch(repo_path: str) -> str | None:

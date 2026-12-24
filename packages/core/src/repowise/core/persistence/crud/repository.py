@@ -14,6 +14,7 @@ import subprocess
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from types import EllipsisType
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -421,6 +422,7 @@ async def update_repo_git_totals(
     *,
     total_commit_count: int | None = None,
     total_merge_commit_count: int | None = None,
+    shallow: bool | None | EllipsisType = ...,
     first_commit_at: datetime | None = None,
     total_contributor_count: int | None = None,
     first_commit_author: str | None = None,
@@ -433,9 +435,10 @@ async def update_repo_git_totals(
 
     The per-commit ``git_commits`` table is bounded to the newest N commits, so
     the stats page must read true project age / commit / contributor counts from
-    these repo-level fields instead of that sample. Each argument is applied
-    only when non-``None`` so a partial capture never blanks a value a previous
-    index stored. No-ops on a missing repo or all-``None`` input.
+    these repo-level fields instead of that sample. Missing totals leave the
+    previous values alone. An explicit ``shallow=None`` means Git could not
+    tell for this capture, so clear any previous warning. Omit the argument
+    to leave it alone during a partial write.
     """
     updates = {
         "total_commit_count": total_commit_count,
@@ -452,7 +455,7 @@ async def update_repo_git_totals(
         # past the other.
         "churn_anchor_sha": churn_anchor_sha,
     }
-    if all(v is None for v in updates.values()):
+    if shallow is ... and all(v is None for v in updates.values()):
         return
     repo = await session.get(Repository, repo_id)
     if repo is None:
@@ -460,6 +463,8 @@ async def update_repo_git_totals(
     for attr, value in updates.items():
         if value is not None:
             setattr(repo, attr, value)
+    if shallow is not ...:
+        repo.shallow = shallow
     # Index persist is the only caller, so this is a sync; it also moves the
     # stamp ``index_stamp`` caches whole-history answers on.
     repo.updated_at = _now_utc()

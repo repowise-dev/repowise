@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.analysis.changed_lines import shallow_roots
 from repowise.core.author_identity import TRAILER_PERSON_RE, accountable_human, clean_git_text
 from repowise.core.changelist import split_changelist
+from repowise.core.git_refs import shallow_status
 
 from ._constants import _CODE_EXTENSIONS
 
@@ -386,6 +387,7 @@ class RepoTotals:
     # anchors. Doubles as this capture's *prior* record — see
     # :func:`capture_repo_totals`.
     churn_anchor_sha: str | None = None
+    shallow: bool | None = None
 
 
 # Lifetime churn walks every commit's shortstat, so unlike the other totals it
@@ -638,6 +640,10 @@ def capture_repo_totals(
     # exactly as before; the anchor is simply not stored for such a capture.
     rev = head_sha or "HEAD"
 
+    # An empty set of cut roots can also mean a failed lookup. Ask Git
+    # explicitly before treating the totals as covering a full history.
+    if repo_path := getattr(repo, "working_dir", None):
+        totals.shallow = shallow_status(str(repo_path))
     with contextlib.suppress(Exception):
         totals.total_commit_count = int(repo.git.rev_list("--count", "--no-merges", rev).strip())
     with contextlib.suppress(Exception):

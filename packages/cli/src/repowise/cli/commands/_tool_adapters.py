@@ -288,15 +288,22 @@ def index_note(payload: dict) -> dict[str, Any]:
     # aggregator, and "the index is not behind" is already what silence says.
     if note.get("index_behind") is False:
         note.pop("index_behind")
+    if meta.get("shallow") is True:
+        note["shallow"] = True
     if meta.get("stale_warning"):
         note["stale_warning"] = meta["stale_warning"]
     return note
 
 
 def print_index_note(payload: dict, fmt: str) -> None:
-    """Say so on the human path when the index is behind or stale."""
+    """Warn about stale files and incomplete Git history independently."""
     meta = payload.get("_meta") or {}
     notices = _notices(fmt)
+    if meta.get("shallow") is True:
+        notices.print(
+            "[yellow]The index used a shallow clone. After fetching more history, run "
+            "'repowise update --no-workspace --index-only --defer-docs --refresh-git'.[/yellow]"
+        )
     if meta.get("stale_warning"):
         notices.print(f"[yellow]{meta['stale_warning']}[/yellow]")
     elif meta.get("index_behind"):

@@ -115,6 +115,7 @@ async def persist_incremental_commits(
         repo_id,
         total_commit_count=totals.total_commit_count,
         total_merge_commit_count=totals.total_merge_commit_count,
+        shallow=totals.shallow,
         first_commit_at=totals.first_commit_at,
         total_contributor_count=totals.total_contributor_count,
         first_commit_author=totals.first_commit_author,

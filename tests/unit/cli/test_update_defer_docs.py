@@ -423,6 +423,45 @@ def test_git_refresh_restores_current_history_without_rendering_docs(
     assert json.loads(normal.stdout.splitlines()[-1])["outcome"] == "noop"
 
 
+def test_unshallow_requires_a_history_refresh_before_clearing_the_warning(tmp_path, monkeypatch):
+    import sqlite3
+
+    from .test_update_e2e import _index_full
+    from .test_update_reconciles_stale_pages import _update
+
+    origin, _ = _repo_at_head(tmp_path)
+    (origin / "foo.py").write_text("def foo():\n    return 2\n")
+    _git(origin, "commit", "-qam", "change")
+    repo = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth=1", origin.as_uri(), str(repo))
+    (repo / ".repowise").mkdir()
+    _index_full(repo)
+    _state_at(repo, _git(repo, "rev-parse", "HEAD"))
+    guard_real_calls(monkeypatch, allow_git=True)
+
+    def totals():
+        with sqlite3.connect(repo / ".repowise" / "wiki.db") as db:
+            return db.execute("SELECT total_commit_count, shallow FROM repositories").fetchone()
+
+    assert totals() == (1, True)
+    _git(repo, "fetch", "--unshallow")
+    assert "Already up to date" in _update(repo)
+    assert totals() == (1, True)
+
+    # A new commit with the same tree uses the other fast path.
+    identity = ("-c", "user.name=Dev", "-c", "user.email=t@t.com")
+    _git(repo, *identity, "commit", "--allow-empty", "-m", "empty")
+    try:
+        assert "No changed files detected" in _update(repo)
+    finally:
+        # The real process releases the update lock at exit.
+        release_update_lock(repo)
+    assert totals() == (1, True)
+    result = _defer(repo, "--refresh-git")
+    assert result.exit_code == 0, result.output + repr(result.exception)
+    assert totals() == (3, False), result.output + result.stderr
+
+
 def test_git_refresh_dry_run_preserves_store_and_state(indexed_repo: Path):
     repo = indexed_repo
     root = repo / ".repowise"
