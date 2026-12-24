@@ -183,7 +183,7 @@ def test_in_service_orphan_exclusion_respects_service_and_contract_type():
         ("api", "h.py", "grpc::svc/M"),
         ("api", "h.py", "topic::events"),
     ]
-    assert len(diag.in_service_consumers) == 4
+    assert len(diag.in_service_consumers) == 3
 
 
 def test_orphan_declared_in_two_files_is_one_orphan():

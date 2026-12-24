@@ -681,13 +681,13 @@ def build_diagnostics(
             )
         )
 
-    unmatched, in_service, in_service_contracts = _unmatched_consumers(
+    unmatched, in_service = _unmatched_consumers(
         consumers, matched_consumers, providers, declared_grpc_names(contracts), scripts
     )
     by_reason: dict[str, int] = defaultdict(int)
     for u in unmatched:
         by_reason[u.reason] += 1
-    orphans = _orphan_providers(providers, matched_providers, in_service_contracts)
+    orphans = _orphan_providers(providers, matched_providers, consumers)
 
     identity = {
         role: SymbolIdentity(
@@ -815,15 +815,14 @@ def _unmatched_consumers(
     providers: list[Contract],
     grpc_names: dict[tuple[str, str], str],
     scripts: SchemaScripts,
-) -> tuple[list[UnmatchedConsumer], list[UnmatchedConsumer], list[Contract]]:
-    """Consumers that formed no link: (unmatched, served in their own service, their contracts)."""
+) -> tuple[list[UnmatchedConsumer], list[UnmatchedConsumer]]:
+    """Consumers that formed no link: (unmatched, served in their own service)."""
     # On the ids matching reads, or a service of another repo would count as its server.
     by_id: dict[str, list[Contract]] = defaultdict(list)
     for p in providers:
         by_id[match_id(p, grpc_names)].append(p)
     unmatched: list[UnmatchedConsumer] = []
     in_service: list[UnmatchedConsumer] = []
-    in_service_contracts: list[Contract] = []
     for c in consumers:
         key = _contract_key(c.repo, c.file_path, c.contract_id)
         # A binding is wiring its queue's consumers are matched through, not a call.
@@ -837,18 +836,14 @@ def _unmatched_consumers(
             contract_type=c.contract_type,
             reason=reason,
         )
-        if reason == UnmatchedReason.INTERNAL_ONLY:
-            in_service.append(row)
-            in_service_contracts.append(c)
-        else:
-            unmatched.append(row)
-    return unmatched, in_service, in_service_contracts
+        (in_service if reason == UnmatchedReason.INTERNAL_ONLY else unmatched).append(row)
+    return unmatched, in_service
 
 
 def _orphan_providers(
     providers: list[Contract],
     matched_providers: set[tuple[str, str, str]],
-    in_service: list[Contract] | tuple[Contract, ...] = (),
+    consumers: list[Contract] | tuple[Contract, ...] = (),
 ) -> list[OrphanProvider]:
     """Providers no consumer reaches, one row per repo, service and id.
 
@@ -859,7 +854,7 @@ def _orphan_providers(
     """
     in_service_tables = {
         (c.repo, c.service, normalize_contract_id(c.contract_id))
-        for c in in_service
+        for c in consumers
         if c.contract_type == "data"
     }
     groups: dict[tuple[str, str | None, str], list[Contract]] = {}
