@@ -395,7 +395,13 @@ class PRBlastRadiusAnalyzer:
         structural_impact_score = self._compute_overall_risk(direct_risks, transitive_affected)
         from repowise.core.code_origin import path_origin
 
-        result = {
+        extras = (
+            await self._screen_extras(all_affected_paths, changed_files, test_impact)
+            if with_graph
+            else {}
+        )
+        is_test = {s["path"]: s["is_test"] for s in extras.get("affected_signals", [])}
+        return {
             "direct_risks": direct_risks,
             "transitive_affected": transitive_affected,
             "cochange_warnings": cochange_warnings,
@@ -405,12 +411,13 @@ class PRBlastRadiusAnalyzer:
             # Non-test dependents floor the band, as MCP's ``may_break`` total does.
             **structural_impact_contract(
                 structural_impact_score,
-                dependents=sum(path_origin(e["path"]) != "test" for e in transitive_affected),
+                dependents=sum(
+                    not is_test.get(e["path"], path_origin(e["path"]) == "test")
+                    for e in transitive_affected
+                ),
             ),
+            **extras,
         }
-        if with_graph:
-            result.update(await self._screen_extras(all_affected_paths, changed_files, test_impact))
-        return result
 
     async def _screen_extras(
         self, affected: list[str], changed_files: list[str], test_impact: dict
