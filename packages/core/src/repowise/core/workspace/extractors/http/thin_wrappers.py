@@ -600,9 +600,14 @@ def _assumed_for(
     names, verb = assumed.group("params").split(","), assumed.group("verb") or ""
     passed = [arg for param, arg in zip(wrapper.params, args, strict=False) if param in names]
     read = [_method(arg, scope, strings, local) for arg in passed]
-    given = next((m for m in read if m and (verb or "${" not in m)), None)
-    if given is not None:
-        return _overridden("" if verb == "GET" else verb, given)
+    if written := next((m for m in read if m and "${" not in m), None):
+        return written
+    if holes := [m for m in read if m and verb]:
+        # The enclosing function's own options, for its callers to say: any of several.
+        own = [_METHOD_HOLE_RE.fullmatch(m) for m in holes]
+        if all(m is not None and m.group("whole") for m in own):
+            return f"?{','.join(m.group('param') for m in own if m)}{assumed.group('how')}{verb}"
+        return holes[0] if len(holes) == 1 else None
     # `{ init: { method: 'POST' } }` may still reach the request
     settled = None not in read and not any(METHOD_ENTRY_RE.search(arg) for arg in passed)
     return verb or None if settled or assumed.group("how") == "||" else None
@@ -809,7 +814,7 @@ def _derive_wrappers(ctx: ScanContext, file: _File) -> None:
             return
 
 
-_OPTIONS_NAME_RE = re.compile(r"(?:\w*(?:options|init|config)|opts|params|o)$", re.IGNORECASE)
+_OPTIONS_NAME_RE = re.compile(r"(?:[\w$]*(?:options|init|config)|opts|params|o)$", re.IGNORECASE)
 METHOD_ENTRY_RE = re.compile(
     r"""\bmethod['"]?\s*:\s*['"`](?:get|post|put|patch|delete|head)\b""", re.IGNORECASE
 )
@@ -1221,6 +1226,8 @@ def _read_call(
     if method is None:
         out.unread.add(offset)
         return
+    if (assumed := _ASSUMED_RE.fullmatch(method)) is not None:
+        method = assumed.group("verb") or ""  # what the enclosing function's callers may change
     hole = _METHOD_HOLE_RE.fullmatch(method)
     if (hole and not (hole.group("whole") or hole.group("default"))) or (
         _is_callers_path((method, url, _scope_lead(lead, scope)))
