@@ -75,6 +75,7 @@ class IncrementalPersist(PersistRun):
     fts_cleanup_ids: set[str] = field(default_factory=set)
     vector_cleanup_ids: set[str] = field(default_factory=set)
     new_doc_pages: list[Any] = field(default_factory=list)
+    health_written: bool = False
     # Set when the cleanup steps opened the store for deletes alone.
     vector_store_delete_only: bool = False
     # Refusals from the deleted-file prune: the prune ran and stopped rather
@@ -282,7 +283,7 @@ async def capture_commits(ctx: IncrementalPersist) -> None:
 
 
 async def persist_dead_code(ctx: IncrementalPersist) -> None:
-    from repowise.core.persistence.crud import refresh_ran_findings, replace_dead_code_findings
+    from repowise.core.persistence.crud import replace_dead_code_findings
 
     # The report is repo-wide, and dead code is a cross-file property, so a
     # change-scoped write would drop every verdict the change flipped outside
@@ -295,9 +296,6 @@ async def persist_dead_code(ctx: IncrementalPersist) -> None:
             ctx.dead_code_report.findings,
             scope=ctx.dead_code_report.authoritative_paths,
         )
-        if ctx.partial_health_report is None:
-            # The health step checks them against fresh run evidence; without it, the stored one.
-            await refresh_ran_findings(ctx.session, ctx.repo_id)
 
 
 async def record_dead_code_failed(ctx: IncrementalPersist) -> None:
@@ -340,6 +338,15 @@ async def persist_health(ctx: IncrementalPersist) -> None:
             ctx.repo_path,
             timings=ctx.timings,
         )
+    ctx.health_written = True
+
+
+async def check_run_evidence(ctx: IncrementalPersist) -> None:
+    # The health step does this against the evidence it refreshes. Without it the
+    # stored evidence decides: code seen running must not read as safe to delete.
+    from repowise.core.persistence.crud import refresh_ran_findings
+
+    await refresh_ran_findings(ctx.session, ctx.repo_id)
 
 
 async def persist_symbols(ctx: IncrementalPersist) -> None:
@@ -523,9 +530,9 @@ def _left_index(ctx: IncrementalPersist) -> set[str]:
 
 
 async def prune_deleted(ctx: IncrementalPersist) -> None:
-    # Last in the session on purpose: everything above upserts, and the git
-    # step indexes the changed *paths*, deleted ones included, so the prune
-    # has to have the final say on what the store claims.
+    # After every step that upserts rows by path on purpose: the git step
+    # indexes the changed *paths*, deleted ones included, so the prune has to
+    # have the final say on what the store claims.
     await prune_deleted_files(
         ctx.session,
         ctx.repo_id,
@@ -687,6 +694,11 @@ INDEX_STEPS: tuple[Step, ...] = (
         persist_health,
         when=lambda ctx: ctx.partial_health_report is not None,
         range_scoped=True,
+    ),
+    Step(
+        "Dead-code run evidence",
+        check_run_evidence,
+        when=lambda ctx: ctx.dead_code_report is not None and not ctx.health_written,
     ),
     Step("Symbol persist", persist_symbols, range_scoped=True),
     Step("Security persist", persist_security, range_scoped=True),
@@ -1111,11 +1123,12 @@ async def _write(ctx: IncrementalPersist) -> None:
         from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
 
         cleanup_debt = load_cleanup_debt(Path(ctx.repo_path))
-        ctx.fts_cleanup_ids = (
+        # Added to the replaced document sections the section step already named.
+        ctx.fts_cleanup_ids |= (
             set(ctx.tombstoned_page_ids) | set(ctx.swept_page_ids) | cleanup_debt["fts"]
         )
         # Decision records the scope purge deleted leave the store with them.
-        ctx.vector_cleanup_ids = (
+        ctx.vector_cleanup_ids |= (
             set(ctx.tombstoned_page_ids)
             | set(ctx.deselected_page_ids)
             | cleanup_debt["vectors"]

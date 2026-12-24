@@ -433,11 +433,11 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
             timings.stop("persist.commit")
 
         debt = load_cleanup_debt(Path(ctx.repo_path))
-        ctx.fts_cleanup_ids = set(ctx.tombstoned_page_ids) | set(ctx.swept_page_ids) | debt["fts"]
+        ctx.fts_cleanup_ids |= set(ctx.tombstoned_page_ids) | set(ctx.swept_page_ids) | debt["fts"]
         # The union closes the mark_tombstone_pages path: the scope steps
         # already drop their ids, but a deleted file's embedding did not.
         # Decision records the purges and folds deleted leave the same way.
-        ctx.vector_cleanup_ids = (
+        ctx.vector_cleanup_ids |= (
             set(ctx.tombstoned_page_ids) | debt["vectors"] | deleted_decisions
         )
         await run_steps(ctx, FULL_UPDATE_CLEANUP)

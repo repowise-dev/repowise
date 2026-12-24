@@ -437,3 +437,27 @@ async def test_shared_steps_receive_the_same_inputs_from_both_persisters(repo, m
     assert [a[2] for a, _k in _calls(core, "purge_proposed_decisions_by_source")] == [
         "code_comment"
     ]
+
+
+async def test_new_dead_code_is_checked_when_health_could_not(repo, monkeypatch):
+    rec = StepRecorder(monkeypatch, fail=frozenset({"persist_partial_health"}))
+    _install(rec)
+
+    await _persist_full(repo, rec, _Inputs(), [])
+
+    order = rec.order
+    assert order.index("persist_partial_health") + 1 == order.index("refresh_ran_findings")
+
+
+async def test_replaced_document_sections_leave_both_search_stores(repo, monkeypatch):
+    import repowise.core.ingestion.document_sections as document_sections
+
+    rec = StepRecorder(monkeypatch)
+    _install(rec)
+    replaced = "document_section:docs/old.md"
+    rec.patch(document_sections, "sync_document_sections_sql", ret=([], [replaced]))
+
+    await _persist_full(repo, rec, _Inputs(), [])
+
+    assert replaced in rec.args_of("fts.delete_many")[-1][0][0]
+    assert replaced in rec.args_of("vectors.delete_many")[-1][0][0]
