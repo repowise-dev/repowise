@@ -108,17 +108,18 @@ class _Member:
 
 
 #: When each member whose index is there but cannot be read was first found so.
-_UNREAD: dict[Path, float] = {}
+#: By window kind too: one bad row is in the way of only the windows that hold it.
+_UNREAD: dict[tuple[str, Path], float] = {}
 
 
-async def _or_none(alias: str, root: Path, read: Awaitable[T]) -> T | None:
+async def _or_none(alias: str, root: Path, kind: str, read: Awaitable[T]) -> T | None:
     """*read*, or ``None`` when *alias*'s index could not be read as it stands:
     locked, damaged, of an older schema, or holding a value that does not parse.
     Any error is that member's own, never the workspace's."""
     try:
         return await read
     except Exception as exc:
-        log = logger.debug if root in _UNREAD else logger.warning
+        log = logger.debug if (kind, root) in _UNREAD else logger.warning
         log("workspace_briefing_member_unread", repo=alias, error=f"{type(exc).__name__}: {exc}")
         return None
 
@@ -226,7 +227,7 @@ async def _read(root: Path, roots: Mapping[str, Path], req: Request) -> Workspac
     (links, linked), opened = await asyncio.gather(
         asyncio.to_thread(_artifacts, root, roots),
         asyncio.gather(
-            *(_or_none(a, p, _open(a, p, req, seen.get(a))) for a, p in indexed.items())
+            *(_or_none(a, p, req.window, _open(a, p, req, seen.get(a))) for a, p in indexed.items())
         ),
     )
     members = [m for m in opened if m]
@@ -234,7 +235,12 @@ async def _read(root: Path, roots: Mapping[str, Path], req: Request) -> Workspac
         _from_common_start(members, req)
         read = await asyncio.gather(
             *(
-                _or_none(m.alias, roots[m.alias], _changes(m, linked.get(m.alias, set())))
+                _or_none(
+                    m.alias,
+                    roots[m.alias],
+                    req.window,
+                    _changes(m, linked.get(m.alias, set())),
+                )
                 for m in members
             )
         )
@@ -271,7 +277,7 @@ async def _built(root: Path, roots: Mapping[str, Path], req: Request) -> Workspa
     if hit is None or hit[0] != stamp:
         # Stamped before the read: a write that lands during it is read next time.
         hit = (stamp, await _read(root, roots, req))
-        if _note_unread(roots, hit[1].facts["unread"]):
+        if _note_unread(roots, req.window, hit[1].facts["unread"]):
             return hit[1]  # a lock may pass without moving the stamp: read again next time
     _BUILT[(root, req)] = hit
     while len(_BUILT) > BUILT:
@@ -279,23 +285,24 @@ async def _built(root: Path, roots: Mapping[str, Path], req: Request) -> Workspa
     return hit[1]
 
 
-def _note_unread(roots: Mapping[str, Path], unread: Sequence[str]) -> bool:
+def _note_unread(roots: Mapping[str, Path], kind: str, unread: Sequence[str]) -> bool:
     """Record which indexed members could not be read; whether there are any."""
     failed = {path for alias, path in _indexed(roots).items() if alias in unread}
     for path in roots.values():
         if path in failed:
-            _UNREAD.setdefault(path, time.monotonic())
+            _UNREAD.setdefault((kind, path), time.monotonic())
         else:
-            _UNREAD.pop(path, None)
+            _UNREAD.pop((kind, path), None)
     return bool(failed)
 
 
-def _may_come_back(roots: Mapping[str, Path]) -> bool:
+def _may_come_back(roots: Mapping[str, Path], kind: str) -> bool:
     """Whether a member became unreadable within :data:`RETRY_SECONDS`. Text
     written now would leave it out, and be paid for again once it reads; after
     that it is taken as gone, so one damaged index does not hold the text for ever."""
     now = time.monotonic()
-    return any(now - _UNREAD.get(path, -RETRY_SECONDS) < RETRY_SECONDS for path in roots.values())
+    found = (_UNREAD.get((kind, path)) for path in roots.values())
+    return any(at is not None and now - at < RETRY_SECONDS for at in found)
 
 
 # -- the kept text ------------------------------------------------------------------
@@ -427,7 +434,7 @@ async def _ask(
         await engine.dispose()
 
 
-def _held(root: Path, roots: Mapping[str, Path]) -> bool:
+def _held(root: Path, roots: Mapping[str, Path], kind: str) -> bool:
     """Whether what the text is about may be moving: a member or the workspace is
     being updated, or a member's index may yet be read again."""
     from repowise.core.update_lock import read_workspace_update_lock
@@ -435,7 +442,7 @@ def _held(root: Path, roots: Mapping[str, Path]) -> bool:
     return (
         read_workspace_update_lock(root) is not None
         or _any(prose_held, roots)
-        or _may_come_back(roots)
+        or _may_come_back(roots, kind)
     )
 
 
@@ -488,7 +495,7 @@ async def _complete(
     entry = ws_config.get_primary()
     if entry is None or not await asyncio.to_thread(prose_wanted, roots[entry.alias]):
         return kept, "off"
-    if await asyncio.to_thread(_held, root, roots):
+    if await asyncio.to_thread(_held, root, roots, built.facts["window"]["kind"]):
         return kept, "writing"
     if entry.alias in built.facts["unread"]:  # nowhere to record the spend
         return kept, "off"
