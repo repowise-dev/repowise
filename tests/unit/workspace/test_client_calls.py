@@ -345,9 +345,12 @@ class TestOptionsMethod:
             ("{ method: 'PATCH' as unknown as Method }", "PATCH"),
             ("{ method: 'POST' } satisfies RequestInit", "POST"),
             ("{ ...opts, method: 'PUT' }", "PUT"),
-            # A body passed as the second argument, with a field of its own.
-            ("{ method: 'card', amount: 10 }", None),
-            ("{ method }", None),
+            ("{ headers }", None),
+            ("{ body: { method } }", None),
+            # A method that is there and not read is not the GET of a call without one.
+            ("{ method: 'card', amount: 10 }", ""),
+            ("{ method }", ""),
+            ("{ method: verb ?? 'POST' }", ""),
         ],
     )
     def test_the_options_method_reads_through_casts_and_spreads(self, options, method):
@@ -355,6 +358,18 @@ class TestOptionsMethod:
 
         (row,) = fetch_calls(f"fetch('/api/a', {options});")
         assert row.method == method
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "fetch('/api/a', { method: id ? 'PUT' : 'POST' });",
+            "const method = id ? 'PUT' : 'POST';\nfetch('/api/a', { method });",
+        ],
+    )
+    def test_a_choice_of_two_methods_is_two_calls(self, source):
+        from repowise.core.workspace.extractors.http.js_clients import fetch_calls
+
+        assert [r.method for r in fetch_calls(source)] == ["PUT", "POST"]
 
     def test_one_url_fetched_twice_gives_a_row_per_call(self):
         from repowise.core.workspace.extractors.http.js_clients import fetch_calls

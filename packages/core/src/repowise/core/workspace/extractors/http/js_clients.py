@@ -25,18 +25,24 @@ from ..langs import JS_EXTENSION_RE, JS_TS
 from ..strings import (
     ENV_READ_RE,
     JS_SYNTAX,
+    Arg,
     call_arguments,
     inline_names,
+    js_local_value,
     literal_span,
     match_paren,
+    select_argument,
+    split_top_level,
     string_constants,
 )
 from .angular import environment_mounts
 from .client_calls import (
+    TS_CAST_RE,
     ClientCallMatch,
     consumer_contracts,
     is_rooted_url,
     join_base,
+    method_from_argument,
     method_from_options,
 )
 from .commonjs import exports_mounts
@@ -243,15 +249,41 @@ def _enclosing_paren(content: str, before: int) -> int:
 
 
 def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
-    """``fetch(url)`` and ``fetch(url, { method })``; no method option is a GET."""
+    """``fetch(url)`` and ``fetch(url, { method })``; no method option is a GET.
+
+    A choice of two verbs is two calls, and a method the file does not settle
+    gives ``""``, which is not a GET.
+    """
     for m in _FETCH_RE.finditer(content):
-        yield ClientCallMatch(
-            client="fetch",
-            url=literal_span(content, m, 1),
-            offset=m.start(),
-            callee="fetch",
-            method=_options_method(content, content.index("(", m.start())),
-        )
+        for method in _fetch_methods(content, m.start()):
+            yield ClientCallMatch(
+                client="fetch",
+                url=literal_span(content, m, 1),
+                offset=m.start(),
+                callee="fetch",
+                method=method,
+            )
+
+
+_TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
+
+
+def _fetch_methods(content: str, start: int) -> list[str | None]:
+    """The verbs the options of the ``fetch`` at *start* name, ``[None]`` when they name none."""
+    args = call_arguments(content, content.index("(", start))
+    options = [TS_CAST_RE.sub("", a) for a in args[1:2]]
+    value = next(iter(select_argument(options, Arg(keys=("method",)))), None)
+    if value is None:
+        entries = split_top_level(options[0].strip()[1:-1], ",") if options else []
+        if "method" not in (e.strip() for e in entries):
+            return [None]
+        value = "method"  # the shorthand entry
+    value = TS_CAST_RE.sub("", value).strip()
+    if value.isidentifier():
+        value = js_local_value(content, value, start) or value
+    both = _TWO_WAY_RE.fullmatch(value)
+    verbs = [method_from_argument(v) for v in (both.groups() if both else (value,))]
+    return [*dict.fromkeys(verbs)] if all(verbs) else [""]
 
 
 def _options_method(content: str, paren: int) -> str | None:
@@ -694,6 +726,10 @@ class JsClientsDialect:
             if m.offset not in thin.answered
             and _callee(content, m.offset, m.offset + 5) not in clients
         ]
+        for m in fetches:
+            if m.method == "":
+                ctx.note_unresolved(m.offset)
+        fetches = [m for m in fetches if m.method != ""]
         wrapped = [m for m in wrapper_calls(content, clients) if m.offset not in thin.answered]
         matches = factory_bases(
             ctx,

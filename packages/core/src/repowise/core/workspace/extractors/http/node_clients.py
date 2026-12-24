@@ -60,9 +60,9 @@ from .dialect import build_consumer_contract, js_first_parameter_scope
 from .thin_wrappers import (
     _import_keys,
     _imported_constant,
-    imported_constants,
     _imported_module,
     _module_path,
+    imported_constants,
 )
 from .url_builders import settle_url_builders
 from .wrappers import GENERIC_ARGS
