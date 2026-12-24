@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -27,6 +27,7 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices, servic
 from repowise.core.code_origin import UNMAINTAINED_ORIGINS
 from repowise.core.entry_candidacy import GLUE_STEMS, has_python_main_guard
 from repowise.core.git_refs import project_name
+from repowise.core.ingestion.framework_facts import ANGULAR
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.models import TS_JS_LANGUAGES
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
@@ -72,16 +73,17 @@ def collect_entries(
     repo_root: Path | str | None,
     services: RepoServices = NO_SERVICES,
     origins: Mapping[str, str] = MappingProxyType({}),
+    programs: list[Entry] | None = None,
 ) -> EntryList:
     """Every known entry of the repository. *files* are its ``FileInfo``, *origins*
-    their ``code_origin``: what is generated or vendored has no entry of ours."""
+    their ``code_origin``: what is generated or vendored has no entry of ours.
+    *programs* are its programs when they are known already."""
 
     def ours(path: str) -> bool:
         return origins.get(path) not in UNMAINTAINED_ORIGINS
 
-    # Left out before the names are given: the program they tell apart may be ours.
-    own = [f for f in files if not f.is_entry_point or ours(f.path)]
-    programs = list(_programs(graph, own, read, repo_root, services))
+    if programs is None:
+        programs = _our_programs(graph, files, read, repo_root, services, origins)
     started = {e.node for e in programs}
     named = {e.file for e in programs if e.source != e.file}
     program = program_name(repo_root, graph)
@@ -143,6 +145,21 @@ def _excluded(graph: Any, path: str) -> bool:
 # -- programs ------------------------------------------------------------------
 
 
+def _our_programs(
+    graph: Any,
+    files: Iterable[Any],
+    read: LineReader,
+    repo_root: Path | str | None,
+    services: RepoServices,
+    origins: Mapping[str, str],
+) -> list[Entry]:
+    # Left out before the names are given: the program they tell apart may be ours.
+    own = [
+        f for f in files if not f.is_entry_point or origins.get(f.path) not in UNMAINTAINED_ORIGINS
+    ]
+    return list(_programs(graph, own, read, repo_root, services))
+
+
 def _programs(
     graph: Any,
     files: list[Any],
@@ -202,7 +219,8 @@ def _manifest_folders(services: RepoServices) -> list[str]:
 
 def _starts_a_program(graph: Any, info: Any, read: LineReader) -> bool:
     """A code file ingestion flagged as a start, and not a library's front or a
-    file a web framework loads (its server is the program, not the file)."""
+    file a web framework loads (its server is the program, not the file). What the
+    Angular build is pointed at is the browser application's own ``main``."""
     node = graph.nodes.get(info.path, {}) if info.path in graph else {}
     if not (info.is_entry_point and node.get("is_entry_point")) or _excluded(graph, info.path):
         return False
@@ -214,7 +232,8 @@ def _starts_a_program(graph: Any, info: Any, read: LineReader) -> bool:
     ):
         return False
     return info.language not in _MODULE_LANGUAGES or not any(
-        source.startswith("framework:") for source in graph.predecessors(info.path)
+        source.startswith("framework:") and source != ANGULAR.anchor
+        for source in graph.predecessors(info.path)
     )
 
 
@@ -226,6 +245,8 @@ def _is_run_index(info: Any, read: LineReader) -> bool:
     if info.language not in TS_JS_LANGUAGES:
         return False
     lines = read(info.path)
+    if not any(map(str.strip, lines)):  # empty, or no longer there
+        return False
     return any(map(_JS_RUNS.match, lines)) or not any(map(_JS_EXPORT.match, lines))
 
 
@@ -438,21 +459,44 @@ def entries_of_build(
     graph_builder: Any, parsed_files: Collection[Any], routes: Iterable[Route]
 ) -> EntryList:
     """:func:`collect_entries` over a built index and *routes*, once per graph and routes."""
-    if not getattr(graph_builder, "_built", False):
-        return _collect(graph_builder, parsed_files, routes)
-    graph = graph_builder.graph()
-    key = (id(graph), len(graph), graph.number_of_edges(), id(routes), len(parsed_files))
-    cached = graph_builder._entry_list_cache
-    if cached is None or cached[0] != key:
+
+    def collect() -> tuple[Any, EntryList]:
+        inputs = _inputs(graph_builder, parsed_files)
+        programs = _programs_of_build(graph_builder, parsed_files)
         # The routes ride along so the id in the key stays unique while cached.
-        cached = (key, routes, _collect(graph_builder, parsed_files, routes))
-        graph_builder._entry_list_cache = cached
-    return cached[2]
+        return routes, collect_entries(routes=routes, programs=programs, **inputs)
+
+    return _once(graph_builder, "list", (id(routes), len(parsed_files)), collect)[1]
 
 
-def _collect(
-    graph_builder: Any, parsed_files: Collection[Any], routes: Iterable[Route]
-) -> EntryList:
+def program_files(graph_builder: Any, parsed_files: Collection[Any]) -> list[str]:
+    """The files of the programs of a built index. Asks for no routes, so it
+    answers before they are read."""
+    programs = _programs_of_build(graph_builder, parsed_files)
+    return list(dict.fromkeys(file_of_symbol(entry.node) for entry in programs))
+
+
+def _programs_of_build(graph_builder: Any, parsed_files: Collection[Any]) -> list[Entry]:
+    def collect() -> list[Entry]:
+        return _our_programs(**_inputs(graph_builder, parsed_files))
+
+    return _once(graph_builder, "programs", (len(parsed_files),), collect)
+
+
+def _once(graph_builder: Any, what: str, extra: tuple[int, ...], make: Callable[[], Any]) -> Any:
+    """What *make* gives, kept on the builder while its graph stays as it is."""
+    if not getattr(graph_builder, "_built", False):
+        return make()
+    graph = graph_builder.graph()
+    key = (id(graph), len(graph), graph.number_of_edges(), *extra)
+    cached = graph_builder._entry_cache.get(what)
+    if cached is None or cached[0] != key:
+        cached = graph_builder._entry_cache[what] = (key, make())
+    return cached[1]
+
+
+def _inputs(graph_builder: Any, parsed_files: Collection[Any]) -> dict[str, Any]:
+    """What a built index gives :func:`collect_entries`, its routes aside."""
     from repowise.core.run_origins import origins_of_build
 
     # The builder's own win: framework rules mark entry points on them.
@@ -464,16 +508,14 @@ def _collect(
     if (restore := getattr(graph_builder, "restore_parse_only_attrs", None)) is not None:
         restore(parsed.values())
     root = getattr(graph_builder, "_repo_path", None)
-    graph = graph_builder.graph()
-    return collect_entries(
-        graph,
-        files=[p.file_info for p in parsed.values()],
-        routes=routes,
-        read=line_reader(root, getattr(graph_builder, "_source_map", None)),
-        repo_root=root,
-        services=services_of_build(graph_builder),
-        origins=origins_of_build(graph_builder, parsed.values()),
-    )
+    return {
+        "graph": graph_builder.graph(),
+        "files": [p.file_info for p in parsed.values()],
+        "read": line_reader(root, getattr(graph_builder, "_source_map", None)),
+        "repo_root": root,
+        "services": services_of_build(graph_builder),
+        "origins": origins_of_build(graph_builder, parsed.values()),
+    }
 
 
 def entries_of_run(graph_builder: Any, parsed_files: Collection[Any]) -> EntryList | None:

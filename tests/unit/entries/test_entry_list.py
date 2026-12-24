@@ -139,6 +139,25 @@ def test_a_server_its_worker_imports_is_a_program(tmp_path: Path) -> None:
     assert ("program", "app/main.py") in {(k, n) for (k, _), n in listed.items()}
 
 
+def test_the_main_an_angular_build_starts_from_is_a_program(tmp_path: Path) -> None:
+    """The build's anchor on it does not make it a page a web framework loads."""
+    boot = "import { bootstrapApplication } from '@angular/platform-browser';\n"
+    files = {
+        "ui/package.json": '{"name": "ui", "dependencies": {"@angular/core": "20"}}',
+        "ui/src/main.ts": boot + "bootstrapApplication(App);\n",
+        "site/package.json": '{"name": "site", "dependencies": {"next": "15"}}',
+        "site/src/server.ts": "console.log(1);\n",
+    }
+    builder, parsed = _build(tmp_path, files)
+    builder.add_framework_edges([])
+    graph = builder.graph()
+    assert graph.has_edge("framework:angular", "ui/src/main.ts")
+    graph.add_node("framework:nextjs", language="external")
+    graph.add_edge("framework:nextjs", "site/src/server.ts", edge_type="framework")
+    listed = entries_of_run(builder, parsed).entries
+    assert [e.file for e in listed if e.kind == "program"] == ["ui/src/main.ts"]
+
+
 def test_a_command_a_manifest_names_counts_in_a_scripts_folder(tmp_path: Path) -> None:
     files = {"scripts/__init__.py": "", "scripts/release.py": CLI}
     assert _listed(tmp_path / "a", files) == {}
