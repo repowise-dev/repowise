@@ -8,7 +8,7 @@ edge carries the strategy that produced it and the confidence that strategy
 earns, so an agent or a reviewer can tell a fact from a guess.
 
 <p>
-  <img src="https://img.shields.io/badge/18-edge_types-3178C6?style=flat-square&labelColor=0A0A0A" alt="18 edge types" />
+  <img src="https://img.shields.io/badge/19-edge_types-3178C6?style=flat-square&labelColor=0A0A0A" alt="19 edge types" />
   <img src="https://img.shields.io/badge/37-resolution_origins-059669?style=flat-square&labelColor=0A0A0A" alt="37 resolution origins" />
   <img src="https://img.shields.io/badge/31-full--AST_languages-F59520?style=flat-square&labelColor=0A0A0A" alt="31 full-AST languages" />
   <img src="https://img.shields.io/badge/0-LLM_calls-1E293B?style=flat-square&labelColor=0A0A0A" alt="zero LLM calls" />
@@ -133,7 +133,7 @@ origins, and every edge names which one it used.
 
 ### Edge types
 
-The graph has 18 edge types, each one a distinct claim. These seven matter most
+The graph has 19 edge types, each one a distinct claim. These eight matter most
 when you read an answer:
 
 | Edge | Claims | Does not claim |
@@ -142,6 +142,7 @@ when you read an answer:
 | `references` | Something holds a handle to this function: a dispatch-table entry, a callback field, a registration macro | That it is ever invoked. Enough to make deleting it unsafe, not enough to call it a call |
 | `dispatches_to` | A base method points at an implementation that could answer for it | A proven override. No signature is compared |
 | `framework_binds` | A framework wires these two symbols together: a pytest fixture, a Spring injection | A call. Nothing here is source a parser could have seen |
+| `starts_job` | This function queues that Celery task, with `delay` or `apply_async` | That the task runs inside the caller. A worker runs it, so execution flows stop at the send |
 | `type_use` | A type is referenced in a constructor, method, delegate or record parameter | An import. Weighted below one |
 | `co_changes` | These files keep changing in the same commit | Any code dependency at all |
 | `documents` | A Markdown document links to this file (confidence 1.0) or names its path in backticks (0.8) | That the document depends on it, or that it is used. Graph metrics, dead-code reachability, health dependents and dependency paths ignore it |
