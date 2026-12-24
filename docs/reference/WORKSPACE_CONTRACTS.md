@@ -70,7 +70,7 @@ A table has the id `data::<table>` and shows as a `db` edge in the [system graph
 
 - A service that only models a table (an ORM class, no migration) links to the one service whose migration or DDL defines it.
 - Two services that each migrate a table of one name are read as separate databases and not linked.
-- A repo that creates a table reads its own. Its queries and models of that table link to no other repo that declares it.
+- A repo that creates a table reads its own. Its queries and models of that table link to no other repo that declares it. When a repo creates more than half of the tables one of its services models, that service is taken to have its own database, so this holds for every table it declares, also one whose migration was not read. If the service does share another repo's database, add a manual link.
 - A table on an embedded database (SQLite) links only within its own repo.
 
 If two repos share one database and both create the table, or one keeps a copy of the other's schema, add a [manual link](../scale/WORKSPACES.md#manual-links).
