@@ -59,37 +59,42 @@ class SqlAlchemyDjangoDialect:
     _SCHEMA_KWARG_RE = re.compile(r"schema\s*=\s*['\"](\w+)['\"]")
 
     @staticmethod
-    def _declared_tables(content: str) -> list[_Found]:
+    def _is_call(node: ast.AST, name: str) -> bool:
+        match node:
+            case ast.Call(func=ast.Name(id=target) | ast.Attribute(attr=target)):
+                return target == name
+            case _:
+                return False
+
+    @staticmethod
+    def _literal_name(node: ast.expr) -> str | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        return None
+
+    def _table_name(self, call: ast.Call) -> str | None:
         """Only direct Column arguments establish ownership of a Table."""
+        if not call.args or not any(self._is_call(arg, "Column") for arg in call.args[1:]):
+            return None
+        table = self._literal_name(call.args[0])
+        if table is None:
+            return None
+        for keyword in call.keywords:
+            if keyword.arg == "schema":
+                schema = self._literal_name(keyword.value)
+                return normalize_table_name(f"{schema}.{table}") if schema is not None else None
+        return normalize_table_name(table)
+
+    def _declared_tables(self, content: str) -> list[_Found]:
         try:
             tree = ast.parse(content)
         except (SyntaxError, ValueError, RecursionError):
             return []
 
-        def is_call(node: ast.expr, name: str) -> bool:
-            return isinstance(node, ast.Call) and (
-                (isinstance(node.func, ast.Name) and node.func.id == name)
-                or (isinstance(node.func, ast.Attribute) and node.func.attr == name)
-            )
-
         found: list[_Found] = []
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not is_call(node, "Table") or not node.args:
-                continue
-            name = node.args[0]
-            if not isinstance(name, ast.Constant) or not isinstance(name.value, str):
-                continue
-            if not any(is_call(arg, "Column") for arg in node.args[1:]):
-                continue
-            table = name.value
-            for keyword in node.keywords:
-                if keyword.arg == "schema":
-                    schema = keyword.value
-                    if not isinstance(schema, ast.Constant) or not isinstance(schema.value, str):
-                        break
-                    table = f"{schema.value}.{table}"
-            else:
-                raw = normalize_table_name(table)
+            if isinstance(node, ast.Call) and self._is_call(node, "Table"):
+                raw = self._table_name(node)
                 if raw is not None:
                     found.append((raw, ContractOrigin.EXPLICIT_TABLE, node.lineno))
         return found

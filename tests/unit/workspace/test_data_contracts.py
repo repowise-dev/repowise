@@ -166,6 +166,10 @@ class TestOrmProviders:
         "source",
         [
             'Table("Title")',
+            'Table("x", Column("id")',
+            'Table("x", Column("id"), schema=None)',
+            'Table(f"{prefix}_x", Column("id"))',
+            'Other("x", Column("id"), schema="s")',
             'Table("x", metadata, autoload_with=engine)',
             'Table("x", metadata, wrapper(Column("id")))',
             'Table(name, metadata, Column("id"))',
