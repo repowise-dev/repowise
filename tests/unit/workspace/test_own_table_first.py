@@ -39,6 +39,14 @@ def test_a_reader_in_a_repo_that_creates_the_table_links_to_no_other_repo() -> N
     assert _links(OTHER, own, _row("wiki", "consumer", "query.py")) == set()
 
 
+def test_a_table_only_a_test_creates_is_read_by_no_other_repo() -> None:
+    fixture = _row("shop", "provider", "tests/schema.sql", schema="create")
+    assert _links(fixture, _row("wiki", "consumer", "query.py")) == set()
+    assert _links(fixture, _row("shop", "consumer", "api/query.py", "api")) == {
+        ("shop/api/query.py", "shop/tests/schema.sql")
+    }
+
+
 def test_it_still_links_to_the_service_of_its_own_repo_that_creates_it() -> None:
     own = _row("wiki", "provider", "db/1.sql", "db", schema="create")
     reader = _row("wiki", "consumer", "api/query.py", "api")

@@ -363,7 +363,11 @@ class TestOrmProviders:
     def test_efcore_replays_each_migrations_directory_apart(self, tmp_path: Path) -> None:
         steps = {"A/1_Add": "CreateTable", "B/1_Add": "CreateTable", "B/2_Drop": "DropTable"}
         for name, step in steps.items():
-            _write(tmp_path, f"{name}.cs", f'void Up() {{\n    b.{step}(\n        name: "Outbox");\n}}\n')
+            _write(
+                tmp_path,
+                f"{name}.cs",
+                f'void Up() {{\n    b.{step}(\n        name: "Outbox");\n}}\n',
+            )
         assert [c.file_path for c in DataExtractor().extract(tmp_path, "svc")] == ["A/1_Add.cs"]
 
     def test_activerecord_convention_and_override(self, tmp_path: Path) -> None:
