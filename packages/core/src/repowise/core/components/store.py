@@ -174,13 +174,13 @@ async def _build_unit_components(
 ) -> list[Component]:
     """Components for the repo's stored build units (:func:`derive_from_build_units`),
     each called what the service there is called."""
-    from repowise.core.build_units.services import NO_SERVICES, load_repo_services
+    from repowise.core.build_units.services import services_of_units
     from repowise.core.persistence.crud.build_units import load_build_unit_rows
 
     units = await load_build_unit_rows(session, repository_id)
     if not units:
         return []
-    services = await load_repo_services(session, repository_id) or NO_SERVICES
+    services = await services_of_units(session, repository_id, units)
     names = {path: services.name_of(path, repo_name) for path in services.paths}
     return derive_from_build_units([(u.name, u.root) for u in units], files, repo_name, names)
 

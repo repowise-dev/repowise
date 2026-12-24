@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import posixpath
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -255,12 +255,8 @@ async def load_repo_services(session: AsyncSession, repository_id: str) -> RepoS
     from sqlalchemy import select
 
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
-    from repowise.core.persistence.crud import indexed_file
-    from repowise.core.persistence.crud.build_units import (
-        load_build_unit_rows,
-        load_owned_files,
-    )
-    from repowise.core.persistence.models import GraphNode, Repository
+    from repowise.core.persistence.crud.build_units import load_build_unit_rows
+    from repowise.core.persistence.models import Repository
 
     units = await load_build_unit_rows(session, repository_id)
     if not units:
@@ -271,6 +267,19 @@ async def load_repo_services(session: AsyncSession, repository_id: str) -> RepoS
         )
         if written_by != graph_fingerprint():
             return None
+    return await services_of_units(session, repository_id, units)
+
+
+async def services_of_units(
+    session: AsyncSession, repository_id: str, units: Sequence[BuildUnit]
+) -> RepoServices:
+    """The services among *units*, a repository's stored build units already read."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.crud import indexed_file
+    from repowise.core.persistence.crud.build_units import load_owned_files
+    from repowise.core.persistence.models import GraphNode
+
     shared = shared_root_units(units)
     owned: Mapping[str, Iterable[str]] = (
         await load_owned_files(session, repository_id, shared) if shared else {}
@@ -363,5 +372,6 @@ __all__ = [
     "load_repo_services",
     "services_from_units",
     "services_of_index",
+    "services_of_units",
     "shared_root_units",
 ]
