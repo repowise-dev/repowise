@@ -137,6 +137,7 @@ def test_a_wrapped_go_handler(tmp_path: Path) -> None:
         "Conv()",
         "Middleware()",
         "timed(ListItems)",  # every service method takes a context
+        "timed(loadContext)",
         "wrap(Answer).Handle",  # what is called last is not read
     ],
 )
@@ -154,6 +155,7 @@ def test_a_go_function_that_is_no_handler(tmp_path: Path, handler: str) -> None:
         "func getDB(r *http.Request) *DB { return nil }\n\n"
         "func Conv() func(string) string { return nil }\n\n"
         "func ListItems(ctx context.Context) ([]Item, error) { return nil, nil }\n\n"
+        "func loadContext(id string) error { return nil }\n\n"
         "func Middleware() func(http.Handler) http.Handler { return nil }\n\n"
         "func routes(mux *http.ServeMux, ctx *Context) {\n"
         f'\tmux.Handle("/x", {handler})\n}}\n',
@@ -169,6 +171,8 @@ def test_a_go_function_that_is_no_handler(tmp_path: Path, handler: str) -> None:
         ("gin-gonic/gin", "POST", "a.Require, wrap(a.List)", "List"),
         ("gin-gonic/gin", "GET", "a.Require, func(c *gin.Context) {}", None),
         ("cloudwego/hertz/pkg/route", "GET", "a.Require, a.List", "List"),
+        ("cloudwego/hertz/pkg/route", "GET", "wrap(a.Show)", "Show"),
+        ("cloudwego/hertz/pkg/route", "GET", "a.Make()", "Make"),
         ("gofiber/fiber/v2", "Get", "a.Require, a.List", "List"),
         pytest.param(
             "gin-gonic/gin",
@@ -192,6 +196,8 @@ def test_a_go_route_given_several_handlers(
         "go.mod": "module x\n",
         "a.go": f'package main\n\nimport "github.com/{router}"\n\ntype App struct{{}}\n\n'
         "func (a *App) Require(c *gin.Context) {}\n\nfunc (a *App) List(c *gin.Context) {}\n\n"
+        "func (a *App) Show(ctx context.Context, c *app.RequestContext) {}\n\n"
+        "func (a *App) Make() func(ctx context.Context, c *app.RequestContext) { return nil }\n\n"
         "func routes(a *App) {\n\tr := fiber.New()\n"
         f'\tr.{verb}("/x", {arguments})\n}}\n',
     }

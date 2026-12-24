@@ -68,8 +68,8 @@ _MADE_FROM_REQUIRE_RE = re.compile(
     r"|\{([^{}]*)\}\s*=\s*require\s*\([^()\n]*\)\s*[.(])"
 )
 #: What a Go handler takes, in any of the routers read, and what one returns. A
-#: ``context.Context`` is not a request: every service method takes one.
-_GO_REQUEST = r"(?:(?<!\bcontext\.)\bContext|\b(?:\w*Ctx|ResponseWriter|Request))\b"
+#: plain ``context.Context`` is not a request: every service method takes one.
+_GO_REQUEST = r"(?:(?<![^*\w]context\.)\b\w*Context|\b(?:\w*Ctx|ResponseWriter|Request))\b"
 _GO_REQUEST_RE = re.compile(_GO_REQUEST)
 _GO_ANSWER_RE = re.compile(r"$|.*[Ee]rror\b")
 #: What a Go function making a handler returns.
@@ -177,7 +177,8 @@ class RouteHandlers:
             takes, _, returns = _GO_RECEIVER_RE.sub("", symbol.signature).partition(" -> ")
             if made:
                 return bool(_GO_HANDLER_RE.match(returns.strip()))
-            return bool(_GO_REQUEST_RE.search(takes) and _GO_ANSWER_RE.match(returns))
+            taken = takes[takes.find("(") :]  # not the function's own name (``withCtx``)
+            return bool(_GO_REQUEST_RE.search(taken) and _GO_ANSWER_RE.match(returns))
         body = self._js.body(symbol)
         looks = _RETURNS_RE.search(body) if made else _NODE_REQUEST_RE.match(body)
         return bool(looks) and not _PASSES_ON_RE.search(body)
