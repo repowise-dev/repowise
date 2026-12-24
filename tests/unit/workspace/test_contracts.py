@@ -1185,7 +1185,7 @@ class TestMatchContracts:
         ends = [{"contract_type": t, "contract_id": f"{t}::x"} for t in ("code", "http")]
         contracts = [self._contract(repo="lib", **end) for end in ends]
         calls = {"repo": "app", "role": "consumer"}
-        contracts += [self._contract(symbol_id=f"f.py::{n}", **calls, **end) for end in ends for n in "abb"]
+        contracts += [self._contract(symbol_id=f"f.py::{n}", **calls, **end) for end in ends for n in "abab"]
         written = [link.to_dict() for link in match_contracts(contracts)]
         assert [(w.get("consumer_symbol_id"), w.get("consumer_symbol_ids")) for w in written] == [
             (None, ["f.py::a", "f.py::b"]),
