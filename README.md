@@ -11,12 +11,11 @@
 Your agent asks it before it edits. The PR bot checks every pull request against it before you merge.</p>
 
 <p>
-  <a href="#quickstart"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/button-setup-dark.png" /><img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/button-setup-light.png" height="44" alt="Set it up in one line" /></picture></a>
+  <a href="https://repowise.dev/repo/repowise-dev/repowise"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/button-live-dark.png" /><img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/button-live-light.png" height="44" alt="Explore a live repo" /></picture></a>
   <a href="https://www.repowise.dev/login?mode=signup&src=oss_readme_hero"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/button-hosted-dark.png" /><img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/button-hosted-light.png" height="44" alt="Start free on hosted" /></picture></a>
 </p>
 
 <p>
-  <a href="https://repowise.dev/repo/repowise-dev/repowise">Explore a live repo</a> ·
   <a href="https://www.repowise.dev/bot?src=oss_readme_bot">Install the PR bot</a> ·
   <a href="https://github.com/repowise-dev/repowise/blob/main/docs/BENCHMARKS.md">Benchmarks</a> ·
   <a href="https://docs.repowise.dev">Docs</a> ·
