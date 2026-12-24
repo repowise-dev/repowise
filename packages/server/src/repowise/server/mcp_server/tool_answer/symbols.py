@@ -964,7 +964,9 @@ def drop_ruled_out_files(hits: list[dict], question: str) -> list[dict]:
     "Which code parses X outside foo.py" asks for everything but foo.py, which
     is also the file its words match best.
     """
-    ruled = [m.lower() for m in _RULED_OUT_RE.findall(question)]
+    ruled = [
+        m.lower().removeprefix("./") for m in _RULED_OUT_RE.findall(question.replace("\\", "/"))
+    ]
     if not ruled:
         return hits
 

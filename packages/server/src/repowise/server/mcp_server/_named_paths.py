@@ -44,10 +44,11 @@ async def files_written_in(
     paths = {p for (p,) in res.all() if not is_excluded(p, exclude_spec)}
     named: list[str] = []
     for token, low in zip(tokens, lows, strict=True):
-        if token in paths:
-            found = [token]
-        else:
-            found = [p for p in paths if (q := p.lower()) == low or q.endswith(f"/{low}")]
+        found = (
+            [p for p in paths if p == token]
+            or [p for p in paths if p.lower() == low]
+            or [p for p in paths if p.lower().endswith(f"/{low}")]
+        )
         if len(found) == 1 and found[0] not in named:
             named.append(found[0])
     return named

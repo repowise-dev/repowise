@@ -215,16 +215,24 @@ async def test_a_path_the_question_writes_places_its_file(setup_mcp, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a_trace_keeps_its_own_file_order(setup_mcp, monkeypatch):
+async def test_a_trace_keeps_its_own_file_order(setup_mcp, factory, monkeypatch):
     import repowise.server.mcp_server.tool_answer.answer as answer_mod
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import GraphNode
 
     _patch_retrieval(monkeypatch, answer_mod)
-    trace = TRACE.replace(
-        "/usr/lib/python3.12/asyncio/base_events.py", "/srv/app/src/auth/service.py"
+    frames = [f"src/step{i}.py" for i in range(5)]
+    async with get_session(factory) as session:
+        session.add_all(
+            GraphNode(repository_id=setup_mcp, node_id=p, node_type="file", language="python")
+            for p in frames
+        )
+    trace = "Traceback (most recent call last):\n" + "".join(
+        f'  File "{p}", line 3, in run\n' for p in frames
     )
-    pool, _ = await _pool(answer_mod, trace)
-    # The innermost frame leads, although the text writes middleware.py first.
-    assert pool[:2] == ["src/auth/service.py", "src/auth/middleware.py"]
+    pool, _ = await _pool(answer_mod, trace + "KeyError: 'sub'\n")
+    # The innermost frame leads, although the text writes the outermost first.
+    assert pool[:5] == frames[::-1]
 
 
 def test_written_paths_are_whole_words():
