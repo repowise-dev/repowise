@@ -739,6 +739,7 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
         health_rescored=getattr(result, "health_report", None) is not None,
         wiki_rewritten=docs.llm and bool(all_pages) and not count_stub_fallbacks(all_pages),
     )
+    await _refresh_repo_contracts(Path(spec.repo_path), spec.job_id)
     await _reload_cross_repo_enricher(app_state, spec.job_id)
     # The area rollup and the coupling fold are read on the first dashboard
     # load after an index; fold them here, in the job's own task, instead.
@@ -950,6 +951,18 @@ async def _write_index_state(
             )
     except Exception:
         logger.debug("state_json_update_failed", job_id=spec.job_id, exc_info=True)
+
+
+async def _refresh_repo_contracts(repo_path: Path, job_id: str) -> None:
+    """Re-read the repo's own contracts, as the CLI's update does. Best-effort."""
+    from repowise.core.workspace.config import in_repo_contracts_on
+    from repowise.core.workspace.repo_contracts import run_repo_contract_extraction
+
+    try:
+        if in_repo_contracts_on(repo_path):
+            await run_repo_contract_extraction(repo_path)
+    except Exception:
+        logger.warning("repo_contracts_failed", job_id=job_id, exc_info=True)
 
 
 async def _reload_cross_repo_enricher(app_state: Any, job_id: str) -> None:

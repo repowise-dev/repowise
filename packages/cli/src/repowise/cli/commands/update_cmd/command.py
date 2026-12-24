@@ -245,8 +245,8 @@ def _finish_outcome(
             refresh_read_snapshots(repo_path)
         with timed(timings, "routes"):
             refresh_stale_routes(repo_path)
-        # Opt-in; off, it reads one setting and writes nothing (no timing row).
-        refresh_repo_contracts(repo_path)
+        with timed(timings, "contracts"):
+            refresh_repo_contracts(repo_path)
     with timed(timings, "editor_files"):
         _refresh_editor_stamp(repo_path, agents_md, degraded)
 

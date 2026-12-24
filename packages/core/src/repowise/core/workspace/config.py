@@ -501,6 +501,29 @@ def find_workspace_root(start: Path | None = None, *, any_repo: bool = False) ->
         current = parent
 
 
+def in_repo_contracts_on(repo_path: Path | str) -> bool:
+    """Whether *repo_path* keeps contracts of its own: ``contracts.in_repo``, resolved.
+
+    The writer, the per-file stores and every reader ask here, so a repo that
+    turns it off stops showing the rows an earlier run left. Unset, a workspace
+    member has none: its workspace already links the calls inside it. False
+    when a config does not parse, which the commands that own it report.
+    """
+    from repowise.core.settings.model import Source
+    from repowise.core.settings.writers import current
+
+    try:
+        setting = current(repo_path, "contracts.in_repo")
+        if setting.source is Source.DEFAULT:
+            ws_root = find_workspace_root(Path(repo_path))
+            # The repo a workspace file sits in need not be one of its members.
+            if ws_root and WorkspaceConfig.load(ws_root).alias_for_path(ws_root, repo_path):
+                return False
+    except Exception:
+        return False
+    return bool(setting.value)
+
+
 def _owns_git_root(ws_root: Path, git_root: Path | None) -> bool:
     """Whether the workspace at *ws_root* covers the nearest *git_root* below it."""
     if git_root is None or git_root == ws_root:

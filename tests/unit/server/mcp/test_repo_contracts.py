@@ -405,3 +405,27 @@ def test_two_broken_routes_count_the_named_route_and_the_rest_apart() -> None:
         "stops serving 2 routes that 3 places in this repo call: GET /a (s.py) from c.ts:1; "
         '1 more route (include=["findings"] lists them)'
     )
+
+
+def test_a_store_left_behind_is_not_read_once_the_setting_is_off(repo: Path) -> None:
+    from repowise.server.mcp_server.tool_change_risk.cache import _contracts_stamp
+
+    assert "in_repo_contracts" in _card(repo, ROUTES_FILE)[ROUTES_FILE]
+    on = _contracts_stamp(str(repo))
+    _write(repo, ".repowise/config.yaml", "contracts:\n  in_repo: false\n")
+
+    assert _card(repo, ROUTES_FILE)[ROUTES_FILE] == {"target": ROUTES_FILE}
+    assert rc.route_breaks(repo, None) is None
+    # A cached change-risk answer that named a caller is not served again.
+    assert _contracts_stamp(str(repo)) != on
+
+
+def test_a_repo_that_joined_a_workspace_stops_reading_its_old_store(repo: Path) -> None:
+    _write(
+        repo.parent,
+        ".repowise-workspace.yaml",
+        "version: 1\nrepos:\n  - {path: shop, alias: shop}\n",
+    )
+    assert rc.load_repo_contracts(repo) is None
+    _write(repo, ".repowise/config.yaml", "contracts:\n  in_repo: true\n")
+    assert rc.load_repo_contracts(repo) is not None

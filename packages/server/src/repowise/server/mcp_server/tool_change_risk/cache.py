@@ -134,12 +134,15 @@ async def cache_key(
 
 
 def _contracts_stamp(root: str) -> str:
-    """``.repowise/contracts.json``'s mtime and size, or ``-`` without one."""
+    """``.repowise/contracts.json``'s mtime and size, or ``-`` when none is read."""
+    from repowise.core.workspace.config import in_repo_contracts_on
     from repowise.core.workspace.repo_contracts import repo_contracts_path
 
     try:
         stat = repo_contracts_path(Path(root)).stat()
     except OSError:
+        return "-"
+    if not in_repo_contracts_on(root):
         return "-"
     return f"{stat.st_mtime_ns}:{stat.st_size}"
 

@@ -1,11 +1,12 @@
-"""Contracts inside one repository: ``.repowise/contracts.json``, opt-in.
+"""Contracts inside one repository: ``.repowise/contracts.json``.
 
 The workspace run (:func:`.contracts.run_contract_extraction`) matches callers
 in one repo to routes in another. A monorepo holds both sides in one checkout,
 split into services by its build units, and the
 matcher already links across services within a repo. This runs the same
 extractors, the same matching and the same store format over that one repo,
-when ``contracts.in_repo`` is on, at the end of ``init`` and ``update``.
+at the end of ``init`` and ``update``, where
+:func:`.config.in_repo_contracts_on` says the repo keeps its own.
 
 Data and package-surface contracts stay off: a table two packages of one
 program share is not an API contract, and a package surface needs another repo

@@ -134,17 +134,19 @@ def refresh_stale_routes(repo_path: Any) -> None:
 
 
 def refresh_repo_contracts(repo_path: Any) -> None:
-    """Re-read the repo's own contracts into ``.repowise/contracts.json`` (opt-in).
+    """Re-read the repo's own contracts into ``.repowise/contracts.json``.
 
-    Off unless ``contracts.in_repo`` is set, and then silent and side-effect
-    free, so an index without it is byte for byte what it was. Best-effort when
-    on: a failure is named and the previous file is left as it was; it never
-    fails the index.
+    Silent and side-effect free where :func:`in_repo_contracts_on` says no. A
+    repo without a route, call or topic prints nothing either. Best-effort: a
+    failure is named and the previous file is left as it was; it never fails
+    the index.
     """
     import time
 
+    from repowise.core.workspace.config import in_repo_contracts_on
+
     root = Path(repo_path)
-    if not _in_repo_contracts_on(root):
+    if not in_repo_contracts_on(root):
         return
     from repowise.core.workspace.repo_contracts import run_repo_contract_extraction
 
@@ -168,6 +170,8 @@ def refresh_repo_contracts(repo_path: Any) -> None:
         service_links=result.service_links,
         seconds=round(time.monotonic() - start, 3),
     )
+    if not result.contracts and not (result.previous and result.previous.contracts):
+        return
     # Route links inside the repo (``contract_links``) and host-only links to
     # another repo (``service_links``) are named apart, so a 0 in one is never
     # read as the other.
@@ -216,20 +220,6 @@ def _print_contract_change(result: Any) -> None:
         console.print(_breaking_line(brk))
     if len(change.breaking) > _BREAKING_DETAIL_LINES:
         console.print(f"    [dim]and {len(change.breaking) - _BREAKING_DETAIL_LINES} more[/dim]")
-
-
-def _in_repo_contracts_on(repo_path: Path) -> bool:
-    """``contracts.in_repo`` for *repo_path*, read before any workspace import.
-
-    False when the config does not parse: the commands that own it report that,
-    and an opt-in step stays off rather than adding a second warning.
-    """
-    try:
-        from repowise.core.settings.writers import current
-
-        return bool(current(repo_path, "contracts.in_repo").value)
-    except Exception:
-        return False
 
 
 def _breaking_line(brk: Any) -> str:
