@@ -30,7 +30,7 @@ from ..languages.apex_namespace import spell_apex_names
 from ..languages.godot_project import script_symbol_id
 from ..languages.pascal_names import spell_pascal_names
 from ..languages.python_modules import dotted_module_for
-from ..models import Import, ParsedFile, combine_load_kinds
+from ..models import Import, ParsedFile, combine_load_kinds, share_names
 from ..nested_identity import owners_by_id
 from ..resolution_containment import Failure, failure_summary, resolve_contained
 from ..resolvers import ResolverContext
@@ -427,6 +427,7 @@ class GraphBuilder(
     def add_file(self, parsed: ParsedFile) -> None:
         """Register one parsed file and its symbols in the graph."""
         path = parsed.file_info.path
+        share_names(parsed)
         self._parsed_files[path] = parsed
         self._built = False  # invalidate cached metrics
         self._context_inputs = None
