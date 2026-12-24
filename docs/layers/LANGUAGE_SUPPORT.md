@@ -171,10 +171,18 @@ header (annotations, `extends`, `implements`) is held by the type.
 
 | Language | Recorded | Bound by |
 |----------|----------|----------|
-| Python | Calls (`requests.get(...)`, `from x import y; y()`) | The caller file's import |
-| JavaScript / TypeScript | Calls through `import` and `require` | The caller file's import |
+| Python | Calls (`requests.get(...)`, `from x import y; y()`) and calls on a value of a library's type (`self.client = httpx.Client()`, then `self.client.get(...)`) | The caller file's import, or the type of the value |
+| JavaScript / TypeScript | Calls through `import` and `require`, and calls on a value of a library's type (`const api = axios.create()`, then `api.get(...)`; `private http: AxiosInstance`) | The caller file's import, or the type of the value |
 | Java | Imports, types named in declarations, casts, `catch` and `throws`, annotations, superclasses and interfaces, constructions (`new X()`), static calls (`X.m()`, statically imported names) and calls on a variable whose declared type binds | A single-type import, `java.lang`, the one on-demand import that can supply the name, or a fully qualified name. The `binding` column says which. A repo type of the same simple name in scope (member, file, package or wildcard import) wins, and the row is dropped |
 | C# | `using` directives, types named in declarations, casts, patterns, `typeof` and `catch`, attributes, base types, constructions (`new X()`), static calls, static members read (`HttpContext.Current`, `HttpStatusCode.OK`, as `type` rows) and instance calls on a variable whose declared type binds | The one imported namespace that holds the name, an alias, `using static` or a fully qualified name. Imports count `global using`, `<Using>` items and the SDK's implicit usings. A repo type in scope (nested, inherited, in an enclosing namespace or an imported one) wins, and the row is dropped |
+
+A Python or JavaScript call on a value carries the type's full name
+(`httpx.Client`, `axios.AxiosInstance`) and the method called. The `binding`
+column says how the type is known: `declared` for the value, `constructed` by
+calling the class, `returned` by a factory of the library, or `inherited` by a
+repo class from the library's. The value may come from another file of the repo.
+A value whose type is not certain gives no row, and neither does such a call in
+a test file.
 
 Java rows carry the fully qualified type (`java.lang.Thread`,
 `javax.servlet.http.HttpServletRequest`) and the member called (`stop`,

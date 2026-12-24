@@ -24,7 +24,8 @@ from typing import Any, Literal, NamedTuple
 #: 2: calls on a module that jest.mock or vi.mock replaced are no longer
 #: recorded as calls into the package (#6429).
 #: 3: Java and C# references, each row with its ``kind``.
-EXTERNAL_CALL_SITES_VERSION = 3
+#: 4: Python and JS calls on a value of a library's type, outside test files.
+EXTERNAL_CALL_SITES_VERSION = 4
 
 #: Languages whose references into packages are recorded, to the ecosystem
 #: their imports come from.
@@ -53,8 +54,24 @@ CALL_KINDS: frozenset[str] = frozenset({"call", "static_call", "new"})
 #: (the one on-demand import that can supply it), ``implicit`` (``java.lang``),
 #: ``namespace`` (the type catalog places it in a namespace the C# file imports
 #: or sits in) or ``qualified`` (written out in full).
+#:
+#: A Python or JS call on a value of a library's type says how that type is known: it is
+#: ``declared`` for the value, the value was ``constructed`` by calling the class or
+#: ``returned`` by a factory of the library, or the value's own class is the repo's and the
+#: method ``inherited`` from the library's.
 ExternalBinding = Literal[
-    "named", "module", "default", "explicit", "wildcard", "implicit", "namespace", "qualified"
+    "named",
+    "module",
+    "default",
+    "explicit",
+    "wildcard",
+    "implicit",
+    "namespace",
+    "qualified",
+    "declared",
+    "constructed",
+    "returned",
+    "inherited",
 ]
 
 
@@ -70,7 +87,8 @@ class BoundType(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class ExternalCallSite:
-    """One reference into a package, bound by an import of the caller's file."""
+    """One reference into a package, bound by an import of the caller's file or by the
+    library type of the value it is on."""
 
     file_path: str
     line: int
@@ -79,6 +97,7 @@ class ExternalCallSite:
     caller_symbol_id: str
     ecosystem: str
     #: The import specifier the resolver keyed (``os.path``, ``lodash/merge``);
+    #: for a call on a typed value, the type's full name (``httpx.Client``);
     #: for a bound type name, the type's fully qualified name (``java.lang.Thread``),
     #: a C# generic with its arity (``System.Collections.Generic.List`1``).
     module: str
@@ -88,7 +107,8 @@ class ExternalCallSite:
     #: ``external:<module>``, the import target's graph node id; empty when the
     #: import made no node (a standard library type).
     external_node: str
-    #: The name as the caller's file writes it (``np``, ``thread``, ``Map.Entry``).
+    #: The name as the caller's file writes it (``np``, ``thread``, ``Map.Entry``,
+    #: ``self.client``), ``make()`` for a call on what another call gave.
     local_name: str
     #: The dotted path inside ``module`` that is called (``linalg.norm``); empty
     #: when the module object itself is called (CommonJS ``express()``) and for

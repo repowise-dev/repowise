@@ -10,17 +10,18 @@ import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from ...definitions import NEVER, Definitions, Frame, arms, join, kept
-from ...evaluate import OUTSIDE, Answer, LimitError
+from ...definitions import NEVER, Frame, arms, join, kept
+from ...evaluate import OUTSIDE, Answer, LimitError, Receiver
 from ...facts import Body, Expr
 from ...index import MemberInfo
+from ...library_values import Given, LibraryValues, is_type
 from ...types import NULL, Type, parameters_in, substitute
 from ...values import Hit, leaving
 from .loaders import loaded
 from .modules import spellings
 from .operations import Argument, Operations, as_class, over
 from .program import Program, from_library, function_name, produced, rest_of
-from .values import MISSING, OFF_OBJECT, SOME_CLASS, builtin, known_union
+from .values import BY_NAME, FACTORIES, MISSING, OFF_OBJECT, SOME_CLASS, builtin, known_union
 
 #: More functions than this and a call may run anything.
 _MAX_TARGETS = 4
@@ -32,7 +33,7 @@ _FIRST_OF = frozenset({"Annotated", "Final", "ClassVar", "Required", "NotRequire
 _SPECIAL_CALLS = frozenset({CAST, "~builtins|type"})
 
 
-class PythonReader(Definitions):
+class PythonReader(LibraryValues):
     """The expressions of one body, or of one part of a header."""
 
     def __init__(self, program: Program, member: MemberInfo, level: int = 0) -> None:
@@ -56,7 +57,8 @@ class PythonReader(Definitions):
     def walk(self, body: Body) -> dict[int, Answer]:
         defs, sites = body.root  # type: ignore[misc]
         env = Frame(self.member.place, defs)
-        return {site: self._site(expr, env) for site, expr in enumerate(sites)}
+        answers = {site: self._site(expr, env) for site, expr in enumerate(sites)}
+        return self.with_receivers(answers, sites, env)
 
     def _site(self, expr: Any, env: Frame) -> Answer:
         handed = expr is not None and expr[0] == "handed"
@@ -113,6 +115,64 @@ class PythonReader(Definitions):
                 return None
             return self._runs(called, handed) if called[0] != "u" else None
         return () if form in ("x", "m") or handed else None
+
+    # -- What a library made -----------------------------------------------
+
+    def made_by(self, target: Any, new: bool) -> Receiver | None:
+        if target[0] == "y" and target[1] is not None and target[1][0] == "x":
+            return Receiver(target[1][1], "constructed")
+        if target[0] != "x" or target[2] != BY_NAME or target[1] in _NO_CLASSES:
+            return None
+        if target[1] in FACTORIES:
+            return Receiver(FACTORIES[target[1]], "returned")
+        return Receiver(target[1], "constructed") if is_type(target[1]) else None
+
+    def reader_of(self, path: str) -> PythonReader:
+        module = self.index.member(f"{path}::<module>#0")
+        assert module is not None
+        return PythonReader(self._program, module)
+
+    def given_to(self, expr: Any, env: Frame) -> Given | None:
+        path, name = self._path, expr[-1]
+        if expr[0] == "attr":
+            t: Any = self.read(expr[1], env)
+            if t is None or t[0] != "m":
+                return self._given_to_attribute(t, name)
+            path = t[1]
+        elif expr[0] == "import":
+            if name is None:
+                return None
+            self.index.log.ask(("import", path, expr[1]))
+            path = self._program.modules.named(path, expr[1], name)[1]
+        held = self.index.exported(path, name) if path is not None else ()
+        return Given((path, name), path, (held[0].decl.value,)) if held and not from_library(path) else None
+
+    def _given_to_attribute(self, t: Any, name: str) -> Given | None:
+        whole = self._ops.bound(t) if t is not None and t[0] in ("c", "v") else None
+        for _, info, _ in self.index.ancestors(whole).chain if whole is not None else ():
+            if info is None or from_library(info.home):
+                return None
+            held = self.index.own(info, name)
+            if not held:
+                continue
+            decl = held[0].decl
+            if decl.kind == "attribute":
+                return Given((info.key, name), info.home, (decl.value,))
+            computed: Any = self._program.own_member(info, name)
+            if computed is not None and computed[1] is not None and computed[1][:2] == ("d", "property"):
+                return self.returned_by(computed[1][2])
+            # What a class body makes may stand for something else on an instance.
+            cleared = decl.value is not None and decl.value[0] == "any" and _is_none(decl.value[1][0])
+            return Given((info.key, name), info.home, (decl.value,)) if cleared else None
+        return None
+
+    def returned_by(self, function: Any) -> Given | None:
+        if function is None or function[0] != "b":
+            return None
+        info = self._program.member(function[1])
+        if from_library(info.place.path) or info.decl.ret is not None or "generator" in info.decl.mods:
+            return None
+        return Given((info.id,), info.place.path, (info.decl.value,))
 
     # -- Names -------------------------------------------------------------
 
@@ -517,6 +577,20 @@ def _constant(key: Expr) -> Any:
 
 _TEXT = builtin("builtins.str")
 _MAPPING = builtin("typing.Mapping")[1]
+
+
+#: Functions that are written like classes.
+_NO_CLASSES = frozenset({"pydantic.Field", "typing.TypeVar", "typing.NewType"})
+
+
+def _is_none(expr: Any) -> bool:
+    defs: Any = ()
+    while expr is not None and expr[0] in ("slice", "use"):
+        if expr[0] == "slice":
+            defs, expr = expr[1], expr[2]
+        else:
+            return all(defs[number] == ("none",) for number in expr[1])
+    return bool(expr == ("none",))
 
 
 def _symbol(id_: str | None) -> tuple[str, ...] | None:

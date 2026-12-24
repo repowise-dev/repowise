@@ -13,6 +13,7 @@ from ...definitions import NEVER, join
 from ...facts import Expr
 from ...frontend import LIBRARY, Place
 from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
+from ...library_values import NO_IMPORT
 from ...types import NULL, Type, parameters_in, substitute
 from .modules import Modules
 from .values import A_MODULE, GLOBALS, MISSING, THIS, builtin, merged, promise
@@ -168,7 +169,7 @@ class Program:
         if found != MISSING:
             return found
         # A framework may load the repo's own functions as globals.
-        return None if self.index.runs_own(name) else ("x", name, ())
+        return None if self.index.runs_own(name) else ("x", f"{NO_IMPORT}{name}", ())
 
     def exported_value(self, path: str, name: str) -> Type:
         def shown(at: str) -> Type:
@@ -229,6 +230,16 @@ class Program:
             return member.decl.symbol_id
 
         return self._named(path, expr, symbol, self.modules.foreign)
+
+    def declaration_of(self, path: str, expr: Any) -> MemberInfo | None:
+        """The declaration of the variable *expr* names, followed through imports."""
+
+        def told(member: MemberInfo) -> MemberInfo | None:
+            shown = _shown(member)
+            renamed = shown is not None and shown[0] in ("global", "import", "attr")
+            return member if member.decl.kind not in _FUNCTIONS and not renamed else None
+
+        return self._named(path, expr, told, lambda *_: None)
 
     def literal_of(self, path: str, expr: Any) -> Type:
         """The object literal the constant *expr* names was made with. The type written
@@ -313,7 +324,7 @@ class Program:
         if shared:
             return self.of(shared[0], args) if len(shared) == 1 else None
         info = self.index.types.get(f"{GLOBALS}|{name}")
-        return self.of(info, args) if info is not None else ("x", name, args)
+        return self.of(info, args) if info is not None else ("x", f"{NO_IMPORT}{name}", args)
 
     def exported_type(self, path: str, name: str, args: tuple[Type, ...]) -> Type:
         def shown(at: str) -> Type:

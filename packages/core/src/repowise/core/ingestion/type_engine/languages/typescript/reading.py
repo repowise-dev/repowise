@@ -5,16 +5,18 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 from ...definitions import Frame, arms, join, kept
-from ...evaluate import OUTSIDE, Answer, LimitError
+from ...evaluate import OUTSIDE, Answer, LimitError, Receiver
 from ...facts import Body, Expr, Param
 from ...frontend import LIBRARY
 from ...index import MemberInfo
+from ...library_values import NO_IMPORT, Given
 from ...types import NULL, Type
 from .operations import Argument, Operations, Shape
-from .program import Program, from_library, produced
+from .program import Program, from_library, is_static, produced
 from .values import (
     ARRAY,
     BOOLEAN,
+    FACTORIES,
     GLOBALS,
     IS,
     MISSING,
@@ -67,7 +69,8 @@ class TypeScriptReader(WrittenTypes):
         env = self._env = Frame(self.member.place, defs, Tables(*tables))
         self._ops = Operations(self._program, self)
         try:
-            return {site: self._site(expr, env) for site, expr in enumerate(sites)}
+            answers = {site: self._site(expr, env) for site, expr in enumerate(sites)}
+            return self.with_receivers(answers, sites, env)
         finally:
             # The two hold each other, and with them a body that is read once.
             self._ops = self._program.operations
@@ -209,6 +212,49 @@ class TypeScriptReader(WrittenTypes):
         if info is None:
             return () if inner[0] == "x" else None
         return () if from_library(info.home) else _symbol(info.symbol_id)
+
+    # -- What a library made -----------------------------------------------
+
+    def made_by(self, target: Any, new: bool) -> Receiver | None:
+        if target[0] == "y" and target[1] is not None and target[1][0] == "x":
+            target = target[1]
+        if target[0] != "x" or target[1].startswith(NO_IMPORT):
+            return None
+        if new:
+            return Receiver(target[1], "constructed")
+        made = FACTORIES.get(target[1].replace(".default", ""))
+        return Receiver(made, "returned") if made is not None else None
+
+    def reader_of(self, path: str) -> TypeScriptReader:
+        module = self.index.member(f"{path}::<module>#0")
+        assert module is not None
+        return TypeScriptReader(self._program, module)
+
+    def given_to(self, expr: Any, env: Frame) -> Given | None:
+        found = self._program.declaration_of(self._path, expr)
+        if found is not None:
+            return Given((found.id,), found.place.path, (found.decl.value,))
+        t: Any = self.read(expr[1], env) if expr[0] == "attr" else None
+        static = t is not None and t[0] == "y"
+        whole = self._ops.whole(t[1] if static else t) if t is not None else None
+        for _, info, _ in self.index.ancestors(whole).chain if whole and whole[0] == "c" else ():
+            if info is None or from_library(info.home):
+                return None
+            held = [m for m in self.index.own(info, expr[2]) if is_static(m) == static]
+            if held and "get" in held[0].decl.mods:
+                return self.returned_by(("b", held[0].id))
+            if held:
+                field = len(held) == 1 and held[0].decl.kind == "field"
+                return Given((held[0].id,), info.home, (held[0].decl.value,)) if field else None
+        return None
+
+    def returned_by(self, function: Any) -> Given | None:
+        if function is None or function[0] != "b":
+            return None
+        info = self._program.run(self._program.member(function[1]))
+        if from_library(info.place.path) or info.decl.ret is not None or "generator" in info.decl.mods:
+            return None
+        return Given((info.id,), info.place.path, (info.decl.value,))
 
     # -- Functions and objects of the body ---------------------------------
 
