@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from repowise.core.entries.model import CLI, ROUTE
 from repowise.core.ingestion.languages.registry import REGISTRY
 
+from ....code_origin import path_origin
 from ....support_paths import is_example_project_path
 from ...entry_points import orientation_entry_points
 from ...flow_titles import doc_line, in_markdown
@@ -44,14 +45,14 @@ if TYPE_CHECKING:
 #: Page metadata: what :func:`walkthrough_digest` read when the page was made.
 WALKTHROUGH_DIGEST_KEY = "walkthrough_digest"
 
-Archetype = Literal["service", "cli", "library", "pipeline", "module"]
+Archetype = Literal["service", "application", "cli", "library", "pipeline", "module"]
 
 _TOP_FLOWS = 3
 _TRACE_DISPLAY_HOPS = 8
 # First calls named per operation; the walkthrough lists them all.
 _SHOWN_CALLS = 5
 
-# Framework hints by ecosystem — anything matching tilts the archetype.
+# Framework hints by ecosystem, lower case: anything matching tilts the archetype.
 _SERVICE_FRAMEWORK_HINTS: frozenset[str] = frozenset(
     {
         "fastapi",
@@ -64,8 +65,8 @@ _SERVICE_FRAMEWORK_HINTS: frozenset[str] = frozenset(
         "koa",
         "hapi",
         "nestjs",
-        "Microsoft.AspNetCore",
-        "Microsoft.AspNetCore.App",
+        "microsoft.aspnetcore",
+        "microsoft.aspnetcore.app",
         "actix-web",
         "axum",
         "rocket",
@@ -76,6 +77,8 @@ _SERVICE_FRAMEWORK_HINTS: frozenset[str] = frozenset(
         "spring-webmvc",
     }
 )
+#: Last word of a command that starts a server, which is then what the program is.
+_SERVER_COMMANDS = frozenset({"serve", "server", "runserver", "start"})
 _CLI_FRAMEWORK_HINTS: frozenset[str] = frozenset(
     {
         "click",
@@ -168,13 +171,15 @@ def _serves(signals: OnboardingSignals) -> str:
     """What the code says of the HTTP operations it declares, ``""`` for none.
 
     A schema file (OpenAPI, proto, GraphQL) does not count: it describes an API
-    this repository may as well call as serve.
+    this repository may as well call as serve. Neither does a test or an example.
     """
     code = REGISTRY.code_languages()
     n = sum(
         1
         for pf in signals.parsed_files
-        if pf.file_info.is_api_contract and pf.file_info.language in code
+        if pf.file_info.is_api_contract
+        and pf.file_info.language in code
+        and path_origin(pf.file_info.path) == "production"
     )
     return f"answers HTTP requests, in {n} file{'' if n == 1 else 's'}" if n else ""
 
@@ -185,7 +190,7 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
     Heuristic, not authoritative — the LLM is told to treat this as a hint.
     """
     evidence: list[str] = []
-    dep_names = {str(s.get("name", "")) for s in signals.external_systems}
+    dep_names = {str(s.get("name", "")).lower() for s in signals.external_systems}
 
     service_hits = dep_names & _SERVICE_FRAMEWORK_HINTS
     cli_hits = dep_names & _CLI_FRAMEWORK_HINTS
@@ -200,16 +205,19 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
         if not is_example_project_path(p)
     ]
 
-    # A server beside a program whose main operation is a command comes second.
     command = next((p.public for p in signals.flow_plans[:1] if p.kind == CLI), "")
-    if command and (service_hits or serves) and not app_mains:
-        evidence.append(f"its main operation is the command `{command}`")
-        if serves:
-            evidence.append(f"also {serves}")
-        return "cli", evidence
+    route = next((p.public for p in signals.flow_plans if p.kind == ROUTE), "")
+    main_operation = f"its main operation is the command `{command}`"
 
-    # Service tilt wins on framework deps, HTTP operations or an application main.
     if service_hits or serves or app_mains:
+        web = bool(service_hits or serves)
+        # A server beside a program whose main operation is a command comes second.
+        serving_command = command.rpartition(" ")[2] in _SERVER_COMMANDS
+        if command and not (web and (app_mains or serving_command)):
+            evidence.append(main_operation)
+            if serves:
+                evidence.append(f"also {serves}")
+            return "cli", evidence
         if app_mains:
             more = f" and {len(app_mains) - 1} more" if len(app_mains) > 1 else ""
             evidence.append(f"application main: `{app_mains[0]}`{more}")
@@ -217,7 +225,11 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
             evidence.append(f"service framework(s) detected: {', '.join(sorted(service_hits))}")
         if serves:
             evidence.append(serves)
-        return "service", evidence
+        elif route:
+            evidence.append(f"answers HTTP requests, such as `{route}`")
+        # A main alone says the code runs, not that anything calls it: a mobile
+        # app or a desktop program has one too.
+        return "service" if web or route else "application", evidence
 
     # A top-level package whose re-exported names the user documentation
     # calls is a library first, even when it also ships a command.
@@ -226,7 +238,11 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
         evidence.append(f"documented public names: {', '.join(a.name for a in api[:3])}")
         return "library", evidence
 
-    if route := next((p.public for p in signals.flow_plans if p.kind == ROUTE), ""):
+    if command:
+        evidence.append(main_operation)
+        return "cli", evidence
+
+    if route:
         evidence.append(f"answers HTTP requests, such as `{route}`")
         return "service", evidence
 

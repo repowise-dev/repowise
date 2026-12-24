@@ -9,7 +9,7 @@ Where the code of `{{ ctx.repo_name }}` has been changing{% if ctx.as_of %}, fro
 {% if ctx.hot_dirs %}
 ## Directories under active change
 
-Each row counts the files directly in that directory. A subdirectory has its own row.
+Each row counts the files directly in that directory, not those in its subdirectories.
 
 | Directory | File commits (90d) | Files changed | Hotspots |
 | --- | --- | --- | --- |
@@ -27,7 +27,7 @@ Each row counts the files directly in that directory. A subdirectory has its own
 | `{{ f.path }}` | {{ f.commit_count_90d }} | {{ "yes" if f.is_hotspot else "no" }} |
 {% endfor %}
 
-A hotspot is a file in the quarter of the repository that changes most, with recent commits weighing more, and with at least {{ ctx.hotspot_min_commits }} commits in the 90 days. It says where the changes are, not how complex the code is: read the file's history before editing it.
+A hotspot is a file in the quarter of the code files that changes most, with recent commits weighing more. It also has at least {{ ctx.hotspot_min_commits }} commits in the 90 days, and either {{ ctx.hotspot_high_commits }} of them or enough lines changed. It says where the changes are, not how complex the code is: read the file's history before editing it.
 {% endif %}
 
 {% if ctx.dead_code_in_hot_files %}

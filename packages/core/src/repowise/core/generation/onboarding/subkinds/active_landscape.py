@@ -26,7 +26,10 @@ from datetime import datetime
 from pathlib import PurePosixPath
 
 from ....code_origin import code_origin
-from ....ingestion.git_indexer._constants import HOTSPOT_MIN_COMMITS_90D
+from ....ingestion.git_indexer._constants import (
+    HOTSPOT_HIGH_COMMITS_90D,
+    HOTSPOT_MIN_COMMITS_90D,
+)
 from ....support_paths import is_doc_or_config_path
 from ..registry import SubkindSpec, register
 from ..signals import OnboardingSignals
@@ -70,6 +73,7 @@ class ActiveLandscapeContext:
     #: Date of the newest commit the counts include, ``""`` when unknown.
     as_of: str = ""
     hotspot_min_commits: int = HOTSPOT_MIN_COMMITS_90D
+    hotspot_high_commits: int = HOTSPOT_HIGH_COMMITS_90D
 
 
 def _directory(path: str) -> str:
@@ -160,10 +164,14 @@ def _is_own_code(path: str, signals: OnboardingSignals, tests: dict[str, bool]) 
 
 
 def _build(signals: OnboardingSignals) -> ActiveLandscapeContext | None:
-    history = signals.git_meta_map or {}
     tests = {pf.file_info.path: bool(pf.file_info.is_test) for pf in signals.parsed_files}
+    # Indexed files only. Git keeps rows for files the index leaves out (generated,
+    # excluded), which an update does not load.
+    history = {path: meta for path, meta in (signals.git_meta_map or {}).items() if path in tests}
     git_meta_map = {
-        path: meta for path, meta in history.items() if _is_own_code(path, signals, tests)
+        path: meta
+        for path, meta in history.items()
+        if not meta.get("history_only") and _is_own_code(path, signals, tests)
     }
     hot_all = _hot_files(git_meta_map)
     total_commits_90d = sum(h.commit_count_90d for h in hot_all)
