@@ -36,6 +36,13 @@ if TYPE_CHECKING:
     from ..strings import Arg
 
 _NAME_RE = re.compile(r"(?<![\w$.])[A-Za-z_$][\w$]*")
+#: The nodes of a declaration's name, or of the pattern in its place, that are names.
+_NAMES = (
+    "identifier",
+    "type_identifier",
+    "shorthand_property_identifier",
+    "shorthand_property_identifier_pattern",
+)
 #: Calls that write to their first argument.
 _WRITING_CALL_RE = re.compile(
     r"Object\.(?:assign|definePropert(?:y|ies))|Reflect\.(?:set|defineProperty|deleteProperty)"
@@ -267,44 +274,48 @@ def _constant_value(declarator: Node) -> Node | None:
     return declarator.child_by_field_name("value")
 
 
+def _child(node: Node, kind: str) -> Node | None:
+    return next((c for c in node.named_children if c.type == kind), None)
+
+
 def _read_export(node: Node, module: _Module) -> None:
     source = node.child_by_field_name("source")
-    spec = _string(source)
-    clause = next((c for c in node.named_children if c.type == "export_clause"), None)
-    if clause is not None:
-        for part in clause.named_children:
-            name = _text(part.child_by_field_name("name"))
-            renamed_to = part.child_by_field_name("alias")
-            alias = _string(renamed_to) or _text(renamed_to) or name
-            module.exports[alias] = (
-                name if source is None else _Binding(imported=(spec, name) if spec else None)
-            )
-        return
-    if source is not None:
-        renamed = next((c for c in node.named_children if c.type == "namespace_export"), None)
+    if (clause := _child(node, "export_clause")) is not None:
+        _read_export_list(clause, source, module)
+    elif source is not None:
+        renamed, spec = _child(node, "namespace_export"), _string(source)
         if renamed is not None:
             module.exports[_text(renamed.named_children[0])] = _Binding()
         elif spec and all(child.type != "type" for child in node.children):
             module.stars.append(spec)
-        return
-    if (value := node.child_by_field_name("value")) is not None:
+    elif (value := node.child_by_field_name("value")) is not None:
         module.exports["default"] = _Binding(value)
-        return
-    declared = node.child_by_field_name("declaration")
-    known = len(module.exports)
-    is_default = any(child.type == "default" for child in node.children)
-    parts = [] if declared is None else [declared]
-    if declared is not None and declared.child_by_field_name("name") is None:
-        parts = declared.named_children
-    for part in parts:
-        name = part.child_by_field_name("name")
-        for bound in _walk(name) if name is not None else ():
-            if bound.type in ("identifier", "type_identifier") or bound.type.startswith(
-                "shorthand_property_identifier"
-            ):
-                module.exports["default" if is_default else _text(bound)] = _text(bound)
-    if len(module.exports) == known:
+    elif names := _declared_names(node.child_by_field_name("declaration")):
+        is_default = any(child.type == "default" for child in node.children)
+        module.exports.update({"default" if is_default else name: name for name in names})
+    else:
         module.unread.append(node)
+
+
+def _read_export_list(clause: Node, source: Node | None, module: _Module) -> None:
+    """``export { a, b as c }``, of this module or ``from`` another."""
+    spec = _string(source)
+    for part in clause.named_children:
+        name = _text(part.child_by_field_name("name"))
+        renamed_to = part.child_by_field_name("alias")
+        alias = _string(renamed_to) or _text(renamed_to) or name
+        module.exports[alias] = (
+            name if source is None else _Binding(imported=(spec, name) if spec else None)
+        )
+
+
+def _declared_names(declared: Node | None) -> list[str]:
+    """The names an exported declaration binds, destructured ones included."""
+    if declared is None:
+        return []
+    parts = [declared] if declared.child_by_field_name("name") else declared.named_children
+    names = [name for part in parts if (name := part.child_by_field_name("name")) is not None]
+    return [_text(bound) for name in names for bound in _walk(name) if bound.type in _NAMES]
 
 
 def _module_file(ctx: ScanContext, importer: str, spec: str) -> str | None:
@@ -470,28 +481,28 @@ def _members(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, st
         return named(name)
 
     for entry in body.named_children:
-        if entry.type == "spread_element":
+        key = _member_key(entry)
+        if entry.type == "spread_element" or (key and key.type == "computed_property_name"):
             return {}  # it may set any key
-        key = entry.child_by_field_name("key") or entry.child_by_field_name("name")
-        if entry.type in _BARE_MEMBERS:
-            key = entry
         if key is None:
-            continue
-        if key.type == "computed_property_name":
-            return {}
-        if entry.type == "public_field_definition" and not any(
-            child.type == "static" for child in entry.children
-        ):
             continue
         member = "." + (_string(key) if key.type == "string" else _text(key) or "")
         value = entry.child_by_field_name("value")
         if member in taken:
-            for k in [k for k in out if k == member or k.startswith(member + ".")]:
-                del out[k]
+            out = {k: v for k, v in out.items() if not f"{k}.".startswith(f"{member}.")}
         elif value is not None:
-            out.update({member + rest: v for rest, v in _value(value, inside).items()})
+            out |= {member + rest: v for rest, v in _value(value, inside).items()}
         taken.add(member)
     return out
+
+
+def _member_key(entry: Node) -> Node | None:
+    """The node that names *entry*, None for a comment or a field of a class's instances."""
+    if entry.type in _BARE_MEMBERS:
+        return entry
+    if entry.type == "public_field_definition" and all(c.type != "static" for c in entry.children):
+        return None
+    return entry.child_by_field_name("key") or entry.child_by_field_name("name")
 
 
 __all__ = ["ImportingStrings"]
