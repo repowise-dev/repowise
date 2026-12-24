@@ -2177,12 +2177,14 @@ export interface DecisionStatusUpdate {
  *
  * ``distance`` is ``-1`` and ``path`` empty when none exists; only then is
  * ``visual_context`` present, carrying the nearest common ancestors and
- * bridge suggestions the UI falls back to.
+ * bridge suggestions the UI falls back to. ``guessed_hops`` holds the position
+ * of each hop whose link was matched by name only, and is absent without one.
  */
 export interface DependencyPathResponse {
   path?: string[];
   distance: number;
   explanation: string;
+  guessed_hops?: number[];
   visual_context?: Record<string, unknown> | null;
 }
 
