@@ -330,12 +330,7 @@ _JQUERY_RE = re.compile(rf"(?<![\w$.])(?:\$|jQuery)\s*\.\s*({'|'.join(_JQUERY_VE
 def jquery_calls(content: str) -> Iterator[ClientCallMatch]:
     """``$.ajax({ url, type })``, ``$.ajax(url, { method })``, ``$.get(url)``, ``$.getJSON(url)``
     and ``$.post(url)`` in *content*, its comments blanked."""
-    default: str | None = None
-    for m in re.finditer(r"\bajaxSetup\s*\(", content):
-        setup = call_arguments(content, m.end() - 1) or []
-        written = bool(setup) and setup[0].strip().startswith("{")
-        if not written or _option_value(setup, "method") or _option_value(setup, "type"):
-            default = ""  # no call without a verb of its own is known to be a GET
+    default = "" if _sets_a_default_verb(content) else None
     for m in _JQUERY_RE.finditer(content):
         args = call_arguments(content, m.end() - 1)
         if not args:
@@ -356,6 +351,16 @@ def jquery_calls(content: str) -> Iterator[ClientCallMatch]:
                 callee=verb,
                 method="GET" if method is None else method,
             )
+
+
+def _sets_a_default_verb(content: str) -> bool:
+    """Whether an ``$.ajaxSetup`` may name the verb of a call that has none of its own."""
+    for m in re.finditer(r"\bajaxSetup\s*\(", content):
+        setup = call_arguments(content, m.end() - 1) or []
+        written = bool(setup) and setup[0].strip().startswith("{")
+        if not written or _option_value(setup, "method") or _option_value(setup, "type"):
+            return True
+    return False
 
 
 def _ajax_methods(
