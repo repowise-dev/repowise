@@ -712,7 +712,7 @@ def test_a_view_is_stored_and_a_failed_build_removes_the_old_one(
     def fail(*_: object) -> None:
         raise RuntimeError
 
-    monkeypatch.setattr("repowise.core.workspace.run_view.build_run_view", fail)
+    monkeypatch.setattr("repowise.core.workspace.run_view.member.build_run_view", fail)
     assert asyncio.run(write_run_view(ContractStore(), services, repos, tmp_path)) is None
     assert load_run_view(tmp_path) is None
 
@@ -890,7 +890,7 @@ def test_an_up_to_date_workspace_without_the_view_is_given_one(
     if left == "a failed build":
         update()
         with monkeypatch.context() as broken:
-            broken.setattr("repowise.core.workspace.run_view.build_run_view", None)
+            broken.setattr("repowise.core.workspace.run_view.member.build_run_view", None)
             update()
         assert not stored.exists()
     elif left == "an older version":
