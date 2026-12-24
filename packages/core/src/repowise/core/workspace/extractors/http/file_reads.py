@@ -72,6 +72,7 @@ ROUTE_SOURCES = (
     "copied_code.py",
     "file_facts.py",
     "pyparse.py",
+    "rust_test_code.py",
     "support_paths.py",
     "symbol_spans.py",
     "test_paths.py",
@@ -97,7 +98,7 @@ class _Asked:
     symbols: dict[tuple[str, str], bytes] = field(default_factory=dict)
     #: ``(question, path) -> answer``: is it a file, and the digest of its bytes.
     disk: dict[tuple[str, str], bool | bytes | None] = field(default_factory=dict)
-    #: ``(importing file, specifier) -> file`` of each JS or TS import followed.
+    #: ``(importing file, specifier) -> file`` of each JS, TS or Rust import followed.
     imports: dict[tuple[str, str], str | None] = field(default_factory=dict)
     #: Something was asked that cannot be asked again.
     lost: bool = False
@@ -278,8 +279,9 @@ class World:
         if self._resolver is None:
             return None
         imp = Import("", spec, [], spec.startswith("."), None)
+        language = "rust" if rel_path.endswith(".rs") else "typescript"
         try:  # JS and TS imports resolve alike
-            found = self._resolver()(imp, rel_path, "typescript")
+            found = self._resolver()(imp, rel_path, language)
         except Exception:  # a config the resolver cannot read leaves the import unread
             return None
         # A package has a target too, ``external:react``. Of one file per platform
