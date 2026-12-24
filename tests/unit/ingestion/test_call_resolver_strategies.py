@@ -1206,6 +1206,53 @@ class TestRepoWideReceiverTier:
         }
         assert self._resolved(tmp_path, files) == []
 
+    _JS_SERVICE = (
+        "javascript",
+        "class countService {\n    count(app) { return app; }\n}\n",
+    )
+    _JAVA_CALLER = (
+        "java",
+        "package app.web;\n\nimport app.biz.CountService;\n\npublic class Controller {\n"
+        "    private CountService countService;\n"
+        "    public int count(String app) { return countService.count(app); }\n}\n",
+    )
+
+    def test_a_receiver_is_no_type_of_another_language(self, tmp_path: Path) -> None:
+        """A Java field named like a JavaScript class does not hold one."""
+        files = {
+            "web/static/countService.js": self._JS_SERVICE,
+            "web/src/Controller.java": self._JAVA_CALLER,
+        }
+        assert self._resolved(tmp_path, files, "count") == []
+
+    _DART_CALLER = ("dart", "int use() {\n  return Clock.tick();\n}\n")
+    _DART_CLOCK = ("dart", "class Clock {\n  static int tick() => 1;\n}\n")
+
+    def test_a_type_of_another_language_is_no_rival(self, tmp_path: Path) -> None:
+        files = {
+            "app/lib/use.dart": self._DART_CALLER,
+            "app/lib/clock.dart": self._DART_CLOCK,
+            "web/clock.js": ("javascript", "class Clock {\n  tick() { return 1; }\n}\n"),
+        }
+        assert self._resolved(tmp_path, files, "tick") == [
+            ("app/lib/clock.dart::Clock::tick", "receiver_global")
+        ]
+
+    def test_languages_of_one_build_still_reach_each_other(self, tmp_path: Path) -> None:
+        files = {
+            "app/Use.java": (
+                "java",
+                "package a;\n\npublic class Use {\n    int use() { return Clock.tick(); }\n}\n",
+            ),
+            "lib/Clock.kt": (
+                "kotlin",
+                "package b\n\nclass Clock {\n    fun tick(): Int = 1\n}\n",
+            ),
+        }
+        assert self._resolved(tmp_path, files, "tick") == [
+            ("lib/Clock.kt::Clock::tick", "receiver_global")
+        ]
+
     def test_a_same_named_type_that_only_inherits_the_method_gives_no_edge(
         self, tmp_path: Path
     ) -> None:
