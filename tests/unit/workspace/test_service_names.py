@@ -463,6 +463,17 @@ def test_service_bases_place_the_start_of_a_host() -> None:
     assert link.provider_repo == "b"
 
 
+def test_an_unknown_start_of_a_host_leaves_the_call_to_its_base_token() -> None:
+    contracts = [
+        _http("a", "provider", "/x"),
+        _http("b", "provider", "/x"),
+        _http("web", "consumer", "/x", host_prefix="nope", base_token="API_BASE"),
+    ]
+    annotate_consumer_targets(contracts, {"api_base": "b"}, _names(api="a"))
+    [link] = run_matching(contracts).links
+    assert link.provider_repo == "b"
+
+
 def test_service_bases_win_over_the_map() -> None:
     contracts = [
         _http("a", "provider", "/x"),

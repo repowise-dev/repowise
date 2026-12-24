@@ -171,7 +171,7 @@ def _resolve_consumer_target(
       token it knows as an address key (``CATALOGUE_URL``), resolve to that repo;
     - a ``service_bases`` token entry carries the path of the map's entry for its repo;
     - a host known only by its first label (``user${domain}``) is placed by the same
-      three when that exact name is known, and says nothing otherwise;
+      three when that exact name is known, and else by its base token;
     - localhost and bare unknown hostnames (a compose service nothing maps)
       return ``(None, False, None)`` so path matching still applies;
     - any other *public* dotted host is third-party (``is_external=True``).
@@ -198,7 +198,8 @@ def _resolve_consumer_target(
             repo = service_bases[prefix]
             return repo, False, ServiceName(prefix, HOST, repo, VIA_SERVICE_BASES, "")
         placed = _place_label(prefix, repo_aliases, names)
-        return (placed.repo if placed else None), False, placed
+        if placed is not None:
+            return placed.repo, False, placed
     token = meta.get("base_token")
     if token:
         mapped = names.lookup(token, ENV)
