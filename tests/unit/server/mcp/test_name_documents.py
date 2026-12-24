@@ -320,13 +320,16 @@ async def test_a_build_outliving_its_caller_is_sealed_when_it_completes(
 
 def test_a_process_that_ends_before_its_build_still_seals_it(tmp_path, monkeypatch):
     import asyncio
+    import threading
     import time
 
     from repowise.server.mcp_server import _name_documents
 
     stored = []
+    started = threading.Event()
 
     def held(paths, rows):
+        started.set()
         # Finish only once the ending loop has cancelled the build's future.
         deadline = time.monotonic() + 10
         while not _name_documents._BUILDS["r1"][1].cancelled():
@@ -340,7 +343,8 @@ def test_a_process_that_ends_before_its_build_still_seals_it(tmp_path, monkeypat
     async def one_answer():
         question = asyncio.create_task(_name_documents._name_doc_index(_Rows(), "r1"))
         async with asyncio.timeout(10):
-            while not _name_documents._BUILDS:
+            # Not only registered: a build no worker has picked up is cancelled too.
+            while not started.is_set():
                 await asyncio.sleep(0.01)
         question.cancel()
         with pytest.raises(asyncio.CancelledError):
