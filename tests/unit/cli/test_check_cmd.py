@@ -330,6 +330,15 @@ def test_a_name_that_moved_could_be_either_when_no_snapshot_says():
     assert "could be either 'api-service' (apps/api)" in said
 
 
+def test_every_component_that_had_a_moved_name_is_listed():
+    policy, evidence = _guard("api"), _moved()
+    also = {"name": "ee-api", "root": "enterprise/api", "former": ["api"], "tags": []}
+    evidence["items"][1]["details"].append(also)
+    [said] = component_matchers(policy, evidence).lines()
+    assert "could be either 'api-service' (apps/api), 'ee-api' (enterprise/api)" in said
+    assert "It covers 'libs/internal-sdk'" in said
+
+
 def test_a_rule_warns_when_a_catalog_entry_could_be_either():
     policy, evidence = _guard("api"), _moved()
     renaming = {"was": [["api-service", "apps/api"]], "now": ["internal-sdk"], "kept": False}

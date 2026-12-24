@@ -178,8 +178,6 @@ async def _build_unit_components(
     from repowise.core.persistence.crud.build_units import load_build_unit_rows
 
     units = await load_build_unit_rows(session, repository_id)
-    if not units:
-        return []
     services = await services_of_units(session, repository_id, units)
     names = {path: services.name_of(path, repo_name) for path in services.paths}
     return derive_from_build_units([(u.name, u.root) for u in units], files, repo_name, names, checkout)

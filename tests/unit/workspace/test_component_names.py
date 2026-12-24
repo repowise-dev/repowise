@@ -262,3 +262,14 @@ def test_the_workspace_graph_says_what_a_moved_name_meant(tmp_path: Path, versio
             await engine.dispose()
 
     assert asyncio.run(meant()) == {"api": "api-service"}
+
+
+def test_a_repo_with_no_manifest_keeps_its_type_folder_components(tmp_path: Path) -> None:
+    repo = tmp_path / "bank"
+    for app in ("mainframe/cards", "mainframe/loans"):
+        for kind in ("cbl", "cpy", "jcl"):
+            (repo / app / kind).mkdir(parents=True)
+            (repo / app / kind / f"MAIN.{kind}").write_text("       IDENTIFICATION DIVISION.\n")
+    (repo / ".git").mkdir()
+    asyncio.run(store_units(repo))
+    assert _names(repo) == {"mainframe/cards": "cards", "mainframe/loans": "loans"}

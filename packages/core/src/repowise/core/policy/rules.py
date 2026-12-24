@@ -399,15 +399,18 @@ def _stands_for(name: str, known: list[Mapping[str, Any]]) -> tuple[str, Renamin
         return str(at[0]["name"]).lower(), None
     recorded = _with_name(name, "meant_by", named, holder)
     was = recorded or _with_name(name, "former", named, holder)
-    if len(was) != 1:
+    # With several and no holder the name covers nothing, and the check says that.
+    if not was or (len(was) > 1 and not holder):
         return name, None
-    renaming = _renaming(was[0], holder, kept=not holder or bool(recorded))
+    renaming = _renaming(was, holder, kept=not holder or bool(recorded))
     return (str(was[0]["name"]).lower() if renaming.kept else name), renaming
 
 
-def _renaming(was: Mapping[str, Any], holder: Mapping[str, Any] | None, *, kept: bool) -> Renaming:
+def _renaming(
+    was: list[Mapping[str, Any]], holder: Mapping[str, Any] | None, *, kept: bool
+) -> Renaming:
     now = (str(holder.get("root") or holder["name"]),) if holder else ()
-    return Renaming(((str(was["name"]), str(was.get("root") or "")),), now, kept)
+    return Renaming(tuple((str(r["name"]), str(r.get("root") or "")) for r in was), now, kept)
 
 
 def _with_name(

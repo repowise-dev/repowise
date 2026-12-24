@@ -56,7 +56,7 @@ class Renaming:
             )
         return (
             f"{where}: '{text}' could be either {was}, by the name it had up to 0.65, or {now}, "
-            f"by the name it has now. It covers the second. {write}"
+            f"by the name it has now. It covers {now}. {write}"
         )
 
 
