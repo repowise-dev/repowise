@@ -783,27 +783,55 @@ def test_the_broadcast_and_import_closure_are_counted_apart_from_the_headline(tm
     assert "import_closure_total" not in full
 
 
-def test_an_agents_list_fills_its_empty_places_with_the_tests_counted_apart(tmp_path) -> None:
+def test_an_agents_list_ends_with_tests_counted_apart_where_it_has_room(tmp_path) -> None:
+    from repowise.core.analysis.test_selection import Selection
     from repowise.server.mcp_server._budget import OmissionCollector
     from repowise.server.mcp_server._test_selection import selection_block
 
     collector = OmissionCollector("get_change_risk", store_path=tmp_path / "omissions.db")
+    suite = tuple(f"tests/test_{i:02}.py" for i in range(20))
 
-    def block(limit, **more):
+    def block(held=5, reached=1, *, limit=10, direct=(), gap=False):
+        """*held* tests of the suite: the *reached* ones, two of a conftest's, the rest by imports."""
+        tests = suite[:held]
+        chain = tests[reached + 2 :]
+        selection = Selection(
+            run_all=False,
+            reasons=(),
+            tests=tests,
+            test_files=tests,
+            known_tests=suite,
+            why=dict.fromkeys(tests, "src/a.py changed (import-graph)"),
+            broadcast=dict.fromkeys(tests[reached : reached + 2], "tests/conftest.py"),
+            import_closure=dict.fromkeys(chain, 3),
+        )
+        result = {"index_gap": ["src/b.py"]} if gap else {}
         return selection_block(
-            {}, _spread(**more), collector, limit=limit, label="impacted_tests", direct=()
+            result, selection, collector, limit=limit, label="impacted_tests", direct=direct
         )
 
-    got = block(4)
-    # The reached test, the import-closure one, then as many of a conftest's as fit.
-    assert got["tests_to_run"] == [f"tests/test_{i}.py" for i in range(4)]
+    got = block()
+    # The reached test, those of the import chain, then the conftest's.
+    assert got["tests_to_run"] == [suite[i] for i in (0, 3, 4, 1, 2)]
     assert got["total"] == 1 and got["truncated"] is False
-    assert got["broadcast_total"] == 3 and got["import_closure_total"] == 1
-    assert got["summary"].endswith(" The last 3 listed are such tests.")
-    assert block(1)["tests_to_run"] == ["tests/test_0.py"]
-    assert "The last" not in block(1)["summary"]
-    # Under run-all nothing is counted apart, so nothing fills.
-    assert "The last" not in block(10, run_all=True)["summary"]
+    assert got["broadcast_total"] == 2 and got["import_closure_total"] == 2
+    assert got["summary"].endswith(" The list ends with 4 of these.")
+    assert "showing" not in got["summary"]
+    none_reached = block(4, 0)
+    assert none_reached["tests_to_run"] == [suite[i] for i in (2, 3, 0, 1)]
+    assert none_reached["summary"].startswith("No test the change reaches directly.")
+    assert "The list ends" not in block(limit=1)["summary"]
+
+    # A reached test left out for its length comes before any of them.
+    long = [f"{suite[0]}::test_a_name_longer_than_three_files_together_would_be_{'x' * 40}"]
+    cut = block(6, 3, direct=long)
+    assert not {*cut["tests_to_run"]} & {*suite[3:6]}
+
+    # Most of the suite: the count of what to run first is the list's own.
+    share = block(12)
+    assert share["run_all"] is True and len(set(share["tests_to_run"])) == 10
+    assert share["summary"].startswith("Run these 10 first")
+    assert block(12, gap=True)["status"] == "degraded"
 
 
 def test_get_risk_counts_the_broadcast_and_import_closure_apart(tmp_path) -> None:

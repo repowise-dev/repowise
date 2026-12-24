@@ -382,7 +382,7 @@ def apart_sentence(broadcast: int, closure: int, keys: tuple[str, str]) -> str:
     return "".join(f" {p}" for p in parts)
 
 
-#: The counts of selected tests kept out of ``tests_to_run`` (they still run).
+#: The counts of selected tests kept out of ``total`` (they still run).
 APART_KEYS = ("broadcast_total", "import_closure_total")
 
 
@@ -404,7 +404,7 @@ def selection_block(
     index predates files outside the change and the selection holds over half
     the suite: the list stands and ``summary`` says why. The tail of a list
     holding most of the suite is not stored when every test is to run anyway.
-    ``total`` and ``tests_to_run`` leave out the tests counted apart
+    ``total`` leaves out the tests counted apart, and so does the run list
     (:func:`split_apart`), counted in ``broadcast_total`` and
     ``import_closure_total`` when there are any and stored for recovery.
     *detail* adds ``why`` and ``basis_by_file``.
@@ -412,8 +412,9 @@ def selection_block(
     With *direct* (an agent's block, see :func:`agent_head`) the listed head
     leads with the tests the change edits and those that call a changed
     function, never lists a test that runs with every subset, and ``summary``
-    leaves the run-all reason to ``reasons``. Places the head leaves empty name
-    tests counted apart, the import-closure ones first. Without it the head is
+    leaves the run-all reason to ``reasons``. When every test the change reaches
+    is listed, the places left name tests counted apart, the import-closure ones
+    first, outside the head's character budget. Without it the head is
     the run list itself, which the Review page and ``repowise risk`` turn into
     the command to run.
     """
@@ -428,7 +429,9 @@ def selection_block(
         rest = run_list[limit:]
     else:
         shown, rest = agent_head(selection, run_list, direct, limit)
-        filled = _apart_head(shown, (*closure, *broadcast), limit)
+        # Reached tests still left out mean the head ran out of characters, not of tests.
+        if not any(of_the_change(selection, t) for t in rest):
+            filled = _apart_head(shown, (*closure, *broadcast), limit)
     held, suite = suite_share(selection)
     broad = covers_most_of_suite(selection)
     degraded = broad and not selection.run_all and bool(result.get("index_gap"))
@@ -465,7 +468,7 @@ def selection_block(
             selection, len(run_list), always, len(shown), len(broadcast), len(closure), share, order
         )
         if filled:
-            summary += f" The last {len(filled)} listed are such tests."
+            summary += f" The list ends with {len(filled)} of these."
     shown = [*shown, *filled]
     block: dict[str, Any] = {
         "status": status,
