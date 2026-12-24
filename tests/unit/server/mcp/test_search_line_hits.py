@@ -226,6 +226,33 @@ def test_fuzzy_results_beside_literal_lines_keep_a_short_label():
     assert "other symbols" in out["note"]
 
 
+@pytest.mark.parametrize(
+    ("mode", "literal_scan", "exact", "kept"),
+    [
+        ("symbol", True, False, 3),
+        ("hybrid", True, False, 5),
+        ("symbol", False, False, 5),
+        ("symbol", True, True, 5),
+    ],
+)
+def test_only_loose_neighbours_beside_lines_are_cut(mode, literal_scan, exact, kept):
+    rows = [{"name": f"connect_{i}", "path": f"{i}.py"} for i in range(5)]
+    files = [{"path": r["path"]} for r in rows]
+    out = {
+        "results": rows,
+        "candidates": files,
+        "mode": mode,
+        "exact_match": exact,
+        "lines": [{"kind": "match"}],
+    }
+
+    _line_hits._reconcile_symbol_miss(out, literal_scan=literal_scan, query="lib.connect")
+
+    assert out["results"] == rows[:kept]
+    assert out["candidates"] == files[:kept]
+    assert out.get("fuzzy_omitted", 0) == 5 - kept
+
+
 @pytest.mark.asyncio
 async def test_a_name_with_no_symbol_and_no_lines_keeps_its_miss_advice(tree):
     out = await search_codebase("disconnect", mode="symbol")
