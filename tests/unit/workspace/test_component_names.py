@@ -13,7 +13,8 @@ from sqlalchemy import select
 from repowise.core.components.catalog import Component
 from repowise.core.components.resolve import resolve_components
 from repowise.core.components.store import load_repo_components
-from repowise.core.events.snapshot import component_definition
+from repowise.core.events.snapshot import _warn_damaged, component_definition, current_stamp
+from repowise.core.events.store import record_snapshot, run_facts
 from repowise.core.persistence.models import ComponentSnapshot, Repository, SnapshotRun
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.core.workspace.registry import open_repo_db
@@ -233,6 +234,52 @@ def test_a_snapshot_says_what_a_moved_name_meant(tmp_path: Path, was: str, renam
     before = component_definition(paths, "apps/api", was)
     # The run after the upgrade gives the name to the SDK. The one before still counts.
     assert asyncio.run(meant([("api", before), ("api", now)])) == {"api": renamed}
+
+
+@pytest.mark.parametrize("bad", ["{", "null", "[]", '{"definition": [1]}'])
+def test_the_next_update_writes_a_snapshot_past_a_row_nothing_can_read(
+    tmp_path: Path, bad: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    _warn_damaged.cache_clear()
+    repo = tmp_path / "novu"
+    for folder, module in {"apps/api": "x.io/api-service", "libs/sdk": "x.io/api"}.items():
+        (repo / folder).mkdir(parents=True)
+        (repo / folder / "go.mod").write_text(f"module {module}\n")
+        (repo / folder / "main.go").write_text("package main\n")
+    (repo / ".git").mkdir()
+    asyncio.run(store_units(repo))
+    before = json.dumps({"definition": component_definition([], "apps/api", "build-unit")})
+
+    async def update() -> tuple[dict[str, str], dict[str, dict]]:
+        engine, sessions = await open_repo_db(repo)
+        try:
+            async with sessions() as session:
+                stored = await session.scalar(select(Repository))
+                stored.local_path = str(repo)
+                for day, facts in enumerate([before, bad], start=1):
+                    run = SnapshotRun(
+                        repository_id=stored.id,
+                        taken_at=datetime(2026, 12, day, tzinfo=UTC),
+                        stamp=current_stamp(),  # so the next run is compared with it
+                        commit_sha=f"c{day}",
+                    )
+                    session.add(run)
+                    await session.flush()
+                    session.add(ComponentSnapshot(run_id=run.id, component="api", facts_json=facts))
+                await session.flush()
+                await record_snapshot(session, stored.id, now=datetime(2026, 12, 3, tzinfo=UTC))
+                newest = await session.scalar(
+                    select(SnapshotRun.id).order_by(SnapshotRun.taken_at.desc()).limit(1)
+                )
+                found = await load_repo_components(session, stored.id, repo)
+                return found.meant, await run_facts(session, newest)
+        finally:
+            await engine.dispose()
+
+    meant, written = asyncio.run(update())
+    assert meant == {"api": "api-service"}  # from the good row
+    assert {"api", "api-service"} <= set(written)
+    assert caplog.text.count("could not be read") == (0 if "definition" in bad else 1)
 
 
 @pytest.mark.parametrize("version", [2, 3])

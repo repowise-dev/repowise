@@ -107,7 +107,7 @@ async def _earlier_meanings(
 ) -> dict[str, str]:
     """The names that belong to another component now, to the one the newest snapshot
     that says otherwise gave them to, or else the workspace's stored graph."""
-    from repowise.core.events.snapshot import component_definition
+    from repowise.core.events.snapshot import component_definition, read_facts
     from repowise.core.persistence.models import ComponentSnapshot, SnapshotRun
 
     now = {c.name.lower(): c for c in derived}
@@ -147,8 +147,9 @@ async def _earlier_meanings(
         .limit(_MEANING_ROWS)
     )
     out: dict[str, str] = {}
-    for name, facts in rows:
-        had = by_definition.get(json.loads(facts).get("definition"))
+    for name, raw in rows:
+        facts = read_facts(name, raw) or {}
+        had = by_definition.get(str(facts.get("definition")))
         if had and had.lower() != name.lower():
             out.setdefault(name.lower(), had)
     by_root = {c.root: c.name for c in derived}

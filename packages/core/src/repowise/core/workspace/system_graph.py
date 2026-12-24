@@ -37,6 +37,7 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -217,7 +218,7 @@ class SystemNode:
             is_isolated=data.get("is_isolated", False),
             provides=data.get("provides", {}),
             group=data.get("group"),
-            former=data.get("former"),
+            former=_names(data.get("former"), f"former of {data['id']}"),
         )
 
 
@@ -280,6 +281,23 @@ class SystemEdge:
         )
 
 
+def _names(value: Any, field_name: str) -> list[str] | None:
+    """A stored list of names; None, which is "not known", when it cannot be read.
+
+    One that raised later would fail every build, and the file would never be replaced.
+    """
+    if value is None or (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+        return value
+    _warn_unread(field_name)
+    return None
+
+
+@cache
+def _warn_unread(field_name: str) -> None:
+    """Once per process: one update loads the graph several times."""
+    _log.warning("The stored system graph has a value that cannot be read: %s", field_name)
+
+
 @dataclass
 class SystemGraph:
     """The versioned cross-repo structure: nodes, typed edges, diagnostics."""
@@ -327,8 +345,12 @@ class SystemGraph:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SystemGraph:
+        undated = data.get("undated", {})
+        if not isinstance(undated, dict):
+            _warn_unread("undated")
+            undated = {}
         return cls(
-            version=data.get("version", 1),
+            version=int(data.get("version", 1)),
             generated_at=data.get("generated_at", ""),
             repo_provenance=data.get("repo_provenance", {}),
             nodes=[SystemNode.from_dict(n) for n in data.get("nodes", [])],
@@ -337,7 +359,7 @@ class SystemGraph:
             groups=[ServiceGroup.from_dict(g) for g in data.get("groups", [])],
             unlinked=[SystemNode.from_dict(n) for n in data.get("unlinked", [])],
             gone=[SystemNode.from_dict(n) for n in data.get("gone", [])],
-            undated=data.get("undated", {}),
+            undated={r: _names(paths, f"undated of {r}") for r, paths in undated.items()},
         )
 
     def adjacency(

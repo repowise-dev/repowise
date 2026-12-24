@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from repowise.core.workspace.config import (
@@ -27,8 +30,10 @@ from repowise.core.workspace.cross_repo import (
 )
 from repowise.core.workspace.system_graph import (
     SYSTEM_GRAPH_FILENAME,
+    WORKSPACE_DATA_DIR,
     SystemGraph,
     SystemNode,
+    _warn_unread,
     build_system_graph,
     edge_kind_for_contract_type,
     load_system_graph,
@@ -562,3 +567,47 @@ def test_a_repo_whose_services_are_not_known_keeps_their_names(tmp_path: Path) -
     assert before == {"shop::pyproject.toml": "shop-api", "shop::web": "web"}
     assert names({}) == before
     assert names({}) == before  # the kept names are stored again
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda data: data["nodes"][1].update(former=5),
+        lambda data: data["nodes"][1].update(former=[1]),
+        lambda data: data.update(undated=5),
+        lambda data: data.update(undated=None),
+        lambda data: data.update(undated={"shop": 5}),
+    ],
+)
+def test_the_next_build_replaces_a_graph_with_a_value_nothing_can_read(
+    tmp_path: Path, damage, caplog: pytest.LogCaptureFixture
+) -> None:
+    _warn_unread.cache_clear()
+    config = WorkspaceConfig(repos=[RepoEntry(path="shop", alias="shop")])
+    services = {"shop": RepoServices(("api", "web"), {"api": "shop-api", "web": "shop-web"})}
+    store = ContractStore(
+        contracts=[
+            replace(_provider("shop", "http::GET::/a", file="api/a.py"), service="api"),
+            replace(_consumer("shop", "http::GET::/a", file="web/a.ts"), service="web"),
+        ]
+    )
+
+    def build() -> None:
+        run = run_system_graph_build(config, tmp_path, store, CrossRepoOverlay(), services)
+        asyncio.run(run)
+
+    build()
+    path = tmp_path / WORKSPACE_DATA_DIR / SYSTEM_GRAPH_FILENAME
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["nodes"][1]["id"] == "shop::web"
+    data["nodes"][0]["former"] = ["api"]
+    damage(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    build()
+    build()
+    good = json.loads(path.read_text(encoding="utf-8"))
+    assert good["nodes"][0]["former"] == ["api"]  # what can be read is kept
+    assert good["undated"] == {"shop": ["api", "web"]}
+    assert not isinstance(good["nodes"][1].get("former"), int)
+    assert caplog.text.count("cannot be read") == 1
