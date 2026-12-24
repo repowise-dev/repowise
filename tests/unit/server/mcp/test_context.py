@@ -672,9 +672,7 @@ async def test_one_caller_joined_by_two_edge_types_is_listed_once(setup_mcp, ses
 
 
 @pytest.mark.asyncio
-async def test_high_fan_in_callers_signal_truncation(
-    setup_mcp, session, tmp_path, monkeypatch
-):
+async def test_high_fan_in_callers_signal_truncation(setup_mcp, session, tmp_path, monkeypatch):
     """A symbol with more callers than the display cap must report the TRUE
     total + a truncation flag, so a find-all-callers sweep is not silently
     misled into thinking the partial list is complete (S2 dogfood bug)."""
@@ -756,9 +754,7 @@ async def _add_tree(session) -> None:
     """
     from repowise.core.persistence.models import Repository
 
-    rid = (
-        await session.execute(__import__("sqlalchemy").select(Repository))
-    ).scalars().first().id
+    rid = (await session.execute(__import__("sqlalchemy").select(Repository))).scalars().first().id
 
     def _page(pid, ptype, title, path, *, parent=None, section=None, order=0):
         return Page(
@@ -870,7 +866,6 @@ async def test_get_context_meta_envelope(setup_mcp):
     assert "hint" not in meta
 
 
-
 def _card(name: str, *, symbols: int, callers: int, pad: int = 120) -> dict:
     return {
         "target": name,
@@ -978,7 +973,9 @@ def test_a_dropped_target_leads_the_response_with_its_recovery_call():
 
 def _crowd(n: int) -> dict:
     """*n* ordinary cards plus a miss with suggestions and an ambiguous symbol."""
-    targets = {f"src/m{i}.py": _card(f"src/m{i}.py", symbols=6, callers=4, pad=40) for i in range(n)}
+    targets = {
+        f"src/m{i}.py": _card(f"src/m{i}.py", symbols=6, callers=4, pad=40) for i in range(n)
+    }
     targets["src/missing.py"] = {
         "target": "src/missing.py",
         "error": "Target not found: 'src/missing.py'",
@@ -989,7 +986,10 @@ def _crowd(n: int) -> dict:
         "type": "symbol",
         "docs": {
             "title": "run",
-            "candidates": [{"symbol_id": "src/amb.py::A::run"}, {"symbol_id": "src/amb.py::B::run"}],
+            "candidates": [
+                {"symbol_id": "src/amb.py::A::run"},
+                {"symbol_id": "src/amb.py::B::run"},
+            ],
         },
     }
     return {"targets": targets, "_meta": {}}
@@ -1105,3 +1105,52 @@ async def test_days_since_last_change_prefers_as_of_ts(session):
     last = datetime(2026, 3, 15)
     as_of = datetime(2026, 3, 25)
     assert await _days_since_last_change(session, "any-repo-id", last, as_of) == 10
+
+
+@pytest.mark.asyncio
+async def test_get_context_not_found_reports_file_on_other_branch(setup_mcp, tmp_path):
+    """A file that exists only on another local branch carries missing_path_hint fields."""
+    import subprocess
+
+    import repowise.server.mcp_server as mcp_mod
+    from repowise.server.mcp_server import get_context
+
+    def _git(*args: str) -> None:
+        subprocess.run(
+            ["git", *args],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    _git("init", "-q", "-b", "main")
+    _git("config", "user.email", "test@example.com")
+    _git("config", "user.name", "Test User")
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "billing.py").write_text("def charge(amount):\n    return amount\n")
+    _git("add", "-A")
+    _git("commit", "-qm", "init")
+    _git("checkout", "-qb", "feature")
+    (tmp_path / "app" / "refunds.py").write_text("def refund(amount):\n    return -amount\n")
+    _git("add", "-A")
+    _git("commit", "-qm", "refunds")
+    _git("checkout", "-q", "main")
+
+    prev_repo_path = mcp_mod._repo_path
+    mcp_mod._repo_path = str(tmp_path)
+    try:
+        result = await get_context(["app/refunds.py"])
+        miss = result["targets"]["app/refunds.py"]
+        assert "error" in miss
+        assert miss["on_branch"] == "feature"
+        assert "feature" in miss["note"]
+
+        # A real typo in the same repo still returns suggestions without on_branch.
+        typo = await get_context(["src/auth/service"])
+        typo_miss = typo["targets"]["src/auth/service"]
+        assert "error" in typo_miss
+        assert "on_branch" not in typo_miss
+        assert "src/auth/service.py" in typo_miss.get("suggestions", [])
+    finally:
+        mcp_mod._repo_path = prev_repo_path
