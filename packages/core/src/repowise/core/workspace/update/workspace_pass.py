@@ -44,6 +44,7 @@ from ...pipeline.incremental.prune import (
     clear_prune_refusal,
     record_prune_refusal,
 )
+from ...pipeline.persist import graph_outdated
 from ..config import RepoEntry, WorkspaceConfig
 from .phases import analysis_config_changed, run_cross_repo_hooks
 from .repo import RepoUpdateResult, _has_persisted_repo_index, update_single_repo_index
@@ -343,7 +344,8 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                     include_working_tree=update_pass.include_working_tree,
                     # Rows an older analyzer or scanner wrote are redone whole,
                     # as the single-repo update does, even with no file changed.
-                    rescore_health=health_analyzer_changed(repo_state),
+                    # A graph other code built is rebuilt, and moves every score.
+                    rescore_health=health_analyzer_changed(repo_state) or graph_outdated(path),
                     rescan_security=security_scanner_changed(repo_state),
                 )
                 if result.updated and result.phase_timings is None:

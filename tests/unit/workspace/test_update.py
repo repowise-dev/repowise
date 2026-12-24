@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -167,6 +169,25 @@ def _write_indexed_state(repo: Path, commit: str, **stamps) -> None:
         **stamps,
     }
     (state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def _graph_rows(repo: Path) -> dict:
+    """The stored call edges, package calls and graph fingerprint."""
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
+        calls = "SELECT source_node_id, target_node_id FROM graph_edges WHERE edge_type = 'calls'"
+        return {
+            "calls": sorted(db.execute(calls)),
+            "sites": sorted(db.execute("SELECT file_path, symbol_path FROM external_call_sites")),
+            "fingerprint": db.execute(
+                "SELECT graph_edges_parser_fingerprint FROM repositories"
+            ).fetchone()[0],
+        }
+
+
+def _store_as_older(repo: Path) -> None:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db, db:
+        db.execute("UPDATE repositories SET graph_edges_parser_fingerprint = 'older'")
+        db.execute("DELETE FROM external_call_sites")
 
 
 async def _seed_security_row(repo: Path, path: str, line: int) -> None:
@@ -357,6 +378,53 @@ class TestUpdateWorkspace:
 
         second = asyncio.run(update_workspace(tmp_path, ws_config, run_hooks=False))
         assert second[0].skipped_reason == "up_to_date"
+
+    def test_a_graph_other_code_built_is_rebuilt_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An upgrade with HEAD unmoved: a failed rebuild keeps the old rows and is retried."""
+        import asyncio
+
+        from repowise.core.ingestion import GraphBuilder
+
+        repo = _make_git_repo(tmp_path, "backend")
+        (repo / "a.py").write_text("def alpha():\n    return 1\n")
+        (repo / "b.py").write_text(
+            "import requests\nfrom a import alpha\n\n\n"
+            "def beta():\n    requests.get('x')\n    return alpha()\n"
+        )
+        head = _add_commit(repo, "notes.txt", "add app")
+        ws_config = WorkspaceConfig(
+            repos=[RepoEntry(path="backend", alias="backend")], default_repo="backend"
+        )
+        ws_config.save(tmp_path)
+
+        def _update() -> RepoUpdateResult:
+            return asyncio.run(update_workspace(tmp_path, ws_config, run_hooks=False))[0]
+
+        assert _update().error is None
+        assert _update().skipped_reason == "up_to_date"
+        current = _graph_rows(repo)
+        assert current["calls"] and current["sites"] and current["fingerprint"]
+
+        # What an older release leaves: its fingerprint, and rows this one would add to.
+        _store_as_older(repo)
+        old = {**current, "sites": [], "fingerprint": "older"}
+        assert _graph_rows(repo) == old
+        assert check_repo_staleness(repo, head) == (True, head, 0)
+
+        def _fails(*_a, **_k):
+            raise RuntimeError("no memory")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(GraphBuilder, "build", _fails)
+            assert "no memory" in (_update().error or "")
+        assert _graph_rows(repo) == old
+
+        retried = _update()
+        assert (retried.error, retried.updated, retried.health_rescored) == (None, True, True)
+        assert _graph_rows(repo) == current
+        assert _update().skipped_reason == "up_to_date"
 
     @pytest.mark.parametrize("new_commit", [True, False], ids=["head_moved", "head_unmoved"])
     def test_scanner_bump_rescans_unchanged_files(self, tmp_path: Path, new_commit: bool) -> None:

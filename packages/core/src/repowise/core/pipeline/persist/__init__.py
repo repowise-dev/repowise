@@ -48,6 +48,7 @@ from .graph import (
     _stamp_betweenness_commit,
     _stored_edges_parser_fingerprint,
     apply_stored_complexity,
+    graph_outdated,
     has_graph_edges,
     persist_graph_nodes,
     persist_incremental_edges,

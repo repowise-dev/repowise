@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -587,6 +588,62 @@ async def _stored_edges_parser_fingerprint(session: Any, repo_id: str) -> str | 
             select(Repository.graph_edges_parser_fingerprint).where(Repository.id == repo_id)
         )
     ).scalar_one_or_none()
+
+
+async def _graph_outdated(repo_path: Path) -> bool:
+    from repowise.core.analysis.test_reachability import unscanned_test_files
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        get_repository_by_path,
+        get_session,
+    )
+    from repowise.core.persistence.database import resolve_db_url
+
+    engine = create_engine(resolve_db_url(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return False
+            stored = repo.graph_edges_parser_fingerprint
+            if stored is None:
+                # Unstamped with no edges is a store nothing ever indexed
+                # into: there is nothing a re-parse could reconcile.
+                if await has_graph_edges(session, repo.id):
+                    return True
+            elif stored != graph_fingerprint():
+                return True
+            return bool(await unscanned_test_files(session, repo.id))
+    finally:
+        await engine.dispose()
+
+
+def graph_outdated(repo_path: Path) -> bool:
+    """Whether *repo_path*'s stored graph was built by other code than this build's.
+
+    Compares the fingerprint ``persist_incremental_edges`` stamped on the repo
+    row with the running ``graph_fingerprint()``. An unstamped row **is** a
+    change: ``init`` stamps a fresh store, so an unstamped one was written
+    before the stamp or re-indexed over older edges, and the re-parse this
+    triggers is the widen that reconciles and stamps it. Reading absence as
+    current let a parser-only release report "already up to date" on a quiet
+    checkout. A store that cannot be read, has no repository row, or has no
+    edges to reconcile, is not.
+
+    Also true when a test file was never checked for reaching code outside its
+    imports (an index built before that check): selection would run everything until
+    the re-parse stamps it, so a quiet repo must not take the shortcut.
+    """
+    from repowise.core.persistence.crud._shared import run_sync
+    from repowise.core.persistence.database import has_db_store
+
+    try:
+        return has_db_store(repo_path) and run_sync(lambda: _graph_outdated(repo_path))
+    except Exception as exc:
+        logger.debug("graph_outdated_check_failed", error=str(exc))
+        return False
 
 
 async def stamp_edges_parser_fingerprint(session: Any, repo_id: str, fingerprint: str) -> None:
