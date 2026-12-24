@@ -61,6 +61,79 @@ def _contract(line: int | None, *, role="provider", path="app/api.py") -> Contra
     )
 
 
+def _java_symbol(
+    name: str,
+    qualified: str,
+    *,
+    path: str,
+    kind: str = "method",
+    start: int = 1,
+    end: int = 1,
+    symbol_id: str | None = None,
+) -> Symbol:
+    return Symbol(
+        id=symbol_id or f"{path}::{name}",
+        name=name,
+        qualified_name=qualified,
+        kind=kind,
+        signature=f"{kind} {name}",
+        start_line=start,
+        end_line=end,
+        docstring=None,
+        visibility="public",
+    )
+
+
+def _mapper_symbols(
+    package: str, methods: tuple[str, ...] = ("findOrder", "cancel"), *, interface: str = "OrderMapper"
+) -> dict[str, list[Symbol]]:
+    """The rows ingestion holds for a JVM mapper interface: the type and its methods.
+
+    Ingestion qualifies a JVM symbol by its file's path, whose directories are
+    the package, so the interface's qualified name ends with *package* and a
+    method's with the interface's own name twice (path and type).
+    """
+    path = f"{package.replace('.', '/')}/{interface}.java"
+    owner = f"{package}.{interface}.{interface}"
+    rows = [
+        _java_symbol(
+            interface, owner, path=path, kind="interface", start=3, end=3 + len(methods)
+        )
+    ]
+    seen: dict[str, int] = {}
+    for i, m in enumerate(methods):
+        n = seen.get(m, 0)
+        seen[m] = n + 1
+        # An overload repeats the name; its id may not repeat.
+        symbol_id = f"{path}::{m}" if n == 0 else f"{path}::{m}({n})"
+        rows.append(
+            _java_symbol(
+                m, f"{owner}.{m}", path=path, start=4 + i, end=4 + i, symbol_id=symbol_id
+            )
+        )
+    return {path: rows}
+
+
+def _mybatis_row(namespace: str | None = None, statement: str | None = None) -> Contract:
+    """A data consumer row as the MyBatis dialect emits it from a mapper XML."""
+    meta: dict[str, str] = {"table": "orders", "verb": "select", "client": "mybatis"}
+    if namespace:
+        meta["namespace"] = namespace
+    if statement:
+        meta["id"] = statement
+    return Contract(
+        repo="backend",
+        contract_id="data::orders",
+        contract_type="data",
+        role="consumer",
+        file_path="src/main/resources/OrderMapper.xml",
+        symbol_name="mybatis:select orders",
+        confidence=0.85,
+        line=3,
+        meta=meta,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Binding by line
 # ---------------------------------------------------------------------------
@@ -239,6 +312,68 @@ class TestBindSymbolIds:
         try:
             counts = bind_symbol_ids([_contract(2)], index)
             assert counts == {}
+        finally:
+            await index.close()
+
+
+class TestBindMyBatisStatements:
+    """A MyBatis XML statement binds to the mapper method that runs it.
+
+    The XML has no parsed symbols, so line binding finds nothing there; the
+    mapper element's ``namespace`` names the interface by its full name,
+    package included, and the statement's ``id`` the method on it.
+    """
+
+    async def test_a_statement_binds_to_the_method_its_id_names(self, tmp_path: Path) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            rows = [
+                _mybatis_row("com.shop.mapper.OrderMapper", "findOrder"),
+                _mybatis_row("com.shop.mapper.OrderMapper", "cancel"),
+            ]
+            bind_symbol_ids(rows, index)
+            assert [r.symbol_id for r in rows] == [
+                "com/shop/mapper/OrderMapper.java::findOrder",
+                "com/shop/mapper/OrderMapper.java::cancel",
+            ]
+        finally:
+            await index.close()
+
+    async def test_an_unknown_namespace_stays_unbound(self, tmp_path: Path) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            row = _mybatis_row("com.shop.mappers.OrderMapper", "findOrder")
+            counts = bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+            assert counts == {"identity_unindexed_consumer": 1}
+        finally:
+            await index.close()
+
+    async def test_an_overloaded_method_stays_unbound(self, tmp_path: Path) -> None:
+        index = await make_repo_index(
+            tmp_path, _mapper_symbols("com.shop.mapper", ("findOrder", "findOrder", "cancel"))
+        )
+        try:
+            row = _mybatis_row("com.shop.mapper.OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+        finally:
+            await index.close()
+
+    async def test_two_mappers_with_the_same_simple_name_bind_by_the_full_name(
+        self, tmp_path: Path
+    ) -> None:
+        index = await make_repo_index(
+            tmp_path, {**_mapper_symbols("com.a.mapper"), **_mapper_symbols("com.b.mapper")}
+        )
+        try:
+            rows = [
+                _mybatis_row("com.a.mapper.OrderMapper", "findOrder"),
+                _mybatis_row("com.b.mapper.OrderMapper", "findOrder"),
+            ]
+            bind_symbol_ids(rows, index)
+            assert rows[0].symbol_id == "com/a/mapper/OrderMapper.java::findOrder"
+            assert rows[1].symbol_id == "com/b/mapper/OrderMapper.java::findOrder"
         finally:
             await index.close()
 

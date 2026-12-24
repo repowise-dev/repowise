@@ -153,7 +153,10 @@ SERVICES_FP_KEY = "services_fp"
 # A Compose service's settings are filled from the ``.env`` beside its file.
 # In JS and TS, a NestJS prefix is followed through a path alias, a parameter hides the
 # file's constant of its name, and a comment does not hide a call's verb.
-CONTRACTS_VERSION = 21
+# Version 22 ties a MyBatis XML statement to the mapper method its ``namespace``
+# and ``id`` name (#8068): each statement is its own row, and SQL only in a
+# ``<sql>`` fragment a statement includes is a row with no method.
+CONTRACTS_VERSION = 22
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans
@@ -472,6 +475,48 @@ def _bind_by_line(contracts: list[Contract], index: RepoIndex) -> None:
             contract.symbol_id = symbol.symbol_id
 
 
+def _mapper_method(index: RepoIndex, namespace: str, statement_id: str) -> IndexedSymbol | None:
+    """The method a MyBatis XML statement runs, or None.
+
+    The mapper file's ``namespace`` names the interface by its full name,
+    package included, and the statement's ``id`` the method on it. Ingestion
+    qualifies a JVM symbol by its file's path, whose directories are the
+    package, so the method is the callable whose qualified name ends with
+    ``<namespace>.<interface>.<id>``. A name that resolves to more than one —
+    an overload, or two interfaces with the same full name — is no answer: a
+    wrong method is worse than none.
+    """
+    interface = namespace.rsplit(".", 1)[-1]
+    tail = f"{namespace}.{interface}.{statement_id}"
+    found = [
+        s
+        for s in index.symbols_named(statement_id)
+        if s.kind in _CALLABLE_KINDS and s.qualified_name.endswith(tail)
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _bind_mybatis_statements(contracts: list[Contract], index: RepoIndex) -> None:
+    """Bind a MyBatis XML statement's rows to the mapper method that runs them.
+
+    An XML file has no parsed symbols, so line binding finds nothing there;
+    the statement names its method instead — the mapper element's
+    ``namespace`` and the statement's ``id``, carried from the dialect in
+    ``meta``. A row whose SQL came from a ``<sql>`` fragment names no method
+    and stays unbound.
+    """
+    for contract in contracts:
+        if contract.symbol_id is not None or contract.contract_type != "data":
+            continue
+        meta = contract.meta or {}
+        namespace, statement = meta.get("namespace"), meta.get("id")
+        if not namespace or not statement:
+            continue
+        symbol = _mapper_method(index, namespace, statement)
+        if symbol is not None:
+            contract.symbol_id = symbol.symbol_id
+
+
 def bind_symbol_ids(
     contracts: list[Contract],
     index: RepoIndex | None,
@@ -488,7 +533,8 @@ def bind_symbol_ids(
     not settled it stays unbound, and ``meta["registered_in"]`` names the symbol
     around the registration. Any other contract binds by line, and which of the
     two lookups applies is the one thing its own shape decides: see
-    :data:`_DECLARED_ABOVE`.
+    :data:`_DECLARED_ABOVE`. A MyBatis XML statement binds to the mapper method
+    its ``namespace`` and ``id`` name (:func:`_bind_mybatis_statements`).
 
     *root* and *texts* are where a handler named through an import is read: the
     checkout, and the files of it already read. Without them only the index answers.
@@ -506,6 +552,7 @@ def bind_symbol_ids(
         routes = [c for c in unbound if c.role == "provider" and c.contract_type == "http"]
         _bind_routes(routes, index, RouteHandlers(index, root, texts))
         _bind_by_line(unbound, index)
+        _bind_mybatis_statements(unbound, index)
     for contract in contracts:
         bind_places(contract, index)
         if contract.symbol_id is None and (

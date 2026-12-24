@@ -20,14 +20,35 @@ _JAVA_GATES = ("@Select", "@Insert", "@Update", "@Delete")
 
 # XML statement elements
 _XML_STATEMENT_RE = re.compile(
-    r"<(?P<tag>select|insert|update|delete)\b[^>]*>(?P<body>.*?)</(?P=tag)>",
+    r"<(?P<tag>select|insert|update|delete)\b(?P<attrs>[^>]*)>(?P<body>.*?)</(?P=tag)>",
     re.IGNORECASE | re.DOTALL,
 )
+
+# Reusable SQL, pulled into a statement with <include refid="...">
+_SQL_FRAGMENT_RE = re.compile(
+    r"<sql\b(?P<attrs>[^>]*)>(?P<body>.*?)</sql>", re.IGNORECASE | re.DOTALL
+)
+_INCLUDE_RE = re.compile(r'<include\b[^>]*\brefid=["\']([^"\']*)["\']', re.IGNORECASE)
+
+# The mapper element's namespace is the Java interface's full name and a
+# statement's id the method on it; together they name what runs the statement.
+_MAPPER_RE = re.compile(
+    r"<mapper\b(?P<attrs>[^>]*)>(?P<body>.*?)</mapper>", re.IGNORECASE | re.DOTALL
+)
+_NAMESPACE_ATTR_RE = re.compile(r'\bnamespace=["\']([^"\']*)["\']')
+_ID_ATTR_RE = re.compile(r'\bid=["\']([^"\']*)["\']')
 
 # Dynamic tags, CDATA, comments and MyBatis params
 _CDATA_RE = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
 _TAG_STRIP_RE = re.compile(r"<[^>]+>")
 _PARAM_RE = re.compile(r"#\{[^}]*\}")
+
+
+def _sql_text(body: str) -> str:
+    """An element's body as SQL: CDATA kept, tags and MyBatis params out."""
+    body = _CDATA_RE.sub(r"\1", body)
+    body = _TAG_STRIP_RE.sub(" ", body)
+    return _PARAM_RE.sub("?", body)
 
 # Array-form MyBatis annotations: @Select({"...", "..."}), @Update({...}), etc.
 _ARRAY_ANN_RE = re.compile(
@@ -54,31 +75,81 @@ class MyBatisDialect:
     def _extract_xml(self, ctx: ScanContext) -> list[Contract]:
         if not (ctx.has_any((_XML_GATES[0],)) and ctx.has_any((_XML_GATES[1],))):
             return []
-        out: list[Contract] = []
         sql_strings = SqlStringsDialect()
-        seen: set[str] = set()
+        out: list[Contract] = []
+        for mapper in _MAPPER_RE.finditer(ctx.content):
+            out.extend(self._mapper_rows(ctx, sql_strings, mapper))
+        return out
 
-        for m in _XML_STATEMENT_RE.finditer(ctx.content):
-            if ctx.in_comment(m.start()):
+    def _mapper_rows(
+        self, ctx: ScanContext, sql_strings: SqlStringsDialect, mapper: re.Match[str]
+    ) -> list[Contract]:
+        """One mapper element's rows: its statements and the fragments they include.
+
+        A statement's ``namespace`` and ``id`` name the mapper method that runs
+        it; ``bind_symbol_ids`` reads the pair from ``meta``. A fragment's SQL
+        is a row of its own, at the fragment's line, and names no method, so it
+        stays unbound.
+        """
+        ns = _NAMESPACE_ATTR_RE.search(mapper.group("attrs"))
+        namespace = ns.group(1).strip() if ns else None
+        block = mapper.group("body")
+        base = mapper.start("body")
+
+        fragments: dict[str, tuple[str, int]] = {}
+        for m in _SQL_FRAGMENT_RE.finditer(block):
+            start = base + m.start()
+            if ctx.in_comment(start):
                 continue
-            body = m.group("body")
-            body = _CDATA_RE.sub(r"\1", body)
-            body = _TAG_STRIP_RE.sub(" ", body)
-            body = _PARAM_RE.sub("?", body)
-            line = line_at(ctx.content, m.start())
-            tag_verb = m.group("tag").lower()
+            fid = _ID_ATTR_RE.search(m.group("attrs"))
+            if fid is not None:
+                fragments[fid.group(1)] = (m.group("body"), line_at(ctx.content, start))
 
+        out: list[Contract] = []
+        included: list[str] = []
+        for m in _XML_STATEMENT_RE.finditer(block):
+            start = base + m.start()
+            if ctx.in_comment(start):
+                continue
+            body = _sql_text(m.group("body"))
+            line = line_at(ctx.content, start)
+            tag_verb = m.group("tag").lower()
+            statement = _ID_ATTR_RE.search(m.group("attrs"))
+            method = (
+                {"namespace": namespace, "id": statement.group(1)}
+                if namespace and statement
+                else {}
+            )
+            included.extend(r.group(1) for r in _INCLUDE_RE.finditer(m.group("body")))
+
+            # One row per table per statement: two statements on a table are
+            # two rows, each on the method that runs it.
             for table_raw, verb in sql_strings._tables_in(body):
-                key = table_raw.lower()
-                if key in seen:
-                    continue
-                seen.add(key)
                 contract = build_table_consumer(
                     ctx,
                     table_raw=table_raw,
                     verb=verb or tag_verb,
                     client=self.name,
                     line=line,
+                    origin=ContractOrigin.SQL_STRING,
+                )
+                if contract is None:
+                    continue
+                contract.meta.update(method)
+                out.append(contract)
+
+        for refid in dict.fromkeys(included):
+            if refid not in fragments:
+                continue
+            frag_body, frag_line = fragments[refid]
+            for table_raw, verb in sql_strings._tables_in(_sql_text(frag_body)):
+                # A fragment is a piece of a query, most often the read half.
+                contract = build_table_consumer(
+                    ctx,
+                    table_raw=table_raw,
+                    verb=verb or "select",
+                    client=self.name,
+                    line=frag_line,
                     origin=ContractOrigin.SQL_STRING,
                 )
                 if contract is not None:

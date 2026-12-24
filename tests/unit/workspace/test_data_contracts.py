@@ -926,6 +926,48 @@ class TestMyBatisConsumers:
         ids = {c.contract_id for c in contracts if c.role == "consumer"}
         assert ids == {"data::orders", "data::order_lines"}
 
+    def test_two_statements_on_one_table_are_two_rows(self, tmp_path: Path) -> None:
+        """Each statement is its own row, named by the mapper method its id runs."""
+        _write(
+            tmp_path,
+            "OrderMapper.xml",
+            '<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" '
+            '"http://mybatis.org/dtd/mybatis-3-mapper.dtd">\n'
+            '<mapper namespace="com.shop.mapper.OrderMapper">\n'
+            '  <select id="findOrder">SELECT * FROM orders WHERE id = #{id}</select>\n'
+            "  <update id=\"cancel\">UPDATE orders SET state = 'x' WHERE id = #{id}</update>\n"
+            "</mapper>\n",
+        )
+        rows = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "consumer"]
+        assert [(c.symbol_name, c.line) for c in rows] == [
+            ("mybatis:select orders", 3),
+            ("mybatis:update orders", 4),
+        ]
+        assert [(c.meta["namespace"], c.meta["id"]) for c in rows] == [
+            ("com.shop.mapper.OrderMapper", "findOrder"),
+            ("com.shop.mapper.OrderMapper", "cancel"),
+        ]
+
+    def test_sql_only_in_an_included_fragment_is_a_row_without_a_method(
+        self, tmp_path: Path
+    ) -> None:
+        """A fragment a statement includes holds SQL of its own: a row at the
+        fragment's line, with no method named."""
+        _write(
+            tmp_path,
+            "OrderMapper.xml",
+            '<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" '
+            '"http://mybatis.org/dtd/mybatis-3-mapper.dtd">\n'
+            '<mapper namespace="com.shop.mapper.OrderMapper">\n'
+            '  <sql id="cols">SELECT * FROM orders</sql>\n'
+            '  <sql id="unused">SELECT * FROM archived_orders</sql>\n'
+            '  <select id="findOrder"><include refid="cols"/> WHERE id = #{id}</select>\n'
+            "</mapper>\n",
+        )
+        rows = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "consumer"]
+        assert [(c.symbol_name, c.line) for c in rows] == [("mybatis:select orders", 3)]
+        assert "namespace" not in rows[0].meta and "id" not in rows[0].meta
+
     def test_mybatis_array_annotation(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
