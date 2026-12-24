@@ -28,7 +28,8 @@ def _lean_edge(raw: dict[str, Any]) -> dict[str, Any]:
     edge = {**raw, **SystemEdge.from_dict(raw).to_dict()}
     refs = edge.pop("contract_refs") or []
     edge["ref_count"] = len(set(refs))
-    edge["whole_services"] = names_whole_services(refs)
+    # A weight above the refs kept means some were cut, and those may name a method.
+    edge["whole_services"] = edge["weight"] <= len(refs) and names_whole_services(refs)
     # A co-change edge's refs are its file pairs, which nothing else serves
     # per service pair, so the drawer keeps them (bounded by MAX_EDGE_REFS). A
     # structural edge's evidence is its contract links, read from the
@@ -46,7 +47,8 @@ def lean_system_graph(graph: dict[str, Any]) -> dict[str, Any]:
     dataclasses do not know (a node's ``group``, say) pass through untouched.
     ``ref_count`` is the number of distinct refs the full edge keeps, so the
     drawer can state how much evidence there is before fetching it.
-    ``whole_services`` says those refs are gRPC services, not methods of one.
+    ``whole_services`` says every ref is a gRPC service, not a method of one; an
+    edge whose refs were cut at the cap does not say it.
     """
     lean = {k: v for k, v in graph.items() if k not in _DROPPED_KEYS}
     lean.setdefault("version", 1)
