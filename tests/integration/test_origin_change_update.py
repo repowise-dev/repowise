@@ -20,6 +20,7 @@ from repowise.cli.main import cli
 from repowise.core import code_origin
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.persistence.crud import http_routes
+from repowise.core.pipeline import held_routes
 from repowise.core.workspace import repo_routes
 from repowise.core.workspace.contracts import CONTRACTS_VERSION
 from repowise.core.workspace.update import update_single_repo_index
@@ -63,6 +64,7 @@ def _stored(repo: Path) -> dict[str, object]:
         origins = dict(db.execute("SELECT file_path, code_origin FROM health_file_metrics"))
         routes = sorted(db.execute("SELECT method, path, file_path FROM http_routes"))
         sites = sorted(db.execute("SELECT file_path, line, name FROM statement_sites"))
+        (listed,) = db.execute("SELECT entry_candidates_json FROM kg_project_meta").fetchone()
         findings = sorted(db.execute("SELECT file_path, kind, severity FROM security_findings"))
         # A table without a fingerprint is read again by the next update.
         read_with = [
@@ -73,6 +75,7 @@ def _stored(repo: Path) -> dict[str, object]:
         "origins": origins,
         "routes": routes,
         "sites": sites,
+        "entries": sorted((e["name"], e["file"]) for e in json.loads(listed)["entries"]),
         "findings": findings,
         "read_with": read_with,
     }
@@ -168,6 +171,30 @@ def test_an_update_leaves_no_rows_read_under_the_old_rule(
     assert reads == ["run", "stored"]  # by the re-score, after the run's own
     _run("init", repo)
     assert updated == _stored(repo)
+
+
+def test_a_route_that_leaves_the_table_leaves_the_entry_list(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read by the stored origins, an example the server loads is served until the re-score."""
+    example = "web/samples/hello/app.py"
+    with (repo / "web" / "app.py").open("a", encoding="utf-8") as fh:
+        fh.write("\n\nfrom web.samples.hello.app import app as hello\n")
+    _git(repo, "commit", "-qam", "load the example")
+    _index_under_the_old_rule(repo)
+    old = _stored(repo)
+    assert ("GET", "/hello/items", example) in old["routes"]
+    assert ("GET /hello/items", example) in old["entries"]
+    _commit_a_route_file(repo)
+
+    async def holds_none(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("no routes held")
+
+    monkeypatch.setattr(held_routes, "_read", holds_none)
+    _update_as_a_workspace_member(repo)
+    updated = _stored(repo)
+    assert updated["routes"] == [("GET", "/shop/items", "web/app.py")]
+    assert {path for _, path in updated["entries"]} == {"web/app.py"}
 
 
 @pytest.mark.parametrize("change", ["added", "deleted"])
