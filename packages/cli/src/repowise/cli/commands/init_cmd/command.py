@@ -131,6 +131,7 @@ def _run_workspace_init(opts: InitOptions, scan: Any) -> None:
         wiki_style=resolve_style(opts.wiki_style).name,
         language=opts.language_opt,
         run_mode=opts.run_mode,
+        asked_for_model=opts.asked_for_model,
     )
 
 
@@ -192,9 +193,9 @@ def _check_folder_coverage(
     help=(
         "Start at once with every answer at its default. Skips the plan screen "
         "and every question after it: documentation is written by a model only "
-        "when a provider is configured (an API key in the environment or "
-        ".repowise/.env), else built from code; a logged-in Claude Code, Codex "
-        "or OpenCode is used only with --provider; the cost confirmation is "
+        "when one was chosen (--provider, --model, --prose or a configured "
+        "provider), else built from code; an API key or a logged-in Claude Code, "
+        "Codex or OpenCode it finds is named, not used; the cost confirmation is "
         "accepted; advanced options keep their defaults (standard run mode at "
         "any size, comprehensive style); Claude Code and VS Code config is "
         "written (Codex with --codex; other agents with repowise agents add); "
@@ -244,8 +245,10 @@ def _check_folder_coverage(
     help=(
         "Documentation written by a model (--prose, needs a key) or built from "
         "code (--no-prose). Only the subsystem (concept) pages differ; every other "
-        "page is built from code either way. Default: written by a model when a key "
-        "is available. --no-prose makes no model calls, whatever keys are set: it "
+        "page is built from code either way. Default: built from code, unless a "
+        "provider is chosen with --provider, on the plan screen or in the config. "
+        "An API key found in the environment is used only with --prose. "
+        "--no-prose makes no model calls, whatever keys are set: it "
         "skips the written subsystem pages and model decision extraction from PRs, "
         "commit history and code comments. Run repowise generate later to add both. "
         "Use --mode fast for an index only, with no documentation."

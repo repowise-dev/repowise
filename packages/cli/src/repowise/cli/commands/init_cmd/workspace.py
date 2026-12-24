@@ -50,7 +50,10 @@ from repowise.cli.helpers import (
     run_async,
     save_config,
     save_config_partial,
+    save_model_choice,
     save_state,
+    unchosen_provider,
+    unused_key_note,
 )
 from repowise.cli.providers import (
     flush_cost_tracker,
@@ -75,7 +78,7 @@ from repowise.cli.ui.mode_names import pages
 from repowise.core.analysis.decisions import mining_state
 from repowise.core.cache_seal import sweep_orphan_temps
 from repowise.core.decision_lanes import record_decision_lanes
-from repowise.core.docs_mode import docs_mode_state_fields
+from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
 from repowise.core.source_sync import LEDGER_KEY
@@ -197,6 +200,7 @@ def _run_workspace_generation(
         # surprise the user with LLM regen later.
         raise CostGateDeclined()
 
+    save_model_choice(repo_path, provider.provider_name, provider.model_name)
     return run_repo_generation(
         repo_path=repo_path,
         result=result,
@@ -338,6 +342,8 @@ class _WorkspaceCtx:
     agent_configs_before: dict[str, Any] | None = None
     #: Explicit spend consent (``--yes``), kept separate from ``--progress json``.
     approve_spend: bool | None = None
+    #: A key was found but nobody chose a model: written documentation stays.
+    keep_written_docs: bool = False
 
 
 @dataclass
@@ -379,6 +385,8 @@ class _RepoDocs:
     skip_reason: str | None = None
     pages_generated: int = 0
     det_embedder: str | None = None
+    #: The pages a model wrote earlier were left as they are.
+    kept: bool = False
 
 
 def _ingest_and_generate_repo(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -> _RepoOutcome:
@@ -549,6 +557,10 @@ def _generate_repo_docs(repo: Any, ctx: _WorkspaceCtx, index: _RepoIndex) -> _Re
         console.print()
     elif not ctx.index_only and ctx.provider is not None:
         _generate_repo_with_model(repo, ctx, index, docs)
+    elif ctx.keep_written_docs and resolve_docs_mode(load_state(repo.path)) == "llm":
+        docs.kept, docs.docs_mode = True, "llm"
+        docs.skip_reason = "written documentation kept"
+        console.print("    [dim]Keeping the documentation a model already wrote.[/dim]\n")
     else:
         # Index-only, or provider setup fell back to index-only: a complete
         # template wiki rather than an empty index with no upgrade target.
@@ -690,7 +702,7 @@ def _repo_state(
     mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
     _stamp_repo_scope(state, repo_path, ctx, index, docs)
     prior = load_state(repo_path)
-    keep_prior_documentation(state, prior, ctx.run_mode)
+    keep_prior_documentation(state, prior, ctx.run_mode, kept=docs.kept)
     # Where each source's sync stopped, the one before the walk included.
     if LEDGER_KEY in prior:
         state[LEDGER_KEY] = prior[LEDGER_KEY]
@@ -892,6 +904,7 @@ def _workspace_init(
     wiki_style: str = DEFAULT_STYLE,
     language: str | None = None,
     run_mode: str = "standard",
+    asked_for_model: bool = False,
 ) -> None:
     """Multi-repo workspace initialization.
 
@@ -957,6 +970,15 @@ def _workspace_init(
     embedder_was_requested = bool(answers.embedder_name) or bool(
         os.environ.get("REPOWISE_EMBEDDER", "").strip()
     )
+    unused = (
+        None
+        if answers.index_only or asked_for_model
+        else unchosen_provider(primary_repo.path, answers.provider_name, answers.model)
+    )
+    if unused is not None:
+        note = unused_key_note(unused, primary_repo.path, MODEL_COMMAND)
+        console.print(f"  {note}", soft_wrap=True)
+        answers.index_only = True
     provider, resolved_reasoning = _resolve_workspace_provider(
         answers, primary_repo, yes=yes, save_key=save_key
     )
@@ -987,6 +1009,7 @@ def _workspace_init(
         test_run=answers.test_run,
         yes=yes,
         approve_spend=yes if approve_spend is None else approve_spend,
+        keep_written_docs=unused is not None,
         resume=resume,
         onboarding=answers.onboarding,
         wiki_style=answers.wiki_style,

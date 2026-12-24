@@ -10,7 +10,7 @@ from rich.table import Table
 
 from repowise.cli.commands.report_first_look_cmd import first_look_plan_line
 from repowise.cli.cost_gate import spend_phrase
-from repowise.cli.helpers import console, load_config, warn
+from repowise.cli.helpers import console, load_config, save_model_choice, warn
 from repowise.cli.ui import BRAND, VALUE, print_stage
 from repowise.cli.ui.mode_names import INDEX_ONLY, provider_model
 from repowise.core.generation.styles import DEFAULT_STYLE
@@ -336,6 +336,7 @@ def _run_generation_phase(
         )
         return False, True
 
+    save_model_choice(repo_path, provider.provider_name, provider.model_name)
     run_repo_generation(
         repo_path=repo_path,
         result=result,
@@ -437,6 +438,9 @@ def _after_cost_declined(run: InitRun) -> None:
 def _generate(run: InitRun) -> bool:
     """Phase 3. True when init should stop here (a dry run)."""
     opts = run.opts
+    if run.keep_written_docs:
+        console.print("  [dim]Keeping the documentation a model already wrote.[/dim]")
+        return opts.dry_run
     # The priced branch has its own dry-run exit.
     if opts.dry_run and (opts.index_only or run.no_provider):
         if opts.run_mode == "fast":

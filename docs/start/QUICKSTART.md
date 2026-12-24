@@ -58,9 +58,10 @@ agent reads (default Yes, `--no-distill-hook` leaves them off).
 `repowise next` opens on the same step.
 
 `repowise init --yes --no-prose` does the free run with no questions. Without
-`--no-prose`, `--yes` uses a model when an API key is configured, with the
-cost pre-approved. A logged-in Claude Code, Codex, GitHub Copilot CLI or
-OpenCode is used only with `--provider`.
+`--no-prose`, `--yes` uses a model only when you chose one, with the cost
+pre-approved: `--provider <id>`, `--prose` (uses the API key it finds) or a
+provider in the config. A key or a logged-in Claude Code, Codex, GitHub
+Copilot CLI or OpenCode that it only finds is named, not used.
 
 Anonymous usage telemetry is on by default. `repowise telemetry disable` turns
 it off, and you can run it before `init`. [Telemetry](../reference/TELEMETRY.md)

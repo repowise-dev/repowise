@@ -58,6 +58,8 @@ from repowise.cli.helpers import (
     resolve_reasoning,
     run_async,
     save_state,
+    unchosen_provider,
+    unused_key_note,
 )
 from repowise.cli.providers import is_free_embedder
 from repowise.core.decision_lanes import plan_decision_lanes
@@ -805,7 +807,7 @@ def upgrade_to_full(
     head = get_head_commit(repo_path)
     start = time.monotonic()
 
-    provider = _resolve_upgrade_provider(provider_name, model, repo_path, state)
+    provider = _resolve_upgrade_provider(provider_name, model, repo_path, state, yes=yes)
     keyless = provider is None
 
     config = GenerationConfig.from_repo_config(
@@ -918,15 +920,34 @@ def upgrade_to_full(
 
 
 def _resolve_upgrade_provider(
-    provider_name: str | None, model: str | None, repo_path: Path, state: dict[str, Any]
+    provider_name: str | None,
+    model: str | None,
+    repo_path: Path,
+    state: dict[str, Any],
+    *,
+    yes: bool = False,
 ) -> Any | None:
     """The model to write with, or None to build the documentation from code.
 
     None only when nothing names a model and none is configured anywhere. A repo
     whose documentation a model wrote keeps the error instead: building from
-    code would replace that writing.
+    code would replace that writing. A run that cannot ask leaves a key it only
+    found alone, as ``init`` does.
     """
+    from repowise.cli.cost_gate import _is_noninteractive_stream
     from repowise.core.docs_mode import resolve_docs_mode
+
+    if yes or _is_noninteractive_stream():
+        found = unchosen_provider(repo_path, provider_name, model)
+        if found is not None:
+            note = unused_key_note(found, repo_path, FAST_TO_FULL_COMMAND)
+            if resolve_docs_mode(state) == "llm":
+                raise reasoned_error(
+                    f"This repo's documentation was written by a model. {note}",
+                    reason="no_provider_configured",
+                )
+            console.print(note, soft_wrap=True)
+            return None
 
     try:
         return resolve_provider(provider_name, model, repo_path=repo_path)

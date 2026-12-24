@@ -13,7 +13,7 @@ Top-level commands (alphabetical): `agents`, `ask`, `attribution`, `augment`, `b
 
 **Do you need an LLM key?** Usually not. Most commands only read the index.
 
-- `init` never needs one. It calls an LLM only with a resolvable provider or `--prose`, else it renders from structure.
+- `init` never needs one. It calls an LLM only when you chose one (on the plan screen, with `--provider`, `--model` or `--prose`, or in the config), else it renders from structure.
 - LLM callers: `update` (unless `--index-only` or `--no-docs`), `generate`, `restyle`, `watch` (when it regenerates a page), `health --generate-code`, `workspace add --docs`.
 - Index-only, no provider: everything else (`search`, `dead-code`, `doc-drift`, `health`, `risk`, `impacted-tests`, `decision`, `coverage`, `security`, `export`, `mcp`, `reindex`, `doctor`, ...).
 
@@ -104,10 +104,10 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--provider` | `anthropic`, `openai`, `openrouter`, `gemini`, `deepseek`, `kimi`, `ollama`, `litellm`, `codex_cli`, `copilot_cli`, `claude_cli`, `opencode`, `edenai`, `mock`. A terminal prompts for a missing key. | from environment |
+| `--provider` | `anthropic`, `openai`, `openrouter`, `gemini`, `deepseek`, `kimi`, `ollama`, `litellm`, `codex_cli`, `copilot_cli`, `claude_cli`, `opencode`, `edenai`, `mock`. A terminal prompts for a missing key. | configured provider, else none |
 | `--model` | Model (e.g. `claude-sonnet-5-5`). | provider default |
 | `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `litellm`, `mock`. | auto-detect |
-| `--prose` / `--no-prose` | Whether a model writes the overview, architecture, subsystem and onboarding pages. File, symbol, cycle, API and infra pages always come from structure, free. `--no-prose` makes no model calls even with a key. | prose when a key exists |
+| `--prose` / `--no-prose` | Whether a model writes the overview, architecture, subsystem and onboarding pages. File, symbol, cycle, API and infra pages always come from structure, free. `--prose` uses the configured provider, or the key it finds. `--no-prose` makes no model calls even with a key. | prose when a provider is chosen or configured |
 | `--index-only` | Deprecated hidden alias of `--no-prose`. | |
 | `--docs` | Deprecated hidden alias: `llm` = `--prose`, `deterministic` = `--no-prose`. | |
 | `--mode` | `standard`, or `fast` for very large repos (graph and essential git only, no model docs). Upgrade later with `update --full`. | `standard` |
@@ -143,7 +143,7 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 | `--hook` / `--no-hook` | Post-commit `repowise update` hook. Undo with `repowise hook uninstall`. | on |
 | `--editor-setup` / `--no-editor-setup` | Editor wiring: the Claude Code and Claude Desktop MCP entry and hooks, plus `.mcp.json`, `.claude/CLAUDE.md`, `.vscode/mcp.json`, `.vscode/extensions.json`. `--no-editor-setup` writes only `.repowise/` (CI, scratch checkouts). `REPOWISE_SKIP_EDITOR_SETUP=1` does the same and wins. A run with no terminal writes the user-level entry and hooks only with `--yes`. | on |
 | `--save-key` / `--no-save-key` | Save the run's key to `.repowise/.env` (git-ignored, owner-only), so the MCP server, `serve` and `update` can call the model later. Off with `REPOWISE_NO_SAVE_KEY=1`. It adds a `.gitignore` line, so pair `--no-editor-setup` with `--no-save-key` to leave the repo untouched. | on |
-| `--yes` / `-y` | No plan screen, all defaults: accepts the cost prompt, writes Claude Code and VS Code config, installs the post-commit and distill hooks (each printing its undo). Model docs only with a configured provider (a signed-in Claude Code, Codex or OpenCode needs `--provider`). With `--no-prose` it replaces model-written docs unasked. | off |
+| `--yes` / `-y` | No plan screen, all defaults: accepts the cost prompt, writes Claude Code and VS Code config, installs the post-commit and distill hooks (each printing its undo). Model docs only with `--provider`, `--model`, `--prose` or a configured provider. A key or login it only finds is named, not used. With `--no-prose` it replaces model-written docs unasked. | off |
 | `--all` | Folder of repos: index all (as do `--yes` and piped stdin). | picker |
 | `--repos` | Folder of repos: only these (`api,web`), by alias, directory name or relative path. The first is a new workspace's primary. | picker |
 | `--no-workspace` | Index only PATH from a workspace root. | auto-detect |
@@ -163,6 +163,11 @@ opt-in model line. Keys:
 - `r`: folder of repos: pick repos and primary.
 
 Piped stdin takes the defaults.
+
+**A found key is not a choice.** A run that cannot ask (`--yes`, no terminal, `--progress json`, `--resume`) uses a model
+only with `--provider`, `--model` or `--prose`, or when a provider is configured: in the repo's `config.yaml`, as the
+global default, or in `REPOWISE_PROVIDER`. An API key it only finds gets one line with the command that uses it, and
+documentation a model already wrote stays as it is. `update --full` follows the same rule with `--yes` or no terminal.
 
 **Page volume.** File pages cost no tokens. Over **2,000** documentable files the `e` step offers the top 2,000 by
 importance. Over **4,500** file pages every run caps at 4,500 and says so. `--max-file-pages` sets `max_file_pages` in

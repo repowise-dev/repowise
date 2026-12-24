@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from repowise.cli.errors import reasoned_error
-from repowise.cli.helpers import console
+from repowise.cli.helpers import console, load_state, unchosen_provider, unused_key_note
 from repowise.cli.ui import OK, WARN
+from repowise.core.docs_mode import resolve_docs_mode
 
 from ._options import InitOptions
 
@@ -69,7 +71,7 @@ def _keep_run_choices(opts: InitOptions, repo_paths: list[Path]) -> None:
     documentation it finds, as a fresh fast init does.
     """
     from repowise.cli.editor_setup import is_editor_setup_disabled, write_editor_project_files
-    from repowise.cli.helpers import load_state, save_state
+    from repowise.cli.helpers import save_state
     from repowise.core.docs_mode import docs_mode_state_fields
 
     from ._prepare import editor_options
@@ -85,6 +87,24 @@ def _keep_run_choices(opts: InitOptions, repo_paths: list[Path]) -> None:
             write_editor_project_files(
                 console, path, options=editor_options(opts), no_editor_setup=no_editor_setup
             )
+
+
+def _leave_found_key(opts: InitOptions, repo_paths: list[Path]) -> InitOptions:
+    """*opts* without the model pass when only a found key would write the pages.
+
+    The seeded pages stay as they are, and update brings the index up to date.
+    """
+    if opts.index_only or opts.asked_for_model:
+        return opts
+    for path in repo_paths:
+        # Any other repo is updated from code whatever keys are set.
+        if resolve_docs_mode(load_state(path)) != "llm":
+            continue
+        found = unchosen_provider(path, opts.provider_name, opts.model)
+        if found is not None:
+            console.print(f"  {unused_key_note(found, path, 'repowise update')}", soft_wrap=True)
+            return replace(opts, index_only=True)
+    return opts
 
 
 def _run_seeded_update(opts: InitOptions, repo_path: Path, scan: Any) -> None:
@@ -156,6 +176,7 @@ def delegate_to_seeded_update(opts: InitOptions, repo_path: Path, scan: Any) -> 
         f"[{OK}]Index copied from {seed_base}.[/] Running [bold]repowise update[/bold] "
         "to catch it up."
     )
-    _keep_run_choices(opts, [r.path for r in scan.repos])
-    _run_seeded_update(opts, repo_path, scan)
+    repo_paths = [r.path for r in scan.repos]
+    _keep_run_choices(opts, repo_paths)
+    _run_seeded_update(_leave_found_key(opts, repo_paths), repo_path, scan)
     return True

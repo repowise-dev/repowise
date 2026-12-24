@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ from repowise.cli.providers import flush_cost_tracker, run_cost_tracker
 from repowise.cli.ui import progress_steps
 from repowise.core.pipeline.incremental.prune import PRUNE_RECOVERY, PRUNE_REFUSED_AT
 
+from ._exit import RESUME_COMMAND, exit_interrupted
 from ._options import InitRun
 from .persistence import build_resume_controller
 
@@ -48,8 +50,16 @@ def _index_vector_store(run: InitRun) -> Any:
     return candidate if store_has_semantic_vectors(candidate) else None
 
 
-#: What the long-step line tells a user to run after Ctrl-C.
-RESUME_COMMAND = "repowise init --resume"
+def _resume_command(run: InitRun) -> str:
+    """What continues this run after Ctrl-C, naming the model it was given.
+
+    The choice reaches config.yaml only when the model starts writing.
+    """
+    if run.provider is None:
+        return RESUME_COMMAND
+    model = f" --model {shlex.quote(run.opts.model)}" if run.opts.model else ""
+    return f"{RESUME_COMMAND} --provider {run.provider.provider_name}{model}"
+
 
 #: Printed on the first Ctrl-C, which stops the run at the next step rather than at once.
 STOPPING_NOTICE = "Stopping after the current step. Press Ctrl-C again to quit now."
@@ -171,7 +181,9 @@ def index_repository(run: InitRun) -> None:
     with progress_steps(
         console,
         cost=llm_client is not None,
-        resume_command=None if PRUNE_REFUSED_AT in load_state(run.repo_path) else RESUME_COMMAND,
+        resume_command=(
+            None if PRUNE_REFUSED_AT in load_state(run.repo_path) else _resume_command(run)
+        ),
         total_phases=run.total_phases,
     ) as steps:
         callback = _StopAtStepStart(PhaseTimingRecorder(steps))
@@ -202,9 +214,7 @@ def index_repository(run: InitRun) -> None:
                     )
                 )
         except (PipelineCancelled, KeyboardInterrupt):
-            from ._exit import exit_interrupted
-
-            exit_interrupted()
+            exit_interrupted(_resume_command(run))
 
     # Persist the mining spend now: generation may never run (fast mode, a
     # declined cost gate), and it flushes only what it adds after this.

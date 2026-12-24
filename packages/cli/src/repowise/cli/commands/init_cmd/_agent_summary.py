@@ -19,7 +19,7 @@ from repowise.cli import agent_events
 from repowise.cli.helpers import console, load_config, load_state
 from repowise.cli.output import line_output_width
 
-from ._ingest import RESUME_COMMAND
+from ._exit import RESUME_COMMAND
 from ._options import InitRun
 
 SERVE_COMMAND = "repowise serve"

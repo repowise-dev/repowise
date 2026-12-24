@@ -35,6 +35,10 @@ It is a recommendation, not a requirement. Nothing is wiped until you run it.
 
 ## Behaviour changes worth knowing about
 
+### 0.66.0: `init --yes` no longer uses a key it only finds
+
+A script that ran `repowise init --yes` and relied on an API key in the environment to write the documentation now gets documentation built from code. Add `--prose` to use the key, or `--provider <id>` to name the provider. A provider in the repository's `config.yaml`, the global default and `REPOWISE_PROVIDER` work as before. `repowise update --full` with `--yes` or no terminal follows the same rule and takes `--provider`.
+
 ### 0.65.0: one refresh on update
 
 - Run `repowise update` once. No re-indexing is needed, and the refresh itself calls no model. It re-scores health, rescans security, re-walks git history, re-parses each file and re-extracts routes, and contracts where they are on.

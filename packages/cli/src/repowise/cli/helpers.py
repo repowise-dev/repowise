@@ -51,6 +51,9 @@ from repowise.cli._helpers.config import (
 from repowise.cli._helpers.config import (
     save_hook_surface_enabled as save_hook_surface_enabled,
 )
+from repowise.cli._helpers.config import (
+    save_model_choice as save_model_choice,
+)
 from repowise.cli._helpers.console import (
     MACHINE_OUTPUT_LOGGER_NAMES as MACHINE_OUTPUT_LOGGER_NAMES,
 )
@@ -206,6 +209,12 @@ from repowise.cli._helpers.providers import (
 )
 from repowise.cli._helpers.providers import (
     resolve_provider_or_prompt as resolve_provider_or_prompt,
+)
+from repowise.cli._helpers.providers import (
+    unchosen_provider as unchosen_provider,
+)
+from repowise.cli._helpers.providers import (
+    unused_key_note as unused_key_note,
 )
 from repowise.cli._helpers.providers import (
     validate_provider_config as validate_provider_config,

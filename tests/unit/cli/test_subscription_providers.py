@@ -151,7 +151,12 @@ def _run(**overrides: Any) -> SimpleNamespace:
         index_only=True,
         run_mode=overrides.pop("run_mode", "standard"),
     )
-    fields: dict[str, Any] = {"is_interactive": False, "config": {}, "no_provider": False}
+    fields: dict[str, Any] = {
+        "is_interactive": False,
+        "config": {},
+        "no_provider": False,
+        "unused_provider": None,
+    }
     return SimpleNamespace(opts=opts, **{**fields, **overrides})
 
 
