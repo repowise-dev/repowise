@@ -2441,6 +2441,20 @@ def test_objc_nsstring_literal_preserves_backslash_escape() -> None:
     assert masked == 'NSString *s = @                 ;\nint x = 42;\n'
 
 
+@pytest.mark.parametrize("raw", ['r#"["\']"#', 'r"C:\\"', 'br##"a "# b"##', 'r#"x"#'])
+def test_rust_raw_string_ends_at_its_own_quote(raw: str) -> None:
+    from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
+
+    options = {"hash_comments": False, **mask_dialect("src/lib.rs")}
+    opener = raw[: raw.index('"')]
+    after = '; code(x.r#type); // a "note"\nlet b = "*/*"; more();'
+    code = "; code(x.r#type);" + " " * 12 + "\nlet b =      ; more();"
+    masked = mask_comments_and_strings(raw + after, **options)
+    assert masked == opener + " " * (len(raw) - len(opener)) + code
+    kept = mask_comments_and_strings(raw + after, strings=False, **options)
+    assert kept == raw + after.replace('// a "note"', " " * 11)
+
+
 def test_rust_lifetimes_and_labels_do_not_swallow_subsequent_code() -> None:
     from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
     from repowise.core.analysis.security.scanner import scan_source

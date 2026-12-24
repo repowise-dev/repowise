@@ -72,6 +72,7 @@ ROUTE_SOURCES = (
     "copied_code.py",
     "file_facts.py",
     "pyparse.py",
+    "rust_test_code.py",
     "support_paths.py",
     "symbol_spans.py",
     "test_paths.py",

@@ -141,6 +141,7 @@ In Python, a `requests`, `httpx` or `aiohttp` call is also resolved through the 
 | C# | EF Core models and migrations | SQL strings |
 | Ruby | ActiveRecord | SQL strings |
 | C / C++ | | SQL strings |
+| Rust | | SQL strings (sqlx, rusqlite, tokio-postgres) |
 
 **gRPC, topics and sockets:**
 
@@ -158,6 +159,8 @@ A topic, queue or route name is read when it is a literal or a constant the same
 Data contracts use the id `data::<table>` and render as a `db` edge in the [system graph](#system-graph). Their consumer side (SQL strings) is lower-confidence than the ORM providers, and they get table-level removal checks only.
 
 C and C++ SQL strings include adjacent compile-time literals. As a prefix/suffix heuristic, printf placeholders attached to a literal identifier are omitted: `item%s` reads `item`, and `shard%02d` reads `shard`. Fully dynamic names, names with placeholders inside a component, underscore-delimited fragments and names with a dynamic schema are skipped. The scanner does not evaluate preprocessor conditions, so it also reads strings in `#if 0` blocks.
+
+In Rust, a query is read from a string or raw string, in a macro such as `sqlx::query!` or in a call. The text of a `const` or `static` counts for the functions of the same file that read it. Test modules and test functions are left out. Diesel and SeaORM queries, which hold no SQL text, are not read.
 
 Over REST, `GET /api/workspace/contracts` lists contracts and links (filter by `contract_type`, `repo`, `role`), and `GET /api/workspace/contracts/detail` returns one contract with its schema.
 

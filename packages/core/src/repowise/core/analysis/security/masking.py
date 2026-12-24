@@ -19,6 +19,8 @@ _INTERPOLATED_STOP = re.compile(r'[{}"\\]')
 _INTERPOLATED_VERBATIM_STOP = re.compile(r'[{}]|"')
 _VERBATIM_STRING_STOP = re.compile(r'""|"')
 _RUST_CHAR_LITERAL = re.compile(r"'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.))'")
+# The opening of a Rust raw string, up to its quote.
+_RUST_RAW_OPENER = re.compile(r"\b[bc]?r(#*)\Z")
 # Languages whose block comments nest, and Go, whose backtick string is raw: a
 # backslash there is a character, not an escape.
 _NESTED_COMMENT_SUFFIXES = (".kt", ".kts", ".scala", ".sc", ".swift", ".rs", ".dart")
@@ -255,6 +257,18 @@ def mask_comments_and_strings(
             else:
                 # Rust lifetime ('a, 'static, '_) or loop label ('outer:).
                 i += 1
+        elif (
+            lifetimes
+            and char == '"'
+            and source[i - 1 : i] in {"r", "#"}
+            and (raw := _RUST_RAW_OPENER.search(source, max(0, i - 260), i))
+        ):
+            # A backslash or a quote inside a raw string is text.
+            closer = '"' + raw[1]
+            end = source.find(closer, i + 1)
+            end = size if end == -1 else end + len(closer)
+            blank_string(i, end)
+            i = end
         elif char in {"'", '"'}:
             quote = char
             triple = source.startswith(quote * 3, i)
