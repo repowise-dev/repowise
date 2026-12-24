@@ -79,6 +79,11 @@ from repowise.core.pipeline.incremental.prune import (
     PruneHoldError,
     clear_prune_refusal,
 )
+from repowise.core.pipeline.index_ahead import (
+    clear_index_ahead,
+    read_index_ahead,
+    record_index_ahead,
+)
 from repowise.core.reasoning import REASONING_MODES
 from repowise.core.settings.model import flag
 
@@ -997,6 +1002,7 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
     )
     if not run.index_only and PRUNE_REFUSED_AT in state:
         _defer_docs_while_prune_held(run)
+    run.index_ahead = read_index_ahead(state, docs=not (run.index_only or opts.defer_docs))
     # ``or``, not a ``get`` default: ``last_docs_commit`` can be an explicit null.
     base_ref = opts.since or (
         state.get("last_sync_commit")
@@ -1012,8 +1018,6 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
     if base_ref is None:
         _raise_no_sync_base(run)
     run.base_ref = base_ref
-    if opts.since is None:
-        run.indexed_ref = _indexed_elsewhere(run)
 
     # Re-cover a range an earlier update failed to persist. Index-only only: the
     # repair marker is written against ``last_sync_commit``, and --since wins.
@@ -1026,20 +1030,6 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
         run.unchecked_repair = unchecked_repair_marker(run.state, run.base_ref, None)
 
     _verify_sync_base(run)
-
-
-def _indexed_elsewhere(run: UpdateRun) -> str | None:
-    """The commit the index holds, when a stopped docs run or index-only updates took it past the base.
-
-    HEAD can go back from there (a reset, a revert, another branch), and then the
-    range from the base names none of the files whose rows must follow.
-    """
-    from repowise.core.workspace.update import commit_exists
-
-    indexed = run.state.get("last_sync_commit")
-    if not indexed or indexed == run.base_ref or not commit_exists(run.repo_path, indexed):
-        return None
-    return indexed
 
 
 def _defer_docs_while_prune_held(run: UpdateRun) -> None:
@@ -1150,7 +1140,7 @@ def _check_config_and_renderer(run: UpdateRun) -> None:
     repo_path = run.repo_path
     # The tolerant loader: a malformed file warns and falls back to defaults.
     run.cfg = load_config(repo_path)
-    run.config = classify_config_changes(repo_path, run.state, run.cfg)
+    run.config = classify_config_changes(repo_path, run.state, run.cfg, run.index_ahead)
 
     # A renderer upgrade retires the "up to date" shortcut for one run so stale
     # structural pages re-render.
@@ -1286,11 +1276,14 @@ def _at_sync_base(run: UpdateRun) -> bool:
     """HEAD is the synced commit, or with no commit the files match the baseline.
 
     A commit that appeared since a content-synced index is never current: the
-    run must go on to record it as ``last_sync_commit``.
+    run must go on to record it as ``last_sync_commit``. Nor is an index that a
+    stopped docs run left ahead: the files it holds may have gone back.
     """
+    if run.index_ahead is not None:
+        return False
     if run.content_baseline is not None:
         return run.head is None and not run.content_diffs
-    return bool(run.head and run.head == run.base_ref and run.indexed_ref is None)
+    return bool(run.head and run.head == run.base_ref)
 
 
 def _keep_planned_pages_stale(opts: UpdateOptions, run: UpdateRun) -> None:
@@ -1495,17 +1488,15 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
         try:
             with timed(run.timings, "detect_changes"):
                 changed = run.detector.get_changed_files(run.base_ref, run.head or "HEAD")
-                if run.indexed_ref is not None:
-                    since_index = run.detector.get_changed_files(
-                        run.indexed_ref, run.head or "HEAD"
-                    )
-                    changed = merge_file_diffs(changed, since_index)
         except Exception as exc:
             release_update_lock(run.repo_path)
             _raise_git_diff_failed(run, exc)
-    run.file_diffs = run.detector.with_claim_changes(
-        merge_file_diffs(changed, run.working_tree_diffs), run.claim_changes
-    )
+    changed = merge_file_diffs(changed, run.working_tree_diffs)
+    if run.index_ahead is not None:
+        changed = changed + run.detector.stale_working_tree_diffs(
+            run.index_ahead.paths, {diff.path for diff in changed}
+        )
+    run.file_diffs = run.detector.with_claim_changes(changed, run.claim_changes)
     if run.claim_changes:
         console.print(
             "[yellow]Document extractors changed since this index was built; "
@@ -1760,6 +1751,7 @@ def _nothing_to_do(run: UpdateRun) -> bool:
     # that finishes it instead of stamping every bucket as current (#5944).
     return not (
         run.file_diffs
+        or run.index_ahead is not None
         or run.config.changed
         or run.config.generation_changed
         or rework_pending(run)
@@ -1820,6 +1812,7 @@ def _config_change_only(run: UpdateRun) -> bool:
     config = run.config
     return config.changed and not (
         run.file_diffs
+        or run.index_ahead is not None
         or config.git_changed
         or run.full_generation
         or PRUNE_REFUSED_AT in run.state
@@ -1953,7 +1946,7 @@ def _working_tree_only(run: UpdateRun) -> bool:
         run.working_tree_diffs
         and run.head
         and run.head == run.base_ref
-        and run.indexed_ref is None
+        and run.index_ahead is None
         and not (
             run.config.health_changed
             or run.full_generation
@@ -2672,6 +2665,7 @@ def _save_index(run: UpdateRun) -> IndexSave:
         history_window_changed=run.config.git_changed,
         reconcile_full_scope=run.config.traversal_changed,
         rewritten_paths=run.affected.regenerate,
+        decayed_paths=run.affected.decay_only,
         require_config_rebuild_success=run.config.rebuild_required,
         log=console.print,
         degraded=run.degraded,
@@ -2679,6 +2673,11 @@ def _save_index(run: UpdateRun) -> IndexSave:
         timings=run.timings,
     )
     _stage(run, "persist")
+    # On the stored state now, and on the run's for every later save of it.
+    stored = load_state(run.repo_path)
+    for state in (stored, run.state):
+        record_index_ahead(state, run.file_diffs, run.config.curr_dependency_fps)
+    save_state(run.repo_path, stored)
     with _errors_reported(run):
         run_async(save_index(write))
     _rescore_after_persist(run, write.failed_steps)
@@ -2896,6 +2895,10 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
     if head and not (run.content_snapshot is not None and docs.failed_steps):
         state["last_sync_commit"] = head
         state["last_docs_commit"] = head
+    # After a failed step only a repair range is left, which names neither files that
+    # went back since an earlier stopped run nor files without a commit.
+    if not docs.failed_steps or (run.index_ahead is None and run.content_snapshot is None):
+        clear_index_ahead(state)
     # The DB total; regeneration upserts existing pages.
     state["total_pages"] = docs.db_total_pages
     record_wiki_rebuilt(run, clean=not docs.failed_steps)

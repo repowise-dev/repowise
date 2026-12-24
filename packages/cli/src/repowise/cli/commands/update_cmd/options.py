@@ -8,6 +8,7 @@ from typing import Any
 
 from repowise.core.ingestion.extractor_claims import ClaimChanges
 from repowise.core.pipeline import PhaseTimings
+from repowise.core.pipeline.index_ahead import IndexAhead
 
 from .config_changes import ConfigChanges
 
@@ -56,8 +57,8 @@ class UpdateRun:
     index_only: bool = False
     # None when the index has no commit to diff from and diffs content instead.
     base_ref: str | None = field(init=False, repr=False)
-    # The commit the index holds, when that is not ``base_ref`` (docs mode only).
-    indexed_ref: str | None = None
+    # What a stopped docs run left in the index that this run must re-read.
+    index_ahead: IndexAhead | None = None
     defer_docs: bool = False
     dry_run: bool = False
     head: str | None = None

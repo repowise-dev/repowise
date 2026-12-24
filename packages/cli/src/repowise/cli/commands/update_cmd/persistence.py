@@ -846,6 +846,7 @@ def _persist_index_only_update(
     ``last_docs_commit`` lagging behind would in git mode.
     """
     from repowise.core.pipeline.incremental import persist_incremental_index
+    from repowise.core.pipeline.index_ahead import settle_index_ahead
 
     degraded = degraded if degraded is not None else []
     # Failures whose input was this commit range, kept apart from ``degraded``
@@ -987,6 +988,7 @@ def _persist_index_only_update(
     content_clean = not (failed_steps or prune_refusals or content_docs_pending)
     _hold_content_pointers(new_state, state, content_snapshot, clean=content_clean)
     if not (failed_steps or prune_refusals):
+        settle_index_ahead(new_state)
         # Files an extractor change added or dropped are in this persist; a run
         # that left work behind keeps the old stamp so the next one re-covers them.
         from repowise.core.ingestion.extractor_claims import stamp_extractor_claims
@@ -1136,6 +1138,7 @@ _INDEX_STAMPS = (
     "last_full_rescore_at",
     "health_analyzer_version",
     "security_scanner_version",
+    "working_tree_paths",
 )
 
 

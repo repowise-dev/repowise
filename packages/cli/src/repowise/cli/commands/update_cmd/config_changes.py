@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from repowise.core.pipeline.index_ahead import IndexAhead
+
 
 @dataclass(frozen=True)
 class ConfigChanges:
@@ -44,8 +46,14 @@ def retain_stale_buckets(
     }
 
 
-def classify_config_changes(repo_path: Path, state: dict, cfg: dict[str, Any]) -> ConfigChanges:
-    """Compare the stored config fingerprints with the live ones (missing = unchanged)."""
+def classify_config_changes(
+    repo_path: Path, state: dict, cfg: dict[str, Any], index_ahead: IndexAhead | None = None
+) -> ConfigChanges:
+    """Compare the stored config fingerprints with the live ones (missing = unchanged).
+
+    An index left ahead was written with its own config, so an edit taken back
+    since reads as changed too.
+    """
     from repowise.cli.helpers import config_fingerprint
     from repowise.core.repo_config import (
         changed_config_dependencies,
@@ -65,6 +73,10 @@ def classify_config_changes(repo_path: Path, state: dict, cfg: dict[str, Any]) -
     )
     legacy_config_change = config_changed and changed_dependencies is None
     dependency_changes = changed_dependencies or set()
+    if index_ahead is not None and index_ahead.config:
+        undone = changed_config_dependencies(index_ahead.config, curr_dependency_fps) or set()
+        config_changed = config_changed or bool(undone)
+        dependency_changes = dependency_changes | undone
     # Each area is invalidated by its own dependencies and by every area it
     # reads from: git reads the traversal, health and generation read both.
     traversal_config_changed = legacy_config_change or bool(

@@ -14,6 +14,7 @@ from rich.markup import escape
 from repowise.cli.commands.workspace_cmd._shared import print_pattern_changes
 from repowise.cli.helpers import CommandTarget, console, run_async
 from repowise.core.pipeline.incremental.prune import PRUNE_REFUSED_AT
+from repowise.core.pipeline.index_ahead import read_index_ahead
 
 if TYPE_CHECKING:
     from .command import UpdateOutcome
@@ -288,6 +289,14 @@ def _scan_workspace(
     return scan
 
 
+def index_left_ahead(state: dict[str, Any]) -> bool:
+    """Whether a stopped docs update still owes this repo work in the mode it updates in."""
+    from .mode import _resolve_index_only_mode
+
+    index_only = _resolve_index_only_mode(index_only=False, docs_flag=None, state=state)
+    return read_index_ahead(state, docs=not index_only) is not None
+
+
 def _repo_staleness(
     abs_path: Path, stored: str | None, include_working_tree: bool
 ) -> _RepoStaleness:
@@ -308,7 +317,7 @@ def _repo_staleness(
         )
     )
     prune_held = PRUNE_REFUSED_AT in repo_state
-    is_stale = is_stale or config_stale or prune_held
+    is_stale = is_stale or config_stale or prune_held or index_left_ahead(repo_state)
     dirty = bool(
         indexed and not is_stale and include_working_tree and has_working_tree_changes(abs_path)
     )
@@ -355,11 +364,16 @@ def _staleness_label(
 def _wants_docs_update(
     repo_state: dict[str, Any], index_only: bool, docs_flag: bool | None
 ) -> bool:
-    """Whether a stale, indexed repo takes the single-repo docs path."""
+    """Whether a stale, indexed repo takes the single-repo docs path.
+
+    An index left ahead does in either mode: the fast path reads only the commit range.
+    """
     from repowise.core.docs_mode import resolve_docs_mode
 
     from .mode import _resolve_index_only_mode
 
+    if read_index_ahead(repo_state, docs=False) is not None:
+        return True
     if not _resolve_index_only_mode(index_only=index_only, docs_flag=docs_flag, state=repo_state):
         return True
     # A template wiki re-renders the changed files' pages for free on the

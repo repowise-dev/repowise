@@ -61,6 +61,8 @@ class IndexSave(DocsUpdateWrite):
 
     #: Files whose pages this run is about to rewrite: stale until it has.
     rewritten_paths: list[str] = field(default_factory=list)
+    #: Files whose pages this change makes stale and the run does not rewrite.
+    decayed_paths: list[str] = field(default_factory=list)
     pending_page_ids: list[str] = field(default_factory=list)
 
     def skip(self, step: str, exc: Exception, *, range_scoped: bool = False) -> None:
@@ -312,9 +314,10 @@ async def check_config_rebuild(ctx: DocsUpdateWrite) -> None:
 
 async def mark_rewritten_pages(ctx: IndexSave) -> None:
     # A run stopped before its docs write leaves these saying they lag the code.
-    from repowise.core.pipeline.persist import mark_pages_pending
+    from repowise.core.pipeline.persist import mark_pages_pending, mark_stale_pages
 
     with timed(ctx.timings, "persist.stale_pages"):
+        await mark_stale_pages(ctx.session, ctx.repo_id, ctx.decayed_paths)
         ctx.pending_page_ids = await mark_pages_pending(
             ctx.session, ctx.repo_id, [f"file_page:{path}" for path in ctx.rewritten_paths]
         )
