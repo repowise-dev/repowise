@@ -353,7 +353,7 @@ if TYPE_CHECKING:
     from .zoom import (
         ZoomContainerResponse,
         ZoomEntryFileResponse,
-    ZoomExternalResponse,
+        ZoomExternalResponse,
         ZoomMapResponse,
         ZoomMetricsResponse,
         ZoomNodeResponse,
@@ -675,7 +675,7 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
     "zoom": (
         "ZoomContainerResponse",
         "ZoomEntryFileResponse",
-    "ZoomExternalResponse",
+        "ZoomExternalResponse",
         "ZoomMapResponse",
         "ZoomMetricsResponse",
         "ZoomNodeResponse",
@@ -994,6 +994,7 @@ __all__ = [
     "WorkspaceUnmatchedConsumer",
     "WorkspaceUnresolvedLink",
     "ZoomContainerResponse",
+    "ZoomEntryFileResponse",
     "ZoomExternalResponse",
     "ZoomMapResponse",
     "ZoomMetricsResponse",
