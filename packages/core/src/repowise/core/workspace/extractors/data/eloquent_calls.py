@@ -34,7 +34,7 @@ from .model_calls import (
     Variable,
     after_arguments,
     blanked,
-    joined,
+    either,
     lineage,
 )
 
@@ -395,14 +395,14 @@ class _Reader(FileReader):
         for name in _NAME_RE.findall(names):
             self._bind(name, None)
 
-    def _bind(self, name: str, value: Variable | None, *, maybe: bool = False) -> None:
+    def _set(self, name: str, at: int, value: Variable | None) -> None:
         prop = name.removeprefix("this->")
         if prop == name:
-            super()._bind(name, value, maybe=maybe)
+            super()._set(name, at, value)
         elif value is not None and prop in self.props:
             # It keeps the type it is declared with, and any method may have stored it.
-            now = joined(self.props[prop], value)
-            if now.held is Held.EITHER:
+            now = either(self.props[prop], value)
+            if now is not None and now.held is Held.EITHER:
                 self.props[prop] = now
 
     def _go_into(self, end: int, variables: dict[str, Variable]) -> None:
@@ -470,7 +470,7 @@ class _Reader(FileReader):
             return self.props.get(name)
         if m.group("var") == "this":
             return Variable(self.cls, Held.MODEL)
-        return self.uses.variables.get(m.group("var"))
+        return self._variable(m.group("var"), m.start())
 
     def _model(self, ref: str) -> tuple[str, ...]:
         return self.cls if ref in ("self", "static") else (self.full(ref),)

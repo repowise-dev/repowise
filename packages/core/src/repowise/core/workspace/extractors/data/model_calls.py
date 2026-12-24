@@ -224,8 +224,9 @@ class Variable:
     known: bool = True
     #: The use that builds the query it holds, a read until something sends it.
     pending: int | None = None
-    #: The block it was given its value in.
+    #: The block it was given its value in, and what it held before that block.
     block: int | None = None
+    before: Variable | None = None
 
 
 @dataclass
@@ -291,9 +292,8 @@ class FileReader:
     statement_end: ClassVar[str]
 
     uses: Uses
-    #: The variable an assignment just named, where its value starts, and whether it is
-    #: sure to run.
-    _target: tuple[str, int, bool] | None = field(default=None, init=False)
+    #: The variable an assignment just named, where it does, and where its value starts.
+    _target: tuple[str, int, int] | None = field(default=None, init=False)
     #: The blocks still to come, the last first, and the ones around the position.
     _blocks: list[int] = field(init=False)
     _within: list[int] = field(default_factory=list, init=False)
@@ -319,22 +319,39 @@ class FileReader:
             self._within.pop()
         return self._within[-1] if self._within else None
 
-    def _surely(self, name: str, at: int) -> bool:
-        """Whether the assignment to *name* at *at* runs whenever the one before it did."""
-        old = self.uses.variables.get(name)
-        # ``if (!$x) $x = ...`` and ``else $x = ...`` open no block.
-        alone = self.uses.code[max(0, at - 200) : at].rstrip().endswith((")", "else"))
-        return old is None or (old.block == self._block(at) and not alone)
+    def _variable(self, name: str, at: int) -> Variable | None:
+        """What *name* holds at *at*. A block that has closed may not have run."""
+        value = self.uses.variables.get(name)
+        while value and value.block is not None and self.uses.closes[value.block] < at:
+            before = value.before
+            value = either(before, value) if before else replace(value, block=None)
+            self._bind(name, value)
+        return value
+
+    def _set(self, name: str, at: int, value: Variable | None) -> None:
+        """The assignment at *at* gives *name* its *value*."""
+        old, block = self._variable(name, at), self._block(at)
+        if value is not None and old is not None:
+            # ``if (!$x) $x = ...`` and ``else $x = ...`` open no block.
+            if self.uses.code[max(0, at - 200) : at].rstrip().endswith((")", "else")):
+                value = either(old, value)
+            else:
+                before = old.before if old.block == block else old
+                value = replace(value, block=block, before=before)
+        elif value is not None:
+            value = replace(value, block=block)
+        self._bind(name, value)
 
     def read(self) -> list[ModelUse]:
         text = self.uses.code
         for m in self.event_re.finditer(text):
-            if self._target and text.find(self.statement_end, self._target[1], m.start()) != -1:
+            if self._target and text.find(self.statement_end, self._target[2], m.start()) != -1:
                 self._assign(None)  # the statement ended on a value nothing here reads
-            if self._target and m.start() != self._target[1]:
+            if self._target and m.start() != self._target[2]:
                 self._assign(None)
             if name := m.group("assigned"):
-                self._target = (name, m.end(), self._surely(name, m.start()))
+                self._assign(None)
+                self._target = (name, m.start(), m.end())
                 continue
             before = self._last
             value = self._event(m)
@@ -348,7 +365,9 @@ class FileReader:
     def _or_else(self, value: Variable | None, end: int, at: int) -> None:
         """The variable just assigned holds *value* when what it was given is empty."""
         if value is not None and self.uses.code[end:at].strip() in self.uses.grammar.or_else:
-            self._bind(self._default[0], value, maybe=True)
+            name = self._default[0]
+            old = self._variable(name, at)
+            self._bind(name, either(old, value) if old else None)
 
     def _event(self, m: re.Match[str]) -> Variable | None:
         """What the expression at *m* holds, None for an event that is none. One that goes
@@ -357,11 +376,9 @@ class FileReader:
 
     def _assign(self, value: Variable | None) -> None:
         if self._target is not None:
-            name, at, surely = self._target
-            if value is not None:
-                value = replace(value, block=self._block(at))
-            self._bind(name, value, maybe=not surely)
+            name, at, _ = self._target
             self._target = None
+            self._set(name, at, value)
 
     def _looped(self, at: int) -> Variable | None:
         """One record of the chain that ends at *at* (white space apart), if it gives several."""
@@ -371,21 +388,20 @@ class FileReader:
         several = value.held in (Held.MANY, Held.QUERY)
         return Variable(value.models, Held.MODEL, value.first, value.known) if several else None
 
-    def _bind(self, name: str, value: Variable | None, *, maybe: bool = False) -> None:
-        """Give *name* its *value*, or with *maybe* that or what it holds."""
+    def _bind(self, name: str, value: Variable | None) -> None:
         if value is None or value.held is Held.OTHER:
             self.uses.variables.pop(name, None)
         else:
-            old = self.uses.variables.get(name) if maybe else None
-            self.uses.variables[name] = joined(old, value)
+            self.uses.variables[name] = value
 
 
-def joined(old: Variable | None, new: Variable) -> Variable:
-    """What a variable holds that is given *new*: ``if (!$x) { $x = new X; }`` may not run."""
-    states = {old.held if old else None, new.held}
-    if old is None or old.models != new.models or len(states) < 2 or not states <= {*_RECORD}:
-        return new
-    return Variable(new.models, Held.EITHER, block=old.block)
+def either(old: Variable, new: Variable) -> Variable | None:
+    """What a variable holds that may have been given *new* and may still hold *old*."""
+    if old.models != new.models:
+        return None
+    if old.held is not new.held and old.held in _RECORD and new.held in _RECORD:
+        return Variable(new.models, Held.EITHER, block=old.block, before=old.before)
+    return replace(new, block=old.block, before=old.before)
 
 
 class ModelPass:

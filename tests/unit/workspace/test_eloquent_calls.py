@@ -76,6 +76,11 @@ def _uses(root: Path, files: dict[str, str]) -> set[tuple[str, str]]:
          {("posts", "select"), ("posts", "insert"), ("posts", "update")}),
         ("if ($id) { $p = Post::find($id); } else { $p = new Post; } $p->save();",
          {("posts", "select"), ("posts", "insert"), ("posts", "update")}),
+        ("if ($id) { $p = Post::find($id); $p->save(); } else { $p = new Post; $p->delete(); }",
+         {("posts", "select"), ("posts", "update"), ("posts", "delete")}),
+        ("if ($id) { $p = $post; } else { $p = Person::first(); $p->delete(); }",
+         {("people", "select"), ("people", "delete")}),
+        ("$post = new Post; $post->save();", {("posts", "insert")}),
         ("$p = Post::find($id); $q = 1; $p = new Post; $p->save();",
          {("posts", "select"), ("posts", "insert")}),
         ("$p = Post::find($id) ?? new Post; $p->save();",
@@ -137,6 +142,8 @@ def test_a_call_names_the_table_of_its_model(
         "['a' => $post] = $other; $post->delete();",
         "list($b, $post) = $other; $post->delete();",
         "$post ??= $other; $post->delete();",
+        "$post = $x = $other; $post->delete();",
+        "$post = $x = 1; $post->delete();",
         "$post = retry(3, fn () => $other); $post->delete();",
         "$post = function () { return 1; }; $post->delete();",
         "Post::query()->getConnection()->table('x')->delete();",
@@ -184,6 +191,18 @@ def test_a_model_name_another_app_gives_a_plain_class_names_no_table(tmp_path: P
         "b/app/run.php": "<?php\nApp\\Models\\Tag::where('a', 1)->delete();\n",
     }
     assert _uses(tmp_path, files) == set()
+
+
+def test_a_variable_that_may_hold_two_models_names_neither(tmp_path: Path) -> None:
+    for i, code in enumerate(
+        [
+            "$p = Post::find($id) ?? new Person; $p->delete();",
+            "if ($id) { $p = Post::first(); } else { $p = Person::first(); } $p->delete();",
+            "$p = Post::first(); if ($id) $p = Person::first(); $p->delete();",
+        ]
+    ):
+        found = _uses(tmp_path / str(i), {**_MODELS, "app/S.php": _QUERY_FILE % code})
+        assert {verb for _, verb in found} == {"select"}
 
 
 def test_a_pivot_is_named_in_the_singular(tmp_path: Path) -> None:
