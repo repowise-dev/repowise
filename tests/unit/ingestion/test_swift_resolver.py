@@ -207,6 +207,59 @@ class TestSwiftResolverIntegration:
         assert result == "Sources/Foo/Foo.swift"
 
 
+class TestLookupsAreBuiltOnce:
+    def test_folder_names_ignore_case_and_the_first_path_wins(self, tmp_path: Path) -> None:
+        paths = ["b/network/Beta.swift", "a/Network/Zeta.swift", "a/Network/Gamma.swift"]
+        ctx = _ctx(tmp_path, [*paths, "a/Network/Alpha.m"])
+        for module in ("Network", "network", "NETWORK"):
+            assert resolve_swift_import(module, "App.swift", ctx) == "a/Network/Gamma.swift"
+
+    def test_a_target_gives_its_first_stem_match_or_its_first_file(self, tmp_path: Path) -> None:
+        (tmp_path / "Package.swift").write_text(
+            """
+            let package = Package(name: "P", targets: [
+                .target(name: "Core"),
+                .target(name: "Inner", path: "Sources/Core/Inner"),
+                .target(name: "Empty"),
+            ])
+            """
+        )
+        ctx = _ctx(
+            tmp_path,
+            [
+                "Sources/Core/b/engine.swift",
+                "Sources/Core/a/Engine.swift",
+                "Sources/Core/Inner/Part.swift",
+                "Sources/CoreExtras/Aaa.swift",
+            ],
+        )
+        expected = {
+            "Core.Engine": "Sources/Core/a/Engine.swift",
+            "Core.Missing": "Sources/Core/Inner/Part.swift",
+            "Inner": "Sources/Core/Inner/Part.swift",
+            "Empty": "external:Empty",
+        }
+        for module, target in expected.items():
+            assert resolve_swift_import(module, "App.swift", ctx) == target
+
+    def test_many_imports_walk_the_paths_once_per_lookup(self, tmp_path: Path) -> None:
+        (tmp_path / "Package.swift").write_text(_PACKAGE_SWIFT)
+        ctx = _ctx(tmp_path, ["Sources/Core/Engine.swift", "Sources/App/main.swift"])
+        walks = 0
+
+        class CountedPaths(tuple):
+            def __iter__(self):
+                nonlocal walks
+                walks += 1
+                return super().__iter__()
+
+        ctx._sorted_paths_cache = CountedPaths(sorted(ctx.path_set))
+        for _ in range(50):
+            assert resolve_swift_import("Foundation", "a.swift", ctx) == "external:Foundation"
+            assert resolve_swift_import("Core", "a.swift", ctx) == "Sources/Core/Engine.swift"
+        assert walks == 2  # one per folder, one per target
+
+
 class TestBuildSwiftTargets:
     def test_merges_multiple_packages(self, tmp_path: Path) -> None:
         (tmp_path / "pkg-a").mkdir()

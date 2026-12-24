@@ -8,6 +8,22 @@ from .context import ResolverContext
 from .swift_spm import resolve_via_swift_targets
 
 
+def _first_file_by_folder(ctx: ResolverContext) -> dict[str, str]:
+    """Lower-cased folder name -> its first ``.swift`` file, built once per context.
+
+    Most Swift imports name a system module (``Foundation``), so without the
+    index nearly every import walks the whole repo to find no folder.
+    """
+    index: dict[str, str] | None = getattr(ctx, "_swift_folders", None)
+    if index is None:
+        index = {}
+        for p in ctx.sorted_paths:
+            if p.endswith(".swift"):
+                index.setdefault(PurePosixPath(p).parent.name.lower(), p)
+        ctx._swift_folders = index  # type: ignore[attr-defined]
+    return index
+
+
 def resolve_swift_import(module_path: str, importer_path: str, ctx: ResolverContext) -> str | None:
     """Resolve a Swift import to a repo-relative file path."""
     parts = module_path.split(".")
@@ -25,10 +41,5 @@ def resolve_swift_import(module_path: str, importer_path: str, ctx: ResolverCont
         return result
 
     # Look for directory matching module name
-    for p in ctx.sorted_paths:
-        if p.endswith(".swift"):
-            parent_name = PurePosixPath(p).parent.name.lower()
-            if parent_name == module_path.lower():
-                return p
-
-    return ctx.add_external_node(module_path)
+    in_folder = _first_file_by_folder(ctx).get(module_path.lower())
+    return in_folder or ctx.add_external_node(module_path)
