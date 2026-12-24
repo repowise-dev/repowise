@@ -6,6 +6,8 @@ Covers Python, TypeScript, Go, Rust, Java, C++ — one test class per language.
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.ingestion.parser import ASTParser
 from tests.unit.ingestion.parser._helpers import _make_file_info
 
@@ -152,6 +154,41 @@ class TestSwiftParser:
         result = parser.parse_file(fi, src)
         init = next(s for s in result.symbols if s.name == "init")
         assert init.id == "swift_pkg/One.swift::One::init"
+
+    def test_initialisers_with_the_same_labels_are_split_by_type(self, parser: ASTParser) -> None:
+        src = (
+            b"struct Money {\n"
+            b"    init(_ v: Int) {}\n"
+            b"    init(_ v: Double = 0) {}\n"
+            b"    init(_ v: [String: Int]) {}\n"
+            b"    init(cents: Int) {}\n"
+            b"}\n"
+        )
+        fi = _make_file_info("swift_pkg/M.swift", "swift")
+        result = parser.parse_file(fi, src)
+        assert [s.id for s in result.symbols if s.name == "init"] == [
+            "swift_pkg/M.swift::Money::init#(_:)(Int)",
+            "swift_pkg/M.swift::Money::init#(_:)(Double)",
+            "swift_pkg/M.swift::Money::init#(_:)([String:Int])",
+            "swift_pkg/M.swift::Money::init#(cents:)",
+        ]
+
+    @pytest.mark.parametrize(
+        "default",
+        ['")"', '", "', '"a: b"', r'"\")"', '#"a")b"#', '"""\n  a, "b")\n  """'],
+    )
+    def test_a_string_default_does_not_change_the_labels(
+        self, parser: ASTParser, default: str
+    ) -> None:
+        src = (
+            f"struct S {{\n    init(s: String = {default}, n: Int) {{}}\n    init(s: String) {{}}\n}}\n"
+        ).encode()
+        fi = _make_file_info("swift_pkg/D.swift", "swift")
+        result = parser.parse_file(fi, src)
+        assert [s.id for s in result.symbols if s.name == "init"] == [
+            "swift_pkg/D.swift::S::init#(s:n:)",
+            "swift_pkg/D.swift::S::init#(s:)",
+        ]
 
     def test_initialiser_after_non_ascii_text_keeps_its_parameters(
         self, parser: ASTParser

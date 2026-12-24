@@ -556,18 +556,31 @@ def split_python_property_mutators(symbols: list[Symbol]) -> None:
             symbol.id = f"{symbol.id}#{role}"
 
 
+# A Swift string literal, raw and multi-line forms included. One in a default
+# value may hold the commas, colons and brackets that delimit parameters.
+_SWIFT_STRING = re.compile(
+    r'(?P<raw>#+)"(?:.|\n)*?"(?P=raw)|"""(?:\\.|[^\\])*?"""|"(?:\\.|[^"\\\n])*"', re.DOTALL
+)
+
+
+def _swift_parameters(symbol: Symbol) -> list[tuple[str, str]]:
+    """``(argument label, type)`` of each parameter, default values dropped."""
+    signature = _SWIFT_STRING.sub('""', symbol.signature or "")
+    parameters = []
+    for text in signature_parameters(signature) or []:
+        names, _, written = text.partition(":")
+        if names.strip():
+            parameters.append((names.split()[0], "".join(written.split("=", 1)[0].split())))
+    return parameters
+
+
 def swift_initializer_selector(symbol: Symbol) -> str:
     """``(_:label:)``: the argument labels Swift itself names an initialiser by.
 
     A parameter written ``x: Int`` has the label ``x``; ``_ y: Int`` and
     ``label z: Int`` spell their label first.
     """
-    labels = [
-        parameter.split(":", 1)[0].split()[0]
-        for parameter in signature_parameters(symbol.signature or "") or []
-        if parameter.strip()
-    ]
-    return "(" + "".join(f"{label}:" for label in labels) + ")"
+    return "(" + "".join(f"{label}:" for label, _ in _swift_parameters(symbol)) + ")"
 
 
 def split_swift_initializers(symbols: list[Symbol]) -> None:
@@ -576,11 +589,17 @@ def split_swift_initializers(symbols: list[Symbol]) -> None:
     Every ``init`` of a type is named ``init``, so without this they share one
     id and one graph node. Swift has no general overload discriminator here,
     so only initialisers are split, by their argument labels: ``init#(x:)``.
+    Those that share their labels too carry their types: ``init#(_:)(Int)``.
     """
     taken = Counter(s.id for s in symbols if s.name == "init" and s.kind == "method")
-    for symbol in symbols:
-        if symbol.name == "init" and symbol.kind == "method" and taken[symbol.id] > 1:
-            symbol.id = f"{symbol.id}#{swift_initializer_selector(symbol)}"
+    inits = [s for s in symbols if s.name == "init" and s.kind == "method" and taken[s.id] > 1]
+    for symbol in inits:
+        symbol.id = f"{symbol.id}#{swift_initializer_selector(symbol)}"
+    labelled = Counter(symbol.id for symbol in inits)
+    for symbol in inits:
+        if labelled[symbol.id] > 1:
+            types = ",".join(written for _, written in _swift_parameters(symbol))
+            symbol.id = f"{symbol.id}({types})"
 
 
 _TYPE_ONLY_KINDS = frozenset({"type_alias", "interface"})
