@@ -8,22 +8,17 @@ Resolution tiers (checked in order, first match wins):
 
     A Java parent known by its full name (confidence 0.95 in the child's file, else 0.90)
         Written with its package, or named by a single-type import of a type
-        outside the repository that no member type of a class around the child
-        hides. The one type of the repository that the JVM index gives for the
-        full name, or no edge: the tiers below do not run. Ceilings: a lowercase
-        type in scope (``a.B``) reads as a package; a member type nested two
-        deep or inherited, a full name two files declare, and a child its file
-        declares twice get no edge; a name or an import with an annotation or a
-        comment inside reads by its simple name, and so does a parent that a
-        static import, a lowercase import or such a member type names. The
-        classes around the child are read by line, and an anonymous class by the
-        simple name of its type, so a member type of another type of that name, a
-        private one, or one of a type on the heading's line counts too, as does
-        one of any type of a parent's name that nothing in scope declares; one
-        that a class outside the repository hands down, or a parent with an
-        annotation or a comment inside its qualified name, does not. A graph built
-        with no repository path has an empty JVM index, so no such parent gets an
-        edge.
+        outside the repository. The one type of the repository that the JVM
+        index gives for the full name, or no edge: the tiers below do not run.
+        Ceilings: a lowercase type in scope (``a.B``) reads as a package; a
+        member type nested two deep or inherited, a full name two files declare,
+        and a child its file declares twice get no edge; such an import decides
+        also where a class around the child declares or inherits a member type of
+        the name, so a child of that member type gets no edge; a name or an import
+        with an annotation or a comment inside reads by its simple name, and so
+        does a parent that a static import or a lowercase import names. A graph
+        built with no repository path has an empty JVM index, so no such parent
+        gets an edge.
 
     Tier 1 — Same-file exact match (confidence 0.95)
         The parent name matches a class/interface/trait in the same file.
@@ -54,23 +49,13 @@ from typing import Any, NamedTuple, TypeVar
 
 import structlog
 
-from ..symbol_spans import symbols_overlapping
 from .external_calls import BoundType
-from .lang_helpers.anonymous_classes import is_anonymous_member
 from .lang_helpers.python import is_local_definition, parameter_names
 from .languages.godot_project import CLASS_NAME, GodotProjects
 from .models import HeritageRelation, ParsedFile, Symbol, symbol_id_language
-from .nested_identity import declaring_type
-from .resolvers.java import (
-    JavaImports,
-    _is_static,
-    bind_java_type_name,
-    java_imports,
-    java_package_of,
-)
-from .resolvers.jvm_workspace import JAVA_LANG_IMPLICIT_TYPES
-from .symbol_identity import file_of_symbol, make_symbol_id, outer_scope
-from .type_names import bare_type_name, dotted_type_segments
+from .resolvers.java import JavaImports, bind_java_type_name, java_imports
+from .symbol_identity import make_symbol_id, outer_scope
+from .type_names import dotted_type_segments
 
 log = structlog.get_logger(__name__)
 
@@ -230,9 +215,6 @@ class HeritageResolver:
         self._apex_texts: dict[str, str] = {}
         # The one Java file whose heritage clauses are being read.
         self._java_imports: dict[str, JavaImports] = {}
-        # Member types by name and owner, and what each type's heading names.
-        self._java_members: dict[str, dict[str, str]] = {}
-        self._java_supertype_ids: dict[str, set[str]] = {}
 
         self._build_indices(parsed_files)
 
@@ -399,124 +381,12 @@ class HeritageResolver:
             self._java_imports = {file_path: java_imports(self._parsed_files[file_path].imports)}
         imports = self._java_imports[file_path]
         named = bind_java_type_name(rel.written, imports)
-        if named is None or named.binding == "qualified":
-            return named
         head = dotted_type_segments(rel.written)[0]
-        # A member type of a class around the child hides an import (JLS 6.4.1).
-        if head not in imports.types or self._java_member_type_around(file_path, rel, head):
-            return None
-        return named
-
-    def _java_member_type_around(
-        self, file_path: str, rel: HeritageRelation, name: str
-    ) -> set[str]:
-        # The child's own members are out of scope in its heading (JLS 6.3). An anonymous
-        # class has no symbol: the scope of its members stands for it.
-        if not self._java_members_named(name):
-            return set()
-        symbols = self._parsed_files[file_path].symbols
-        around = symbols_overlapping(reversed(symbols), [(rel.line, rel.line)])
-        for symbol in sorted(around, key=lambda s: (-s.start_line, s.end_line)):
-            found: set[str] = set()
-            if symbol.kind in _PARENT_KINDS and symbol.name != rel.child_name:
-                found = self._java_member_type({symbol.id}, name)
-            if not found and is_anonymous_member(symbol):
-                found = self._java_member_type({outer_scope(symbol.id)}, name)
-            if found:
-                return found
-        return set()
-
-    def _java_member_type(self, owners: set[str], name: str) -> set[str]:
-        """The member type *name* that *owners* declare, else the nearest they inherit."""
-        members = self._java_members_named(name)
-        seen: set[str] = set()
-        while owners and members:
-            found = {members[owner] for owner in owners if owner in members}
-            if found:
-                return found
-            seen |= owners
-            owners = {up for owner in owners for up in self._java_supertypes(owner)} - seen
-        return set()
-
-    def _java_members_named(self, name: str) -> dict[str, str]:
-        if name not in self._java_members:
-            self._java_members[name] = {
-                owner: member.id
-                for path in {file_of_symbol(t) for t in self._global_types.get(name, ())}
-                for member in self._parsed_files[path].symbols
-                if member.name == name and member.kind in _PARENT_KINDS
-                if (owner := self._java_holder(path, member))
-            }
-        return self._java_members[name]
-
-    def _java_holder(self, file_path: str, member: Symbol) -> str | None:
-        if is_anonymous_member(member):
-            return outer_scope(member.id)
-        symbols = self._parsed_files[file_path].symbols
-        named = [s for s in symbols if s.kind in _PARENT_KINDS and s.name == member.parent_name]
-        owner = declaring_type(member, named)
-        return owner.id if owner is not None else None
-
-    def _java_supertypes(self, type_id: str) -> set[str]:
-        """The repository types that the heading of *type_id* names, before their edges exist."""
-        if type_id not in self._java_supertype_ids:
-            from .call_java_scope import _ANONYMOUS_ORDINAL
-
-            self._java_supertype_ids[type_id] = set()  # ends a cycle of headings
-            file_path = file_of_symbol(type_id)
-            parsed = self._parsed_files[file_path]
-            own = next((s for s in parsed.symbols if s.id == type_id), None)
-            if own is None:
-                # The scope of an anonymous class does not say which type of the name it is.
-                name = _ANONYMOUS_ORDINAL.sub("", bare_type_name(type_id))
-                found = set(self._global_types.get(name, ()))
-            else:
-                found = {
-                    parent
-                    for rel in parsed.heritage
-                    if rel.child_name == own.name and own.start_line <= rel.line <= own.end_line
-                    for parent in self._java_types_meant(file_path, rel)
-                }
-            self._java_supertype_ids[type_id] = found
-        return self._java_supertype_ids[type_id]
-
-    def _java_types_meant(self, file_path: str, rel: HeritageRelation) -> set[str]:
-        """The type *rel* names as its parent; every type of the name where nothing in scope is."""
-        written = rel.written or rel.parent_name
-        if java_package_of(written) in ("", written):
-            first, *rest = dotted_type_segments(written)
-            found = self._java_member_type_around(file_path, rel, first)
-            imported = [
-                imp.module_path
-                for imp in self._parsed_files[file_path].imports
-                if imp.module_path.endswith(f".{first}") and not _is_static(imp)
-            ]
-            if found or not imported:
-                return self._java_member_path(found or self._java_in_scope(file_path, first), rest)
-            written = ".".join((imported[0], *rest))
-        package = java_package_of(written)
-        first, *rest = dotted_type_segments(written.removeprefix(f"{package}."))
-        return self._java_member_path(self._java_top_level(first, self._java_files(package)), rest)
-
-    def _java_member_path(self, found: set[str], names: list[str]) -> set[str]:
-        for name in names:
-            found = self._java_member_type(found, name)
-        return found
-
-    def _java_in_scope(self, file_path: str, name: str) -> set[str]:
-        own = self._jvm_index.package_for_file(file_path) if self._jvm_index is not None else None
-        for files in ((file_path,), self._java_files(own), self._import_targets.get(file_path, ())):
-            found = self._java_top_level(name, files)
-            if found:
-                return found
-        return set() if name in JAVA_LANG_IMPLICIT_TYPES else set(self._global_types.get(name, ()))
-
-    def _java_files(self, package: str | None) -> Iterable[str]:
-        index = self._jvm_index
-        return index.files_for_package(package) if index is not None and package else ()
-
-    def _java_top_level(self, name: str, files: Iterable[str]) -> set[str]:
-        return {t for t in self._global_types.get(name, ()) if outer_scope(t) in files}
+        # A static import may name a method, and a repository type of the name may
+        # come before ``java.lang`` or an on-demand import.
+        if named is None or named.binding == "qualified" or head in imports.types:
+            return named
+        return None
 
     def _java_parent(self, file_path: str, rel: HeritageRelation, named: BoundType) -> str | None:
         """A Java parent known by its full name is that type of the repository, or none:

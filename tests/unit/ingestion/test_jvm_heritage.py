@@ -187,7 +187,6 @@ def test_a_parent_written_with_its_package_is_the_type_its_full_name_names(
 
 
 _STATUS = {"m/Status.java": _java("m", "public class Status { public interface Api {} }")}
-_IMPORT = "import lib.Api;\nimport m.*;\n"
 
 
 @pytest.mark.parametrize(
@@ -196,9 +195,8 @@ _IMPORT = "import lib.Api;\nimport m.*;\n"
         pytest.param(
             {
                 "t/One.java": "import lib.Api;\nclass One implements Api {}",
-                "t/Two.java": _IMPORT + "class Two implements Api {}",
+                "t/Two.java": "import lib.Api;\nimport m.*;\nclass Two implements Api {}",
                 "t/Jdk.java": "import java.x.Api;\nclass Jdk implements Api {}",
-                "t/Loop.java": _IMPORT + "class Loop extends lib.Loop {\nclass X implements Api {}\n}",
             },
             set(),
             id="the-one-type-of-the-name-is-another",
@@ -222,69 +220,6 @@ _IMPORT = "import lib.Api;\nimport m.*;\n"
         ),
         pytest.param(
             {
-                "t/F.java": _IMPORT + "class F { class Own implements Api { interface Api {} } }",
-                "t/C.java": _IMPORT
-                + "class C {\nclass X { interface Api {} }\nclass Y implements Api {}\n}",
-            },
-            set(),
-            id="a-member-type-out-of-scope",
-        ),
-        pytest.param(
-            {
-                "m/Mid.java": "public class Mid extends /* c */ Status {}",
-                "t/C.java": _IMPORT + "class C extends m.Mid {\nclass D implements Api {}\n}",
-                "t/E.java": "import static lib.Dsl.Status;\n"
-                + _IMPORT
-                + "class E extends Status {\nclass K implements Api {}\n}",
-                "m/Out.java": "public class Out {\npublic static class In extends Status {}\n}",
-                "t/G.java": "import lib.Api;\nimport m.Out;\n"
-                + "class G extends Out.In {\nclass H implements Api {}\n}",
-                "t/F.java": "import lib.Own;\n"
-                + "class F {\ninterface Own {}\nclass G {\nclass E implements Own {}\n}\n}",
-            },
-            {
-                ("t/C.java::C", "m/Mid.java::Mid"),
-                ("t/C.java::C::D", "m/Status.java::Status::Api"),
-                ("t/E.java::E", "m/Status.java::Status"),
-                ("t/E.java::E::K", "m/Status.java::Status::Api"),
-                ("m/Out.java::Out::In", "m/Status.java::Status"),
-                ("t/G.java::G", "m/Out.java::Out::In"),
-                ("t/G.java::G::H", "m/Status.java::Status::Api"),
-                ("t/F.java::G::E", "t/F.java::F::Own"),
-            },
-            id="a-member-type-around-the-child-inherited-or-further-out",
-        ),
-        pytest.param(
-            {
-                "t/C.java": _IMPORT
-                + "class C {\nObject[] o = { new Status() { class X { class Status implements Api {} } },\n"
-                "new Status() { class E implements Api {} } };\n}",
-                "t/D.java": "import lib.Own;\nclass D {\nObject[] o = { new Object() {},\n"
-                "new Object() { interface Own {} class E implements Own {} } };\n}",
-            },
-            {
-                ("t/C.java::X::Status", "m/Status.java::Status::Api"),
-                ("t/C.java::C::o::Status$2::E", "m/Status.java::Status::Api"),
-                ("t/D.java::D::o::Object$2::E", "t/D.java::D::o::Object$2::Own"),
-            },
-            id="a-member-type-of-an-anonymous-class",
-        ),
-        pytest.param(
-            {
-                "t/C.java": "import lib.Api;\nclass A extends B {}\n"
-                + "class B extends A {\nclass X implements Api {}\n}\n"
-                + "class E extends F {\nclass G extends Api {}\n}\nclass F extends E.G {}",
-            },
-            {
-                ("t/C.java::A", "t/C.java::B"),
-                ("t/C.java::B", "t/C.java::A"),
-                ("t/C.java::E", "t/C.java::F"),
-                ("t/C.java::F", "t/C.java::E::G"),
-            },
-            id="classes-that-inherit-from-themselves",
-        ),
-        pytest.param(
-            {
                 "t/Api.java": "public interface Api {}",
                 "t/C.java": "import static lib.Dsl.Api;\nclass C implements Api {}",
             },
@@ -298,63 +233,6 @@ def test_a_parent_imported_from_outside_is_no_repository_type_of_its_simple_name
 ) -> None:
     own = {rel: _java(".".join(Path(rel).parent.parts), body) for rel, body in files.items()}
     assert set(_heritage(tmp_path, _STATUS | own)) == expected
-
-
-_IN_X_T = "package x.t;\nimport lib.Api;\n"
-_D = "{\nclass D implements Api {}\n}"
-
-
-@pytest.mark.parametrize(
-    "child",
-    [
-        pytest.param(f"{_IN_X_T}class X {_D}", id="in-another-file"),
-        pytest.param(
-            f"{_IN_X_T}class F {{\nclass A {{\nclass X extends x.m.Status {{}}\n}}\n"
-            f"class B {{\nclass X {{ interface Api {{}} }}\n}}\nclass C {{\nclass X {_D}\n}}\n}}",
-            id="in-another-class-of-the-file",
-        ),
-        pytest.param(f"{_IN_X_T}class Y extends x.k.Status {_D}", id="with-its-package"),
-        pytest.param(f"{_IN_X_T}import lib.Status;\nclass Y extends Status {_D}", id="outside"),
-        pytest.param(f"{_IN_X_T}import x.k.*;\nclass Y extends Status {_D}", id="on-demand"),
-        pytest.param(
-            f"package x.m;\nimport lib.Api;\nimport x.k.Status;\nclass Y extends Status {_D}",
-            id="an-import-before-the-package",
-        ),
-        pytest.param(
-            f"package x.k;\nimport lib.Api;\nimport x.m.*;\nclass Y extends Status {_D}",
-            id="the-package-before-on-demand",
-        ),
-        pytest.param(
-            f"import lib.Api;\nclass Y extends Status {_D}\nclass Status {{}}",
-            id="of-a-file-with-no-package",
-        ),
-        pytest.param(f"{_IN_X_T}class Y extends Thread {_D}", id="of-java-lang"),
-        pytest.param(
-            f"{_IN_X_T}import x.m.Status;\nclass F {{\nclass Status extends x.m.Status {{}}\n"
-            f"class G {{\nclass Status {{}}\nclass Y extends Status {_D}\n}}\n}}",
-            id="the-nearest-member-type",
-        ),
-        pytest.param(
-            f"{_IN_X_T}import x.k.Out;\nclass Y extends Out.Mid {_D}", id="through-its-outer-type"
-        ),
-    ],
-)
-def test_a_member_type_of_another_class_of_the_name_hides_no_import(
-    tmp_path: Path, child: str
-) -> None:
-    files = {
-        "x/m/Status.java": _java("x.m", "public class Status { public interface Api {} }"),
-        "x/m/Mid.java": _java("x.m", "public class Mid extends Status {}"),
-        "x/k/Status.java": _java("x.k", "public class Status {}"),
-        "x/k/Out.java": _java(
-            "x.k",
-            "public class Out {\npublic static class Mid {}\nclass Status extends x.m.Status {}\n"
-            "class Thread extends Status {}\n}",
-        ),
-        "x/k/X.java": _java("x.k", "public class X extends x.m.Status {}"),
-        "Child.java": child,
-    }
-    assert not any(child_id.endswith("::D") for child_id, _ in _heritage(tmp_path, files))
 
 
 def test_a_written_parent_has_the_confidence_of_its_file(tmp_path: Path) -> None:
