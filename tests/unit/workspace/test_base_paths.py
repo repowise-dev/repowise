@@ -354,45 +354,66 @@ def test_a_calls_base_path_is_recomputed_not_stacked() -> None:
     assert (call.contract_id, "declared_path" in call.meta) == (f"http::GET::{_O}", False)
 
 
+def _compose(program: str, url: str) -> str:
+    return f"services:\n  app:\n    {program}\n    environment:\n      API_URL: {url}\n"
+
+
+_WEB = _compose("build: .", "http://orders:80/v2")
+_BILLING = _compose("build: .", "http://users:80/v3")
+
+
 @pytest.mark.parametrize(
-    ("host", "entries", "path", "external"),
+    ("files", "placed"),
     [
-        # A deploy file sets the address: its path replaces the default's, its repo the host.
-        ("orders.example.com", _env("/v2"), f"/v2{_O}", False),
-        ("orders.example.com", _env(""), _O, False),
-        # Two files give the key two paths, or none sets it: the default's path stays.
-        ("orders.example.com", _env(None), f"/v1{_O}", False),
-        ("localhost", {}, f"/v1{_O}", False),
-        # With nothing set, a default that names an outside host is a call to that host.
-        ("orders.example.com", {}, f"/v1{_O}", True),
+        # Set on a program of the call's own repo, in its own file or in a deploy repo's.
+        ({"web/compose.yml": _WEB}, {"web": ("orders", "/v2/x")}),
+        ({"web/.env": "API_URL=http://orders:80/v2\n"}, {"web": ("orders", "/v2/x")}),
+        (
+            {"deploy/compose.yml": _compose("image: org/web:1", "http://orders:80")},
+            {"web": ("orders", "/x")},
+        ),
+        # Two repos read the same name, each gets its own. The map keeps no path for it then.
+        (
+            {"web/compose.yml": _WEB, "billing/compose.yml": _BILLING},
+            {"web": ("orders", "/v1/x"), "billing": ("users", "/v1/x")},
+        ),
+        # Another repo's value, or a program that is not known here, says nothing.
+        ({"billing/compose.yml": _BILLING}, {"billing": ("users", "/v3/x")}),
+        ({"billing/.env": "API_URL=http://users/v3\n"}, {"billing": ("users", "/v3/x")}),
+        ({"deploy/compose.yml": _compose("image: org/proxy:1", "http://orders/v2")}, {}),
+        # The address is outside the workspace: which system it is stays the default's to say.
+        ({"web/compose.yml": _compose("build: .", "http://elsewhere/v2")}, {}),
     ],
 )
-def test_a_deployed_address_replaces_the_default_the_code_writes(
-    host: str, entries: dict, path: str, external: bool
+def test_a_default_gives_way_to_the_address_set_on_the_calls_own_program(
+    tmp_path: Path, files: dict[str, str], placed: dict[str, tuple[str, str]]
 ) -> None:
-    call = _call(f"/v1{_O}", host=host, base_token="ORDERS_URL", default_base="/v1")
+    repos = ("web", "billing", "orders", "users", "deploy")
+    for repo in repos:
+        _write(tmp_path, f"{repo}/main.py", "")
+    for rel, text in files.items():
+        _write(tmp_path, rel, text)
+    names = build_service_name_map({r: tmp_path / r for r in repos})
+    meta = {"host": "api.example.com", "base_token": "API_URL", "default_base": "/v1"}
+    calls = [_http(repo, "consumer", "/v1/x", file="main.py", **meta) for repo in repos[:2]]
     for _ in range(2):  # recomputed, not stacked
-        _run([_spring("orders", _O), call], entries=entries, base_paths=())
-        assert call.contract_id == f"http::GET::{path}"
-        assert bool(call.meta.get("external")) == external
-        assert call.meta.get("target_repo") == ("orders" if entries else None)
-    _run([call], entries={})  # the deploy file is gone
-    assert call.contract_id == f"http::GET::/v1{_O}"
+        annotate_consumer_targets(calls, {}, names)
+        for call in calls:
+            repo, path = placed.get(call.repo, (None, "/v1/x"))
+            assert (call.meta.get("target_repo"), call.meta["path"]) == (repo, path)
+            assert bool(call.meta.get("external")) == (repo is None)
+    annotate_consumer_targets(calls)  # the deploy files are gone
+    assert {call.meta["path"] for call in calls} == {"/v1/x"}
 
 
-@pytest.mark.parametrize(
-    ("bases", "ambiguous", "target", "path"),
-    [
-        # The workspace places the key, files give it two addresses: the default's path stays.
-        (_SB, {(ENV, "orders_url"): ("orders", "web")}, "orders", f"/v1{_O}"),
-        # The workspace places the host itself.
-        ({"orders.example.com": "web"}, {}, "web", f"/v1{_O}"),
-    ],
-)
+@pytest.mark.parametrize("bases", [{"API_URL": "users"}, {"api.example.com": "users"}])
 def test_service_bases_place_a_call_with_a_default_address(
-    bases: dict[str, str], ambiguous: dict, target: str, path: str
+    tmp_path: Path, bases: dict[str, str]
 ) -> None:
-    call = _call(f"/v1{_O}", host="orders.example.com", base_token="ORDERS_URL", default_base="/v1")
-    entries = {} if ambiguous else _env("/v2")
-    _run([_spring("orders", _O), call], bases, entries=entries, ambiguous=ambiguous, base_paths=())
-    assert (call.meta["target_repo"], call.contract_id) == (target, f"http::GET::{path}")
+    _write(tmp_path, "web/main.py", "")
+    _write(tmp_path, "web/compose.yml", _WEB)
+    names = build_service_name_map({"web": tmp_path / "web", "orders": tmp_path / "orders"})
+    meta = {"host": "api.example.com", "base_token": "API_URL", "default_base": "/v1"}
+    call = _http("web", "consumer", "/v1/x", file="main.py", **meta)
+    annotate_consumer_targets([call], bases, names)
+    assert (call.meta["target_repo"], call.meta["path"]) == ("users", "/v1/x")
