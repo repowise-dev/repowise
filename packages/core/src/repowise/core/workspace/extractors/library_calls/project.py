@@ -192,10 +192,11 @@ class Project:
             if name in at.params or name in at.assigned:
                 return False
             at = at.outer
+        if reached.owner is not None and reached.owner.methods.get(name) is reached:
+            return False  # a method, which has no plain name
         if taken := self.taken(fn, name):
             return self.imported(fn.path, taken[0]) is not None
-        is_method = reached.owner is not None and reached.owner.methods.get(name) is reached
-        return reached.path == fn.path and not is_method
+        return reached.path == fn.path
 
     def _receivers(self, fn: Function, name: str) -> set[str]:
         """What stands in front of ``.name`` in the text of *fn*."""
