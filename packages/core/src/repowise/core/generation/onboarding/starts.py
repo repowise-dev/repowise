@@ -124,7 +124,10 @@ def _start(entry: Entry, area: str = "", size: int = 1) -> Start:
 def _shown(entries: list[Entry], count: int) -> list[Start]:
     """All of a short list, else its largest areas, and at least one of each program."""
     if count <= _LISTED:
-        return [_start(e) for e in entries]
+        # Two that read the same are one row: a file can register a route twice.
+        alike = Counter((e.program, e.name, e.file) for e in entries)
+        first = {(e.program, e.name, e.file): e for e in reversed(entries)}
+        return [_start(first[key], size=n) for key, n in alike.items()]
     areas: dict[tuple[str | None, str], list[Entry]] = {}
     for entry in entries:
         areas.setdefault((entry.program, _area(entry.name)), []).append(entry)
@@ -189,6 +192,8 @@ def _row(start: Start, noun: str) -> str:
         text = f"{_code(start.name)} in {_code(start.file)}"
     if start.size == 1:
         return text
+    if not start.area:
+        return f"{text} ({start.size} times)"
     return f"{_code(start.area)} ({start.size:,} {noun}), such as {text}"
 
 

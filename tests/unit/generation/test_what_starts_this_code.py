@@ -77,6 +77,17 @@ def test_a_short_list_names_every_entry_and_links_the_walkthroughs() -> None:
     ]
 
 
+def test_entries_that_read_the_same_are_one_row() -> None:
+    twice = [Entry(f"src/api.py::h{i}", ROUTE, "GET /list", file="src/api.py") for i in "ab"]
+    section = _section(_listed(*twice, _route("GET /list", file="src/admin.py")))
+    assert section.splitlines()[2:] == [
+        "### HTTP routes (3)",
+        "",
+        "- `GET /list` in `src/api.py` (2 times)",
+        "- `GET /list` in `src/admin.py`",
+    ]
+
+
 def test_a_long_list_is_told_by_its_areas_the_largest_first() -> None:
     routes = [
         *(_route(f"DELETE /api/v1/{area}/{{id}}") for area in ("a", "b", "orders")),
