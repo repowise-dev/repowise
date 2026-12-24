@@ -57,7 +57,8 @@ def _mark_indexed(repo: Path, commit: str, **extra_state) -> None:
     state_dir = repo / ".repowise"
     state_dir.mkdir(parents=True, exist_ok=True)
     (state_dir / "state.json").write_text(
-        json.dumps({"last_sync_commit": commit, **CURRENT_GIT_HISTORY, **extra_state}), encoding="utf-8"
+        json.dumps({"last_sync_commit": commit, **CURRENT_GIT_HISTORY, **extra_state}),
+        encoding="utf-8",
     )
     (state_dir / "wiki.db").touch()
 
@@ -224,6 +225,29 @@ def test_config_drift_runs_full_reindex(tmp_path, stub_full_pipeline):
     _assert_full_pipeline_fallback(result, stub_full_pipeline)
 
 
+@pytest.mark.parametrize("include_working_tree", [False, True])
+def test_config_drift_holds_overlapping_edits_before_full_reindex(
+    tmp_path, stub_full_pipeline, include_working_tree
+):
+    repo = _make_git_repo(tmp_path)
+    base = get_head_commit(repo)
+    _mark_indexed(repo, base, config_fingerprint="0" * 64)
+    _add_commit(repo, "b.py")
+    (repo / "b.py").write_text("def temporary_total(): pass\n")
+
+    result = asyncio.run(update_single_repo_index(repo))
+
+    assert not result.updated
+    assert result.error and "b.py" in result.error
+    assert read_repo_state(repo)["last_sync_commit"] == base
+    assert not stub_full_pipeline
+
+    if not include_working_tree:
+        _git(repo, "restore", "b.py")
+    retry = asyncio.run(update_single_repo_index(repo, include_working_tree=include_working_tree))
+    _assert_full_pipeline_fallback(retry, stub_full_pipeline)
+
+
 def test_never_indexed_repo_runs_full_pipeline(tmp_path, stub_full_pipeline):
     repo = _make_git_repo(tmp_path)
 
@@ -388,9 +412,7 @@ def test_config_full_pipeline_requires_changed_phases(tmp_path, monkeypatch):
         captured.update(kwargs)
         return SimpleNamespace(file_count=1, symbol_count=1, knowledge_graph_result=None)
 
-    monkeypatch.setattr(
-        "repowise.core.pipeline.full_index.index_repo_full", _fake_full_index
-    )
+    monkeypatch.setattr("repowise.core.pipeline.full_index.index_repo_full", _fake_full_index)
 
     repo = _make_git_repo(tmp_path)
     save_repo_config(repo, {"commit_limit": 3})

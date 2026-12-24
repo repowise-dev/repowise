@@ -111,6 +111,15 @@ def compute_adaptive_budget(file_diffs: list[FileDiff], total_files: int) -> int
 # ---------------------------------------------------------------------------
 
 
+class OverlappingEditsError(RuntimeError):
+    def __init__(self, path: str) -> None:
+        super().__init__(
+            f"{path} changed in both the incoming commits and the working tree. "
+            "Commit or stash the local edits and retry, or run "
+            "'repowise update --working-tree' to index them."
+        )
+
+
 class ChangeDetector:
     """Detect changed files and symbol renames between git commits.
 
@@ -174,6 +183,38 @@ class ChangeDetector:
             raise
 
         return [self._file_diff_from_item(item) for item in diff_items if self._item_in_scope(item)]
+
+    def get_update_changes(
+        self, base: str, head: str, *, include_working_tree: bool
+    ) -> list[FileDiff]:
+        """Keep disk-based graph rebuilds from recording local edits as committed."""
+        changes = self.get_changed_files(base, head)
+        if changes and not include_working_tree:
+            self._check_update_paths(head, {change.path for change in changes})
+        return changes
+
+    def check_rebuild_overlap(self, base: str, head: str) -> None:
+        repo = self._get_repo()
+        if repo is None or base == head:
+            return
+        incoming = repo.commit(base).diff(repo.commit(head), paths=self._prefix or None)
+        paths = {path for item in incoming if (path := self._within(item.b_path))}
+        if paths:
+            self._check_update_paths(head, paths)
+
+    def _check_update_paths(self, head: str, paths: set[str]) -> None:
+        repo = self._get_repo()
+        if repo is None:
+            return
+        output_dirs: dict[Path, bool] = {}
+        for item in repo.commit(head).diff(None, paths=self._prefix or None, no_renames=True):
+            path = self._within(item.a_path or item.b_path)
+            if (
+                path
+                and path in paths
+                and _counts_as_change(path, self.repo_path, output_dirs, item)
+            ):
+                raise OverlappingEditsError(path)
 
     def get_working_tree_changes(self) -> list[FileDiff]:
         """Return FileDiffs for changes that are in the working tree, not in git.
@@ -371,9 +412,7 @@ class ChangeDetector:
             if _detect_language(abs_path) != "unknown":
                 return None  # a script read as code, never by the extractor
             return FileDiff(path, "deleted", path, None, None, None, unindexable=True)
-        status: Literal["added", "modified"] = (
-            "added" if suffix in changes.claimed else "modified"
-        )
+        status: Literal["added", "modified"] = "added" if suffix in changes.claimed else "modified"
         diff = self._unindexable_as_deleted(self._added_from_disk(path, abs_path, status=status))
         if diff.status == "added" and diff.new_parsed is None:
             return None  # excluded, over its ceiling or code: a fresh index skips it too

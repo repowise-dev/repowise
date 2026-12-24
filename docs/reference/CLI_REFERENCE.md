@@ -197,6 +197,10 @@ the index and renders the structural wiki.
 
 Refresh the index for files changed since the last sync, plus affected wiki pages in docs mode.
 
+If an incoming commit and a local edit touch the same source file, a plain update names the file and keeps the previous sync point. Commit or stash the edit and retry, or use `--working-tree` to include it.
+
+In a workspace, the affected repository stays pending. This check also runs when a configuration change requires a full rebuild of an indexed member and its previous sync commit is still available.
+
 ```bash
 repowise update                        # diff since last sync
 repowise update --since v1.0.0 --working-tree

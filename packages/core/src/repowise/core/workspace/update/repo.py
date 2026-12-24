@@ -514,7 +514,7 @@ def _changed_file_diffs(
         working_tree_paths = sorted(dirty)
 
     file_diffs = merge_file_diffs(
-        detector.get_changed_files(base_ref, head),
+        detector.get_update_changes(base_ref, head, include_working_tree=include_working_tree),
         working_tree_diffs,
     )
     return detector.with_claim_changes(file_diffs, claim_changes), working_tree_paths
@@ -723,7 +723,9 @@ async def update_single_repo_index(
 
     # A recorded refusal is never a reason to silently switch to a full index.
     if PRUNE_REFUSED_AT in state:
-        return RepoUpdateResult(alias=alias, updated=False, error=PRUNE_HOLD_MESSAGE, prune_refused=True)
+        return RepoUpdateResult(
+            alias=alias, updated=False, error=PRUNE_HOLD_MESSAGE, prune_refused=True
+        )
     if not full_index_fallback:
         _log.info("workspace_update: %s needs a full index (%s)", alias, reason)
         return RepoUpdateResult(
@@ -742,6 +744,7 @@ async def update_single_repo_index(
         repo_follow_renames,
         drift,
         progress,
+        overlap_base=base_ref if has_persisted_index and not include_working_tree else None,
     )
 
 
@@ -828,6 +831,7 @@ async def _try_incremental_update(
     rescan_security: bool = False,
 ) -> tuple[RepoUpdateResult | None, str | None]:
     """The incremental update's result, or ``None`` and the error to fall back on."""
+    from ...ingestion.change_detector import OverlappingEditsError
     from ...ingestion.document_extractors import DocumentExtractionError
 
     try:
@@ -845,10 +849,15 @@ async def _try_incremental_update(
             or (GIT_HISTORY_VERSION_KEY in state and git_history_stale(state)),
             rescan_security=rescan_security,
         )
+    except OverlappingEditsError as exc:
+        return RepoUpdateResult(alias=repo_path.name, updated=False, error=str(exc)), None
     except PruneHoldError as exc:
         return RepoUpdateResult(
-            alias=repo_path.name, updated=False, error=str(exc),
-            prune_refused=True, failed_steps=list(exc.failed_steps),
+            alias=repo_path.name,
+            updated=False,
+            error=str(exc),
+            prune_refused=True,
+            failed_steps=list(exc.failed_steps),
         ), None
     except DocumentExtractionError:
         raise
@@ -866,11 +875,20 @@ async def _full_index_update(
     follow_renames: bool,
     drift: _ConfigDrift,
     progress: Any | None,
+    *,
+    overlap_base: str | None,
 ) -> RepoUpdateResult:
     """Run the full index-only pipeline; a failure becomes an error result."""
     alias = repo_path.name
     try:
+        from ...ingestion.change_detector import ChangeDetector
         from ...pipeline.full_index import index_repo_full
+
+        if drift.requires_full_reindex and overlap_base and commit_exists(repo_path, overlap_base):
+            detector = ChangeDetector(repo_path, exclude_patterns=merged_excludes)
+            await asyncio.to_thread(
+                detector.check_rebuild_overlap, overlap_base, get_head_commit(repo_path) or "HEAD"
+            )
 
         result = await index_repo_full(
             repo_path,
