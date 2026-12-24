@@ -149,12 +149,13 @@ def test_a_command_a_manifest_names_counts_in_a_scripts_folder(tmp_path: Path) -
 def test_a_sub_command_counts_in_a_scripts_folder_a_manifest_names(tmp_path: Path) -> None:
     source = (
         "import argparse\n\n\ndef cli():\n    subs = argparse.ArgumentParser().add_subparsers()\n"
-        "    subs.add_parser('publish')\n"
+        "    subs.add_parser('publish')\n    # subs.add_parser('retired')\n"
     )
     files = {"scripts/__init__.py": "", "scripts/release.py": source}
     assert _listed(tmp_path / "a", files) == {}
     declared = {**files, "pyproject.toml": PYPROJECT.format("scripts.release")}
-    assert ("command", "tool publish") in _listed(tmp_path / "b", declared)
+    listed = _listed(tmp_path / "b", declared)
+    assert [name for kind, name in listed if kind == "command"] == ["tool publish"]
 
 
 def test_a_file_another_program_loads_is_not_a_program(tmp_path: Path) -> None:

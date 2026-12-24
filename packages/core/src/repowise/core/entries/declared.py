@@ -59,11 +59,12 @@ def text_commands(
     """
     out: list[Entry] = []
     for path in sorted(p for p in paths if p in named or not is_excluded_execution_path(p)):
-        rx = _ARGPARSE if path.endswith(".py") else _COMMANDER
+        python = path.endswith(".py")
+        rx, comment = (_ARGPARSE, "#") if python else (_COMMANDER, ("//", "/*", "*"))
         if not path.endswith((".py", ".js", ".mjs", ".ts")):
             continue
         for i, line in enumerate(read(path)):
-            if (m := rx.search(line)) and not line.lstrip().startswith(("#", "//", "*")):
+            if (m := rx.search(line)) and not line.lstrip().startswith(comment):
                 out.append(Entry(path, CLI, _cli_name(program, m.group(1)), f"{path}:{i + 1}"))
     return out
 
