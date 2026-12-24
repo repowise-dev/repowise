@@ -26,6 +26,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     PrimaryKeyConstraint,
     String,
     Text,
@@ -3891,6 +3892,23 @@ class ExternalCallSitesStamp(Base):
 
     repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), primary_key=True)
     version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class OpenCallsRow(Base):
+    """The calls of one file that nothing decided, as its graph node holds them.
+
+    ``version`` and ``packed`` are the record of ``ingestion.open_calls``, which alone
+    reads them. A file node without a row was not read: its calls are unknown, not none.
+    """
+
+    __tablename__ = "open_calls"
+
+    repository_id: Mapped[str] = mapped_column(String(32), _repository_fk(), primary_key=True)
+    file_path: Mapped[str] = mapped_column(Text, primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    packed: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+
+    __table_args__ = ({"sqlite_with_rowid": False},)
 
 
 class BuildUnitDep(Base):

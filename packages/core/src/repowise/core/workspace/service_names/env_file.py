@@ -15,7 +15,7 @@ following each compose reference is the upgrade if estates use such names.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 from .base import Claim, ServiceNameSource, SourceFile, env_claims, with_defaults
 
@@ -23,13 +23,16 @@ _LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=(.*)$")
 _COMMENT_RE = re.compile(r"\s#")
 
 
+def env_values(text: str) -> Iterator[tuple[str, str]]:
+    """Each ``(key, value)`` an env file sets, as written but for comments."""
+    for line in text.splitlines():
+        if (m := _LINE_RE.match(line)) is not None:
+            yield m.group(1), _COMMENT_RE.split(m.group(2), maxsplit=1)[0]
+
+
 def read(file: SourceFile) -> Iterable[Claim]:
-    for line in file.text.splitlines():
-        m = _LINE_RE.match(line)
-        if m is None:
-            continue
-        key, value = m.groups()
-        yield from env_claims([(key, with_defaults(_COMMENT_RE.split(value, maxsplit=1)[0]))])
+    for key, value in env_values(file.text):
+        yield from env_claims([(key, with_defaults(value))])
 
 
 SOURCE = ServiceNameSource(

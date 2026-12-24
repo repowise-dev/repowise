@@ -29,6 +29,7 @@ a path says otherwise.
 | `contract_methods.py` | COM and runtime contract method names (`QueryInterface`, `AddRef`, `Release`, `IFACEMETHODIMP` / `STDMETHODIMP` implementations). |
 | `godot_scripts.py` | Functions the engine calls on a script that is run (`SceneTree`, `EditorScript`), and Godot projects that load a computed path. |
 | `csharp_reachability.py` | Name-granular reachability for C# (namespaces, not files). |
+| `csharp_members.py`, `csharp_mentions.py` | C# types and the methods that stand in for each other; the places that write a method's name and no call explains. |
 | `go_reachability.py`, `go_name_uses.py` | Package-granular reachability and package-qualified name uses for Go. |
 | `jvm_reachability.py`, `jvm_name_scope.py` | Package-granular reachability and bare-name scope for Java, Kotlin and Scala. |
 | `kotlin_multiplatform.py` | `expect` / `actual` pairs. |
@@ -206,6 +207,28 @@ only at `>= 0.7` with no risk factor.
   Proc-macro entry points are live.
 - **Python**: a literal `__all__` raises listed names to `public`; it never
   rescues a finding on its own.
+
+## Unused methods
+
+`unused_method` (`passes/unused_methods.py`) judges C# methods in production
+files the parser read whole. It runs after the other passes and changes none
+of their findings. In order:
+
+1. **Links.** A method's users are its inbound edges, plus every base member
+   and override of the same name, and each overload with as many parameters
+   (`csharp_members.py`). Too many links only hold methods back.
+2. **Fixpoint.** Everything a live node keeps alive leaves the set, in turn.
+3. **Graph holds** (`_is_held`): undecided calls (`ingestion/open_calls.py`),
+   attributes, outside bases, published projects, runtime names. A held method
+   counts as used, so the fixpoint runs again.
+4. **Text holds** (`csharp_mentions.py`): each place that writes the name is
+   matched to a declaration or a parsed call. A parsed call with neither an
+   edge nor an open call leaves the repository. A place left over holds the
+   method.
+
+Confidence: `0.80` when the name is written once, `0.65` when every other place
+is explained, `0.30` when the type is handed to a library or prose documents a
+call. Never deletion-ready (`REVIEW_ONLY_KINDS`).
 
 ## Unused internals and zombie packages
 

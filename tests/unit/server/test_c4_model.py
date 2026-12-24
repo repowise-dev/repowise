@@ -19,6 +19,7 @@ from repowise.core.persistence import (
     link_graph_nodes_to_external_systems,
 )
 from repowise.server.services.c4_builder import build_l1, build_l2, build_l3, build_model
+from tests.unit._build_units import store_units_at
 
 
 async def _create_repo(client: AsyncClient) -> dict:
@@ -110,6 +111,8 @@ async def _seed(client: AsyncClient, app) -> str:
             },
         ]
         await batch_upsert_graph_nodes(session, repo_id, nodes)
+        manifests = [f"packages/{d}/pyproject.toml" for d in ("core", "core-extras")]
+        await store_units_at(session, repo_id, [*manifests, "packages/web/package.json"])
         await batch_upsert_graph_edges(
             session,
             repo_id,

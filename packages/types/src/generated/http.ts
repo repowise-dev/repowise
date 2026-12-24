@@ -6754,6 +6754,10 @@ export interface WorkspaceExtractionDiagnostics {
   openapi?: WorkspaceOpenApiCoverage;
 }
 
+export interface WorkspaceFirstCallsResponse {
+  first_calls: Record<string, string>;
+}
+
 export interface WorkspaceGraphEdge {
   source: string;
   target: string;
@@ -7088,6 +7092,7 @@ export interface WorkspaceSystemNode {
   is_orphan_provider?: boolean;
   is_orphan_consumer?: boolean;
   is_isolated?: boolean;
+  provides?: Record<string, number>;
   group?: string | null;
 }
 

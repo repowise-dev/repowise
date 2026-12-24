@@ -250,7 +250,7 @@ list to edit. `REGISTRY.package_manifest_filenames()` is the single source of
 truth, and both consumers read it.
 
 The registry is the only place that knows manifest names. Every other reader
-asks it by role: `is_package_manifest(path)` (C4 containers, branch overlap),
+asks it by role: `is_package_manifest(path)` (services, branch overlap),
 `manifest_filenames()` for package manifests plus build config (the tour, the
 update path's config check, the tech stack memo), or `is_manifest(path)` for
 the same question asked of one path. A reader that needs extra non-manifest

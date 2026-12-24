@@ -135,7 +135,7 @@ the DSL gets you all of them for free.
 | Repowise | Structurizr |
 |---|---|
 | The repository | `softwareSystem` |
-| A workspace package or top-level directory | `container` |
+| A package, or a folder with a `Dockerfile` and its code. In a repository with no package, its top-level directories | `container` |
 | A directory inside a container | `component` (opt-in) |
 | A third-party dependency | `softwareSystem` tagged `External` |
 | How the system is entered (CLI, API, scheduler) | `person` |
