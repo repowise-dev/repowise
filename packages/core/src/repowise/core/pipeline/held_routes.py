@@ -16,7 +16,7 @@ the store, and pages are planned without routes.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,44 +32,6 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
-class _RunOrigins(Mapping[str, str]):
-    """``code_origin`` of the files a run parsed, as its health pass stores it."""
-
-    def __init__(
-        self,
-        repo_path: Path,
-        parsed_files: Iterable[Any],
-        source_map: Mapping[str, bytes],
-        generated: Iterable[str],
-    ) -> None:
-        from repowise.core.git_refs import project_name
-
-        self._root = repo_path
-        self._project = project_name(repo_path)
-        self._files = {pf.file_info.path: pf.file_info for pf in parsed_files}
-        self._sources = source_map
-        self._read: dict[str, str] = dict.fromkeys(generated, "generated")
-
-    def __getitem__(self, path: str) -> str:
-        from repowise.core.code_origin import code_origin
-
-        if path not in self._read:
-            self._read[path] = code_origin(
-                path,
-                self._sources.get(path),
-                is_test=bool(self._files[path].is_test),
-                project=self._project,
-                repo_root=self._root,
-            )
-        return self._read[path]
-
-    def __iter__(self) -> Iterator[str]:
-        return iter({**self._files, **self._read})
-
-    def __len__(self) -> int:
-        return len({**self._files, **self._read})
-
-
 def _run_index(
     repo_path: Path,
     graph: Any,
@@ -79,6 +41,7 @@ def _run_index(
 ) -> RepoIndex:
     """The index :meth:`RepoIndex._load` will read once the run is stored."""
     from repowise.core.ingestion.symbol_identity import id_holders
+    from repowise.core.run_origins import RunOrigins
     from repowise.core.workspace.repo_index import (
         EXTERNAL_PREFIX,
         ExternalImport,
@@ -115,7 +78,7 @@ def _run_index(
         repo_path.name,
         symbols,
         repo_id="",
-        origins=_RunOrigins(repo_path, parsed_files, source_map, generated),
+        origins=RunOrigins(repo_path, parsed_files, source_map, generated),
         externals=externals,
         graph=graph,
     )

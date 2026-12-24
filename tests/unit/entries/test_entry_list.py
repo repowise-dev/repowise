@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from repowise.cli.helpers import save_state
 from repowise.cli.main import cli
+from repowise.core.code_origin import _has_license_file, _is_project_dir, _linguist_rules
 from repowise.core.entries.collect import entries_of_run
 from repowise.core.entries.model import Entry, EntryList
 from repowise.core.entries.pages import page_url
@@ -24,6 +25,7 @@ from repowise.core.generation.flow_pages import plans_for_index
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.inventory.roots import load_stored_roots
 from repowise.core.persistence.models import Repository
+from repowise.core.pipeline import rehydrate_graph_builder, reparse_repo
 from repowise.core.pipeline.full_index import index_repo_full
 from repowise.core.update_lock import release_update_lock
 from repowise.core.workspace import repo_routes
@@ -150,12 +152,43 @@ def test_a_sub_command_counts_in_a_scripts_folder_a_manifest_names(tmp_path: Pat
     source = (
         "import argparse\n\n\ndef cli():\n    subs = argparse.ArgumentParser().add_subparsers()\n"
         "    subs.add_parser('publish')\n    # subs.add_parser('retired')\n"
+        '    """Once:\n    subs.add_parser(\'older\')\n    """\n'
     )
     files = {"scripts/__init__.py": "", "scripts/release.py": source}
     assert _listed(tmp_path / "a", files) == {}
     declared = {**files, "pyproject.toml": PYPROJECT.format("scripts.release")}
     listed = _listed(tmp_path / "b", declared)
     assert [name for kind, name in listed if kind == "command"] == ["tool publish"]
+
+
+def test_a_commander_command_in_a_comment_is_none(tmp_path: Path) -> None:
+    source = (
+        "const { program } = require('commander');\n"
+        "const quote = (s) => s.replace(/\"/g, '');\n/*\nprogram.command('retired');\n*/\n"
+        "/* program.command('old'); */ program.command('sync');\nprogram.parse(quote);\n"
+    )
+    listed = _listed(tmp_path, {"package.json": '{"name": "kit"}', "src/cli.js": source})
+    assert [name for kind, name in listed if kind == "command"] == ["sync"]
+
+
+@pytest.mark.parametrize("front", ["page", "server"])
+def test_a_program_whose_config_another_program_loads_is_still_one(
+    tmp_path: Path, front: str
+) -> None:
+    """Both in a circle with it: a page loads one, the other runs the server."""
+    runs = "createApp(port);" if front == "page" else "app.listen(port);"
+    files = {
+        "package.json": '{"name": "shop"}',
+        "src/main.ts": f"import {{ port }} from './config';\nexport const app = {{}} as any;\n{runs}\n",
+        "src/config.ts": "import { app } from './main';\nexport const port = app ? 1 : 2;\n",
+        "src/worker.ts": "import { port } from './config';\nconsole.log(port);\n",
+    }
+    if front == "page":
+        files["index.html"] = (
+            '<html><body><script type="module" src="/src/main.ts"></script></body></html>\n'
+        )
+    listed = _listed(tmp_path, files)
+    assert "src/main.ts" in {n for (kind, _), n in listed.items() if kind == "program"}
 
 
 def test_a_file_another_program_loads_is_not_a_program(tmp_path: Path) -> None:
@@ -176,6 +209,7 @@ def test_a_file_another_program_loads_is_not_a_program(tmp_path: Path) -> None:
     [
         ("new Server().listen();\n", True),
         ("module.exports = Server;\n", False),
+        ("// if (require.main === module) start();\nmodule.exports = Server;\n", False),
         ("module.exports = function start(app) { app.listen(3000) };\n", False),
         ("const app = new Server();\napp.listen(3000);\nmodule.exports = app;\n", True),
     ],
@@ -239,6 +273,104 @@ def test_a_program_its_own_modules_import_back_is_one(tmp_path: Path) -> None:
         },
     )
     assert "app.py" in listed.values()
+
+
+def test_a_program_in_a_circle_with_its_config_stays_when_its_test_imports_it(
+    tmp_path: Path,
+) -> None:
+    listed = _listed(
+        tmp_path,
+        {
+            "package.json": '{"name": "api"}',
+            "src/main.ts": "import { port } from './config';\n"
+            "export const app = { listen: (n: number) => n };\napp.listen(port());\n",
+            "src/config.ts": "import { app } from './main';\n"
+            "export const port = () => (app ? 3000 : 1);\n",
+            "src/main.test.ts": "import { app } from './main';\ntest('up', () => app.listen(1));\n",
+            "examples/demo/run.ts": "import { app } from '../../src/main';\napp.listen(2);\n",
+            "vitest.config.ts": "import { port } from './src/config';\n"
+            "export default { test: { port: port() } };\n",
+        },
+    )
+    assert "src/main.ts" in {n for (kind, _), n in listed.items() if kind == "program"}
+
+
+def test_a_module_that_imports_its_loader_back_is_not_a_program(tmp_path: Path) -> None:
+    """Each feature's ``app.ts`` is in one circle with ``main.ts``, which the command loads."""
+    listed = _listed(
+        tmp_path,
+        {
+            "package.json": '{"name": "books", "bin": "bin/books.js"}',
+            "bin/books.js": "const { run } = require('../src/main');\nrun();\n",
+            "src/main.ts": "import { app } from './budget/app';\n"
+            "export const send = (m: string) => app(m);\nexport function run() { send('x'); }\n",
+            "src/budget/app.ts": "import { send } from '../main';\n"
+            "export const app = (m: string) => { if (!m) send('y'); };\n",
+        },
+    )
+    assert {n for (kind, _), n in listed.items() if kind == "program"} == {"bin/books.js"}
+
+
+def test_a_script_a_page_loads_is_the_program_and_a_component_never_is(tmp_path: Path) -> None:
+    listed = _listed(
+        tmp_path,
+        {
+            "package.json": '{"name": "shop"}',
+            "index.html": '<html><body><script type="module" src="/src/main.ts"></script></body></html>\n',
+            "src/main.ts": "import App from './app.vue';\ncreateApp(App).mount('#app');\n",
+            "src/app.vue": "<template><b/></template>\n",
+            "src/deploy/run.vue": "<template><b/></template>\n",
+        },
+    )
+    assert {n for (kind, _), n in listed.items() if kind == "program"} == {"src/main.ts"}
+
+
+MAIN_C = """#include <stdio.h>
+
+static int load(void) { return 1; }
+static int run(void) { return load() + load(); }
+int main(void) { load(); return run(); }
+"""
+BANNER = "// Code generated by protoc-gen-go. DO NOT EDIT.\n"
+# Below a license the banner does not keep the file out of the index.
+PY_BANNER = "# Copyright 2024 X\n# License: MIT\n# AUTO-GENERATED FILE. DO NOT EDIT.\n\n"
+MIT = "MIT License\n\nCopyright (c) 2020 Someone Else\n"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"external/zed/LICENSE": "MIT License\n", "external/zed/main.c": MAIN_C},
+        {"deps/zed/main.c": MAIN_C, ".gitattributes": "deps/** linguist-vendored\n"},
+        {"gen/main.go": BANNER + "package main\n\nfunc main() {\n\tprintln(1)\n}\n"},
+        {"deps/zed/main.c": MAIN_C, ".gitattributes": "deps/** linguist-generated\n"},
+    ],
+    ids=["its own license", "gitattributes vendored", "a banner", "gitattributes generated"],
+)
+def test_code_that_is_not_ours_has_no_entry_and_takes_no_name(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    real = {"main.c": MAIN_C}
+    builder, parsed = _build(tmp_path / "app", {**real, **files})
+    listed = entries_of_run(builder, parsed)
+    assert [(e.name, e.file) for e in listed.entries] == [("app", "main.c")]
+    assert listed.counts == {"program": 1}
+    builder, parsed = _build(tmp_path / "library", files)
+    assert entries_of_run(builder, parsed) == EntryList()
+    assert plans_for_index(builder, parsed) == []
+
+
+def test_a_generated_handler_the_server_registers_is_still_a_route(tmp_path: Path) -> None:
+    files = {
+        ".gitattributes": "gen/** linguist-generated\n",
+        "server.py": "from gen.views import show\n",
+        "gen/views.py": "def show():\n    return 1\n",
+    }
+    route = Route("GET", "/x", "flask", "server.py", 1, "gen/views.py::show")
+    stray = Route("GET", "/y", "flask", "gen/views.py", 1, "gen/views.py::show")
+    builder, parsed = _build(tmp_path, files, [route, stray])
+    names = [e.name for e in entries_of_run(builder, parsed).entries if e.kind == "route"]
+    assert names == ["GET /x"]
 
 
 def test_a_script_whose_function_is_imported_does_not_become_the_files_main(tmp_path: Path) -> None:
@@ -596,17 +728,59 @@ def test_an_update_stores_the_list_a_full_index_stores(repo: Path) -> None:
         "the script renamed in the manifest": {
             "pyproject.toml": REPO["pyproject.toml"].replace("tool = ", "kit = "),
         },
+        "a second command file": {"tool/jobs.py": REPO["tool/cli.py"].replace("sync", "pull")},
+        "that file marked vendored": {".gitattributes": "tool/jobs.py linguist-vendored\n"},
         "a file no entry is in": {"notes.md": "# Notes\n"},
+        "another project's file": {
+            "vendors/kit/pull.py": REPO["tool/cli.py"].replace("sync", "pull")
+        },
+        "its license beside it": {"vendors/kit/LICENSE": MIT},
+        "a file made by hand": {"tool/pb.py": REPO["tool/cli.py"].replace("sync", "emit")},
+        "that file generated": {
+            "tool/pb.py": PY_BANNER + REPO["tool/cli.py"].replace("sync", "emit")
+        },
+    }
+    ours = {
+        "a second command file": "tool/jobs.py",
+        "another project's file": "vendors/kit/pull.py",
+        "a file made by hand": "tool/pb.py",
     }
     for what, edit in edits.items():
         _write(repo, edit)
+        for rules in (_linguist_rules, _is_project_dir, _has_license_file):
+            rules.cache_clear()  # read once per process
         _update(repo, what)
         updated = stored()
+        listed_files = {e.file for e in updated.entries}
+        assert listed_files & {*ours.values()} == ({ours[what]} if what in ours else set()), what
         _index(repo)
         assert updated == stored(), what
     names = {(e.kind, e.name) for e in stored().entries}
     assert {("route", "POST /rows"), ("command", "kit push"), ("program", "kit")} <= names
     assert json.loads(dump_entries(stored()))["version"] == 1
+
+
+def test_pages_written_again_from_the_store_know_the_same_entries(repo: Path) -> None:
+    """The graph read back has no file texts, and a banner or a license is read from one."""
+    command = REPO["tool/cli.py"]
+    _write(
+        repo,
+        {
+            "vendors/kit/LICENSE": MIT,
+            "vendors/kit/pull.py": command.replace("sync", "pull"),
+            "tool/pb.py": PY_BANNER + command.replace("sync", "emit"),
+        },
+    )
+    _index(repo)
+    stored = _with_store(repo, load_entries)
+    assert "command" in stored.counts
+    assert not {"vendors/kit/pull.py", "tool/pb.py"} & {e.file for e in stored.entries}
+
+    async def read_back(session: Any, repo_id: str) -> GraphBuilder:
+        return await rehydrate_graph_builder(session, repo_id, repo)
+
+    parsed, _, _ = reparse_repo(repo, [])
+    assert entries_of_run(_with_store(repo, read_back), parsed) == stored
 
 
 def test_an_update_that_deletes_the_last_source_file_empties_the_list(repo: Path) -> None:

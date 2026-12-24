@@ -36,9 +36,10 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+from types import MappingProxyType
 from typing import Any
 
 import structlog
@@ -50,6 +51,7 @@ from repowise.core.analysis.execution_flows import (
     reach_set,
 )
 from repowise.core.analysis.execution_graph import is_walkable_execution_edge
+from repowise.core.code_origin import UNMAINTAINED_ORIGINS
 from repowise.core.entries.collect import entries_of_build
 from repowise.core.entries.model import FUNCTION, PROGRAM, Entry
 from repowise.core.entries.rules import never_an_entry
@@ -251,11 +253,13 @@ def _score(reach: frozenset[str], roots: set[str]) -> tuple[float, int]:
     return math.log2(1 + len(reach)) * breadth, len(files)
 
 
-def _ranked_roots(index: _CallIndex, roots: set[str]) -> list[tuple[float, str, frozenset[str]]]:
+def _ranked_roots(
+    index: _CallIndex, roots: set[str], origins: Mapping[str, str]
+) -> list[tuple[float, str, frozenset[str]]]:
     """Every qualifying undeclared root with its score and reach, best first."""
     ranked: list[tuple[float, str, frozenset[str]]] = []
     for node, attrs in index.graph.nodes(data=True):
-        if not _is_root(index, node, attrs):
+        if not _is_root(index, node, attrs) or origins.get(_file_of(node)) in UNMAINTAINED_ORIGINS:
             continue
         reach = _reach(index, node)
         score, files = _score(reach, roots)
@@ -330,12 +334,16 @@ def _known_candidates(
 
 
 def _candidates(
-    index: _CallIndex, roots: set[str], entries: Iterable[Entry], docs: Collection[DocSection]
+    index: _CallIndex,
+    roots: set[str],
+    entries: Iterable[Entry],
+    docs: Collection[DocSection],
+    origins: Mapping[str, str],
 ) -> list[_Candidate]:
     """The known entries worth a walk, programs first; graph roots only when there are none."""
     out = _known_candidates(index, roots, entries, docs)
     if not out:
-        for score, node, reach in _ranked_roots(index, roots):
+        for score, node, reach in _ranked_roots(index, roots, origins):
             entry = Entry(node, FUNCTION, _display_name(index.attrs(node), node))
             rank = _rank(index, node, score, 0)
             out.append(_Candidate(_UNDECLARED, entry, node, reach, score, rank))
@@ -529,13 +537,15 @@ def select_flow_plans(
     code_file_count: int | None = None,
     read: LineReader | None = None,
     docs: Collection[DocSection] = (),
+    origins: Mapping[str, str] = MappingProxyType({}),
 ) -> list[FlowPlan]:
     """The operations this repository's flow pages walk, best first.
 
     A pure function of the graph, the known *entries*, the checkout's text
     (*read*, *docs*) and the package roots, so generation, cost estimation and
     the update cascade compute the same plans. Without *read* every call counts
-    as on the main path.
+    as on the main path. *origins* are the files' ``code_origin``: no page starts
+    in generated or vendored code.
     """
     if graph is None or graph.number_of_nodes() == 0:
         return []
@@ -544,7 +554,7 @@ def select_flow_plans(
     index = _CallIndex(graph, out_deg, in_deg, roots)
     if code_file_count is None:
         code_file_count = _code_file_count(graph)
-    cands = _candidates(index, roots, entries, docs)
+    cands = _candidates(index, roots, entries, docs, origins)
     same = _sameness(index, roots, cands)
     picked = _pick_diverse(cands, roots, flow_page_limit(code_file_count), same)
     traced = [trace_steps(index, c.node, read) for c in picked]
@@ -593,6 +603,7 @@ def plans_for_index(graph_builder: Any, parsed_files: list[Any]) -> list[FlowPla
 
 def _select_for_index(graph_builder: Any, parsed_files: list[Any]) -> list[FlowPlan]:
     from repowise.core.ingestion.package_roots import package_roots_from_paths
+    from repowise.core.run_origins import origins_of_build
 
     from .page_generator.helpers import indexed_parsed_files
 
@@ -606,6 +617,7 @@ def _select_for_index(graph_builder: Any, parsed_files: list[Any]) -> list[FlowP
         package_roots=package_roots_from_paths(paths),
         read=line_reader(repo_root, getattr(graph_builder, "_source_map", None)),
         docs=doc_sections(repo_root),
+        origins=origins_of_build(graph_builder, parsed_files),
     )
 
 

@@ -8,9 +8,20 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from repowise.core.entries.model import API, KIND_LABELS, KINDS, PROGRAM, Entry, EntryList
+from repowise.core.code_origin import UNMAINTAINED_ORIGINS
+from repowise.core.entries.model import (
+    API,
+    FUNCTION,
+    KIND_LABELS,
+    KINDS,
+    PROGRAM,
+    ROUTE,
+    Entry,
+    EntryList,
+)
 
 from ..flow_titles import in_markdown
+from .slots import _FOOTER
 
 if TYPE_CHECKING:
     from ..flow_pages import FlowPlan
@@ -52,9 +63,9 @@ def run_starts(
     """What starts the code in this run, else what the stored page shows (*page_metadata*).
 
     A run that holds no routes cannot say what starts the code, and a list
-    without them would read as if the routes were gone. When a file the page
-    names has left the index, its numbers are wrong too: then the stored list
-    speaks, without the files this run no longer has.
+    without them would read as if the routes were gone. When an entry of the
+    stored list has left the index, the page's numbers are wrong too, also for
+    one it does not name: then the stored list speaks, without what is gone.
     """
     from repowise.core.entries.collect import entries_of_run
 
@@ -66,19 +77,38 @@ def run_starts(
         for g in page_metadata.get(STARTS_KEY) or ()
     ]
     graph = graph_builder.graph() if groups else {}
-    if all(s.file in graph for g in groups for s in g.starts):
-        return groups
+    # Asked too when there is a stored list: it may be cut before a file the page names.
+    named = all(s.file in graph for g in groups for s in g.starts)
     stored = getattr(graph_builder, "stored_entries", None)
-    return start_groups(_still_there(stored, graph)) if stored is not None else []
+    if stored is None:
+        return groups if named else []
+    left = _still_there(stored, graph_builder, parsed_files)
+    if groups and named and len(left.entries) == len(stored.entries):
+        return groups
+    return start_groups(left)
 
 
-def _still_there(listed: EntryList, graph: Any) -> EntryList:
-    """*listed* without the entries whose file is not in *graph*, nor their numbers.
+def _still_there(listed: EntryList, graph_builder: Any, parsed_files: Sequence[Any]) -> EntryList:
+    """*listed* without the entries of files that are gone or no longer ours, nor their numbers.
 
     Entries cut from a stored list (over 5,000) still count: their files are not known.
     """
-    gone = Counter(e.kind for e in listed.entries if e.file not in graph)
-    kept = tuple(e for e in listed.entries if e.file in graph)
+    from repowise.core.run_origins import origins_of_build
+
+    graph = graph_builder.graph()
+    origins = origins_of_build(graph_builder, parsed_files)
+
+    def there(entry: Entry) -> bool:
+        # A route is where the server registers it, wherever its function is.
+        declared = entry.source.rpartition(":")[0] if entry.kind == ROUTE else ""
+        path = declared or entry.file
+        return (
+            path in graph and entry.file in graph and origins.get(path) not in UNMAINTAINED_ORIGINS
+        )
+
+    kept = tuple(e for e in listed.entries if there(e))
+    gone = Counter(e.kind for e in listed.entries)
+    gone.subtract(e.kind for e in kept)
     return EntryList(kept, {kind: n - gone[kind] for kind, n in listed.counts.items()})
 
 
@@ -95,14 +125,20 @@ def start_groups(listed: EntryList) -> list[StartGroup]:
 
 
 def linked(groups: Iterable[StartGroup], plans: Sequence[FlowPlan]) -> list[StartGroup]:
-    """*groups* with the walkthrough of each entry: the one that starts at it, or has its name."""
+    """*groups* with the walkthrough of each entry: the one told by its name.
+
+    A run without routes tells a route's walkthrough by its function alone:
+    the first entry of that function gets the link.
+    """
     by_name = {(p.kind, p.public, p.steps[0].path): p.title for p in reversed(plans)}
-    by_node = {p.entry_id: p.title for p in reversed(plans)}
+    by_node = {p.entry_id: p.title for p in plans if p.kind == FUNCTION}
     return [
         replace(
             group,
             starts=tuple(
-                replace(s, title=by_name.get((group.kind, s.name, s.file)) or by_node.get(s.node, ""))
+                replace(
+                    s, title=by_name.get((group.kind, s.name, s.file)) or by_node.pop(s.node, "")
+                )
                 for s in group.starts
             ),
         )
@@ -122,9 +158,12 @@ def _start(entry: Entry, area: str = "", size: int = 1) -> Start:
 
 
 def _shown(entries: list[Entry], count: int) -> list[Start]:
-    """All of a short list, else its largest areas, and at least one of each program."""
+    """All of a short list, else its largest areas, at least one of each program while there is room."""
     if count <= _LISTED:
-        return [_start(e) for e in entries]
+        # Two that read the same are one row: a file can register a route twice.
+        alike = Counter((e.program, e.name, e.file) for e in entries)
+        first = {(e.program, e.name, e.file): e for e in reversed(entries)}
+        return [_start(first[key], size=n) for key, n in alike.items()]
     areas: dict[tuple[str | None, str], list[Entry]] = {}
     for entry in entries:
         areas.setdefault((entry.program, _area(entry.name)), []).append(entry)
@@ -189,6 +228,8 @@ def _row(start: Start, noun: str) -> str:
         text = f"{_code(start.name)} in {_code(start.file)}"
     if start.size == 1:
         return text
+    if not start.area:
+        return f"{text} ({start.size} times)"
     return f"{_code(start.area)} ({start.size:,} {noun}), such as {text}"
 
 
@@ -200,7 +241,6 @@ def _code(text: str) -> str:
 _SECTION = re.compile(
     rf"\n*^## {STARTS_HEADING}$.*?(?=\n## |\nNext: \*\*|\n---\n|\Z)", re.MULTILINE | re.DOTALL
 )
-_FOOTER = "\n---\n"
 
 
 def with_starts(content: str, section: str) -> str:

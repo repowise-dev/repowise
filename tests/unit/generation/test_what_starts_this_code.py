@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import replace
 from types import SimpleNamespace
 
-from repowise.core.entries.model import API, CLI, JOB, PROGRAM, ROUTE, Entry, EntryList
+from repowise.core.entries.model import API, CLI, FUNCTION, JOB, PROGRAM, ROUTE, Entry, EntryList
 from repowise.core.generation.flow_pages import FlowPlan
 from repowise.core.generation.flow_trace import FlowStep
 from repowise.core.generation.onboarding.slots import with_next_link
@@ -74,6 +75,17 @@ def test_a_short_list_names_every_entry_and_links_the_walkthroughs() -> None:
         "- **How a request to GET /r7 is handled**",
         "- `GET /r8` in `src/api.py`",
         "- `GET /r9`: **How orders are read**",
+    ]
+
+
+def test_entries_that_read_the_same_are_one_row() -> None:
+    twice = [Entry(f"src/api.py::h{i}", ROUTE, "GET /list", file="src/api.py") for i in "ab"]
+    section = _section(_listed(*twice, _route("GET /list", file="src/admin.py")))
+    assert section.splitlines()[2:] == [
+        "### HTTP routes (3)",
+        "",
+        "- `GET /list` in `src/api.py` (2 times)",
+        "- `GET /list` in `src/admin.py`",
     ]
 
 
@@ -171,6 +183,67 @@ def test_when_a_shown_file_is_gone_the_stored_list_speaks_without_it() -> None:
     assert run_starts(run, [], metadata) == []
     run.stored_entries = listed
     assert run_starts(run, [], metadata) == start_groups(_listed(*routes[:9]))
+
+
+def test_a_file_the_page_does_not_name_is_counted_out_when_it_is_gone() -> None:
+    routes = [
+        *(_route(f"GET /a/{i}", file="a.py") for i in range(9)),
+        *(_route(f"GET /a/long/{i}", file="b.py") for i in range(2)),
+    ]
+    listed = _listed(*routes)
+    groups = start_groups(listed)
+    assert {s.file for g in groups for s in g.starts} == {"a.py"}
+    run = _holding("a.py", "b.py")
+    run.stored_entries = listed
+    assert run_starts(run, [], {STARTS_KEY: stored_starts(groups)}) == groups
+    run.graph = lambda: {"a.py": None}
+    left = start_groups(_listed(*routes[:9]))
+    assert run_starts(run, [], {STARTS_KEY: stored_starts(groups)}) == left
+
+
+def test_a_route_goes_with_the_file_that_registers_it() -> None:
+    entry = Entry("h.py::list", ROUTE, "GET /orders", source="routes.py:3", file="h.py")
+    run = _holding("h.py")
+    run.stored_entries = _listed(entry)
+    metadata = {STARTS_KEY: stored_starts(start_groups(run.stored_entries))}
+    assert run_starts(run, [], metadata) == []
+
+
+def test_a_file_that_became_generated_starts_nothing(tmp_path) -> None:
+    (tmp_path / "gen.py").write_text("# AUTO-GENERATED FILE. DO NOT EDIT.\n\nx = 1\n")
+    (tmp_path / "own.py").write_text("x = 1\n")
+    names = ("gen", "own")
+    listed = _listed(*(Entry(f"{n}.py::{n}", CLI, f"app {n}", file=f"{n}.py") for n in names))
+    parsed = [SimpleNamespace(file_info=SimpleNamespace(path=f"{n}.py", is_test=False)) for n in names]
+    run = _holding("gen.py", "own.py")
+    run.stored_entries, run._repo_path = listed, tmp_path
+    metadata = {STARTS_KEY: stored_starts(start_groups(listed))}
+    (group,) = run_starts(run, parsed, metadata)
+    assert (group.count, [s.name for s in group.starts]) == (1, ["app own"])
+
+
+def test_routes_that_share_a_function_are_not_all_the_same_walkthrough() -> None:
+    routes = [Entry("a.py::h", ROUTE, f"{m} /u", file="a.py") for m in ("GET", "POST")]
+    plan = _plan(routes[0], "How a request to GET /u is handled")
+    assert _section(_listed(*routes), plan).splitlines()[4:] == [
+        "- **How a request to GET /u is handled**",
+        "- `POST /u` in `a.py`",
+    ]
+    # A run without routes knows the walkthrough by the function only.
+    plan = replace(plan, title="How h works", kind=FUNCTION, public="h")
+    assert _section(_listed(*routes), plan).splitlines()[4:] == [
+        "- `GET /u`: **How h works**",
+        "- `POST /u` in `a.py`",
+    ]
+
+
+def test_a_cut_list_does_not_vouch_for_a_file_it_lost() -> None:
+    routes = [_route("GET /a", file="a.py"), _route("GET /z", file="z.py")]
+    run = _holding("a.py")
+    run.stored_entries = _listed(routes[0], route=1)
+    metadata = {STARTS_KEY: stored_starts(start_groups(_listed(*routes)))}
+    (group,) = run_starts(run, [], metadata)
+    assert [s.name for s in group.starts] == ["GET /a"]
 
 
 def test_the_section_is_the_last_one_and_written_once() -> None:

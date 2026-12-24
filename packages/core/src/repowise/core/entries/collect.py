@@ -18,11 +18,15 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+import networkx as nx
 
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.analysis.execution_roles import seed_roles
 from repowise.core.build_units.services import NO_SERVICES, RepoServices, services_of_build
+from repowise.core.code_origin import UNMAINTAINED_ORIGINS
 from repowise.core.entry_candidacy import GLUE_STEMS, has_python_main_guard
 from repowise.core.git_refs import project_name
 from repowise.core.ingestion.languages.registry import REGISTRY
@@ -41,16 +45,18 @@ if TYPE_CHECKING:
 
 # File names that say "the program" and nothing about which one.
 _UNNAMED = frozenset({"main", "__main__", "program", "app", "index", "server"})
+# A component is mounted by the program, whatever its file is called (``run.vue``).
+_COMPONENTS = frozenset({"vue", "svelte", "astro"})
 # Where one file can be a program and a module of another. Elsewhere the language says.
 _MODULE_LANGUAGES = frozenset(
-    {"python", "php", "typescript", "javascript", "vue", "svelte", "astro"}
+    {"python", "php", "typescript", "javascript", "vue", "svelte", "astro", "dart"}
 )
 _JS_EXPORT = re.compile(r"\s*export\b|.*\bexports\b")
 # ``app.listen(80)`` at the top level and not in a one-line function, or the
 # guard Node scripts run behind.
 _JS_RUNS = re.compile(
     r"(?!(?:async\s+)?function\b|.*\bexports?\b.*(?:=>|\bfunction\b).*\.listen\()"
-    r"[^\s/*].*\.listen\(|.*\brequire\.main\s*===?\s*module\b"
+    r"[^\s/*].*\.listen\(|(?!\s*[/*]).*\brequire\.main\s*===?\s*module\b"
 )
 _PHP_LOADS = re.compile(r"(?!\s*(?://|\*|#)).*\b(?:require|include)(?:_once)?\b")
 # ``Startup.cs`` is loaded by the ``Program.cs`` beside it.
@@ -67,9 +73,17 @@ def collect_entries(
     read: LineReader,
     repo_root: Path | str | None,
     services: RepoServices = NO_SERVICES,
+    origins: Mapping[str, str] = MappingProxyType({}),
 ) -> EntryList:
-    """Every known entry of the repository. *files* are its ``FileInfo``."""
-    programs = list(_programs(graph, list(files), read, repo_root, services))
+    """Every known entry of the repository. *files* are its ``FileInfo``, *origins*
+    their ``code_origin``: what is generated or vendored has no entry of ours."""
+
+    def ours(path: str) -> bool:
+        return origins.get(path) not in UNMAINTAINED_ORIGINS
+
+    # Left out before the names are given: the program they tell apart may be ours.
+    own = [f for f in files if not f.is_entry_point or ours(f.path)]
+    programs = list(_programs(graph, own, read, repo_root, services))
     started = {e.node for e in programs}
     named = {e.file for e in programs if e.source != e.file}
     program = program_name(repo_root, graph)
@@ -87,7 +101,9 @@ def collect_entries(
     ]
     unique: dict[tuple[Any, ...], Entry] = {}
     for entry in found:
-        if not is_test_symbol(graph, entry.node):
+        # A route is where the server registers it, also when its function is generated.
+        declared_in = entry.source.rpartition(":")[0] if entry.kind == ROUTE else entry.node
+        if ours(file_of_symbol(declared_in)) and not is_test_symbol(graph, entry.node):
             placed = _placed(graph, entry, services)
             # With no known function two declarations share the file, not the line.
             key = (entry.kind, entry.name, entry.node, placed.line, placed.program)
@@ -153,6 +169,14 @@ def _programs(
         services,
         read,
     )
+    for path, name in _names(graph, started, services, repo_root):
+        yield Entry(_main_of(graph, path), PROGRAM, name, path, file=path)
+
+
+def _names(
+    graph: Any, started: Collection[str], services: RepoServices, repo_root: Path | str | None
+) -> Iterator[tuple[str, str]]:
+    """Each program of *started* and what tells it from the others."""
     # A script beside other code says nothing about its service; a ``main`` does.
     mains = {p for p in started if PurePosixPath(p).stem.lower() in _UNNAMED}
     speaking = {
@@ -166,8 +190,7 @@ def _programs(
             own = path.removeprefix(f"{service}/") if service else path
         at_root = path in mains and str(PurePosixPath(path).parent) == (service or ".")
         whole = at_root or (path in speaking and beside[service] == 1)
-        name = _program_name(path, whole, services, repo_root) or own
-        yield Entry(_main_of(graph, path), PROGRAM, name, path, file=path)
+        yield path, _program_name(path, whole, services, repo_root) or own
 
 
 def _manifest_folders(services: RepoServices) -> list[str]:
@@ -186,7 +209,7 @@ def _starts_a_program(graph: Any, info: Any, read: LineReader) -> bool:
     if not (info.is_entry_point and node.get("is_entry_point")) or _excluded(graph, info.path):
         return False
     spec = REGISTRY.get(info.language)
-    if spec is None or not spec.is_code or spec.is_infra:
+    if spec is None or not spec.is_code or spec.is_infra or info.language in _COMPONENTS:
         return False
     if PurePosixPath(info.path).stem in _LIBRARY_STEMS and not (
         info.is_application_main or _is_run_index(info, read)
@@ -230,12 +253,13 @@ def _one_each(
     }
     starts -= fronts
     seconds = _seconds_of_a_dotnet_project(started, services)
+    circles = _import_circles(graph, started)
     return sorted(
         path
         for path, language in started.items()
         if path not in installed
         and path not in fronts
-        and not _is_module(graph, path, language, starts, read)
+        and not _is_module(graph, path, language, starts, circles.get(path, _ALONE), read)
         and path not in seconds
     )
 
@@ -254,36 +278,81 @@ def _seconds_of_a_dotnet_project(started: Mapping[str, str], services: RepoServi
     return {p for paths in by_project.values() for p in sorted(paths, key=order)[1:]}
 
 
+class _Circle(NamedTuple):
+    """Files that import each other in a circle."""
+
+    files: Collection[str] = ()
+    #: Whether code outside the circle imports one of them.
+    is_loaded: bool = False
+
+
+_ALONE = _Circle()
+
+
 def _is_module(
-    graph: Any, path: str, language: str, starts: Collection[str], read: LineReader
+    graph: Any,
+    path: str,
+    language: str,
+    starts: Collection[str],
+    circle: _Circle,
+    read: LineReader,
 ) -> bool:
-    """Whether *path* is imported as a part of something else, whatever its name says."""
+    """Whether *path* is imported as a part of something else, whatever its name says.
+
+    A program's own modules may import it back, so only what is outside its
+    *circle* counts. A module of a circle something else loads is a part of that,
+    unless a web page loads it or it runs a server itself.
+    """
     if language not in _MODULE_LANGUAGES:
         return False
-    importers = {
-        source
+    importers = _importers(graph, path, circle.files)
+    if language == "python":
+        # A worker may import the server's ``main.py``: only another program's own module goes.
+        return any(p in starts for p in importers) and not (
+            has_python_main_guard("\n".join(read(path)))
+        )
+    if any(True for _ in importers):
+        return True
+    return circle.is_loaded and not (
+        _a_page_loads(graph, path) or any(map(_JS_RUNS.match, read(path)))
+    )
+
+
+def _importers(graph: Any, path: str, circle: Collection[str]) -> Iterator[str]:
+    """The code files outside *circle* that import *path*."""
+    for source, _, kind in graph.in_edges(path, data="edge_type"):
+        if (
+            kind == "imports"
+            and source != path
+            and source not in circle
+            and graph.nodes[source].get("language") in _MODULE_LANGUAGES
+            and not _excluded(graph, source)
+        ):
+            yield source
+
+
+def _a_page_loads(graph: Any, path: str) -> bool:
+    return any(
+        kind == "imports"
+        and graph.nodes[source].get("language") == "html"
+        and not _excluded(graph, source)
         for source, _, kind in graph.in_edges(path, data="edge_type")
-        if kind == "imports" and source != path and not _excluded(graph, source)
-    }
-    # A worker may import the server's ``main.py``: only another program's own module goes.
-    if language == "python" and (
-        importers.isdisjoint(starts) or has_python_main_guard("\n".join(read(path)))
-    ):
-        return False
-    outside = _not_loaded_by(graph, path, importers)
-    return bool(outside) if language != "python" else any(p in starts for p in outside)
+    )
 
 
-def _not_loaded_by(graph: Any, path: str, importers: set[str]) -> set[str]:
-    """The *importers* of *path* it does not load itself: an ``app.py`` its own
-    modules import back is still the program."""
-    seen, queue = {path}, [path]
-    while importers - seen and queue:
-        edges = graph.out_edges(queue.pop(), data="edge_type")
-        new = {target for _, target, kind in edges if kind == "imports"} - seen
-        seen |= new
-        queue.extend(new)
-    return importers - seen
+def _import_circles(graph: Any, paths: Collection[str]) -> dict[str, _Circle]:
+    """The import circle of each of *paths* that is in one."""
+    imports = nx.DiGraph(
+        (source, target)
+        for source, target, kind in graph.edges(data="edge_type")
+        if kind == "imports" and not target.startswith("external:")
+    )
+    circles: dict[str, _Circle] = {}
+    for files in nx.strongly_connected_components(imports):
+        if len(files) > 1 and (inside := files.intersection(paths)):
+            loaded = any(True for path in files for _ in _importers(graph, path, files))
+            circles.update(dict.fromkeys(inside, _Circle(files, loaded)))
+    return circles
 
 
 def _main_of(graph: Any, path: str) -> str:
@@ -384,6 +453,8 @@ def entries_of_build(
 def _collect(
     graph_builder: Any, parsed_files: Collection[Any], routes: Iterable[Route]
 ) -> EntryList:
+    from repowise.core.run_origins import origins_of_build
+
     # The builder's own win: framework rules mark entry points on them.
     parsed: Mapping[str, Any] = {
         **{p.file_info.path: p for p in parsed_files},
@@ -401,6 +472,7 @@ def _collect(
         read=line_reader(root, getattr(graph_builder, "_source_map", None)),
         repo_root=root,
         services=services_of_build(graph_builder),
+        origins=origins_of_build(graph_builder, parsed.values()),
     )
 
 

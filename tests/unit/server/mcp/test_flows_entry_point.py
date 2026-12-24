@@ -168,6 +168,33 @@ async def test_effects_read_the_repos_own_contracts(symbol_node, tmp_path):
     assert "before this repo had an index" in block["not_read"]["requests_and_messages"]
 
 
+async def test_effects_name_a_table_another_function_of_the_file_used_first(symbol_node, tmp_path):
+    path = repo_contracts_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    store = _store("test-repo")
+    store.contracts[0] = Contract(
+        repo="test-repo",
+        contract_id="data::users",
+        contract_type="data",
+        role="consumer",
+        file_path="src/auth/service.py",
+        symbol_name="sql-strings:select users",
+        confidence=0.9,
+        line=2,
+        symbol_id="src/auth/service.py::first",
+        meta={
+            "verb": "select",
+            "places": [{"line": 9, "verb": "delete", "symbol_id": _SYMBOL_ID}],
+        },
+        origin="sql_string",
+    )
+    write_contract_store(store, path)
+
+    (row,) = (await _effects())["rows"]
+
+    assert (row["effect"], row["ref"], row["line"]) == ("writes", "data::users", 9)
+
+
 async def test_effects_take_only_this_repos_workspace_rows(symbol_node, monkeypatch):
     """Symbol ids are repo-relative, so a namesake in another repo must not answer."""
     from repowise.server.mcp_server._helpers import _resolve_repo_context
