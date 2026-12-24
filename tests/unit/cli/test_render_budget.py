@@ -736,6 +736,45 @@ def test_partial_batches_retain_stamp_and_previously_committed_pages(
         state["renderer_fingerprint"] = "old-renderer"
     save_state(repo, state)
     guard_real_calls(monkeypatch, allow_git=True)
+    # TEMP DEBUG: record why the budget never drains on CI.
+    import json as _json
+    from dataclasses import asdict as _asdict
+
+    from repowise.core.generation.page_generator import render_budget as _rb
+
+    _fact_snaps = []
+    _orig_facts = _rb._fact_digests
+
+    def _recording_facts(run):
+        snap = {}
+        for path in run.source_map:
+            context = run.file_page_contexts.get(path)
+            facts = _asdict(context) if context is not None else {}
+            facts.pop("rag_context", None)
+            facts.pop("dependency_summaries", None)
+            facts["git_metadata"] = (run.git_meta_map or {}).get(path)
+            snap[path] = _json.dumps(facts, sort_keys=True, separators=(",", ":"), default=str)
+        _fact_snaps.append(snap)
+        return _orig_facts(run)
+
+    monkeypatch.setattr(_rb, "_fact_digests", _recording_facts)
+    _plan_log = []
+    _orig_plan = _rb._record_plan
+
+    def _recording_plan(run, candidates, stale, budget):
+        _orig_plan(run, candidates, stale, budget)
+        _plan_log.append({
+            "candidates": sorted(candidates),
+            "stale": [[p, pid] for p, pid in sorted(stale)],
+            "selected": sorted(run.only_page_ids),
+            "prior": {
+                k: [v.freshness_status, v.metadata.get("render_revision")]
+                for k, v in run.gen._prior_pages.items() if v is not None
+            },
+            "revisions": dict(run.render_revisions),
+        })
+
+    monkeypatch.setattr(_rb, "_record_plan", _recording_plan)
     seen = set()
     for _ in range(12):
         try:
@@ -754,11 +793,26 @@ def test_partial_batches_retain_stamp_and_previously_committed_pages(
         assert seen <= current
         seen = current
         state = load_state(repo)
+        print(f"DEBUG renderer_changed={renderer_changed} iter={_} pending={state.get('pending_render_pages')} rows={sorted(current)}")
         if not state.get("pending_render_pages"):
             break
         assert state["renderer_fingerprint"] == (
             "old-renderer" if renderer_changed else initial_stamp
         )
+    for _i, _plan in enumerate(_plan_log):
+        print(f"DEBUG plan iter={_i} selected={_plan['selected']} stale={_plan['stale']}")
+        for _pid in _plan["selected"]:
+            _prev = _plan["prior"].get(_pid)
+            _rev = _plan["revisions"].get(_pid)
+            print(f"DEBUG   {_pid}: stored={_prev} now={_rev}")
+        if _i > 0 and _i - 1 < len(_fact_snaps):
+            _a, _b = _fact_snaps[_i - 1], _fact_snaps[_i]
+            for _path in sorted(_b):
+                _da = _json.loads(_a.get(_path, "{}"))
+                _db = _json.loads(_b[_path])
+                _diff = [k for k in _db if _da.get(k) != _db[k]]
+                if _diff:
+                    print(f"DEBUG   facts[{_path}] changed: {_diff}")
     assert state["pending_render_pages"] == 0
     assert state["renderer_fingerprint"] != "old-renderer"
     assert _git(repo, "rev-parse", "HEAD") == head
