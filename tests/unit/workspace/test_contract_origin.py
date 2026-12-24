@@ -144,3 +144,33 @@ def test_a_mock_index_still_reads_its_session(monkeypatch) -> None:
     kept, dropped = asyncio.run(_production_ends(contracts, MagicMock(repo_id="r")))
     assert [c.file_path for c in kept] == ["frontend/lib/api/client.ts"]
     assert dropped == 1
+
+
+_RUST_FILE = '''\
+pub async fn load(c: &Client) { c.get("/live").await; }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    const BODY: &str = r#"{"a": "}"}"#;
+    async fn helper(c: &Client) { c.get("/health").await; }
+}
+
+pub async fn last(c: &Client) { c.get("/live").await; }
+
+#[cfg(not(test))]
+pub async fn real(c: &Client) { c.get("/live").await; }
+
+#[tokio::test]
+async fn one(c: [u8; 2]) { c.get("/health").await; }
+'''
+
+
+def test_test_code_inside_a_rust_file_is_left_out() -> None:
+    lines = [n for n, text in enumerate(_RUST_FILE.splitlines(), 1) if ".get(" in text]
+    contracts = [_end("src/client.rs") for _ in lines]
+    for contract, line in zip(contracts, lines, strict=True):
+        contract.line = line
+    kept, dropped = asyncio.run(_production_ends(contracts, None, {"src/client.rs": _RUST_FILE}))
+    assert [_RUST_FILE.splitlines()[c.line - 1].count("/live") for c in kept] == [1, 1, 1]
+    assert dropped == 2

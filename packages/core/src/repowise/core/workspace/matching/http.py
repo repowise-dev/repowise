@@ -27,6 +27,9 @@ from repowise.core.workspace.extractors.http.paths import (
     DEFAULT_BASE_KEY,
     HOST_ONLY_KEY,
     LOCALHOST_HOSTS,
+    MOUNT_PREFIX_SEGMENTS,
+    VERSION_SEGMENT_RE,
+    candidate_http_path,
     normalize_http_path,
 )
 from repowise.core.workspace.extractors.strings import fallback_operands
@@ -57,19 +60,6 @@ if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
     from .common import MatchState
-
-# Common API mount / version path prefixes. When exact matching fails, the
-# candidate pass strips these leading segments (plus unresolved base ``{param}``
-# segments) from both provider and consumer paths so a consumer that hits
-# ``/api/v1/users`` can still link to a provider mounted at ``/users`` (or vice
-# versa). Such links are emitted as lower-confidence ``candidate`` matches
-# (:attr:`LinkStrategy.PREFIX_STRIPPED`).
-#
-# Kept deliberately small: only segments that are almost never real resource
-# names. Words like ``internal``/``public``/``gateway`` are excluded because
-# they double as legitimate route segments and would conflate unrelated routes.
-_MOUNT_PREFIX_SEGMENTS = frozenset({"api", "rest"})
-_VERSION_SEGMENT_RE = re.compile(r"^v\d+$")
 
 # What every parameter style (``:id``, ``{id}``, ``[id]``, ``${expr}``) normalizes to.
 _PARAM = "{param}"
@@ -394,7 +384,7 @@ def _route_key(contract: Contract) -> _Route | None:
     split = _split_http_id(normalize_contract_id(contract.contract_id))
     if split is None:
         return None
-    return split[0], tuple(_segments(_candidate_http_path(split[1])))
+    return split[0], tuple(_segments(candidate_http_path(split[1])))
 
 
 def _routes_by_repo(contracts: list[Contract]) -> _RouteIndex:
@@ -586,27 +576,6 @@ def _split_http_id(normalized_id: str) -> tuple[str, str] | None:
     return parts[1], parts[2]
 
 
-def _candidate_http_path(path: str) -> str:
-    """Reduce an HTTP path to its mount-agnostic core for candidate matching.
-
-    Strips leading unresolved base ``{param}`` segments and known mount/version
-    prefixes so routes that differ only by an API mount or version prefix
-    collapse to the same key:
-
-    - ``/api/v1/users`` → ``/users``
-    - ``/{param}/resource`` → ``/resource``
-    - ``/v1/resource`` → ``/resource``
-    """
-    segments = [s for s in path.split("/") if s]
-    while segments and (
-        segments[0] == "{param}"
-        or segments[0] in _MOUNT_PREFIX_SEGMENTS
-        or _VERSION_SEGMENT_RE.match(segments[0])
-    ):
-        segments.pop(0)
-    return "/" + "/".join(segments)
-
-
 def _is_static_asset_path(path: str) -> bool:
     """True when *path*'s final segment looks like a static asset file."""
     last = path.rsplit("/", 1)[-1].split("?")[0].lower()
@@ -620,7 +589,7 @@ def _is_generic_path(path: str) -> bool:
     segments are stripped first, so ``/{param}/status`` is generic: the
     unresolved segment cannot place the call, and the rest names no service.
     """
-    segments = [s for s in _candidate_http_path(path).split("/") if s]
+    segments = [s for s in candidate_http_path(path).split("/") if s]
     if not segments:
         return not path.strip("/")  # the root; a bare ``/{param}`` or ``/api/v1`` is not generic
     return all(s in _GENERIC_SEGMENTS for s in segments)
@@ -835,7 +804,7 @@ def own_repo_mounts(state: MatchState, consumer: Contract) -> bool:
         return False
     own = [
         p
-        for p in _mount_index(state).get(_candidate_http_path(split[1]), ())
+        for p in _mount_index(state).get(candidate_http_path(split[1]), ())
         if p.repo == consumer.repo and _method_fits(split[0], p)
     ]
     if len(own) != 1 or internal(own[0], consumer):
@@ -858,7 +827,7 @@ def _mount_index(state: MatchState) -> dict[str, list[Contract]]:
         state.http_mounts = defaultdict(list)
         for key, providers in state.provider_index.items():
             split = _split_http_id(key)
-            core = _candidate_http_path(split[1]) if split is not None else "/"
+            core = candidate_http_path(split[1]) if split is not None else "/"
             if core != "/":  # else nothing concrete left to match on
                 state.http_mounts[core].extend(providers)
     return state.http_mounts
@@ -881,7 +850,7 @@ def candidate_pass(state: MatchState) -> None:
         path = consumer.meta.get("route_path", path)
         if _is_static_asset_path(path):
             continue
-        core = _candidate_http_path(path)
+        core = candidate_http_path(path)
         if core in ("", "/"):
             continue
 
@@ -910,9 +879,9 @@ def _names_a_resource(segments: list[str]) -> bool:
     """
     return any(
         s != _PARAM
-        and s not in _MOUNT_PREFIX_SEGMENTS
+        and s not in MOUNT_PREFIX_SEGMENTS
         and s not in _GENERIC_SEGMENTS
-        and not _VERSION_SEGMENT_RE.match(s)
+        and not VERSION_SEGMENT_RE.match(s)
         for s in segments
     )
 

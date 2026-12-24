@@ -1017,21 +1017,45 @@ def laravel_route_prefix(rel_path: str, declared: Mapping[str, str | None]) -> s
 
 
 # ---------------------------------------------------------------------------
-# Rust — axum
+# Rust — axum and actix
 # ---------------------------------------------------------------------------
 
-# The head of `.route("/path", <method router>)`.
-_AXUM_ROUTE_HEAD_RE = re.compile(
+# The head of `.route("/path", <method router>)`, axum's and actix's alike.
+_RUST_ROUTE_HEAD_RE = re.compile(
     r"""\.\s*route\s*(?P<paren>\()\s*(?P<q>["'])(?P<path>[^"']+)(?P=q)\s*,"""
 )
 
+# One named function as a call's only argument: `list`, `users::list::<Store>`. A
+# closure matches with no `handler`.
+_RUST_HANDLER = r"\s*(?:(?P<handler>(?:::)?\w+(?:::\w+)*)(?:::<[^()]*>)?\s*,?\s*\))?"
+
 # A verb inside the method-router argument. `on` names no literal verb
-# (`on(MethodFilter::GET, h)`); the contract consumer drops it. Requiring the
-# closing paren is what makes a `get(|| async {...})` closure yield no handler.
+# (`on(MethodFilter::GET, h)`); the contract consumer drops it. A verb called
+# with nothing is actix's builder (`web::get().to(h)`), which axum has no use for.
 _AXUM_METHOD_RE = re.compile(
-    r"\b(?P<verb>get|post|put|delete|patch|head|options|trace|on)\s*\("
-    r"\s*(?:(?P<handler>[\w:]+)\s*\))?"
+    rf"\b(?P<verb>get|post|put|delete|patch|head|options|trace|on)\s*\((?!\s*\)){_RUST_HANDLER}"
 )
+_ACTIX_METHOD_RE = re.compile(r"\b(?P<verb>get|post|put|delete|patch|head|trace)\s*\(\s*\)")
+_ACTIX_TO_RE = re.compile(rf"\.\s*to\s*\({_RUST_HANDLER}")
+
+
+def _rust_route_calls(content: str) -> Iterator[tuple[re.Match[str], str]]:
+    """Each ``.route("/path", ...)`` head, with the text of the arguments after the path."""
+    for head in _RUST_ROUTE_HEAD_RE.finditer(content):
+        close = match_paren(content, head.start("paren"), quotes='"')
+        if close != -1:  # truncated call; scanning to EOF would credit it every verb
+            yield head, content[head.end() : close]
+
+
+def _rust_route(head: re.Match[str], verb: str, handler: str | None) -> RouteMatch:
+    return RouteMatch(
+        verb=verb.upper(),
+        path=head.group("path"),
+        receiver=None,
+        handler=handler,
+        offset=head.start(),
+        paren_offset=head.start("paren"),
+    )
 
 
 def axum_routes(content: str) -> Iterator[RouteMatch]:
@@ -1041,11 +1065,7 @@ def axum_routes(content: str) -> Iterator[RouteMatch]:
     yields several matches sharing a path and an offset. The verb scan is bounded
     by the route call's own parens, so a multi-line route is still read.
     """
-    for head in _AXUM_ROUTE_HEAD_RE.finditer(content):
-        close = match_paren(content, head.start("paren"), quotes='"')
-        if close == -1:
-            continue  # truncated call; scanning to EOF would credit it every verb
-        region = content[head.end() : close]
+    for head, region in _rust_route_calls(content):
         # Only verbs the method router itself chains. A verb nested in another
         # call's arguments is not one: `get(h).with_state(state.options())`
         # would otherwise fabricate an OPTIONS route.
@@ -1055,14 +1075,22 @@ def axum_routes(content: str) -> Iterator[RouteMatch]:
             m = _AXUM_METHOD_RE.match(region, i)
             if m is None:
                 continue
-            yield RouteMatch(
-                verb=m.group("verb").upper(),
-                path=head.group("path"),
-                receiver=None,
-                handler=m.group("handler"),
-                offset=head.start(),
-                paren_offset=head.start("paren"),
-            )
+            yield _rust_route(head, m.group("verb"), m.group("handler"))
+
+
+def actix_routes(content: str) -> Iterator[RouteMatch]:
+    """Actix ``.route("/path", web::get().to(handler))`` registrations in *content*."""
+    for head, region in _rust_route_calls(content):
+        verb = to = None
+        for i, _c, depth in scan_code(region, quotes='"'):
+            if depth != 0:
+                continue
+            if verb is None:
+                verb = _ACTIX_METHOD_RE.match(region, i)
+            elif to := _ACTIX_TO_RE.match(region, i):
+                break
+        if verb is not None:
+            yield _rust_route(head, verb.group("verb"), to.group("handler") if to else None)
 
 
 # ---------------------------------------------------------------------------
