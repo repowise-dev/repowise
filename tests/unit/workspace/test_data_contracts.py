@@ -351,8 +351,33 @@ class TestOrmProviders:
                 "issue.ToTable(nameof(Issue));",
                 "issue",
             ),
+            (
+                'b.Entity<Other>(); b.Entity(typeof(IssueCategories)).ToTable(name: "Issue");',
+                "issue",
+            ),
+            (
+                'b.Entity("Domain.IssueCategories", e => { e.ToTable("Issue"); }); // ModelBuilder',
+                "issue",
+            ),
+            ('[Table(name: "Issue")] public record struct IssueCategories(int Id);', "issue"),
+            (
+                "void Configure(EntityTypeBuilder<IssueCategories> b) {\n"
+                "  b.OwnsOne(i => i.Address);\n"
+                "  b.OwnsOne(i => i.Meta, m => { m.WithOwner(); }).ToTable(nameof(Issue)); }",
+                "issue",
+            ),
         ],
-        ids=["attribute", "nameof", "configuration", "fluent with schema", "variable"],
+        ids=[
+            "attribute",
+            "nameof",
+            "configuration",
+            "fluent with schema",
+            "variable",
+            "typeof",
+            "entity by string",
+            "record struct",
+            "after an owned part",
+        ],
     )
     def test_efcore_entity_named_elsewhere_drops_the_property_name(
         self, tmp_path: Path, naming: str, table: str
@@ -373,9 +398,13 @@ class TestOrmProviders:
             tmp_path,
             Context="DbSet<Post> Posts { get; set; }\n"
             'b.Entity<Post>().HasMany(p => p.Tags).UsingEntity(j => j.ToTable("PostTags"));\n'
-            'b.Entity<Post>().OwnsOne(p => p.Meta, m => m.ToTable("PostMeta"));',
+            'b.Entity<Post>().OwnsOne(p => p.Meta, m => m.ToTable("PostMeta"));\n'
+            'b.Entity<Post>().OwnsOne(p => p.Body).ToTable("PostBody");\n'
+            'b.Entity<Post>(); b.Entity(type).ToTable("Any");',
         )
-        assert found == {("Context.cs", t) for t in ("posts", "posttags", "postmeta")}
+        assert found == {
+            ("Context.cs", t) for t in ("posts", "posttags", "postmeta", "postbody", "any")
+        }
 
     def test_efcore_name_counts_for_the_nearest_context(self, tmp_path: Path) -> None:
         context = "class Db : DbContext { public DbSet<User> Users { get; set; } }"
@@ -387,11 +416,29 @@ class TestOrmProviders:
         )
         assert found == {("blog/Db.cs", "users"), ("shop/User.cs", "customer")}
 
+    def test_efcore_name_as_near_to_two_contexts_renames_neither(self, tmp_path: Path) -> None:
+        context = "class Db : DbContext { public DbSet<User> Users { get; set; } }"
+        named = '[Table("Customer")] public class User {}'
+        found = self._efcore_models(tmp_path, shop__Db=context, blog__Db=context, model__User=named)
+        assert found == {
+            ("blog/Db.cs", "users"),
+            ("shop/Db.cs", "users"),
+            ("model/User.cs", "customer"),
+        }
+
+    def test_efcore_name_in_a_context_file_is_that_contexts(self, tmp_path: Path) -> None:
+        context = "class Db : DbContext { public DbSet<User>? Users { get; set; } }"
+        found = self._efcore_models(
+            tmp_path, Shop=context + '\n[Table("Customer")] class User {}', Blog=context
+        )
+        assert found == {("Blog.cs", "users"), ("Shop.cs", "customer")}
+
     def test_efcore_reads_only_dbset_properties_of_entities(self, tmp_path: Path) -> None:
         found = self._efcore_models(
             tmp_path,
             Repository="class Repo<T> where T : class { DbSet<T> _db { get; } }",
             IContext="interface I { DbSet<TEntity> Set<TEntity>() where TEntity : class; }",
+            IShop="class A {}\ninterface IShop { DbSet<Order> Orders { get; } }",
             Mock="DbSet<Order> BuildOrders(DbSet<Order> orders) { DbSet<Order> set = orders; }",
             DbModelSnapshot='class S : ModelSnapshot { void M() { b.ToTable("Old"); } }',
             ForeignKeys='Create.ForeignKey().FromTable("A").ToTable("B");',

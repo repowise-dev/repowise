@@ -5,12 +5,14 @@ the entity class or ``ToTable`` in its configuration replaces it, and both usual
 another file, so the names are settled once the repo is read.
 
 Ceiling: an entity is known by its class name alone. When several contexts hold a class of
-one name, a replaced name counts for the contexts nearest to it in the directory tree.
+one name, a replaced name counts for the context nearest to it in the directory tree, and
+for none when two directories are as near.
 """
 
 from __future__ import annotations
 
 import re
+from bisect import bisect
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -21,23 +23,28 @@ from repowise.core.workspace.origins import ContractOrigin
 from ..base import ScanContext, line_at
 from ..calls import code_matches
 from ..langs import CSHARP
+from ..strings import match_paren
 from .dialect import _Found, dedup_emit
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
 # A property, not a method, a parameter or a local: `DbSet<Order> Orders {` or `=>`.
-_DBSET_RE = re.compile(r"\bDbSet<\s*(?P<entity>[\w.]+)\s*>\s+(?P<name>\w+)\s*(?:\{|=>)")
+_DBSET_RE = re.compile(r"\bDbSet<\s*(?P<entity>[\w.]+)\s*>\??\s+(?P<name>\w+)\s*(?:\{|=>)")
 # A type parameter of `DbSet` must be constrained to a class, so it always has this clause.
 _TYPE_PARAMETER_RE = re.compile(r"\bwhere\s+(\w+)\s*:")
+_TYPE_RE = re.compile(r"\b(class|record|struct|interface)\s+(?!where\b)\w+")
+# EF's own record of the model at one migration, with the names of that day.
+_SNAPSHOT_RE = re.compile(r":\s*ModelSnapshot\b|\bBuildTargetModel\s*\(")
 
 # What names a table, and what says which entity it names, in the order they are written.
 _NAMING_RE = re.compile(
-    r"\[Table\(\s*(?P<attribute>\"[^\"\n]+\"|nameof\([\w.\s]+\))"
-    r"|\.ToTable\(\s*(?P<fluent>\"[^\"\n]+\"|nameof\([\w.\s]+\))"
+    r"\[Table\(\s*(?:name:\s*)?(?P<attribute>\"[^\"\n]+\"|nameof\([\w.\s]+\))"
+    r"|\.ToTable\(\s*(?:name:\s*)?(?P<fluent>\"[^\"\n]+\"|nameof\([\w.\s]+\))"
     r"(?:\s*,\s*(?:schema:\s*)?\"(?P<schema>[^\"\n]+)\")?"
-    r"|\b(?:class|record)\s+(?P<declared>\w+)"
+    r"|\b(?:class|struct|record(?:\s+(?:class|struct))?)\s+(?!where\b)(?P<declared>\w+)"
     r"|\b(?:IEntityTypeConfiguration|EntityTypeBuilder|Entity)<\s*(?P<configured>[\w.]+)\s*>"
+    r"|\.Entity\(\s*(?:typeof\(\s*(?P<typed>[\w.]+)\s*\)|\"(?P<quoted>[^\"\n]+)\")?"
     # The table of a join or of an owned part, not the entity's own.
     r"|\b(?P<other>UsingEntity|OwnsOne|OwnsMany)\b"
 )
@@ -74,21 +81,48 @@ class _File:
     sets: list[tuple[str, _Found]] = field(default_factory=list)
 
 
+def _part_end(content: str, other: re.Match[str]) -> int:
+    """Where what follows a join or an owned part is about the entity again.
+
+    Given a lambda to configure the part, the call returns the entity's own builder.
+    Without one it returns the part's, up to the end of the statement.
+    """
+    opened = content.find("(", other.end())
+    closed = match_paren(content, opened) if opened >= 0 else -1
+    if closed < 0:
+        return len(content)
+    lambdas = content.count("=>", opened, closed)
+    if lambdas > (other["other"] != "UsingEntity"):
+        return closed
+    end = content.find(";", closed)
+    return end if end >= 0 else len(content)
+
+
 def _read(ctx: ScanContext) -> _File:
     out = _File(ctx)
+    _read_names(ctx, out)
+    _read_sets(ctx, out)
+    return out
+
+
+def _read_names(ctx: ScanContext, out: _File) -> None:
+    """The tables *ctx* names, and the entities they are for."""
     variables = {name: _last(entity) for name, entity in _VARIABLE_RE.findall(ctx.content)}
     fluent = ctx.has_any(_FLUENT_TOKENS)
     attributed = False
     entity = None
+    part_end = 0
     for m in code_matches(ctx, _NAMING_RE):
         if m["declared"]:
             if attributed:
                 out.entities.add(m["declared"])
             attributed = False
-        elif m["configured"]:
-            entity = _last(m["configured"])
         elif m["other"]:
-            entity = None
+            part_end = max(part_end, _part_end(ctx.content, m))
+        elif not (m["attribute"] or m["fluent"]):
+            # `Entity(name)` with a variable says no name, and ends the entity before it.
+            configured = m["configured"] or m["typed"] or m["quoted"]
+            entity = _last(configured) if configured else None
         elif m["attribute"] or fluent:
             kind = "attribute" if m["attribute"] else "fluent"
             table = _literal(m[kind])
@@ -99,17 +133,26 @@ def _read(ctx: ScanContext) -> _File:
             if kind == "attribute":
                 attributed = True
                 continue
+            if m.start() < part_end:
+                continue
             receiver = _RECEIVER_RE.search(ctx.content, max(0, m.start() - 80), m.start())
             named = variables.get(receiver[1], entity) if receiver else entity
             if named:
                 out.entities.add(named)
+
+
+def _read_sets(ctx: ScanContext, out: _File) -> None:
+    """The ``DbSet`` properties of the contexts in *ctx*."""
+    types = [(m.start(), m[1]) for m in code_matches(ctx, _TYPE_RE)]
     parameters = set(_TYPE_PARAMETER_RE.findall(ctx.content))
     for m in code_matches(ctx, _DBSET_RE):
-        if m["entity"] not in parameters:
-            line = line_at(ctx.content, m.start("name"))
-            found = (m["name"], ContractOrigin.NAME_CONVENTION, line)
-            out.sets.append((_last(m["entity"]), found))
-    return out
+        holder = bisect(types, (m.start(), "")) - 1
+        # The context that implements an interface declares the property again.
+        if m["entity"] in parameters or (holder >= 0 and types[holder][1] == "interface"):
+            continue
+        line = line_at(ctx.content, m.start("name"))
+        found = (m["name"], ContractOrigin.NAME_CONVENTION, line)
+        out.sets.append((_last(m["entity"]), found))
 
 
 def _shared_parents(a: str, b: str) -> int:
@@ -122,6 +165,15 @@ def _shared_parents(a: str, b: str) -> int:
     return shared
 
 
+def _nearest(holders: set[str], path: str) -> set[str]:
+    """The context files a name written in *path* counts for."""
+    if path in holders:
+        return {path}
+    shared = {h: _shared_parents(h, path) for h in holders}
+    near = {h for h, count in shared.items() if count == max(shared.values())}
+    return near if len({PurePosixPath(h).parent for h in near}) == 1 else set()
+
+
 class _ModelPass:
     """One repo's models, named once every file is read."""
 
@@ -129,8 +181,7 @@ class _ModelPass:
         self._files: list[_File] = []
 
     def scan(self, ctx: ScanContext) -> None:
-        # EF's own record of the model at one migration, with the names of that day.
-        if not ctx.has_any(("ModelSnapshot", "BuildTargetModel")):
+        if not _SNAPSHOT_RE.search(ctx.content):
             self._files.append(_read(ctx))
 
     def _renamed(self) -> set[tuple[str, str]]:
@@ -142,9 +193,8 @@ class _ModelPass:
         out: set[tuple[str, str]] = set()
         for file in self._files:
             for entity in file.entities & holders.keys():
-                near = {h: _shared_parents(h, file.ctx.rel_path) for h in holders[entity]}
-                nearest = max(near.values())
-                out.update((h, entity) for h, shared in near.items() if shared == nearest)
+                near = _nearest(holders[entity], file.ctx.rel_path)
+                out.update((holder, entity) for holder in near)
         return out
 
     def finish(self) -> list[Contract]:
