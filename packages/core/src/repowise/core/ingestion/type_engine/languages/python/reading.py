@@ -131,7 +131,7 @@ class PythonReader(LibraryValues):
         return self._ops.bound(("c", t[1], ()) if t[0] == "s" else t)
 
     def stands_for_another(self, name: str) -> bool:
-        return _DESCRIPTORS.fullmatch(name) is not None
+        return _STAND_INS.fullmatch(name) is not None
 
     def enters_another(self, name: str) -> bool:
         return _ENTERS_ANOTHER.fullmatch(name) is not None
@@ -614,8 +614,13 @@ _ENTERS_ANOTHER = re.compile(
     r"tempfile\.TemporaryDirectory|contextlib\.\w+"
     r"|(threading|asyncio|anyio|multiprocessing)\.(\w+\.)*(R?Lock|Condition|(Bounded)?Semaphore)"
 )
-#: Descriptors: an attribute declared as one holds a column's value or another row.
-_DESCRIPTORS = re.compile(r"sqlalchemy\.orm\.(\w+\.)*\w*Mapped|django\.db\.models\.(\w+\.)*(\w+Field|ForeignKey)")
+#: Types whose values answer for something else: a descriptor for a column's value or another
+#: row, a proxy for the object behind it, a mock for anything.
+_STAND_INS = re.compile(
+    r"sqlalchemy\.orm\.(\w+\.)*\w*Mapped|django\.db\.models\.(\w+\.)*(\w+Field|ForeignKey)"
+    r"|werkzeug\.(\w+\.)*LocalProxy|django\.utils\.functional\.\w*LazyObject"
+    r"|(celery\.local|lazy_object_proxy)\.Proxy|wrapt\.(\w+\.)*\w*Proxy|unittest\.mock\.\w+"
+)
 
 
 def _is_none(expr: Any) -> bool:
