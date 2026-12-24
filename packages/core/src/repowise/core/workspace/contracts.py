@@ -641,12 +641,16 @@ def write_contract_store(store: ContractStore, out_path: Path) -> Path:
     return out_path
 
 
+def contract_store_path(workspace_root: Path) -> Path:
+    return workspace_root / WORKSPACE_DATA_DIR / CONTRACTS_FILENAME
+
+
 def load_contract_store(workspace_root: Path) -> ContractStore | None:
     """Load contract store from ``.repowise-workspace/contracts.json``.
 
     Returns ``None`` if the file is missing or unparseable.
     """
-    return read_contract_store(workspace_root / WORKSPACE_DATA_DIR / CONTRACTS_FILENAME)
+    return read_contract_store(contract_store_path(workspace_root))
 
 
 def read_contract_store(path: Path) -> ContractStore | None:
@@ -911,7 +915,7 @@ def _extraction_config_fingerprint(
     payload: list[Any] = [
         contract_config.stage_dict(STAGE_EXTRACTION),
         sorted(package_names),
-        sorted(message_types.fqns),
+        sorted((fqn, sorted(repos)) for fqn, repos in message_types.repos.items()),
     ]
     dialects = sql_dialects(repo_paths or {})
     if any(dialects.values()):

@@ -330,7 +330,7 @@ async def load_libraries(
 async def _imports_between(
     session: AsyncSession, repository_id: str, services: RepoServices
 ) -> set[tuple[str, str]]:
-    """``(service, imported service)`` over the shipped files of the stored graph."""
+    """``(service, another one it imports)`` over the shipped files of the stored graph."""
     from sqlalchemy import select
 
     from repowise.core.persistence.models import GraphEdge
@@ -347,11 +347,12 @@ async def _imports_between(
             placed[path] = services.service_of(path) or ""
         return placed[path]
 
-    return {
-        (place(source), place(target))
-        for source, target in await session.execute(rows)
-        if _ships(source)
-    }
+    # Most imports stay inside one service, and judging a path is the slow part.
+    between: dict[str, set[str]] = {}
+    for source, target in await session.execute(rows):
+        if place(source) != (imported := place(target)):
+            between.setdefault(source, set()).add(imported)
+    return {(place(s), t) for s, targets in between.items() if _ships(s) for t in targets}
 
 
 def _reachable(start: str, deps: Mapping[str, set[str]]) -> set[str]:
