@@ -645,7 +645,7 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     used to sit on a page of its own that described the same repository at the
     same altitude; that page retired and its id redirects here.
     """
-    from ..onboarding.docs import introduction
+    from ..onboarding.introduction import introduction
     from ..overview_tables import select_capabilities
     from .system_map import build_run_system_map
 

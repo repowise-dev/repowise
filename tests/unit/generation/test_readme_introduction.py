@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from repowise.core.generation.onboarding.docs import introduction
+from repowise.core.generation.onboarding.introduction import introduction
 
 _SAYS = "Lens is a small viewer that opens images from the terminal."
 _GENERIC = "Lens gives you a `Vec<T>` of images, documented at <https://lens.dev>."
