@@ -431,6 +431,26 @@ async def test_a_function_that_calls_one_target_and_queues_another_has_both_rows
 
 
 @pytest.mark.asyncio
+async def test_job_starts_of_one_target_leave_room_for_a_call_of_another(session, populated_db):
+    rid = populated_db
+    users, teams = "app/tasks.py::sync_users", "app/tasks.py::sync_teams"
+    queuing = [f"app/views.py::save_{i}" for i in range(9)]
+    session.add_all(
+        _sym(rid, s, language="python") for s in (users, teams, *queuing, "app/teams.py::merge")
+    )
+    # Who imports the caller comes after both.
+    session.add(_edge(rid, "app/urls.py", "app/teams.py", edge_type="imports", names=["merge"]))
+    session.add_all(_edge(rid, s, users, edge_type="starts_job") for s in queuing)
+    session.add(_edge(rid, "app/teams.py::merge", teams))
+    await session.flush()
+    ev = await callers.caller_evidence(
+        session, rid, "Who triggers sync_users and sync_teams?", {"sync_users", "sync_teams"}, []
+    )
+    assert [r["edge_type"] for r in ev.rows] == ["calls", *["starts_job"] * 9, "imports"]
+    assert "merge (app/teams.py" in callers.caller_sentence(ev.rows)
+
+
+@pytest.mark.asyncio
 async def test_a_job_start_shows_its_line_and_who_imports_the_code_that_queues_it(
     session, populated_db, tmp_path
 ):
