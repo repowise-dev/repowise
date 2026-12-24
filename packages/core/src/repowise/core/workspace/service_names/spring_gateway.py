@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from .base import PREFIX, Claim, Route, ServiceNameSource, SourceFile, host_of, literal_prefix
-from .yaml_docs import load_yaml_docs
+from .yaml_docs import load_maven_docs
 
 _SCG_RE = re.compile(
     r"^spring\.cloud\.gateway(?:\.server\.webflux|\.server\.webmvc|\.mvc)?\.routes\[(\d+)\]\.(.+)$"
@@ -60,7 +60,7 @@ def _flat(file: SourceFile) -> list[dict[str, str]]:
     if file.path.suffix.lower() == ".properties":
         return [dict(_PROPERTY_RE.findall(file.text))]
     docs: list[dict[str, str]] = []
-    for doc in load_yaml_docs(file.text):
+    for doc in load_maven_docs(file.text):
         flat: dict[str, str] = {}
         _flatten(doc, "", flat)
         docs.append(flat)
@@ -124,6 +124,8 @@ def _forwarded(prefix: str, filters: list[tuple[str, list[str]]]) -> str | None:
 
 def _service(uri: str) -> str | None:
     uri = uri.strip()
+    if "${" in "/".join(uri.split("/")[:3]):
+        return None  # the scheme or the host is not known
     if uri.lower().startswith("lb:"):
         return uri.split("://", 1)[-1].split("/")[0].split(":")[0].lower() or None
     return host_of("uri", uri) if "://" in uri else None
@@ -167,6 +169,8 @@ def _zuul_routes(flat: dict[str, str]) -> Iterator[tuple[str, Route]]:
             routes[m.group(1)][_key(m.group(2) or "path")] = value
         elif key.startswith("zuul."):
             settings[_key(key)] = value
+    if "${" in settings.get("zuul.prefix", ""):
+        return  # every path starts with something unread
     global_prefix = literal_prefix(settings.get("zuul.prefix", ""))[0]
     global_strip = settings.get("zuul.stripprefix", "true").lower() != "false"
     for route_id, fields in routes.items():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -712,3 +713,142 @@ def test_a_call_placed_by_a_settings_value_reaches_the_service_the_value_names(t
     assert [(lk.consumer_file, lk.provider_service) for lk in routed] == [
         ("services/users/through.py", "services/orders")
     ]
+
+
+def _launch(root: Path, folder: str, *urls: str) -> None:
+    """A .NET project at *folder* whose launch profiles listen at *urls*."""
+    (root / folder / "Properties").mkdir(parents=True)
+    (root / folder / f"{Path(folder).name}.csproj").write_text("<Project/>")
+    profiles = {f"p{i}": {"applicationUrl": url} for i, url in enumerate(urls)}
+    text = json.dumps({"profiles": profiles})
+    (root / folder / "Properties" / "launchSettings.json").write_text(text)
+
+
+def _yarp(**targets: str) -> str:
+    routes = {n: {"ClusterId": n, "Match": {"Path": f"/{n}/{{**rest}}"}} for n in targets}
+    clusters = {n: {"Destinations": {"d": {"Address": a}}} for n, a in targets.items()}
+    return json.dumps({"ReverseProxy": {"Routes": routes, "Clusters": clusters}})
+
+
+def _services(*folders: str) -> dict[str, RepoServices]:
+    return {"shop": services_at(f"{f}/{Path(f).name}.csproj" for f in folders)}
+
+
+def _targets(m: ServiceNameMap) -> dict[str, str | None]:
+    return {r.prefix: r.service if r.repo else None for r in m.routes}
+
+
+def test_a_localhost_target_is_the_one_service_listening_on_that_port(tmp_path: Path) -> None:
+    shop, other = tmp_path / "shop", tmp_path / "other"
+    _launch(shop, "Proxy", "http://localhost:5000")
+    _launch(shop, "Orders", "https://localhost:7001;http://localhost:5001")
+    _launch(shop, "Users", "http://localhost:5002")
+    _launch(shop, "Legacy", "http://localhost:5002")
+    _launch(other, "Billing", "http://localhost:5003")
+    (shop / "Proxy" / "appsettings.json").write_text(
+        _yarp(
+            orders="http://localhost:5001/",
+            secure="https://127.0.0.1:7001",
+            users="http://localhost:5002",  # two services
+            billing="http://localhost:5003",  # another repo's
+            db="http://localhost:5432",  # nobody's
+        )
+    )
+    services = _services("Proxy", "Orders", "Users", "Legacy") | {
+        "other": services_at(["Billing/Billing.csproj"])
+    }
+    m = build_service_name_map({"shop": shop, "other": other}, None, services)
+    assert _targets(m) == {
+        "/orders": "Orders", "/secure": "Orders", "/users": None, "/billing": None, "/db": None,
+    }  # fmt: skip
+    assert not any("localhost" in name for _, name in m.entries)
+    assert next(r for r in m.routes if r.prefix == "/orders").name == "localhost:5001"
+
+
+def test_two_services_on_one_port_are_two_also_when_one_is_inside_the_other(tmp_path: Path) -> None:
+    shop = tmp_path / "shop"
+    _launch(shop, "Proxy", "http://localhost:5000")
+    _launch(shop, "Web", "http://localhost:5101")
+    _launch(shop, "Web/Api", "http://localhost:5101")
+    (shop / "Proxy" / "appsettings.json").write_text(_yarp(web="http://localhost:5101"))
+    m = build_service_name_map({"shop": shop}, None, _services("Proxy", "Web", "Web/Api"))
+    assert _targets(m) == {"/web": None}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"applicationUrl": ' + "[" * 100_000,
+        '{"applicationUrl": "' + '\\"' * 100_000,
+        '{"profiles": {"a": {"applicationUrl": "http://localhost:' + "9" * 5000 + '"}}}',
+        '{"profiles": {"a": {"applicationUrl": ["http://localhost:5001"]}, "b": 1}}',
+        '{"profiles": [], "iisSettings": "applicationUrl"}',
+    ],
+    ids=["nested", "quotes", "digits", "list", "shapes"],
+)
+@pytest.mark.timeout(20)
+def test_a_hostile_launch_settings_file_costs_only_itself(tmp_path: Path, text: str) -> None:
+    shop = tmp_path / "shop"
+    for folder, port in (("Proxy", 5000), ("Orders", 5001), ("Users", 5002)):
+        _launch(shop, folder, f"http://localhost:{port}")
+    (shop / "Users" / "Properties" / "launchSettings.json").write_text(text)
+    (shop / "Proxy" / "appsettings.json").write_text(
+        _yarp(orders="http://localhost:5001", users="http://localhost:5002")
+    )
+    m = build_service_name_map({"shop": shop}, None, _services("Proxy", "Orders", "Users"))
+    assert _targets(m) == {"/orders": "Orders", "/users": None}
+
+
+def test_a_name_maven_fills_in_leaves_the_rest_of_the_file_readable(tmp_path: Path) -> None:
+    shop, services = _monorepo(tmp_path)
+    (shop / "gateway/src/main/resources/application.yml").write_text(
+        _SPRING_GATEWAY.replace("{name: edge}", "\n    name: @project.artifactId@")
+    )
+    m = build_service_name_map({"shop": shop}, None, services)
+    assert _targets(m)["/api/orders"] == "services/orders"
+    assert "@" not in json.dumps(m.to_dict())
+
+
+@pytest.mark.parametrize(
+    "zuul",
+    [
+        "zuul.routes.orders:\n  path: /o/**\n  serviceId: @other.service@\n",
+        "zuul.routes.orders:\n  path: /o/**\n  url: @other.url@\n",
+        "zuul.prefix: @p@\nzuul.routes.orders:\n  path: /o/**\n  serviceId: orders\n",
+        "spring.cloud.gateway.routes:\n  - uri: @other.url@\n    predicates: [Path=/o/**]\n",
+    ],
+)
+def test_a_route_with_a_value_maven_fills_in_links_nothing(tmp_path: Path, zuul: str) -> None:
+    shop, services = _monorepo(tmp_path)
+    (shop / "gateway/src/main/resources/application.yml").write_text(zuul)
+    m = build_service_name_map({"shop": shop}, None, services)
+    assert set(_targets(m).values()) <= {None}
+
+
+def test_iis_expresss_https_port_counts_as_a_listener(tmp_path: Path) -> None:
+    shop = tmp_path / "shop"
+    _launch(shop, "Proxy", "http://localhost:5000")
+    _launch(shop, "Orders", "https://localhost:44300")
+    _launch(shop, "Users")
+    iis = {"iisSettings": {"iisExpress": {"applicationUrl": "http://localhost:80", "sslPort": 44300}}}
+    # .NET reads its settings' keys in any case.
+    text = json.dumps(iis).replace("applicationUrl", "ApplicationUrl")
+    (shop / "Users" / "Properties" / "launchSettings.json").write_text(text)
+    (shop / "Proxy" / "appsettings.json").write_text(_yarp(orders="https://localhost:44300"))
+    m = build_service_name_map({"shop": shop}, None, _services("Proxy", "Orders", "Users"))
+    assert _targets(m) == {"/orders": None}
+
+
+@pytest.mark.parametrize(
+    ("uri", "to"),
+    [("lb://orders-svc/${BASE:}", "services/orders"), ("lb://${X:orders-svc}", None)],
+)
+def test_only_a_placeholder_in_the_host_hides_a_target(
+    tmp_path: Path, uri: str, to: str | None
+) -> None:
+    shop, services = _monorepo(tmp_path)
+    route = {"uri": uri, "predicates": ["Path=/a/**"]}
+    (shop / "gateway/src/main/resources/application.yml").write_text(
+        json.dumps({"spring.cloud.gateway.routes": [route]})
+    )
+    assert _targets(build_service_name_map({"shop": shop}, None, services)) == {"/a": to}

@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from .base import Claim, ServiceNameSource, SourceFile
-from .yaml_docs import load_yaml_docs
+from .yaml_docs import load_maven_docs
 
 _PROPERTY_RE = re.compile(r"^\s*spring\.application\.name\s*[=:]\s*(\S+)\s*$", re.MULTILINE)
 
@@ -33,10 +33,11 @@ def read(file: SourceFile) -> Iterable[Claim]:
     if file.path.suffix.lower() == ".properties":
         found = _PROPERTY_RE.findall(file.text)
     else:
-        found = [_yaml_name(doc) for doc in load_yaml_docs(file.text)]
-    names = {n.strip().lower() for n in found if isinstance(n, str) and n.strip() and "$" not in n}
-    if len(names) == 1:  # profiles naming the app differently: no one name to trust
-        yield Claim(name=names.pop(), at=file.path.parent)
+        found = [_yaml_name(doc) for doc in load_maven_docs(file.text)]
+    # A name Maven fills in (`@x@`) is not known, and counts as another one.
+    names = {n.strip().lower() for n in found if isinstance(n, str) and n.strip() and ("$" not in n or "@" in n)}
+    if len(names) == 1 and "@" not in (name := names.pop()):  # profiles that differ: none to trust
+        yield Claim(name=name, at=file.path.parent)
 
 
 SOURCE = ServiceNameSource(

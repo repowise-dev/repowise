@@ -483,7 +483,9 @@ support a score, a cycle verdict or an empty impact set.
    matcher applies (`matching/http.py::gateway_pass`). A name also gets the service
    `at` is in. A route's target that no file names is the one service of the gateway's
    repo whose folder or package name it is (`catalog-api` is `Catalog.API`); a name two
-   services share is not placed.
+   services share is not placed. `base.address_target` reads a route's target: an
+   address on `localhost` is the one service of the gateway's repo that a `PORT` claim
+   (`launchSettings.json`) puts on that port.
 4. Add `SOURCE` to `SOURCES`, keeping it sorted by `name`.
 5. Copy a real config file into `tests/fixtures/service_names/<estate>/`, with
    `.keep` files for the repo directories it names, and add a test in
