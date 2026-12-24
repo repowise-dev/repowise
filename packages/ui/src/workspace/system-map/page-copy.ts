@@ -13,6 +13,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${formatNumber(n)}
 /** What an edge's links are, singular and plural. */
 const UNIT: Record<string, [string, string]> = {
   http: ["route", "routes"],
+  outside_call: ["call", "calls"],
   grpc: ["gRPC method", "gRPC methods"],
   grpc_service: ["gRPC service", "gRPC services"],
   socket: ["socket channel", "socket channels"],
@@ -231,9 +232,9 @@ export const SYSTEM_PAGE_COPY = {
   readsFrom: (what: string) => `receives ${what}`,
   usesTables: (what: string) => `uses ${what} it defines`,
   definesTables: (what: string) => `uses ${what} defined here`,
-  count: (unit: string, n: number, atLeast: boolean) => {
+  count: (unit: string, n: number) => {
     const [one, many] = UNIT[unit] ?? ["link", "links"];
-    return atLeast ? `${plural(n, one, many)} or more` : plural(n, one, many);
+    return plural(n, one, many);
   },
 
   impactLoading: "Checking what depends on it",

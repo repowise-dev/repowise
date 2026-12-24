@@ -85,7 +85,7 @@ describe("system view", () => {
     expect(parts.map((p) => providesWords(p, SYSTEM_PAGE_COPY))).toEqual(["27 routes, 1 table", ""]);
   });
 
-  it("counts distinct routes, and says when the stored list was cut", () => {
+  it("counts distinct routes, and the links when the stored list was cut", () => {
     const some = { ...edge("a", "b", "http", 9), contract_refs: ["r1", "r2", "r1"] };
     const cut = { ...edge("a", "b", "http", 90), contract_refs: Array.from({ length: 50 }, (_, i) => `r${i}`) };
     // Repeats fill the stored list too, so few distinct routes can still be a part of them.
@@ -95,8 +95,8 @@ describe("system view", () => {
     const grpc = { ...edge("a", "b", "grpc"), contract_refs: null, ref_count: 1 };
     expect(words(grpc)).toBe("1 gRPC method");
     expect(words({ ...grpc, whole_services: true })).toBe("1 gRPC service");
-    expect(words(cut)).toBe("50 routes or more");
-    expect(words(repeats)).toBe("8 routes or more");
+    expect(words(cut)).toBe("90 links");
+    expect(words(repeats)).toBe("90 links");
   });
 });
 

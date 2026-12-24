@@ -130,6 +130,7 @@ describe("the row of outside systems on the page", () => {
     const list = within(screen.getByRole("region", { name: "Outside systems, found in code" }));
     const row = list.getByRole("button", { name: /^acme\.com/ });
     expect(row).toHaveTextContent("api.acme.com, auth.acme.com");
+    expect(row).toHaveTextContent("5 calls");
     fireEvent.click(row);
     expect(list.getByText("api.acme.com/v1/things")).toBeInTheDocument();
     expect(list.getAllByTitle(/^called from api\/src\/client\.ts:(10|20)$/)).toHaveLength(4);

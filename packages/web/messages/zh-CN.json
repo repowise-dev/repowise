@@ -3539,6 +3539,7 @@
     "unit": {
       "http": "{n, number} 条路由",
       "grpc": "{n, number} 个 gRPC 方法",
+      "outside_call": "{n, number} 次调用",
       "grpc_service": "{n, number} 个 gRPC 服务",
       "socket": "{n, number} 个套接字通道",
       "event": "{n, number} 个主题",
@@ -3548,7 +3549,6 @@
       "package": "{n, number} 处导入",
       "co_change": "{n, number} 对文件"
     },
-    "atLeast": "至少 {what}",
     "impactLoading": "正在检查哪些内容依赖它",
     "impactFailed": "无法检查哪些内容依赖它。",
     "impactUnknown": "无法判断。没有找到与此服务相关的连接，因此看不到哪些内容依赖它。",

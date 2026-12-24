@@ -10,7 +10,7 @@
 import { memo, useId, useMemo, useState, type KeyboardEvent } from "react";
 import { cn } from "../../lib/cn";
 import { OUTSIDE, OUTSIDE_ROW, connectionCounts, isLikely, type Connection } from "./connections";
-import { DETAIL_LINE, ICON, ICON_GAP, NAME_LINE, TITLE_LINE, type DrawnBand, type DrawnPart, type Drawing } from "./draw-map";
+import { DETAIL_LINE, ICON, ICON_GAP, NAME_LINE, TITLE_LINE, TITLE_TOP, type DrawnBand, type DrawnPart, type Drawing } from "./draw-map";
 import { formatNumber } from "../../lib/format";
 import { NODE_ICON, TEXT_LINK } from "./map-styles";
 import type { SystemPageCopy } from "./page-copy";
@@ -159,8 +159,8 @@ export function boxOf(root: HTMLElement, id: string): HTMLElement | undefined {
 function BandTitle({ band, width, onFold, copy }: { band: DrawnBand; width: number; onFold: () => void; copy: SystemPageCopy }) {
   if (band.y === null) return null;
   return (
-    <div className="pointer-events-none absolute left-0 border-t border-[var(--color-border-default)] pt-2" style={{ top: band.y, width }}>
-      <p data-band-title aria-hidden className="m-0 w-max bg-[var(--color-bg-root)] pr-2 font-mono text-[10px] tracking-[1.2px] text-[var(--color-text-tertiary)]" style={{ lineHeight: `${TITLE_LINE}px` }}>
+    <div className="pointer-events-none absolute left-0 border-t border-[var(--color-border-default)]" style={{ top: band.y, width, paddingTop: TITLE_TOP }}>
+      <p data-band-title aria-hidden className="m-0 w-max bg-[var(--color-bg-root)] pr-2 font-mono text-[10px] tracking-[1.2px] text-[var(--color-text-tertiary)]" style={{ marginLeft: band.x, lineHeight: `${TITLE_LINE}px` }}>
         {band.titleLines.map((line, i) => (
           <span key={i} className="block whitespace-pre">
             {line}
@@ -228,7 +228,7 @@ function Lines({ drawing: { layout, lines, bands }, lit, trace }: { drawing: Dra
   const labels = useMemo(() => {
     const on = moving || !lit ? [] : paths.filter((p) => lit.lines.has(p.id));
     const words = on.length > MAX_LABELS ? [] : on.flatMap((p) => ({ ...p, text: countLabel(p.line, p) })).filter((p) => p.text);
-    const titles = bands.flatMap((b) => (b.y === null ? [] : [{ x: 0, y: b.y, width: Math.max(...b.titleLines.map((t) => t.length)) * 7.4, height: b.titleLines.length * TITLE_LINE + 10 }]));
+    const titles = bands.flatMap((b) => (b.y === null ? [] : [{ x: b.x, y: b.y, width: Math.max(...b.titleLines.map((t) => t.length)) * 7.4, height: b.titleLines.length * TITLE_LINE + 10 }]));
     const at = placeLabels(
       words.map((w) => ({ id: w.id, curves: w.curves, width: w.text.length * LABEL.character, height: LABEL.height })),
       [...layout.boxes.values(), ...titles],

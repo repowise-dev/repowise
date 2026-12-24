@@ -3726,6 +3726,7 @@
     "unit": {
       "http": "{n, plural, one {# route} other {# routes}}",
       "grpc": "{n, plural, one {# gRPC method} other {# gRPC methods}}",
+      "outside_call": "{n, plural, one {# call} other {# calls}}",
       "grpc_service": "{n, plural, one {# gRPC service} other {# gRPC services}}",
       "socket": "{n, plural, one {# socket channel} other {# socket channels}}",
       "event": "{n, plural, one {# topic} other {# topics}}",
@@ -3735,7 +3736,6 @@
       "package": "{n, plural, one {# import} other {# imports}}",
       "co_change": "{n, plural, one {# file pair} other {# file pairs}}"
     },
-    "atLeast": "{what} or more",
     "impactLoading": "Checking what depends on it",
     "impactFailed": "Could not check what depends on it.",
     "impactUnknown": "Cannot tell. No connection was found to or from this service, so what depends on it was not seen.",

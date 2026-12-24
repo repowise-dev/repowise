@@ -18,7 +18,7 @@ export interface PartShape {
   inset: Inset;
   /** The filled outline. */
   outline: (w: number, h: number) => string;
-  /** A second outline behind the first. */
+  /** What shows of a second outline behind the first: fills are see-through. */
   back?: (w: number, h: number) => string;
   /** Lines over the fill. */
   detail?: (w: number, h: number) => string;
@@ -51,7 +51,8 @@ export const PART_SHAPES: Readonly<Record<ShapeName, PartShape>> = {
   stack: {
     inset: { left: 12, right: 14 + STACK, top: 9 + STACK, bottom: 9 },
     outline: (w, h) => rect(0, STACK, w - STACK, h - STACK, RADIUS),
-    back: (w, h) => rect(STACK, 0, w - STACK, h - STACK, RADIUS),
+    back: (w, h) =>
+      `M${STACK} ${STACK}A${RADIUS} ${RADIUS} 0 0 1 ${STACK + RADIUS} 0H${w - RADIUS}a${RADIUS} ${RADIUS} 0 0 1 ${RADIUS} ${RADIUS}V${h - STACK - RADIUS}a${RADIUS} ${RADIUS} 0 0 1 ${-STACK} ${RADIUS - 1}V${STACK + RADIUS}a${RADIUS} ${RADIUS} 0 0 0 ${-RADIUS} ${-RADIUS}z`,
   },
   sheet: {
     inset: { left: 12, right: FOLD + 5, top: 9, bottom: 9 },

@@ -18,7 +18,7 @@ const KINDS = new Set([
   ...["database", "store", "cache", "search", "queue", "topic", "external", "outside", "unplaced"],
 ]);
 const RELATIONS = new Set(["publishes", "delivers", "writes", "reads", "uses"]);
-const UNITS = new Set(["http", "grpc", "grpc_service", "socket", "event", "db", "same_table", "package", "co_change"]);
+const UNITS = new Set(["http", "outside_call", "grpc", "grpc_service", "socket", "event", "db", "same_table", "package", "co_change"]);
 const NOTES = new Set(["no_deploy_files", "nothing_found", "libraries_not_read"]);
 
 /** The system page's words from the catalog. */
@@ -77,10 +77,7 @@ export function useSystemPageCopy(): SystemPageCopy {
       readsFrom: (what) => t("readsFrom", { what }),
       usesTables: (what) => t("usesTables", { what }),
       definesTables: (what) => t("definesTables", { what }),
-      count: (unit, n, atLeast) => {
-        const what = t(`unit.${UNITS.has(unit) ? unit : "other"}`, { n });
-        return atLeast ? t("atLeast", { what }) : what;
-      },
+      count: (unit, n) => t(`unit.${UNITS.has(unit) ? unit : "other"}`, { n }),
       impactCount: (n) => t("impactCount", { n }),
       impactListed: (n) => t("impactListed", { n }),
       impactSteps: (n) => t("impactSteps", { n }),

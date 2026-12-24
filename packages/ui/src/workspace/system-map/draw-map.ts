@@ -10,7 +10,7 @@ import { providesWords } from "./link-words";
 import { nodeKind, type NodeKind } from "./node-kinds";
 import type { SystemPageCopy } from "./page-copy";
 import { PART_SHAPES } from "./part-shapes";
-import { GAP_X, boxesPerRow, layoutMap, type MapLayout } from "./system-layout";
+import { GAP_X, boxesPerRow, clearLeft, layoutMap, type MapLayout } from "./system-layout";
 import { fitText, type Measure, type TextStyle } from "./text-fit";
 
 export const NAME_STYLE: TextStyle = { size: 15, weight: 600 };
@@ -27,6 +27,8 @@ const TEXT_MAX = 210;
 const NAME_LINES = 3;
 const DETAIL_LINES = 2;
 const BOX_MIN = { width: 150, height: 56 };
+/** Above a title, under the band's rule. */
+export const TITLE_TOP = 8;
 /** Between a title and the boxes under it. */
 const TITLE_GAP = 14;
 
@@ -47,6 +49,8 @@ export interface DrawnBand {
   key: string;
   title: string | null;
   titleLines: string[];
+  /** Where the title stands, beside the lines that go past it. */
+  x: number;
   y: number | null;
   parts: DrawnPart[];
   /** Parts left out until the band is opened. */
@@ -72,7 +76,8 @@ export interface Drawing {
 export function boxDetail(part: SystemPart, copy: SystemPageCopy): string {
   const kind = copy.kind(part.kind);
   const what = part.run?.what;
-  if (what && what !== part.name) return `${kind}, ${what}`;
+  // What a program runs is a command line, which is for the panel.
+  if (what && what !== part.name && ["data", "outside"].includes(nodeKind(part.kind).place)) return `${kind}, ${what}`;
   const folder = folderBeside(part);
   const provides = providesWords(part, copy);
   // Two parts of one name are told apart by the repository.
@@ -169,7 +174,7 @@ export function drawSystem(view: SystemView, { filter, room, measure, copy, open
       const height = names(parts, phone ? 4 : 2).lines.length;
       const row = names([...parts].sort((a, b) => Number(first?.has(b.id) ?? false) - Number(first?.has(a.id) ?? false)), height);
       return {
-        band: { key: band.key, title: band.title, titleLines, y: null, parts: [], more: parts.length, open: false, row } satisfies DrawnBand,
+        band: { key: band.key, title: band.title, titleLines, x: 0, y: null, parts: [], more: parts.length, open: false, row } satisfies DrawnBand,
         sizes: { key: band.key, titleHeight, boxes: [{ id: OUTSIDE_ROW, width: least, height: height * NAME_LINE }] },
       };
     }
@@ -180,7 +185,7 @@ export function drawSystem(view: SystemView, { filter, room, measure, copy, open
     const open = !folds || Boolean(opened?.has(band.key));
     const shown = open ? fitted : fitted.filter((f, i) => i < per || keep?.has(f.drawn.part.id));
     return {
-      band: { key: band.key, title: band.title, titleLines, y: null, parts: shown.map((f) => f.drawn), more: band.key === OUTSIDE ? fitted.length : folds ? fitted.length - per : 0, open } satisfies DrawnBand,
+      band: { key: band.key, title: band.title, titleLines, x: 0, y: null, parts: shown.map((f) => f.drawn), more: band.key === OUTSIDE ? fitted.length : folds ? fitted.length - per : 0, open } satisfies DrawnBand,
       sizes: {
         key: band.key,
         titleHeight,
@@ -195,5 +200,14 @@ export function drawSystem(view: SystemView, { filter, room, measure, copy, open
     Math.min(room - 24, Math.max(0, ...bands.map(({ band }) => (band.row ? room - 24 : Math.max(0, ...band.titleLines.map((l) => measure(l, TITLE_STYLE))) + (band.more ? 110 : 0))))),
   );
   const tops = new Map(layout.titles.map((t) => [t.key, t.y]));
-  return { layout, bands: bands.map(({ band }) => ({ ...band, y: tops.get(band.key) ?? null })), lines: new Map(content.lines.map((l) => [l.id, l])) };
+  const byId = new Map(content.lines.map((l) => [l.id, l]));
+  const always = layout.lines.filter((l) => !byId.get(l.id)!.quiet);
+  const placed = bands.map(({ band }): DrawnBand => {
+    const y = tops.get(band.key);
+    if (y === undefined) return band;
+    const width = Math.max(...band.titleLines.map((l) => measure(l, TITLE_STYLE)));
+    const x = clearLeft(always, { x: 0, y, width, height: TITLE_TOP + band.titleLines.length * TITLE_LINE }, layout.width - (band.more ? 110 : 0));
+    return { ...band, x, y };
+  });
+  return { layout, bands: placed, lines: byId };
 }

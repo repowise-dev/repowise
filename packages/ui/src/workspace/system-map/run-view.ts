@@ -41,10 +41,10 @@ function unitOf(edge: RunEdge): string {
   return edge.protocol === "topic" ? "event" : edge.protocol === "data" ? "db" : (edge.protocol ?? "other");
 }
 
-function factOf(edge: RunEdge): LinkFact {
+function factOf(edge: RunEdge, outside: boolean): LinkFact {
   return {
     id: edge.id,
-    unit: unitOf(edge),
+    unit: outside && edge.kind === "calls" ? "outside_call" : unitOf(edge),
     count: edge.count,
     atLeast: false,
     weight: Math.max(edge.count, 1),
@@ -61,8 +61,9 @@ function kindOf(n: RunNode): string {
 }
 
 /** One link per pair and role. The unit is the user of the topic or store it writes to or reads from. */
-function linksOf(run: Pick<RunView, "edges">, known: ReadonlySet<string>): SystemLink[] {
+function linksOf(run: Pick<RunView, "nodes" | "edges">, known: ReadonlySet<string>): SystemLink[] {
   const links = new Map<string, SystemLink>();
+  const outside = new Set(run.nodes.filter((n) => n.kind === "outside").map((n) => n.id));
   for (const edge of run.edges) {
     const { source, target, kind } = edge;
     if (source === target || !known.has(source) || !known.has(target)) continue;
@@ -72,10 +73,10 @@ function linksOf(run: Pick<RunView, "edges">, known: ReadonlySet<string>): Syste
     const arrows = kind === "uses" ? "none" : "to";
     const link = links.get(id);
     if (!link) {
-      links.set(id, { id, user, provider, role, from: source, to: target, arrows, facts: [factOf(edge)] });
+      links.set(id, { id, user, provider, role, from: source, to: target, arrows, facts: [factOf(edge, outside.has(target))] });
       continue;
     }
-    link.facts.push(factOf(edge));
+    link.facts.push(factOf(edge, outside.has(target)));
     // A known direction wins over an unknown one, and two known ones that differ point both ways.
     if (link.arrows === "none") Object.assign(link, { from: source, to: target, arrows });
     else if (arrows === "to" && link.from !== source) link.arrows = "both";
@@ -141,7 +142,7 @@ function withOutside(view: SystemView, graph: SystemGraph, stored: RunView): Sys
   // The run view names the unit that calls; the graph has the service its code belongs to.
   const services = new Map(run.nodes.map((n) => [n.id, outside.has(n.id) ? n.id : n.service_id]));
   const edges = run.edges.filter((e) => outside.has(e.source) !== outside.has(e.target));
-  const links = linksOf({ edges: moveEdges(edges, (id) => services.get(id) ?? null) }, new Set([...view.byId.keys(), ...outside]));
+  const links = linksOf({ nodes: run.nodes, edges: moveEdges(edges, (id) => services.get(id) ?? null) }, new Set([...view.byId.keys(), ...outside]));
   return { ...assembleView(graph, [...view.parts, ...parts], [...view.links, ...links], view.others), notes };
 }
 

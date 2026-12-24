@@ -4,8 +4,8 @@ import { connectionsOf, countView, filterOptions, startingFilter, type MapFilter
 import { boxDetail, drawSystem, isDrawable, type Drawing } from "../../src/workspace/system-map/draw-map";
 import { dataWords } from "../../src/workspace/system-map/link-words";
 import { SYSTEM_PAGE_COPY as copy } from "../../src/workspace/system-map/page-copy";
-import { pointOn } from "../../src/workspace/system-map/system-layout";
-import { buildSystemView, type LinkRole, type SystemView } from "../../src/workspace/system-map/system-view";
+import { clearLeft, pointOn, type LaidLine } from "../../src/workspace/system-map/system-layout";
+import { buildSystemView, type LinkRole, type SystemPart, type SystemView } from "../../src/workspace/system-map/system-view";
 import { estimateText, fitText } from "../../src/workspace/system-map/text-fit";
 import { traceFrom } from "../../src/workspace/system-map/trace";
 import { makeSyntheticSystemGraph } from "./fixtures/synthetic-system-graph";
@@ -55,6 +55,34 @@ describe("text on the map", () => {
     const long = fitText("x".repeat(90), 160, 2, width);
     expect(long.cut).toBe(true);
     expect(long.lines.every((l) => width(l) <= 160)).toBe(true);
+  });
+
+  it("leaves the command of a program to the panel", () => {
+    const [part] = viewOf([node("mono::apps/api", { provides: { http: 3 } })], []).parts;
+    const run = { what: "java -Xmx200m -jar /app/api-1.0.jar" } as NonNullable<SystemPart["run"]>;
+    expect(boxDetail({ ...part!, run }, copy)).toBe("Service, 3 routes");
+    expect(boxDetail({ ...part!, kind: "store", run: { ...run, what: "PostgreSQL" } }, copy)).toBe("Data store, PostgreSQL");
+  });
+
+  it("stays in the room it has when many lines pass a row", () => {
+    const names = Array.from({ length: 36 }, (_, i) => `shop::part-${i}`);
+    const edges = names.flatMap((a, i) => [1, 7, 17].flatMap((step) => (names[i + step] ? [edge(a, names[i + step]!)] : [])));
+    for (const room of [730, 1078]) {
+      const drawing = draw(viewOf(names.map((n) => node(n)), edges), room);
+      expect(drawing.layout.width).toBeLessThanOrEqual(room);
+      expect(throughBoxes(drawing)).toEqual([]);
+    }
+  });
+
+  it("moves a title beside the lines that pass it, and leaves it when no place is free", () => {
+    const down = (x: number): LaidLine => ({ id: String(x), startArrow: false, endArrow: true, forward: true, curves: [[[x, 0], [x, 30], [x, 60], [x, 90]]] });
+    const title = { x: 0, y: 40, width: 60, height: 20 };
+    const over = (x: number, line: number) => line > x - 4 && line < x + title.width + 4;
+    expect(clearLeft([down(200)], title, 400)).toBe(0);
+    const at = clearLeft([down(10), down(80)], title, 400);
+    expect(at).toBeGreaterThan(0);
+    expect([10, 80].some((x) => over(at, x))).toBe(false);
+    expect(clearLeft(Array.from({ length: 40 }, (_, i) => down(i * 10)), title, 400)).toBe(0);
   });
 
   it("does not say the name twice", () => {

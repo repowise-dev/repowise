@@ -58,8 +58,9 @@ export interface MapLayout {
 
 /** Room between two boxes of a row. */
 export const GAP_X = 28;
-/** Width of a slot for passing lines. */
+/** Width of a slot for passing lines, and in a row that many lines pass. */
 const SLOT = 18;
+const SLOT_LEAST = 7;
 /** Room above a row: with lines to it, and without. */
 const GAP_LINES = 58;
 const GAP_PLAIN = 20;
@@ -74,6 +75,8 @@ const SWEEPS = 32;
 const ARROW = 5;
 /** How far a line between two boxes of one row rises above it. */
 const ARC = 30;
+/** Between a title and a line beside it. */
+const TITLE_ASIDE = 8;
 
 /** Boxes of one width a row holds in `room` pixels. */
 export function boxesPerRow(width: number, room: number): number {
@@ -137,13 +140,13 @@ function rowsOf(bands: readonly LayoutBand[], lines: readonly LayoutLine[], room
 }
 
 /** Give each line its slots. Lines of one group with a common end share them, on the side of the busier end. */
-function chainsOf(rows: Row[], lines: readonly LayoutLine[]): Chain[] {
+function chainsOf(rows: Row[], lines: readonly LayoutLine[], room: number): Chain[] {
   const rowOf = new Map(rows.flatMap((r, i) => r.items.map((b) => [b.id, i] as const)));
   const passing = lines.filter((l) => Math.abs(rowOf.get(l.from)! - rowOf.get(l.to)!) > 1);
   const busy = new Map<string, number>();
   for (const { from, to } of passing) for (const id of [from, to]) busy.set(id, (busy.get(id) ?? 0) + 1);
   const known = new Set<string>();
-  return lines.map((line) => {
+  const chains = lines.map((line) => {
     const forward = rowOf.get(line.from)! <= rowOf.get(line.to)!;
     const [top, bottom] = forward ? [line.from, line.to] : [line.to, line.from];
     const hub = (busy.get(top) ?? 0) >= (busy.get(bottom) ?? 0) ? top : bottom;
@@ -156,6 +159,12 @@ function chainsOf(rows: Row[], lines: readonly LayoutLine[]): Chain[] {
     }
     return { line, top, bottom, via, forward, level: rowOf.get(top) === rowOf.get(bottom) };
   });
+  for (const { items } of rows) {
+    const slots = items.filter((i) => known.has(i.id));
+    const free = room - 2 * EDGE + GAP_X - items.reduce((n, i) => n + (known.has(i.id) ? 0 : i.size), 0);
+    for (const slot of slots) slot.size = Math.min(SLOT, Math.max(SLOT_LEAST, Math.floor(free / slots.length)));
+  }
+  return chains;
 }
 
 /** Middle of each item: drawn toward what it links to, kept apart from the ones beside it, with few crossings. */
@@ -276,7 +285,7 @@ const straight = (x: number, y0: number, y1: number): Curve => drop([x, y0], [x,
 export function layoutMap(bands: readonly LayoutBand[], lines: readonly LayoutLine[], room: number, least = 0): MapLayout {
   const size = new Map(bands.flatMap((b) => b.boxes.map((box) => [box.id, box] as const)));
   const rows = rowsOf(bands, lines, room);
-  const chains = chainsOf(rows, lines);
+  const chains = chainsOf(rows, lines, room);
   const x = middles(rows, chains, room);
   const rowOf = new Map(rows.flatMap((r, i) => r.items.map((it) => [it.id, i] as const)));
 
@@ -379,6 +388,21 @@ const meet = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width &&
 
 /** Where to try a label on a curve, best first. */
 const TRIES = [0.5, 0.62, 0.38, 0.72, 0.28, 0.8, 0.2];
+
+/** How far right of its place a title moves so that no line runs behind it. It stays when nothing is free in the left half of `room`. */
+export function clearLeft(lines: readonly LaidLine[], title: Rect, room: number): number {
+  const taken = lines
+    .flatMap(({ curves }) => curves)
+    .flatMap((c) => {
+      if (Math.min(...c.map((p) => p[1])) > title.y + title.height || Math.max(...c.map((p) => p[1])) < title.y) return [];
+      const xs = Array.from({ length: 41 }, (_, i) => pointOn(c, i / 40)).flatMap(([x, y]) => (y >= title.y - 2 && y <= title.y + title.height + 2 ? [x] : []));
+      return xs.length ? [[Math.min(...xs) - TITLE_ASIDE, Math.max(...xs) + TITLE_ASIDE] as const] : [];
+    })
+    .sort((a, b) => a[0] - b[0]);
+  let x = title.x;
+  for (const [left, right] of taken) if (left < x + title.width && right > x) x = Math.ceil(right);
+  return x <= room / 2 && x + title.width <= room ? x : title.x;
+}
 
 /**
  * A place on its line for each label, clear of every box and of the labels

@@ -5,9 +5,10 @@ import { folderBeside, type AnswerRow, type LinkFact, type NeighbourRow, type Pa
 import type { Trace, TraceMode } from "./trace";
 import type { Impact } from "./use-impact";
 
-/** The routes, topics or tables behind a link, or that only configuration names the other end. */
+/** The routes, topics or tables behind a link; its links when the list of those was cut; or that only configuration names the other end. */
 function factWords(fact: LinkFact, copy: SystemPageCopy): string {
-  return fact.count ? copy.count(fact.unit, fact.count, fact.atLeast) : copy.fromConfig;
+  if (fact.atLeast) return copy.count("link", fact.weight);
+  return fact.count ? copy.count(fact.unit, fact.count) : copy.fromConfig;
 }
 
 /** Calls before messages and data; a type this list does not know goes last. */
