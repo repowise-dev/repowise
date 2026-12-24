@@ -76,7 +76,7 @@ Groups of files that depend on each other far more than on the rest of the repo.
 
 {% if repo_git_summary %}
 ## Where the changes are
-- **Hotspots:** {{ repo_git_summary.hotspot_count }} files change more than most and keep changing
+- **Hotspots:** {{ repo_git_summary.hotspot_count }} files are among the most changed, with several commits in the last 90 days
 - **Settled:** {{ repo_git_summary.stable_count }} files with more than 10 commits, none of them in the last 90 days
 {% if repo_git_summary.top_churn_files %}- **Most changed (90d):** {% for f in repo_git_summary.top_churn_files[:3] %}`{{ f }}`{% if not loop.last %}, {% endif %}{% endfor %}
 {% endif %}

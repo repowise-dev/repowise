@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 
-from ..flow_entries import DocSection, doc_files, split_sections
+from ..flow_entries import _RST_UNDERLINE, DocSection, doc_files, split_sections
 from ..prose import unwrap_markdown_links
 
 #: A file larger than this is not a page of prose (a generated reference dump).
@@ -127,27 +127,34 @@ def doc_sections(source_map: Mapping[str, bytes]) -> list[DocSection]:
 
 #: Headings that open the how-to part of a README.
 _AFTER_INTRO = re.compile(
-    r"\W*(?:install|setup|set up|getting started|get started|quick ?start|usage|contribut|develop"
-    r"|build|licen[cs]e|change ?log|requirements|prerequisites)",
+    r"\W*(?:install(?:ation|ing)?|set ?up|getting started|get started|quick ?start|usage"
+    r"|contribut(?:e|ing|ors?)|develop(?:ment|ing)?|build(?:ing)?(?! status)|licen[cs]e"
+    r"|change ?log|requirements|prerequisites)\b",
     re.IGNORECASE,
 )
-_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_HTML = r"a|b|br|center|div|em|h[1-6]|hr|i|img|p|picture|source|span|strong|sub|sup|table|tbody|td|tr"
+_TAG = re.compile(rf"</?(?:{_HTML})\b[^<>]*>", re.IGNORECASE)
+_TARGET = r"(?:\([^()]*\)|\[[^\[\]]*\])"
+_IMAGE = rf"!\[[^\[\]]*\]{_TARGET}?"
 #: Badges, images and HTML tags: how a README looks, not what it says.
-_TARGET = r"(?:\([^)]*\)|\[[^\]]*\])"
-_IMAGE = rf"!\[[^\]]*\]{_TARGET}?"
-_TAG = re.compile(r"</?[a-zA-Z][^>]*>")
-_MARKUP = re.compile(rf"\[{_IMAGE}\]{_TARGET}|{_IMAGE}|{_TAG.pattern}")
+_MARKUP = re.compile(rf"\[{_IMAGE}\]{_TARGET}|{_IMAGE}|{_TAG.pattern}", re.IGNORECASE)
+#: The headings and menu links of an HTML block. A link inside a sentence stays.
+_HTML_MENU = re.compile(
+    r"^[ \t]*<(a|h[1-6])\b[^<>]*>(.*?)</\1>", re.DOTALL | re.IGNORECASE | re.MULTILINE
+)
 _PLAIN_WORD = re.compile(r"(?<![\w:/.])[A-Za-z][a-z'-]+(?![\w:/])")
 _NOT_PROSE = re.compile(r"[>|]|[-*+] |\d+[.)] |\.\. |\[[^\]]+\]:")
-_UNDERLINE = re.compile(r"([=\-~^*#])\1+\s*")
-_MIN_WORDS = 6
+_LIST = re.compile(r"[-*+] |\d+[.)] ")
+_MENU = re.compile(r" [|·•] ")
+#: What a first paragraph has at least, and one that follows it.
+_MIN_WORDS, _MORE_WORDS = 6, 3
 _INTRO_CHARS = 800
 #: Prose that starts further down is no introduction.
-_INTRO_BY_LINE = 40
+_INTRO_BY_LINE, _INTRO_BY_HEADING = 40, 3
 
 
 def introduction(docs: Mapping[str, bytes]) -> DocSection | None:
-    """What the README says the project is: its first paragraph of prose and the ones after it.
+    """What the README says the project is: its first paragraph of prose and those right after.
 
     Badges, images, tags and headings are left out. ``None`` when the README goes
     straight to how to install or use the project.
@@ -155,70 +162,103 @@ def introduction(docs: Mapping[str, bytes]) -> DocSection | None:
     path = next((p for p in sorted(docs) if is_readme(p)), None)
     if path is None:
         return None
-    text = docs[path].decode("utf-8", errors="replace")
-    text = _COMMENT.sub(lambda m: "\n" * m[0].count("\n"), text)
+    # The patterns below go over a line more than once, so its length is bounded too.
+    lines = docs[path].decode("utf-8", errors="replace").splitlines()
+    lines = [line[: 5 * _INTRO_CHARS] for line in lines[: 3 * _INTRO_BY_LINE]]
+    if lines and lines[0].strip() == "---" and "---" in lines[1:]:
+        matter = lines.index("---", 1) + 1
+        lines[:matter] = [""] * matter
+    text = _without_comments("\n".join(lines))
     said: list[str] = []
     start = end = 0
-    named = False
-    for first, last, lines in _paragraphs(text.splitlines()):
-        if heading := _heading_of(lines):
-            if said or (named and _AFTER_INTRO.match(heading)):
+    headings = 0
+    for first, block in _paragraphs(text.splitlines()):
+        if heading := _heading_of(block):
+            # The document's title is the project's name, whatever word it is.
+            named = not headings and not block[0].startswith("##")
+            headings += 1
+            if said or headings > _INTRO_BY_HEADING or (not named and _AFTER_INTRO.match(heading)):
                 break
-            named = True
             continue
         if not said and first > _INTRO_BY_LINE:
-            return None
-        plain = _plain(lines)
-        prose = not _NOT_PROSE.match(plain) and _words(plain) >= _MIN_WORDS
-        if lines[0].lstrip().startswith(("```", "~~~")):
+            break
+        kept = _plain(block)
+        if not kept:
+            continue
+        plain = "\n".join(line for _, line in kept)
+        listed = bool(said) and said[-1].endswith(":") and _LIST.match(plain) is not None
+        if not (listed or _is_prose(block, plain, _MORE_WORDS if said else _MIN_WORDS)):
             if said:
                 break
-        elif plain and " | " not in plain and (prose or said):
-            if said and sum(map(len, said)) + len(plain) > _INTRO_CHARS:
-                break
-            start, end = start or first, last
-            said.append(plain)
+            continue
+        if said and sum(map(len, said)) + len(plain) > _INTRO_CHARS:
+            break
+        start, end = start or first + kept[0][0], first + kept[-1][0]
+        said.append(plain)
     if not said:
         return None
     return DocSection(path, "", start, end, unwrap_markdown_links("\n\n".join(said)), ())
 
 
-def _words(text: str) -> int:
-    return len(_PLAIN_WORD.findall(text))
+def _without_comments(text: str) -> str:
+    """*text* less its HTML comments, line numbers kept; one that never closes takes the rest."""
+    first, *parts = text.split("<!--")
+    kept = [first]
+    for part in parts:
+        comment, _, after = part.partition("-->")
+        kept.append("\n" * comment.count("\n") + after)
+    return "".join(kept)
 
 
-def _plain(lines: list[str]) -> str:
-    """The text of *lines*; of HTML only the lines that say something, not its menus."""
-    kept = [_MARKUP.sub("", line).rstrip() for line in lines]
-    if any(map(_TAG.search, lines)):
-        kept = [line.strip() for line in kept if _words(line) >= _MIN_WORDS]
-    return "\n".join(filter(None, kept))
+def _blank(match: re.Match[str]) -> str:
+    """The line breaks of what is taken out, so every other line keeps its number."""
+    return "\n" * match[0].count("\n")
 
 
-def _paragraphs(lines: list[str]) -> Iterator[tuple[int, int, list[str]]]:
-    """``(first line, last line, lines)`` of each block between blank lines; a fence is one block."""
+def _is_prose(block: list[str], plain: str, words: int) -> bool:
+    code = block[0].lstrip().startswith(("```", "~~~", "<table")) or block[0].startswith(("    ", "\t"))
+    return (
+        not (code or _NOT_PROSE.match(plain))
+        and len(_MENU.findall(plain)) < 2
+        and len(_PLAIN_WORD.findall(plain)) >= words
+    )
+
+
+def _plain(block: list[str]) -> list[tuple[int, str]]:
+    """The lines of *block* that say something, each with its place in the block."""
+    if _TAG.match(block[0].lstrip()):
+        text = _HTML_MENU.sub(
+            lambda m: m[0] if len(_PLAIN_WORD.findall(m[2])) >= _MIN_WORDS else _blank(m),
+            "\n".join(block),
+        )
+        block = [line.strip() for line in text.split("\n")]
+    lines = ((place, _MARKUP.sub("", line).rstrip()) for place, line in enumerate(block))
+    return [(place, line) for place, line in lines if re.search(r"\w", line)]
+
+
+def _paragraphs(lines: list[str]) -> Iterator[tuple[int, list[str]]]:
+    """``(first line, lines)`` of each block between blank lines; a fence or heading is its own."""
     block: list[str] = []
     fenced = False
     for number, line in enumerate([*lines, ""], 1):
         fence = line.lstrip().startswith(("```", "~~~"))
-        alone = not fenced and (fence or line.startswith("#"))
-        if block and (alone or (not fenced and not line.strip())):
-            yield number - len(block), number - 1, block
+        opens = not fenced and (fence or line.startswith("#"))
+        if block and (opens or (not fenced and not line.strip())):
+            yield number - len(block), block
             block = []
         if line.strip() or fenced:
             block.append(line)
         if fence:
             fenced = not fenced
-        underlined = len(block) == 2 and _UNDERLINE.fullmatch(line)
-        if block and not fenced and (fence or line.startswith("#") or underlined):
-            yield number - len(block) + 1, number, block
+        if block and not fenced and (fence or _heading_of(block)):
+            yield number - len(block) + 1, block
             block = []
 
 
-def _heading_of(lines: list[str]) -> str:
-    if lines[0].startswith("#"):
-        return lines[0].lstrip("# ")
-    return lines[0].strip() if len(lines) > 1 and _UNDERLINE.fullmatch(lines[1]) else ""
+def _heading_of(block: list[str]) -> str:
+    if block[0].startswith("#"):
+        return block[0].lstrip("# ")
+    return block[0].strip() if len(block) == 2 and _RST_UNDERLINE.fullmatch(block[1].rstrip()) else ""
 
 
 def clip(section: DocSection, max_chars: int) -> DocSection:

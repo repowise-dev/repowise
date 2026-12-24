@@ -7,6 +7,7 @@ import pytest
 from repowise.core.generation.onboarding.docs import introduction
 
 _SAYS = "Lens is a small viewer that opens images from the terminal."
+_GENERIC = "Lens gives you a `Vec<T>` of images, documented at <https://lens.dev>."
 
 
 @pytest.mark.parametrize(
@@ -15,7 +16,20 @@ _SAYS = "Lens is a small viewer that opens images from the terminal."
         (f"# Lens\n\n[![ci](a.svg)](b)\n[![x]][y]\n\n{_SAYS}\n", _SAYS, (6, 6)),
         (f"Lens\n====\n{_SAYS}\n\nIt is fast.\n", f"{_SAYS}\n\nIt is fast.", (3, 5)),
         (f"# Lens\n\n> Try the cloud, it needs no server at all today.\n\n{_SAYS}\n\n## Use\n", _SAYS, (5, 5)),
-        (f"<h1>Lens</h1>\n<p>\n  <i>{_SAYS}</i>\n  <a href='x'>Join us</a>\n</p>\n", _SAYS, (1, 5)),
+        (f"<h1>Lens</h1>\n<p>\n  <i>{_SAYS}</i>\n  <a href='x'>Join us</a>\n</p>\n", _SAYS, (3, 3)),
+        (
+            "<p>\nLens is a <b>small</b> viewer\nfor terminal users.\n</p>\n",
+            "Lens is a small viewer\nfor terminal users.",
+            (2, 3),
+        ),
+        (f"# Lens\n[![ci](a.svg)](b)\n{_SAYS}\n", _SAYS, (3, 3)),
+        (f"---\ntags: a tool that opens many images\n---\n{_SAYS}\n", _SAYS, (4, 4)),
+        (f"{_SAYS}\n\n- [Install](#install)\n- [Use](#use)\n", _SAYS, (1, 1)),
+        (f"{_SAYS}\n\n.. code-block:: sh\n\n   lens\n", _SAYS, (1, 1)),
+        ("Lens opens images and is one of these:\n\n- fast\n", "Lens opens images and is one of these:\n\n- fast", (1, 3)),
+        (_GENERIC, _GENERIC, (1, 1)),
+        (f"Home page · User guide · Community chat · Release notes\n\n{_SAYS}\n", _SAYS, (3, 3)),
+        (f"# Lens\n\n## Developer tooling\n\n{_SAYS}\n", _SAYS, (5, 5)),
         (f"# Lens\n\nEnglish | [Deutsch](README.de.md)\n\n## Intro\n{_SAYS}\n", _SAYS, (6, 6)),
         (f"# Build tools\n\n{_SAYS}\n\n```sh\nlens a.png\n```\n\nMore.\n", _SAYS, (3, 3)),
     ],
@@ -30,6 +44,8 @@ def test_the_introduction_is_the_first_prose(readme: str, text: str, span: tuple
     "readme",
     [
         "",
+        "## Installation\n\nRun the installer and wait until it has finished its work.\n",
+        "# Lens\n\n    lens open the first image that is in this folder\n",
         "# Lens\n",
         "# Lens\n\n## Install\n\nRun the installer and wait until it has finished its work.\n",
         "# Lens\n" + "\n" * 60 + _SAYS + "\n",
