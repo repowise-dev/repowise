@@ -1049,10 +1049,14 @@ async def _cache_and_stamp(
     reaches the cache row. A cut-off answer is not cached, so asking again
     synthesizes afresh.
     """
-    degraded = _degraded_legs(_retrieval_legs())
+    legs = _retrieval_legs()
+    degraded = _degraded_legs(legs)
     if degraded:
         payload["_retrieval_degraded"] = degraded
-    if write_cache and not cut_off:
+    # A reply whose leg timed out should not stick in the answer cache once the
+    # late build finishes and is sealed for subsequent calls.
+    timed_out = any(status == "timeout" for status in legs.values())
+    if write_cache and not cut_off and not timed_out:
         await _write_answer_cache(
             payload,
             ctx=ask.ctx,

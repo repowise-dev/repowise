@@ -344,7 +344,7 @@ async def test_cached_answer_preserves_retrieval_degradation_metadata(
     from repowise.server.mcp_server import get_answer
 
     _patch_retrieval(monkeypatch, answer_mod)
-    monkeypatch.setattr(answer_mod, "_retrieval_legs", lambda: {"vector": "timeout"})
+    monkeypatch.setattr(answer_mod, "_retrieval_legs", lambda: {"vector": "error"})
     monkeypatch.setattr(answer_mod, "_degraded_legs", lambda _legs: ["vector"])
     provider = _Provider("Degraded retrieval answer (src/auth/service.py).")
     _patch_provider(monkeypatch, answer_mod, provider)
