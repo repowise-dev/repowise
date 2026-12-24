@@ -136,7 +136,10 @@ _CLIENTS = {f"{lib.module}.{name}" for lib in PYTHON_HTTP_LIBRARIES for name in 
 _TABLE_READS = frozenset({"get", "values"})
 # Calls that give back the text of their first argument, or of their receiver.
 _SAME_ARGUMENT = frozenset({"str", "URL", "HttpUrl"})
-_SAME_RECEIVER = frozenset({"encode", "decode", "geturl"})
+_SAME_RECEIVER = frozenset(
+    {"encode", "decode", "geturl"}
+    | {"toString", "toUriString", "toUri", "toASCIIString", "trim", "intern"}
+)
 _QUOTES = frozenset({"quote", "quote_plus"})
 
 
@@ -163,6 +166,13 @@ def in_any_case(expr: Expr) -> Expr:
         case Call(callee=Member(of=of, name="lower" | "upper"), args=()):
             return of
     return expr
+
+
+def _is_given_to_another(value: Value, fn: Function) -> bool:
+    """Whether *value* holds a field, or what another method of *fn*'s class is given."""
+    return isinstance(value, tuple) and any(
+        isinstance(p, Param) and (p.own or p.fn is not fn) and p.fn.owner is fn.owner for p in value
+    )
 
 
 def _may_have_a_path(address: Template) -> bool:
@@ -519,7 +529,7 @@ class Values:
         for cls in classes:  # grows by the bases of each
             if len(classes) < _MAX_DEPTH:
                 classes += [c for c in self._bases(cls) if c not in classes]
-            if fn.name in cls.methods and cls.methods[fn.name] is not fn:
+            if cls is not fn.owner and fn.name in cls.methods:
                 out.append(cls.methods[fn.name])
         return out
 
@@ -610,7 +620,7 @@ class Values:
         if taken is None:
             return [self._project.imported(path, source) or Library(source)]
         if found := self._project.imported(path, f"{source}.{taken}"):
-            return [found]
+            return [found.main or found]
         if (found := self._project.imported(path, source)) and found.path != path:
             return self._global(found, taken, depth + 1)
         return [Library(f"{source}.{taken}")]
@@ -691,12 +701,17 @@ class Values:
     def _given(self, cls: Class, name: str) -> list[Given]:
         """What the attribute *name* can hold: not a value that its constructor writes over."""
         given = cls.fields.get(name, [])
+        if any(g.setter for g in given):
+            given = [g for g in given if not g.setter or self._is_called(g.fn)] or given
         fn = next((m for m in cls.methods.values() if m.constructs), None)
         if fn is None:
             return given
         live, settled = self._budget.reaching(fn, f".{name}", _END)
         kept = {id(a.value) for a in live}
         return [g for g in given if (id(g.value) in kept if g.fn is fn else g.fn or not settled)]
+
+    def _is_called(self, fn: Function | None) -> bool:
+        return fn is not None and next(self._project.callers(fn), None) is not None
 
     def _from_constructor(self, this: Instance, name: str, depth: int) -> list[Value]:
         """What the field *name* is given by the call that made *this*, of a class that writes no
@@ -817,7 +832,14 @@ class Values:
                 return [
                     v for g in all_of_them for v in self._given_back(g, call, this, frame, depth)
                 ] or [(UNSETTLED,)]
-        return self._given_back(fn, call, this, frame, depth)
+            elif fn.owner is not None and self._is_overridden(fn.owner, fn.name):
+                return [(UNSETTLED,)]
+        found = self._given_back(fn, call, this, frame, depth)
+        if this is not None or receiver is None or not fn.path.endswith(".java"):
+            return found
+        # An object that is not known, and that Java's setters may have changed since it was made.
+        kept = [v for v in found if not _is_given_to_another(v, fn)]
+        return found if len(found) == 1 or len(kept) == len(found) else [*kept, (Hole(call.name),)]
 
     def _given_back(
         self, fn: Function, call: Call, this: Instance | None, frame: Frame, depth: int
@@ -863,6 +885,8 @@ class Values:
         if this.method is not None and self._is_overridden(this.cls, fn.name):
             return None
         cls: Class | None = this.cls
+        if cls is fn.owner:  # one of several of its name, in Java
+            return fn
         for _ in range(_MAX_DEPTH):
             if cls is None or fn.name in cls.methods:
                 break
@@ -884,8 +908,8 @@ class Values:
             return []
         if call.name in _TABLE_READS:
             return self._looked_up(call, receiver, frame, depth)
-        if call.name in _SAME_RECEIVER:
-            return self._of(receiver, frame, depth)
+        if call.name in _SAME_RECEIVER:  # the same text, so no step further from it
+            return self._of(receiver, frame, depth - 1)
         match call.args:
             case () if call.name in TRIMS:
                 return self._templates(receiver, frame, depth)
