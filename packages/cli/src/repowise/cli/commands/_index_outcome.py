@@ -192,10 +192,24 @@ def refresh_repo_contracts(repo_path: Any) -> None:
         console.print(f"  [dim]{counts} (unchanged)[/dim]")
         return
     console.print(f"  [dim]{counts} ({time.monotonic() - start:.1f}s)[/dim]")
+    _print_routes_left_out(result)
     try:
         _print_contract_change(result)
     except Exception:  # the diff is a report; it never fails the index
         log.warning("repo_contracts_diff_failed", exc_info=True)
+
+
+def _print_routes_left_out(result: Any) -> None:
+    """One line when routes were found whose served path the code does not settle."""
+    from repowise.core.workspace.contracts import ROUTES_UNRESOLVED_STAT
+
+    stats = result.current.extraction_stats.values() if result.current is not None else ()
+    left_out = sum(s.get(ROUTES_UNRESOLVED_STAT, 0) for s in stats)
+    if left_out:
+        console.print(
+            f"  [dim]{left_out} route(s) left out: the code does not settle the path they "
+            "are served at, such as a prefix read from the environment[/dim]"
+        )
 
 
 #: Breaking changes named under the change line; the rest are counted.

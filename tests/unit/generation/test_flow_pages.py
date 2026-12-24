@@ -80,6 +80,15 @@ def test_a_test_calling_the_entry_does_not_stop_it_being_one():
     assert [p.entry_id for p in select_flow_plans(g)] == ["cli/run.py::run_command"]
 
 
+def test_a_package_named_samples_gets_its_flow_page():
+    base = "src/main/java/org/springframework/samples"
+    calls = {
+        f"{base}/web/A.java::handle": [f"{base}/owner/B.java::s{i}" for i in range(9)],
+        f"{base}/owner/B.java::s0": [f"{base}/db/C.java::q{i}" for i in range(6)],
+    }
+    assert [p.entry_id for p in select_flow_plans(_graph(calls))] == [f"{base}/web/A.java::handle"]
+
+
 def test_a_helper_reaching_little_is_not_an_operation():
     g = _graph({"a.py::tiny": ["a.py::x", "a.py::y"]})
     assert select_flow_plans(g) == []
