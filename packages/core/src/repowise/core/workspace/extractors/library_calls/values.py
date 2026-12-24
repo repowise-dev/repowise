@@ -16,6 +16,7 @@ from itertools import islice, product
 from ..http.python_libraries import PYTHON_HTTP_LIBRARIES
 from .choices import go_together
 from .expressions import (
+    Assigned,
     Call,
     Choice,
     Class,
@@ -617,25 +618,28 @@ class Values:
         defaults = {name: value for name, value in fn.params.items() if value is not None}
         args = {k: (v, Frame(fn)) for k, v in defaults.items()}
         args |= {k: (v, frame) for k, v in fn.bind(call).items()}
-        returns = [
-            r for r in fn.returns if self._runs(r.line, Frame(fn, r.line, args, this), depth)
-        ]
+        returns = self._reached(fn, args, this, depth) if len(fn.returns) > 1 else fn.returns
         return self._one_of(((r.value, Frame(fn, r.line, args, this)) for r in returns), depth)
 
-    def _runs(self, line: int, frame: Frame, depth: int) -> bool:
-        """Whether the tests that what is passed settles let the function of *frame* reach *line*."""
-        at = frame.fn.block(line)
-        for b, branch in enumerate(frame.fn.branches):
-            before = tuple(x for x in frame.fn.block(branch.arms[0].start) if x[0] != b)
-            if branch.test is None or branch.arms[0].start > line or at[: len(before)] != before:
+    def _reached(
+        self, fn: Function, args: dict[str, tuple[Expr, Frame]], this: Instance | None, depth: int
+    ) -> list[Assigned]:
+        """The returns of *fn* that the tests which *args* settle do not rule out."""
+        ruled_out: set[int] = set()
+        for b, branch in enumerate(fn.branches):
+            first = branch.arms[0]
+            if branch.test is None:
                 continue
-            holds = self._holds(branch.test, replace(frame, line=branch.arms[0].start), depth)
-            in_first = (b, 0) in at
-            if holds is False and in_first:
-                return False
-            if holds and not in_first and ((b, 1) in at or branch.arms[0].leaves):
-                return False
-        return True
+            holds = self._holds(branch.test, Frame(fn, first.start, args, this), depth)
+            if holds is None:
+                continue
+            around = tuple(x for x in fn.block(first.start) if x[0] != b)
+            for i, r in enumerate(fn.returns):
+                at = fn.block(r.line)
+                other = (b, 1) in at or (r.line > first.end and first.leaves)
+                if at[: len(around)] == around and ((b, 0) in at if not holds else other):
+                    ruled_out.add(i)
+        return [r for i, r in enumerate(fn.returns) if i not in ruled_out]
 
     def _method(self, this: Instance, fn: Function) -> Function | None:
         """What *this* has in the place of *fn*, a method its class or a base of it declares.
