@@ -1,0 +1,407 @@
+"""An unmatched call is said to have no route only when every fact says so.
+
+Each condition of the rule has a case where it alone fails. The source reads run
+on real git checkouts and indexes, and the last tests hold a scoped update to
+what a full run says.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+from sqlalchemy import update
+
+from repowise.core.persistence.models import GraphNode
+from repowise.core.workspace.config import ContractConfig, RepoEntry, WorkspaceConfig
+from repowise.core.workspace.contracts import Contract, ContractLink, ContractStore
+from repowise.core.workspace.diagnostics import (
+    ExtractionDiagnostics,
+    MissingRoute,
+    RouteCallerUsage,
+    build_diagnostics,
+)
+from repowise.core.workspace.missing_route_evidence import mark_missing_routes
+from repowise.core.workspace.missing_routes import find_suspects
+from repowise.core.workspace.origins import ContractOrigin
+from repowise.core.workspace.registry import open_repo_db
+from repowise.core.workspace.system_graph import load_system_graph
+from repowise.core.workspace.update.phases import run_cross_repo_hooks
+
+from ._repo_index import make_repo_index
+
+CLIENT = "src/client.ts"
+CALLER = f"{CLIENT}::loadBadges"
+SERVED = ("/api/teams", "/api/teams/{param}", "/api/teams/{param}/roles", "/api/teams/{param}/tags")
+MISSING = "http::GET::/api/teams/{param}/badges"
+
+
+def _route(path: str, repo: str = "api", method: str = "GET") -> Contract:
+    return Contract(
+        repo=repo,
+        contract_id=f"http::{method}::{path}",
+        contract_type="http",
+        role="provider",
+        file_path="app/routes.py",
+        symbol_name="handler",
+        confidence=0.9,
+    )
+
+
+def _call(path: str, meta: dict | None = None, **fields) -> Contract:
+    return Contract(
+        repo="web",
+        contract_id=f"http::GET::{path}",
+        contract_type="http",
+        role="consumer",
+        file_path=CLIENT,
+        symbol_name="fetch",
+        confidence=0.9,
+        meta={"client": "fetch", "base_token": "API_BASE", **(meta or {})},
+        **fields,
+    )
+
+
+def _link(call: Contract) -> ContractLink:
+    return ContractLink(
+        contract_id=call.contract_id,
+        contract_type="http",
+        match_type="exact",
+        confidence=0.9,
+        provider_repo="api",
+        provider_file="app/routes.py",
+        provider_symbol="handler",
+        provider_service=None,
+        consumer_repo=call.repo,
+        consumer_file=call.file_path,
+        consumer_symbol="fetch",
+        consumer_service=None,
+    )
+
+
+def _store(call: Contract | None = None, routes=(), stats=None) -> ContractStore:
+    served = [_call(p) for p in SERVED]
+    missing = call or _call("/api/teams/{param}/badges", symbol_id=CALLER, line=2)
+    return ContractStore(
+        contracts=[*map(_route, SERVED), *routes, *served, missing],
+        contract_links=[_link(c) for c in served],
+        extraction_stats=stats or {},
+        repo_provenance={"api": {"head": "a" * 40}},
+    )
+
+
+def _suspects(store: ContractStore) -> list:
+    found = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
+    return find_suspects(store.contracts, store.contract_links, found)
+
+
+# ---------------------------------------------------------------------------
+# The stored facts
+# ---------------------------------------------------------------------------
+
+
+def test_a_call_that_holds_every_fact_is_a_suspect():
+    (s,) = _suspects(_store())
+    assert (s.row.contract_id, s.repo, s.word) == (MISSING, "api", "badges")
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(
+            _call("/api/teams/{param}/badges", origin=ContractOrigin.NAME_HEURISTIC),
+            id="a guessed client",
+        ),
+        pytest.param(_call("/api/teams/{param}/${kind}"), id="a segment not read"),
+        pytest.param(_call("/api/teams/{param}/x/logo.png"), id="a file"),
+        pytest.param(
+            _call("/api/teams/{param}/badges", {"base_token": "OTHER"}), id="another base"
+        ),
+        pytest.param(_call("/api/billing/badges"), id="an area the repo does not serve"),
+        pytest.param(_call("/api/teams/{param}/badges", {"external": True}), id="an outside host"),
+    ],
+)
+def test_a_call_missing_one_fact_is_not_a_suspect(call: Contract):
+    assert _suspects(_store(call)) == []
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        pytest.param(_route("/api/teams/{param}/badges", method="POST"), id="another method"),
+        pytest.param(_route("/teams/{param}/badges"), id="a mount prefix left out"),
+        pytest.param(_route("/api/teams/{param}/{param}"), id="an open segment"),
+        pytest.param(_route("/api/teams/*"), id="a catch-all"),
+        pytest.param(_route("/api/teams/{param}/badges", "other", "PUT"), id="in another repo"),
+    ],
+)
+def test_a_route_the_call_might_reach_clears_it(route: Contract):
+    assert _suspects(_store(routes=[route])) == []
+
+
+def test_routes_left_out_in_the_repo_clear_it():
+    assert _suspects(_store(stats={"api": {"http_provider_unresolved": 1}})) == []
+
+
+def test_neighbours_split_between_repos_place_nothing():
+    store = _store()
+    for link in store.contract_links[:2]:
+        link.provider_repo = "other"
+    assert _suspects(store) == []
+
+
+# ---------------------------------------------------------------------------
+# The source
+# ---------------------------------------------------------------------------
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, capture_output=True, check=True)
+
+
+def _checkout(root: Path, files: dict[str, str]) -> Path:
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "config", "user.name", "Test")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "initial")
+    return root
+
+
+CLIENT_TEXT = """
+export function loadBadges(id) {
+  return fetch(`${API_BASE}/api/teams/${id}/badges`);
+}
+"""
+
+
+async def _marked(
+    root: Path,
+    api: dict[str, str] | None = None,
+    web: dict[str, str] | None = None,
+    edges: list[tuple[str, str, str]] | None = None,
+    index_api: bool = True,
+) -> MissingRoute | None:
+    """What is said of the one missing call, over an ``api`` and a ``web`` checkout."""
+    repos = {
+        "api": _checkout(root / "api", {"app/routes.py": "ROUTES = []\n", **(api or {})}),
+        "web": _checkout(root / "web", {CLIENT: CLIENT_TEXT, **(web or {})}),
+    }
+    if index_api:
+        await make_repo_index(repos["api"], {}, alias="api")
+    await make_repo_index(
+        repos["web"],
+        {},
+        alias="web",
+        graph_nodes=[(CLIENT, False), (CALLER, False)],
+        graph_edges=[("src/page.ts", CLIENT, "imports"), *(edges or [])],
+    )
+    engine, sessions = await open_repo_db(repos["web"])
+    async with sessions() as session:
+        await session.execute(
+            update(GraphNode)
+            .where(GraphNode.node_id == CALLER)
+            .values(
+                node_type="symbol",
+                kind="function",
+                name="loadBadges",
+                file_path=CLIENT,
+                start_line=2,
+                end_line=4,
+            )
+        )
+        await session.commit()
+    await engine.dispose()
+
+    store = _store()
+    found = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
+    await mark_missing_routes(found, store, repos)
+    (row,) = ExtractionDiagnostics.from_dict(found.to_dict()).unmatched_consumers
+    return row.missing_route
+
+
+async def test_a_word_written_nowhere_is_a_missing_route(tmp_path: Path):
+    assert await _marked(tmp_path) == MissingRoute(
+        repo="api",
+        commit="a" * 40,
+        line=2,
+        function="loadBadges",
+        usage=RouteCallerUsage.UNUSED,
+        used_in=[],
+    )
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param({"app/more.py": 'add("/{id}/badges", handler)\n'}, id="in a path"),
+        pytest.param({"app/more.py": 'NAME = "Badges"\n'}, id="alone, in capitals"),
+        pytest.param({"app/badges.py": "x = 1\n"}, id="as a file name"),
+        pytest.param({"app/badges/view.py": "x = 1\n"}, id="as a folder"),
+    ],
+)
+async def test_a_word_the_code_writes_says_nothing(tmp_path: Path, files: dict[str, str]):
+    assert await _marked(tmp_path, api=files) is None
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param({"README.md": "Call `/badges`.\n"}, id="prose"),
+        pytest.param({"locales/en.json": '{"title": "badges"}\n'}, id="a translation"),
+        pytest.param({"tests/test_x.py": 'client.get("/badges")\n'}, id="a test"),
+        pytest.param({"app/more.py": "badges = []\nold_badges = 1\n"}, id="a variable"),
+    ],
+)
+async def test_a_word_that_serves_nothing_changes_nothing(tmp_path: Path, files: dict[str, str]):
+    assert await _marked(tmp_path, api=files) is not None
+
+
+async def test_a_repo_with_no_index_confirms_nothing(tmp_path: Path):
+    assert await _marked(tmp_path, index_api=False) is None
+
+
+async def test_an_uncommitted_file_is_read(tmp_path: Path):
+    api = _checkout(tmp_path / "api", {"app/routes.py": "ROUTES = []\n"})
+    (api / "app" / "new.py").write_text('add("/badges", handler)\n', encoding="utf-8")
+    await make_repo_index(api, {}, alias="api")
+    store = _store()
+    found = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
+    await mark_missing_routes(found, store, {"api": api})
+    assert found.unmatched_consumers[0].missing_route is None
+
+
+# ---------------------------------------------------------------------------
+# Who uses the calling function
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("web", "edges", "usage", "used_in"),
+    [
+        pytest.param(
+            {"src/page.ts": "loadBadges(1);\n"},
+            [("src/page.ts::Page", CALLER, "calls")],
+            RouteCallerUsage.USED,
+            ["src/page.ts"],
+            id="called",
+        ),
+        pytest.param(
+            {"tests/client.test.ts": "loadBadges(1);\n"},
+            [("tests/client.test.ts::t", CALLER, "calls")],
+            RouteCallerUsage.TESTS_ONLY,
+            [],
+            id="called by a test",
+        ),
+        pytest.param(
+            {"src/page.ts": "api['loadBadges'](1);\n"},
+            [],
+            RouteCallerUsage.UNKNOWN,
+            [],
+            id="named elsewhere, no edge",
+        ),
+        pytest.param(
+            {CLIENT: "@Get()" + CLIENT_TEXT}, [], RouteCallerUsage.UNKNOWN, [], id="decorated"
+        ),
+    ],
+)
+async def test_usage_of_the_calling_function(tmp_path: Path, web, edges, usage, used_in):
+    missing = await _marked(tmp_path, web=web, edges=edges)
+    assert missing is not None
+    assert (missing.usage, missing.used_in) == (usage, used_in)
+
+
+# ---------------------------------------------------------------------------
+# A scoped update says what a full run says
+# ---------------------------------------------------------------------------
+
+API_TEXT = """from fastapi import APIRouter
+
+router = APIRouter(prefix="/api/teams")
+
+
+@router.get("/")
+def teams(): ...
+
+
+@router.get("/{id}")
+def team(id): ...
+
+
+@router.get("/{id}/roles")
+def roles(id): ...
+
+
+@router.get("/{id}/tags")
+def tags(id): ...
+"""
+WEB_TEXT = """const API_BASE = process.env.API_BASE;
+export const teams = () => fetch(`${API_BASE}/api/teams`);
+export const team = (id) => fetch(`${API_BASE}/api/teams/${id}`);
+export const roles = (id) => fetch(`${API_BASE}/api/teams/${id}/roles`);
+export const tags = (id) => fetch(`${API_BASE}/api/teams/${id}/tags`);
+export const badges = (id) => fetch(`${API_BASE}/api/teams/${id}/badges`);
+"""
+
+
+@pytest.fixture
+async def workspace(tmp_path: Path) -> WorkspaceConfig:
+    await make_repo_index(_checkout(tmp_path / "api", {"app/teams.py": API_TEXT}), {}, alias="api")
+    await make_repo_index(_checkout(tmp_path / "web", {CLIENT: WEB_TEXT}), {}, alias="web")
+    return WorkspaceConfig(
+        repos=[RepoEntry(path="api", alias="api"), RepoEntry(path="web", alias="web")],
+        contracts=ContractConfig(),
+    )
+
+
+def _said(root: Path) -> list[dict]:
+    graph = load_system_graph(root)
+    assert graph is not None
+    return graph.diagnostics.to_dict()["unmatched_consumers"]
+
+
+async def test_a_word_added_in_one_repo_clears_a_claim_about_an_unchanged_one(
+    workspace: WorkspaceConfig, tmp_path: Path
+):
+    await run_cross_repo_hooks(workspace, tmp_path, ["api", "web"])
+    (row,) = _said(tmp_path)
+    assert (row["contract_id"], row["missing_route"]["repo"]) == (MISSING, "api")
+
+    api = tmp_path / "api"
+    # A form extraction does not read, so the call stays unmatched.
+    (api / "app" / "extra.py").write_text('mount("/{id}/badges", handler)\n', encoding="utf-8")
+    _git(api, "add", "-A")
+    _git(api, "commit", "-q", "-m", "more")
+    await run_cross_repo_hooks(workspace, tmp_path, ["api"])
+    (scoped,) = _said(tmp_path)
+    assert "missing_route" not in scoped
+
+    await run_cross_repo_hooks(workspace, tmp_path, ["api", "web"])
+    assert _said(tmp_path) == [scoped]
+
+
+async def test_a_route_added_then_removed_in_one_repo_moves_the_claim_about_another(
+    workspace: WorkspaceConfig, tmp_path: Path
+):
+    api = tmp_path / "api"
+    more = '\n\n@router.get("/{id}/badges")\ndef badges(id): ...\n'
+    await run_cross_repo_hooks(workspace, tmp_path, ["api", "web"])
+    assert _said(tmp_path)[0]["missing_route"]["repo"] == "api"
+
+    (api / "app" / "teams.py").write_text(API_TEXT + more, encoding="utf-8")
+    _git(api, "commit", "-q", "-a", "-m", "add")
+    await run_cross_repo_hooks(workspace, tmp_path, ["api"])
+    assert _said(tmp_path) == []
+
+    (api / "app" / "teams.py").write_text(API_TEXT, encoding="utf-8")
+    _git(api, "commit", "-q", "-a", "-m", "remove")
+    await run_cross_repo_hooks(workspace, tmp_path, ["api"])
+    scoped = _said(tmp_path)
+    assert scoped[0]["missing_route"]["repo"] == "api"
+
+    await run_cross_repo_hooks(workspace, tmp_path, ["api", "web"])
+    assert _said(tmp_path) == scoped
