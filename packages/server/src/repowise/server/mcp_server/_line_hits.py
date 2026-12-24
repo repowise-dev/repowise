@@ -1337,6 +1337,9 @@ async def _alternation_groups(
     return ctx, rows, groups, reasons, literal_scan
 
 
+_ALL_BUT_TESTS = "every match outside tests is here, "
+
+
 def _without_tests_beside_shipped(
     groups: list[list[dict[str, Any]]], reasons: list[str]
 ) -> list[list[dict[str, Any]]]:
@@ -1357,11 +1360,8 @@ def _without_tests_beside_shipped(
         out.append(group)
     if cut:
         # With nothing else missing, say so: an agent reading code need not search again.
-        reasons.append(
-            f"{cut} lines in tests not shown beside shipped code: lines_omitted counts them"
-            if reasons
-            else f"every match outside tests is here, {cut} test lines left out: lines_omitted counts them"
-        )
+        lead = "" if reasons else _ALL_BUT_TESTS
+        reasons.append(f"{lead}{cut} test lines left out: lines_omitted counts them")
     return out
 
 
@@ -1680,7 +1680,10 @@ def _lines_after_budget(result: dict[str, Any]) -> None:
         return
     result["complete"] = False
     reasons = result.get("reasons") if isinstance(result.get("reasons"), list) else []
-    result["reasons"] = [*reasons, "lines cut to fit the response budget"]
+    result["reasons"] = [
+        *(r.removeprefix(_ALL_BUT_TESTS) for r in reasons),
+        "lines cut to fit the response budget",
+    ]
 
 
 register_post_enforce("search_codebase", _lines_after_budget)

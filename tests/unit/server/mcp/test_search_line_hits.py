@@ -1337,7 +1337,14 @@ def test_a_group_drops_its_tests_only_beside_shipped_code():
     # Something else is missing too, so the shipped matches may not all be here.
     cut = ["over 50 lines"]
     _line_hits._without_tests_beside_shipped([[shipped, test_row]], cut)
-    assert cut[1] == "1 lines in tests not shown beside shipped code: lines_omitted counts them"
+    assert cut[1] == "1 test lines left out: lines_omitted counts them"
+    # The response budget can cut shipped lines after that.
+    response = {"lines": [shipped], "lines_total": 2, "complete": False, "reasons": reasons}
+    _line_hits._lines_after_budget(response)
+    assert response["reasons"] == [
+        "1 test lines left out: lines_omitted counts them",
+        "lines cut to fit the response budget",
+    ]
 
 
 @pytest.mark.parametrize("query", ["backend_of", "pkg.catalog.backend_of"])
