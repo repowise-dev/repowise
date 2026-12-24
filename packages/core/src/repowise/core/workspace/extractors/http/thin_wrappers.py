@@ -552,6 +552,8 @@ class _File:
     body_calls: dict[int, list[tuple[int, str, list[str]]]] = field(default_factory=dict)
     #: Where a function requests the path its own caller passed: no call of a route.
     passed_on: set[int] = field(default_factory=set)
+    #: Functions that request a path they are passed, with a method this reader cannot tell.
+    unread: set[str] = field(default_factory=set)
 
 
 _CALL_RE = re.compile(
@@ -670,6 +672,8 @@ def _derive_wrappers(file: _File) -> None:
             if method is not None and lead is not None:
                 file.wrappers[name] = Wrapper(fn.params, method, url, lead)
                 added = True
+            elif lead is not None:
+                file.unread.add(name)
         if not added:
             return
 
@@ -896,12 +900,17 @@ def thin_wrapper_calls(ctx: ScanContext) -> ThinCalls:
         return out
     file = _read(ctx, sinks)
     out.answered |= file.passed_on
-    if not file.wrappers:
+    if not file.wrappers and not file.unread:
         return out
     heads = {fn.head for fn in file.functions}
     for offset, callee, args in _calls(file, 0, len(file.code)):
-        if callee in file.wrappers and offset not in heads and not ctx.in_comment(offset):
+        if offset in heads or ctx.in_comment(offset):
+            continue
+        if callee in file.wrappers:
             _read_call(ctx, file, offset, callee, args, out)
+        elif callee in file.unread:
+            out.answered |= {offset, file.code.index(callee.rpartition(".")[2], offset)}
+            ctx.note_unresolved(offset)
     return out
 
 

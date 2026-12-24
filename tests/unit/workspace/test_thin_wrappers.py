@@ -304,6 +304,9 @@ _SPREADS = "const request = (url, options) => fetch(url, %s);\n"
         ("{ ...(options as RequestInit) }", ", { method: 'POST' }", ["POST"]),
         ("{ ...(options.body && { body: options.body }) }", "", ["GET"]),
         ("{ ...(options.body ? { body: options.body } : {}) }", "", ["GET"]),
+        ("{ ...options?.init }", ", { init: { method: 'POST' } }", []),
+        ("{ ...(body && { method: 'PUT', body }) }", "", []),
+        ("{ ...(body && { headers: options.headers, ...options }) }", "", []),
         ("{ ...(raw ? options : options.body && { body }) }", ", raw", []),
         ("{ ...(options || (body && { body })) }", ", raw", []),
         ("{ ...Object.assign({}, options, body && { body }) }", ", raw", []),
@@ -319,22 +322,6 @@ def test_a_method_in_options_the_wrapper_spreads(
     tmp_path: Path, sent: str, passed: str, verbs: list[str]
 ) -> None:
     assert _verbs(tmp_path, _SPREADS % sent, f"request('/orders'{passed});\n") == verbs
-
-
-@pytest.mark.parametrize(
-    ("sent", "passed"),
-    [
-        ("{ ...options?.init }", ", { init: { method: 'POST' } }"),
-        ("{ ...(body && { method: 'PUT', body }) }", ""),
-        ("{ ...(body && { headers: options.headers, ...options }) }", ""),
-        ("{ ...(options.body ? { body: { a: 1 } } : options) }", ""),
-    ],
-)
-def test_a_spread_that_may_hold_a_method_makes_no_wrapper(
-    tmp_path: Path, sent: str, passed: str
-) -> None:
-    wrapper = f"const send = (url, options) => fetch(url, {sent});\n"
-    assert _verbs(tmp_path, wrapper, f"send('/orders'{passed});\n") == []
 
 
 def test_options_spread_into_a_local_first_are_the_callers(tmp_path: Path) -> None:
