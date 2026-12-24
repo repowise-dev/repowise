@@ -447,6 +447,38 @@ def test_a_local_the_wrapper_makes_of_the_callers_options(
     assert _verbs(tmp_path, wrapper, call) == verbs
 
 
+@pytest.mark.parametrize(
+    ("chosen", "passed", "verbs"),
+    [
+        ('(options.method ?? "GET").toUpperCase()', "", ["GET"]),
+        ('(options.method ?? "GET").toUpperCase()', ", { signal }", ["GET"]),
+        ('(options.method ?? "GET").toUpperCase()', ", { method: 'patch' }", ["PATCH"]),
+        ("options?.method || 'post'", "", ["POST"]),
+        ("options?.method || 'post'", ", { method: 'PUT' }", ["PUT"]),
+        ('(options.method ?? "GET").toUpperCase()', ", json(body, 'PATCH')", []),
+        ("(options.method ?? fallback).toUpperCase()", "", []),
+        ("(other.method ?? 'GET').toUpperCase()", "", []),
+        ("options.method ?? 'GET' + suffix", "", []),
+    ],
+)
+def test_a_method_the_wrapper_picks_from_the_callers_options_or_its_own(
+    tmp_path: Path, chosen: str, passed: str, verbs: list[str]
+) -> None:
+    wrapper = (
+        "async function send(url, options = {}) {\n"
+        f"  const method = {chosen};\n"
+        "  return fetch(url, { ...options, method, headers });\n}\n"
+    )
+    inline = f"const put = (url, options) => fetch(url, {{ method: {chosen} }});\n"
+    assert _verbs(tmp_path, wrapper, f"send('/orders'{passed});\n") == verbs
+    assert _verbs(tmp_path, inline, f"put('/orders'{passed});\n") == verbs
+
+
+def test_a_method_in_a_local_of_the_caller(tmp_path: Path) -> None:
+    calls = "const verb = 'PUT';\nrequest('/orders', { method: verb });\n"
+    assert _verbs(tmp_path, _SPREADS % "{ ...options }", calls) == ["PUT"]
+
+
 def test_a_route_with_the_method_of_a_request_it_was_handed(tmp_path: Path) -> None:
     calls = "function proxy(req) {\n  return send('/orders', { method: req.method });\n}\n"
     assert _verbs(tmp_path, _SPREADS % "{ ...options }", calls) == []

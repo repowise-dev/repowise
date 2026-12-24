@@ -102,6 +102,11 @@ _WORD_RE = re.compile(r"[A-Za-z_$][\w$]*")
 _METHOD_HOLE_RE = re.compile(
     r"\$\{(?P<param>[A-Za-z_$][\w$]*)(?:\.(?P<key>[A-Za-z_$][\w$]*))?(?:(?P<whole>\?)|\|\|(?P<default>[A-Z]+))?\}"
 )
+# `(options.method ?? "GET").toUpperCase()`: the caller's method, or the wrapper's own.
+_METHOD_CHOICE_RE = re.compile(
+    r"\(?\s*(?P<param>[A-Za-z_$][\w$]*)\s*\??\.\s*(?P<key>[A-Za-z_$][\w$]*)\s*(?:\?\?|\|\|)\s*"
+    r"""(['"])(?P<default>[A-Za-z]+)\3\s*\)?(?:\s*\.\s*toUpperCase\s*\(\s*\))?"""
+)
 _TRAILING_COMMENT_RE = re.compile(r"(?://[^\n]*|/\*(?:(?!\*/).)*\*/)\s*$", re.DOTALL)
 # An argument that passes nothing.
 _NOT_PASSED = ("", "undefined", "null")
@@ -341,6 +346,8 @@ def _verb(value: str, scope: tuple[str, ...], strings: FileStrings) -> str | Non
     """The method *value* names: a verb, a hole of *scope*, ``""`` for none, ``None`` unread."""
     if value in _NOT_PASSED:
         return ""
+    if (choice := _METHOD_CHOICE_RE.fullmatch(value)) and choice.group("param") in scope:
+        return f"${{{choice.group('param')}.{choice.group('key')}||{choice.group('default').upper()}}}"
     if _MEMBER_NAME_RE.fullmatch(value) and value.split(".")[0].strip() in scope:
         return "${" + re.sub(r"\s+", "", value) + "}"
     verb = method_from_argument(value) or method_from_argument(f"'{strings.text(value)}'")
@@ -385,7 +392,8 @@ def _method(
                 found = None  # Ceiling: any other spread (shared defaults) is taken to name none.
         elif (named := _ENTRY_RE.fullmatch(entry)) is not None and named.group("key") == key:
             value = TS_CAST_RE.sub("", named.group("value") or key).strip()
-            found = _verb(value, scope, strings)
+            held = local(value) if _WORD_RE.fullmatch(value) and value not in scope else None
+            found = _verb(held or value, scope, strings)
     return found
 
 
@@ -684,6 +692,9 @@ _REST_RE = re.compile(
     r"\s*(?::[^=;\n]{1,200})?=\s*(?P<source>[A-Za-z_$][\w$]*)"
 )
 _LOCAL_OBJECT_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]{1,200})?=\s*\{")
+_LOCAL_CHOICE_RE = re.compile(
+    r"\bconst\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]{1,200})?=\s*(?=\(?\s*[A-Za-z_$][\w$]*\s*\??\.)"
+)
 # `init = `, `init.method = `, `init["method"] = ` and `Object.assign(init, `.
 _CHANGED_RE = re.compile(
     r"(?<![\w$.])(?:([A-Za-z_$][\w$]*)\s*(?:\.\s*method\s*|\[[^\[\]\n]{0,200}\]\s*)?=(?![=>])"
@@ -692,8 +703,9 @@ _CHANGED_RE = re.compile(
 
 
 def _locals(file: _File, fn: _Function) -> dict[str, str]:
-    """``{name: object literal}`` for each `const name = {...}` in *fn*'s body, and what a
-    destructuring leaves over (``const { auth, ...rest } = options``) as the name it is taken from.
+    """``{name: object literal}`` for each `const name = {...}` in *fn*'s body, a method chosen
+    there (``const method = options.method ?? 'GET'``) as written, and what a destructuring
+    leaves over (``const { auth, ...rest } = options``) as the name it is taken from.
     One that is set again, or may be given a method, holds no object to read."""
     out: dict[str, str] = {}
     declared: set[int] = set()
@@ -703,6 +715,11 @@ def _locals(file: _File, fn: _Function) -> dict[str, str]:
         close = match_paren(file.content, brace, closer="}")
         if close > 0:
             out[m.group(1)] = file.content[brace : close + 1]
+    for m in _LOCAL_CHOICE_RE.finditer(file.code, fn.body_start, fn.body_end):
+        value = file.content[m.end() : _expression_end(file.code, m.end())].strip()
+        if _METHOD_CHOICE_RE.fullmatch(value):
+            declared.add(m.start(1))
+            out[m.group(1)] = value
     for m in _REST_RE.finditer(file.code, fn.body_start, fn.body_end):
         declared.add(m.start("rest"))
         names = (_WORD_RE.match(entry.strip()) for entry in split_top_level(m.group("taken"), ","))
@@ -857,11 +874,19 @@ def _on_own_base(ctx: ScanContext, strings: FileStrings, wrapper: Wrapper) -> Wr
     (``const API = `${HOST}/api/v1` ``) written out.
 
     The constant's name stays the base, as :func:`..strings.url_on_base` keeps it, unless
-    the host is imported: then its own name does, for :func:`_settled_bases` to read.
+    the host is imported: then its own name does, for :func:`_settled_bases` to read. One
+    the file computes (``configured.replace(...)``) is dropped: its name says nothing of
+    where the call goes, and would read as another host's.
     """
     first = _HOLE_RE.match(wrapper.template)
     if first is None or first.group(2) or first.group(1) in wrapper.params:
         return wrapper
+    if first.group(1) not in strings.constants and re.search(
+        rf"^(?:export\s+)?(?:const|let|var)\s+{re.escape(first.group(1))}\b",
+        ctx.content,
+        re.MULTILINE,
+    ):
+        return replace(wrapper, template=wrapper.template[first.end() :])
     held = base_with_path(first.group(1), JS_SYNTAX, strings.constants, ctx.content)
     if held is None:
         return wrapper
