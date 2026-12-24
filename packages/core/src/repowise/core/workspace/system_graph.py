@@ -346,7 +346,7 @@ class SystemGraph:
 # ---------------------------------------------------------------------------
 
 
-def _node_id(repo: str, service_path: str | None) -> str:
+def node_id(repo: str, service_path: str | None) -> str:
     return repo if service_path is None else f"{repo}::{service_path}"
 
 
@@ -361,7 +361,7 @@ def resolve_service_id(
     like a package dependency on a whole repo). The builder and every read
     that maps a file to a service call this, so they cannot disagree.
     """
-    return _node_id(repo, _service_path(repo, file_path, services_by_repo))
+    return node_id(repo, _service_path(repo, file_path, services_by_repo))
 
 
 def _service_path(
@@ -429,7 +429,7 @@ class _GraphBuilder:
         like a package dependency on a whole repo).
         """
         service = _service_path(repo, file_path, self._services)
-        nid = _node_id(repo, service)
+        nid = node_id(repo, service)
         if nid not in self._nodes:
             self._nodes[nid] = SystemNode(
                 id=nid,

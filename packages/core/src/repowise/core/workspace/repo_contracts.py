@@ -90,6 +90,7 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
     from .contracts import _extraction_config_fingerprint
     from .extractors.masstransit import MessageTypeIndex
     from .repo_index import load_services_by_repo, services_or_last
+    from .run_view import write_run_view
     from .update import get_head_commit
 
     repo_path = repo_path.resolve()
@@ -125,6 +126,8 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
         and _stamp_holds(stamped, prior, head, dirty_fp, config_fp, repo_path)
     ):
         assert head is not None
+        # The rows stand, and what the build files say of the code they ship may not.
+        await write_run_view(prior, {alias: services}, {alias: repo_path}, out_path.parent)
         if stamped["head"] == head:
             return RepoContractsResult(
                 False,
@@ -161,6 +164,7 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     write_contract_store(store, out_path)
+    await write_run_view(store, {alias: services}, {alias: repo_path}, out_path.parent)
     comparable = (
         prior is not None
         and prior.version == CONTRACTS_VERSION
