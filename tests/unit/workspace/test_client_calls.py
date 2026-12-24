@@ -38,8 +38,8 @@ from repowise.core.workspace.extractors.strings import (
     PYTHON_SYNTAX,
     RUBY_SYNTAX,
     RUST_SYNTAX,
+    _rebound_names,
     call_arguments,
-    rebound_names,
     resolve_string,
     split_first_arg,
     string_constants,
@@ -795,7 +795,7 @@ def test_a_base_bound_again_stays_a_placeholder(tmp_path: Path, name: str, sourc
 
 def test_a_long_word_is_read_once() -> None:
     started = time.perf_counter()
-    assert rebound_names("x" * 100_000 + " API") == frozenset()
+    assert _rebound_names("x" * 100_000 + " API") == frozenset()
     assert time.perf_counter() - started < 5
 
 

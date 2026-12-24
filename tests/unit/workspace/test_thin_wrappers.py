@@ -254,6 +254,42 @@ def test_an_imported_name_bound_again_is_not_the_import(tmp_path: Path, use: str
     assert _tokens(_write(tmp_path, files)) == {("src/a.ts", "/orders", "host")}
 
 
+@pytest.mark.parametrize(
+    "use",
+    [
+        "const a = <Provider host={host} />;\n",
+        "const f = ({ base = host }) => base;\n",
+        "const f = (x, base = host) => base;\n",
+        "const f = (x: host) => x;\n",
+        "// host = the base\nconst a = 'host = missing';\n",
+    ],
+)
+def test_a_use_of_an_imported_name_does_not_bind_it(tmp_path: Path, use: str) -> None:
+    files = {
+        "package.json": "{}",
+        "src/config.ts": "export const E = '/api/v1';\n",
+        "src/a.tsx": _CALLER.replace("@/config", "./config") + use,
+    }
+    assert _tokens(_write(tmp_path, files)) == {("src/a.tsx", "/api/v1/orders", "")}
+
+
+@pytest.mark.parametrize(
+    ("names", "path"),
+    [
+        (("api.js", "api.native.js"), "/api/orders"),
+        (("api.service.js", "api.service.native.js"), "/api/orders"),
+        (("api.web.js", "api.native.js"), None),
+    ],
+)
+def test_a_file_per_platform(tmp_path: Path, names: tuple[str, ...], path: str | None) -> None:
+    spec = "./api.service" if "service" in names[0] else "./api"
+    files = {"package.json": "{}"}
+    files |= {f"src/{n}": "export const send = p => fetch(`/api${p}`);\n" for n in names}
+    files["src/a.js"] = f"import {{ send }} from '{spec}';\nsend('/orders');\n"
+    found = {p for f, p, _ in _tokens(_write(tmp_path, files)) if f == "src/a.js"}
+    assert found == ({path} if path else set())
+
+
 def test_the_resolver_is_built_once_and_only_where_a_file_asks(tmp_path: Path) -> None:
     relative = {
         "src/a.ts": "import axios from 'axios';\nimport { f } from './b';\naxios.get('/x');\n",
@@ -361,6 +397,8 @@ def test_a_method_in_options_the_wrapper_spreads(
         ("const init: RequestInit = { ...options };\n  return fetch(url, { ...init });", ["POST"]),
         ("const init = { ...options };\n  init.method = 'PUT';\n  return fetch(url, init);", []),
         ("const init = { ...options };\n  init['method'] = 'PUT';\n  return fetch(url, init);", []),
+        ("const init = { ...options };\n  init['body'] = b;\n  return fetch(url, init);", ["POST"]),
+        ("const init = { ...options };\n  Object.assign(init, { a });\n  return fetch(url, init);", ["POST"]),
         ("const init = { ...options };\n  Object.assign(init, x);\n  return fetch(url, init);", []),
         ("let init: Opts = { headers };\n  if (a) init = { method: b };\n  return fetch(url, init);", []),
         ("const { body = { method: 1 }, ...rest } = options;\n  return fetch(url, { ...rest });", ["POST"]),

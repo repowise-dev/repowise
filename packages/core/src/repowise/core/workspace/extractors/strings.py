@@ -614,18 +614,42 @@ _INNER_BINDING_RES = (
 
 
 @lru_cache(maxsize=16)
-def rebound_names(content: str, once: int = 1) -> frozenset[str]:
-    """Names *content* assigns more than *once*, or a function, block or loop in it also binds.
+def _rebound_names(content: str) -> frozenset[str]:
+    """Names *content* assigns more than once, or a function, block or loop in it also binds.
 
     One reading for every brace, Python and Ruby syntax, with no scope: such a
     name may mean another value where it is used, so it is not to be inlined.
     """
     assigned = Counter(m.group(1).lstrip("$") for m in _ASSIGNED_RE.finditer(content))
-    names = {name for name, times in assigned.items() if times > once}
+    names = {name for name, times in assigned.items() if times > 1}
     for pattern in _INNER_BINDING_RES:
         for m in pattern.finditer(content):
             names.update(word.lstrip("$") for word in _WORD_RE.findall(m.group(1)))
     return frozenset(names).union(*(b.names for b in _js_bindings(content)))
+
+
+_JS_DECLARED_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)")
+
+
+def js_bound_names(code: str) -> frozenset[str]:
+    """Names the JS or TS *code*, its strings and comments blanked, declares or takes as parameters."""
+    names = {m.group(1) for m in _JS_DECLARED_RE.finditer(code)}
+    for pattern in _INNER_BINDING_RES[:3]:
+        for m in pattern.finditer(code):
+            for parameter in split_top_level(m.group(1), ","):
+                names.update(_parameter_names(parameter))
+    return frozenset(names).union(*(b.names for b in _js_bindings(code)))
+
+
+def _parameter_names(parameter: str) -> Iterator[str]:
+    """The names one parameter binds: ``x`` of ``x: T = y``, ``a`` and ``c`` of ``{ a, b: c = d }``."""
+    parameter = parameter.strip().removeprefix("...").strip()
+    if parameter[:1] in ("{", "["):
+        inner = parameter[1:].partition("}" if parameter[0] == "{" else "]")[0]
+        for entry in split_top_level(inner, ","):
+            yield from _parameter_names(entry.partition("=")[0].rpartition(":")[2])
+    elif (name := re.match(r"[A-Za-z_$][\w$]*", parameter)) is not None:
+        yield name.group()
 
 
 def url_on_base(url: str, syntax: StringSyntax, constants: dict[str, str], content: str) -> str:
@@ -635,14 +659,14 @@ def url_on_base(url: str, syntax: StringSyntax, constants: dict[str, str], conte
     its own (``API = f"http://{HOST}/api"``) would name the wrong route. A
     literal host comes along; one that is not keeps the base's own name, which
     is what places the call (``${API}/api/users``). A base that is a host alone,
-    whose path has a hole, or whose name is bound again (:func:`rebound_names`) stays as it is.
+    whose path has a hole, or whose name is bound again (:func:`_rebound_names`) stays as it is.
     So does one with a hole glued on (``${API}${path}``): a wrapper, whose path is its caller's.
     """
     m = _LEADING_NAME_RE.match(url)
     raw = _lookup(m.group(1), constants, syntax) if m else None
     text = resolve_string(raw, syntax, constants) if raw else None
     base = _BASE_WITH_PATH_RE.fullmatch(text) if text else None
-    if base is None or m.group(1).lstrip("$") in rebound_names(content):
+    if base is None or m.group(1).lstrip("$") in _rebound_names(content):
         return url
     rest = url[m.end() :]
     if rest.startswith("${"):
@@ -1739,6 +1763,7 @@ __all__ = [
     "fallback",
     "fallback_operands",
     "inline_names",
+    "js_bound_names",
     "js_class_fields",
     "js_first_parameter_scope",
     "js_local_value",
@@ -1747,7 +1772,6 @@ __all__ = [
     "match_paren",
     "object_members",
     "on_comment_line",
-    "rebound_names",
     "resolve_argument",
     "resolve_string",
     "select_argument",

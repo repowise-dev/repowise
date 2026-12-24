@@ -61,9 +61,9 @@ from ..strings import (
     Arg,
     call_arguments,
     fallback_operands,
+    js_bound_names,
     js_local_value,
     match_paren,
-    rebound_names,
     select_argument,
     setting_text,
     split_top_level,
@@ -383,6 +383,7 @@ def _without(name: str, local: Local) -> Local:
     return lambda other: None if other == name else local(other)
 
 
+_LONGEST_SPREAD = 10_000
 _CONDITION_MARK_RE = re.compile(
     r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|\|\||&&|\?\?|\?\.|[?:`()\[\]{}]"""
 )
@@ -390,6 +391,8 @@ _CONDITION_MARK_RE = re.compile(
 
 def _conditional_object(spread: str) -> tuple[str, int] | None:
     """The operator and brace of ``cond && {`` or ``cond ? {``, for a condition with no choice of its own."""
+    if len(spread) > _LONGEST_SPREAD:
+        return None
     depth, operator = 0, ""
     for m in _CONDITION_MARK_RE.finditer(spread):
         mark = m.group()
@@ -678,9 +681,19 @@ def _locals(file: _File, fn: _Function) -> dict[str, str]:
         out[m.group("rest")] = "{}" if taken else m.group("source")
     for m in _CHANGED_RE.finditer(file.code, fn.body_start, fn.body_end):
         name = m.group(1) or m.group(2)
-        if name in out and m.start(1) not in declared:
+        if name in out and m.start(1) not in declared and _may_give_method(file.content, m):
             out[name] = "?"
     return out
+
+
+def _may_give_method(content: str, change: re.Match[str]) -> bool:
+    """Whether a change :data:`_CHANGED_RE` found may set a method: ``init["body"] = `` does not."""
+    if change.group(2):  # `Object.assign(init, { headers })`
+        close = match_paren(content, content.index("(", change.start()))
+        given = split_top_level(content[change.end() : close], ",") if close > 0 else [""]
+        return any(not g.strip().startswith("{") or "method" in g for g in given)
+    key = re.search(r"""\[\s*(['"])(.*?)\1\s*\]""", content[change.start() : change.end()])
+    return key is None or key.group(2) == "method"
 
 
 def _qualified(fn: _Function) -> str:
@@ -741,7 +754,7 @@ def _imported_constants(ctx: ScanContext) -> dict[str, str]:
         return {}
     found = {n: t for n, key in _import_keys(ctx) if (t := _imported_constant(ctx.mounts, key))}
     # A name the file also gives to a parameter or a local may mean that one.
-    bound = rebound_names(ctx.content, once=0) if found else ()
+    bound = js_bound_names(mask_source(ctx.content, ctx.suffix, strings=True)) if found else ()
     return {n: t for n, t in found.items() if n not in bound}
 
 

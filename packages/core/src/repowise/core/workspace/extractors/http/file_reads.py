@@ -207,6 +207,11 @@ class _Path:
         return getattr(self._real(), name)
 
 
+def _is_variant(other: str, plain: str) -> bool:
+    """Whether *other* is *plain* for one platform: ``api.native.js`` of ``api.js``."""
+    return other.startswith(plain.rpartition(".")[0] + ".")
+
+
 class World:
     """What a file's extraction can ask about, each question answered once per read."""
 
@@ -279,8 +284,7 @@ class World:
         # A package has a target too, ``external:react``. Of one file per platform
         # (``api.js``, ``api.native.js``) the plain one answers, and without it none does.
         files = [f for f in found if not f.startswith("external:")]
-        plain = files if len(files) == 1 else [f for f in files if Path(f).name.count(".") == 1]
-        return plain[0] if len(plain) == 1 else None
+        return next((f for f in files if all(o == f or _is_variant(o, f) for o in files)), None)
 
     def listening(self, ctx: ScanContext, asked: _Asked, listed: Listing) -> ScanContext:
         """*ctx* with each way out of its file noted in *asked*."""
