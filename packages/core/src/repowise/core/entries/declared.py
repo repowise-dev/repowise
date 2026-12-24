@@ -63,7 +63,7 @@ def text_commands(
         if not path.endswith((".py", ".js", ".mjs", ".ts")):
             continue
         for i, line in enumerate(read(path)):
-            if m := rx.search(line):
+            if (m := rx.search(line)) and not line.lstrip().startswith(("#", "//", "*")):
                 out.append(Entry(path, CLI, _cli_name(program, m.group(1)), f"{path}:{i + 1}"))
     return out
 

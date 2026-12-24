@@ -17,6 +17,8 @@ from repowise.cli.helpers import save_state
 from repowise.cli.main import cli
 from repowise.core.entries.collect import entries_of_run
 from repowise.core.entries.model import Entry, EntryList
+from repowise.core.entries.pages import page_url
+from repowise.core.entries.rules import is_test_symbol
 from repowise.core.entries.store import dump_entries, load_entries, parse_entries
 from repowise.core.generation.flow_pages import plans_for_index
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
@@ -59,6 +61,7 @@ def _listed(
     return {(e.kind, e.name): e.node for e in entries_of_run(builder, parsed).entries}
 
 
+FUNCTIONS = ("function", "method")
 CLI = """import click
 
 
@@ -237,6 +240,31 @@ def test_a_program_its_own_modules_import_back_is_one(tmp_path: Path) -> None:
     assert "app.py" in listed.values()
 
 
+def test_a_script_whose_function_is_imported_does_not_become_the_files_main(tmp_path: Path) -> None:
+    files = {
+        "pyproject.toml": PYPROJECT.format("tool.cli"),
+        "tool/__init__.py": "",
+        "tool/cli.py": "from tool.worker import cli\n\n\ndef main():\n    return 'old'\n",
+        "tool/worker.py": "def cli():\n    return 1\n",
+    }
+    assert _listed(tmp_path, files)["program", "tool"] == "tool/cli.py"
+
+
+@pytest.mark.parametrize(
+    ("path", "url"),
+    [
+        ("app/app/page.tsx", "/app"),
+        ("src/app/settings/app/page.tsx", "/settings/app"),
+        ("packages/app/src/app/page.tsx", "/"),
+        ("pages/help/pages/index.tsx", "/help/pages"),
+        ("src/routes/(shop)/routes/[id]/+page.svelte", "/routes/{id}"),
+        ("web/pages/about.vue", "/about"),
+    ],
+)
+def test_a_page_url_starts_below_the_routers_own_folder(path: str, url: str) -> None:
+    assert page_url(path) == url
+
+
 def test_every_service_is_listed_under_its_own_name(tmp_path: Path) -> None:
     main = 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println(1)\n}\n'
     files = {}
@@ -276,6 +304,20 @@ def test_a_route_belongs_to_the_service_its_row_names(tmp_path: Path) -> None:
     builder, parsed = _build(tmp_path, files, [row])
     (route,) = [e for e in entries_of_run(builder, parsed).entries if e.kind == "route"]
     assert (route.program, route.file) == ("shop", "common/views.py")
+
+
+def test_two_services_may_serve_one_path_with_shared_code(tmp_path: Path) -> None:
+    files = {"common/views.py": "def health():\n    return 1\n"}
+    routes = [
+        Route("GET", "/health", "flask", f"{s}/app.py", 3, "common/views.py::health", service=s)
+        for s in ("shop", "bank")
+    ]
+    found = []
+    for order in (routes, routes[::-1]):
+        builder, parsed = _build(tmp_path, files, order)
+        found.append([e for e in entries_of_run(builder, parsed).entries if e.kind == "route"])
+    assert [e.program for e in found[0]] == ["bank", "shop"]
+    assert found[0] == found[1]
 
 
 def test_every_route_with_no_known_function_is_listed_at_its_line(tmp_path: Path) -> None:
@@ -399,19 +441,34 @@ mod checks {
     async fn removes_and_restores() {
         super::list();
     }
+
+    mod nested {
+        pub fn deep() {}
+    }
+
+    struct Fake;
+    impl Fake {
+        fn serve(&self) {}
+    }
 }
 """
     node = "src/log.rs::checks::removes_and_restores"
     routes = [
         Route("GET", "/x", "axum", "src/log.rs", 6, handler_symbol_id=node),
         Route("GET", "/list", "axum", "src/log.rs", 1, handler_symbol_id="src/log.rs::list"),
+        # A test's own router, over a handler that ships.
+        Route("GET", "/only", "axum", "src/log.rs", 7, handler_symbol_id="src/log.rs::list"),
     ]
     cargo = '[package]\nname = "log"\nversion = "0.1.0"\n'
     builder, parsed = _build(tmp_path, {"Cargo.toml": cargo, "src/log.rs": source}, routes)
     assert node in builder.graph()
-    assert {e.node for e in entries_of_run(builder, parsed).entries if e.kind == "route"} == {
-        "src/log.rs::list"
-    }
+    listed = entries_of_run(builder, parsed).entries
+    assert [(e.name, e.node) for e in listed if e.kind == "route"] == [
+        ("GET /list", "src/log.rs::list")
+    ]
+    functions = {n for n, a in builder.graph().nodes(data=True) if a.get("kind") in FUNCTIONS}
+    assert {n for n in functions if not is_test_symbol(builder.graph(), n)} == {"src/log.rs::list"}
+    assert len(functions) == 4
 
 
 def test_a_manifest_command_whose_file_the_graph_does_not_hold_is_listed_by_file(
@@ -551,6 +608,16 @@ def test_an_update_stores_the_list_a_full_index_stores(repo: Path) -> None:
     assert json.loads(dump_entries(stored()))["version"] == 1
 
 
+def test_an_update_that_deletes_the_last_source_file_empties_the_list(repo: Path) -> None:
+    _index(repo)
+    assert _with_store(repo, load_entries).entries
+    for rel in REPO:
+        (repo / rel).unlink()
+    _write(repo, {"notes.md": "# Notes\n"})
+    _update(repo, "only notes left")
+    assert _with_store(repo, load_entries) == EntryList()
+
+
 def test_an_update_that_cannot_read_the_routes_keeps_the_stored_list(
     repo: Path, monkeypatch
 ) -> None:
@@ -562,9 +629,14 @@ def test_an_update_that_cannot_read_the_routes_keeps_the_stored_list(
         raise RuntimeError("no routes")
 
     monkeypatch.setattr(repo_routes, "read_routes", broken)
+    # A list built again over the stored routes would lose the command.
     _write(
         repo,
-        {"tool/api.py": REPO["tool/api.py"] + "\n\n@app.post('/rows')\ndef add():\n    return 1\n"},
+        {
+            "tool/api.py": REPO["tool/api.py"]
+            + "\n\n@app.post('/rows')\ndef add():\n    return 1\n",
+            "tool/cli.py": REPO["tool/cli.py"].replace("@cli.command()", ""),
+        },
     )
-    _update(repo, "a route added")
+    _update(repo, "a route added, a command removed")
     assert _with_store(repo, load_entries) == before

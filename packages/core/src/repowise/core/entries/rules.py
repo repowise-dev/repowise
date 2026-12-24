@@ -28,16 +28,23 @@ def is_constructor(attrs: Mapping[str, Any]) -> bool:
 
 
 def is_test_symbol(graph: Any, node: str) -> bool:
-    """Whether *node* is test code inside a source file: it, or a Rust module around it, says so."""
-    parts = node.split("::")
-    for end in range(len(parts), 1, -1):
-        symbol = "::".join(parts[:end])
-        attrs = graph.nodes.get(symbol, {}) if symbol in graph else {}
-        if attrs.get("language") == "rust" and any(
-            rust_attribute_is_test(d) for d in attrs.get("decorators") or ()
-        ):
-            return True
-    return False
+    """Whether *node* is test code inside a source file (:func:`is_test_line`)."""
+    attrs = graph.nodes.get(node, {}) if node in graph else {}
+    path, line = attrs.get("file_path"), attrs.get("start_line")
+    return attrs.get("language") == "rust" and is_test_line(graph, path, line)
+
+
+def is_test_line(graph: Any, path: str | None, line: int | None) -> bool:
+    """Whether a Rust test, or a module kept for tests, holds the line. By lines: the
+    id of a symbol below a nested module or an ``impl`` does not name the module."""
+    if not line or path not in graph or graph.nodes[path].get("language") != "rust":
+        return False
+    return any(
+        (at := graph.nodes[held]).get("node_type") == "symbol"
+        and (at.get("start_line") or 0) <= line <= (at.get("end_line") or 0)
+        and any(rust_attribute_is_test(d) for d in at.get("decorators") or ())
+        for held in graph.successors(path)
+    )
 
 
 def never_an_entry(graph: Any, node: str) -> bool:

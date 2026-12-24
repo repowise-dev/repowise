@@ -58,7 +58,9 @@ class Journey:
 
 
 def _first_doc_line(graph: Any, node: str) -> str:
-    doc = (graph.nodes.get(node, {}) if node in graph else {}).get("docstring") or ""
+    attrs = graph.nodes.get(node, {}) if node in graph else {}
+    # A file's docstring describes the file, not each command declared in it.
+    doc = "" if attrs.get("node_type") == "file" else attrs.get("docstring") or ""
     return doc.strip().splitlines()[0].strip() if doc.strip() else ""
 
 

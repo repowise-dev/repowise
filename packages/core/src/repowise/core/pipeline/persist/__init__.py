@@ -177,9 +177,8 @@ async def persist_entries(
     store may have refused. When they could not be read, the last list stays.
     Best-effort, like the route table.
     """
-    if graph_builder is None or not (parsed_files or getattr(graph_builder, "_parsed_files", None)):
-        return
     from repowise.core.entries.collect import entries_of_build
+    from repowise.core.entries.source import file_paths
     from repowise.core.entries.store import save_entries
     from repowise.core.persistence.crud.http_routes import (
         list_http_routes,
@@ -187,6 +186,11 @@ async def persist_entries(
     )
 
     try:
+        if graph_builder is None:
+            return
+        parsed = parsed_files or getattr(graph_builder, "_parsed_files", None)
+        if not parsed and file_paths(graph_builder.graph()):
+            return  # a graph with no parse in hand does not know every program
         if await stored_routes_fingerprint(session, repo_id) is None:
             return
         routes = await list_http_routes(session, repo_id)

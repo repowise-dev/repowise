@@ -6,6 +6,8 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
+from repowise.core.build_units.services import NO_SERVICES, RepoServices
+
 from .model import UI_PAGE, Entry
 
 _ANCHORS = tuple(f"framework:{n}" for n in ("nextjs", "sveltekit", "nuxt", "astro", "vite-pages"))
@@ -17,6 +19,7 @@ _DYNAMIC = re.compile(r"\[+\.{0,3}(?P<name>[^\]]+)\]+")
 
 def page_url(path: str) -> str | None:
     """The URL of the page *path* renders, or None when the file is not a page.
+    *path* is relative to the project the router belongs to.
 
     ``app/**/page.tsx``, ``routes/**/+page.svelte``, and any file below ``pages/``
     except the wrappers (``_app``) and ``pages/api``.
@@ -41,12 +44,17 @@ def page_url(path: str) -> str | None:
 
 
 def _after(folders: list[str], root: str) -> list[str]:
-    return folders[len(folders) - folders[::-1].index(root) :]
+    """The folders below the router's own: the project's ``app/`` or ``src/app/``,
+    else the first of that name. A later one is a page of the site."""
+    at = [i for i, folder in enumerate(folders) if folder == root]
+    own = next((i for i in at if i == 0 or folders[i - 1] == "src"), at[0])
+    return folders[own + 1 :]
 
 
-def ui_pages(graph: Any) -> Iterator[Entry]:
+def ui_pages(graph: Any, services: RepoServices = NO_SERVICES) -> Iterator[Entry]:
     """The pages among the files a routing framework loads."""
     for anchor in _ANCHORS:
         for path in graph.successors(anchor) if anchor in graph else ():
-            if (url := page_url(path)) is not None:
+            project = f"{services.service_of(path) or ''}/"
+            if (url := page_url(path.removeprefix(project))) is not None:
                 yield Entry(path, UI_PAGE, url, path)

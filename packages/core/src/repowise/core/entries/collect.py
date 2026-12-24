@@ -33,7 +33,7 @@ from .declared import declared_entries, text_commands
 from .model import CONSUMER, JOB, KINDS, PROGRAM, ROUTE, Entry, EntryList
 from .pages import ui_pages
 from .programs import manifest_programs, program_name, python_scripts
-from .rules import is_test_symbol
+from .rules import is_test_line, is_test_symbol
 from .source import LineReader, file_paths, line_reader
 
 if TYPE_CHECKING:
@@ -83,14 +83,15 @@ def collect_entries(
         ),
         *text_commands(_command_files(graph), read, program, named),
         *_seeded(graph),
-        *(e for e in ui_pages(graph) if not _excluded(graph, e.node)),
+        *(e for e in ui_pages(graph, services) if not _excluded(graph, e.node)),
     ]
     unique: dict[tuple[Any, ...], Entry] = {}
     for entry in found:
         if not is_test_symbol(graph, entry.node):
             placed = _placed(graph, entry, services)
             # With no known function two declarations share the file, not the line.
-            unique.setdefault((entry.kind, entry.name, entry.node, placed.line), placed)
+            key = (entry.kind, entry.name, entry.node, placed.line, placed.program)
+            unique.setdefault(key, placed)
     entries = sorted(unique.values(), key=_order)
     return EntryList(tuple(entries), dict(Counter(e.kind for e in entries)))
 
@@ -141,7 +142,8 @@ def _programs(
     if repo_root:
         for p in manifest_programs(repo_root, _manifest_folders(services), paths):
             node = make_symbol_id(p.path, p.function) if p.function else ""
-            node = node if node in graph else _main_of(graph, p.path)
+            if node not in graph:  # imported there from another file, or not named
+                node = p.path if p.function else _main_of(graph, p.path)
             installed.add(p.path)
             yield Entry(node, PROGRAM, p.name, p.manifest, file=p.path)
     started = _one_each(
@@ -224,7 +226,7 @@ def _one_each(
         path
         for path in started
         if PurePosixPath(path).stem == "__main__"
-        and not (starts - {path}).isdisjoint(graph.successors(path))
+        and any(target in starts and target != path for target in graph.successors(path))
     }
     starts -= fronts
     seconds = _seconds_of_a_dotnet_project(started, services)
@@ -269,7 +271,7 @@ def _is_module(
     ):
         return False
     outside = _not_loaded_by(graph, path, importers)
-    return bool(outside if language != "python" else outside & set(starts))
+    return bool(outside) if language != "python" else any(p in starts for p in outside)
 
 
 def _not_loaded_by(graph: Any, path: str, importers: set[str]) -> set[str]:
@@ -320,9 +322,10 @@ def _program_name(
 
 
 def _routes(graph: Any, routes: Iterable[Route]) -> Iterator[Entry]:
-    for r in routes:
+    # In one order whether the run's rows are read or the stored ones.
+    for r in sorted(routes, key=lambda r: (r.file_path, r.line, r.method, r.path)):
         node = r.handler_symbol_id if r.handler_symbol_id in graph else r.file_path
-        if _is_served(graph, r.file_path):
+        if _is_served(graph, r.file_path) and not is_test_line(graph, r.file_path, r.line):
             # ``*`` is every method, which a caller does not type.
             name = r.path if r.method == "*" else f"{r.method} {r.path}"
             yield Entry(node, ROUTE, name, f"{r.file_path}:{r.line}", program=r.service)
