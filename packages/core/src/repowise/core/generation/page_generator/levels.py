@@ -938,6 +938,7 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
         journeys=tuple(run_journeys(run)),
         flow_plans=tuple(run.titled_flow_plans()),
         parts=parts,
+        repo_path=Path(run.repo_path) if run.repo_path else None,
         origins=(
             RunOrigins(Path(run.repo_path), run.parsed_files, run.source_map)
             if run.repo_path
