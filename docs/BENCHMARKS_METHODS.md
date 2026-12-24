@@ -86,6 +86,10 @@ The method end to end:
   price, plus the OpenAI query-time synthesis in the docs arm ($0.0025 per
   session). Input tokens, the driver, are shown beside it.
 
+Every trial, the task prompts and a script that rebuilds most of these tables:
+**[results/codescalebench\_2026\_11](https://github.com/repowise-dev/repowise-bench/tree/master/results/codescalebench_2026_11)**.
+The session transcripts were not kept, so 21 figures on turns, tool calls and output tokens cannot be rebuilt.
+
 ### The 9 heavy tasks
 
 | Per task, 9 heavy tasks | Without repowise | Repowise, keyless | Repowise, docs + semantic search | Docs + semantic vs without |
@@ -117,7 +121,7 @@ lower than without repowise on all 9 tasks.
 | Cost per correct point | $0.361 | $0.318 | **-12%** | | 20 of 31 |
 | Tool calls, repowise included | 37.3 | 31.0 | -17% | -12% [-26%, +5%] | 19 of 31 |
 | Output tokens | 12,828 | 12,788 | 0% | -1% [-7%, +7%] | 16 of 31 |
-| Wall time (agent) | 140 s | 150 s | +7% | +8% [-1%, +18%] | 11 of 31 |
+| Wall time (agent) | 140 s | 150 s | +7% | +8% [-1%, +17%] | 11 of 31 |
 
 Median per-task change: cost -17%, input tokens -24%, Read calls -24%. The
 largest savings come on architecture and orientation questions over big
@@ -125,7 +129,7 @@ repositories: postgres -54% cost, envoy -38%, grafana-platform -35%,
 cilium-ebpf -35%, cilium-project -34%, flink -33%. Small tasks the agent
 finishes in 6 to 15 turns cost more, since the repowise calls add turns there.
 Accuracy, grader-fixed: 0.839 without, 0.829 with, paired delta -0.010 (95% CI
-[-0.068, +0.049]); raw: -0.007 [-0.066, +0.052]. This run is too small to show
+[-0.070, +0.050]); raw: -0.007 [-0.067, +0.053]. This run is too small to show
 non-inferiority at the -0.05 margin. Cost per correct point is pooled over trials. 61 trials
 were valid, and all 61 called repowise, as the preamble told them to.
 
@@ -373,11 +377,11 @@ by type in C#, TypeScript, JavaScript, Python, Rust, Kotlin and PHP.
 
 | Language | Checked against | Precision / recall | On held-out repositories |
 |---|---|---:|---|
-| Go | Go compiler | 1.000 / 0.973 | included |
+| Go | Go compiler | 0.999 / 0.975 | included |
 | PHP | PHPStan | 1.000 / 0.999 | monica 1.000 / 0.997, wallabag 1.000 / 0.980 |
-| C# | Roslyn | 0.999 / 0.985 | 0.999 / 0.991 and 0.998 / 0.958 |
+| C# | Roslyn | 0.999 / 0.989 | 0.999 / 0.991 and 0.998 / 0.958 |
 | TypeScript, JavaScript | `tsc` | 0.997 / 0.948 | not run on the final version |
-| Python | jedi | 0.996 / 0.983 | 1.000 / 0.971, 4 repositories |
+| Python | jedi | 0.998 / 0.983 | 1.000 / 0.971, 4 repositories |
 | Kotlin | Kotlin K2 compiler | 0.993 / 0.963 | ktlint 0.957 / 0.939 \* |
 | C | clang | 0.989 / 0.963 | tmux 0.959 / 0.959. git is in the pooled number |
 | Rust | rust-analyzer | 0.988 / 0.976 | starship 0.973 / 0.979, lldap 0.994 / 0.947 |
@@ -387,7 +391,8 @@ by type in C#, TypeScript, JavaScript, Python, Rust, Kotlin and PHP.
 Medians over the repositories the rules were developed on, except that Go and C also
 include a held-out repository. PHP is one repository, and C and C++ are pooled over all
 links. Held-out repositories were never used to pick a rule. The keys judge calls written in the code, not reflection or calls by
-string name.
+string name. The counts per repository are in
+**[results/066](https://github.com/repowise-dev/repowise-bench/tree/master/graph/experiments/g9-language-oracles/results/066)**.
 
 \* ktlint's key leaves out safe calls (`x?.f()`), which count as wrong links here.
 
@@ -645,12 +650,13 @@ not.
 
 | Start here | For |
 |---|---|
+| **[results/codescalebench\_2026\_11](https://github.com/repowise-dev/repowise-bench/tree/master/results/codescalebench_2026_11)** | The CodeScaleBench runs: every trial, task and prompt |
 | **[results/per\_model\_2026\_11](https://github.com/repowise-dev/repowise-bench/tree/master/results/per_model_2026_11)** | The per-model agent loop: every session, transcript and graded answer, and the harness |
 | **[head-to-head](https://github.com/repowise-dev/repowise-bench/tree/master/head-to-head)** | Retrieval and side-by-side agent-loop results, per-tool setup notes |
 | **[results/bakeoff\_2026\_08](https://github.com/repowise-dev/repowise-bench/tree/master/results/bakeoff_2026_08)** | Every graded cell and every verbatim response |
 | **[graph/](https://github.com/repowise-dev/repowise-bench/tree/master/graph)** | Graph accuracy, the four-tool comparison, build cost |
 | **[health-defect](https://github.com/repowise-dev/repowise-bench/tree/master/health-defect)** | The defect-prediction study and the CodeScene comparison |
-| **[repro/README.md](https://github.com/repowise-dev/repowise-bench/blob/master/repro/README.md)** | Per claim: what it costs to reproduce |
+| **[repro/README.md](https://github.com/repowise-dev/repowise-bench/blob/master/repro/README.md)** | Per claim: where the data is, and what it costs to reproduce |
 
 Want your tool in the field? Adding a competitor is a YAML block. See
 [CONTRIBUTING.md](https://github.com/repowise-dev/repowise-bench/blob/master/CONTRIBUTING.md).
