@@ -22,10 +22,15 @@ function waysOver(link: SystemLink, mode: TraceMode, start: string): [string, st
   const { from, to, user, provider, arrows, role, facts } = link;
   if (role === "history" || role === "tables") return [];
   if (role === "packages") return mode === "change" && facts.some((f) => !f.declared) ? [[provider, user]] : [];
+  if (mode === "change") return changeWays(link, start);
   if (arrows === "both") return [[from, to], [to, from]];
-  if (mode === "request") return [arrows === "none" ? [user, provider] : [from, to]];
-  // Which way the data goes is not known, so either end may feel a change.
-  if (arrows === "none") return [[from, to], [to, from]];
+  return [arrows === "none" ? [user, provider] : [from, to]];
+}
+
+/** Which end of a link feels a change to the other. */
+function changeWays({ from, to, user, provider, arrows, role, facts }: SystemLink, start: string): [string, string][] {
+  // With no direction known, either end may feel it.
+  if (arrows !== "to") return [[from, to], [to, from]];
   // A message, or data in a store, carries a change along. A call or a table is felt by whoever uses it.
   const ofItsOwn = facts.some((f) => f.relation);
   if (role !== "messages" && !(role === "data" && ofItsOwn)) return [[provider, user]];

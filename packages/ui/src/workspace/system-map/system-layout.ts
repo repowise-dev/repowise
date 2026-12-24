@@ -106,11 +106,7 @@ interface Chain {
 
 /** Sort each band toward what it links to, before it is cut into rows. */
 function orderBands(bands: readonly LayoutBand[], lines: readonly LayoutLine[]): LayoutBox[][] {
-  const near = new Map<string, string[]>();
-  for (const { from, to } of lines) {
-    near.set(from, [...(near.get(from) ?? []), to]);
-    near.set(to, [...(near.get(to) ?? []), from]);
-  }
+  const near = neighbours(lines.map((l) => [l.from, l.to]));
   const out = bands.map((b) => [...b.boxes]);
   const at = new Map<string, number>();
   const number = (row: LayoutBox[]) => row.forEach((b, i) => at.set(b.id, (i + 0.5) / row.length));
@@ -167,22 +163,50 @@ function chainsOf(rows: Row[], lines: readonly LayoutLine[], room: number): Chai
   return chains;
 }
 
+/** Each step of a line from one row to the next. */
+function stepsOf(chains: readonly Chain[]): [string, string][] {
+  return chains.flatMap((c) => {
+    const path = c.level ? [] : [c.top, ...c.via, c.bottom];
+    return path.slice(1).map((b, i): [string, string] => [path[i]!, b]);
+  });
+}
+
+function neighbours(pairs: readonly (readonly [string, string])[]): Map<string, string[]> {
+  const near = new Map<string, string[]>();
+  for (const [a, b] of pairs) {
+    near.set(a, [...(near.get(a) ?? []), b]);
+    near.set(b, [...(near.get(b) ?? []), a]);
+  }
+  return near;
+}
+
+/** Put a row's items as near to where they want to be as their order and `side` allow. */
+function settle(items: readonly Item[], want: ReadonlyMap<string, number>, side: number, x: Map<string, number>): void {
+  const at: number[] = [];
+  items.forEach((item, i) => {
+    const after = i ? at[i - 1]! + (items[i - 1]!.size + item.size) / 2 : -Infinity;
+    at.push(Math.max(want.get(item.id)!, after));
+  });
+  const drift = at.reduce((n, v, i) => n + v - want.get(items[i]!.id)!, 0) / items.length;
+  let limit = side;
+  for (let i = items.length - 1; i >= 0; i--) {
+    at[i] = Math.min(at[i]! - drift, limit - items[i]!.size / 2);
+    limit = at[i]! - items[i]!.size / 2;
+  }
+  limit = -side;
+  items.forEach((item, i) => {
+    const middle = Math.max(at[i]!, limit + item.size / 2);
+    limit = middle + item.size / 2;
+    x.set(item.id, middle);
+  });
+}
+
 /** Middle of each item: drawn toward what it links to, kept apart from the ones beside it, with few crossings. */
 function middles(rows: readonly Row[], chains: readonly Chain[], room: number): Map<string, number> {
   // No row goes past this on either side, so a row pulled to one end does not widen the drawing.
   const side = Math.max(room - 2 * EDGE + GAP_X, ...rows.map((r) => r.items.reduce((n, i) => n + i.size, 0))) / 2;
-  const near = new Map<string, string[]>();
-  const steps: [string, string][] = [];
-  for (const c of chains) {
-    if (c.level) continue;
-    const path = [c.top, ...c.via, c.bottom];
-    for (let i = 1; i < path.length; i++) {
-      const [a, b] = [path[i - 1]!, path[i]!];
-      steps.push([a, b]);
-      near.set(a, [...(near.get(a) ?? []), b]);
-      near.set(b, [...(near.get(b) ?? []), a]);
-    }
-  }
+  const steps = stepsOf(chains);
+  const near = neighbours(steps);
   const x = new Map<string, number>();
   const spreadOut = (items: readonly Item[]) => {
     let at = -items.reduce((n, i) => n + i.size, 0) / 2;
@@ -203,23 +227,7 @@ function middles(rows: readonly Row[], chains: readonly Chain[], room: number): 
     for (const { items } of sweep % 2 ? [...linked].reverse() : linked) {
       const want = new Map(items.map((i) => [i.id, mean((near.get(i.id) ?? []).map((n) => x.get(n)!)) ?? x.get(i.id)!]));
       items.sort((a, b) => want.get(a.id)! - want.get(b.id)!);
-      const at: number[] = [];
-      items.forEach((item, i) => {
-        const after = i ? at[i - 1]! + (items[i - 1]!.size + item.size) / 2 : -Infinity;
-        at.push(Math.max(want.get(item.id)!, after));
-      });
-      const drift = at.reduce((n, v, i) => n + v - want.get(items[i]!.id)!, 0) / items.length;
-      let limit = side;
-      for (let i = items.length - 1; i >= 0; i--) {
-        at[i] = Math.min(at[i]! - drift, limit - items[i]!.size / 2);
-        limit = at[i]! - items[i]!.size / 2;
-      }
-      limit = -side;
-      items.forEach((item, i) => {
-        const middle = Math.max(at[i]!, limit + item.size / 2);
-        limit = middle + item.size / 2;
-        x.set(item.id, middle);
-      });
+      settle(items, want, side, x);
     }
     let cost = 2 * extent(linked, x).size;
     for (const [a, b] of steps) cost += Math.abs(x.get(a)! - x.get(b)!);
@@ -281,22 +289,10 @@ const drop = ([ax, ay]: Point, [bx, by]: Point): Curve => {
 
 const straight = (x: number, y0: number, y1: number): Curve => drop([x, y0], [x, y1]);
 
-/** `least` is a width the drawing takes even when its boxes need less, for text beside them. */
-export function layoutMap(bands: readonly LayoutBand[], lines: readonly LayoutLine[], room: number, least = 0): MapLayout {
-  const size = new Map(bands.flatMap((b) => b.boxes.map((box) => [box.id, box] as const)));
-  const rows = rowsOf(bands, lines, room);
-  const chains = chainsOf(rows, lines, room);
-  const x = middles(rows, chains, room);
-  const rowOf = new Map(rows.flatMap((r, i) => r.items.map((it) => [it.id, i] as const)));
-
-  // Lines through the room above each row.
+/** Top and height of each row, with room above it for the lines that cross and for its band's title. */
+function heightsOf(rows: readonly Row[], bands: readonly LayoutBand[], chains: readonly Chain[], rowOf: ReadonlyMap<string, number>, size: ReadonlyMap<string, LayoutBox>) {
   const above = rows.map(() => 0);
   for (const c of chains) for (let r = rowOf.get(c.top)! + (c.level ? 0 : 1); r <= rowOf.get(c.bottom)!; r++) above[r]! += 1;
-
-  const taken = extent(rows, x);
-  const spare = Math.max(0, least + GAP_X - taken.size);
-  const all = { left: taken.left - spare / 2, size: taken.size + spare };
-  const boxes = new Map<string, Placed>();
   const tops: number[] = [];
   const heights: number[] = [];
   const titles: MapLayout["titles"] = [];
@@ -316,52 +312,99 @@ export function layoutMap(bands: readonly LayoutBand[], lines: readonly LayoutLi
     const height = Math.max(...row.items.map((i) => size.get(i.id)?.height ?? 0));
     tops.push(y);
     heights.push(height);
-    for (const item of row.items) {
-      const box = size.get(item.id);
-      if (box) boxes.set(item.id, { x: Math.round(x.get(item.id)! - all.left - box.width / 2 - GAP_X / 2 + EDGE), y, width: box.width, height });
-    }
     y += height;
   });
-  const xOf = (slot: string) => x.get(slot)! - all.left - GAP_X / 2 + EDGE;
+  return { tops, heights, titles, height: y };
+}
 
-  const placeOf = (next: string, line: LayoutLine) => (next.startsWith("\u0000") ? next : line.id);
-  const leaving = portsOf(
-    chains.filter((c) => !c.level).map((c) => ({ box: c.top, key: placeOf(c.via[0] ?? "", c.line), toward: xOf(c.via[0] ?? c.bottom) })),
+/** Where the boxes and slots stand. */
+interface Grid {
+  boxes: ReadonlyMap<string, Placed>;
+  tops: readonly number[];
+  heights: readonly number[];
+  rowOf: ReadonlyMap<string, number>;
+  xOf: (id: string) => number;
+}
+
+type Ports = ReadonlyMap<string, number>;
+
+/** What a line shares its place on a box with: its first slot there, or nothing but itself. */
+const placeOf = (slot: string | undefined, line: LayoutLine) => slot ?? line.id;
+
+const leavingAt = (chains: readonly Chain[], { xOf, boxes }: Grid): Ports =>
+  portsOf(
+    chains.filter((c) => !c.level).map((c) => ({ box: c.top, key: placeOf(c.via[0], c.line), toward: xOf(c.via[0] ?? c.bottom) })),
     boxes,
   );
-  const reaching = portsOf(
+
+const reachingAt = (chains: readonly Chain[], { xOf, boxes }: Grid): Ports =>
+  portsOf(
     chains.flatMap((c) =>
       c.level
         ? [
             { box: c.top, key: c.line.id, toward: xOf(c.bottom) },
             { box: c.bottom, key: c.line.id, toward: xOf(c.top) },
           ]
-        : [{ box: c.bottom, key: placeOf(c.via.at(-1) ?? "", c.line), toward: xOf(c.via.at(-1) ?? c.top) }],
+        : [{ box: c.bottom, key: placeOf(c.via.at(-1), c.line), toward: xOf(c.via.at(-1) ?? c.top) }],
     ),
     boxes,
   );
 
-  const laid = chains.map<LaidLine>(({ line, top, bottom, via, forward, level }) => {
-    const both = line.arrows === "both";
-    const [startArrow, endArrow] = [both || (line.arrows === "to" && !forward), both || (line.arrows === "to" && forward)];
-    const [a, b] = [boxes.get(top)!, boxes.get(bottom)!];
-    if (level) {
-      const [ax, bx] = [reaching.get(`${top}\u0000${line.id}`)!, reaching.get(`${bottom}\u0000${line.id}`)!];
-      const peak = a.y - ARC - 8;
-      return { id: line.id, forward, startArrow, endArrow, curves: [[[ax, a.y - (startArrow ? ARROW : 0)], [ax, peak], [bx, peak], [bx, b.y - (endArrow ? ARROW : 0)]]] };
-    }
-    const curves: Curve[] = [];
-    let from: Point = [leaving.get(`${top}\u0000${placeOf(via[0] ?? "", line)}`)!, a.y + a.height + (startArrow ? ARROW : 0)];
-    via.forEach((slot, i) => {
-      const r = rowOf.get(top)! + 1 + i;
-      const at = xOf(slot);
-      curves.push(drop(from, [at, tops[r]!]), straight(at, tops[r]!, tops[r]! + heights[r]!));
-      from = [at, tops[r]! + heights[r]!];
-    });
-    curves.push(drop(from, [reaching.get(`${bottom}\u0000${placeOf(via.at(-1) ?? "", line)}`)!, b.y - (endArrow ? ARROW : 0)]));
-    return { id: line.id, forward, startArrow, endArrow, curves };
+/** A line between two boxes of one row, over its top. `ends` is the room each end leaves for an arrowhead. */
+function arcOf({ line, top, bottom }: Chain, { boxes }: Grid, reaching: Ports, [start, end]: [number, number]): Curve {
+  const [ax, bx] = [reaching.get(`${top}\u0000${line.id}`)!, reaching.get(`${bottom}\u0000${line.id}`)!];
+  const y = boxes.get(top)!.y;
+  const peak = y - ARC - 8;
+  return [[ax, y - start], [ax, peak], [bx, peak], [bx, y - end]];
+}
+
+/** A line down from one row to another, straight through its slots. */
+function curvesOf({ line, top, bottom, via }: Chain, { boxes, tops, heights, rowOf, xOf }: Grid, { leaving, reaching }: { leaving: Ports; reaching: Ports }, [start, end]: [number, number]): Curve[] {
+  const a = boxes.get(top)!;
+  const curves: Curve[] = [];
+  let from: Point = [leaving.get(`${top}\u0000${placeOf(via[0], line)}`)!, a.y + a.height + start];
+  via.forEach((slot, i) => {
+    const r = rowOf.get(top)! + 1 + i;
+    const x = xOf(slot);
+    const under = tops[r]! + heights[r]!;
+    curves.push(drop(from, [x, tops[r]!]), straight(x, tops[r]!, under));
+    from = [x, under];
   });
-  return { width: Math.ceil(all.size - GAP_X + 2 * EDGE), height: Math.ceil(y + EDGE), boxes, lines: laid, titles };
+  curves.push(drop(from, [reaching.get(`${bottom}\u0000${placeOf(via.at(-1), line)}`)!, boxes.get(bottom)!.y - end]));
+  return curves;
+}
+
+/** `least` is a width the drawing takes even when its boxes need less, for text beside them. */
+export function layoutMap(bands: readonly LayoutBand[], lines: readonly LayoutLine[], room: number, least = 0): MapLayout {
+  const size = new Map(bands.flatMap((b) => b.boxes.map((box) => [box.id, box] as const)));
+  const rows = rowsOf(bands, lines, room);
+  const chains = chainsOf(rows, lines, room);
+  const x = middles(rows, chains, room);
+  const rowOf = new Map(rows.flatMap((r, i) => r.items.map((it) => [it.id, i] as const)));
+  const { tops, heights, titles, height } = heightsOf(rows, bands, chains, rowOf, size);
+
+  const taken = extent(rows, x);
+  const spare = Math.max(0, least + GAP_X - taken.size);
+  const all = { left: taken.left - spare / 2, size: taken.size + spare };
+  const boxes = new Map<string, Placed>();
+  rows.forEach((row, r) => {
+    for (const item of row.items) {
+      const box = size.get(item.id);
+      if (box) boxes.set(item.id, { x: Math.round(x.get(item.id)! - all.left - box.width / 2 - GAP_X / 2 + EDGE), y: tops[r]!, width: box.width, height: heights[r]! });
+    }
+  });
+  const xOf = (slot: string) => x.get(slot)! - all.left - GAP_X / 2 + EDGE;
+
+  const at: Grid = { boxes, tops, heights, rowOf, xOf };
+  const ports = { leaving: leavingAt(chains, at), reaching: reachingAt(chains, at) };
+  const laid = chains.map<LaidLine>((chain) => {
+    const { line, forward } = chain;
+    const startArrow = line.arrows === "both" || (line.arrows === "to" && !forward);
+    const endArrow = line.arrows === "both" || (line.arrows === "to" && forward);
+    const ends: [number, number] = [startArrow ? ARROW : 0, endArrow ? ARROW : 0];
+    return { id: line.id, forward, startArrow, endArrow, curves: chain.level ? [arcOf(chain, at, ports.reaching, ends)] : curvesOf(chain, at, ports, ends) };
+  });
+  return { width: Math.ceil(all.size - GAP_X + 2 * EDGE), height: Math.ceil(height + EDGE), boxes, lines: laid, titles };
 }
 
 export function pathOf(curves: readonly Curve[]): string {

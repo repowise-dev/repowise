@@ -4,13 +4,13 @@
  * before it is shortened, and only a very long one is. Pure.
  */
 
-import { OUTSIDE, OUTSIDE_ROW, mapContent, type Connection, type MapFilter } from "./connections";
+import { OUTSIDE, OUTSIDE_ROW, mapContent, type Band, type Connection, type MapFilter } from "./connections";
 import { type SystemPart, type SystemView } from "./system-view";
 import { providesWords } from "./link-words";
 import { nodeKind, type NodeKind } from "./node-kinds";
 import type { SystemPageCopy } from "./page-copy";
 import { PART_SHAPES } from "./part-shapes";
-import { GAP_X, boxesPerRow, clearLeft, layoutMap, type MapLayout } from "./system-layout";
+import { GAP_X, boxesPerRow, clearLeft, layoutMap, type LayoutBand, type MapLayout } from "./system-layout";
 import { fitText, type Measure, type TextStyle } from "./text-fit";
 
 export const NAME_STYLE: TextStyle = { size: 15, weight: 600 };
@@ -140,47 +140,79 @@ export interface DrawOptions {
   unread?: { has(repo: string): boolean };
 }
 
-export function drawSystem(view: SystemView, { filter, room, measure, copy, opened, keep, first, unread }: DrawOptions): Drawing {
+/** Beside the title of a band with a button. */
+const FOLD_ROOM = 110;
+
+/** A band as it is drawn, and what the layout needs to know of it. */
+interface FittedBand {
+  band: DrawnBand;
+  sizes: LayoutBand;
+}
+
+type Fit = Pick<DrawOptions, "room" | "measure" | "copy" | "opened" | "keep" | "first"> & { view: SystemView; phone: boolean };
+
+function titleOf(band: Band, { room, measure }: Fit): { titleLines: string[]; titleHeight: number } {
+  if (!band.title) return { titleLines: [], titleHeight: 0 };
+  const aside = band.folds || band.key === OUTSIDE ? FOLD_ROOM : 24;
+  const titleLines = fitText(band.title.toUpperCase(), room - aside, 3, (t) => measure(t, TITLE_STYLE)).lines;
+  return { titleLines, titleHeight: titleLines.length * TITLE_LINE + TITLE_GAP + 8 };
+}
+
+/** The outside systems folded into one row of names. */
+function foldedOutside({ key, title, parts: ids }: Band, titled: ReturnType<typeof titleOf>, least: number, { view, room, measure, copy, first, phone }: Fit): FittedBand {
+  const parts = ids.map((id) => view.byId.get(id)!);
+  const names = (order: readonly SystemPart[], lines: number) => nameRow(order, room - 24, lines, measure, copy);
+  // The usual order sets the height, so that choosing a part moves nothing.
+  const height = names(parts, phone ? 4 : 2).lines.length;
+  const later = (p: SystemPart) => Number(!first?.has(p.id));
+  const row = names([...parts].sort((a, b) => later(a) - later(b)), height);
+  return {
+    band: { key, title, titleLines: titled.titleLines, x: 0, y: null, parts: [], more: parts.length, open: false, row },
+    sizes: { key, titleHeight: titled.titleHeight, boxes: [{ id: OUTSIDE_ROW, width: least, height: height * NAME_LINE }] },
+  };
+}
+
+/** A band of boxes of one width: all of them, or one row when it is folded. */
+function boxedBand({ key, title, parts, folds }: Band, titled: ReturnType<typeof titleOf>, least: number, widest: number, { view, room, measure, copy, opened, keep }: Fit): FittedBand {
+  const fitted = parts.map((id) => fitPart(view.byId.get(id)!, widest, measure, copy));
+  const width = Math.max(least, ...fitted.map((f) => f.width));
+  const per = boxesPerRow(width, room);
+  const long = Boolean(folds) && fitted.length > per;
+  const open = !long || Boolean(opened?.has(key));
+  const shown = open ? fitted : fitted.filter((f, i) => i < per || keep?.has(f.drawn.part.id));
+  const folded = long ? fitted.length - (open ? per : shown.length) : 0;
+  return {
+    band: { key, title, titleLines: titled.titleLines, x: 0, y: null, parts: shown.map((f) => f.drawn), more: key === OUTSIDE ? fitted.length : folded, open },
+    sizes: { key, titleHeight: titled.titleHeight, boxes: shown.map((f) => ({ id: f.drawn.part.id, width, height: Math.max(BOX_MIN.height, f.height) })) },
+  };
+}
+
+const titleWidth = (band: DrawnBand, measure: Measure) => Math.max(0, ...band.titleLines.map((l) => measure(l, TITLE_STYLE)));
+
+/** The width the titles and the row of names need. */
+function textWidth(band: DrawnBand, room: number, measure: Measure): number {
+  if (band.row) return room - 24;
+  return titleWidth(band, measure) + (band.more ? FOLD_ROOM : 0);
+}
+
+export function drawSystem(view: SystemView, options: DrawOptions): Drawing {
+  const { filter, room, measure, copy, opened, unread } = options;
   const outsideOpen = Boolean(opened?.has(OUTSIDE));
   const content = mapContent(view, filter, copy, outsideOpen, unread);
-  // Two boxes stand side by side on a phone.
   const phone = room < 520;
+  // Two boxes stand side by side on a phone.
   const widest = phone ? Math.max(BOX_MIN.width, Math.floor((room - GAP_X - 24) / 2)) : room;
   const least = Math.min(BOX_MIN.width, widest);
+  const fit: Fit = { ...options, view, phone };
   const bands = content.bands.map((band) => {
-    const titleLines = band.title ? fitText(band.title.toUpperCase(), room - (band.folds || band.key === OUTSIDE ? 110 : 24), 3, (t) => measure(t, TITLE_STYLE)).lines : [];
-    const titleHeight = titleLines.length ? titleLines.length * TITLE_LINE + TITLE_GAP + 8 : 0;
-    if (band.key === OUTSIDE && !outsideOpen) {
-      const parts = band.parts.map((id) => view.byId.get(id)!);
-      const names = (order: readonly SystemPart[], lines: number) => nameRow(order, room - 24, lines, measure, copy);
-      // The usual order sets the height, so that choosing a part moves nothing.
-      const height = names(parts, phone ? 4 : 2).lines.length;
-      const row = names([...parts].sort((a, b) => Number(first?.has(b.id) ?? false) - Number(first?.has(a.id) ?? false)), height);
-      return {
-        band: { key: band.key, title: band.title, titleLines, x: 0, y: null, parts: [], more: parts.length, open: false, row } satisfies DrawnBand,
-        sizes: { key: band.key, titleHeight, boxes: [{ id: OUTSIDE_ROW, width: least, height: height * NAME_LINE }] },
-      };
-    }
-    const fitted = band.parts.map((id) => fitPart(view.byId.get(id)!, widest, measure, copy));
-    const width = Math.max(least, ...fitted.map((f) => f.width));
-    const per = boxesPerRow(width, room);
-    const folds = band.folds && fitted.length > per;
-    const open = !folds || Boolean(opened?.has(band.key));
-    const shown = open ? fitted : fitted.filter((f, i) => i < per || keep?.has(f.drawn.part.id));
-    return {
-      band: { key: band.key, title: band.title, titleLines, x: 0, y: null, parts: shown.map((f) => f.drawn), more: band.key === OUTSIDE ? fitted.length : folds ? fitted.length - (open ? per : shown.length) : 0, open } satisfies DrawnBand,
-      sizes: {
-        key: band.key,
-        titleHeight,
-        boxes: shown.map((f) => ({ id: f.drawn.part.id, width, height: Math.max(BOX_MIN.height, f.height) })),
-      },
-    };
+    const titled = titleOf(band, fit);
+    return band.key === OUTSIDE && !outsideOpen ? foldedOutside(band, titled, least, fit) : boxedBand(band, titled, least, widest, fit);
   });
   const layout = layoutMap(
     bands.map((b) => b.sizes),
     content.lines.map((l) => ({ id: l.id, from: l.from, to: l.to, arrows: l.arrows, group: l.role })),
     room,
-    Math.min(room - 24, Math.max(0, ...bands.map(({ band }) => (band.row ? room - 24 : Math.max(0, ...band.titleLines.map((l) => measure(l, TITLE_STYLE))) + (band.more ? 110 : 0))))),
+    Math.min(room - 24, Math.max(0, ...bands.map(({ band }) => textWidth(band, room, measure)))),
   );
   const tops = new Map(layout.titles.map((t) => [t.key, t.y]));
   const byId = new Map(content.lines.map((l) => [l.id, l]));
@@ -188,9 +220,8 @@ export function drawSystem(view: SystemView, { filter, room, measure, copy, open
   const placed = bands.map(({ band }): DrawnBand => {
     const y = tops.get(band.key);
     if (y === undefined) return band;
-    const width = Math.max(...band.titleLines.map((l) => measure(l, TITLE_STYLE)));
-    const x = clearLeft(always, { x: 0, y, width, height: TITLE_TOP + band.titleLines.length * TITLE_LINE }, layout.width - (band.more ? 110 : 0));
-    return { ...band, x, y };
+    const title = { x: 0, y, width: titleWidth(band, measure), height: TITLE_TOP + band.titleLines.length * TITLE_LINE };
+    return { ...band, x: clearLeft(always, title, layout.width - (band.more ? FOLD_ROOM : 0)), y };
   });
   return { layout, bands: placed, lines: byId };
 }

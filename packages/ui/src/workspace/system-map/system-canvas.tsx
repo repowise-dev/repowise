@@ -8,7 +8,7 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import { OUTSIDE, filterOptions, type MapFilter } from "./connections";
-import { drawSystem } from "./draw-map";
+import { drawSystem, type Drawing } from "./draw-map";
 import { MapFilters } from "./map-filters";
 import { MapKey, MapZoom } from "./map-key";
 import { NOTE } from "./map-styles";
@@ -64,9 +64,9 @@ function toggled(set: ReadonlySet<string>, key: string): Set<string> {
   return next;
 }
 
-export function SystemCanvas({ view, selected, filter, onFilter, tracing, onStep, onDone, onSelect, onClear, width, wide, measure, unread, panel, search, copy }: SystemCanvasProps) {
+/** The drawing for what is chosen, traced and folded open. */
+function useDrawing({ view, selected, filter, tracing, onClear, width, wide, measure, unread, copy }: SystemCanvasProps): { drawing: Drawing; fold: (band: string) => void } {
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
-  const reached = useMemo(() => (tracing ? stepsUpTo(tracing.trace, tracing.at) : null), [tracing]);
   const keep = useMemo(() => new Set([...(selected ? [selected] : []), ...(tracing?.trace.steps.flat() ?? [])]), [selected, tracing?.trace]);
   // An outside system that is chosen needs its box.
   const outside = selected !== null && isOutside(view.byId.get(selected)!);
@@ -79,9 +79,15 @@ export function SystemCanvas({ view, selected, filter, onFilter, tracing, onStep
   // The panel's room is always left free, so that choosing a part moves no box.
   const room = Math.max(240, width - 2 * STAGE_PAD - 2 - (wide ? PANEL + SCROLL_BAR : 0));
   const drawing = useMemo(() => drawSystem(view, { filter, room, measure, copy, opened: unfolded, keep, first, unread }), [view, filter, room, measure, copy, unfolded, keep, first, unread]);
+  return { drawing, fold };
+}
+
+export function SystemCanvas(props: SystemCanvasProps) {
+  const { view, selected, filter, onFilter, tracing, onStep, onDone, onSelect, onClear, wide, panel, search, copy } = props;
+  const { drawing, fold } = useDrawing(props);
   const stage = useMapStage(drawing.layout, selected);
   const options = useMemo(() => filterOptions(view, copy), [view, copy]);
-  const trace: DrawnTrace | null = tracing && reached && { mode: tracing.mode, start: tracing.start, reached };
+  const trace = useMemo<DrawnTrace | null>(() => tracing && { mode: tracing.mode, start: tracing.start, reached: stepsUpTo(tracing.trace, tracing.at) }, [tracing]);
   const tall = Math.ceil(drawing.layout.height * 1.1) + 2 * STAGE_PAD;
   const height = wide ? `clamp(420px, ${tall}px, max(520px, calc(100dvh - 19rem)))` : `clamp(260px, ${tall}px, 60dvh)`;
 
@@ -99,21 +105,27 @@ export function SystemCanvas({ view, selected, filter, onFilter, tracing, onStep
           </div>
           {tracing && <Steps tracing={tracing} view={view} onStep={onStep} onDone={onDone} copy={copy} />}
         </div>
-        {panel &&
-          (wide ? (
-            <div className="relative shrink-0 border-l border-[var(--color-border-default)]" style={{ width: PANEL }}>
-              {/* Another part starts at its top. */}
-              <div key={selected} className="absolute inset-0 overflow-y-auto p-4">
-                {panel}
-              </div>
-            </div>
-          ) : (
-            <div className="border-t border-[var(--color-border-default)] p-4">{panel}</div>
-          ))}
+        {panel && (
+          <Panel wide={wide} part={selected}>
+            {panel}
+          </Panel>
+        )}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
         <MapKey drawing={drawing} copy={copy} />
         <MapZoom stage={stage} copy={copy} />
+      </div>
+    </div>
+  );
+}
+
+function Panel({ wide, part, children }: { wide: boolean; part: string | null; children: ReactNode }) {
+  if (!wide) return <div className="border-t border-[var(--color-border-default)] p-4">{children}</div>;
+  return (
+    <div className="relative shrink-0 border-l border-[var(--color-border-default)]" style={{ width: PANEL }}>
+      {/* Another part starts at its top. */}
+      <div key={part} className="absolute inset-0 overflow-y-auto p-4">
+        {children}
       </div>
     </div>
   );
