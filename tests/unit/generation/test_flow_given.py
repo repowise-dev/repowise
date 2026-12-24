@@ -203,3 +203,11 @@ def test_what_is_handed_over_never_takes_the_place_of_a_call():
     out = {n: sum(1 for _ in g.successors(n)) for n in g}
     steps, _ = trace_steps(_CallIndex(g, out), "app.py::run", lambda path: lines)
     assert [s.name for s in steps] == ["run", *(f"call{i}" for i in range(8))]
+
+
+def test_the_base_of_a_class_is_not_a_step_it_calls():
+    g = _client()
+    g.add_node("base.py::Base", node_type="symbol", name="Base", kind="class",
+               file_path="base.py", start_line=1, end_line=2)
+    g.add_edge("client.py::Client", "base.py::Base", edge_type="extends", confidence=0.9)
+    assert "Base" not in _steps(g, "client.py::Client")

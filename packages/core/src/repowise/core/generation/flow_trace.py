@@ -185,6 +185,12 @@ class _Walk:
     def _dispatches(self, node: str, callee: str) -> bool:
         return self.index.graph.edges[node, callee].get("edge_type") == "dispatches_to"
 
+    def _declares(self, node: str, callee: str) -> bool:
+        """An edge between declarations, which no code runs: an override, a base class."""
+        return self._dispatches(node, callee) or (
+            self.index.graph.edges[node, callee].get("edge_type") == "extends"
+        )
+
     def _body(self, node: str) -> str:
         attrs = self.index.attrs(node)
         if lines := self._lines(node):
@@ -229,7 +235,7 @@ class _Walk:
         # Every call that ends up in one method, by what the code names.
         calls: dict[str, list[tuple[CallSite, str]]] = {}
         for callee in self.index.successors(node):
-            if callee in self.kept or callee == node or self._dispatches(node, callee):
+            if callee in self.kept or callee == node or self._declares(node, callee):
                 continue
             site = self._site(node, callee)
             if site.context == "with" or is_plumbing(self.index.attrs(callee), callee):
