@@ -64,9 +64,10 @@ def shared_table_pass(state: MatchState) -> None:
 
     Only when exactly one service defines it (a migration or DDL creating or
     altering it), counted in the modelling service's own repo when that repo
-    creates it (:func:`own_schema_first`): two services that each migrate ``users`` are far more often
-    two apps with their own databases than one shared table, and two services
-    that only model a table say nothing about whose it is. Each modelling
+    creates it (:func:`own_schema_first`): two services that each migrate
+    ``users`` are far more often two apps with their own databases than one
+    shared table, and two services that only model a table say nothing about
+    whose it is. Each modelling
     service is linked once, from its first model to the owner's strongest
     declaration.
     """
