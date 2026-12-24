@@ -20,8 +20,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
+from repowise.core.entries.source import line_reader
+
 from ..architecture_mermaid import _clean
-from ..flow_entries import doc_sections, line_reader
+from ..flow_entries import doc_sections
 from ..flow_pages import FLOW_PAGE_TYPE, FlowPlan, FlowStep
 from ..models import GENERATION_LEVELS, compute_source_hash
 from ..page_sources import (

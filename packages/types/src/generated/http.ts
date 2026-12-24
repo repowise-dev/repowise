@@ -5383,6 +5383,77 @@ export interface RouteRun {
   window: ProductionWindow;
 }
 
+export interface RunViewEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: "calls" | "routes" | "publishes" | "delivers" | "writes" | "reads" | "uses";
+  protocol: string | null;
+  basis: "contract" | "config";
+  count: number;
+  level: "guess" | "unmeasured" | "proven" | null;
+  repos: string[];
+  evidence: RunViewEvidence[];
+  evidence_total: number;
+  evidence_more?: Record<string, number> | null;
+  root_file: boolean;
+}
+
+export interface RunViewEvidence {
+  repo: string | null;
+  file: string;
+  line: number | null;
+  says: string;
+}
+
+export interface RunViewNode {
+  id: string;
+  kind: "app" | "worker" | "job" | "client" | "gateway" | "topic" | "store" | "outside" | "unplaced";
+  name: string;
+  repo: string | null;
+  repos: string[];
+  service_id: string | null;
+  path: string | null;
+  basis: "deploy_file" | "runnable_code" | "contract" | "config";
+  detail: Record<string, unknown>;
+  libraries: string[];
+  evidence: RunViewEvidence[];
+  evidence_total: number;
+  evidence_more?: Record<string, number> | null;
+  root_file: boolean;
+  unread?: boolean | null;
+  unwritten?: boolean | null;
+}
+
+export interface RunViewNote {
+  repo: string | null;
+  code: string;
+  text: string;
+}
+
+export interface RunViewResponse {
+  available?: true;
+  version: number;
+  generated_at: string;
+  repos: string[];
+  services_first: RunViewServicesFirst;
+  nodes: RunViewNode[];
+  edges: RunViewEdge[];
+  notes: RunViewNote[];
+}
+
+export interface RunViewServicesFirst {
+  show: boolean;
+  why: string;
+  running: number;
+  connections: number;
+}
+
+export interface RunViewUnavailable {
+  available?: false;
+  reason: string;
+}
+
 /** One agent's savings, labelled from the identity registry. */
 export interface SavingsAgentRow {
   agent: string;
@@ -6615,6 +6686,7 @@ export interface WorkspaceContractLinkEntry {
 export interface WorkspaceContractSummary {
   total_contracts?: number;
   total_links?: number;
+  links_between_repos?: number;
   by_type?: Record<string, number>;
 }
 
@@ -7080,6 +7152,7 @@ export interface WorkspaceSystemMapEdge {
   strategy?: string | null;
   family?: string | null;
   ref_count?: number;
+  whole_services?: boolean;
 }
 
 export interface WorkspaceSystemNode {
