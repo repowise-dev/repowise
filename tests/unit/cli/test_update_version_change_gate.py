@@ -8,7 +8,7 @@ on that return itself, since the rescan does its own full parse.
 
 from __future__ import annotations
 
-from pathlib import Path
+import sqlite3
 
 import pytest
 
@@ -54,7 +54,9 @@ def test_current_versions_stay_up_to_date(tmp_path, monkeypatch: pytest.MonkeyPa
 
 def test_stale_analyzer_version_rescores_an_unchanged_checkout(tmp_path) -> None:
     repo, c2 = _indexed_repo(tmp_path)
-    save_state(repo, {**load_state(repo), "health_analyzer_version": HEALTH_ANALYZER_VERSION - 1})
+    save_state(
+        repo, {**load_state(repo), "health_analyzer_version": HEALTH_ANALYZER_VERSION - 1}
+    )
 
     out = _invoke_update(repo)
 
@@ -294,17 +296,22 @@ def test_a_config_only_update_rereads_the_versioned_tables(
         security_scanner_version=SECURITY_SCANNER_VERSION,
     )
     monkeypatch.setattr(upd_cmd, "parser_changed", lambda _p: False)
-    reread: list[Path] = []
 
-    async def _record(repo_path: Path) -> None:
-        reread.append(repo_path)
+    def stamps(age: bool = False) -> list[str]:
+        tables = ("http_routes_stamp", "statement_sites_stamp")
+        with sqlite3.connect(repo / ".repowise" / "wiki.db") as db:
+            if age:
+                for table in tables:
+                    db.execute(f"UPDATE {table} SET fingerprint = 'older'")
+            return [row[0] for t in tables for row in db.execute(f"SELECT fingerprint FROM {t}")]
 
-    monkeypatch.setattr(upd_cmd, "_reread_versioned_tables", _record)
+    current = stamps()
+    assert len(current) == 2
+    assert stamps(age=True) == ["older", "older"]
 
-    out = _invoke_update(repo)
+    assert UP_TO_DATE not in _invoke_update(repo)
 
-    assert UP_TO_DATE not in out
-    assert reread == [repo]
+    assert stamps() == current
 
 
 def _config_edit_run(**flags):

@@ -39,6 +39,14 @@ SELECT a FROM t1, t2 WHERE t1.a = t2.a
 SELECT id FROM (SELECT 1) x
 SELECT id FROM users FOR UPDATE
 select id from users where active
+SELECT id FROM users WHERE active ORDER BY id
+DELETE FROM users WHERE banned AND NOT kept
+SELECT id FROM users WHERE is_valid(token)
+SELECT NAME FROM CUSTOMERS C
+UPDATE carts c JOIN users u ON u.id = c.user_id SET c.n = 1
+UPDATE carts WITH (ROWLOCK) SET n = 1
+UPDATE carts, users u SET carts.n = u.n
+update carts set (a, b) = (1, 2)
 SELECT /* c */ id FROM users -- tail
 (SELECT a FROM b) UNION (SELECT c FROM d)
 insert into users (a, b) values (1, 2)
@@ -72,6 +80,12 @@ DELETE FROM THE LIST
 Delete from cart
 Delete an API by ID
 UPDATE failed
+Update failed: could not set x=1
+Update settings, set values = defaults
+Update user {id} and set role=admin
+update cache: set failed, ttl=%d
+Select a file (*.csv) from disk
+Select items (max 5) from list
 delete from users: %w
 insert into users: %v
 delete rows from table where id = %s

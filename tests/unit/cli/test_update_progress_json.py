@@ -299,7 +299,9 @@ class TestRunUpdateSequence:
                     {"last_sync_commit": "deadbeef", "docs_mode": "none", **CURRENT_GIT_HISTORY},
                     f,
                 )
-            result = runner.invoke(cli, ["update", td, "--since", "deadbeef", "--progress", "json"])
+            result = runner.invoke(
+                cli, ["update", td, "--since", "deadbeef", "--progress", "json"]
+            )
 
         assert result.exit_code == 0, result.output
         assert [e["event"] for e in _events(result)] == ["start", "stage", "done"]
@@ -360,4 +362,9 @@ class TestRunUpdateSequence:
         assert events[-1]["outcome"] == "noop"
         assert "Already up to date" in result.stderr
         # No save_state (nothing to backfill) and no outcome record on this path.
-        assert calls == ["stamp_head_commit", "finish_outcome", "consume_update_pending"]
+        assert calls == [
+            "stamp_head_commit",
+            "reread_versioned_tables",
+            "finish_outcome",
+            "consume_update_pending",
+        ]
