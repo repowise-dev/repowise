@@ -47,8 +47,8 @@ from .graph import (
     _edge_row,
     _prune_vanished_symbol_nodes,
     _stamp_betweenness_commit,
-    _stored_edges_parser_fingerprint,
     apply_stored_complexity,
+    graph_outdated,
     has_graph_edges,
     persist_graph_nodes,
     persist_incremental_edges,
@@ -59,6 +59,8 @@ from .graph import (
     prune_absent_synthetic_nodes,
     restore_stored_complexity,
     stamp_edges_parser_fingerprint,
+    stored_graph_fingerprint,
+    stored_graph_outdated,
     stored_symbol_complexity,
 )
 from .health import (

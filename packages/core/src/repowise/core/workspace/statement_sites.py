@@ -2893,11 +2893,14 @@ def _java_text_matters(path: str, text: str, inputs: Mapping[str, Any]) -> bool:
     )
 
 
-def sites_fingerprint(repo_path: Path) -> str:
-    """What the stored rows were read with: this module's version and the repo's excludes."""
+def sites_fingerprint(repo_path: Path, graph: str | None = None) -> str:
+    """What the stored rows were read with: this module's version, the repo's excludes and
+    the code that built the *graph* whose calls and functions they name."""
     from .repo_contracts import _repo_exclude_patterns
 
-    raw = json.dumps([STATEMENT_SITES_VERSION, _repo_exclude_patterns(repo_path)]).encode()
+    raw = json.dumps(
+        [STATEMENT_SITES_VERSION, _repo_exclude_patterns(repo_path), graph]
+    ).encode()
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
@@ -3002,10 +3005,11 @@ async def read_statement_sites(
     repo_path: Path,
     inputs: dict[str, list[str]] | None = None,
     held: Mapping[str, bytes | None] | None = None,
+    run_origins: Mapping[str, str] | None = None,
 ) -> list[StatementSite]:
     """Every statement site of the checkout at *repo_path*, functions from the stored symbols.
 
-    *held* is :func:`refresh_statement_sites`'s.
+    *held* is :func:`refresh_statement_sites`'s, *run_origins* its *origins*.
     """
     import asyncio
 
@@ -3016,6 +3020,8 @@ async def read_statement_sites(
 
     texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve(), held)
     origins = await load_origins(session, repo_id, texts)
+    if run_origins is not None:
+        origins = {path: run_origins.get(path) or known for path, known in origins.items()}
     # A Java build file is ``build`` code; its dependencies still say which
     # libraries write SQL (:mod:`.java_queries`).
     texts = {
@@ -3079,6 +3085,8 @@ async def refresh_statement_sites(
     *,
     changed_paths: Iterable[str] | None = None,
     held: Mapping[str, bytes | None] | None = None,
+    graph: str | None = None,
+    origins: Mapping[str, str] | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s statement sites into ``statement_sites``; returns the rows written.
 
@@ -3091,18 +3099,23 @@ async def refresh_statement_sites(
     A failed read keeps the stored rows and clears the stamp so the next
     update reads again. The write is one savepoint. *held* is every file an
     index just walked with its bytes, where it has them
-    (:mod:`repowise.core.pipeline.held_files`); None walks the repo.
+    (:mod:`repowise.core.pipeline.held_files`); None walks the repo. *graph* is
+    ``refresh_route_table``'s. *origins* is the ``code_origin`` by path of a run that
+    has yet to store it.
     """
     from repowise.core.persistence.crud.statement_sites import (
         replace_statement_sites,
         stamp_sites_fingerprint,
         stored_sites_stamp,
     )
+    from repowise.core.pipeline.persist.graph import graph_code_in_store
 
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
-    fingerprint = sites_fingerprint(repo_path)
+    fingerprint = sites_fingerprint(
+        repo_path, graph or await graph_code_in_store(session, repo_id, repo_path)
+    )
     if changed_paths is not None:
         stored, used = await stored_sites_stamp(session, repo_id)
         if stored == fingerprint:
@@ -3113,7 +3126,7 @@ async def refresh_statement_sites(
                 return None
     inputs: dict[str, list[str]] = {}
     try:
-        sites = await read_statement_sites(session, repo_id, repo_path, inputs, held)
+        sites = await read_statement_sites(session, repo_id, repo_path, inputs, held, origins)
     except Exception as exc:
         _log.warning("statement sites not refreshed: %r", exc)
         async with session.begin_nested():

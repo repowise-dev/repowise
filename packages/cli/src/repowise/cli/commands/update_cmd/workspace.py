@@ -125,6 +125,11 @@ def _workspace_update(
     up_to_date = scan.up_to_date_count - len(failed)
     if up_to_date and not verbose:
         console.print(f"  [dim]{up_to_date} repo(s) up to date[/dim]")
+    if scan.outdated_graphs:
+        console.print(
+            f"  [yellow]Another Repowise version built the graph of {scan.outdated_graphs} "
+            "repo(s): each is rebuilt once, so this update takes longer.[/yellow]"
+        )
     console.print()
 
     if scan.stale_count == 0:
@@ -234,6 +239,8 @@ class _WorkspaceScan:
     #: Stale, indexed repos whose effective mode is docs. Everything else stale,
     #: never-indexed repos included, takes the fast index-only path.
     docs_aliases: set[str] = field(default_factory=set)
+    #: Stale, indexed repos whose graph another version built.
+    outdated_graphs: int = 0
 
 
 @dataclass
@@ -256,6 +263,8 @@ def _scan_workspace(
     verbose: bool,
 ) -> _WorkspaceScan:
     """Print each repo's staleness and sort the stale ones into docs and index-only."""
+    from repowise.core.pipeline.persist import graph_outdated
+
     scan = _WorkspaceScan()
     for entry in ws_config.repos:
         if repo_alias and entry.alias != repo_alias:
@@ -264,6 +273,7 @@ def _scan_workspace(
         repo = _repo_staleness(abs_path, entry.last_commit_at_index, include_working_tree)
         if repo.is_stale:
             scan.stale_count += 1
+            scan.outdated_graphs += repo.indexed and graph_outdated(abs_path)
             if repo.indexed and _wants_docs_update(repo.state, index_only, docs_flag):
                 scan.docs_aliases.add(entry.alias)
         # Up-to-date repos collapse into one count line unless -v lists them.

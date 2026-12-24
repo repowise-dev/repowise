@@ -148,6 +148,7 @@ async def _read(
     *,
     reuse: bool,
 ) -> HeldRoutes:
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
     from repowise.core.workspace.repo_routes import (
         HeldRoutes,
         _reads_for_contracts,
@@ -164,7 +165,7 @@ async def _read(
     )
     reads = _reads_for_contracts(repo_path, reuse=reuse)
     # Taken first, so a config edited during the read is caught when the rows are stored.
-    fingerprint = routes_fingerprint(repo_path, services)
+    fingerprint = routes_fingerprint(repo_path, services, graph_fingerprint())
     routes = await read_routes(repo_path, index, held, services, reads)
     return HeldRoutes(
         tuple(routes),
@@ -247,7 +248,9 @@ async def hold_routes_of_update(
 async def _stored_if_unmoved(
     repo_path: Path, services: RepoServices, changed_paths: list[str]
 ) -> HeldRoutes | None:
-    """The stored routes, when no changed path can move one; None to read them."""
+    """The stored routes, when no changed path can move one and this build's code built the
+    graph they were read against; None to read them."""
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.crud.http_routes import list_http_routes
@@ -267,7 +270,7 @@ async def _stored_if_unmoved(
             repo = await get_repository_by_path(session, str(repo_path))
             if repo is None:
                 return None
-            fingerprint = routes_fingerprint(repo_path, services)
+            fingerprint = routes_fingerprint(repo_path, services, graph_fingerprint())
             if not await update_skips(session, repo.id, fingerprint, changed_paths):
                 return None
             routes = await list_http_routes(session, repo.id)
