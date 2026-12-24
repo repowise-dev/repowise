@@ -92,6 +92,7 @@ from .orm_queries import _string, read_orm_sites
 from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
 from .prisma_queries import SUFFIXES as _PRISMA_SUFFIXES
 from .prisma_queries import read_prisma_sites
+from .sql_text import reads_as_sql
 from .sqlalchemy_models import DECLARES_RE, declared_tables
 from .typeorm_queries import ENTITY_RE as _TYPEORM_ENTITY_RE
 from .typeorm_queries import PREFILTER_RE as _TYPEORM_PREFILTER_RE
@@ -100,7 +101,7 @@ from .typeorm_queries import read_typeorm_sites
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 14
+STATEMENT_SITES_VERSION = 15
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -1537,6 +1538,18 @@ def _partial(mod: _Module, node: ast.Constant) -> bool:
     return isinstance(mod.parents.get(node), ast.BinOp)
 
 
+def _joined_text(mod: _Module, node: ast.Constant) -> str:
+    """The text of the ``+`` chain *node* opens, with a hole for each part that is no literal."""
+    text, at = node.value, node
+    while isinstance(up := mod.parents.get(at), ast.BinOp) and up.left is at:
+        if isinstance(up.op, ast.Add):
+            part = up.right
+            literal = isinstance(part, ast.Constant) and isinstance(part.value, str)
+            text += part.value if literal else _HOLE
+        at = up
+    return text
+
+
 _HOLE = "repowise_hole"
 
 
@@ -1638,10 +1651,11 @@ def _floor(filters: frozenset[str] | None, whole: bool = False) -> Columns | Non
 
 
 def _sql_site(
-    path: str, text: str, line: int, *, partial: bool, whole: bool = False
+    path: str, text: str, line: int, *, partial: bool, whole: bool = False, joined: str = ""
 ) -> StatementSite | None:
-    """A literal SQL statement as a site; part of a text says nothing of what it lacks."""
-    shape = statement_shape(text)
+    """A literal SQL statement as a site; part of a text says nothing of what it lacks.
+    *joined*: the longer text it opens, which tells SQL from a sentence."""
+    shape = statement_shape(text) if reads_as_sql(joined or text) else None
     if shape is None or shape.channel != "sql":
         return None
     # Ceiling: a literal may grow later (``sql += " WHERE ..."``, ``.format``), so
@@ -1724,7 +1738,7 @@ def _text_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | None
             return None
         return _sql_site(
             mod.path, node.value, node.lineno, partial=_partial(mod, node),
-            whole=_whole_statement(repo, mod, node),
+            whole=_whole_statement(repo, mod, node), joined=_joined_text(mod, node),
         )  # fmt: skip
     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
         # A module constant holding SQL: the function that reads it issues it.

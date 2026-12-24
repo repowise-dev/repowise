@@ -1,0 +1,181 @@
+"""Whether a string in the code is a SQL statement or a sentence that opens like one.
+
+``UPDATE``, ``DELETE``, ``SELECT`` and ``INSERT`` are English verbs, so an API
+description ("Update an existing API"), a button ("Select an item from the
+menu") or a log line opens the way a statement does. :func:`reads_as_sql` asks
+for what the grammar puts after the verb: ``UPDATE t`` its ``SET c =``, a table
+a clause or the end, a select list items a sentence does not form. The words it
+knows are SQL's own; no list of English words decides.
+
+A text cut short is still a statement: code glues SQL from several strings, so
+the end of the text, and a value only known at run time, stand for any clause.
+A verb in title case ("Delete from cart") is how a label is written and hardly
+ever how SQL is, so there the text must also show a mark of SQL.
+
+Ceiling: a sentence with SQL's exact form ("select item from menu") reads as SQL.
+"""
+
+from __future__ import annotations
+
+import re
+
+#: A value the code puts into the text: this package's hole, ``${x}``, ``{x}``,
+#: ``#{x}``, ``%s``, ``%[1]s``, ``$1``, ``$name``, ``:name``, ``@name``, ``?``.
+_VALUE = r"(?:repowise_hole|[$#]?\{[^{}]*\}?|%\(?\w+\)?s?|%\[\d+\]\w|[$:@]\w+|\?)"
+_WORD = r'(?:""[^"]+""|"[^"]+"|%\[\d+\]\w|`[^`]+`|\[[^\]]+\]|[^\s(),;."`\[\]]+)'
+_TABLE = rf"(?:{_WORD}(?:\.{_WORD})*)"
+_COMMENTS_RE = re.compile(r"--[^\n]*(?:\n|$)|/\*.*?\*/", re.DOTALL)
+_VERB_RE = re.compile(r"[\s(]*(SELECT|INSERT|UPDATE|DELETE)\b\s*", re.IGNORECASE)
+
+#: What may follow a table in a FROM list. A keyword English uses too (``for``,
+#: ``with``, ``order``) counts only with the word SQL puts after it.
+_CLAUSE = (
+    r"(?:[;)]|\Z|" + _VALUE + r"|WHERE\b|PREWHERE\b|HAVING\b|LIMIT\b|OFFSET\b|FETCH\s+(?:FIRST|NEXT)\b"
+    r"|UNION\b|INTERSECT\b|EXCEPT\b|MINUS\b|RETURNING\b|OUTPUT\b|FINAL\b|QUALIFY\b|WINDOW\s"
+    r"|(?:GROUP|ORDER|CLUSTER|DISTRIBUTE|SORT|CONNECT|PARTITION)\s+BY\b|PARTITION\s*\("
+    r"|(?:(?:NATURAL|INNER|LEFT|RIGHT|FULL|CROSS|OUTER|SEMI|ANTI|ANY|ALL|ASOF|GLOBAL)\s+)*(?:JOIN|APPLY)\b"
+    r"|STRAIGHT_JOIN\b|LATERAL\b|ARRAY\s+JOIN\b|USING\s+" + _TABLE + r"|WITH\s*\(|\(?NOLOCK\)?"
+    r"|FOR\s+(?:UPDATE|SHARE|KEY|NO\s+KEY|SYSTEM_TIME|JSON|XML|BROWSE)\b"
+    r"|(?:USE|FORCE|IGNORE)\s+(?:INDEX|KEY)\b|INDEXED\s+BY\b|START\s+WITH\b|OPTION\s*\("
+    r"|(?:TABLE)?SAMPLE\b|(?:UN)?PIVOT\b|SETTINGS\b|FORMAT\s+\w+\s*;?\s*\Z|LOCK\s+IN\b|INTO\s)"
+)  # fmt: skip
+_CLAUSE_RE = re.compile(_CLAUSE, re.IGNORECASE)
+_FROM_RE = re.compile(r"\bFROM\b\s*", re.IGNORECASE)
+_SOURCE_RE = re.compile(
+    rf"(?:ONLY\s+)?({_TABLE})(\()?\s*(?:(AS\s+)?(?!{_CLAUSE})({_WORD}))?\s*", re.IGNORECASE
+)
+_WHERE_RE = re.compile(r"\bWHERE\b\s*", re.IGNORECASE)
+#: All of a ``WHERE``: nothing yet, or one boolean column.
+_FLAG_RE = re.compile(rf"\Z|(?:NOT\s+)?{_TABLE}\s*(?:\Z|[;)])", re.IGNORECASE)
+_COMPARISON_RE = re.compile(
+    rf"[=<>!~]|{_VALUE}|\b(?:LIKE|ILIKE|BETWEEN|EXISTS|MATCH|REGEXP|RLIKE)\b"
+    r"|\bIN\s*(?:\(|\Z)|\bIS\s+(?:NOT\s+)?(?:NULL|TRUE|FALSE|DISTINCT)\b",
+    re.IGNORECASE,
+)
+_SET_RE = re.compile(rf"\bSET\b\s*(?:\Z|{_VALUE}|[^=]{{0,200}}=)", re.IGNORECASE)
+_INTO_RE = re.compile(
+    rf"(?:(?:LOW_PRIORITY|DELAYED|HIGH_PRIORITY|IGNORE|OR\s+\w+)\s+)*(?:INTO|OVERWRITE)\s+(?:TABLE\s+)?"
+    rf"{_TABLE}\s*(?:AS\s+\w+\s*)?(?P<then>\(|\Z|{_VALUE}|;|(?:VALUES?|SELECT|DEFAULT\s+VALUES|SET|WITH|OUTPUT"
+    r"|OVERRIDING|EXEC(?:UTE)?|PARTITION|FORMAT|SETTINGS|ON\s+(?:CONFLICT|DUPLICATE))\b)",
+    re.IGNORECASE,
+)  # fmt: skip
+#: A select item no statement writes: bare words in a row, with no ``AS``.
+_SENTENCE_RE = re.compile(r"[A-Za-z']+(?:\s+[A-Za-z']+)+")
+_ITEM_WORDS_RE = re.compile(
+    r"\b(?:AS|CASE|NOT|IS|NULL|OVER|INTERVAL|INTO|DIV|MOD|COLLATE)\b", re.IGNORECASE
+)
+_QUANTIFIER_RE = re.compile(
+    r"\s*(?:(?:DISTINCT|ALL|TOP\s*\(?\s*\S+?\s*\)?|SQL_\w+|STRAIGHT_JOIN)\s+)+", re.IGNORECASE
+)
+
+
+def opens_statement(text: str) -> bool:
+    """Whether *text* opens with one of the verbs :func:`reads_as_sql` judges."""
+    return _VERB_RE.match(_COMMENTS_RE.sub(" ", text)) is not None
+
+
+def reads_as_sql(text: str) -> bool:
+    """Whether *text*, which opens with a statement verb, has that statement's form."""
+    text = _COMMENTS_RE.sub(" ", text)
+    verb = _VERB_RE.match(text)
+    if verb is None:
+        return False
+    word, rest = verb.group(1), text[verb.end() :]
+    label = not (word.isupper() or word.islower())
+    return _FORMS[word.upper()](rest, word.isupper(), label)
+
+
+def _update(rest: str, loud: bool, label: bool) -> bool:
+    assigns = _SET_RE.search(rest)
+    if assigns is not None:
+        return not label or "=" in assigns.group()
+    # Cut before its SET: glued to what follows, which a title never is.
+    return loud and re.fullmatch(rf"{_TABLE}(?:\s+|\s*{_VALUE}[\s\S]*)", rest) is not None
+
+
+def _insert(rest: str, loud: bool, label: bool) -> bool:
+    into = _INTO_RE.match(rest)
+    if into is None:
+        return False
+    if into.group("then") != "(":
+        return not label or into.group("then") not in ("", ";")
+    after = rest[into.end() :].partition(")")[2].strip()
+    return not label or bool(after)
+
+
+def _delete(rest: str, loud: bool, label: bool) -> bool:
+    source = _FROM_RE.search(rest)
+    return source is not None and _source(rest, source, loud, label)
+
+
+def _select(rest: str, loud: bool, label: bool) -> bool:
+    source = _own_from(rest)
+    if source is None:
+        return not label  # a call (``SELECT now()``), or a text cut before its FROM
+    items = rest[: source.start()]
+    if not loud and any(_is_sentence(item) for item in _items(items)):
+        return False
+    return _source(rest, source, loud, label and not re.search(r"[*,.(=]", items))
+
+
+def _source(whole: str, source: re.Match[str], loud: bool, label: bool) -> bool:
+    """Whether what follows the ``FROM`` at *source* is a table list and then a clause.
+
+    *label*: nothing before it is a mark of SQL, so a clause must be one."""
+    after = whole[source.end() :]
+    if after.startswith("(") or not after.strip():
+        return not label
+    while True:
+        table = _SOURCE_RE.match(after)
+        if table is None:
+            return False
+        after, name = after[table.end() :], table.group(4)
+        if table.group(2):
+            return not label  # a function's rows
+        if not after.startswith(","):
+            break
+        after = after[1:].lstrip()
+    clause = _CLAUSE_RE.match(after)
+    if clause is None:
+        return False
+    if where := _WHERE_RE.search(after):
+        condition = after[where.end() :]
+        return bool(_FLAG_RE.match(condition) or _COMPARISON_RE.search(condition))
+    ends = clause.group() in ("", ";", ")")
+    if ends and name and not table.group(3) and not _uses_alias(whole, name):
+        # "from the list": an alias nothing uses is a second word, unless only the
+        # keywords are upper case (``FROM users u``, its WHERE in the next string).
+        return loud and source.group().strip().isupper() and not name.isupper()
+    return not (ends and label)
+
+
+def _uses_alias(text: str, name: str) -> bool:
+    """Whether *name* is read elsewhere: ``u.id``, ``COUNT(u)``, or ``u`` as a select item."""
+    at = re.escape(name)
+    return (
+        re.search(rf"\b{at}\s*\.|(?:\A|[(,])\s*{at}\s*(?:[),]|\bFROM\b)", text, re.IGNORECASE)
+        is not None
+    )
+
+
+def _is_sentence(item: str) -> bool:
+    return bool(_SENTENCE_RE.fullmatch(item)) and _ITEM_WORDS_RE.search(item) is None
+
+
+def _items(items: str) -> list[str]:
+    quantifier = _QUANTIFIER_RE.match(items)
+    return [i.strip() for i in items[quantifier.end() if quantifier else 0 :].split(",")]
+
+
+def _own_from(text: str) -> re.Match[str] | None:
+    """The ``FROM`` outside every parenthesis."""
+    depth = at = 0
+    for match in _FROM_RE.finditer(text):
+        depth += text.count("(", at, match.start()) - text.count(")", at, match.start())
+        at = match.start()
+        if depth == 0:
+            return match
+    return None
+
+
+_FORMS = {"UPDATE": _update, "INSERT": _insert, "DELETE": _delete, "SELECT": _select}

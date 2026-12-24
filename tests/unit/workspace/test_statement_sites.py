@@ -845,3 +845,26 @@ def test_a_shared_import_name_another_package_star_imports_stays_unresolved() ->
         "api/job.py": "from queries import SQL\n\n\ndef run(conn):\n    return conn.execute(SQL)\n",
     }
     assert not [s for s in read_python_sites(texts) if s.file_path == "api/job.py"]
+
+
+def test_a_label_is_no_statement_and_glued_sql_still_is() -> None:
+    source = """
+def label(router, name):
+    router.put(summary="Update an existing API")
+    log("update user " + name)
+    show("Select an item from the menu")
+
+
+def store(conn, order):
+    conn.execute("select u.id from users u " + "where u.name = %s")
+    conn.execute("select id from carts c " + "where c.total > 0")
+    conn.execute("SELECT id FROM items i " + order)
+    conn.execute("delete from roles " + order)
+"""
+    sites = read_python_sites({"app/api.py": source})
+    assert sorted((s.verb, s.name) for s in sites) == [
+        ("delete", "roles"),
+        ("select", "carts"),
+        ("select", "items"),
+        ("select", "users"),
+    ]
