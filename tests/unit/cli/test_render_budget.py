@@ -775,6 +775,44 @@ def test_partial_batches_retain_stamp_and_previously_committed_pages(
         })
 
     monkeypatch.setattr(_rb, "_record_plan", _recording_plan)
+    _l8_log = []
+    from repowise.core.generation import onboarding as _ob
+    from repowise.core.generation.onboarding.subkinds import how_it_works as _hiw
+    from repowise.core.generation.page_generator import levels as _lv
+    from repowise.core.generation.page_generator import pertype as _pt
+
+    def _wrap_build(signals):
+        out = _hiw._build(signals)
+        _l8_log.append({
+            "where": "build", "ctx": out is not None,
+            "flows": len(out.flows) if out else None,
+            "kg_tour": len(out.kg_tour_steps) if out else None,
+            "journeys": len(signals.journeys),
+            "kg_tour_sig": len(signals.kg_tour_steps or ()),
+        })
+        return out
+
+    for _spec in _ob.iter_specs():
+        if _spec.slot == "how_it_works":
+            object.__setattr__(_spec, "build_context", _wrap_build)
+    _orig_page = _pt.PerTypeGenerationMixin._onboarding_page
+
+    async def _wrap_page(self, spec, signals, ctx):
+        res = await _orig_page(self, spec, signals, ctx)
+        _l8_log.append({"where": "page", "slot": spec.slot, "ctx_none": ctx is None,
+                        "page": None if res is None else getattr(res, "page_id", "?")})
+        return res
+
+    monkeypatch.setattr(_pt.PerTypeGenerationMixin, "_onboarding_page", _wrap_page)
+    _orig_l8 = _lv.build_level8_coros
+
+    async def _wrap_l8(run):
+        coros = await _orig_l8(run)
+        _l8_log.append({"where": "l8", "n": len(coros),
+                        "only": sorted(run.only_page_ids or [])})
+        return coros
+
+    monkeypatch.setattr(_lv, "build_level8_coros", _wrap_l8)
     seen = set()
     for _ in range(12):
         try:
@@ -794,6 +832,12 @@ def test_partial_batches_retain_stamp_and_previously_committed_pages(
         seen = current
         state = load_state(repo)
         print(f"DEBUG renderer_changed={renderer_changed} iter={_} pending={state.get('pending_render_pages')} rows={sorted(current)}")
+        for _item in _l8_log:
+            print("DEBUG l8log", _json.dumps(_item, sort_keys=True))
+        for _line in result.output.splitlines():
+            if any(w in _line.lower() for w in ("degrad", "error", "fail", "traceback")):
+                print("DEBUG out", _line[:300])
+        _l8_log.clear()
         if not state.get("pending_render_pages"):
             break
         assert state["renderer_fingerprint"] == (
