@@ -31,6 +31,7 @@ from ..strings import (
     js_local_value,
     literal_span,
     match_paren,
+    resolve_string,
     select_argument,
     split_top_level,
     string_constants,
@@ -74,6 +75,8 @@ _FETCH_RE = re.compile(
     r"""fetch\s*\(\s*['"`]([^'"`]+)['"`]""",
 )
 _JOINED_RE = re.compile(r"\s*\+")
+# A call whose first literal is joined to something, a comment between them or not.
+_JOINED_CALL_RE = re.compile(r"""\(\s*['"`][^'"`\n]+['"`]\s*(?:\+|/[/*])""")
 _HTTP_RESOURCE_RE = re.compile(r"\bhttpResource\s*(?:<[^()\n]*>)?\s*\(")
 _URL_PROP_RE = re.compile(r"""(?<![\w$.])url\s*(?::\s*|(?=[,}\n]|$))""")
 _METHOD_PROP_RE = re.compile(r"""\bmethod\s*:\s*['"`]([A-Za-z]+)['"`]""")
@@ -255,16 +258,27 @@ def _enclosing_paren(content: str, before: int) -> int:
 
 
 def _url_argument(content: str, m: re.Match[str]) -> str:
-    """The URL whose first literal *m* captured, with what is joined to it (``"/orders/" + id``).
-
-    A literal that reaches the query already holds the whole path.
+    """The URL whose first literal *m* captured, one joined from parts as the template it
+    equals (``"/orders/" + id`` is `` `/orders/${id}` ``), ``""`` when a part is not settled.
     """
     literal = literal_span(content, m, 1)
-    end = m.start(1) - 1 + len(literal)
-    if _JOINED_RE.match(content, end) is None or "?" in _LEAD_HOLE_RE.sub("", literal):
+    if _JOINED_RE.match(content, m.start(1) - 1 + len(literal)) is None:
         return literal
-    args = call_arguments(content, content.index("(", m.start()))
-    return args[0] if args else literal
+    args = call_arguments(content, content.index("(", m.start())) or [""]
+    parts = split_top_level(args[0], "+")
+    text: str | None = None
+    for end in range(1, len(parts) + 1):
+        text = resolve_string("+".join(parts[:end]), JS_SYNTAX)
+        if text is None or "?" in _outside_holes(text):
+            break  # not settled, or the path is complete
+    return f"`{text}`" if text else ""
+
+
+def _outside_holes(text: str) -> str:
+    """Template *text* without its ``${...}``, braces nested in them included."""
+    while (shorter := re.sub(r"\$?\{[^{}]*\}", "", text)) != text:
+        text = shorter
+    return text
 
 
 def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
@@ -843,7 +857,9 @@ class JsClientsDialect:
             if m.method == "":
                 ctx.note_unresolved(m.offset)
         fetches = [m for m in fetches if m.method != ""]
-        wrapped = [m for m in wrapper_calls(content, clients) if m.offset not in thin.answered]
+        # The parts of a joined URL are read with the comments between them blanked.
+        source = ctx.uncommented if _JOINED_CALL_RE.search(content) else content
+        wrapped = [m for m in wrapper_calls(source, clients) if m.offset not in thin.answered]
         matches = factory_bases(
             ctx,
             with_bases(

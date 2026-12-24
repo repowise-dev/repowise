@@ -895,6 +895,17 @@ def test_jquery_calls(tmp_path: Path, source: str, found: list[str]) -> None:
         ("fetch('/orders/' + pick(id));", []),
         ("fetch('/orders/' + (all ? 'all' : id));", []),
         ("fetch('/orders').then(r => r.status + 1);", ["GET::/orders"]),
+        ("const S = '/lines';\nfetch('/orders/' + id + S);", ["GET::/orders/{param}/lines"]),
+        ("const V = 'v2';\napiFetch('/api/' + V + '/orders');", ["GET::/api/v2/orders"]),
+        ("fetch('/orders/' + id + '?q=' + text(q));", ["GET::/orders/{param}"]),
+        ("fetch('/orders' + '?' + new URLSearchParams(p));", ["GET::/orders"]),
+        ("fetch(`/orders/${f({ a: 1 })?.id}` + '/lines');", ["GET::/orders/{param}/lines"]),
+        ("apiFetch('/orders/' /* one */ + id // the order\n);", ["GET::/orders/{param}"]),
+        (
+            "apiFetch('/orders/' + id, {\n  // don't cache (yet\n  method: 'DELETE' });",
+            ["DELETE::/orders/{param}"],
+        ),
+        ("fetch('/orders/' + id", []),
     ],
 )
 def test_a_url_joined_from_parts_is_read_whole(
@@ -903,6 +914,15 @@ def test_a_url_joined_from_parts_is_read_whole(
     (tmp_path / "a.js").write_text(source, encoding="utf-8")
     calls = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
     assert calls == [f"http::{f}" for f in found]
+
+
+def test_an_imported_part_of_a_joined_url_is_read(tmp_path: Path) -> None:
+    (tmp_path / "paths.ts").write_text("export const LINES = '/lines';\n", encoding="utf-8")
+    (tmp_path / "a.ts").write_text(
+        "import { LINES } from './paths';\nfetch('/orders/' + id + LINES);\n", encoding="utf-8"
+    )
+    calls = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert calls == ["http::GET::/orders/{param}/lines"]
 
 
 @pytest.mark.parametrize(
