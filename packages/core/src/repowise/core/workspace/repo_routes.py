@@ -69,6 +69,19 @@ class Route:
         return (self.method, self.path, self.file_path, self.line)
 
 
+@dataclass(frozen=True)
+class HeldRoutes:
+    """The routes of one index run, read before they are stored."""
+
+    routes: tuple[Route, ...]
+    #: :func:`routes_fingerprint` of the read.
+    fingerprint: str
+    #: What the read leaves for the repo's contracts, saved with the rows.
+    reads: RouteReads | None = None
+    #: False when an update found nothing that can move a route, and these are the stored rows.
+    fresh: bool = True
+
+
 def routes_from_contracts(contracts: Iterable[Contract]) -> list[Route]:
     """The route rows of *contracts*' HTTP providers, with the handler each is bound to.
 
@@ -196,6 +209,69 @@ def _reads_for_contracts(repo_path: Path, *, reuse: bool) -> RouteReads | None:
     )
 
 
+async def update_skips(
+    session: Any, repo_id: str, fingerprint: str, changed_paths: Iterable[str]
+) -> bool:
+    """Whether the stored rows stand after an update of *changed_paths*."""
+    from repowise.core.persistence.crud.http_routes import stored_routes_fingerprint
+
+    stored = await stored_routes_fingerprint(session, repo_id)
+    return stored == fingerprint and not routes_relevant(changed_paths)
+
+
+async def _handlers_stored(session: Any, repo_id: str, routes: Iterable[Route]) -> bool:
+    """Whether every handler *routes* name has its symbol row."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import WikiSymbol
+
+    wanted = sorted({r.handler_symbol_id for r in routes if r.handler_symbol_id})
+    for i in range(0, len(wanted), 400):
+        batch = wanted[i : i + 400]
+        found = await session.scalars(
+            select(WikiSymbol.symbol_id).where(
+                WikiSymbol.repository_id == repo_id, WikiSymbol.symbol_id.in_(batch)
+            )
+        )
+        if set(batch) - set(found):
+            return False
+    return True
+
+
+async def _stored_services(session: Any, repo_id: str) -> RepoServices:
+    """The stored index's services; its routes' own for one written before units were stored."""
+    from repowise.core.persistence.crud.http_routes import list_http_routes
+
+    services = await load_repo_services(session, repo_id)
+    if services is None:
+        stored_routes = await list_http_routes(session, repo_id)
+        services = RepoServices.from_paths({r.service for r in stored_routes if r.service})
+    return services
+
+
+async def _read_stored_index(
+    session: Any,
+    repo_id: str,
+    repo_path: Path,
+    services: RepoServices,
+    fingerprint: str,
+    changed_paths: Iterable[str] | None,
+    held: Mapping[str, bytes | None] | None,
+) -> HeldRoutes | None:
+    """Read the routes against the stored index; None when the update can skip it."""
+    from .repo_index import RepoIndex
+
+    if changed_paths is not None and await update_skips(
+        session, repo_id, fingerprint, changed_paths
+    ):
+        return None
+    index = RepoIndex(repo_path.name, repo_path.resolve(), session, None, repo_id=repo_id)
+    await index._load(repo_id)
+    reads = _reads_for_contracts(repo_path, reuse=changed_paths is not None)
+    routes = await read_routes(repo_path, index, held, services, reads)
+    return HeldRoutes(tuple(routes), fingerprint, reads)
+
+
 async def refresh_route_table(
     session: Any,
     repo_id: str,
@@ -203,6 +279,7 @@ async def refresh_route_table(
     *,
     changed_paths: Iterable[str] | None = None,
     held: Mapping[str, bytes | None] | None = None,
+    read: HeldRoutes | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s routes into ``http_routes``; returns the rows written.
 
@@ -213,36 +290,33 @@ async def refresh_route_table(
     failed read is logged, keeps the stored rows and clears the stamp so the
     next update reads again (None too). The write is one savepoint: a database
     error leaves the rows as they were and is the caller's. *held* is
-    :func:`read_routes`'s.
+    :func:`read_routes`'s. *read* is what this run already read, from the files and
+    symbols it stores: its rows are written with no second read, unless the services
+    or excludes they were read with, or a handler they name, are not the stored ones.
     """
     from repowise.core.persistence.crud.http_routes import (
-        list_http_routes,
         replace_http_routes,
         stamp_routes_fingerprint,
-        stored_routes_fingerprint,
     )
-
-    from .repo_index import RepoIndex
 
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
     try:
-        services = await load_repo_services(session, repo_id)
-        if services is None:
-            stored_routes = await list_http_routes(session, repo_id)
-            services = RepoServices.from_paths({r.service for r in stored_routes if r.service})
+        services = await _stored_services(session, repo_id)
         fingerprint = routes_fingerprint(repo_path, services)
-        if changed_paths is not None:
-            stored = await stored_routes_fingerprint(session, repo_id)
-            if stored == fingerprint and not routes_relevant(changed_paths):
-                return None
-        index = RepoIndex(repo_path.name, repo_path.resolve(), session, None, repo_id=repo_id)
-        await index._load(repo_id)
-        reads = _reads_for_contracts(repo_path, reuse=changed_paths is not None)
-        routes = await read_routes(repo_path, index, held, services, reads)
-        if reads is not None:
-            await asyncio.to_thread(reads.save)
+        if (
+            read is None
+            or read.fingerprint != fingerprint
+            or not await _handlers_stored(session, repo_id, read.routes)
+        ):
+            read = await _read_stored_index(
+                session, repo_id, repo_path, services, fingerprint, changed_paths, held
+            )
+        if read is None:
+            return None
+        if read.reads is not None:
+            await asyncio.to_thread(read.reads.save)
     except Exception as exc:
         _log.warning("route table not refreshed: %r", exc)
         async with session.begin_nested():
@@ -250,22 +324,24 @@ async def refresh_route_table(
         return None
     try:
         async with session.begin_nested():
-            await replace_http_routes(session, repo_id, routes, fingerprint)
+            await replace_http_routes(session, repo_id, read.routes, read.fingerprint)
     except Exception:
         # The savepoint put the old rows and their stamp back; clear the stamp
         # so the next update reads again rather than trusting them.
         async with session.begin_nested():
             await stamp_routes_fingerprint(session, repo_id, None)
         raise
-    return len(routes)
+    return len(read.routes)
 
 
 __all__ = [
     "ROUTE_TABLE_VERSION",
+    "HeldRoutes",
     "Route",
     "read_routes",
     "refresh_route_table",
     "routes_fingerprint",
     "routes_from_contracts",
     "routes_relevant",
+    "update_skips",
 ]

@@ -119,6 +119,7 @@ class RepoIndex:
         self._by_name: dict[str, list[IndexedSymbol]] = {}
         self._externals: list[ExternalImport] = []
         self._origins: Mapping[str, str] | None = None
+        self._graph: Any = None
 
     @classmethod
     def from_symbols(
@@ -130,6 +131,8 @@ class RepoIndex:
         session: Any = None,
         names: Mapping[str, Sequence[IndexedSymbol]] | None = None,
         origins: Mapping[str, str] | None = None,
+        externals: Iterable[ExternalImport] = (),
+        graph: Any = None,
     ) -> RepoIndex:
         """An index over *symbols* the caller already holds, with no database.
 
@@ -140,6 +143,11 @@ class RepoIndex:
         *origins* maps a path to its stored ``code_origin``, for a caller whose
         *session* cannot read the health rows; contract extraction judges an
         end's origin by it in place of the session (see :attr:`origins`).
+        *externals* are the ``imports`` edges leaving the repo
+        (:meth:`external_import_edges`). *graph* is the repo's whole built graph,
+        for a caller whose graph is not stored yet. It wins over *session* where
+        both are given, and needs *origins*: without them a test's calls count as
+        production ones.
         """
         index = cls(alias, Path(), session, None, repo_id=repo_id)
         index._index(symbols)
@@ -147,6 +155,8 @@ class RepoIndex:
             index._by_name = names  # type: ignore[assignment]
         if origins is not None:
             index._origins = origins
+        index._externals = list(externals)
+        index._graph = graph
         return index
 
     # -- Loading -----------------------------------------------------------
@@ -235,6 +245,11 @@ class RepoIndex:
     def origins(self) -> Mapping[str, str] | None:
         """Stored ``code_origin`` by path the caller handed in, or ``None`` (read the session)."""
         return self._origins
+
+    @property
+    def graph(self) -> Any:
+        """The repo's built graph the caller handed in, or ``None`` (read the session)."""
+        return self._graph
 
     def files(self) -> Collection[str]:
         """Every file with parsed symbols (POSIX, repo-relative)."""

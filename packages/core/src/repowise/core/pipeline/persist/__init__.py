@@ -18,6 +18,7 @@ from typing import Any
 import structlog
 
 from ..held_files import held_by_result
+from ..held_routes import routes_to_store
 from ..index_persistence import IndexWrite, apply_index_persistence
 from .analysis import (
     persist_analysis,
@@ -142,7 +143,8 @@ async def _refresh_commit_health(result: Any, session: Any, repo_id: str) -> Non
 
 
 async def persist_routes(result: Any, session: Any, repo_id: str) -> None:
-    """Store the repo's HTTP routes (``http_routes``) from its working tree.
+    """Store the repo's HTTP routes (``http_routes``): the ones the run holds
+    (:mod:`..held_routes`), else read from its working tree.
 
     After symbols and analysis: handlers bind to the stored symbols, and the
     ``code_origin`` rule reads the stored origins. A result with no
@@ -155,7 +157,13 @@ async def persist_routes(result: Any, session: Any, repo_id: str) -> None:
     from repowise.core.workspace.repo_routes import refresh_route_table
 
     try:
-        await refresh_route_table(session, repo_id, repo_path, held=held_by_result(result))
+        await refresh_route_table(
+            session,
+            repo_id,
+            repo_path,
+            held=held_by_result(result),
+            read=routes_to_store(getattr(result, "graph_builder", None)),
+        )
     except Exception as exc:  # a derived table never fails an index
         logger.warning("route_table_not_written", error=repr(exc))
 
