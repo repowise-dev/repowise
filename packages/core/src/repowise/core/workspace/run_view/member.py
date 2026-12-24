@@ -56,7 +56,8 @@ async def member_run_view(
 ) -> dict[str, Any] | None:
     """The run view of the member *repo* alone. Requests at once share one build.
 
-    None when the workspace has not read *repo* yet, or the view could not be built.
+    None when the workspace has not read *repo* yet, or an older version did. A
+    build that fails raises.
     """
     from ..contracts import contract_store_path
 
@@ -77,7 +78,7 @@ async def member_run_view(
 
 
 def _drop_failed(key: tuple[Path, str], build: asyncio.Task[dict[str, Any] | None]) -> None:
-    failed = build.cancelled() or build.result() is None
+    failed = build.cancelled() or build.exception() or build.result() is None
     if failed and key in _builds and _builds[key][1] is build:
         del _builds[key]
 
@@ -99,14 +100,17 @@ async def _build(contracts: Path, repo: str, repo_path: Path) -> dict[str, Any] 
         return await asyncio.to_thread(lambda: asyncio.run(_read(contracts, repo, repo_path)))
     except Exception:
         _log.warning("Run view of '%s' not built", repo, exc_info=True)
-        return None
+        raise
 
 
 async def _read(contracts: Path, repo: str, repo_path: Path) -> dict[str, Any] | None:
-    from ..contracts import read_contract_store
+    from ..contracts import CONTRACTS_VERSION, read_contract_store
 
     store = read_contract_store(contracts)
-    if store is None or repo not in store.service_names.get("repos", ()):
+    # An older store lacks what tells the member's rows from those of the others.
+    if store is None or store.version < CONTRACTS_VERSION:
+        return None
+    if repo not in store.service_names.get("repos", ()):
         return None
     repos = {repo: repo_path}
     return await read_run_view(

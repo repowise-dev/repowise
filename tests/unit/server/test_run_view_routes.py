@@ -11,7 +11,7 @@ from httpx import ASGITransport, AsyncClient
 
 from repowise.core.persistence import crud
 from repowise.core.workspace.contracts import ContractStore, save_contract_store
-from repowise.core.workspace.run_view import RUN_VIEW_VERSION, save_run_view
+from repowise.core.workspace.run_view import RUN_VIEW_VERSION, member, save_run_view
 from repowise.server.routers import run_view
 
 EVIDENCE = [{"repo": None, "file": "compose.yml", "line": None, "says": "db runs postgres"}]
@@ -100,7 +100,7 @@ async def test_repo_view(app: FastAPI, session_factory: Any, tmp_path: Path) -> 
 
 @pytest.mark.asyncio
 async def test_a_member_gets_its_part_of_the_workspace(
-    app: FastAPI, session_factory: Any, tmp_path: Path
+    app: FastAPI, session_factory: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app.include_router(run_view.router)
     mono = tmp_path / "mono"
@@ -130,6 +130,15 @@ async def test_a_member_gets_its_part_of_the_workspace(
     assert [n["name"] for n in got.json()["nodes"]] == ["api"]
     assert got.json()["repos"] == ["mono"]
     assert "zz" not in got.text
+
+    # An older version stored less, and a build that fails is no missing view.
+    save_contract_store(ContractStore(service_names=names, version=20), tmp_path)
+    assert "repowise update --workspace" in (await _get(app, path)).json()["reason"]
+    save_contract_store(ContractStore(service_names=names), tmp_path)
+    with monkeypatch.context() as broken:
+        broken.setattr(member, "build_run_view", lambda *_: 1 / 0)
+        assert "could not be built" in (await _get(app, path)).json()["reason"]
+    assert (await _get(app, path)).json()["available"] is True
 
     # Read at every request, also when the view is kept in memory.
     config.write_text("contracts: {in_repo: false}", encoding="utf-8")

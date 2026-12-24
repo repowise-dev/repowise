@@ -94,5 +94,8 @@ async def get_repo_run_view(repo: Repository = Depends(resolve_local_repo)) -> _
     source = await asyncio.to_thread(_source, root)
     view = await asyncio.to_thread(load_run_view, root / ".repowise") if source.own else None
     if view is None and source.member:
-        view = await member_run_view(*source.member, root)
+        try:
+            view = await member_run_view(*source.member, root)
+        except Exception:  # logged where it was built
+            return _answer(None, "The run view could not be built. The server log says why.")
     return _answer(view, source.reason)
