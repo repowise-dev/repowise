@@ -158,11 +158,13 @@ NO_CHECKOUT_WORDING: dict[str, tuple[tuple[str, str, str], ...]] = {
 
 #: Tool name -> arguments it does not list with no checkout. ``rename_to`` edits
 #: live lines; the lean get_context wording sends a rename to the agent's checkout.
-#: CEILING: get_answer's ``identifiers`` stays unlisted until the hosted port serves
-#: it, so the per-turn list keeps its byte budget; drop it from here then.
+#: CEILING: get_answer's ``identifiers`` and search_codebase's ``scope`` stay
+#: unlisted until the hosted port serves them, so the per-turn list keeps its byte
+#: budget; drop them from here then.
 NO_CHECKOUT_DROPPED: dict[str, tuple[str, ...]] = {
     "get_context": ("rename_to",),
     "get_answer": ("identifiers",),
+    "search_codebase": ("scope",),
 }
 
 
