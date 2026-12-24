@@ -19,7 +19,7 @@ compilers, published benchmarks and real bug fixes.
 
 [Limits](#limits) · [How we measured](BENCHMARKS_METHODS.md) ·
 [Raw data](https://github.com/repowise-dev/repowise-bench) ·
-[Compare features](COMPARISON.md) · [What Repowise does](../README.md)
+[What Repowise does](../README.md)
 
 ---
 
@@ -73,6 +73,8 @@ about 8.
 ---
 
 <a id="2-what-changes-in-a-real-agent-loop"></a>
+<a id="how-it-compares-on-capability"></a>
+<a id="against-other-agent-context-tools"></a>
 <a id="316-less-output-side-by-side-with-other-context-tools"></a>
 
 ## Less work for the agent than with any other tool we tested
@@ -114,6 +116,7 @@ Every model opened fewer files with Repowise.
 ---
 
 <a id="5-code-health-predicts-defects"></a>
+<a id="against-codescene-as-a-code-health-tool"></a>
 <a id="code-health-predicts-defects"></a>
 <a id="code-health-that-predicts-bugs"></a>
 
@@ -245,12 +248,6 @@ graph gets more of it right.
   are in [repowise-bench](https://github.com/repowise-dev/repowise-bench).
 
 The full method, versions and tables are in [How we measured](BENCHMARKS_METHODS.md).
-
-<a id="how-it-compares-on-capability"></a>
-<a id="against-other-agent-context-tools"></a>
-<a id="against-codescene-as-a-code-health-tool"></a>
-
-Feature by feature against CodeGraph, Serena and CodeScene: [Comparison](COMPARISON.md).
 
 **Try it on your own code:** [Quickstart](start/QUICKSTART.md) ·
 [Evaluation guide for teams](business/EVALUATION.md) · [Live example](https://repowise.dev/repo/repowise-dev/repowise)

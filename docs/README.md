@@ -128,7 +128,6 @@ For a map of every layer and how they feed each other, read
 | [layers/REPORTS.md](layers/REPORTS.md) | Components and their owners, change policy checked locally or in CI, and evidence packs for an auditor, acquirer or board |
 | [BENCHMARKS.md](BENCHMARKS.md) | The results in five minutes, with samples and limits |
 | [BENCHMARKS_METHODS.md](BENCHMARKS_METHODS.md) | The method, versions and full tables behind every number |
-| [COMPARISON.md](COMPARISON.md) | Feature by feature against CodeGraph, Serena and CodeScene |
 | [LINEAGE.md](LINEAGE.md) | The published research each layer is built on, and how we checked it |
 | [../ROADMAP.md](../ROADMAP.md) | What we are building next, and what we are not |
 
