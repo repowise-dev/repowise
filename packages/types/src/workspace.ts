@@ -414,10 +414,13 @@ export interface GraphEvidenceReason {
 export interface GraphEvidence {
   state: "measured" | "partial" | "insufficient";
   determined: boolean;
+  /** What an architecture score rests on, in words. Shown wherever the score is. */
+  coverage?: string;
   /** The reasons as one sentence; empty when measured. */
   summary: string;
   reasons: GraphEvidenceReason[];
   services: number;
+  services_covered?: number;
   runtime_edges: number;
   build_edges: number;
   providers: number;
