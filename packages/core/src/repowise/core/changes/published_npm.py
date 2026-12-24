@@ -91,18 +91,27 @@ def npm_entry_files(package_dir: str, manifest: Mapping[str, Any], files: set[st
     if not (keys or main or any(manifest.get(k) for k in _PUBLISH_KEYS)):
         found = _index_files(package_dir, files)
         return {".": found} if found else {}
-    for key, targets in ((".", main), *_typed_paths(manifest.get("typesVersions"))):
-        keys[key] = (*keys.get(key, ()), *targets)
     out: dict[str, set[str]] = {}
-    for key, targets in keys.items():
-        code = [t for t in targets if not _ASSET.search(t)]
-        if targets and not code:
-            continue  # a stylesheet, the manifest itself
-        loaded = _entry_sources(package_dir, key, code, files)
+    for key, targets in _code_targets(keys, main, manifest):
+        loaded = _entry_sources(package_dir, key, targets, files)
         if loaded is None:
             return None
         out[key] = loaded
     return out
+
+
+def _code_targets(
+    keys: Mapping[str, tuple[str, ...]], main: Sequence[str], manifest: Mapping[str, Any]
+) -> Iterable[tuple[str, list[str]]]:
+    """Each exports key with the code it names in any place of the manifest; a
+    key of a stylesheet or of the manifest itself is left out."""
+    named: dict[str, list[str]] = {key: list(targets) for key, targets in keys.items()}
+    for key, targets in ((".", main), *_typed_paths(manifest.get("typesVersions"))):
+        named.setdefault(key, []).extend(targets)
+    for key, targets in named.items():
+        code = [t for t in targets if not _ASSET.search(t)]
+        if code or not targets:
+            yield key, code
 
 
 def _published_as_another(manifest: Mapping[str, Any]) -> bool:
