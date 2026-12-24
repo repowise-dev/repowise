@@ -41,7 +41,7 @@ class SqlAlchemyDjangoDialect:
     requires = ("table", "op.execute")
 
     _TABLENAME_RE = re.compile(r"^\s*__tablename__\s*[:=]\s*.*?['\"](\S+?)['\"]", re.MULTILINE)
-    _DB_TABLE_RE = re.compile(r"^\s*db_table\s*=\s*['\"](\S+?)['\"]", re.MULTILINE)
+    _DB_TABLE_RE = re.compile(r"^\s*db_table\s*=\s*['\"](\S+?)['\"]\s*(?:#.*)?$", re.MULTILINE)
     _CREATE_TABLE_RE = re.compile(r"\bop\.create_table\s*\(")
     _EXECUTE_RE = re.compile(r"\bop\.execute\s*\(")
     # The first string literal inside an ``op.execute`` argument: the SQL

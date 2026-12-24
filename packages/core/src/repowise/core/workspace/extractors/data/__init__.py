@@ -17,6 +17,7 @@ from ..base import select_files
 from ..dialect import ContractDialect, DialectExtractor
 from .ddl import DdlDialect
 from .dialect import repo_embedded_engine
+from .django import DjangoModelDialect
 from .drizzle import DrizzleDialect
 from .knex import KnexDialect
 from .laravel import EloquentDialect, LaravelMigrationDialect, LaravelQueryDialect
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
 PROVIDER_DIALECTS: tuple[ContractDialect, ...] = (
     DdlDialect(),
     SqlAlchemyDjangoDialect(),
+    DjangoModelDialect(),
     JpaDialect(),
     EfCoreDialect(),
     ActiveRecordDialect(),
