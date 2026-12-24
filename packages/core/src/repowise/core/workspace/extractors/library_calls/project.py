@@ -115,7 +115,7 @@ def _read(path: str, source: str) -> Module | None:
 
 
 def _on(call: Call, lines: Collection[int] | None) -> bool:
-    return any(call.lines[0] <= line <= call.lines[1] for line in lines or ())
+    return lines is not None and any(n in lines for n in range(call.lines[0], call.lines[1] + 1))
 
 
 class Project:
@@ -130,6 +130,7 @@ class Project:
         self._ids: dict[Function, str] = {}
         self._functions: dict[str, Function] = {}
         self._callees: dict[Call, list[Function]] = {}
+        self._sites: dict[str, dict[int, list[LibrarySite]]] = {}
         self._config: dict[str, list[tuple[Function, Expr]]] = {}
         self._named_on: dict[tuple[Function, str], set[str]] = {}
 
@@ -220,12 +221,33 @@ class Project:
         seen: set[Call] = set()
         for source, lines in [end for t in targets for end in self.stored.callers.get(t, ())]:
             caller = self._function(source)
+            self.budget.spend(len(caller.calls) // 16 if caller is not None else 0)
             for call in caller.calls if caller is not None and caller is not fn else ():
                 if call.name not in names or call in seen:
                     continue
                 if fn in self.callees(caller, call) if call.handed else _on(call, lines):
                     seen.add(call)
                     yield caller, call
+
+    def above(self, paths: Collection[str]) -> set[str]:
+        """The symbols with a call that leads into one of the files *paths*, however far down."""
+        waiting = [t for t in self.stored.callers if t.partition("::")[0] in paths]
+        found: set[str] = set()
+        while waiting:
+            for source, _ in self.stored.callers.get(waiting.pop(), ()):
+                if source not in found:
+                    found.add(source)
+                    waiting.append(source)
+        return found
+
+    def sites_on(self, path: str, lines: tuple[int, int]) -> list[LibrarySite]:
+        """The library calls stored for *lines* of the file at *path*."""
+        if path not in self._sites:
+            by_line = self._sites[path] = defaultdict(list)
+            for site in self.stored.sites.get(path, ()):
+                by_line[site.line].append(site)
+        known = self._sites[path]
+        return [s for n in range(lines[0], lines[1] + 1) for s in known.get(n, ())]
 
     # -- Names --------------------------------------------
 

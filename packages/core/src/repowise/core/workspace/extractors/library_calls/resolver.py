@@ -60,7 +60,7 @@ _T = TypeVar("_T")
 _PACKAGES = frozenset(lib.module for lib in PYTHON_HTTP_LIBRARIES)
 #: Functions of a library or a client that take the verb first: ``request("GET", url)``.
 _VERB_FIRST = frozenset({"request", "stream", "build_request"})
-#: Extraction stat: the library calls in files that take too much work to read.
+#: Extraction stat: the stored library references of the files that take too much work to read.
 LIBRARY_CALLS_CUT_STAT = "library_calls_cut_short"
 #: ``meta`` key: how many callers above the library call the contract sits.
 HOPS_KEY = "hops"
@@ -234,14 +234,17 @@ class _Resolver:
         self._handled: dict[Call, tuple[Expr, tuple[Template, ...]]] = {}
         self._holders: set[str] = set()
         #: The files that ran out of steps, with the line it happened at. Nothing of them is
-        #: shown: two calls that a caller reaches are read together, to settle verb and slashes.
+        #: shown, nor of a function that leads to them: the library calls that one line reaches
+        #: are read together, to settle verb and slashes.
         self._cut: dict[str, int] = {}
 
     def resolve(self) -> Iterator[ResolvedCall]:
         """Every request once. One that can carry several verbs has an unknown one."""
         self._read_held_functions()
         requests = list(dict.fromkeys(self._requests()))
-        found = _well_slashed([f for f in requests if f[1][0] not in self._cut])
+        above = self._project.above(self._cut) if self._cut else set()
+        whole = [f for f in requests if f[1][0] not in self._cut]
+        found = _well_slashed([f for f in whole if self._project.symbol_id(f[2].fn) not in above])
         methods: dict[tuple[Function, Call, str], set[str]] = defaultdict(set)
         for sink, _, request in found:
             if sink.verbs and _is_no_verb(request.verb):
@@ -267,6 +270,7 @@ class _Resolver:
                 hops=request.hops,
             )
         for path, line in self._cut.items():
+            # A cut file that only extends or calls another's client has no reference of its own.
             sites = self._project.stored.sites.get(path) or [LibrarySite(line, "")]
             for site in sites:
                 at = site.line, site.line
@@ -411,10 +415,9 @@ class _Resolver:
 
         Two calls can share a line, so the callee has to read as the row's name too.
         """
-        for site in self._project.stored.sites.get(fn.path, ()):
+        for site in self._project.sites_on(fn.path, call.lines):
             library, _, name = site.symbol.rpartition(".")
-            on_line = call.lines[0] <= site.line <= call.lines[1]
-            if on_line and library in _PACKAGES and name == self._called(fn, call):
+            if library in _PACKAGES and name == self._called(fn, call):
                 callee = self._values.read(call.callee, Frame(fn, call.lines[0]))
                 if Library(site.symbol) in callee:
                     return site.symbol

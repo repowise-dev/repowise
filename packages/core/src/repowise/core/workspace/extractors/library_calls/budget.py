@@ -7,7 +7,7 @@ from collections import defaultdict
 from .expressions import Assigned, Function
 
 # The steps spent on all the calls of one file: five times the most that one takes
-# in the 17 open repos it was measured on.
+# in the nine open repos it was measured on.
 MAX_FILE_STEPS = 500_000
 
 

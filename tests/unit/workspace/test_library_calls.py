@@ -1360,22 +1360,48 @@ def go():
 def f():
     requests.get("https://a.example.com/y")
 """,
+        "near.py": """import requests
+
+import far
+
+
+def near(path):
+    if path.startswith("/"):
+        requests.get("https://a.example.com/api" + path)
+    else:
+        far.far(path)
+
+
+def go():
+    near("teams/all")
+""",
+        "far.py": """import requests
+
+
+def far(path):
+    requests.get("https://a.example.com/api/" + path)
+"""
+        + "".join(
+            f"    requests.get('https://a.example.com/{i}/' + str(path) + '/x')\n" for i in range(9)
+        ),
     }
     for path, source in {**files, "requirements.txt": "requests\n"}.items():
         (tmp_path / path).write_text(source, encoding="utf-8")
     await index_repo_full(tmp_path)
     kinds = set()
-    for steps in (*range(10, 100, 3), 500_000):
+    whole = {"http::GET::/y", "http::GET::/api/users/all", "http::*::/api/orders"}
+    whole |= {"http::GET::/api/teams/all", *(f"http::GET::/{i}/teams/all/x" for i in range(9))}
+    for steps in (*range(10, 150, 3), 500_000):
         resolved = await _resolve_within(steps, tmp_path, files, monkeypatch)
         rows = {c.contract.contract_id for c in resolved if c.contract is not None}
-        cut = [(c.file_path, c.library_symbol) for c in resolved if c.cut_short]
-        if cut:
-            assert rows == {"http::GET::/y"}
-            assert cut == [("big.py", f"requests.{verb}") for verb in ("get", "get", "post", "put")]
-        else:
-            assert rows == {"http::GET::/y", "http::GET::/api/users/all", "http::*::/api/orders"}
-        kinds.add(bool(cut))
-    assert kinds == {True, False}
+        cut = [c.library_symbol for c in resolved if c.cut_short and c.file_path == "big.py"]
+        assert rows <= whole
+        assert "http::GET::/y" in rows
+        assert ("http::*::/api/orders" in rows) is not bool(cut)
+        assert cut in ([], [f"requests.{verb}" for verb in ("get", "get", "post", "put")])
+        kinds.add(frozenset(c.file_path for c in resolved if c.cut_short))
+    assert rows == whole
+    assert frozenset({"far.py"}) in kinds  # `near.py` alone would show `/apiteams/all`
 
 
 async def test_looking_through_the_values_of_a_name_takes_steps(

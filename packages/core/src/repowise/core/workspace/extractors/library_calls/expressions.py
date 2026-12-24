@@ -8,6 +8,8 @@ own: ``startswith``, ``rstrip``, ``slice``, ``get``, ``values``.
 
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
@@ -219,8 +221,8 @@ class Function:
     imports: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     #: It makes an object of *owner*: ``__init__``, ``constructor``.
     constructs: bool = False
-    #: What :meth:`block` found, by line.
-    _blocks: dict[int, Block] = field(default_factory=dict)
+    #: The lines where :meth:`block` changes, with what it is from each one on.
+    _blocks: tuple[list[int], list[Block]] | None = None
 
     def bind(self, call: Call) -> dict[str, Expr]:
         """The argument *call* gives each parameter it names, or may give in a ``*`` or ``**``."""
@@ -243,14 +245,23 @@ class Function:
 
     def block(self, line: int) -> Block:
         """The arms around *line*. Asked for once the whole function is read."""
-        if line not in self._blocks:
-            self._blocks[line] = tuple(
-                (b, a)
-                for b, branch in enumerate(self.branches)
-                for a, arm in enumerate(branch.arms)
-                if arm.start <= line <= arm.end
-            )
-        return self._blocks[line]
+        if self._blocks is None:
+            self._blocks = self._read_blocks()
+        starts, blocks = self._blocks
+        return blocks[bisect_right(starts, line)]
+
+    def _read_blocks(self) -> tuple[list[int], list[Block]]:
+        changes: dict[int, set[tuple[int, int]]] = defaultdict(set)
+        for b, branch in enumerate(self.branches):
+            for a, arm in enumerate(branch.arms):
+                if arm.start <= arm.end:
+                    changes[arm.start] ^= {(b, a)}
+                    changes[arm.end + 1] ^= {(b, a)}
+        starts, blocks, around = sorted(changes), [()], set[tuple[int, int]]()
+        for line in starts:
+            around ^= changes[line]
+            blocks.append(tuple(sorted(around)))
+        return starts, blocks
 
     def reaching(self, name: str, line: int) -> tuple[list[Assigned], bool]:
         """What *name* can hold at *line*, last assignment first, and whether it always holds one.
