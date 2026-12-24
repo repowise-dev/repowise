@@ -31,7 +31,11 @@ from repowise.core.workspace.run_view import (
     write_run_view,
 )
 from repowise.core.workspace.run_view.build import MAX_EVIDENCE, is_public_host
-from repowise.core.workspace.service_names import build_service_name_map
+from repowise.core.workspace.service_names import (
+    BasePath,
+    ServiceNameMap,
+    build_service_name_map,
+)
 from repowise.core.workspace.update import analysis_config_changed, run_cross_repo_hooks
 from repowise.core.workspace.update.phases import ANALYSIS_CONFIG_FILENAME
 
@@ -694,6 +698,33 @@ def test_the_base_path_of_a_hidden_server_is_not_told(tmp_path: Path) -> None:
     seen = visible_run_view(view, ["a"])
     assert [e["says"] for e in _nodes(seen)["a"]["evidence"]] == ["calls GET /x"]
     assert "ledger" not in repr(seen)
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_a_base_path_is_told_when_a_visible_repo_gives_it(hidden: bool) -> None:
+    file = "cfg/auth.yml" if hidden else "a/svc/application.yml"
+    names = ServiceNameMap(
+        repos=frozenset({"a", "cfg"}),
+        base_paths=(BasePath("a", "", "/ledger", "spring_base_path", file),),
+    )
+    base = {"method": "GET", "path": "/ledger/x", "declared_path": "/x"}
+    contracts = [
+        _contract("a", "svc", "http::GET::/ledger/x", "provider", **base),
+        _contract("a", "web", "http::GET::/ledger/x", "consumer", **base),
+    ]
+    link = _link("http::GET::/ledger/x", ("a", "web"), ("a", "svc"))
+    store = ContractStore(contracts=contracts, contract_links=[link], service_names=names.to_dict())
+    services = {"a": RepoServices(("svc", "web")), "cfg": RepoServices()}
+    view = build_run_view(store, services, {}, services)
+    seen = visible_run_view(view, ["a"])
+    (edge,) = seen["edges"]
+    (whole,) = view["edges"]
+    assert {e["says"] for e in whole["evidence"]} == {"calls GET /ledger/x", "serves GET /ledger/x"}
+    if hidden:
+        assert "ledger" not in repr(seen)
+        assert {e["says"] for e in edge["evidence"]} == {"calls GET /x", "serves GET /x"}
+    else:
+        assert edge["evidence"] == whole["evidence"]
 
 
 def test_a_hidden_caller_is_not_told_by_the_code_it_calls(tmp_path: Path) -> None:
