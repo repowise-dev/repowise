@@ -115,7 +115,7 @@ from repowise.server.mcp_server._line_hits import line_read_memo
 from repowise.server.mcp_server._meta import NO_HITS_RECOVERY_HINT as _NO_HITS_RECOVERY_HINT
 from repowise.server.mcp_server._meta import answer_hint as _answer_hint
 from repowise.server.mcp_server._meta import build_meta as _build_meta
-from repowise.server.mcp_server._named_paths import files_written_in
+from repowise.server.mcp_server._named_paths import files_written_in, written_paths
 from repowise.server.mcp_server._neighbor_rerank import (
     expand_via_neighbor_rerank as _expand_via_neighbor_rerank,
 )
@@ -513,13 +513,13 @@ async def _run_retrieval_pipeline(
             written = await files_written_in(session, repo_id, question, exclude_spec)
             written_origins = await file_origins(session, repo_id, written)
         demoted = demoted_origins(question)
-        asked = question.replace("\\", "/")
+        in_full = {t.lower() for t in written_paths(question)}
         written = [
             p
             for p in written
             if in_scope(p, scope)
             and p not in trace_files
-            and (p in asked or not is_demoted_path(p, demoted, written_origins))
+            and (p.lower() in in_full or not is_demoted_path(p, demoted, written_origins))
         ]
         if written:
             hits = place_named_files(hits, written)

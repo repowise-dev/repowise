@@ -11,6 +11,11 @@ from repowise.server.mcp_server._helpers import LIKE_ESCAPE, escape_like, is_exc
 from repowise.server.mcp_server._query_shape import path_tokens
 
 
+def written_paths(query: str) -> list[str]:
+    """The path-shaped words of *query*, with forward slashes and no leading ``./``."""
+    return [t.replace("\\", "/").removeprefix("./") for t in path_tokens(query)]
+
+
 async def files_written_in(
     session: Any, repository_id: str, query: str, exclude_spec: Any = None
 ) -> list[str]:
@@ -19,7 +24,7 @@ async def files_written_in(
     An exact path wins. A name several files end with names none of them
     (ceiling: the question's words could pick one).
     """
-    tokens = [t.replace("\\", "/").removeprefix("./") for t in path_tokens(query)]
+    tokens = written_paths(query)
     if not tokens:
         return []
     node = func.lower(GraphNode.node_id)

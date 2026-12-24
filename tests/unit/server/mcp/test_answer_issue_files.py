@@ -227,6 +227,13 @@ async def test_a_trace_keeps_its_own_file_order(setup_mcp, monkeypatch):
     assert pool[:2] == ["src/auth/service.py", "src/auth/middleware.py"]
 
 
+def test_written_paths_are_whole_words():
+    from repowise.server.mcp_server._named_paths import written_paths
+
+    question = "How does ./setup.py differ from oldsrc\\api\\setup.py?"
+    assert written_paths(question) == ["setup.py", "oldsrc/api/setup.py"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("path", "stored_origin"),
@@ -254,7 +261,7 @@ async def test_a_bare_file_name_places_only_a_production_file(
     _patch_retrieval(monkeypatch, answer_mod)
     bare, _ = await _pool(answer_mod, "How does the parser read setup.py files?")
     written, _ = await _pool(answer_mod, f"How does the parser read {path}?")
-    windows = path.replace("/", "\\")
+    windows = path.replace("/", "\\").upper()
     typed, _ = await _pool(answer_mod, f"How does the parser read {windows}?")
     assert path not in bare
     assert path in written[:5]
