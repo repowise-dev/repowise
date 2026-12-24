@@ -62,7 +62,6 @@ async def persist_kg(kg: Any, session: Any, repo_id: str) -> None:
             session,
             repo_id,
             entry_points=project["entry_points"],
-            entry_candidates=project.get("entry_candidates", []),
         )
 
     # Per-node curated meta (type/summary/tags) for file nodes, stored with
