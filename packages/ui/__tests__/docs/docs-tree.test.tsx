@@ -276,7 +276,31 @@ describe("DocsTree", () => {
     expect(screen.getByText("Pipeline Persist")).toBeInTheDocument();
   });
 
-  it("puts walkthroughs after the sections, numbered as one more section", () => {
+  it("lists walkthroughs open under How It Works", () => {
+    const how = makePage({
+      id: "onboarding:onboarding/how_it_works",
+      page_type: "onboarding",
+      title: "How It Works",
+      target_path: "onboarding/how_it_works",
+      parent_page_id: ROOT.id,
+      display_order: 1,
+      section_number: "2",
+    });
+    const flow = makePage({
+      id: "flow_page:cli/main.py::init",
+      page_type: "flow_page",
+      title: "How app init works",
+      target_path: "cli/main.py::init",
+      parent_page_id: how.id,
+      display_order: 1,
+      section_number: "2.1",
+    });
+    renderTree([flow, how, ...OUTLINE]);
+    expect(rowLabels()[indexOfRow("How It Works") + 1]).toBe("2.1How app init works");
+    expect(screen.queryByText("Walkthroughs (1)")).not.toBeInTheDocument();
+  });
+
+  it("puts walkthroughs after the sections when no How It Works holds them", () => {
     const flow = makePage({
       id: "flow_page:cli/main.py::main",
       page_type: "flow_page",
