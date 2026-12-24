@@ -395,7 +395,7 @@ _SPREADS = "const request = (url, options) => fetch(url, %s);\n"
         ("{ ...(options.body ? { body: options.body } : {}) }", "", ["GET"]),
         ("{ ...options?.init }", ", { init: { method: 'POST' } }", []),
         ("{ ...(body && { method: 'PUT', body }) }", "", []),
-        ("{ ...(body && { headers: options.headers, ...options }) }", "", []),
+        ("{ ...(body && { headers: options.headers, ...options }) }", "", ["GET"]),
         ("{ ...(raw ? options : options.body && { body }) }", ", raw", []),
         ("{ ...(options || (body && { body })) }", ", raw", []),
         ("{ ...Object.assign({}, options, body && { body }) }", ", raw", []),
@@ -472,6 +472,58 @@ def test_a_method_the_wrapper_picks_from_the_callers_options_or_its_own(
     inline = f"const put = (url, options) => fetch(url, {{ method: {chosen} }});\n"
     assert _verbs(tmp_path, wrapper, f"send('/orders'{passed});\n") == verbs
     assert _verbs(tmp_path, inline, f"put('/orders'{passed});\n") == verbs
+
+
+@pytest.mark.parametrize(
+    ("body", "passed", "verbs"),
+    [
+        ("const o = withAuth(options);\n  return fetch(url, o);", "", ["GET"]),
+        ("const o = withAuth(options);\n  return fetch(url, o);", ", { method: 'POST' }", ["POST"]),
+        ("const o = withAuth(options);\n  return fetch(url, o);", ", json(body)", []),
+        ("return fetch(url, { ...sent(options) });", ", { method: 'PUT' }", ["PUT"]),
+        ("options.method = options.method || 'GET';\n  return fetch(url, options);", "", ["GET"]),
+        ("return fetch(url, { method: verbOf(url), ...sent(options) });", "", []),
+    ],
+)
+def test_options_the_wrapper_hands_to_other_code(
+    tmp_path: Path, body: str, passed: str, verbs: list[str]
+) -> None:
+    wrapper = f"function request(url, options) {{\n  {body}\n}}\n"
+    assert _verbs(tmp_path, wrapper, f"request('/orders'{passed});\n") == verbs
+
+
+def test_a_body_the_wrapper_turns_into_options_is_not_a_get(tmp_path: Path) -> None:
+    wrapper = "const request = (url, body) => fetch(url, jsonPost(body));\n"
+    assert _verbs(tmp_path, wrapper, "request('/orders');\n") == []
+
+
+@pytest.mark.parametrize(
+    ("constant", "url", "paths"),
+    [
+        ("/api/users", "${BASE}/${id}", ["/api/users/{param}"]),
+        ("/api/users", "${BASE}/${id}/posts", ["/api/users/{param}/posts"]),
+        ("/api/v1", "${BASE}/${id}/items", ["/api/v1/{param}/items"]),
+        ("/api/v1", "${BASE}/${id}", []),  # the caller's path
+    ],
+)
+def test_an_id_after_a_path_of_its_own_is_a_route(
+    tmp_path: Path, constant: str, url: str, paths: list[str]
+) -> None:
+    text = (
+        f"import axios from 'axios';\nconst BASE = '{constant}';\n"
+        f"export const one = (id) => axios.get(`{url}`);\n"
+    )
+    (tmp_path / "a.ts").write_text(text, encoding="utf-8")
+    found = HttpExtractor().extract(tmp_path, "web")
+    assert [c.contract_id for c in found] == [f"http::GET::{p}" for p in paths]
+
+
+def test_a_member_named_like_a_statement_ends_no_expression(tmp_path: Path) -> None:
+    wrapper = (
+        "const http = {\n  get: (url) => fetch(url),\n  export: () => fetch('/export'),\n"
+        "  put: (url) => fetch(url, { method: 'PUT' }),\n};\n"
+    )
+    assert "PUT" in _verbs(tmp_path, wrapper, "http.put('/orders');\n")
 
 
 def test_a_method_in_a_local_of_the_caller(tmp_path: Path) -> None:

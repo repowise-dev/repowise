@@ -217,7 +217,7 @@ def extract_consumers(
     code = mask_source(ctx.content, ctx.suffix, strings=True) if is_python else ""
     clients = bound_clients(code, ctx.suffix, symbols, source=content)
     if not confirmed and not sinks and not clients:
-        return [], 0
+        return [], 0 if is_python else len(ctx.once(thin_wrapper_calls).unread)
 
     if is_python:
         strings, thin = FileStrings(content, PYTHON_SYNTAX, code or None), ThinCalls()
@@ -241,7 +241,7 @@ def extract_consumers(
     # proved, and a call that never parsed proved nothing either way. Gating
     # these would let a scanner failure zero itself out.
     parse_failures = 0
-    method_unread = 0
+    method_unread = len(thin.unread)
     confirmed_ranges = _confirmed_ranges(symbols, confirmed)
 
     for m in _CALL_RE.finditer(content):
@@ -263,7 +263,6 @@ def extract_consumers(
             resolved.append((name, url, method, line, ContractOrigin.TYPED_CLIENT, m.start()))
             continue
         if m.start() in thin.answered:
-            method_unread += m.start() in thin.unread
             continue
         open_idx = m.end() - 1
         close_idx = _match_paren(content, open_idx)

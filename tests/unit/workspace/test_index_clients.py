@@ -442,6 +442,14 @@ class TestWrappersReadWithTheirBase:
         )
         assert rows == [(7, "http::GET::/orders", None)]
 
+    async def test_a_relative_url_beside_an_imported_base_is_kept(self, tmp_path):
+        rows, _ = await self._calls(
+            tmp_path,
+            "export const all = () => fetch(`${API}/orders`);\n"
+            "export const mine = () => fetch('api/mine', { method: `POST` });\n",
+        )
+        assert rows == [(2, "http::GET::/api/v1/orders"), (3, "http::POST::/api/mine")]
+
     async def test_a_call_whose_method_is_built_elsewhere_is_counted(self, tmp_path):
         rows, unresolved = await self._calls(
             tmp_path,

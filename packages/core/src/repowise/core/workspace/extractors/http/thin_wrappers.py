@@ -72,7 +72,7 @@ from ..strings import (
 from .client_calls import TS_CAST_RE, is_rooted_url, method_from_argument
 from .dialect import build_consumer_contract
 from .express import _exported_locals
-from .paths import LOCALHOST_HOSTS, absolute_host, extract_path_from_url
+from .paths import LOCALHOST_HOSTS, absolute_host, candidate_http_path, extract_path_from_url
 from .wrappers import GENERIC_ARGS
 
 if TYPE_CHECKING:
@@ -230,8 +230,8 @@ def _close(code: str, opening: int) -> int:
 
 # What may end an expression: punctuation, or a line that starts a statement.
 _EXPRESSION_MARK_RE = re.compile(
-    r"[()\[\]{},;]|\n\s*(?:const|let|var|function|async\s+function|class|export|import|return|if|for|while"
-    r"|switch|try|throw)\b"
+    r"[()\[\]{},;]|\n[ \t]*(?:const|let|var|function|async\s+function|class|export|import|return|if|for|while"
+    r"|switch|try|throw)\b(?!\s*:)"
 )
 
 
@@ -601,8 +601,9 @@ class _File:
     body_calls: dict[int, list[tuple[int, str, list[str]]]] = field(default_factory=dict)
     #: Where a function requests the path its own caller passed: no call of a route.
     passed_on: set[int] = field(default_factory=set)
-    #: Functions that request a path they are passed, with a method this reader cannot tell.
-    unread: set[str] = field(default_factory=set)
+    #: Functions that request a path they are passed, with a method this reader cannot tell,
+    #: and where each takes its caller's options, if it only hands them to other code.
+    unread: dict[str, int | None] = field(default_factory=dict)
 
 
 _CALL_RE = re.compile(
@@ -645,14 +646,21 @@ def _requests(file: _File, fn: _Function) -> list[_Request]:
 
 
 def _is_callers_path(request: _Request) -> bool:
-    """Whether *request*'s path is its caller's: ``${base}/users`` on a passed base is a route,
-    ``${resource}/${id}`` on a passed resource is not."""
+    """Whether *request*'s path is its caller's (``/api/v1${path}``, ``${resource}/${id}``).
+
+    With a segment of its own beside the one passed it is a route:
+    ``${base}/users``, ``/api/users/${id}``.
+    """
     _method, url, lead = request
     if lead is None:
         return False
     before, hole, after = url.partition("${" + lead + "}")
-    named = _HOLE_RE.sub("", after.partition("?")[0]).partition("/")[2]
-    return bool(hole) and not (named and _BASE_ONLY_RE.fullmatch(before))
+    if not hole:
+        return False
+    own = _BASE_ONLY_RE.sub("", before, count=1)
+    if _HOLE_RE.sub("", after.partition("?")[0]).partition("/")[2]:
+        return bool(own) and not own.endswith("/")
+    return not own.endswith("/") or candidate_http_path(own) == "/"
 
 
 def _layered_request(
@@ -765,9 +773,25 @@ def _derive_wrappers(file: _File) -> None:
                 file.wrappers[name] = Wrapper(fn.params, method, url, lead)
                 added = True
             elif lead is not None:
-                file.unread.add(name)
+                file.unread[name] = _options_handed_on(file, fn)
         if not added:
             return
+
+
+_OPTIONS_NAME_RE = re.compile(r"(?:\w*(?:options|init|config)|opts)$", re.IGNORECASE)
+_METHOD_WORD_RE = re.compile(r"\bmethod\b")
+# `init.method = init.method || 'GET'`: what an absent method means anyway.
+_DEFAULT_GET_RE = re.compile(r"""\b([\w$]+)\.method\s*=\s*\1\.method\s*(?:\|\||\?\?)\s*(['"])GET\2""")
+
+
+def _options_handed_on(file: _File, fn: _Function) -> int | None:
+    """Which parameter of *fn* holds the request options, where its body names no method
+    itself (``fetch(path, withAuth(options))``): the method is then the caller's."""
+    kept = [m.span() for m in _DEFAULT_GET_RE.finditer(file.content, fn.body_start, fn.body_end)]
+    for m in _METHOD_WORD_RE.finditer(file.code, fn.body_start, fn.body_end):
+        if not any(start <= m.start() < end for start, end in kept):
+            return None
+    return next((i for i, p in enumerate(fn.params) if _OPTIONS_NAME_RE.match(p)), None)
 
 
 def _module_path(rel_path: str) -> str:
@@ -1068,10 +1092,26 @@ def thin_wrapper_calls(ctx: ScanContext) -> ThinCalls:
             continue
         if callee in file.wrappers:
             _read_call(ctx, file, offset, callee, args, out)
-        elif callee in file.unread:
+        elif callee in file.unread and not _states_method(ctx, file, offset, callee, args):
             out.answered |= {offset, file.code.index(callee.rpartition(".")[2], offset)}
             out.unread.add(offset)
     return out
+
+
+def _states_method(
+    ctx: ScanContext, file: _File, offset: int, callee: str, args: list[str]
+) -> bool:
+    """Whether the options passed to an unread wrapper settle the method, one left out included."""
+    index = file.unread[callee]
+    if index is None:
+        return False
+    scope = _enclosing_params(file, offset)
+    local = partial(js_local_value, ctx.content, pos=offset)
+    passed = args[index] if index < len(args) else ""
+    method = _method(passed, scope, file.strings, local)
+    if not method:  # `{ init: { method: 'POST' } }` may still reach the request
+        return method == "" and _METHOD_WORD_RE.search(passed) is None
+    return "${" not in method
 
 
 def _read_call(

@@ -265,6 +265,7 @@ def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
             )
 
 
+_BLOCK_COMMENT_RE = re.compile(r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/")
 _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 
 
@@ -279,10 +280,12 @@ def fetch_methods(content: str, start: int) -> list[str | None]:
         if "method" not in (e.strip() for e in entries):
             return [None]
         value = "method"  # the shorthand entry
-    value = TS_CAST_RE.sub("", value).strip()
+    value = TS_CAST_RE.sub("", _BLOCK_COMMENT_RE.sub("", value)).strip()
     if value.isidentifier():
         value = js_local_value(content, value, start) or value
     both = _TWO_WAY_RE.fullmatch(value)
+    if "${" not in value:
+        value = value.replace("`", "'")
     verbs = [method_from_argument(v) for v in (both.groups() if both else (value,))]
     return [*dict.fromkeys(verbs)] if all(verbs) else [""]
 
@@ -471,7 +474,8 @@ def with_bases(ctx: ScanContext, matches: list[ClientCallMatch]) -> list[ClientC
 
     Three places hold a base a call does not spell: a constant the file imports
     (`` `${API}/x` ``), a class field the URL reads (`` `${this.baseUrl}/x` ``,
-    set once to a constant), and a wrapper this file defines that puts a prefix before its path argument (``apiRequest(path)``
+    set once to a constant), and a wrapper this file defines that puts a prefix before
+    its path argument (``apiRequest(path)``
     building `` `/api/resume${path}` ``). A call whose base is one of those but
     does not resolve is dropped and counted as unresolved, never matched on its
     path alone. A field read from the environment stays the host placeholder.
@@ -504,7 +508,8 @@ def with_bases(ctx: ScanContext, matches: list[ClientCallMatch]) -> list[ClientC
             ctx.note_unresolved(m.offset)
             continue
         unquoted = m.url[1:-1] if len(m.url) >= 2 and m.url[0] in "'\"`" else m.url
-        if not is_rooted_url(unquoted) and not prefix:
+        reads_base = m.client == "wrapper" or "this." in m.url
+        if reads_base and not prefix and not is_rooted_url(unquoted):
             continue
         if settled or prefix:
             m = replace(m, compose=partial(_compose, settled, prefix))
