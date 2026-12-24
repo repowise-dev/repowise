@@ -2613,7 +2613,10 @@ def _builder_site(repo: _Repo, mod: _Module, node: ast.AST) -> StatementSite | N
 
 def _site_order(s: StatementSite) -> tuple[Any, ...]:
     rel = s.relationship.key if s.relationship is not None else ""
-    return (s.file_path, s.line, s.target, s.name or "", s.verb or "", s.via, rel)
+    # The other fields as JSON: it lists sets in order, and None sorts beside a value.
+    parts = [p and p.as_json() for p in (s.columns, s.filters, s.clauses, s.relationship)]
+    rest = json.dumps([s.channel, s.name, s.verb, s.symbol_id, s.schema, *parts], sort_keys=True)
+    return (s.file_path, s.line, s.target, s.name or "", s.verb or "", s.via, rel, rest)
 
 
 # ---------------------------------------------------------------------------

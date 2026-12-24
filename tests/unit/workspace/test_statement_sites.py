@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
+import subprocess
+import sys
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from alembic import command
 
 from repowise.core.evidence.statement_join import (
     Clauses,
     Columns,
+    SiteRelationship,
     StatementSite,
     match_statement,
     statement_shape,
@@ -22,6 +28,7 @@ from repowise.core.persistence.crud import (
     stored_sites_fingerprint,
 )
 from repowise.core.workspace.statement_sites import (
+    _site_order,
     attach_functions,
     read_python_sites,
     read_schedule_sites,
@@ -845,3 +852,65 @@ def test_a_shared_import_name_another_package_star_imports_stays_unresolved() ->
         "api/job.py": "from queries import SQL\n\n\ndef run(conn):\n    return conn.execute(SQL)\n",
     }
     assert not [s for s in read_python_sites(texts) if s.file_path == "api/job.py"]
+
+
+_TWO_ON_A_LINE = """
+from repowise.core.workspace.statement_sites import read_sites
+
+SRC = '''from sqlalchemy import select
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+class Base(DeclarativeBase): pass
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+
+def both(s):
+    return s.scalars(select(User.id)).all(), s.scalars(select(User.name)).all()
+'''
+for s in read_sites({"app.py": SRC}):
+    if s.via == "model":
+        print("site", s.line, s.name, s.verb, sorted(s.columns.required | s.columns.optional))
+"""
+
+
+def _sites_under_seed(seed: str) -> list[str]:
+    out = subprocess.run(
+        [sys.executable, "-c", _TWO_ON_A_LINE],
+        env={**os.environ, "PYTHONHASHSEED": seed},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [line for line in out.stdout.splitlines() if line.startswith("site ")]
+
+
+def test_sites_on_one_line_do_not_depend_on_the_hash_seed() -> None:
+    first = _sites_under_seed("0")
+    assert len(first) == 2
+    assert _sites_under_seed("4") == first
+
+
+_LOAD = SiteRelationship("app.py::User::posts")
+
+
+@pytest.mark.parametrize(
+    ("base", "other"),
+    [
+        ({}, {"channel": "postgrest"}),
+        ({}, {"name": ""}),
+        ({}, {"verb": ""}),
+        ({}, {"symbol_id": "app.py::f"}),
+        ({}, {"schema": "app"}),
+        ({}, {"columns": Columns(frozenset({"id"}))}),
+        ({}, {"filters": Columns(frozenset({"id"}))}),
+        ({}, {"clauses": Clauses(star=True)}),
+        ({"relationship": _LOAD}, {"relationship": replace(_LOAD, loads=frozenset({"id"}))}),
+    ],
+)
+def test_only_equal_sites_tie(base: dict[str, object], other: dict[str, object]) -> None:
+    site = StatementSite("app.py", 1, "sql", "table", None, None, "model", **base)
+    changed = replace(site, **other)
+    assert sorted([site, changed], key=_site_order) == sorted([changed, site], key=_site_order)
