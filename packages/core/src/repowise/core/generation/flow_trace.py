@@ -254,12 +254,12 @@ class _Walk:
         return method
 
     def _placed(self, node: str) -> bool:
-        """Whether *node* has its place; one only handed over so far moves to who calls it.
+        """Whether *node* has its place; until a step calls it, it moves to the first that does.
 
         Ceiling: one whose own callees are already placed stays where it is.
         """
         return node in self.kept and not (
-            self.sites[node].relation == "passes_to" and node not in self.other_calls
+            self.sites[node].relation != "calls" and node not in self.other_calls
         )
 
     def classify(self, node: str) -> list[tuple[str, CallSite]]:
@@ -338,7 +338,9 @@ class _Walk:
         given = [item for item in fresh if item[1].relation == "passes_to"][:room]
         thin = len(calls) <= THIN_ORCHESTRATOR
         fresh = sorted(calls + given, key=rank)
-        keep = len(fresh) if thin else FANOUT[min(depth, len(FANOUT) - 1)]
+        # The methods of a class are no outline: fewer, so there is room for what they do.
+        level = max(depth, int(any(site.relation == "has_method" for _, site in fresh)))
+        keep = len(fresh) if thin else FANOUT[min(level, len(FANOUT) - 1)]
         chosen: list[tuple[str, CallSite]] = []
         handlers = 0
         for callee, site in fresh:
@@ -384,7 +386,7 @@ class _Walk:
 
     def _keep(self, parent: str, callee: str, site: CallSite, depth: int) -> float:
         """Record *callee* under *parent*; return its expansion priority."""
-        if callee in self.kept:  # until now only handed over: a call is its place
+        if callee in self.kept:  # until now handed over or a method of the class: a call is its place
             next(own for own in self.kept.values() if callee in own).remove(callee)
         self.kept[parent].append(callee)
         self.kept[callee] = []

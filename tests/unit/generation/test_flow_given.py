@@ -372,3 +372,37 @@ def test_a_call_the_full_list_has_no_room_for_is_still_one_of_its_callers_lines(
     steps, _ = trace_steps(_CallIndex(g, out), "app.py::run", lambda path: lines)
     call0 = next(s for s in steps if s.name == "call0")
     assert len(steps) == 20 and len(call0.other_calls) == 3
+
+
+def _class_with(methods: int) -> nx.DiGraph:
+    """A class whose first method is the heaviest: it reaches more files than the others."""
+    g = _client()
+    g.remove_nodes_from([n for n in list(g) if n.count("::") == 2])
+    for i in range(methods):
+        g.add_node(f"client.py::Client::m{i}", node_type="symbol", name=f"m{i}", kind="method",
+                   parent_name="Client", file_path="client.py", start_line=2 + i, end_line=2 + i,
+                   visibility="public")
+        g.add_edge("client.py::Client", f"client.py::Client::m{i}", edge_type="has_method")
+    for i in range(3):
+        g.add_node(f"p{i}.py::leaf{i}", node_type="symbol", name=f"leaf{i}", kind="function",
+                   file_path=f"p{i}.py", start_line=1, end_line=2)
+        g.add_edge("client.py::Client::m0", f"p{i}.py::leaf{i}", edge_type="calls", confidence=1.0)
+    return g
+
+
+def test_a_method_another_method_calls_moves_to_its_caller():
+    g = _class_with(3)
+    g.add_edge("client.py::Client::m0", "client.py::Client::m1", edge_type="calls", confidence=1.0,
+               call_lines=[2])
+    steps = list(_steps(g, "client.py::Client").values())
+    told = {s.name: (s.relation, steps[s.parent].name) for s in steps[1:]}
+    assert told["Client.m1"] == ("calls", "Client.m0")
+    assert told["Client.m2"] == ("has_method", "Client")
+    assert len(steps) == len({s.symbol_id for s in steps}) == 7
+
+
+@pytest.mark.parametrize(("methods", "opened"), [(8, 8), (9, 6), (18, 6)])
+def test_a_class_with_many_methods_leaves_room_for_what_they_do(methods, opened):
+    steps = _steps(_class_with(methods), "client.py::Client").values()
+    assert sum(s.relation == "has_method" for s in steps) == opened
+    assert {"leaf0", "leaf1", "leaf2"} <= {s.name for s in steps}
