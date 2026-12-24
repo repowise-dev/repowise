@@ -293,7 +293,7 @@ class PackageDeclaration:
 
     Declared, not seen in use: for npm, shipped code also imports it. ``*_service``
     is the service id, which a run view part has as its ``service_id``; ``source``
-    and ``target`` are the same id when the graph has a node for it, else None.
+    and ``target`` are the same id when it is one of :attr:`SystemGraph.nodes`, else None.
     """
 
     repo: str
@@ -885,12 +885,10 @@ def _declared_packages(
                     manifest=unit.manifest,
                 )
             )
-    # A repo of one service was read, and has no rows.
-    unread = {r for r in repos if r not in found and (r not in loaded or loaded[r].paths)}
     rows += [
         replace(row, source=shown(row.source_service), target=shown(row.target_service))
         for row in (last.declared_packages if last else ())
-        if row.repo in unread
+        if row.repo in repos and row.repo not in found
     ]
     return sorted(rows, key=lambda r: (r.source_service, r.target_service))
 

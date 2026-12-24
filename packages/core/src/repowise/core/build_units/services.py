@@ -342,8 +342,8 @@ async def load_package_dependencies(
     at = {u.id: u.manifest if u.manifest in services.paths else u.root for u in packages}
     known = {"", *services.paths}
     declared: dict[tuple[str, str], BuildUnit] = {}
-    # An npm manifest first: what it and another both declare needs the import too.
-    for unit in sorted(packages, key=lambda u: (u.ecosystem != "npm", u.id)):
+    # npm last: what another manifest of the service declares too needs no import.
+    for unit in sorted(packages, key=lambda u: (u.ecosystem == "npm", u.id)):
         source = at[unit.id]
         if source not in known:
             continue

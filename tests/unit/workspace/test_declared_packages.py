@@ -118,12 +118,19 @@ def test_an_update_gives_the_rows_of_a_full_run(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("contracts", [True, False])
-def test_a_repo_that_cannot_be_read_keeps_its_rows(tmp_path: Path, contracts: bool) -> None:
+@pytest.mark.parametrize("index", ["damaged", "deleted"])
+def test_a_repo_that_cannot_be_read_keeps_its_rows(
+    tmp_path: Path, contracts: bool, index: str
+) -> None:
     files = {n: t for n, t in _SHOP.items() if contracts or not n.startswith("server/")}
     _write(tmp_path / "shop", files)
     _write(tmp_path / "site", _SITE)
     before = _update(tmp_path, ["shop", "site"])
-    (tmp_path / "shop" / ".repowise" / "wiki.db").write_bytes(b"not a database")
+    stored = tmp_path / "shop" / ".repowise" / "wiki.db"
+    if index == "damaged":
+        stored.write_bytes(b"not a database")
+    else:
+        stored.unlink()
     asyncio.run(run_cross_repo_hooks(_CONFIG, tmp_path, ["site"]))
     after = load_system_graph(tmp_path)
     assert after is not None and before.declared_packages
@@ -236,3 +243,24 @@ def test_an_npm_row_follows_the_rule_of_what_a_package_ships(tmp_path: Path) -> 
         },
         "site": {"web": ("ui",)},
     }
+
+
+def test_a_dependency_another_manifest_declares_too_needs_no_import(tmp_path: Path) -> None:
+    pyproject = '[project]\nname = "{}"\nversion = "1"\ndependencies = [{}]\n'
+    files = {
+        ".git/HEAD": "",
+        "package.json": '{"name": "root", "workspaces": ["web", "ui"]}',
+        "pyproject.toml": '[tool.uv.workspace]\nmembers = ["web", "ui"]\n',
+        "web/package.json": '{"name": "web", "dependencies": {"ui": "*"}}',
+        "web/pyproject.toml": pyproject.format("web", '"ui"')
+        + "[tool.uv.sources]\nui = { workspace = true }\n",
+        "web/build.py": "",
+        "ui/package.json": '{"name": "ui"}',
+        "ui/pyproject.toml": pyproject.format("ui", ""),
+        "ui/build.py": "",
+    }
+    _write(tmp_path / "site", files)
+    _write(tmp_path / "shop", _SHOP)
+    graph = _update(tmp_path, ["shop", "site"])
+    rows = [(d.source_folder, d.target_folder, d.manifest) for d in graph.declared_packages]
+    assert rows[-1] == ("web", "ui", "web/pyproject.toml")
