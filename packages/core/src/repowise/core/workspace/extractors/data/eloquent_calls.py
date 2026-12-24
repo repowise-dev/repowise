@@ -7,8 +7,8 @@ a model or a query of one. The table is read from the model as Eloquent names it
 
 Ceilings: a relation (``$user->posts()->delete()``, ``with('posts')``) names no class and
 is not read, nor is a model of a package or code inside a string. A query a function only
-builds reads here. A record a parameter holds is taken for a stored one. A table named by a
-trait's ``getTable`` is not seen.
+builds reads here. A record a parameter holds is taken for a stored one, and a new one that
+is saved twice is only inserted. A table named by a trait's ``getTable`` is not seen.
 """
 
 from __future__ import annotations
@@ -395,10 +395,10 @@ class _Reader(FileReader):
         for name in _NAME_RE.findall(names):
             self._bind(name, None)
 
-    def _bind(self, name: str, value: Variable | None) -> None:
+    def _bind(self, name: str, value: Variable | None, *, maybe: bool = False) -> None:
         prop = name.removeprefix("this->")
         if prop == name:
-            super()._bind(name, value)
+            super()._bind(name, value, maybe=maybe)
         elif value is not None and prop in self.props:
             # It keeps the type it is declared with, and any method may have stored it.
             now = joined(self.props[prop], value)

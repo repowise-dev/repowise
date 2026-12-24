@@ -224,6 +224,8 @@ class Variable:
     known: bool = True
     #: The use that builds the query it holds, a read until something sends it.
     pending: int | None = None
+    #: The block it was given its value in.
+    block: int | None = None
 
 
 @dataclass
@@ -289,13 +291,40 @@ class FileReader:
     statement_end: ClassVar[str]
 
     uses: Uses
-    #: The variable an assignment just named, and where its value starts.
-    _target: tuple[str, int] | None = field(default=None, init=False)
+    #: The variable an assignment just named, where its value starts, and whether it is
+    #: sure to run.
+    _target: tuple[str, int, bool] | None = field(default=None, init=False)
+    #: The blocks still to come, the last first, and the ones around the position.
+    _blocks: list[int] = field(init=False)
+    _within: list[int] = field(default_factory=list, init=False)
     #: What the last chain gave and where it ended, for a loop over it.
     _last: tuple[Variable, int] | None = field(default=None, init=False)
 
     #: The variable last given the value of a chain, and that chain.
     _default: tuple[str, tuple[Variable, int] | None] = field(default=("", None), init=False)
+
+    def __post_init__(self) -> None:
+        code = self.uses.code
+        self._blocks = sorted((at for at in self.uses.closes if code[at] == "{"), reverse=True)
+
+    def _block(self, at: int) -> int | None:
+        """Where the innermost block around *at* opens. Positions are asked for in order."""
+        closes = self.uses.closes
+        while self._blocks and self._blocks[-1] < at:
+            opened = self._blocks.pop()
+            while self._within and closes[self._within[-1]] < opened:
+                self._within.pop()
+            self._within.append(opened)
+        while self._within and closes[self._within[-1]] < at:
+            self._within.pop()
+        return self._within[-1] if self._within else None
+
+    def _surely(self, name: str, at: int) -> bool:
+        """Whether the assignment to *name* at *at* runs whenever the one before it did."""
+        old = self.uses.variables.get(name)
+        # ``if (!$x) $x = ...`` and ``else $x = ...`` open no block.
+        alone = self.uses.code[max(0, at - 200) : at].rstrip().endswith((")", "else"))
+        return old is None or (old.block == self._block(at) and not alone)
 
     def read(self) -> list[ModelUse]:
         text = self.uses.code
@@ -305,7 +334,7 @@ class FileReader:
             if self._target and m.start() != self._target[1]:
                 self._assign(None)
             if name := m.group("assigned"):
-                self._target = (name, m.end())
+                self._target = (name, m.end(), self._surely(name, m.start()))
                 continue
             before = self._last
             value = self._event(m)
@@ -319,7 +348,7 @@ class FileReader:
     def _or_else(self, value: Variable | None, end: int, at: int) -> None:
         """The variable just assigned holds *value* when what it was given is empty."""
         if value is not None and self.uses.code[end:at].strip() in self.uses.grammar.or_else:
-            self._bind(self._default[0], value)
+            self._bind(self._default[0], value, maybe=True)
 
     def _event(self, m: re.Match[str]) -> Variable | None:
         """What the expression at *m* holds, None for an event that is none. One that goes
@@ -328,7 +357,10 @@ class FileReader:
 
     def _assign(self, value: Variable | None) -> None:
         if self._target is not None:
-            self._bind(self._target[0], value)
+            name, at, surely = self._target
+            if value is not None:
+                value = replace(value, block=self._block(at))
+            self._bind(name, value, maybe=not surely)
             self._target = None
 
     def _looped(self, at: int) -> Variable | None:
@@ -339,11 +371,13 @@ class FileReader:
         several = value.held in (Held.MANY, Held.QUERY)
         return Variable(value.models, Held.MODEL, value.first, value.known) if several else None
 
-    def _bind(self, name: str, value: Variable | None) -> None:
+    def _bind(self, name: str, value: Variable | None, *, maybe: bool = False) -> None:
+        """Give *name* its *value*, or with *maybe* that or what it holds."""
         if value is None or value.held is Held.OTHER:
             self.uses.variables.pop(name, None)
         else:
-            self.uses.variables[name] = joined(self.uses.variables.get(name), value)
+            old = self.uses.variables.get(name) if maybe else None
+            self.uses.variables[name] = joined(old, value)
 
 
 def joined(old: Variable | None, new: Variable) -> Variable:
@@ -351,7 +385,7 @@ def joined(old: Variable | None, new: Variable) -> Variable:
     states = {old.held if old else None, new.held}
     if old is None or old.models != new.models or len(states) < 2 or not states <= {*_RECORD}:
         return new
-    return Variable(new.models, Held.EITHER)
+    return Variable(new.models, Held.EITHER, block=old.block)
 
 
 class ModelPass:
@@ -367,11 +401,14 @@ class ModelPass:
         read: Callable[[ScanContext], tuple[dict[str, ModelClass], Iterable[ModelUse]]],
         table_of: Callable[[str, Mapping[str, ModelClass]], str | None],
         shared_scopes: Callable[[ScanContext], Iterable[str]] = lambda _ctx: (),
+        reopens: bool = False,
     ) -> None:
         self._client = client
         self._read = read
         self._table_of = table_of
         self._shared = shared_scopes
+        #: Whether a file can open a class again to add to it, and then names no parent.
+        self._reopens = reopens
         self._classes: dict[str, ModelClass] = {}
         self._scopes: set[str] = set()
         self._uses: list[tuple[ScanContext, list[ModelUse]]] = []
@@ -379,7 +416,7 @@ class ModelPass:
     def scan(self, ctx: ScanContext) -> None:
         classes, uses = self._read(ctx)
         for name, found in classes.items():
-            self._classes[name] = _merged(self._classes.get(name), found)
+            self._classes[name] = _merged(self._classes.get(name), found, self._reopens)
         self._scopes.update(self._shared(ctx))
         if uses := list(uses):
             self._uses.append((ctx, uses))
@@ -414,16 +451,17 @@ class ModelPass:
         return use.known or use.first in self._scopes
 
 
-def _merged(old: ModelClass | None, new: ModelClass) -> ModelClass:
+def _merged(old: ModelClass | None, new: ModelClass, reopens: bool) -> ModelClass:
     """One class declared in two files. Two apps of a repo can each have a ``User``."""
     if old is None:
         return new
-    if not (old.parents and new.parents):
-        # A file that opens a class again to add a method names no parent.
-        return new if new.parents else old
     same = (old.parents, old.table) == (new.parents, new.table)
+    if reopens and not (old.parents and new.parents):
+        same = True
     return replace(
         new,
+        parents=new.parents or old.parents,
+        table=new.table or old.table,
         unread_table=not same or old.unread_table or new.unread_table,
         scopes=old.scopes | new.scopes,
         own=old.own | new.own,

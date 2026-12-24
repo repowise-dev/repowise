@@ -72,6 +72,12 @@ def _uses(root: Path, files: dict[str, str]) -> set[tuple[str, str]]:
         ("$post->from->save(); $post->delete();", {("posts", "delete")}),
         ("$p = Post::find($id); if (!$p) { $p = new Post; } $p->save();",
          {("posts", "select"), ("posts", "insert"), ("posts", "update")}),
+        ("$p = Post::find($id); if (!$p) $p = new Post; $p->save();",
+         {("posts", "select"), ("posts", "insert"), ("posts", "update")}),
+        ("if ($id) { $p = Post::find($id); } else { $p = new Post; } $p->save();",
+         {("posts", "select"), ("posts", "insert"), ("posts", "update")}),
+        ("$p = Post::find($id); $q = 1; $p = new Post; $p->save();",
+         {("posts", "select"), ("posts", "insert")}),
         ("$p = Post::find($id) ?? new Post; $p->save();",
          {("posts", "select"), ("posts", "insert"), ("posts", "update")}),
         ("$p = Post::find($id) ?: new Post(); $p->delete();",
@@ -169,6 +175,15 @@ def test_a_class_two_apps_declare_names_a_table_only_when_they_agree(tmp_path: P
         "b/app/Services/S.php": code,
     }
     assert _uses(tmp_path, files) == {("posts", "select")}
+
+
+def test_a_model_name_another_app_gives_a_plain_class_names_no_table(tmp_path: Path) -> None:
+    files = {
+        "a/app/Models/Tag.php": _IMPORT + "class Tag extends Model {}\n",
+        "b/app/Models/Tag.php": "<?php\nnamespace App\\Models;\nclass Tag { function name() { return $this->n; } }\n",
+        "b/app/run.php": "<?php\nApp\\Models\\Tag::where('a', 1)->delete();\n",
+    }
+    assert _uses(tmp_path, files) == set()
 
 
 def test_a_pivot_is_named_in_the_singular(tmp_path: Path) -> None:
