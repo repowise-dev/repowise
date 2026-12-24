@@ -11,35 +11,44 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from repowise.cli.helpers import console, load_state, pending_commit_ahead
+from repowise.cli.helpers import (
+    console,
+    load_state,
+    pending_commit_ahead,
+    update_pending_since,
+)
 
 
-def update_pending_commits(target: Any, update: Callable[[Path, bool], Any]) -> None:
-    """Call *update* for each repo with a newer commit waiting, until none has.
+def update_pending_commits(target: Any, since: float, update: Callable[[Path, bool], Any]) -> None:
+    """Call *update* for each repo turned away after *since* with a newer commit, until none is left.
 
     *target* is what the finished run updated. *update* gets the repo and whether
     that run covered it: a workspace's repos share a lock, so an update of one also
     turns away the others. Each commit is tried once, so an update that cannot
     advance the index is not repeated for the same one.
     """
-    from repowise.core.update_lock import release_own_update_lock
-
     start = target.repo_path or target.ws_root
-    tried: set[str] = set()
-    while waiting := [(p, head) for p, head in _waiting(start) if head not in tried]:
+    tried: set[tuple[Path, str]] = set()
+    while waiting := [found for found in _waiting(start, since) if found not in tried]:
         for path, head in waiting:
-            tried.add(head)
+            tried.add((path, head))
             console.print(
-                f"[bold]Commit {head[:8]} landed in {path.name} during the update.[/bold] "
-                "Updating again."
+                f"[bold]Commit {head[:8]} is waiting in {path.name}.[/bold] Updating again."
             )
-            # An update keeps its lock until the process exits.
-            release_own_update_lock(path)
             update(path, _covered(target, path))
 
 
-def _waiting(start: Path) -> Iterator[tuple[Path, str]]:
+def _waiting(start: Path, since: float) -> Iterator[tuple[Path, str]]:
+    from repowise.core.update_lock import release_own_update_lock
+
     for path in _locked_repos(start):
+        # An update keeps its lock until the process exits. Freed before the marker
+        # is read, so a commit made after that runs its own update.
+        release_own_update_lock(path)
+        # An older marker is no commit this run turned away: its repo may not be
+        # the one asked for, and an update of it can cost model calls.
+        if not update_pending_since(path, since):
+            continue
         head = pending_commit_ahead(path, load_state(path).get("last_sync_commit"))
         if head is not None:
             yield path, head
@@ -52,8 +61,11 @@ def _locked_repos(start: Path) -> list[Path]:
     root = find_workspace_root(start)
     if root is None:
         return [start]
-    members = [(root / entry.path).resolve() for entry in WorkspaceConfig.load(root).repos]
-    return list(dict.fromkeys([start, *members]))
+    try:
+        entries = WorkspaceConfig.load(root).repos
+    except Exception:  # a config that does not load holds nobody up
+        return [start]
+    return list(dict.fromkeys([start, *((root / entry.path).resolve() for entry in entries)]))
 
 
 def _covered(target: Any, path: Path) -> bool:

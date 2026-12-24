@@ -160,6 +160,9 @@ from repowise.cli._helpers.markers import (
     update_log_path as update_log_path,
 )
 from repowise.cli._helpers.markers import (
+    update_pending_since as update_pending_since,
+)
+from repowise.cli._helpers.markers import (
     write_update_pending as write_update_pending,
 )
 from repowise.cli._helpers.markers import (

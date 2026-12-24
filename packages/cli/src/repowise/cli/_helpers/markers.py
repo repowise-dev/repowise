@@ -123,6 +123,15 @@ def read_update_pending(repo_path: Path) -> str | None:
     return head or None
 
 
+def update_pending_since(repo_path: Path, since: float) -> bool:
+    """Whether the pending marker was written at or after *since* (``time.time()``)."""
+    try:
+        # A file's time may be up to two seconds coarser than the clock.
+        return _update_pending_path(repo_path).stat().st_mtime >= since - 2
+    except OSError:
+        return False
+
+
 def clear_update_pending(repo_path: Path) -> None:
     """Drop the pending marker once the rolled-forward update has consumed it."""
     with contextlib.suppress(OSError):

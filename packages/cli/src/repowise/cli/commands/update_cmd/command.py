@@ -539,6 +539,7 @@ def update_command(
         include_working_tree=include_working_tree,
         defer_docs=defer_docs,
     )
+    started = time.time()
     outcomes = [
         run_update(
             path=path,
@@ -553,15 +554,19 @@ def update_command(
             **options,
         )
     ]
-    if outcomes[0] in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP) and not dry_run:
+    if outcomes[0] not in (UpdateOutcome.DEFERRED, UpdateOutcome.DRY_RUN) and not dry_run:
         from repowise.core.workspace.update import member_error
 
         from .pending import update_pending_commits
 
         def update_again(repo_path: Path, covered: bool) -> None:
-            # Without ``progress``: under JSON the first run sent the one ``done``
-            # event, and left the console on stderr.
-            given = options if covered else {"verbose": verbose, "concurrency": concurrency}
+            # Under JSON the first run sent the one ``done`` event and left the
+            # console on stderr, where debug logs do not go.
+            given = dict(options)
+            if not covered:  # its own settings, but no pages this run was told not to write
+                no_docs = False if docs_flag is False else None
+                given = dict(concurrency=concurrency, index_only=index_only, docs_flag=no_docs)
+            given["verbose"] = verbose and progress != "json"
             try:
                 outcomes.append(run_update(path=str(repo_path), no_workspace=True, **given))
             except Exception as exc:
@@ -576,7 +581,7 @@ def update_command(
             no_workspace_flag=no_workspace,
             repo_alias=repo_alias,
         )
-        update_pending_commits(target, update_again)
+        update_pending_commits(target, started, update_again)
     if UpdateOutcome.PRUNE_REFUSED in outcomes:
         raise failed_exit("prune_held")
     if UpdateOutcome.MEMBERS_FAILED in outcomes:
@@ -1621,8 +1626,8 @@ def _report_workspace_lock_held(run: UpdateRun, existing_lock: dict) -> None:
         )
     console.print(
         f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "
-        "the running update picks it up when it ends. This run regenerated "
-        "nothing.[/dim]"
+        "the running update or the next one of this repo picks it up. This run "
+        "regenerated nothing.[/dim]"
     )
 
 
@@ -1649,7 +1654,7 @@ def _report_lock_held(run: UpdateRun, existing_lock: dict) -> None:
         console.print(f"[yellow]{advice}[/yellow]")
     console.print(
         f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "
-        "the running update will roll forward to it. This run regenerated "
+        "the running update or the next one picks it up. This run regenerated "
         "nothing; watch [bold].repowise/.update.log[/bold] for the one in "
         "flight.[/dim]"
     )

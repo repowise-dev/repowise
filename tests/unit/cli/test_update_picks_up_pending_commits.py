@@ -6,7 +6,10 @@ commit used to wait for whichever update came next.
 
 from __future__ import annotations
 
+import sqlite3
 import subprocess
+import time
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -88,6 +91,8 @@ def test_a_commit_made_during_an_update_is_indexed_by_it(
     assert seen == [command.UpdateOutcome.DEFERRED]
     assert load_state(repo)["last_sync_commit"] == heads[-1]
     assert read_update_pending(repo) is None
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+        assert conn.execute("SELECT 1 FROM wiki_symbols WHERE name = 'late'").fetchone()
     if progress == "json":
         assert [event["event"] for event in _events(result)].count("done") == 1
 
@@ -98,7 +103,7 @@ def test_it_stops_when_an_update_cannot_advance_the_index(tmp_path) -> None:
     write_update_pending(repo, _commit(repo, "x = 1\n"))
     calls: list[Path] = []
 
-    update_pending_commits(_single(repo), lambda path, _covered: calls.append(path))
+    update_pending_commits(_single(repo), 0, lambda path, _covered: calls.append(path))
 
     assert calls == [repo]
 
@@ -107,7 +112,29 @@ def test_a_commit_already_indexed_starts_nothing(tmp_path) -> None:
     repo = tmp_path / "repo"
     write_update_pending(repo, _repo(repo))
 
-    update_pending_commits(_single(repo), lambda *_: pytest.fail("nothing is waiting"))
+    update_pending_commits(_single(repo), 0, lambda *_: pytest.fail("nothing is waiting"))
+
+
+def test_a_commit_turned_away_before_this_update_is_left_alone(tmp_path) -> None:
+    """The update that finds it may be of another repo, and pages cost model calls."""
+    repo = tmp_path / "repo"
+    _repo(repo)
+    write_update_pending(repo, _commit(repo, "x = 1\n"))
+
+    update_pending_commits(_single(repo), time.time() + 60, lambda *_: pytest.fail("too old"))
+
+
+def test_a_workspace_config_that_does_not_load_holds_nobody_up(tmp_path) -> None:
+    repo = tmp_path / "api"
+    _repo(repo)
+    WorkspaceConfig(repos=[RepoEntry(path="api", alias="api")]).save(tmp_path)
+    (tmp_path / ".repowise-workspace.yaml").write_text("repos: [", encoding="utf-8")
+    write_update_pending(repo, _commit(repo, "x = 1\n"))
+    calls: list[Path] = []
+
+    update_pending_commits(_single(repo), 0, lambda path, _covered: calls.append(path))
+
+    assert calls == [repo]
 
 
 def test_every_member_the_workspace_lock_turned_away_is_updated(tmp_path) -> None:
@@ -130,7 +157,7 @@ def test_every_member_the_workspace_lock_turned_away_is_updated(tmp_path) -> Non
         assert try_acquire_update_lock(api, None) is None
 
     leave_commits("x = 1\n")
-    update_pending_commits(_single(api), update)
+    update_pending_commits(_single(api), 0, update)
     assert calls == [("api", True), ("web", False)]
 
     calls.clear()
@@ -142,7 +169,7 @@ def test_every_member_the_workspace_lock_turned_away_is_updated(tmp_path) -> Non
         is_workspace=True,
     )
     leave_commits("x = 2\n")
-    update_pending_commits(workspace, update)
+    update_pending_commits(workspace, 0, update)
     assert calls == [("api", True), ("web", True)]
 
 
@@ -150,17 +177,21 @@ def test_a_failing_member_is_named_after_the_finished_update(tmp_path, monkeypat
     for name in ("api", "web"):
         _repo(tmp_path / name)
     WorkspaceConfig(repos=[RepoEntry(path=n, alias=n) for n in ("api", "web")]).save(tmp_path)
-    write_update_pending(tmp_path / "web", _commit(tmp_path / "web", "x = 1\n"))
+    waiting = _commit(tmp_path / "web", "x = 1\n")
     updated: list[str] = []
 
-    def run_update(path: str, **_options: Any) -> command.UpdateOutcome:
+    def run_update(path: str, **options: Any) -> command.UpdateOutcome:
         updated.append(Path(path).name)
+        write_update_pending(tmp_path / "web", waiting)
+        assert options["index_only"]
         if updated[-1] == "web":
             raise RuntimeError("no provider here")
         return command.UpdateOutcome.REGENERATED
 
     monkeypatch.setattr(command, "run_update", run_update)
-    result = CliRunner().invoke(cli, ["update", str(tmp_path / "api"), "--no-workspace"])
+    result = CliRunner().invoke(
+        cli, ["update", str(tmp_path / "api"), "--no-workspace", "--index-only"]
+    )
 
     assert updated == ["api", "web"]
     assert "no provider here" in result.output
