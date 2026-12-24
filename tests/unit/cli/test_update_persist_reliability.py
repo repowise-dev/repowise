@@ -161,21 +161,12 @@ def test_failed_fts_cleanup_debt_retries_on_next_persist(tmp_path: Path, monkeyp
     record_cleanup_debt(tmp_path, "fts", {orphan})
     attempts: list[list[str]] = []
 
-    class _FailOnceFTS:
-        async def ensure_index(self):
-            return None
+    async def delete_many(_self, page_ids):
+        attempts.append(list(page_ids))
+        if len(attempts) <= 2:  # the index save and the docs save each try
+            raise RuntimeError("fts unavailable")
 
-        async def index_pages(self, pages):
-            return None
-
-        async def delete_many(self, page_ids):
-            attempts.append(list(page_ids))
-            if len(attempts) == 1:
-                raise RuntimeError("fts unavailable")
-
-    monkeypatch.setattr(
-        persistence, "FullTextSearch", lambda _engine, repository_id: _FailOnceFTS()
-    )
+    monkeypatch.setattr(persistence.FullTextSearch, "delete_many", delete_many)
 
     async def _persist_once() -> None:
         await write_docs_update(
@@ -197,7 +188,7 @@ def test_failed_fts_cleanup_debt_retries_on_next_persist(tmp_path: Path, monkeyp
     asyncio.run(_persist_once())
     assert load_cleanup_debt(tmp_path)["fts"] == {orphan}
     asyncio.run(_persist_once())
-    assert attempts == [[orphan], [orphan]]
+    assert attempts == [[orphan]] * 3
     assert load_cleanup_debt(tmp_path)["fts"] == set()
 
 
