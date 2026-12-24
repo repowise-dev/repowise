@@ -12,7 +12,7 @@ import { formatNumber } from "../../lib/format";
 import { placeWords, providesWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
 import { TEXT_LINK } from "./map-styles";
-import { countRepos, nameList, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
+import { countRepos, isOutside, nameList, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
 
 /** Rows a table lists before "Show all". */
 const TABLE_ROWS = 25;
@@ -102,15 +102,16 @@ export interface PartsTableProps {
   copy: SystemPageCopy;
 }
 
-/** Every part, most used first; those with no link are folded at the end. */
+/** Every part, most used first; those with no link are folded at the end. Outside systems are named by the parts that call them. */
 export function PartsTable({ title, parts, view, selected, onShow, copy }: PartsTableProps) {
   const near = useMemo(() => partNeighbours(view), [view]);
   const rows = useMemo(
     () =>
       parts
+        .filter((part) => !isOutside(part) || part.id === selected)
         .map((part) => ({ part, near: near.get(part.id) }))
         .sort((a, b) => Number(Boolean(b.near)) - Number(Boolean(a.near)) || used(b.near) - used(a.near) || total(b.near) - total(a.near)),
-    [parts, near],
+    [parts, near, selected],
   );
   const repos = useMemo(() => countRepos(view.parts), [view]);
   const names = (ids: Set<string> | undefined) => (ids?.size ? nameList([...ids], view, copy, CELL_NAMES) : null);

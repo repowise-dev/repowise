@@ -141,4 +141,11 @@ describe("the row of outside systems on the page", () => {
     expect(map().getByRole("button", { name: /^acme\.com,/ })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("heading", { level: 2, name: "acme.com" })).toBeInTheDocument();
   });
+
+  it("are named by the parts that call them in the table, with no row of their own", () => {
+    render(<SystemPage graph={graph} outsideFrom={runWith(["pay.example"])} state={WHOLE_SYSTEM} onStateChange={() => {}} />);
+    const table = within(screen.getByRole("table"));
+    expect(table.getByText("pay.example")).toBeInTheDocument();
+    expect(table.queryByRole("button", { name: "pay.example" })).toBeNull();
+  });
 });
