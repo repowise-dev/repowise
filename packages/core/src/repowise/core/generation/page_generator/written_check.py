@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 
 import structlog
 
@@ -21,9 +21,12 @@ from ..page_sources import _SPAN_CITE_RE, Span, _unique_file, ground_flow_citati
 log = structlog.get_logger(__name__)
 
 _H2_RE = re.compile(r"(?m)^## ")
-_FENCE = re.compile(r"[ \t]*```")
-#: A list item that opens with a name in bold.
-_NAMED_ITEM = re.compile(r"[ \t]*(?:[-*]|\d+[.)])[ \t]+\*\*([^*\n]+)\*\*.*(?:\n|$)")
+_FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)")
+#: A list item that opens with a name in bold, with the lines that continue it.
+_NAMED_ITEM = re.compile(
+    r"^[ \t]*(?:[-*]|\d+[.)])[ \t]+\*\*([^*\n]+)\*\*.*(?:\n|$)(?:[ \t]+(?![-*]|\d+[.)])\S.*(?:\n|$))*",
+    re.MULTILINE,
+)
 _PROMPT_NAME = re.compile(r"\*\*([^*\n]+)\*\*|^#### (.+)$", re.MULTILINE)
 _CODE_ONLY = re.compile(r"`[^`]+`")
 _WALKTHROUGH = re.compile(r"[ \t]*(?:Full walkthrough|Walkthrough): \*\*([^*\n]+)\*\*\.?")
@@ -39,29 +42,43 @@ def check_written(
     title of a stored page (*titles*).
     """
     dropped: Counter[str] = Counter()
-    content = _drop_empty_blocks(content, dropped)
-    content = _ground_citations(content, prompt, _supplied_spans(prompt, evidence), dropped)
+    spans = _supplied_spans(prompt, evidence)
+    content = "".join(
+        part if code else _ground_citations(part, prompt, spans, dropped)
+        for part, code in _parts(content)
+        if not (code and _is_empty(part, dropped))
+    )
     content = _drop_dead_names(content, prompt, titles, dropped)
     if found := {kind: n for kind, n in dropped.items() if n}:
         log.info("front_page.checked", **found)
     return content
 
 
-def _drop_empty_blocks(content: str, dropped: Counter[str]) -> str:
-    kept: list[str] = []
-    opened: int | None = None  # where the open block starts in *kept*
+def _parts(content: str) -> Iterator[tuple[str, bool]]:
+    """*content* cut at its code blocks: each part, and whether it is one."""
+    part: list[str] = []
+    fence = ""
     for line in content.splitlines(keepends=True):
-        kept.append(line)
-        if not _FENCE.match(line):
+        mark = _FENCE.match(line)
+        if fence:
+            part.append(line)
+            # Closed by at least as many of the same mark, and nothing after it.
+            if mark and mark[1].startswith(fence) and not mark[2].strip():
+                yield "".join(part), True
+                part, fence = [], ""
             continue
-        if opened is None:
-            opened = len(kept) - 1
-            continue
-        if not "".join(kept[opened + 1 : -1]).strip():
-            dropped["empty_blocks"] += 1
-            del kept[opened:]
-        opened = None
-    return "".join(kept)
+        if mark and "`" not in mark[2]:
+            yield "".join(part), False
+            part, fence = [], mark[1]
+        part.append(line)
+    yield "".join(part), bool(fence)
+
+
+def _is_empty(block: str, dropped: Counter[str]) -> bool:
+    lines = block.splitlines()
+    empty = len(lines) > 1 and not "".join(lines[1:-1]).strip() and bool(_FENCE.match(lines[-1]))
+    dropped["empty_blocks"] += empty
+    return empty
 
 
 def _supplied_spans(prompt: str, evidence: Iterable[EvidenceItem]) -> dict[str, list[Span]]:
@@ -77,48 +94,67 @@ def _supplied_spans(prompt: str, evidence: Iterable[EvidenceItem]) -> dict[str, 
 
 #: A span citation with the blank before it and the brackets around it.
 _CITATION = re.compile(rf"[ \t]*(?P<open>\()?(?P<cite>{_SPAN_CITE_RE.pattern})(?(open)\))")
-#: What several citations in one pair of brackets leave behind.
-_LEFTOVERS = (
-    (r"[ \t]*\((?:\s*[,;])+\s*\)", ""),
-    (r"\((?:\s*[,;])+\s*", "("),
-    (r"(?:\s*[,;])+\s*\)", ")"),
-)
+#: Nothing but other citations up to the end of the line.
+_ENDS_LINE = re.compile(rf"(?:[ \t]*{_SPAN_CITE_RE.pattern})*[ \t]*$", re.MULTILINE)
 
 
 def _ground_citations(
     content: str, prompt: str, spans: Mapping[str, list[Span]], dropped: Counter[str]
 ) -> str:
+    """Correct or take out each citation of *content* that *spans* do not hold.
+
+    One that follows a finished sentence, or stands in brackets, goes whole. One
+    that is part of its sentence keeps the path as plain words.
+    """
+    whole = {path: _joined(known) for path, known in spans.items()}
+
     def ground(match: re.Match[str]) -> str:
         cite, path = match["cite"], match[3].removeprefix("./")
-        if _unique_file(path, spans) is None:
-            if not _looks_like_path(path):
-                return match[0]  # an address with its port has the same shape
-            # The prompt may name the file, only not any lines of it.
-            grounded = f"`{path}`" if f"`{path}`" in prompt else ""
-        else:
-            grounded = ground_flow_citations(cite, spans)
-            if not match[5] and grounded.endswith(f":{match[4]}-{match[4]}`"):
-                return match[0]  # one line, written as one
-        if not grounded or not _SPAN_CITE_RE.fullmatch(grounded):
+        known = _unique_file(path, spans)
+        if known is None:
+            if "/" not in path or not _looks_like_path(path):
+                return match[0]  # an address or an image tag has the same shape
             dropped["citations"] += 1
-        return match[0].replace(cite, grounded) if grounded else ""
+            if f"`{path}`" in prompt:  # the prompt names the file, not these lines
+                return match[0].replace(cite, f"`{path}`")
+            before = match.string[: match.start()].rstrip()
+            after = _ENDS_LINE.match(match.string, match.end())
+            if match["open"] or (after and before.endswith((".", "!", "?", ":", ")", "`"))):
+                return ""
+            return match[0].replace(cite, path)
+        start, end = int(match[4]), int(match[5] or match[4])
+        if any(a <= start <= end <= b for a, b in whole[known]):
+            return match[0]
+        grounded = ground_flow_citations(cite, spans)
+        dropped["citations"] += not _SPAN_CITE_RE.fullmatch(grounded)
+        return match[0].replace(cite, grounded)
 
-    grounded = _CITATION.sub(ground, content)
-    if grounded != content:
-        for pattern, left in _LEFTOVERS:
-            grounded = re.sub(pattern, left, grounded)
-    return grounded
+    return _CITATION.sub(ground, content)
+
+
+def _joined(spans: Iterable[Span]) -> list[tuple[int, int]]:
+    """*spans* with those that touch made one: two sections cited together are both supplied."""
+    out: list[tuple[int, int]] = []
+    for start, end, _ in sorted(spans):
+        if out and start <= out[-1][1] + 1:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out
 
 
 def _drop_dead_names(
     content: str, prompt: str, titles: Collection[str], dropped: Counter[str]
 ) -> str:
-    live = {title.replace("`", "") for title in titles}
+    def plain(name: str) -> str:
+        return name.replace("`", "").strip(" .,:;")
+
+    live = {plain(title) for title in titles}
     # The prompt names a page in bold or as the heading of what it says of it.
-    live |= {(a or b).strip().replace("`", "") for a, b in _PROMPT_NAME.findall(prompt)}
+    live |= {plain(a or b) for a, b in _PROMPT_NAME.findall(prompt)}
 
     def named(match: re.Match[str]) -> bool:
-        return match[1].strip().replace("`", "") in live
+        return plain(match[1]) in live
 
     def keep(match: re.Match[str]) -> str:
         # A file in the list is no page name; its path is checked as every other.

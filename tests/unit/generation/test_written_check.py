@@ -10,6 +10,8 @@ from repowise.core.generation.page_generator.written_check import check_written
 PROMPT = """#### How `lens open` shows a file
 It reads `src/open.py:10-20`, then `src/open.py:40-60`.
 From `README.md:1-30`:
+From `docs/a.md:1-20`:
+From `docs/a.md:21-40`:
 - `open`: Open a file. `src/cli.py:7`
 ### Top-level parts
 - **Rendering** (`src/render`): draws. `src/render/draw.py`
@@ -40,12 +42,18 @@ def _check(content: str, titles: tuple[str, ...] = ()) -> str:
         # A file the prompt never showed: only the sentence stays.
         ("Stores it. `src/store.py:3-4`", "Stores it."),
         ("Stores it (`src/store.py:3-4`).", "Stores it."),
-        ("Reads (`src/a.py:3`, `src/b.py:4`).", "Reads."),
-        ("Reads (`src/a.py:3`, `src/cli.py:7`).", "Reads (`src/cli.py:7`)."),
+        # As part of a sentence it stays as words.
+        ("The entry is `src/a.py:3-4`, which starts.", "The entry is src/a.py, which starts."),
+        ("- `src/a.py:3-4` - the CLI", "- src/a.py - the CLI"),
+        ("Reads (`src/a.py:3`, `src/cli.py:7`).", "Reads (src/a.py, `src/cli.py:7`)."),
+        ("Reads it. `src/a.py:3` `src/b.py:4`", "Reads it."),
+        # Two spans that touch, cited together.
+        ("Both. `src/open.py:60-70`", "Both. `src/open.py:40-60`"),
+        ("Both. `docs/a.md:5-35`", "Both. `docs/a.md:5-35`"),
         # Two lines were supplied, not three.
         ("Whole file. `pyproject.toml:3`", "Whole file. `pyproject.toml`"),
         # An address is no citation.
-        ("Open `127.0.0.1:8080` or `db.internal:5432`.", "Open `127.0.0.1:8080` or `db.internal:5432`."),
+        ("Use `127.0.0.1:8080` or `node.js:18`.", "Use `127.0.0.1:8080` or `node.js:18`."),
     ],
 )
 def test_a_citation_stays_inside_what_the_prompt_showed(written: str, kept: str) -> None:
@@ -57,12 +65,12 @@ def test_a_page_that_is_not_there_is_not_named() -> None:
         "# How It Works\n\n## Open\n\n- **Fast**: a term, not a page.\n\n"
         "It opens. Full walkthrough: **How `lens open` shows a file**.\n\n"
         "## Close\n\nIt closes. Full walkthrough: **How `lens close` ends**.\n\n"
-        "## Where to read next\n\n- **Rendering** draws.\n- **Saving** saves.\n"
-        "- **Storage** stores.\n- **`src/x.py`** is a file.\n"
+        "## Where to read next\n\n- **Rendering** draws.\n- **Saving** saves.\n  And more.\n"
+        "- **Storage:** stores.\n- **`src/x.py`** is a file.\n"
     )
     assert _check(page, ("Storage",)) == page.replace(
         " Full walkthrough: **How `lens close` ends**.", ""
-    ).replace("- **Saving** saves.\n", "")
+    ).replace("- **Saving** saves.\n  And more.\n", "")
 
 
 def test_a_list_of_terms_at_the_end_is_not_a_reading_list() -> None:
@@ -75,3 +83,22 @@ def test_an_empty_code_block_is_left_out() -> None:
     assert _check(page) == "Install:\n\n\nRun:\n\n```bash\nlens open\n```\n"
     both = "```sh\nbuild\n```\n```python\nrun()\n```\n"
     assert _check(both) == both
+
+
+def test_code_is_left_as_written() -> None:
+    """A bad citation elsewhere on the page changes nothing inside a code block."""
+    code = "```python\nt = (1,)\nf(\n    a,\n)\nfor (;;) {}  # `src/store.py:3-4`\n```\n"
+    assert _check(f"Stores it. `src/store.py:3-4`\n\n{code}") == f"Stores it.\n\n{code}"
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "````md\n```bash\nls\n```\n````\n",
+        "````md\n```\n```\n````\n",
+        "~~~md\n```\n```\n~~~\n",
+        "```sh\nls\n",
+    ],
+)
+def test_a_block_that_shows_a_fence_is_one_block(block: str) -> None:
+    assert _check(f"Before.\n\n{block}") == f"Before.\n\n{block}"
