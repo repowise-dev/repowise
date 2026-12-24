@@ -66,6 +66,7 @@ from repowise.server.mcp_server.tool_answer.retrieval import (
 from repowise.server.mcp_server.tool_answer.symbols import (
     _read_repo_text,
     build_homonym_union_bodies,
+    is_symbol_lookup_question,
     union_defers_to_synthesis,
 )
 from repowise.server.mcp_server.tool_answer.withheld import withheld_range
@@ -214,6 +215,17 @@ def _no_answer_payload(note: str, *, repository, t0: float) -> dict:
 
 # --- Answer-by-union ---------------------------------------------------------
 
+# A question the list of definitions answers: where a name is defined, or which
+# definitions of it exist. Not one about what they do.
+_ASKS_DEFINITIONS_RE = re.compile(
+    r"\bwhere(?:'s| is| are)\b[^?]*\b(?:defined|declared|implemented|located)\b"
+    r"|\bwhere(?:'s| is| are) (?:the )?[^\s?]+"
+    r"(?: (?:class|constant|function|method|symbol|type))?\s*\??\s*$"
+    r"|\b(?:which|what|how many|list|show)(?: (?:me|all|the|every))* (?:definitions?|implementations?)\b"
+    r"|\b(?:which|what) (?:file|module|class|package)(?:s|es)? (?:define|declare|implement)s?\b",
+    re.IGNORECASE,
+)
+
 
 def _union_answer_payload(
     question: str,
@@ -253,9 +265,14 @@ def _union_answer_payload(
     cited = sorted({b["path"] for b in union_bodies})
     # Returns before synthesis, so no confidence gate sees it. The withheld
     # dependency test cannot fire here (the question names the SERVED symbol),
-    # and the bodies ARE the answer, so truncation alone caps the grade.
+    # so a cut body and a question about something else are what cap the grade.
     union_truncated = any(b.get("truncated") for b in union_bodies)
-    _union_confidence = "medium" if union_truncated else "high"
+    # "Pick the one for your context" answers a question about the definitions.
+    # For any other question the caller still has to work it out from them.
+    asks_for_them = is_symbol_lookup_question(question, question_ids) or bool(
+        _ASKS_DEFINITIONS_RE.search(question)
+    )
+    _union_confidence = "high" if asks_for_them and not union_truncated else "medium"
     note = (
         f"{total} definition(s) of {', '.join(names)} exist (exact-name "
         f"index scan; this is the complete set of DEFINITIONS). "

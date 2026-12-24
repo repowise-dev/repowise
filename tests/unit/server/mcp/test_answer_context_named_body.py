@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from repowise.server.mcp_server.tool_answer.answer import _degraded_payload
 from repowise.server.mcp_server.tool_answer.bodies import _build_symbol_bodies
 from repowise.server.mcp_server.tool_answer.confidence import body_leaves_out, hit_stems
@@ -151,6 +153,32 @@ def test_a_union_no_body_of_which_carries_the_question_defers(tmp_path):
 def test_a_union_still_answers_a_question_about_its_bodies(tmp_path):
     payload = _union(tmp_path, "What does beginArray do?")
     assert payload is not None and payload["grounding"] == "exact_symbol"
+
+
+@pytest.mark.parametrize(
+    ("question", "confidence"),
+    [
+        ("beginArray", "high"),
+        ("where is beginArray?", "high"),
+        ("Where is `beginArray` defined?", "high"),
+        ("where's the beginArray method?", "high"),
+        ("Which implementations of beginArray exist?", "high"),
+        ("Which files declare beginArray?", "high"),
+        ("What do the implementations of beginArray do?", "medium"),
+        ("Is the definition of beginArray thread safe?", "medium"),
+        ("Where is beginArray called?", "medium"),
+        ("What does beginArray do?", "medium"),
+        ("Where does beginArray push the array?", "medium"),
+    ],
+)
+def test_a_union_is_high_only_for_a_question_about_the_definitions(
+    tmp_path, question, confidence
+):
+    payload = _union(tmp_path, question)
+    assert payload["confidence"] == confidence
+    # "all are inlined" stays true of the reply an agent reads.
+    served = project_answer_payload(payload, question=question, include=[])
+    assert len(served["symbol_bodies"]) == 2
 
 
 async def test_a_hedged_keyed_reply_does_not_ground_on_a_context_body(tmp_path):
