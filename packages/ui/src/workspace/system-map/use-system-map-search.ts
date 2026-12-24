@@ -42,7 +42,7 @@ function useRouteHits(graphIndex: ReturnType<typeof buildSearchIndex> | null, qu
     // Through a resolved promise, so a loader that throws synchronously still reads as no routes.
     Promise.resolve()
       .then(() => load(query))
-      .then((links) => routeHits(links, graphIndex.resolve))
+      .then((links) => routeHits(links, graphIndex.resolve, query))
       .catch(() => [] as SearchHit[])
       .then((hits) => {
         if (asked.current === query) setState({ query, hits });

@@ -5,18 +5,14 @@ import {
   getWorkspaceSystemGraph,
   getWorkspaceDiagnostics,
   getWorkspaceGraph,
-  getWorkspaceBlastRadius,
   getWorkspaceBreakingChanges,
-  getWorkspaceConformance,
   getWorkspaceArchitecture,
 } from "@/lib/api/workspace";
 import type {
   ExtractionDiagnostics,
   WorkspaceSystemGraphResponse,
   WorkspaceGraphResponse,
-  WorkspaceBlastRadiusResponse,
   WorkspaceBreakingChangesResponse,
-  WorkspaceConformanceResponse,
   WorkspaceArchitectureResponse,
 } from "@/lib/api/types";
 
@@ -45,30 +41,6 @@ export function useWorkspaceDiagnostics(enabled = true) {
 }
 
 /**
- * Cross-repo blast radius for a selected target service. Pass ``null`` to skip
- * the request (no target selected).
- */
-export function useWorkspaceBlastRadius(
-  target: string | null,
-  opts?: { maxDepth?: number; includeBehavioral?: boolean },
-) {
-  const key = target
-    ? `workspace:blast-radius:${target}:${opts?.maxDepth ?? ""}:${opts?.includeBehavioral ?? ""}`
-    : null;
-  const { data, error, isLoading } = useSWR<WorkspaceBlastRadiusResponse>(
-    key,
-    () =>
-      getWorkspaceBlastRadius({
-        target: target as string,
-        ...(opts?.maxDepth != null ? { maxDepth: opts.maxDepth } : {}),
-        ...(opts?.includeBehavioral != null ? { includeBehavioral: opts.includeBehavioral } : {}),
-      }),
-    { revalidateOnFocus: false },
-  );
-  return { data: data ?? null, isLoading, error };
-}
-
-/**
  * Breaking-change report from the most recent workspace update. Pass
  * ``enabled=false`` to skip the request until the user opens the panel.
  */
@@ -76,19 +48,6 @@ export function useWorkspaceBreakingChanges(enabled = true) {
   const { data, error, isLoading } = useSWR<WorkspaceBreakingChangesResponse>(
     enabled ? "workspace:breaking-changes" : null,
     () => getWorkspaceBreakingChanges(),
-    { revalidateOnFocus: false },
-  );
-  return { data: data ?? null, isLoading, error };
-}
-
-/**
- * Architecture conformance report from the most recent workspace update. Pass
- * ``enabled=false`` to skip the request until the view needs it.
- */
-export function useWorkspaceConformance(enabled = true) {
-  const { data, error, isLoading } = useSWR<WorkspaceConformanceResponse>(
-    enabled ? "workspace:conformance" : null,
-    () => getWorkspaceConformance(),
     { revalidateOnFocus: false },
   );
   return { data: data ?? null, isLoading, error };
