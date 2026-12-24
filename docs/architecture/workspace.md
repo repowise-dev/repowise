@@ -141,6 +141,8 @@ links are appended after it.
    consumer's host or base token is resolved, in order, through a
    `contracts.service_bases` entry, a repo alias (also the leading label of an
    internal DNS name such as `catalog.svc.cluster.local`), and the service-name map.
+   A host whose end the code sets at run time (`http://user${domain}`) is kept as
+   `meta['host_prefix']` and goes the same way, on that exact name only.
    The consumer's `meta` records `target_repo`, `target_via` (the source) and, for a
    map entry, `target_evidence` (the file). A public dotted host nothing maps is
    `external` and never linked. So is a call whose base token and path match a
@@ -237,6 +239,7 @@ with named reasons. Each rule is one function in `_RULES`:
 | `too_few_services` | `insufficient` |
 | `no_cross_service_edges` | `insufficient` |
 | `build_edges_only` (every edge is a `package` edge) | `partial` |
+| `services_without_runtime_edge` (linked only by a `package` edge) | `partial` |
 | `isolated_services` | `partial` |
 | `repos_without_contracts` (read, yielded nothing) | `partial` |
 
@@ -245,7 +248,7 @@ does with it:
 
 | Output | `insufficient` | `partial` |
 |--------|----------------|-----------|
-| Architecture metrics | Score, propagation cost, core size and cycle count are `None`, core members and roles empty; type `undetermined` | Figures computed, reasons attached |
+| Architecture metrics | Score, propagation cost, core size and cycle count are `None`, core members and roles empty; type `undetermined` | Figures computed, reasons attached. Every view prints `evidence.coverage` beside the score |
 | Conformance, `workspace check` | `cycles_determined: false`; "dependency cycles not determined", exit 0 | "no dependency cycles among the edges detected (partial evidence)" |
 | Blast radius | `evidence` attached | `evidence` attached |
 | MCP `get_architecture`, `get_blast_radius`, `get_conformance`, REST | Carry the same `evidence` block | Same |
@@ -530,8 +533,8 @@ HTTP coverage is calls resolved over calls located, plus one per file making a n
   counts a token inside a string literal, counts each file once whatever its call
   count, and a file whose calls were located but unresolved can be counted both
   there and as unresolved.
-- Evidence is read from the graph alone. `build_edges_only` treats every `package`
-  edge as a build reference.
+- Evidence is read from the graph alone. Every `package` edge counts as a build
+  reference.
 - A member's refresh digest does not read the working tree: an uncommitted edit the
   editor generator reads live shows at the next commit, index write or day.
 - An extraction setting edit re-extracts every repo.

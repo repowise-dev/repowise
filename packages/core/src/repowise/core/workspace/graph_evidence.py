@@ -9,8 +9,9 @@ diagnostics, MCP and REST all say the same thing about the same artifact:
 * ``insufficient``: fewer than two services carry a contract, or no structural
   edge joins any two. Scores, cycle verdicts and impact sets are not determined.
 * ``partial``: edges exist, but part of the estate is out of sight (only build
-  references, services with no detected dependency, repos that yielded no
-  contracts). Figures are computed and carry the reasons beside them.
+  references, services with no link to another service, repos that yielded no
+  contracts). Figures are computed and carry the reasons beside them, and a
+  score is shown with its :attr:`~GraphEvidence.coverage`.
 * ``measured``: every service takes part in a runtime dependency.
 
 Pure and I/O-free. Each rule is one entry in :data:`_RULES`, so a new kind of
@@ -58,6 +59,8 @@ class GraphEvidence:
     state: str
     reasons: list[EvidenceReason]
     services: int
+    services_covered: int  # those a runtime edge reaches
+    repos: int
     runtime_edges: int
     build_edges: int
     providers: int
@@ -73,13 +76,31 @@ class GraphEvidence:
         """The reasons as one sentence, empty when measured."""
         return "; ".join(r.message for r in self.reasons)
 
+    @property
+    def coverage(self) -> str:
+        """How much of the workspace a score rests on, in words. Every view prints this one."""
+        if self.services < 2:
+            return "too few services to score"
+        covered = (
+            f"all {self.services}"
+            if self.services_covered == self.services
+            else f"{self.services_covered} of {self.services}"
+        )
+        text = f"calls, events or shared data link {covered} services"
+        unread = sum(len(r.subjects) for r in self.reasons if r.code == "repos_without_contracts")
+        if unread:
+            text += f"; nothing to link found in {unread} of {self.repos} repositories"
+        return text
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "state": self.state,
             "determined": self.determined,
+            "coverage": self.coverage,
             "summary": self.summary,
             "reasons": [r.to_dict() for r in self.reasons],
             "services": self.services,
+            "services_covered": self.services_covered,
             "runtime_edges": self.runtime_edges,
             "build_edges": self.build_edges,
             "providers": self.providers,
@@ -97,6 +118,7 @@ class _Facts:
     providers: int
     consumers: int
     connected: set[str]
+    called: set[str]  # the part of ``connected`` a runtime edge reaches
     walked_repos: list[str]
     node_repos: set[str]
 
@@ -153,6 +175,23 @@ def _build_edges_only(facts: _Facts) -> EvidenceReason | None:
     )
 
 
+def _services_without_runtime_edge(facts: _Facts) -> EvidenceReason | None:
+    if not facts.runtime_edges:
+        return None  # no runtime edge at all: _build_edges_only owns that case
+    unread = [s for s in facts.services if s in facts.connected - facts.called]
+    if not unread:
+        return None
+    return EvidenceReason(
+        code="services_without_runtime_edge",
+        state=EVIDENCE_PARTIAL,
+        message=(
+            f"{len(unread)} of {len(facts.services)} services {'is' if len(unread) == 1 else 'are'} linked only by a package "
+            f"or project reference: {_named(unread)}"
+        ),
+        subjects=unread,
+    )
+
+
 def _isolated_services(facts: _Facts) -> EvidenceReason | None:
     if not facts.connected:
         return None  # nothing is connected: the edge rules above own that case
@@ -163,8 +202,8 @@ def _isolated_services(facts: _Facts) -> EvidenceReason | None:
         code="isolated_services",
         state=EVIDENCE_PARTIAL,
         message=(
-            f"{len(isolated)} of {_count(len(facts.services), 'service')} {'has' if len(isolated) == 1 else 'have'} no detected "
-            f"dependency in either direction: {_named(isolated)}"
+            f"{len(isolated)} of {_count(len(facts.services), 'service')} {'has' if len(isolated) == 1 else 'have'} no dependency "
+            f"on another service in either direction: {_named(isolated)}"
         ),
         subjects=isolated,
     )
@@ -190,6 +229,7 @@ _RULES: tuple[Callable[[_Facts], EvidenceReason | None], ...] = (
     _too_few_services,
     _no_cross_service_edges,
     _build_edges_only,
+    _services_without_runtime_edge,
     _isolated_services,
     _repos_without_contracts,
 )
@@ -200,6 +240,7 @@ def _facts(graph: SystemGraph) -> _Facts:
     known = set(services)
     runtime = build = 0
     connected: set[str] = set()
+    called: set[str] = set()
     for edge in graph.edges:
         if not edge.structural or edge.source not in known or edge.target not in known:
             continue
@@ -207,6 +248,7 @@ def _facts(graph: SystemGraph) -> _Facts:
             build += 1
         else:
             runtime += 1
+            called.update((edge.source, edge.target))
         connected.update((edge.source, edge.target))
     diagnostics = graph.diagnostics
     return _Facts(
@@ -216,6 +258,7 @@ def _facts(graph: SystemGraph) -> _Facts:
         providers=diagnostics.total_providers,
         consumers=diagnostics.total_consumers,
         connected=connected,
+        called=called,
         walked_repos=sorted(graph.repo_provenance),
         node_repos={n.repo for n in graph.nodes},
     )
@@ -238,6 +281,8 @@ def graph_evidence(graph: SystemGraph) -> GraphEvidence:
         state=state,
         reasons=reasons,
         services=len(facts.services),
+        services_covered=len(facts.called),
+        repos=len(facts.walked_repos),
         runtime_edges=facts.runtime_edges,
         build_edges=facts.build_edges,
         providers=facts.providers,

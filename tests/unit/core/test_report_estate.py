@@ -212,6 +212,7 @@ async def test_a_partial_score_says_so_beside_it(tmp_path):
     arch = found["estate-map"]["architecture"]
     assert arch["score"] is not None and arch["score"] >= 0 and arch["basis"] == "inferred"
     assert "partial evidence (isolated services" in arch["reason"]
+    assert "calls, events or shared data link 2 of " in arch["reason"]
     deps = found["estate-map"]["dependencies"]
     assert deps["details"] == ["web -> api: http, 2 link(s), exact_id, confidence 0.90"]
 
