@@ -10,6 +10,7 @@ same run that rendered it.
 from __future__ import annotations
 
 import asyncio
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -108,19 +109,31 @@ def test_a_page_that_counts_history_gets_every_row_ranked_again(tmp_path: Path) 
         }
 
     names = [f"f{i}.py" for i in range(8)]
-    for name in names:
+    # Neither is indexed any more, though both are still on disk.
+    gone = ["excluded.py", "docs/excluded.md", "untracked.py"]
+    (tmp_path / "docs").mkdir()
+    for name in [*names, "README.md", *gone]:
         (tmp_path / name).touch()
+    for args in (["init", "-q"], ["add", *names, "README.md", *gone[:2]]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
     stored = [row(name, float(i), hot=i >= 6) for i, name in enumerate(names)]
-    _seed(tmp_path, git_rows=[*stored, row("deleted.py", 99.0, hot=True)], pages=[])
+    stored += [{**row("README.md", 0.0, hot=False), "history_only": True}]
+    _seed(
+        tmp_path,
+        git_rows=[*stored, *(row(n, 99.0, hot=True) for n in [*gone, "deleted.py"])],
+        pages=[],
+    )
     fresh = {"f0.py": row("f0.py", 50.0, hot=False)}
 
     # Its commits left the window since the row was stored.
     idle = {"f6.py": {"file_path": "f6.py", "commit_count_90d": 0, "temporal_hotspot_score": 0.1}}
 
-    rows, ids = _with_repo_wide_git(tmp_path, fresh, idle, {"p"}, {"p"}, [])
+    rows, ids = _with_repo_wide_git(
+        tmp_path, fresh, idle, {"p"}, {"p"}, [], exclude_patterns=["excluded.*"]
+    )
 
     assert ids == {"p"}
-    assert set(rows) == set(names)
+    assert set(rows) == {*names, "README.md"}
     assert rows["f6.py"]["commit_count_90d"] == 0
     assert {path for path, meta in rows.items() if meta["is_hotspot"]} == {"f0.py", "f7.py"}
     assert not fresh["f0.py"]["is_hotspot"]
@@ -267,6 +280,7 @@ def test_a_full_render_ranks_hotspots_over_every_stored_row(tmp_path, monkeypatc
         working_tree_only=True,
         git_meta_map={},
         git_decay_map={},
+        exclude_patterns=[],
         full_generation=scope == "full_generation",
         renderer_changed=scope == "renderer_changed",
     )

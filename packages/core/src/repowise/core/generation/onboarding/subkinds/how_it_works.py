@@ -178,7 +178,7 @@ def _serves(signals: OnboardingSignals) -> str:
         for pf in signals.parsed_files
         if pf.file_info.is_api_contract
         and pf.file_info.language in code
-        and signals.ships(pf.file_info.path, is_test=pf.file_info.is_test)
+        and signals.ships(pf.file_info.path)
     )
     return f"answers HTTP requests, in {n} file{'' if n == 1 else 's'}" if n else ""
 

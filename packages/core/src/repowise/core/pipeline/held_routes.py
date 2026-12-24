@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
-class _RunOrigins(Mapping[str, str]):
+class RunOrigins(Mapping[str, str]):
     """``code_origin`` of the files a run parsed, as its health pass stores it."""
 
     def __init__(
@@ -40,7 +40,7 @@ class _RunOrigins(Mapping[str, str]):
         repo_path: Path,
         parsed_files: Iterable[Any],
         source_map: Mapping[str, bytes],
-        generated: Iterable[str],
+        generated: Iterable[str] = (),
     ) -> None:
         from repowise.core.git_refs import project_name
 
@@ -115,7 +115,7 @@ def _run_index(
         repo_path.name,
         symbols,
         repo_id="",
-        origins=_RunOrigins(repo_path, parsed_files, source_map, generated),
+        origins=RunOrigins(repo_path, parsed_files, source_map, generated),
         externals=externals,
         graph=graph,
     )

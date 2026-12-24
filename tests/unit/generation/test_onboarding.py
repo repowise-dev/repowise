@@ -22,6 +22,7 @@ import networkx as nx
 import pytest
 from structlog.testing import capture_logs
 
+from repowise.core.code_origin import code_origin
 from repowise.core.entries.model import API, CLI, FUNCTION, ROUTE
 from repowise.core.generation import onboarding
 from repowise.core.generation.context.token_budget import estimate_tokens
@@ -156,6 +157,7 @@ def _signals(
         completed_page_summaries=completed_page_summaries or {},
         tour_stops=tour_stops,
         flow_plans=plans,
+        origins={p: code_origin(p, text) for p, text in (source_map or {}).items()},
     )
 
 

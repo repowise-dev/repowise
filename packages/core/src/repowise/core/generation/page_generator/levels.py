@@ -884,6 +884,7 @@ def _present_slots(gen: Any, specs: list[Any], contexts: dict[str, Any]) -> set[
 
 async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
     """The shared inputs of the onboarding pages this run writes."""
+    from ...pipeline.held_routes import RunOrigins
     from .front_page import run_journeys, top_parts
 
     kg_layers: tuple[dict, ...] = ()
@@ -923,6 +924,10 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
         journeys=tuple(run_journeys(run)),
         flow_plans=tuple(run.titled_flow_plans()),
         parts=parts,
-        repo_path=run.repo_path,
+        origins=(
+            RunOrigins(Path(run.repo_path), run.parsed_files, run.source_map)
+            if run.repo_path
+            else {}
+        ),
         surfaces=_surfaces(run),
     )

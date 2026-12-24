@@ -148,15 +148,13 @@ def _dead_code_in(hot_files: list[HotFile], signals: OnboardingSignals) -> list[
 
 
 def _build(signals: OnboardingSignals) -> ActiveLandscapeContext | None:
-    tests = {pf.file_info.path: bool(pf.file_info.is_test) for pf in signals.parsed_files}
+    indexed = {pf.file_info.path for pf in signals.parsed_files}
     history = signals.git_meta_map or {}
     # Indexed files only: git also has rows for the generated and excluded ones.
     git_meta_map = {
         path: meta
         for path, meta in history.items()
-        if path in tests
-        and not meta.get("history_only")
-        and signals.ships(path, is_test=tests[path])
+        if path in indexed and not meta.get("history_only") and signals.ships(path)
     }
     hot_all = _hot_files(git_meta_map)
     total_commits_90d = sum(h.commit_count_90d for h in hot_all)

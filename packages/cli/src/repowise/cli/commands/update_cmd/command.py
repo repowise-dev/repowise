@@ -2079,7 +2079,9 @@ def _analyze_changes(run: UpdateRun) -> None:
     run.persisted_git_meta = {} if run.working_tree_only else run.git_meta_map
     # The pages that count history repo-wide are among those of a full render.
     run.render_git_meta = (
-        repo_wide_git_meta(run.repo_path, run.git_meta_map, run.git_decay_map)
+        repo_wide_git_meta(
+            run.repo_path, run.git_meta_map, run.git_decay_map, run.exclude_patterns
+        )
         if run.full_generation or run.renderer_changed
         else with_stored_git_meta(run.repo_path, run.git_meta_map, run.affected.regenerate)
     )
