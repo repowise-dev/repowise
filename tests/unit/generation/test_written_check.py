@@ -40,8 +40,12 @@ def _check(content: str, titles: tuple[str, ...] = ()) -> str:
         # A file the prompt never showed: only the sentence stays.
         ("Stores it. `src/store.py:3-4`", "Stores it."),
         ("Stores it (`src/store.py:3-4`).", "Stores it."),
+        ("Reads (`src/a.py:3`, `src/b.py:4`).", "Reads."),
+        ("Reads (`src/a.py:3`, `src/cli.py:7`).", "Reads (`src/cli.py:7`)."),
+        # Two lines were supplied, not three.
+        ("Whole file. `pyproject.toml:3`", "Whole file. `pyproject.toml`"),
         # An address is no citation.
-        ("Open `127.0.0.1:8080` or `lens.dev:443`.", "Open `127.0.0.1:8080` or `lens.dev:443`."),
+        ("Open `127.0.0.1:8080` or `db.internal:5432`.", "Open `127.0.0.1:8080` or `db.internal:5432`."),
     ],
 )
 def test_a_citation_stays_inside_what_the_prompt_showed(written: str, kept: str) -> None:
@@ -61,11 +65,13 @@ def test_a_page_that_is_not_there_is_not_named() -> None:
     ).replace("- **Saving** saves.\n", "")
 
 
-def test_a_reading_list_with_no_page_left_goes_with_its_heading() -> None:
-    page = "## Open\n\nIt opens.\n\n## Where to read next\n\n- **Saving** saves.\n"
-    assert _check(page) == "## Open\n\nIt opens.\n\n"
+def test_a_list_of_terms_at_the_end_is_not_a_reading_list() -> None:
+    page = "## Open\n\nIt opens.\n\n## Words you will meet\n\n- **Shard**: a slice.\n"
+    assert _check(page) == page
 
 
 def test_an_empty_code_block_is_left_out() -> None:
     page = "Install:\n\n```bash\n```\n\nRun:\n\n```bash\nlens open\n```\n"
     assert _check(page) == "Install:\n\n\nRun:\n\n```bash\nlens open\n```\n"
+    both = "```sh\nbuild\n```\n```python\nrun()\n```\n"
+    assert _check(both) == both
