@@ -276,9 +276,11 @@ class World:
             found = self._resolver()(imp, rel_path, "typescript")
         except Exception:  # a config the resolver cannot read leaves the import unread
             return None
-        # A package has a target too, ``external:react``; two files (one per platform) are no answer.
+        # A package has a target too, ``external:react``. Of one file per platform
+        # (``api.js``, ``api.native.js``) the plain one answers, and without it none does.
         files = [f for f in found if not f.startswith("external:")]
-        return files[0] if len(files) == 1 else None
+        plain = files if len(files) == 1 else [f for f in files if Path(f).name.count(".") == 1]
+        return plain[0] if len(plain) == 1 else None
 
     def listening(self, ctx: ScanContext, asked: _Asked, listed: Listing) -> ScanContext:
         """*ctx* with each way out of its file noted in *asked*."""

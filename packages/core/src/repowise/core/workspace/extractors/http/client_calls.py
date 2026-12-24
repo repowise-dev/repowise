@@ -91,7 +91,7 @@ def method_from_argument(text: str) -> str | None:
 _METHOD_KEY = Arg(keys=("method",))
 # TypeScript casts and checks after a value or an options object (`'DELETE' as
 # const`, `{ ... } as unknown as RequestInit`, `{ ... } satisfies RequestInit`).
-TS_CAST_RE = re.compile(r"(?:\s+(?:as|satisfies)\s+[\w.<>\[\]]+)+\s*$")
+TS_CAST_RE = re.compile(r"(?:(?<!\s)\s+(?:as|satisfies)\s+[\w.<>\[\]]+)+\s*$")
 
 
 def method_from_options(args: list[str]) -> str | None:
