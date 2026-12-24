@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import networkx as nx
+import pytest
 
 from repowise.core.entries.model import CLI, TOOL, Entry
 from repowise.core.generation.flow_call_sites import call_context
@@ -418,6 +421,20 @@ def test_a_call_to_super_runs_the_base_and_no_override():
     assert step.one_of == () and step.via is None
 
 
+def test_a_call_to_super_keeps_no_override_of_another_call():
+    g = _with_implementations("disk", base="app/base.py")
+    _wide(g, "app/run.py::run", "other")
+    _add(g, "app/api.py::IStore::save", 2, 2, parent_name="IStore")
+    g.nodes["app/api.py::IStore::save"]["name"] = "save"
+    g.add_edge("app/api.py::IStore::save", "app/base.py::Store::save", edge_type="dispatches_to", confidence=1.0)
+    _call(g, "app/run.py::run", "app/api.py::IStore::save", 3)
+    run = ["def run(self, s):", "    super().save()", "    if s: s.save()"]
+    source = {**_INTERFACE, "app/run.py": run, "app/api.py": ["class IStore:", "    def save(self): ..."]}
+    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    step = next(s for s in plan.steps if s.symbol_id == "app/base.py::Store::save")
+    assert (step.call_line, step.one_of, step.has_body) == (2, (), True)
+
+
 def test_the_files_of_the_alternatives_make_the_page_stale():
     g = _with_implementations("disk", "cloud")
     _wide(g, "app/run.py::run", "other")
@@ -436,3 +453,93 @@ def test_an_overload_is_answered_by_the_same_overload():
     # Another class with a single method does not hide the one with overloads.
     both = [*found, "b.cs::Bi::Embed"]
     assert _same_overload("i.cs::IAi::Embed", both) == tuple(both)
+
+
+# ---------------------------------------------------------------------------
+# What the page says of a step
+# ---------------------------------------------------------------------------
+
+
+def _page(g: nx.DiGraph) -> str:
+    from pathlib import Path
+
+    import jinja2
+
+    from repowise.core import generation
+
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    templates = Path(generation.__file__).parent / "templates"
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(templates), undefined=jinja2.StrictUndefined)
+    context = flow_context(plan, g, {}, {})
+    return env.get_template("stub/flow_page.j2").render(ctx=context)
+
+
+def test_a_page_names_the_interface_method_a_step_is_called_through():
+    page = _page(_with_implementations("disk"))
+    assert "`disk.save` `app/disk.py:1-9`, called by step 1 through `Store.save`" in page
+
+
+def test_a_page_lists_the_alternatives_of_a_step_and_says_only_one_runs():
+    page = _page(_with_implementations("a", "b", "c", "d", "e", "f"))
+    (line,) = [text for text in page.splitlines() if "One of these runs" in text]
+    assert line.count("app/") == 5  # the step and four alternatives
+    assert line.endswith("`app/d.py:1-9` and 2 more")
+
+
+@pytest.mark.parametrize(
+    ("names", "said", "box"),
+    [
+        (("disk",), "An override can run instead: `disk.save`", "base.py, 1 override"),
+        (("cloud", "disk"), "One of these overrides can run instead: ", "base.py, 2 overrides"),
+    ],
+)
+def test_a_base_method_with_a_body_is_not_said_to_be_replaced(names, said, box):
+    from repowise.core.generation.page_generator.flow import flow_diagram
+
+    g = _with_implementations(*names, base="app/base.py")
+    assert said in _page(g)
+    assert "One of these runs" not in _page(g)
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    assert box in flow_diagram(plan, {})
+
+
+def test_the_diagram_counts_the_implementations_of_an_interface():
+    from repowise.core.generation.page_generator.flow import flow_diagram
+
+    g = _with_implementations("cloud", "disk")
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    assert "store.py, 2 implementations" in flow_diagram(plan, {})
+
+
+def test_a_page_shows_the_first_sentence_of_a_docstring_without_markup():
+    g = _with_implementations("disk")
+    g.nodes["app/disk.py::disk::save"]["docstring"] = (
+        "Keep it for :class:`.Loader`. More.\n\n:param order: the order"
+    )
+    assert "through `Store.save`: Keep it for `Loader`.\n" in _page(g)
+
+
+def test_the_reuse_subject_follows_the_implementations():
+    from repowise.core.generation.page_generator.flow import _subject
+
+    g = _with_implementations("a", "b")
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    material = build_material(plan, g, lambda path: [], ())
+    at = next(i for i, step in enumerate(plan.steps) if step.one_of)
+    step = plan.steps[at]
+
+    def subject(**changed) -> str:
+        steps = [*plan.steps[:at], replace(step, **changed), *plan.steps[at + 1 :]]
+        return _subject(replace(plan, steps=tuple(steps)), {}, material)
+
+    # The files stay the same: another method of one file answers, or the base does.
+    other = replace(step.one_of[0], symbol_id=step.one_of[0].symbol_id + "2")
+    told = {
+        subject(),
+        subject(one_of=(other, *step.one_of[1:])),
+        subject(has_body=not step.has_body),
+        subject(via=step.one_of[0]),
+        subject(parent=step.parent + 1),
+        subject(one_of=(replace(step.one_of[0], end_line=77), *step.one_of[1:])),
+    }
+    assert len(told) == 6

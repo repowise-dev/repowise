@@ -47,13 +47,74 @@ _KIND_ORDER = {
 _NOT_DEFINITIONS = frozenset({"impl", "property"})
 
 
+# Tags that open a docstring and still leave its text to read: ``@internal``, ``\brief``.
+_LEADING_TAGS_RE = re.compile(
+    r"\A(?:\s*[@\\](?:internal|private|public|protected|async|static|constructor|override"
+    r"|remarks|brief|description|summary)(?![\w-]))+",
+    re.IGNORECASE,
+)
+# Where a docstring stops being prose: ``@param x``, ``:returns:``, ``Args:``, swaggo's ``@Router``.
+_DOC_TAG_RE = re.compile(
+    r"^[ \t]*(?:[@\\](?:params?|tparam|receiver|returns?|throws|exception|see|since|author|version|deprecated"
+    r"|template|var|typeParam|remarks|example|internal|private|public|protected|async|static"
+    r"|constructor|override|inheritdoc|type|extends|implements|mixin|noinspection|brief"
+    r"|description|summary|router|tags|accept|produce|success|failure|security"
+    r"|property(?:-read|-write)?\s[^\n]*\$)\b(?!-)"
+    r"|(?:Args|Arguments|Parameters|Returns|Raises|Yields|Examples?):[ \t]*$"
+    r"|:(?:param|type|returns?|rtype|raises?)\b[^:\n]*:)",
+    re.IGNORECASE | re.MULTILINE,
+)
+# A first tag whose message says something about the function, after the type a return names:
+# ``@returns {number} days left``, ``@return array<string, int> plays by song``.
+_MESSAGE_TAG_RE = re.compile(
+    r"\A\s*[@\\](?:(?P<deprecated>deprecated)\b(?!-)\s*|(?P<throws>throws)\b(?!-)\s*"
+    r"|(?P<returns>returns?)\b(?!-)\s*(?:\{(?:[^{}]|\{[^{}]*\})*\}"
+    r"|(?:[\w\\|?]+(?:<(?:[^<>\n]|<(?:[^<>\n]|<[^<>\n]*>)*>)*>|\{(?:[^{}]|\{[^{}]*\})*\}))+)?)",
+    re.IGNORECASE,
+)
+# A comment line written for a tool: ``swagger:route GET /x``, ``go:generate ..``, ``pylint: ..``.
+_TOOL_LINE_RE = re.compile(r"(?m)^[ \t]*(?:(?:swagger|go|nolint):\S|(?:pylint|eslint|noqa):).*$")
+# A code span is matched first, so a tag inside one stays.
+_BREAK_TAG_RE = re.compile(r"(`[^`\n]*`)|</?(?:p|br)\s*/?>|\{@?inheritdoc\}", re.IGNORECASE)
+# Javadoc and TSDoc: ``{@link Store#save(int, int) the store}``, ``{@code x}``.
+_LINK_TAG_RE = re.compile(r"\{@link(?:plain|code)?\s+([^\s{}(|]+)(?:\([^()]*\))?\s*\|?([^{}]*)\}")
+_CODE_TAG_RE = re.compile(r"\{@(?:code|literal|value)\s+((?:[^{}]|\{[^{}]*\})+)\}")
+
+
+def _link_text(match: re.Match[str]) -> str:
+    """What a ``{@link}`` shows: its label, else the name it points at, as code."""
+    return match.group(2).strip() or f"`{match.group(1).lstrip('#').replace('#', '.')}`"
+
+
 def first_sentence(text: object, limit: int = _SYMBOL_DOC_LIMIT) -> str:
-    """The first sentence of a docstring's prose, flattened to one line."""
-    prose = "\n".join(ln for ln in as_markdown(text).splitlines() if not ln.startswith("#"))
+    """The first sentence of a docstring's prose, without markup, tool lines and ``@param`` blocks.
+
+    A docstring that opens with ``@deprecated Use save.`` has that message for its first sentence.
+    """
+    prose = _LEADING_TAGS_RE.sub("", str(text or ""))
+    label = ""
+    if tag := _MESSAGE_TAG_RE.match(prose):
+        label = f"{str(tag.lastgroup).capitalize()}: "
+        prose = prose[tag.end() :]
+    prose = _TOOL_LINE_RE.sub("", _DOC_TAG_RE.split(prose, maxsplit=1)[0])
+    prose = _LINK_TAG_RE.sub(_link_text, prose)
+    prose = _CODE_TAG_RE.sub(lambda m: f"`{m.group(1).strip()}`", prose)
+    prose = _BREAK_TAG_RE.sub(lambda m: m.group(1) or " ", prose)
+    sentence = opening(as_markdown(prose), limit - len(label))
+    if not sentence or (label == "Returns: " and " " not in sentence):
+        return ""  # ``@return string``: a type, not a message
+    return label + sentence
+
+
+def opening(markdown: str, limit: int = _SYMBOL_DOC_LIMIT) -> str:
+    """The first sentence of *markdown* below any headings, flattened to one line."""
+    prose = "\n".join(ln for ln in markdown.splitlines() if not ln.startswith("#"))
     paragraph = prose.strip().split("\n\n", 1)[0]
     flat = " ".join(paragraph.split())
     sentence = _SENTENCE_END_RE.split(flat, 1)[0]
     line = oneline(sentence, limit)
+    if line != sentence and sentence[len(line) - 1 :][:1].strip():  # cut inside a word
+        line = f"{line.rpartition(' ')[0].rstrip(' ,;:') or line[:-1]}…"
     # A cut through a code span would leave it open and swallow the rest of
     # the line into code.
     if line.count("`") % 2:

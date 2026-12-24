@@ -3,20 +3,20 @@
     them; what a model adds is the explanation of why each step is there. -#}
 # {{ ctx.title }}
 
-{% if ctx.kind != "Function" %}{{ ctx.kind }} `{{ ctx.public }}` starts{% else %}This operation starts{% endif %} in `{{ ctx.steps[0].name }}` (`{{ ctx.steps[0].path }}`). The {{ ctx.steps | length }} steps below are the calls that carry it, in the order the code makes them.{% if ctx.at_step_limit %} The list holds at most {{ ctx.steps | length }} steps, so smaller calls can be missing.{% endif %}
+{% if ctx.kind != "Function" %}{{ ctx.kind }} `{{ ctx.public }}` starts{% else %}This operation starts{% endif %} in {% if ctx.public == ctx.steps[0].name and ctx.kind != "Function" %}`{{ ctx.steps[0].path }}`{% else %}`{{ ctx.steps[0].name }}` (`{{ ctx.steps[0].path }}`){% endif %}. {% if ctx.steps | length == 1 %}It is a single step.{% else %}The {{ ctx.steps | length }} steps below are the calls that carry it, in the order the code makes them.{% endif %}{% if ctx.at_step_limit %} The list holds at most {{ ctx.steps | length }} steps, so smaller calls can be missing.{% endif %}
 
 <!-- flow-diagram -->
 
 ## Steps
 
 {% for step in ctx.steps -%}
-{{ loop.index }}. `{{ step.name }}` `{{ step.cite }}`{% if step.called_by %}, called by step {{ step.called_by }}{% if step.how_called != "always" %} ({{ step.how_called | replace("_", " ") }}){% endif %}{% endif %}{% if step.module %} ({{ step.module }}){% endif %}{% if step.doc %}: {{ step.doc | oneline }}{% endif %}
+{{ loop.index }}. `{{ step.name }}` `{{ step.cite }}`{% if step.called_by %}, called by step {{ step.called_by }}{% if step.via %} through `{{ step.via }}`{% endif %}{% if step.how %} {{ step.how }}{% endif %}{% endif %}{% if step.module %} ({{ step.module }}){% endif %}{% if step.summary %}: {{ step.summary }}{% endif %}{% if step.one_of %}{% if not step.summary or step.summary[-1] not in ".!?…" %}.{% endif %} {{ step.choice }}: {% for m in step.one_of %}`{{ m.name }}` `{{ m.cite }}`{{ ", " if not loop.last }}{% endfor %}{% if step.one_of_more %} and {{ step.one_of_more }} more{% endif %}{% endif %}
 {% endfor %}
 {% if ctx.exits %}
 ## Other ways it ends
 
 {% for step in ctx.exits -%}
-- `{{ step.name }}` `{{ step.cite }}`, {{ "in an error handler" if step.how_called == "handler" else "as an early return" }} of step {{ step.called_by }}
+- `{{ step.name }}` `{{ step.cite }}`, {{ step.how }} of step {{ step.called_by }}
 {% endfor %}
 {% endif %}
 {% if ctx.modules %}
