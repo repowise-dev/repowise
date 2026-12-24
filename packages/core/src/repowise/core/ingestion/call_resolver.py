@@ -106,6 +106,7 @@ from .language_data import (
     get_builtin_methods,
     get_external_return_types,
 )
+from .languages.families import can_call
 from .languages.receiver_types import _is_java_array, holds_function
 from .models import (
     TS_JS_LANGUAGES,
@@ -2789,9 +2790,7 @@ class CallResolver(
             return None
         return self._repo_wide_method(key, file_path)
 
-    def _repo_wide_method(
-        self, key: tuple[str, str], caller_file: str | None = None
-    ) -> tuple[str, str] | None:
+    def _repo_wide_method(self, key: tuple[str, str], caller_file: str) -> tuple[str, str] | None:
         """The global tier: the one method *key* can name anywhere, or None.
 
         Nothing at this scope tells two same-named types apart, so it answers
@@ -2801,9 +2800,15 @@ class CallResolver(
         the method. A file declaring only a type the call cannot mean (a C#
         generic, whose arity no key spells) holds no candidate; any other file, including
         one with no type of that name (a trait ``impl``, an out-of-line C++
-        body), still does.
+        body), still does. A file in a language the caller cannot call is neither:
+        a Java field ``instanceService`` is not the JavaScript object of that name.
         """
-        declared = self._declared_types_named(key[0])
+        language = self._language_of(caller_file) or ""
+        declared = [
+            found
+            for found in self._declared_types_named(key[0])
+            if can_call(language, self._language_of(found[0]) or "")
+        ]
         meant = {identity for _, identity, arity in declared if not arity}
         if len(meant) > 1:
             return None
@@ -2814,10 +2819,11 @@ class CallResolver(
             [
                 sym_id
                 for path, sym_id in self._global_methods[key]
-                if len(owners.get(path, ())) != 1 or owners[path] <= meant
+                if can_call(language, self._language_of(path) or "")
+                and (len(owners.get(path, ())) != 1 or owners[path] <= meant)
             ]
         )
-        if len(candidates) > 1 and caller_file is not None:
+        if len(candidates) > 1:
             # Copies of one Go method across build-variant files are one method.
             chosen = self._go_variant_choice(caller_file, candidates)
             candidates = {chosen} if chosen else candidates
