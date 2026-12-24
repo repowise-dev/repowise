@@ -476,6 +476,8 @@ meaning is easy to get wrong:
   is a possible dispatch target rather than a proven override
 - `references`: something holds a handle to a function (dispatch table, callback
   field, registration macro). Not a claim that it is ever invoked
+- `starts_job`: a function queues a Celery task. A worker runs it, so no execution
+  flow crosses it
 - `framework` / `framework_binds`: framework wiring, file-level and symbol-level.
   Deliberately never `calls`: nothing here is source the parser could have seen
 - `reads`: a data reference, file → file (C# member access). File-level only

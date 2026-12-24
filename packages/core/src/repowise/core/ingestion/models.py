@@ -581,6 +581,10 @@ EdgeType = Literal[
     # that something holds a handle to it, which is enough to make deleting it
     # unsafe.
     "references",
+    # A function puts a job on a queue (``send_email.delay()``, see ``celery_jobs``).
+    # Symbol → symbol, and not ``calls``: a worker runs the target later, in a
+    # process of its own, so nothing the sender does waits for it or sees it fail.
+    "starts_job",
     # A document links to or names a repository file; source is always a Markdown node.
     "documents",
 ]
@@ -771,18 +775,25 @@ SYMBOL_USE_EDGE_TYPES: frozenset[str] = frozenset(
         # is never called anywhere a parser can see, and treating that as "no
         # use" reported entire registration layers as safe to delete (#1602).
         "references",
+        # A task is used by the code that queues it.
+        "starts_job",
     }
 )
 
 
+# Who may run a symbol in the caller's own process, a mention included. The cost of a
+# task is its worker's, not that of the code that queued it.
+CALLER_EDGE_TYPES: frozenset[str] = SYMBOL_USE_EDGE_TYPES - {"starts_job"}
+
+
 # Symbol → symbol edges along which control can actually reach the target, for
 # the question "would running this test execute that code?". The reachability
-# view minus the one that records a mention rather than a transfer of control:
-# `references` is a name sitting in a dispatch table and does not run the thing
-# it names. Narrower than SYMBOL_USE_EDGE_TYPES on purpose — dead code asks
-# "is this used", which a mention answers, and the inferred test map asks "is
-# this run", which it does not.
-EXECUTION_EDGE_TYPES: frozenset[str] = SYMBOL_USE_EDGE_TYPES - {"references"}
+# view minus the two that transfer no control: `references` is a name sitting in a
+# dispatch table and does not run the thing it names, and a `starts_job` target
+# runs in a worker, not in the code that queued it. Narrower than
+# SYMBOL_USE_EDGE_TYPES on purpose — dead code asks "is this used", which a
+# mention answers, and the inferred test map asks "is this run", which it does not.
+EXECUTION_EDGE_TYPES: frozenset[str] = CALLER_EDGE_TYPES - {"references"}
 
 
 # "Does anything use this symbol at all?" — the reachability view. Adds
@@ -799,6 +810,10 @@ REACHABILITY_USE_EDGE_TYPES: frozenset[str] = SYMBOL_USE_EDGE_TYPES | {"type_use
 # the function runs.
 REGISTRATION_HINT = "decorator_registration"
 TARGET_OWNED_HINTS: frozenset[str] = frozenset({REGISTRATION_HINT})
+
+
+# ``hint_source`` of the edges to a Celery task (see ``celery_jobs``).
+CELERY_HINT = "celery"
 
 
 def is_dynamic_edge(edge_type: str | None) -> bool:
@@ -952,6 +967,12 @@ class ParsedFile:
     # Top-level functions that store and return the function they decorate
     # (Python only); see ``python_registrars``.
     registrars: frozenset[str] = field(default_factory=frozenset)
+    # Module-level names that may lead to a Celery task decorator (Python only);
+    # see ``celery_jobs.celery_names``.
+    celery_names: frozenset[tuple[str, str, str]] = field(default_factory=frozenset)
+    # The calls that start or name a Celery task if their receiver is one (Python
+    # only); see ``celery_jobs.task_uses``.
+    task_uses: list[CallSite] = field(default_factory=list)
     # C/C++ sites that name a function without calling it: a dispatch table
     # entry, a callback field, an argument to a registration macro. Reuses
     # ``CallSite`` because resolving one is the identical problem — a name, the
