@@ -279,16 +279,14 @@ def _store_soon(path: Path, repo_id: str, name: str, key: str, value: Any) -> No
 
 
 async def graph_file_tests(session: Any, repo_id: str) -> FileTestFlags:
-    """Read-only file flags shared by scans and graph walks for this index."""
-    return await per_index(
-        session,
-        repo_id,
-        "graph_file_tests",
-        lambda: file_test_flags(session, repo_id),
-        persist=True,
-    )
+    """Read-only file flags, in path order, shared by scans and graph walks for this index."""
+
+    async def build() -> FileTestFlags:
+        return FileTestFlags(sorted((await file_test_flags(session, repo_id)).items()))
+
+    return await per_index(session, repo_id, "graph_file_tests", build, persist=True)
 
 
 async def graph_file_paths(session: Any, repo_id: str) -> tuple[str, ...]:
     """Every indexed file's path, with or without a wiki page. Read-only."""
-    return tuple(sorted(await graph_file_tests(session, repo_id)))
+    return tuple(await graph_file_tests(session, repo_id))

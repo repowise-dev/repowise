@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import and_, case, func, or_, select
 
 from repowise.core.code_origin import prefer_production
+from repowise.core.persistence.batches import scalars_in
 from repowise.core.persistence.crud.tombstoned_pages import deleted_file_paths
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode, Page, WikiSymbol
@@ -389,15 +390,10 @@ async def issue_files(ctx: Any, text: str, names: set[str] | None = None) -> Iss
 async def _symbol_graph(
     session: Any, repo_id: str, rows: Collection[WikiSymbol]
 ) -> tuple[dict[str, GraphNode], FileTestFlags]:
-    """Load symbol ranking signals and their owning files' flags in one query."""
+    """Load symbol ranking signals and their owning files' flags together."""
     node_ids = {r.symbol_id for r in rows} | {r.file_path for r in rows}
-    result = await session.execute(
-        select(GraphNode).where(
-            GraphNode.repository_id == repo_id,
-            GraphNode.node_id.in_(node_ids),
-        )
-    )
-    nodes = {g.node_id: g for g in result.scalars().all()}
+    stmt = select(GraphNode).where(GraphNode.repository_id == repo_id)
+    nodes = {g.node_id: g for g in await scalars_in(session, stmt, GraphNode.node_id, node_ids)}
     flags = FileTestFlags((p, g.is_test) for p, g in nodes.items() if g.node_type == "file")
     return nodes, flags
 

@@ -22,8 +22,10 @@ from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server import (
     _answer_pipeline,
     _edit_sites,
+    _enclosing,
     _entry_trace,
     _flow_path,
+    _graph_utils,
     _line_hits,
     _symbol_facts,
     get_answer,
@@ -72,7 +74,13 @@ async def indexed(setup_mcp, session, factory, tmp_path):
         )
         session.add_all(
             [
-                GraphNode(repository_id=setup_mcp, node_id=path, node_type="file", is_test=stored),
+                GraphNode(
+                    repository_id=setup_mcp,
+                    node_id=path,
+                    node_type="file",
+                    language="python",
+                    is_test=stored,
+                ),
                 GraphNode(node_id=sid, node_type="symbol", **attrs),
                 WikiSymbol(symbol_id=sid, qualified_name=name, **attrs),
             ]
@@ -102,6 +110,16 @@ async def test_one_batch_preserves_false_support_and_missing(indexed, session, m
     assert flags.is_test(_MISSING) and flags.is_test_material(_MISSING)
     assert not flags.is_test("core/worker.py")
     execute.assert_awaited_once()
+
+
+async def test_a_file_only_an_edge_names_keeps_the_path_rule(indexed, session):
+    """Its stored ``False`` is a default: ingestion never classified it."""
+    for path in ("tests/helpers/data.py", "assets/data.py"):
+        session.add(GraphNode(repository_id=indexed.id, node_id=path, node_type="file"))
+    await session.flush()
+    flags = await file_test_flags(session, indexed.id)
+    assert flags["tests/helpers/data.py"] is True
+    assert flags["assets/data.py"] is False
 
 
 async def test_a_long_path_list_is_read_in_pieces(indexed, session, monkeypatch):
@@ -237,6 +255,8 @@ async def test_edit_set_lists_production_calls_before_support_and_tests(indexed,
     result = await _edit_sites.reference_edit_set(session, indexed.id, indexed.path, node)
     calls = [r["path"] for r in result["sites"] if r["kind"] == "call"]
     assert calls == [_CALLER, _TEST, _SUPPORT]
+    served = await search_codebase("choose_subset", mode="symbol")
+    assert served["lines"] and "_is_test" not in json.dumps(served)
 
 
 async def test_flow_prefers_production_entry_and_skips_test_bridges(indexed, session):
@@ -248,6 +268,36 @@ async def test_flow_prefers_production_entry_and_skips_test_bridges(indexed, ses
         path = _flow_path._bfs_path(adj, "a.py", "b.py", 2, flags)
         assert bool(path) == (middle == _TARGET)
         assert _flow_path._is_plumbing(middle, flags) == (middle != _TARGET)
+
+
+async def test_flow_trace_walks_through_a_production_file_named_like_a_test(indexed, session):
+    sid = "core/app.py::start"
+    session.add_all(
+        [
+            GraphNode(repository_id=indexed.id, node_id=sid, node_type="symbol", name="start"),
+            *(
+                GraphEdge(
+                    repository_id=indexed.id,
+                    edge_type="calls",
+                    source_node_id=sid,
+                    target_node_id=f"{path}::run_cases",
+                    resolution_origin="import_scoped",
+                    confidence=confidence,
+                )
+                for path, confidence in ((_TEST, 1.0), (_CALLER, 0.9))
+            ),
+        ]
+    )
+    await session.flush()
+    assert await _graph_utils.bfs_trace(session, indexed.id, sid, 1) == [
+        sid,
+        f"{_CALLER}::run_cases",
+    ]
+
+
+async def test_enclosing_names_cover_files_stored_as_production(indexed, session):
+    ranges = await _enclosing.enclosing_ranges(session, indexed.id, _FILES)
+    assert set(ranges) == {_TARGET, _CALLER}
 
 
 async def test_symbol_splits_and_value_lines(indexed, session):
@@ -273,7 +323,11 @@ async def test_symbol_splits_and_value_lines(indexed, session):
 async def test_risk_uses_file_flags_for_js_importers(indexed, session):
     paths = {"core/live.test.ts": False, "checks/suite.ts": True}
     for path, stored in paths.items():
-        session.add(GraphNode(repository_id=indexed.id, node_id=path, is_test=stored))
+        session.add(
+            GraphNode(
+                repository_id=indexed.id, node_id=path, language="typescript", is_test=stored
+            )
+        )
     await session.flush()
     importers = {*paths, "extra.test.ts"}
     tests = ChangeTests(

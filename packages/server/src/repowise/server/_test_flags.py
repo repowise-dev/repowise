@@ -34,11 +34,15 @@ async def file_test_flags(
     session: AsyncSession, repo_id: str, paths: Iterable[str] | None = None
 ) -> FileTestFlags:
     """The flags of *paths*, or of every indexed file for repository-wide scans."""
-    stmt = select(GraphNode.node_id, GraphNode.is_test).where(
+    stmt = select(GraphNode.node_id, GraphNode.is_test, GraphNode.language).where(
         GraphNode.repository_id == repo_id, GraphNode.node_type == "file"
     )
     if paths is None:
         stmt = stmt.where(~GraphNode.node_id.startswith("external:"))
     wanted = None if paths is None else (p for p in paths if p)
     rows = await rows_in(session, stmt, GraphNode.node_id, wanted)
-    return FileTestFlags((path, flag) for path, flag in rows)
+    # A file only an edge names was never classified: its stored False is a default.
+    return FileTestFlags(
+        (path, flag or (language == "unknown" and is_test_related_path(path)))
+        for path, flag, language in rows
+    )

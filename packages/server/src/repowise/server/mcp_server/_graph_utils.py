@@ -23,13 +23,15 @@ from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.crud import get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
+from repowise.server._test_flags import FileTestFlags
+from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import fetch_allowed_edges
 
 # Callee rows per hop; a stop behind this cut is an unknown, not a leaf.
 _CALLEE_FETCH_LIMIT = 20
 
 
-def _node_id_is_excluded(node_id: str) -> bool:
+def _node_id_is_excluded(node_id: str, flags: FileTestFlags) -> bool:
     """True if a ``path::Name`` node id lives in a test/demo/fixture path.
 
     Uses the same pattern as the core entry-point scorer so server-side
@@ -37,7 +39,7 @@ def _node_id_is_excluded(node_id: str) -> bool:
     at (e.g. a fake ``fetchall``).
     """
     path = file_of_symbol(node_id)
-    return is_excluded_execution_path(path)
+    return is_excluded_execution_path(path, is_test=flags.get(path))
 
 
 def parse_community_meta(node: GraphNode) -> dict[str, Any]:
@@ -114,6 +116,7 @@ async def bfs_trace(
     if node_cache is None:
         node_cache = {}
 
+    flags = await graph_file_tests(session, repo_id)
     trace: list[str] = [entry_id]
     visited: set[str] = {entry_id}
     current = entry_id
@@ -175,7 +178,7 @@ async def bfs_trace(
             if not is_walkable_execution_edge(e.edge_type, e.resolution_origin, e.confidence):
                 low_confidence[e.resolution_origin or "unlabelled"] += 1
                 continue
-            if _node_id_is_excluded(tid) or node_is_excluded(tid, exclude_spec):
+            if _node_id_is_excluded(tid, flags) or node_is_excluded(tid, exclude_spec):
                 excluded += 1
                 continue
             if tid in visited:
