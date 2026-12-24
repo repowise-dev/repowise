@@ -26,6 +26,7 @@ from ..http.paths import (
     is_unusable_consumer_path,
     normalize_http_path,
     strip_leading_base_expr,
+    trailing_glued_name,
 )
 from ..http.python_libraries import PYTHON_HTTP_LIBRARIES
 from .expressions import Call, Class, Expr, Function, Member, Name, Text, This
@@ -35,6 +36,7 @@ from .templates import (
     Hole,
     Param,
     Template,
+    filled,
     or_else,
     starts_with,
     trimmed,
@@ -58,6 +60,9 @@ _MAX_OPTIONS = 16
 # What a library can send a request to: an ``http`` URL, or one that opens with an unknown part.
 # A rooted path (a browser's ``/user.png``) or a ``data:`` URL is not one.
 _URL_RE = re.compile(r"https?://|\$\{", re.IGNORECASE)
+# ``base + "https://x"``, which only the arm for a relative URL would write.
+_ABSOLUTE_AFTER_BASE_RE = re.compile(r"[^?]+https?://", re.IGNORECASE)
+_QUERY_NAME_RE = re.compile(r"^(q|qs|args|suffix|search|filters?)$|query|param", re.IGNORECASE)
 # The port after a host that is a hole: ``${host}:${port}/users``, ``${host}:8080/users``.
 _HOLE_PORT_RE = re.compile(r"^((?:https?://)?\$\{\w+\}):(?:\$\{\w+\}|\d+)(?=/|\$|$)")
 
@@ -172,7 +177,7 @@ class _Request(NamedTuple):
 
     def filled(self, given: Mapping[Param, Template]) -> _Request:
         """This request with what is *given* in the place of its parameters."""
-        verb, base, path = (_filled(t, given) for t in (self.verb, self.base, self.path))
+        verb, base, path = (filled(t, given) for t in (self.verb, self.base, self.path))
         return self._replace(verb=verb, base=base, path=path)
 
 
@@ -258,9 +263,8 @@ class _Resolver:
 
     def _called(self, fn: Function, call: Call) -> str:
         """The name *call*'s function has where it is defined: ``from requests import get as fetch``."""
-        module = self._project.module(fn.path)
-        if isinstance(call.callee, Name) and module is not None:
-            return module.imports.get(call.name, ("", None))[1] or call.name
+        if isinstance(call.callee, Name) and (found := self._project.taken(fn, call.name)):
+            return found[1] or call.name
         return call.name
 
     def _bases(self, client: Client) -> list[Template]:
@@ -329,7 +333,9 @@ class _Resolver:
         if owner is None or request.hops == _MAX_HOPS:
             return []
         above = [(g, call) for g, call in self._project.callers(owner) if call not in passed]
-        written = _names_a_path(request.url) and not any(isinstance(p, Param) for p in request.verb)
+        # A verb is the caller's to say, and so is what `urljoin` may put in the place of the path.
+        asked = [*request.verb, *(p for p in request.params if p.joined == "path")]
+        written = _names_a_path(request.url) and not any(isinstance(p, Param) for p in asked)
         if written and not self._passes_a_path(request, owner, above):
             return []
         return [(owner, caller, call) for caller, call in above]
@@ -405,7 +411,7 @@ class _Resolver:
         if hops:
             above = {q for t in texts for q in t if isinstance(q, Param) and q.fn.constructs}
             given = {q: self._constructed(q, this, hops - 1) for q in above}
-            texts = {_filled(t, given) for t in texts}
+            texts = {filled(t, given) for t in texts}
         only = texts.pop() if len(texts) == 1 else ()
         written = bool(only) and all(isinstance(x, str) for x in written_out(only))
         return only if written else (Hole(p.name),)
@@ -421,6 +427,8 @@ class _Resolver:
         url, path = _url(request.url), request.fn.path
         setting, base = _default_base(request.url)
         if UNSETTLED in request.url or not _URL_RE.match(url) or re.search(r"\s", url):
+            return None
+        if _ABSOLUTE_AFTER_BASE_RE.match(url) or _adds_an_unknown(url):
             return None
         contract = build_consumer_contract(
             ScanContext(self._alias, path, ".py", self._project.sources[path]),
@@ -438,10 +446,11 @@ class _Resolver:
         return replace(contract, meta=meta)
 
 
-def _filled(template: Template, given: Mapping[Param, Template]) -> Template:
-    return tuple(
-        x for p in template for x in (given.get(p, (p,)) if isinstance(p, Param) else (p,))
-    )
+def _adds_an_unknown(url: str) -> bool:
+    """Whether *url* ends in a hole glued to its last segment that is no query: ``/v1${path}``."""
+    path, _base = strip_leading_base_expr(extract_path_from_url(url))
+    name = trailing_glued_name(path)
+    return name is not None and not _QUERY_NAME_RE.search(name)
 
 
 def _on_base(base: Template, url: Template, *, joins: bool) -> Template:

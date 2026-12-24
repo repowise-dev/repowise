@@ -202,6 +202,8 @@ class Function:
     calls: list[Call] = field(default_factory=list)
     #: In the order they are written, so one inside another comes after it.
     branches: list[Branch] = field(default_factory=list)
+    #: Local name -> (module, the name taken from it or None).
+    imports: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     #: It makes an object of *owner*: ``__init__``, ``constructor``.
     constructs: bool = False
 
@@ -272,16 +274,16 @@ class Class:
     bases: tuple[Expr, ...] = ()
     #: Attribute -> each value it is given.
     fields: dict[str, list[Given]] = field(default_factory=dict)
+    methods: dict[str, Function] = field(default_factory=dict)
 
 
 @dataclass(eq=False, slots=True)
 class Module:
-    """One file. *imports*: local name -> (module, the name taken from it or None)."""
+    """One file."""
 
     path: str
     top: Function
     functions: list[Function] = field(default_factory=list)
     classes: dict[str, Class] = field(default_factory=dict)
-    imports: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     #: ``app.config["URL"] = x`` as ``URL`` -> where, and what.
     config: dict[str, list[tuple[Function, Expr]]] = field(default_factory=dict)

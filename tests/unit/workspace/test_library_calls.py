@@ -323,7 +323,7 @@ from urllib.parse import quote
 
 import requests
 from pydantic import Field
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Vault:
@@ -378,6 +378,11 @@ def quoted():
     requests.get("http://jobs/files/" + quote("a b/c", safe=""))  # -> GET /files/a%20b%2fc
 
 
+class Billing(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="BILLING_")
+    url: str = "http://localhost:9000/v7"
+
+
 class Settings(BaseSettings):
     feed_url: str = "https://feed.example.com/v4/"
     named_url: str | None = Field(default="https://feed.example.com/v5")
@@ -388,6 +393,7 @@ settings = Settings()
 
 def by_settings_class():
     requests.get(settings.feed_url + "items")  # -> GET /v4/items
+    requests.get(Billing().url + "/pay")  # -> GET /v7/pay
     requests.get(settings.named_url + "/items")  # -> GET /v5/items
 
 
@@ -414,6 +420,92 @@ class Feed:
         if cof:
             self.url += "cof/"
         requests.get(self.url + name)  # -> GET /v3/{param}|/v3/cof/{param}
+""",
+    "app/shapes.py": """
+from urllib.parse import urljoin
+
+import requests
+
+from app.config import API
+
+OLD = "/v2"
+
+
+def unknown_ends(row, parts, thing, query):
+    requests.get(API + row["next"])  # -> ?
+    requests.get(API + thing.path())  # -> ?
+    requests.get(API + "/users" + "/".join(parts))  # -> ?
+    requests.get(API + "/users" + query)  # -> GET /v2/users
+
+
+def own_import():
+    from app.config import USERS as API
+
+    requests.get(API + "/x")  # -> GET /v2/users/x
+
+
+def module_import():
+    requests.get(API + "/x")  # -> GET /v2/x
+
+
+def absolute_or_not(path):
+    if not path.startswith("http"):
+        path = API + path
+    requests.get(path)
+
+
+def both_kinds():
+    absolute_or_not("/users")  # -> GET /v2/users
+    absolute_or_not("https://other.example.org/abs")  # -> GET /abs
+
+
+def related(path):
+    requests.get(urljoin(API + "/", path))
+
+
+def both_joins():
+    related("/health")  # -> GET /health
+    related("teams")  # -> GET /v2/teams
+
+
+def not_a_setting(money, router):
+    requests.get(f"{API}/rates/{money.pair('USD', 'EUR')}")  # -> GET /v2/rates/{param}
+    requests.get(API + router.path_for("GET", "/users"))  # -> ?
+
+
+def slots(uid):
+    requests.get(API + "/users/%(id)s" % {"id": "me"})  # -> GET /v2/users/me
+    requests.get("%s/users/%05d/x%%y" % (API, uid))  # -> GET /v2/users/{param}/x%y
+    requests.get("{}/{{t}}/{n:>3}".format(API, n=uid))  # -> GET /v2/{param}/{param}
+    requests.get((API + "/users").replace(OLD, "/v3"))  # -> GET /v3/users
+
+
+def paired():
+    for name, path in {"a": "/a", "b": "/b"}.items():
+        requests.get(API + path + "/" + name)  # -> GET /v2/a/{param}|/v2/b/{param}
+
+
+class Resource:
+    kind = "base"
+
+    def url(self):
+        return API + "/base"
+
+    def listed(self):
+        requests.get(f"{API}/{self.kind}")  # -> GET /v2/{param}
+
+    def whole(self):
+        requests.get(self.url())  # -> ?
+
+
+class Users(Resource):
+    kind = "users"
+
+    def url(self):
+        return API + "/users"
+
+    def own(self):
+        requests.get(self.url())  # -> GET /v2/users
 """,
 }
 
@@ -473,9 +565,10 @@ async def test_a_real_index_resolves_each_call_to_what_its_comment_says(
 
 
 async def test_a_setting_keeps_its_name_beside_its_default(resolved: list[ResolvedCall]) -> None:
-    [call] = [c.contract for c in resolved if c.contract and c.contract.meta["path"] == "/v9/x"]
-    meta = {key: call.meta.get(key) for key in ("base_token", "default_base", "host")}
-    assert meta == {"base_token": "BASE_URL", "default_base": "/v9", "host": "localhost"}
+    by_path = {c.contract.meta["path"]: c.contract.meta for c in resolved if c.contract}
+    keys = ("base_token", "default_base", "host")
+    assert [by_path["/v9/x"].get(k) for k in keys] == ["BASE_URL", "/v9", "localhost"]
+    assert [by_path["/v7/pay"].get(k) for k in keys] == ["BILLING_URL", "/v7", "localhost"]
 
 
 async def test_the_workspace_store_holds_the_resolved_calls(repo: Path) -> None:
@@ -494,6 +587,7 @@ async def test_the_workspace_store_holds_the_resolved_calls(repo: Path) -> None:
 
 def test_a_statement_too_deep_to_read_leaves_the_file_unread() -> None:
     assert read_python("a.py", "x = " + " + ".join(["'a'"] * 5000)) is None
+    assert read_python("a.py", "x = 0x" + "f" * 5000) is None
 
 
 async def test_no_index_resolves_nothing() -> None:

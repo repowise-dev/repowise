@@ -50,7 +50,7 @@ def read_python(path: str, source: str) -> Module | None:
         tree = parse_python_module(source)
         for node in tree.body if tree is not None else ():
             _read(node, module, None, module.top)
-    except RecursionError:  # generated code: thousands of terms or `elif`s in one statement
+    except (RecursionError, ValueError):  # generated code: thousands of terms, a huge number
         return None
     return module if tree is not None else None
 
@@ -163,18 +163,18 @@ def _call(
     )
 
 
-def _import(node: ast.Import | ast.ImportFrom, module: Module) -> None:
+def _import(node: ast.Import | ast.ImportFrom, fn: Function) -> None:
     if isinstance(node, ast.Import):
         for a in node.names:
             top = a.name.partition(".")[0]
-            module.imports[a.asname or top] = (a.name if a.asname else top, None)
+            fn.imports[a.asname or top] = (a.name if a.asname else top, None)
         return
     source = node.module or ""
     if node.level:
-        package = module.path.split("/")[: -node.level]
+        package = fn.path.split("/")[: -node.level]
         source = ".".join([*package, *([source] if source else [])])
     for a in node.names:
-        module.imports[a.asname or a.name] = (source, a.name)
+        fn.imports[a.asname or a.name] = (source, a.name)
 
 
 def _assign(
@@ -199,12 +199,16 @@ def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function) -> Non
     """Record what *node* declares, assigns, returns and calls, in *fn* or the body of *cls*."""
     match node:
         case ast.Import() | ast.ImportFrom():
-            _import(node, module)
+            _import(node, fn)
         case ast.ClassDef():
             found = Class(node.name, module.path, tuple(_expr(b) for b in node.bases))
             module.classes[node.name] = found
+            prefix = _env_prefix(node) if _holds_settings(found) else None
             for child in node.body:
-                _read(child, module, found, fn)
+                if prefix is not None and isinstance(child, ast.AnnAssign):
+                    _read_setting(child, prefix, module, found, fn)
+                else:
+                    _read(child, module, found, fn)
             return
         case ast.FunctionDef() | ast.AsyncFunctionDef():
             _function(node, module, cls, fn)
@@ -212,11 +216,6 @@ def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function) -> Non
         case ast.Assign(targets=targets, value=value):
             for target in targets:
                 _assign(target, _expr(value), node.lineno, module, cls, fn)
-        case ast.AnnAssign(target=ast.Name(id=name) as target, value=ast.expr() as value) if (
-            cls is not None and _holds_settings(cls)
-        ):
-            setting = Call(Name("getenv"), (Text(name.upper()), _expr(value)), {}, (0, 0))
-            _assign(target, setting, node.lineno, module, cls, fn)
         case ast.AnnAssign(target=target, value=ast.expr() as value):
             _assign(target, _expr(value), node.lineno, module, cls, fn)
         case ast.NamedExpr(target=target, value=value):
@@ -251,6 +250,30 @@ def _holds_settings(cls: Class) -> bool:
     return any(isinstance(b, (Name, Member)) and b.name.endswith("Settings") for b in cls.bases)
 
 
+def _env_prefix(node: ast.ClassDef) -> str:
+    """What the settings of *node* are named with in front, from ``env_prefix``."""
+    for found in ast.walk(node):
+        match found:
+            case (
+                ast.keyword(arg="env_prefix", value=ast.Constant(value=str() as prefix))
+                | ast.Assign(
+                    targets=[ast.Name(id="env_prefix")], value=ast.Constant(value=str() as prefix)
+                )
+            ):
+                return prefix
+    return ""
+
+
+def _read_setting(
+    node: ast.AnnAssign, prefix: str, module: Module, cls: Class, fn: Function
+) -> None:
+    """A field of a settings class: the environment gives it, else the value written here."""
+    if isinstance(node.target, ast.Name) and node.value is not None:
+        name = Text(f"{prefix}{node.target.id}".upper())
+        setting = Call(Name("getenv"), (name, _expr(node.value)), {}, (0, 0))
+        _assign(node.target, setting, node.lineno, module, cls, fn)
+
+
 def _loop(
     target: ast.expr, source: ast.expr, line: int, module: Module, cls: Class | None, fn: Function
 ) -> None:
@@ -260,12 +283,18 @@ def _loop(
             ast.Tuple(elts=[key, value]),
             ast.Call(func=ast.Attribute(value=of, attr="items"), args=[]),
         ):
-            _assign(key, Each(_expr(of)), line, module, cls, fn)
+            # The two change together, so with the value read the key is not.
+            of_key = Each(_expr(of)) if _ignored(value) else _unread("key")
+            _assign(key, of_key, line, module, cls, fn)
             _assign(value, Item(_expr(of), _unread("each")), line, module, cls, fn)
         case ast.Tuple(elts=[_, value]), ast.Call(func=ast.Name(id="enumerate"), args=[of, *_]):
             _assign(value, Each(_expr(of)), line, module, cls, fn)
         case _:
             _assign(target, Each(_expr(source)), line, module, cls, fn)
+
+
+def _ignored(target: ast.expr) -> bool:
+    return isinstance(target, ast.Name) and target.id.startswith("_")
 
 
 def _branch(node: ast.AST) -> Branch | None:
@@ -329,6 +358,8 @@ def _function(
     fn.params = {arg.arg: _expr(default) if default else None for arg, default in params}
     fn.types = {arg.arg: _type(arg.annotation) for arg, _ in params if arg.annotation}
     module.functions.append(fn)
+    if cls is not None:
+        cls.methods[node.name] = fn
     for child in node.body:
         _read(child, module, None, fn)
     if cls is not None and any(d.endswith("property") for d in decorators):

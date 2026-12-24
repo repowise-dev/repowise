@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from urllib.parse import quote, urljoin
 
-from .expressions import Call, Expr, Function, Text, Unread
+from .expressions import Call, Expr, Function, Item, Text, Unread
 
-_SLOT_RE = {"%": re.compile(r"%[sdr]"), "format": re.compile(r"\{[^{}]*\}")}
+_SLOT_RE = {
+    "%": re.compile(r"%%|%(?:\((\w+)\))?[-+ #0]*\d*(?:\.\d+)?[a-zA-Z]"),
+    "format": re.compile(r"\{\{|\}\}|\{([^{}!:.\[]*)[^{}]*\}"),
+}
 #: Text operations with holes to fill: ``"/users/%s" % x`` and ``"/users/{}".format(x)``.
 FORMATS = frozenset(_SLOT_RE)
 _AT_START = frozenset({"lstrip", "removeprefix"})
@@ -30,13 +33,15 @@ class Param:
     """What *fn*'s caller passes as *name*, and the text *fn* puts for one that is not set.
 
     With *own* it is the attribute *name* of the object *fn* is called on, which
-    neither its class nor a base of it gives a value.
+    neither its class nor a base of it gives a value, or that a subclass gives another.
     """
 
     fn: Function
     name: str
     unset: Template | None = None
     own: bool = False
+    #: What ``urljoin`` makes of it: ``base`` keeps its host, ``path`` may replace the base's own.
+    joined: str = ""
 
 
 #: What stands for a value with too many alternatives. A path that holds it is not known.
@@ -121,15 +126,20 @@ def slots(call: Call, text: str) -> Iterator[Expr]:
     """*text*, the receiver of the format *call*, cut at its slots, each with what fills it."""
     at = taken = 0
     for slot in _SLOT_RE[call.name].finditer(text):
-        key = "" if call.name == "%" else re.split(r"[:!.\[]", slot.group()[1:-1])[0]
+        yield Text(text[at : slot.start()])
+        at = slot.end()
+        if slot.group() in ("%%", "{{", "}}"):
+            yield Text(slot.group()[0])
+            continue
+        key = slot.group(1) or ""
         filled = call.keywords.get(key)
-        if not key or key.isdigit():
+        if key and call.name == "%":
+            filled = Item(call.args[0], Text(key))
+        elif not key or key.isdigit():
             position = int(key) if key else taken
             taken += 1
             filled = call.args[position] if position < len(call.args) else None
-        yield Text(text[at : slot.start()])
         yield filled or Unread(key or "value")
-        at = slot.end()
     yield Text(text[at:])
 
 
@@ -146,6 +156,9 @@ def url_joined(base: Template, path: Template) -> Template:
             return (urljoin("".join(map(str, base)), "".join(map(str, path))),)
         except ValueError:  # an invalid host
             return (UNSETTLED,)
+    match path:
+        case (Param() as piece, *rest):
+            return (*_folder(base), "/", replace(piece, joined="path"), *rest)
     start = starts_with(path)
     if start.startswith("."):
         return (UNSETTLED,)
@@ -163,12 +176,28 @@ def _host(base: Template) -> Template:
     match base:
         case (Hole(unset=tuple() as unset) as setting,):
             return (replace(setting, unset=_host(unset)),)
+        case (Param() as piece,):
+            return (replace(piece, joined="base"),)
     if not base or not isinstance(base[-1], str):
         return base
     host, own = _host_and_path(starts_with(base))
     if own or len(base) == 1:
         return (host,)
     return base[: 2 if host else 1]
+
+
+def filled(template: Template, given: Mapping[Param, Template]) -> Template:
+    """*template* with what is *given* in the place of its parameters."""
+    out: Template = ()
+    for piece in template:
+        text = given.get(piece) if isinstance(piece, Param) else None
+        if text is None or not isinstance(piece, Param):
+            out = (*out, piece)
+        elif piece.joined == "path":
+            out = url_joined(out, text)
+        else:
+            out = (*out, *(_host(text) if piece.joined else text))
+    return out
 
 
 def _folder(base: Template) -> Template:

@@ -181,9 +181,13 @@ def _resolve_consumer_target(
     - any other *public* dotted host is third-party (``is_external=True``).
     """
     meta = consumer.meta
-    if DEFAULT_BASE_KEY in meta and (by_token := _token_target(consumer, service_bases, names)):
-        return by_token  # the host is only the setting's default
     host = meta.get("host")
+    if (
+        DEFAULT_BASE_KEY in meta
+        and (by_token := _token_target(consumer, service_bases, names))
+        and (host not in service_bases or by_token[2].source == VIA_SERVICE_BASES)
+    ):
+        return by_token  # the host is only the setting's default
     if host:
         if host in service_bases:
             return (
@@ -233,6 +237,12 @@ def _token_target(
     return None
 
 
+def _is_deployed(via: ServiceName | None, names: ServiceNameMap) -> bool:
+    """Whether a file gives the setting that placed a call one address, so its default is not used."""
+    value = names.lookup(via.name, ENV) if via is not None and via.kind == ENV else None
+    return value is not None and value.repo == via.repo and value.value_path is not None
+
+
 def annotate_consumer_targets(
     contracts: list[Contract],
     service_bases: dict[str, str] | None = None,
@@ -274,8 +284,7 @@ def annotate_consumer_targets(
         if target and c.meta.get("host_prefix"):
             c.meta[PREFIX_PLACED] = True
         base = _call_base_path(c, via, bases, tails)
-        given = via is not None and via.kind == ENV and via.value_path is not None
-        default = c.meta.get(DEFAULT_BASE_KEY, "") if given else ""
+        default = c.meta.get(DEFAULT_BASE_KEY, "") if _is_deployed(via, names) else ""
         if base or default or DECLARED_PATH in c.meta:
             put_base_path(c, base, default)
         if not external and names.routes:

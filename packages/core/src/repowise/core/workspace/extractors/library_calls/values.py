@@ -32,6 +32,7 @@ from .expressions import (
     Text,
     This,
     Unread,
+    within,
 )
 from .project import Project
 from .templates import (
@@ -60,6 +61,8 @@ _MAX_DEPTH = 16
 _MAX_STEPS = 4000
 _END = 1 << 30
 _ANY = Unread("item")
+# What a call that reads a setting is named, or is called on: `getenv`, `env.str`, `conf.get`.
+_SETTING_READ_RE = re.compile(r"env|conf|setting|getattr|^get$", re.IGNORECASE)
 _NOTHING = Choice(())
 
 
@@ -146,6 +149,7 @@ class Values:
         self._steps = 0
         # Attribute values being read: `self.url += "/x"` reads the ones before it.
         self._open: set[int] = set()
+        self._overridden: dict[tuple[Class, str], bool] = {}
 
     def read(self, expr: Expr, frame: Frame) -> list[Value]:
         """The values *expr* can have in *frame*, each once."""
@@ -322,8 +326,8 @@ class Values:
             return [value for _, value in entries]
         if all(key is None for key, _ in entries):
             values = [value for _, value in entries]
-            at = [int(k) for k in keys if k is not None and k.lstrip("-").isdigit()]
-            return [values[i] for i in at if -len(values) <= i < len(values)]
+            at = [_number(Text(k)) for k in keys if k is not None]
+            return [values[i] for i in at if i is not None and -len(values) <= i < len(values)]
         written = [
             (_whole(text), value)
             for key, value in entries
@@ -350,6 +354,8 @@ class Values:
         while frame.fn.name:
             if found := self._local(name, frame, depth):
                 return found
+            if name in frame.fn.imports:
+                return self._taken(frame.fn.path, *frame.fn.imports[name], depth)
             if frame.fn.outer is None:
                 break
             # The function around it, whose locals may be set after this one is defined.
@@ -382,14 +388,17 @@ class Values:
             return found or [(Hole(name),)]
         if name in module.classes:
             return [module.classes[name]]
-        if name not in module.imports or depth > _MAX_DEPTH:
+        if name not in module.top.imports or depth > _MAX_DEPTH:
             return [(Hole(name),)]
-        source, taken = module.imports[name]
+        return self._taken(module.path, *module.top.imports[name], depth)
+
+    def _taken(self, path: str, source: str, taken: str | None, depth: int) -> Iterable[Value]:
+        """What the file *path* imports from *source*."""
         if taken is None:
-            return [self._project.imported(module.path, source) or Library(source)]
-        if found := self._project.imported(module.path, f"{source}.{taken}"):
+            return [self._project.imported(path, source) or Library(source)]
+        if found := self._project.imported(path, f"{source}.{taken}"):
             return [found]
-        if (found := self._project.imported(module.path, source)) and found is not module:
+        if (found := self._project.imported(path, source)) and found.path != path:
             return self._global(found, taken, depth + 1)
         return [Library(f"{source}.{taken}")]
 
@@ -397,6 +406,8 @@ class Values:
         match of:
             case Instance() | Class():
                 this = of if isinstance(of, Instance) else Instance(of)
+                if this.method is not None and self._is_overridden(this.cls, name):
+                    return [(Param(this.method, name, own=True),)]
                 found = self._field(this, name, depth)
                 if not found and this.method is not None:
                     return [(Param(this.method, name, own=True),)]
@@ -406,6 +417,26 @@ class Values:
             case Library(dotted=dotted):
                 return [Library(f"{dotted}.{name}")]
         return [(Hole(name),)]
+
+    def _is_overridden(self, cls: Class, name: str) -> bool:
+        """Whether a subclass of *cls* gives *name* a value, or a function, of its own."""
+        if (cls, name) not in self._overridden:
+            self._overridden[cls, name] = False  # for a class that extends itself
+            self._overridden[cls, name] = any(
+                name in c.fields or name in c.methods or self._is_overridden(c, name)
+                for c in self._subclasses(cls)
+            )
+        return self._overridden[cls, name]
+
+    def _subclasses(self, cls: Class) -> list[Class]:
+        paths = sorted(self._project.stored.heirs.get(cls.path, ()))
+        modules = [m for p in paths if (m := self._project.module(p)) is not None]
+        return [
+            c
+            for m in modules
+            for c in m.classes.values()
+            if any(cls in self._of(b, Frame(m.top), 0) for b in c.bases)
+        ]
 
     def _field(self, this: Instance, name: str, depth: int) -> list[Value]:
         """What the attribute *name* of *this* is given, in its class or the nearest base."""
@@ -453,6 +484,9 @@ class Values:
 
     def _setting(self, call: Call, frame: Frame, depth: int) -> Template | None:
         """The setting a call reads: ``getenv("URL", "http://x")``, ``getattr(conf, "URL")``."""
+        names = [x.name for x in within(call.callee) if isinstance(x, (Name, Member))]
+        if not any(_SETTING_READ_RE.search(name) for name in names):
+            return None
         for i, arg in enumerate(call.args[:2]):
             if isinstance(arg, Text) and is_setting(arg.text):
                 unset = [
@@ -498,10 +532,28 @@ class Values:
         if receiver is not None and fn.owner is not None:
             objects = self._of(receiver, frame, depth)
             this = next((o for o in objects if isinstance(o, Instance)), None)
+            if this is not None and (fn := self._method(this, fn)) is None:
+                return [(UNSETTLED,)]
         defaults = {name: value for name, value in fn.params.items() if value is not None}
         args = {k: (v, Frame(fn)) for k, v in defaults.items()}
         args |= {k: (v, frame) for k, v in fn.bind(call).items()}
         return self._one_of(((r.value, Frame(fn, r.line, args, this)) for r in fn.returns), depth)
+
+    def _method(self, this: Instance, fn: Function) -> Function | None:
+        """What *this* has in the place of *fn*, a method its class or a base of it declares.
+
+        None when a subclass has its own, and *this* may be one of them.
+        """
+        if this.method is not None and self._is_overridden(this.cls, fn.name):
+            return None
+        cls: Class | None = this.cls
+        for _ in range(_MAX_DEPTH):
+            if cls is None or fn.name in cls.methods:
+                break
+            module = self._project.module(cls.path)
+            above = [v for b in cls.bases if module for v in self._of(b, Frame(module.top), 0)]
+            cls = next((v for v in above if isinstance(v, Class)), None)
+        return cls.methods[fn.name] if cls is not None and fn.name in cls.methods else fn
 
     def _edited(self, call: Call, receiver: Expr | None, frame: Frame, depth: int) -> list[Value]:
         """What a method of a text or a table gives back; nothing for any other method."""
@@ -521,10 +573,11 @@ class Values:
                 texts = self._templates(receiver, frame, depth)
                 return [sliced(t, _number(start) or 0, _number(stop)) for t in texts]
             case (old, new) if call.name == "replace":
-                texts = self._templates(new, frame, depth)
-                put = texts[0] if len(texts) == 1 else (UNSETTLED,)
-                was = old.text if isinstance(old, Text) else ""
-                return [replaced(t, was, put) for t in self._templates(receiver, frame, depth)]
+                olds, news = (self._templates(x, frame, depth) for x in (old, new))
+                was = _whole(olds[0]) if len(olds) == 1 else None
+                if was is None or len(news) != 1:
+                    return [(UNSETTLED,)]
+                return [replaced(t, was, news[0]) for t in self._templates(receiver, frame, depth)]
         return []
 
     def _looked_up(self, call: Call, of: Expr, frame: Frame, depth: int) -> list[Value]:

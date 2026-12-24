@@ -158,7 +158,18 @@ class Project:
                     seen.add(call)
                     yield caller, call
 
-    # -- Names from other files --------------------------------------------
+    # -- Names --------------------------------------------
+
+    def taken(self, fn: Function, name: str) -> tuple[str, str | None] | None:
+        """The import that gives *name* in *fn*: its own, or one of the code around it."""
+        while fn.name:
+            if name in fn.imports:
+                return fn.imports[name]
+            if fn.outer is None:
+                break
+            fn = fn.outer
+        module = self.module(fn.path)
+        return module.top.imports.get(name) if module is not None else None
 
     @cached_property
     def _by_name(self) -> dict[str, list[str]]:

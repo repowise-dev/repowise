@@ -378,3 +378,21 @@ def test_a_deployed_address_replaces_the_default_the_code_writes(
         assert call.meta.get("target_repo") == ("orders" if entries else None)
     _run([call], entries={})  # the deploy file is gone
     assert call.contract_id == f"http::GET::/v1{_O}"
+
+
+@pytest.mark.parametrize(
+    ("bases", "ambiguous", "target", "path"),
+    [
+        # The workspace places the key, files give it two addresses: the default's path stays.
+        (_SB, {(ENV, "orders_url"): ("orders", "web")}, "orders", f"/v1{_O}"),
+        # The workspace places the host itself.
+        ({"orders.example.com": "web"}, {}, "web", f"/v1{_O}"),
+    ],
+)
+def test_service_bases_place_a_call_with_a_default_address(
+    bases: dict[str, str], ambiguous: dict, target: str, path: str
+) -> None:
+    call = _call(f"/v1{_O}", host="orders.example.com", base_token="ORDERS_URL", default_base="/v1")
+    entries = {} if ambiguous else _env("/v2")
+    _run([_spring("orders", _O), call], bases, entries=entries, ambiguous=ambiguous, base_paths=())
+    assert (call.meta["target_repo"], call.contract_id) == (target, f"http::GET::{path}")
