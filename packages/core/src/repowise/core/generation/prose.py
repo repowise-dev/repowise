@@ -84,12 +84,13 @@ def rest_inline(text: str) -> str:
 # In a ``.rst`` document every ``:name:`x``` is a role, whatever extension
 # defines it, so the names need no list. One pattern, so none reads inside another.
 _DOCUMENT_INLINE_RE = re.compile(
-    _DOUBLE_TICK_RE.pattern
-    + r"|(?<![\w:`]):[a-zA-Z][\w:+.-]*:`(?P<role>[^`]+)`"
-    + r"|(?<![\w:`])`(?P<link>[^`]+)`__?(?!\w)"
+    r"(?<!`)``(?P<literal>\S(?:[^\n]|\n(?![ \t]*\n))*?)``(?!`)"
+    r"|(?<![\w:`]):(?P<name>[a-zA-Z][\w:+.-]*):`(?P<role>[^`]+)`"
+    r"|(?<![\w:`])`(?P<link>[^`]+)`__?(?!\w)"
 )
-_TITLED_RE = re.compile(r"(?P<title>.+?)\s+<(?P<target>[^<>]*)>", re.DOTALL)
-_DIRECTIVE_RE = re.compile(r"\s*\.\. ([\w-]+)::")
+# Roles whose text is code as typed: a ``<branch>`` in it is no target.
+_LITERAL_ROLES = frozenset({"code", "command", "file", "kbd", "program", "samp"})
+_DIRECTIVE_RE = re.compile(r"\.\. ([\w-]+)::")
 _CODE_DIRECTIVES = frozenset(
     {"code", "code-block", "sourcecode", "parsed-literal", "prompt", "testcode", "highlight"}
 )
@@ -112,31 +113,36 @@ def rest_document(text: str) -> str:
 
 
 def _shown(match: re.Match[str]) -> str:
-    if literal := match[1]:
-        return f"`{literal}`"
-    said = match["role"] or match["link"]
-    titled = _TITLED_RE.fullmatch(said)
-    if titled is None:
-        return f"`{said.lstrip('~!')}`" if match["role"] else said
-    title, target = titled["title"], titled["target"]
-    is_url = match["link"] and target.startswith(("http://", "https://"))
-    shown = f"[{title}]({target})" if is_url else title
+    if literal := match["literal"]:
+        # Markdown writes a literal that holds a backtick the same way.
+        return match[0] if "`" in literal else f"`{literal}`"
+    name, said = match["name"], match["role"] or match["link"]
+    if name in _LITERAL_ROLES:
+        return f"`{said}`"
+    title, _, target = said.rpartition("<")
+    if not (target.endswith(">") and title.strip() and title[-1].isspace()):
+        return f"`{said.lstrip('~!')}`" if name else said
+    shown, target = title.rstrip(), target[:-1]
+    if not name and target.startswith(("http://", "https://")):
+        shown = f"[{shown}]({target})"
     return shown + "\n" * (said.count("\n") - shown.count("\n"))
 
 
 def _literal(lines: list[str]) -> Iterator[bool]:
-    """Whether each line of a ``.rst`` document stands in a literal or code block."""
-    margin = None
-    for line in lines:
-        if margin is not None and (not line.strip() or len(line) - len(line.lstrip()) > margin):
+    """Whether each line of a ``.rst`` document stands in a literal, code or doctest block."""
+    margin: int | None = None
+    doctest = False
+    for line in map(str.expandtabs, lines):
+        text = line.lstrip()
+        doctest = bool(text) and (doctest or text.startswith(">>> "))
+        if doctest or (margin is not None and (not text or len(line) - len(text) > margin)):
             yield True
             continue
         yield False
-        directive = _DIRECTIVE_RE.match(line)
-        opens = (
-            directive[1] in _CODE_DIRECTIVES if directive else line.rstrip().endswith("::")
-        )
-        margin = len(_LIST_MARKERS_RE.match(line)[0]) if opens else None
+        start = _LIST_MARKERS_RE.match(line)[0]
+        directive = _DIRECTIVE_RE.match(line, len(start))
+        opens = directive[1] in _CODE_DIRECTIVES if directive else text.rstrip().endswith("::")
+        margin = len(start) if opens else None
 
 
 def unwrap_markdown_links(content: str) -> str:

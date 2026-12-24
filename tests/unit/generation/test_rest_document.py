@@ -18,6 +18,8 @@ from repowise.core.generation.prose import rest_document
         ("Use ``pip`` or :command:`brew`", "Use `pip` or `brew`"),
         ("a `guide <https://x.io/a>`_ here", "a [guide](https://x.io/a) here"),
         ("from `Homebrew`_ or `the docs`__", "from Homebrew or the docs"),
+        (":file:`~/.pypirc`, :code:`git checkout <branch>`", "`~/.pypirc`, `git checkout <branch>`"),
+        ("the ``first\nline`` wraps", "the `first\nline` wraps"),
         ("write ``:ref:`x <y>` `` so", "write ``:ref:`x <y>` `` so"),
         ("`emphasis` and snake_case_ stay", "`emphasis` and snake_case_ stay"),
     ],
@@ -33,10 +35,11 @@ def test_code_blocks_stay_as_written() -> None:
         "-   With ``f``::\n\n        echo ``g``\n\n    and ``h``.\n\n"
         ".. note::\n    Not ``i``.\n"
     )
+    text += "\n>>> ``j``\n``k``\n\n- Tab::\n\n\t``l``\n\n- .. note::\n\n     Not ``m``.\n"
     out = rest_document(text)
-    for kept in ("echo ``b`` `c`_", "echo ``e``", "echo ``g``"):
+    for kept in ("echo ``b`` `c`_", "echo ``e``", "echo ``g``", ">>> ``j``\n``k``\n", "\t``l``"):
         assert kept in out
-    for changed in ("Run `a`::", "Then `d`.", "With `f`::", "and `h`.", "Not `i`."):
+    for changed in ("Run `a`::", "Then `d`.", "With `f`::", "and `h`.", "Not `i`.", "Not `m`."):
         assert changed in out
 
 
