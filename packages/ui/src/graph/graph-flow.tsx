@@ -335,6 +335,11 @@ export function GraphFlow(props: GraphFlowProps) {
 
   // How much of a found path this view cannot draw. See `handlePathFound`.
   const [pathNotice, setPathNotice] = useState<string | null>(null);
+  // The notice explains a path in the panel, so it goes with it.
+  const closePathFinder = useCallback(() => {
+    setShowPathFinder(false);
+    setPathNotice(null);
+  }, []);
 
   // Both structural kinds, because the description under every file-scope
   // reading promises "how they depend on each other". The old default was
@@ -1004,12 +1009,17 @@ export function GraphFlow(props: GraphFlowProps) {
   // Esc dismisses the top UI layer first (unified grammar): clear an open
   // selection/panel before collapsing a constellation hub. Each press peels one
   // layer; the keyboard hook's default clear only runs once nothing is open.
-  //   1. node selected OR community panel open → clear selection + panel + ego
-  //   2. else any hub expanded → collapse the most recent
-  //   3. else → fall through to the default clear (search, ctx menu, …)
+  //   1. path finder open → close it
+  //   2. node selected OR community panel open → clear selection + panel + ego
+  //   3. else any hub expanded → collapse the most recent
+  //   4. else → fall through to the default clear (search, ctx menu, …)
   const handleEscapeCollapse = useCallback((): boolean => {
     if (showShortcutHelp) {
       setShowShortcutHelp(false);
+      return true;
+    }
+    if (showPathFinder) {
+      closePathFinder();
       return true;
     }
     if (selectedNodeId !== null || communityPanelId !== null) {
@@ -1023,7 +1033,15 @@ export function GraphFlow(props: GraphFlowProps) {
       return true;
     }
     return false;
-  }, [showShortcutHelp, selectedNodeId, communityPanelId, isInsideCommunity, leaveCommunity]);
+  }, [
+    showShortcutHelp,
+    showPathFinder,
+    closePathFinder,
+    selectedNodeId,
+    communityPanelId,
+    isInsideCommunity,
+    leaveCommunity,
+  ]);
 
   const handleToggleShortcutHelp = useCallback(() => {
     setShowShortcutHelp((s) => !s);
@@ -1229,9 +1247,8 @@ export function GraphFlow(props: GraphFlowProps) {
   const canvasEmptied =
     !isLoading && !isAwaitingAsyncBuild && !isBuildingGraph && !(displayGraph && displayGraph.order > 0);
   useEffect(() => {
-    if (!canvasEmptied) return;
-    setShowPathFinder(false);
-  }, [canvasEmptied]);
+    if (canvasEmptied) closePathFinder();
+  }, [canvasEmptied, closePathFinder]);
 
   // Inside a community the host's own description describes the wrong thing:
   // it was written for "every file in the repo". The scoped one is stated here
@@ -1288,7 +1305,7 @@ export function GraphFlow(props: GraphFlowProps) {
           showPathFinder={showPathFinder}
           pathFinderAvailable={Boolean(renderPathFinder)}
           traceDisabled={showSkeleton}
-          onTogglePathFinder={() => setShowPathFinder((s) => !s)}
+          onTogglePathFinder={() => (showPathFinder ? closePathFinder() : setShowPathFinder(true))}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
           searchMatchCount={searchResults.length}
@@ -1371,10 +1388,7 @@ export function GraphFlow(props: GraphFlowProps) {
         initialTo: pathTo,
         onPathFound: handlePathFound,
         onClear: handlePathClear,
-        onClose: () => {
-          setShowPathFinder(false);
-          setPathNotice(null);
-        },
+        onClose: closePathFinder,
       })
     : rail
         ? rail

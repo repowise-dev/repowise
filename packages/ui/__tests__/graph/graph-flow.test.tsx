@@ -106,6 +106,20 @@ describe("GraphFlow shell", () => {
     expect(screen.queryByText("Pick two files")).toBeNull();
   });
 
+  it("closes the path finder on Escape", () => {
+    render(
+      <GraphFlow
+        {...baseProps}
+        initialViewMode="full"
+        renderPathFinder={() => <div>Pick two files</div>}
+        fullGraph={{ nodes: [fileNode("app.py", "python")], links: [] } as never}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Find dependency path" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByText("Pick two files")).toBeNull();
+  });
+
   it("offers no path control where the host has no path finder", () => {
     render(
       <GraphFlow
