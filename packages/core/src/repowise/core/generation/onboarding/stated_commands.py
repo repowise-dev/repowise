@@ -203,24 +203,29 @@ def _ci(root: Path) -> list[StatedCommand]:
 
 
 def _run_blocks(text: str) -> Iterator[str]:
-    """The shell each CI step runs from the repository's root, on a pull request where it says."""
+    """The shell the CI of *text* runs, block by block."""
     try:
         config = yaml.safe_load(text)
     except yaml.YAMLError:
         return
     if not isinstance(config, dict):
         return
-    jobs = config.get("jobs")
-    if not isinstance(jobs, dict):
-        for job in config.values():
-            script = job.get("script") if isinstance(job, dict) else None
-            if isinstance(script, (str, list)):
-                yield script if isinstance(script, str) else "\n".join(map(str, script))
-        return
+    yield from _github(config) if isinstance(config.get("jobs"), dict) else _gitlab(config)
+
+
+def _gitlab(config: dict[Any, Any]) -> Iterator[str]:
+    for job in config.values():
+        script = job.get("script") if isinstance(job, dict) else None
+        if isinstance(script, (str, list)):
+            yield script if isinstance(script, str) else "\n".join(map(str, script))
+
+
+def _github(config: dict[Any, Any]) -> Iterator[str]:
+    """What a workflow that checks a pull request runs from the repository's root."""
     # YAML 1.1 reads the bare key ``on`` as true.
     if "pull_request" not in (config.get("on", config.get(True)) or ()) or _elsewhere(config):
         return
-    for job in jobs.values():
+    for job in config["jobs"].values():
         if not isinstance(job, dict) or _elsewhere(job):
             continue
         for step in job.get("steps") or ():
