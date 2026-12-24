@@ -475,28 +475,38 @@ def _bind_by_line(contracts: list[Contract], index: RepoIndex) -> None:
             contract.symbol_id = symbol.symbol_id
 
 
+_JVM_SOURCE_LANGUAGES = frozenset({"java", "kotlin", "scala", "groovy"})
+
+
+def _jvm_package(file_path: str) -> str:
+    """The package a JVM source file's directories name, source root excluded."""
+    dirs = file_path.split("/")[:-1]
+    for i in range(len(dirs) - 2):
+        if dirs[i] == "src" and dirs[i + 2].lower() in _JVM_SOURCE_LANGUAGES:
+            dirs = dirs[i + 3 :]
+            break
+    return ".".join(dirs)
+
+
 def _mapper_method(index: RepoIndex, namespace: str, statement_id: str) -> IndexedSymbol | None:
     """The method a MyBatis XML statement runs, or None.
 
     The mapper file's ``namespace`` names the interface by its full name,
     package included, and the statement's ``id`` the method on it. Ingestion
     qualifies a JVM symbol by its file's path, whose directories are the
-    package, so the method is the callable whose qualified name ends with
-    ``<namespace>.<interface>.<id>``. A name that resolves to more than one —
-    an overload, or two interfaces with the same full name — is no answer: a
-    wrong method is worse than none.
+    package, so the method's file sits in that exact package and its qualified
+    name ends with ``<namespace>.<interface>.<id>``. A name that resolves to
+    more than one — an overload, or two interfaces with the same full name — is
+    no answer: a wrong method is worse than none.
     """
-    interface = namespace.rsplit(".", 1)[-1]
+    package, _, interface = namespace.rpartition(".")
     tail = f"{namespace}.{interface}.{statement_id}"
-    has_package = "." in namespace
     found = [
         s
         for s in index.symbols_named(statement_id)
         if s.kind in _CALLABLE_KINDS
-        and (
-            s.qualified_name == tail
-            or (has_package and s.qualified_name.endswith(f".{tail}"))
-        )
+        and _jvm_package(s.file_path) == package
+        and (s.qualified_name == tail or (package and s.qualified_name.endswith(f".{tail}")))
     ]
     return found[0] if len(found) == 1 else None
 
@@ -895,9 +905,7 @@ async def run_contract_extraction(
         names = await asyncio.to_thread(
             build_service_name_map, repo_paths, workspace_root, services_by_repo
         )
-    matched = link_contracts(
-        all_contracts, contract_config.service_bases, names, services_by_repo
-    )
+    matched = link_contracts(all_contracts, contract_config.service_bases, names, services_by_repo)
     links = matched.links
 
     # Merge manual links

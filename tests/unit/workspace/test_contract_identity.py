@@ -85,7 +85,11 @@ def _java_symbol(
 
 
 def _mapper_symbols(
-    package: str, methods: tuple[str, ...] = ("findOrder", "cancel"), *, interface: str = "OrderMapper"
+    package: str,
+    methods: tuple[str, ...] = ("findOrder", "cancel"),
+    *,
+    interface: str = "OrderMapper",
+    source_root: str = "",
 ) -> dict[str, list[Symbol]]:
     """The rows ingestion holds for a JVM mapper interface: the type and its methods.
 
@@ -93,12 +97,12 @@ def _mapper_symbols(
     the package, so the interface's qualified name ends with *package* and a
     method's with the interface's own name twice (path and type).
     """
-    path = f"{package.replace('.', '/')}/{interface}.java"
-    owner = f"{package}.{interface}.{interface}"
+    rel = f"{package.replace('.', '/')}/{interface}.java"
+    path = f"{source_root}/{rel}" if source_root else rel
+    module = path.removesuffix(".java").replace("/", ".")
+    owner = f"{module}.{interface}"
     rows = [
-        _java_symbol(
-            interface, owner, path=path, kind="interface", start=3, end=3 + len(methods)
-        )
+        _java_symbol(interface, owner, path=path, kind="interface", start=3, end=3 + len(methods))
     ]
     seen: dict[str, int] = {}
     for i, m in enumerate(methods):
@@ -107,9 +111,7 @@ def _mapper_symbols(
         # An overload repeats the name; its id may not repeat.
         symbol_id = f"{path}::{m}" if n == 0 else f"{path}::{m}({n})"
         rows.append(
-            _java_symbol(
-                m, f"{owner}.{m}", path=path, start=4 + i, end=4 + i, symbol_id=symbol_id
-            )
+            _java_symbol(m, f"{owner}.{m}", path=path, start=4 + i, end=4 + i, symbol_id=symbol_id)
         )
     return {path: rows}
 
@@ -192,9 +194,7 @@ class TestDeclaredSymbolAt:
         finally:
             await index.close()
 
-    async def test_a_match_on_a_declaration_line_names_that_symbol(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_a_match_on_a_declaration_line_names_that_symbol(self, tmp_path: Path) -> None:
         """A gRPC servicer class, not the first method inside it."""
         index = await make_repo_index(
             tmp_path,
@@ -255,9 +255,7 @@ class TestBindSymbolIds:
         assert all(c.symbol_id is None for c in contracts)
         assert counts == {"identity_unindexed_provider": 1, "identity_unindexed_consumer": 1}
 
-    async def test_a_file_the_parser_never_saw_is_counted_separately(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_a_file_the_parser_never_saw_is_counted_separately(self, tmp_path: Path) -> None:
         """A ``.sql`` file has no symbols, so no binding rule can reach it."""
         index = await make_repo_index(tmp_path, {"app/api.py": [_symbol("users", 11, 14)]})
         try:
@@ -374,6 +372,26 @@ class TestBindMyBatisStatements:
             bind_symbol_ids(rows, index)
             assert rows[0].symbol_id == "com/a/mapper/OrderMapper.java::findOrder"
             assert rows[1].symbol_id == "com/b/mapper/OrderMapper.java::findOrder"
+        finally:
+            await index.close()
+
+    async def test_a_partial_package_suffix_does_not_bind(self, tmp_path: Path) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            row = _mybatis_row("shop.mapper.OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+        finally:
+            await index.close()
+
+    async def test_a_source_root_prefix_still_binds_the_full_package(self, tmp_path: Path) -> None:
+        index = await make_repo_index(
+            tmp_path, _mapper_symbols("com.shop.mapper", source_root="src/main/java")
+        )
+        try:
+            row = _mybatis_row("com.shop.mapper.OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id == "src/main/java/com/shop/mapper/OrderMapper.java::findOrder"
         finally:
             await index.close()
 
@@ -609,7 +627,10 @@ async def test_a_node_handler_from_another_module_is_not_guessed(tmp_path: Path)
         ("app.get('/x', check(schema, listUsers));", None),
         ("app.get(\n  '/x',\n  (req, res) => a(),\n);", [4, 4]),
         ("app.route('/x').get(auth, (req, res) => {\n  a();\n});", [2, 4]),
-        ("app.get('/x', auth,\n  // the user's (own) list\n  (req, res) => {\n  }\n  // end\n);", [4, 5]),
+        (
+            "app.get('/x', auth,\n  // the user's (own) list\n  (req, res) => {\n  }\n  // end\n);",
+            [4, 5],
+        ),
         ("app.get('/x', ({ query }, res) => {\n  a();\n}, );", [2, 4]),
         ("app.get('/x', async (req: Request<{ id: string }>, res) => {\n  a();\n});", [2, 4]),
         ("app.get('/x', wrap<Q>(async <T,>(q: T, cb: () => void) => {\n  a();\n}));", [2, 4]),
