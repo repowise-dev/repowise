@@ -12,8 +12,11 @@ So they are pinned here, field by field, against what the deleted modules built.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+from repowise.core.workspace.extractors import GrpcExtractor
 from repowise.core.workspace.extractors.base import ScanContext
 from repowise.core.workspace.extractors.grpc import DIALECTS
 
@@ -202,6 +205,63 @@ class TestJavaQualifiedBase:
     def test_the_bare_base_still_matches(self) -> None:
         rows = _extract(".java", "class Impl extends AuthServiceGrpc.AuthServiceImplBase {}\n")
         assert [r[0] for r in rows] == ["grpc::AuthService/*"]
+
+
+class TestNodeConnectClient:
+    _IMPORT = 'import { createClient } from "@connectrpc/connect";\n'
+
+    def test_a_connect_client_is_a_consumer(self) -> None:
+        rows = _extract(".ts", self._IMPORT + "const c = createClient(UserService, transport);\n")
+        assert rows == [
+            (
+                "grpc::UserService/*",
+                "consumer",
+                "js:createClient(UserService)",
+                0.75,
+                (("service", "UserService"), ("source", "js_connect_client")),
+            )
+        ]
+
+    def test_a_multiline_import_and_a_qualified_service_count(self) -> None:
+        rows = _extract(
+            ".tsx",
+            "import {\n  Code,\n  createClient,\n} from '@connectrpc/connect';\n"
+            "const c = createClient(\n  pb.UserService,\n  transport,\n);\n",
+        )
+        assert [r[:2] for r in rows] == [("grpc::UserService/*", "consumer")]
+
+    def test_a_required_create_client_counts(self) -> None:
+        rows = _extract(
+            ".js",
+            'const { createClient } = require("@connectrpc/connect");\n'
+            "const c = createClient(UserService, transport);\n",
+        )
+        assert [r[0] for r in rows] == ["grpc::UserService/*"]
+
+    def test_a_service_held_in_a_variable_is_not_guessed(self) -> None:
+        assert not _extract(".ts", self._IMPORT + "const c = createClient(service, transport);\n")
+
+    def test_a_redis_create_client_is_not_read(self) -> None:
+        content = 'import { createClient } from "redis";\nconst r = createClient({ url });\n'
+        assert not _extract(".ts", content)
+
+    def test_create_client_from_another_package_is_not_read(self) -> None:
+        content = (
+            'import { createClient } from "graphql-ws";\n'
+            'import { ConnectError } from "@connectrpc/connect";\n'
+            "const c = createClient(Options, socket);\n"
+        )
+        assert not _extract(".ts", content)
+
+    def test_a_member_named_create_client_is_not_read(self) -> None:
+        assert not _extract(".ts", self._IMPORT + "factory.createClient(UserService, transport);\n")
+
+    def test_a_client_only_file_is_read(self, tmp_path: Path) -> None:
+        (tmp_path / "client.ts").write_text(
+            self._IMPORT + "const c = createClient(UserService, transport);\n"
+        )
+        found = GrpcExtractor().extract(tmp_path, "web")
+        assert [(c.contract_id, c.role) for c in found] == [("grpc::UserService/*", "consumer")]
 
 
 class TestNodeAddService:

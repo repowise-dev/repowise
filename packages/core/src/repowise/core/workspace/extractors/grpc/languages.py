@@ -3,10 +3,10 @@
 Every language dialect was the same loop over a provider regex and a consumer
 regex, differing only in the pattern, the display wording and the origin.
 The real per-language facts are declared instead of coded: C# has two
-provider shapes, TypeScript has no consumer shape and one shape that names a
-method, and a shape other libraries share (a bare ``new XxxClient(...)``, an
-``addService(...)``, a Go ``NewXxxClient(...)``) declares a ``gate``: a marker the
-file must carry before that shape means anything.
+provider shapes, TypeScript has one shape that names a method, and a shape
+other libraries share (a bare ``new XxxClient(...)``, an ``addService(...)``,
+a Go ``NewXxxClient(...)``) declares a ``gate``: a marker the file must carry
+before that shape means anything.
 
 ``.proto`` is not here — it is an IDL with a real grammar, not a stub shape.
 """
@@ -140,6 +140,14 @@ LANGUAGES: tuple[_Language, ...] = (
             _Rule("provider", re.compile(r"@GrpcMethod\s*\(\s*'(\w+)'\s*,\s*'(\w+)'\s*\)"),
                   "ts:@GrpcMethod('{service}', '{method}')", "ts_decorator", _ROUTE_REGISTRATION,
                   method_group=2),
+            _Rule("consumer",
+                  re.compile(r"(?<![\w$.])createClient\s*\(\s*(?:[\w$]+\.)*?([A-Z]\w*)\s*,"),
+                  "js:createClient({service})", "js_connect_client", _CLIENT_CALL,
+                  gate=re.compile(
+                      r"""\{[^{}]{0,1000}?\bcreateClient\b(?!\s*(?:as\b|:))[^{}]{0,1000}\}\s*"""
+                      r"""(?:from\s*|=\s*(?:await\s+)?(?:require|import)\s*\(\s*)"""
+                      r"""['"]@connectrpc/connect['"]"""
+                  )),
             # server.addService(pkg.PaymentService.service, {charge}): grpc-js or the
             # legacy `grpc` package, the proto often loaded at runtime. A proto service
             # name is PascalCase, so `this.service` names nothing.
@@ -148,7 +156,7 @@ LANGUAGES: tuple[_Language, ...] = (
                   "js:addService({service}.service)", "js_add_service", _ROUTE_REGISTRATION,
                   gate=re.compile(r"""['"](?:@grpc/grpc-js|grpc)['"]""")),
         ),
-        requires=("@GrpcMethod", "addService"),
+        requires=("@GrpcMethod", "addService", "createClient"),
     ),
     _Language(
         name="csharp",
