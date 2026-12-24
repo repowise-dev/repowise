@@ -43,6 +43,10 @@ SELECT id FROM users WHERE active ORDER BY id
 DELETE FROM users WHERE banned AND NOT kept
 SELECT id FROM users WHERE is_valid(token)
 SELECT NAME FROM CUSTOMERS C
+UPDATE carts USE INDEX (i) SET n = 1
+UPDATE carts PARTITION (p0) SET n = 1
+SELECT id FROM users AS OF SYSTEM TIME '-1s' WHERE id = 1
+select name username from users order by name
 UPDATE carts c JOIN users u ON u.id = c.user_id SET c.n = 1
 UPDATE carts WITH (ROWLOCK) SET n = 1
 UPDATE carts, users u SET carts.n = u.n
@@ -57,6 +61,10 @@ INSERT INTO \\"Config\\" (\\"Key\\") VALUES (?)
 insert into %s values (?)""".splitlines()
 
 _CUT = [
+    "SELECT o.id FROM orders o, ",
+    "SELECT id FROM users, ",
+    "SELECT C.ID FROM CUSTOMER CUST",
+    "SELECT ID FROM INVOICE INV ",
     "select * from users u ",
     "select u.id from users u ",
     "SELECT id FROM users u",
