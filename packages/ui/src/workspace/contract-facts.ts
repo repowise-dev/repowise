@@ -116,11 +116,11 @@ export function contractMetaLabel(key: string): string {
 /** Functions a `places` value names before it says how many it left out. */
 const MAX_PLACES = 10;
 
-/** The further uses of a table in its file: `save (insert, line 12)`. */
+/** The further uses of a table in its file: `Store.save (insert, line 12)`. */
 function placesText(places: unknown[]): string {
   const named = places.slice(0, MAX_PLACES).map((place) => {
     const { symbol_id, verb, line } = place as { symbol_id: string; verb: string; line: number };
-    return `${symbol_id.split("::").pop()} (${verb}, line ${line})`;
+    return `${symbol_id.split("::").slice(1).join(".")} (${verb}, line ${line})`;
   });
   const left = places.length - named.length;
   return named.join(", ") + (left > 0 ? ` and ${left} more` : "");

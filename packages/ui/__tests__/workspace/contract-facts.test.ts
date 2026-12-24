@@ -6,7 +6,7 @@ const place = (n: number) => ({ symbol_id: `app/db.py::Store::f${n}`, verb: "ins
 it("names the other functions that use a table", () => {
   expect(contractMetaEntries({ places: [place(12)], table: "orders" })).toEqual([
     ["table", "orders"],
-    ["places", "f12 (insert, line 12)"],
+    ["places", "Store.f12 (insert, line 12)"],
   ]);
 });
 

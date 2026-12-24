@@ -114,7 +114,7 @@ def test_a_commented_out_use_is_no_place_and_hides_no_later_use(
     tmp_path: Path, path: str, comment: str, select: str, insert: str
 ) -> None:
     header = 'const knex = require("knex")(config);' if path == "db.js" else "import db"
-    body = f"{header}\n{comment} {select}\n{insert}\n{comment} {insert}\n"
+    body = f"{header}\n{comment} {select}\n{insert}\n{comment} {insert}\nx = 1 {comment} {insert}\n"
     (tmp_path / path).write_text(body, encoding="utf-8")
     (row,) = DataExtractor().extract(tmp_path, "shop", None)
     assert row.line == 3
