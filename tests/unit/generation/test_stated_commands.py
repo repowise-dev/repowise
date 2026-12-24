@@ -94,6 +94,8 @@ def test_ci_gives_the_lines_a_contributor_can_type(tmp_path: Path) -> None:
         "            --locked\n"
         "          npm test && npm publish --tag ci\n"
         "          pytest & twine upload dist/*\n"
+        "          npm install & npm test\n"
+        "          pytest tests/upload/ 2>&1\n"
         "          black --version\n"
         "          pytest tests/ &&\n"
         "          npm test\n"
@@ -111,6 +113,7 @@ def test_ci_gives_the_lines_a_contributor_can_type(tmp_path: Path) -> None:
     assert [c.command for c in found] == [
         "npm install && npm run build",
         "pip install -r requirements.txt",
+        "pytest tests/upload/ 2>&1",
         "go test ./...",
         "./gradlew check",
     ]

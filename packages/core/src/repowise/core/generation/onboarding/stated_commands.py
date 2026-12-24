@@ -73,8 +73,11 @@ _CI_WORK = re.compile(
     r"|format|verify|typecheck|type-check|mypy|ruff|flake8|pylint|black|eslint|tox|nox)(?![\w=])",
     re.IGNORECASE,
 )
-#: Values and pipes only the CI run has, a line that goes on below, a look at a version, and what changes the world.
-_CI_ONLY = re.compile(r"[$|`]|<<|>>|\\$|\s--version\b|\b(?:publish|deploy|push|upload)\b")
+#: Values, pipes and background jobs only the CI run has, a line that goes on
+#: below, a look at a version, and what changes the world.
+_CI_ONLY = re.compile(
+    r"[$|`]|<<|>>|\\$|(?<![&>])&(?![&>])|\s--version\b|\b(?:publish|deploy|push|upload)\b(?!/)"
+)
 #: An install of the project's own dependencies, not of a tool the runner lacks.
 _INSTALLS = re.compile(r"\b(?:install|clean-install)\b(.*)")
 _OWN_INSTALL = re.compile(r"(?:\s+(?:-r|-e|--group|--extra|--with|-c)[ =]\S+|\s+-\S+|\s+\.\S*)*\s*")
@@ -83,7 +86,7 @@ _NOT_ON_CHANGE = re.compile(
     r"event_name\s*==\s*['\"](?!pull_request)|event_name\s*!=\s*['\"]pull_request|github\.ref\b"
     r"|refs/(?:heads|tags)"
 )
-_JOINED = re.compile(r"&&?|;")
+_JOINED = re.compile(r"&&|;")
 _ON_CHANGE = re.compile(r"event_name\s*==\s*['\"]pull_request")
 _LEAVES_ROOT = re.compile(r"(?:^|[;&|(])\s*(?:cd|pushd|Set-Location)\b")
 #: Makefile text kept in a variable, which only looks like rules.
