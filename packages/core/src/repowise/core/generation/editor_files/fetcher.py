@@ -231,11 +231,7 @@ class EditorFileDataFetcher:
             page_type="repo_overview",
             limit=1,
         )
-        if not pages:
-            return ""
-        content = pages[0].content or ""
-        skip_preamble = _is_structure_only(pages[0])
-        return _extract_sentences(content, max_sentences=1, skip_preamble=skip_preamble)
+        return overview_lead(pages[0]) if pages else ""
 
     async def _get_key_modules(self) -> list[KeyModule]:
         """Top modules by PageRank with owner from git metadata."""
@@ -765,6 +761,13 @@ def _is_structure_only(page: object) -> bool:
     page furniture, not prose about what the module is for.
     """
     return getattr(page, "provider_name", "") == "template"
+
+
+def overview_lead(page: Any, sentences: int = 1) -> str:
+    """What a repository is, in the first *sentences* of its repo_overview page."""
+    return _extract_sentences(
+        page.content or "", max_sentences=sentences, skip_preamble=_is_structure_only(page)
+    )
 
 
 def _extract_sentences(text: str, max_sentences: int, *, skip_preamble: bool = False) -> str:

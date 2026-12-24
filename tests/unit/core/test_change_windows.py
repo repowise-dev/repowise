@@ -298,7 +298,7 @@ async def test_no_cursor_is_handed_out_while_an_index_runs(store, monkeypatch):
     r, factory, repo_id = store
     r.commit("src/a.py", "feat: a (#1)", at=T0)
     await _index(factory, repo_id, r, rebuild=True)
-    monkeypatch.setattr(br, "_index_running", lambda _root: True)
+    monkeypatch.setattr(br, "index_running", lambda _root: True)
     out = await br.briefing(factory, repo_id, r.root, br.Request(), wait=0)
     assert out["window"]["cursor"] is None
 

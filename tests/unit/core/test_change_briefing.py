@@ -512,7 +512,7 @@ async def test_coverage_refs_and_certainty_reach_the_briefing(seeded, monkeypatc
 @pytest.mark.asyncio
 async def test_a_failed_or_rejected_reply_keeps_the_facts_and_stops_writing(seeded, monkeypatch):
     factory, repo_id, root, _newest = seeded
-    br._FAILED.clear()
+    br._RUNS.failures.clear()
     for provider in (
         _Provider(RuntimeError("model down")),
         _Provider("  \n "),
@@ -528,7 +528,7 @@ async def test_a_failed_or_rejected_reply_keeps_the_facts_and_stops_writing(seed
         # Polling the failed key starts no task, says "failed" and pays nothing.
         again = await br.briefing(factory, repo_id, root, br.Request(), wait=0)
         assert again["prose_status"] == "failed" and len(provider.calls) == 1
-        br._FAILED.clear()
+        br._RUNS.failures.clear()
 
 
 @pytest.mark.asyncio
@@ -749,7 +749,7 @@ def test_a_reply_without_filled_sections_is_rejected(reply):
 @pytest.mark.asyncio
 async def test_a_raising_provider_still_cools_down(seeded, monkeypatch):
     factory, repo_id, root, _newest = seeded
-    br._FAILED.clear()
+    br._RUNS.failures.clear()
     monkeypatch.setattr(br, "prose_wanted", lambda _root: True)
     calls = []
 
@@ -762,7 +762,7 @@ async def test_a_raising_provider_still_cools_down(seeded, monkeypatch):
     assert got["prose_status"] == "failed"
     again = await br.briefing(factory, repo_id, root, br.Request(), wait=0)
     assert again["prose_status"] == "failed" and len(calls) == 1
-    br._FAILED.clear()
+    br._RUNS.failures.clear()
 
 
 def test_a_partly_compared_change_leaves_coverage_incomplete():
@@ -801,7 +801,7 @@ def test_a_summary_run_just_spawned_counts_as_running(tmp_path, monkeypatch):
     monkeypatch.setattr("repowise.core.spawn.spawn_detached", lambda *a, **k: None)
     assert not summary_job.just_started(tmp_path)
     assert summary_job.start(tmp_path, "r")
-    assert summary_job.just_started(tmp_path) and br._held(tmp_path)
+    assert summary_job.just_started(tmp_path) and br.prose_held(tmp_path)
 
 
 @pytest.mark.asyncio
@@ -812,7 +812,7 @@ async def test_an_agent_view_never_waits_on_a_readers_model_call(seeded, monkeyp
     monkeypatch.setattr(br, "prose_wanted", lambda _root: False)
     await br.briefing(factory, repo_id, root, br.Request(), wait=None)  # structure kept
     never = asyncio.get_running_loop().create_future()
-    br._TASKS[(repo_id, "7d", "", "technical")] = asyncio.ensure_future(never)
+    br._RUNS.tasks[(repo_id, "7d", "", "technical")] = asyncio.ensure_future(never)
     try:
         got = await br.briefing(
             factory, repo_id, root, br.Request(depth="technical"), wait=5, prose=False
@@ -820,7 +820,7 @@ async def test_an_agent_view_never_waits_on_a_readers_model_call(seeded, monkeyp
         assert got["coverage"]["structure_pending"] == 0  # answered, not stuck on the prose task
     finally:
         never.cancel()
-        br._TASKS.clear()
+        br._RUNS.tasks.clear()
 
 
 @pytest.mark.asyncio

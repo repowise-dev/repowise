@@ -465,4 +465,4 @@ async def test_briefing_ranks_the_window_and_refuses_bad_input(client: AsyncClie
 
     from repowise.core.changes import briefing
 
-    await asyncio.gather(*briefing._TASKS.values(), return_exceptions=True)
+    await asyncio.gather(*briefing._RUNS.tasks.values(), return_exceptions=True)
