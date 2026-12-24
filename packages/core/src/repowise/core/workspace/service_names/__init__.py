@@ -219,7 +219,7 @@ class ServiceNameMap:
     #: What the deploy files start, and what the Dockerfiles build.
     workloads: tuple[DeployedWorkload, ...] = ()
     images: tuple[BuiltImage, ...] = ()
-    #: Files a source failed on: what they say is missing here.
+    #: Files that could not be read, or that a source failed on: what they say is missing here.
     unread: tuple[str, ...] = ()
 
     def lookup(self, name: str, kind: str = HOST) -> ServiceName | None:
@@ -337,7 +337,7 @@ def _read(path: Path) -> str | None:
 def _claims_in(
     path: Path, parent_dirs: tuple[str, ...]
 ) -> tuple[list[tuple[ServiceNameSource, Claim | Workload | Image]], bool]:
-    """What the sources read in the file, and whether one of them failed on it."""
+    """What the sources read in the file, and whether it or one of them failed."""
     failed = False
     out: list[tuple[ServiceNameSource, Claim | Workload | Image]] = []
     text: str | None = None

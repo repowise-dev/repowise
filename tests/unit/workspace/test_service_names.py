@@ -34,6 +34,7 @@ from repowise.core.workspace.service_names.base import (
     join_config_path,
     known_image_name,
 )
+from repowise.core.workspace.service_names.yaml_docs import load_yaml_docs
 from repowise.core.workspace.system_graph import build_system_graph
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "service_names"
@@ -803,6 +804,13 @@ def test_a_file_a_source_fails_on_is_counted_and_the_others_are_read(
     assert _mapped(found) == {"cart": ("shop", "odd")}
     assert found.unread == ("shop/a.odd", "shop/c.odd", "a.odd")
     assert ServiceNameMap.from_dict(found.to_dict()) == found
+
+
+@pytest.mark.parametrize(("opening", "closing"), [("[", "]"), ("{a: ", "}"), ("- ", "")])
+def test_yaml_nested_too_deeply_is_refused_before_it_is_built(opening: str, closing: str) -> None:
+    assert len(load_yaml_docs(opening * 100 + "x" + closing * 100)) == 1
+    with pytest.raises(RecursionError, match="nested deeper than 100"):
+        load_yaml_docs(opening * 100_000 + "x" + closing * 100_000)
 
 
 @pytest.mark.parametrize("opening", ["${", "{{"])
