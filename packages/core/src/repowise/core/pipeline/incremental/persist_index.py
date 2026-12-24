@@ -128,7 +128,7 @@ async def reconcile_generation_scope(ctx: IncrementalPersist) -> None:
 
 
 async def restore_complexity(ctx: IncrementalPersist) -> None:
-    # Before the sweep ranks spotlights and the symbol write stores them. The
+    # Before the symbol write stores them and the sweep ranks spotlights. The
     # diffed files are the ones partial health measured; changed_paths can be
     # wider (a traversal change persists every file).
     from repowise.core.pipeline.persist import restore_stored_complexity
@@ -282,9 +282,7 @@ async def capture_commits(ctx: IncrementalPersist) -> None:
 
 
 async def persist_dead_code(ctx: IncrementalPersist) -> None:
-    from repowise.core.persistence.crud import (
-        replace_dead_code_findings,
-    )
+    from repowise.core.persistence.crud import refresh_ran_findings, replace_dead_code_findings
 
     # The report is repo-wide, and dead code is a cross-file property, so a
     # change-scoped write would drop every verdict the change flipped outside
@@ -297,6 +295,9 @@ async def persist_dead_code(ctx: IncrementalPersist) -> None:
             ctx.dead_code_report.findings,
             scope=ctx.dead_code_report.authoritative_paths,
         )
+        if ctx.partial_health_report is None:
+            # The health step checks them against fresh run evidence; without it, the stored one.
+            await refresh_ran_findings(ctx.session, ctx.repo_id)
 
 
 async def record_dead_code_failed(ctx: IncrementalPersist) -> None:
@@ -611,14 +612,14 @@ async def persist_document_sections(ctx: IncrementalPersist) -> None:
     ctx.new_doc_pages = new_doc_pages
 
 
-#: Shared with the docs-mode writer. Skipped when the build collected no units.
+#: Skipped when the build collected no units.
 BUILD_UNITS_STEP = Step(
     "Build units persist",
     persist_units,
     when=lambda ctx: getattr(ctx.graph_builder, "build_units", None) is not None,
 )
 
-#: Shared with the docs-mode writer. The rows a raised pass left are the last
+#: The rows a raised pass left are the last
 #: run's; the stamp keeps them from being served as this run's answer.
 DEAD_CODE_FAILED_STEP = Step(
     "Dead-code failure record",
@@ -628,39 +629,41 @@ DEAD_CODE_FAILED_STEP = Step(
     range_scoped=True,
 )
 
-#: Shared with the docs-mode writer. Skipped when no graph build ran here.
+#: Skipped when no graph build ran here.
 EXTERNAL_CALLS_STEP = Step(
     "External call sites persist",
     persist_external_calls,
     when=lambda ctx: getattr(ctx.graph_builder, "external_call_sites", None) is not None,
 )
 
-#: Shared with the docs-mode writer. Compares every file's record, so a skipped write
+#: Compares every file's record, so a skipped write
 #: heals itself on the next update.
 OPEN_CALLS_STEP = Step("Open calls persist", persist_undecided_calls)
 
+#: Before the page tree, which places the sections with every other page.
+DOCUMENT_SECTIONS_STEP = Step("Document sections persist", persist_document_sections, guarded=False)
+
+#: Last in either writer: plugins see the final rows, and a raise rolls back the update.
+PLUGIN_RECORDS_STEP = Step("Plugin records", persist_plugin_records, guarded=False)
+
 # Range-scoped steps are the ones a later run cannot heal on its own; the
 # membership test is in persist_incremental_index's docstring.
-INCREMENTAL_STEPS: tuple[Step, ...] = (
+#
+#: Everything the index holds besides pages, decisions and the knowledge graph.
+#: Shared with the docs-mode writer, which writes its pages after these.
+INDEX_STEPS: tuple[Step, ...] = (
     Step(
         "Config scope reconciliation",
         reconcile_scope,
         when=lambda ctx: ctx.reconcile_full_scope,
     ),
-    Step(
-        "Generation scope reconciliation",
-        reconcile_generation_scope,
-        when=lambda ctx: ctx.full_generation_page_ids is not None,
-    ),
     Step("Stored complexity restore", restore_complexity, when=lambda ctx: bool(ctx.parsed_files)),
-    Step("Retired page sweep", sweep_retired, when=lambda ctx: ctx.deferred_page_scope is None),
     Step(
         "Tombstone marking",
         mark_tombstones,
         when=lambda ctx: bool(ctx.file_diffs),
         range_scoped=True,
     ),
-    Step("Page tree rebuild", rebuild_tree),
     Step("Git persist", persist_git, when=_has_git_input, range_scoped=True),
     Step("Commit capture", capture_commits, when=_has_git_input),
     Step(
@@ -670,6 +673,7 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
         range_scoped=True,
     ),
     DEAD_CODE_FAILED_STEP,
+    # Before health: the snapshot it takes records the stored drift count.
     # Not range_scoped: the pass re-derives every document each run, so a
     # skipped write heals itself on the next update.
     Step(
@@ -690,38 +694,49 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
     BUILD_UNITS_STEP,
     EXTERNAL_CALLS_STEP,
     OPEN_CALLS_STEP,
-    Step("Related-pages backfill", backfill_related),
-    Step(
-        "Knowledge-graph persist",
-        persist_knowledge_graph,
-        when=lambda ctx: ctx.knowledge_graph_result is not None,
-    ),
     Step(
         "External systems refresh",
         refresh_externals,
         when=lambda ctx: bool(ctx.file_diffs),
         range_scoped=True,
     ),
-    Step("Decision purge", purge_retired_decisions),
-    # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
-    Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),
     # Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
-    Step("Document sections persist", persist_document_sections, guarded=False),
     # After the prune, so a handler never binds to a deleted file's symbol.
     Step("Route table refresh", refresh_route_table),
     Step("Entry list", refresh_entry_list),
     Step("Statement site refresh", refresh_statement_site_index),
     Step("Git rollups", refresh_git_rollups, when=_has_git_input),
+)
+
+#: What an update that writes no page still owes the stored ones.
+PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
+    Step(
+        "Generation scope reconciliation",
+        reconcile_generation_scope,
+        when=lambda ctx: ctx.full_generation_page_ids is not None,
+    ),
+    Step("Retired page sweep", sweep_retired, when=lambda ctx: ctx.deferred_page_scope is None),
+    Step("Related-pages backfill", backfill_related),
+    DOCUMENT_SECTIONS_STEP,
+    Step("Page tree rebuild", rebuild_tree),
+    Step(
+        "Knowledge-graph persist",
+        persist_knowledge_graph,
+        when=lambda ctx: ctx.knowledge_graph_result is not None,
+    ),
+    Step("Decision purge", purge_retired_decisions),
+    # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
+    Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),
     Step(
         "Deferred page staleness",
         defer_pages,
         when=lambda ctx: ctx.deferred_page_scope is not None,
         guarded=False,
     ),
-    # Unguarded and last: plugins see the final rows, and a raise rolls back the update.
-    Step("Plugin records", persist_plugin_records, guarded=False),
 )
+
+INCREMENTAL_STEPS: tuple[Step, ...] = (*INDEX_STEPS, *PAGE_UPKEEP_STEPS, PLUGIN_RECORDS_STEP)
 
 
 # --- Steps after the session closes -------------------------------------------
