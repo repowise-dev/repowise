@@ -25,7 +25,7 @@ from repowise.core.entries.source import line_reader
 from ..architecture_mermaid import _clean
 from ..flow_entries import doc_sections
 from ..flow_pages import FLOW_PAGE_TYPE, FlowPlan, FlowStep
-from ..flow_trace import MAX_STEPS, Implementation
+from ..flow_trace import MAX_STEPS, Implementation, reached_by_calls
 from ..models import GENERATION_LEVELS, compute_source_hash
 from ..page_sources import (
     _SPAN_CITE_RE,
@@ -148,6 +148,7 @@ def flow_context(
             row["code"] = code
         if rows:
             rows[0]["cite"] = material.root_cite
+    runs = reached_by_calls(plan.steps)
     return {
         "title": plan.title,
         "kind": plan.kind,
@@ -158,8 +159,8 @@ def flow_context(
         "hands_over": any(r["relation"] == "passes_to" for r in rows),
         "exits": [
             r
-            for r in rows
-            if r["relation"] == "calls" and r["how_called"] in ("early_exit", "handler")
+            for at, r in enumerate(rows)
+            if at in runs and r["how_called"] in ("early_exit", "handler")
         ],
         "surface": material.surface if material else "",
         "docs": material.docs if material else (),
