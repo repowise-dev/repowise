@@ -20,8 +20,12 @@ from .test_route_handlers import _routes
         ("wrap<Req>(list)", ("list",)),
         ("this.list.bind(this)", ("this.list",)),
         ("wrap({ schema }, list)", ("list",)),
-        ("login()", ("login",)),
-        ("log(serve('admin.css'))", ("serve",)),
+        ("login()", ("login()",)),
+        ("log(serve('admin.css', 3, nil))", ("serve()",)),
+        # An argument this cannot read may be the handler.
+        ("wrap(controllers['x'].list)", ()),
+        ("wrap(Service{}.List)", ()),
+        ("wrap({ handler: list })", ()),
         ("wrap((req, res) => list(req))", ()),
         ("wrap(func(c echo.Context) error { return nil }, list)", ()),
         # What answers is the last call, which this does not read.
@@ -47,6 +51,11 @@ def test_the_names_a_wrapper_is_given(code: str, names: tuple[str, ...]) -> None
         ("factory.getAll(users.Tour)", None),
         # Given nothing, the function that makes the handler holds its code.
         ("users.make()", ("users.make", "users.js::make")),
+        ("wrap(users.make())", ("users.make", "users.js::make")),
+        # One that returns no function made something else, and one that calls `next()`
+        # leaves the answer to what comes after it.
+        ("wrap(users.connect())", None),
+        ("wrap(users.auth)", None),
         ("express.static('public')", None),
     ],
 )
@@ -57,7 +66,8 @@ def test_a_wrapped_node_handler(
     app += "import * as factory from './factory';\nconst Tour = users.model('x');\n"
     files = {
         "app.js": f"{app}const app = express();\napp.get('/x', {handler});\n",
-        "users.js": "export function list(req, res) {}\nexport function auth(req, res, next) {}\n"
+        "users.js": "export function list(req, res) {}\nexport function auth(req, res, next) { next(); }\n"
+        "export function connect() { return new Db(); }\n"
         "export function make() { return (req, res) => {}; }\nexport class Tour {}\n",
         "factory.js": "export const getAll = (Model) => (req, res) => {};\n",
     }
@@ -75,9 +85,13 @@ def test_a_wrapped_go_handler(tmp_path: Path) -> None:
         "auth/auth.go": 'package auth\n\nconst Read = "read"\n\nfunc Check(c any) {}\n',
         "a.go": 'package main\n\nimport (\n\t"github.com/gin-gonic/gin"\n\t"x/auth"\n)\n\n'
         "type App struct{}\n\nfunc (a *App) List(c *gin.Context) {}\n\n"
+        "func (a *App) Login() gin.HandlerFunc { return nil }\n\n"
+        "func (a *App) Store() *Store { return nil }\n\nfunc trim(s string) string { return s }\n\n"
         "func routes(a *App, r *gin.Engine) {\n"
         '\tr.GET("/one", a.page(pm(a.List, auth.Read)))\n'
-        '\tr.GET("/two", pm(a.List, auth.Check))\n}\n',
+        '\tr.GET("/two", pm(a.List, auth.Check))\n\tr.GET("/three", a.Login())\n'
+        '\tr.GET("/four", pm(a.Store()))\n\tr.GET("/five", serve("x", trim))\n'
+        '\tr.GET("/six", a.Login(), later)\n}\n',
     }
     routes = _routes(tmp_path, files)
     # A constant is not the handler, so the other name is. Two functions settle nothing.
@@ -86,3 +100,6 @@ def test_a_wrapped_go_handler(tmp_path: Path) -> None:
         None,
         ["a.List", "auth.Check"],
     )
+    assert routes["/three"].symbol_id == "a.go::App::Login"
+    # A store, a converter and middleware before the handler.
+    assert {routes[p].symbol_id for p in ("/four", "/five", "/six")} == {None}

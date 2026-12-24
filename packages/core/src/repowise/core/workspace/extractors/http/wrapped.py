@@ -14,17 +14,21 @@ _NAME = r"[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*"
 _NAME_RE = re.compile(_NAME)
 _CALL_RE = re.compile(rf"({_NAME})\s*(?:<[^()]*>\s*)?\(")
 _FUNCTION_RE = re.compile(r"\bfunc(?:tion)?\b|=>")
-_LITERALS = frozenset({"true", "false", "null", "nil", "undefined", "this"})
+_LITERAL_RE = re.compile(r"""(?:true|false|null|nil|undefined|this|[\d.]+|(['"`])[^'"`]*\1)?""")
+_COLLECTION_RE = re.compile(r"\{.*\}|\[.*\]", re.S)
+#: Ends the name of a call that makes the handler, given nothing to wrap.
+MADE = "()"
 #: ``this.list.bind(this)`` is ``this.list`` itself.
 _BIND = ".bind"
 
 
 def wrapped_names(code: str) -> tuple[str, ...]:
     """Every name passed to the call *code* or to a call inside it; a call given no
-    name stands for itself.
+    name stands for itself, as ``login()``.
 
-    *code* has its comments and strings blanked. Empty when it is not one call, or when
-    a function written in it does the work.
+    *code* has its comments and strings blanked. Empty when it is not one call, when a
+    function written in it does the work, or when an argument is not read
+    (``wrap(controllers['x'].list)``), since that may be the handler.
     """
     if _FUNCTION_RE.search(code):
         return ()
@@ -40,11 +44,18 @@ def wrapped_names(code: str) -> tuple[str, ...]:
             names.append(called.removesuffix(_BIND))
             continue
         arguments = [a.strip() for a in split_top_level(code[call.end() : -1], ",")]
-        inner = [a for a in arguments if _CALL_RE.match(a)]
-        passed = [_plain(a) for a in arguments if _NAME_RE.fullmatch(a) and a not in _LITERALS]
-        calls += inner
-        # ``login()`` and ``serve("admin.css")`` are given nothing: they make the handler.
-        names += passed if passed or inner else [called]
+        given = [a for a in arguments if not _LITERAL_RE.fullmatch(a)]
+        if not given:  # ``login()`` and ``serve("admin.css")`` make the handler
+            names.append(called + MADE)
+            continue
+        given = [a for a in given if not _COLLECTION_RE.fullmatch(a)]
+        if not given:
+            return ()  # `wrap({ handler: list })`: what it holds is not read
+        for argument in given:
+            if _NAME_RE.fullmatch(argument):
+                names.append(_plain(argument))
+            else:
+                calls.append(argument)  # read as a call, or not at all
     return tuple(dict.fromkeys(names))
 
 

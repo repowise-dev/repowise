@@ -21,6 +21,7 @@ serves that function's routes under the call site's prefix: see :mod:`.go_regist
 
 from __future__ import annotations
 
+import re
 from itertools import chain
 from typing import TYPE_CHECKING
 
@@ -53,6 +54,9 @@ if TYPE_CHECKING:
     from ..base import ScanContext
 
 
+_LAST_ARGUMENT_RE = re.compile(r"\s*,?\s*\)")
+
+
 def _handler(route: RouteMatch) -> str | None:
     """A wrapped handler names the middleware, not the route's own function."""
     return None if route.handler_call else route.handler
@@ -64,7 +68,9 @@ def _wraps(ctx: ScanContext, route: RouteMatch) -> tuple[str, ...]:
         return ()
     code = ctx._mask(strings=True) or ctx.content
     close = match_paren(code, code.index("(", route.handler_offset))
-    return wrapped_names(code[route.handler_offset : close + 1]) if close > 0 else ()
+    if close < 0 or not _LAST_ARGUMENT_RE.match(code, close + 1):
+        return ()  # `r.GET("/x", auth.Check(), a.List)`: middleware before the handler
+    return wrapped_names(code[route.handler_offset : close + 1])
 
 
 def _method(verb: str) -> str | None:

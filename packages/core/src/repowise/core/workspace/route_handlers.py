@@ -68,6 +68,16 @@ _MADE_FROM_REQUIRE_RE = re.compile(
     r"\b(?:const|let|var)\s+(?:([\w$]+)\s*=\s*require\s*\([^()\n]*\)\s*(?:\(|\.\s*[\w$]+\s*[.(])"
     r"|\{([^{}]*)\}\s*=\s*require\s*\([^()\n]*\)\s*[.(])"
 )
+#: What a Go handler takes, in any of the routers read, and what a function making one returns.
+_GO_REQUEST_RE = re.compile(r"\b(?:Context|\w*Ctx|ResponseWriter|Request)\b")
+_GO_HANDLER_RE = re.compile(r"\bHandler(?:Func)?\b|\bfunc\(")
+#: ``next()``, with no error, is Node middleware: what answers comes after it.
+_PASSES_ON_RE = re.compile(r"\bnext\s*\(\s*\)")
+#: ``return (req, res) => ...``, ``() => async function ...``
+_RETURNS_RE = re.compile(
+    r"(?:\breturn\b|=>)\s*(?:async\s+)?"
+    r"(?:function\b|[\w$]+\s*=>|\([^()]*\)\s*(?::[^=(){};]{1,200})?=>)"
+)
 #: ``(file, object or class in it)``; None for the module itself.
 _JsValue = tuple[str, str | None]
 #: A barrel that imports a name and exports it takes two; a longer chain is a cycle.
@@ -114,15 +124,33 @@ class RouteHandlers:
         with two functions, or a name this cannot place, which one answers is not said.
         The name found becomes the route's handler.
         """
-        found = {name: self.named(route, name) for name in wraps}
+        node = (route.meta or {}).get("framework") in NODE_ROUTERS
+        if node and len(wraps) > 1:
+            return None  # a JavaScript constant may hold a function (``const list = wrap(...)``)
+        found = {name: self.named(route, name.removesuffix("()")) for name in wraps}
         functions = [n for n, s in found.items() if s is not None and s.kind in _CALLABLE_KINDS]
         if None in found.values() or len(functions) != 1:
             return None
-        if len(found) > 1 and (route.meta or {}).get("framework") in NODE_ROUTERS:
-            return None  # a JavaScript constant may hold a function (``const list = wrap(...)``)
+        (name,) = functions
+        symbol = found[name]
+        if symbol is None or not self._answers(symbol, made=name.endswith("()"), node=node):
+            return None
         del route.meta[HANDLER_WRAPS_KEY]
-        route.meta["handler"] = functions[0]
-        return found[functions[0]]
+        route.meta["handler"] = name.removesuffix("()")
+        return symbol
+
+    def _answers(self, symbol: IndexedSymbol, *, made: bool, node: bool) -> bool:
+        """Whether *symbol* looks like a handler, or with *made* like what returns one.
+
+        A wrapper is also given what is neither: a service, a converter, a check that
+        passes the request on.
+        """
+        if not node:
+            takes, _, returns = symbol.signature.partition(" -> ")
+            return bool(_GO_HANDLER_RE.search(returns) if made else _GO_REQUEST_RE.search(takes))
+        lines = (self._text(symbol.file_path) or "").split("\n")
+        body = "\n".join(lines[symbol.start_line - 1 : symbol.end_line])
+        return not _PASSES_ON_RE.search(body) and (not made or bool(_RETURNS_RE.search(body)))
 
     def _sits_on(self, route: Contract, framework: str | None, symbol: IndexedSymbol) -> bool:
         """Whether *symbol*, the one at *route*'s line, is what the registration is written on."""
