@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.ingestion.models import TRIGGER_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.crud import get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
@@ -31,11 +32,7 @@ from repowise.server.mcp_server._wrapper_callers import (
     forwarding_wrapper_callers,
     imported_names,
 )
-from repowise.server.mcp_server.tool_answer.callers import (
-    TRIGGER_EDGE_TYPES,
-    caller_row,
-    short_id,
-)
+from repowise.server.mcp_server.tool_answer.callers import caller_row, short_id
 
 #: Kinds of use, strongest first; a file using the lead several ways keeps its strongest row.
 _USE_RANK = {"calls": 0, "starts_job": 1, "dynamic_imports": 2, "references": 3, "imports": 4}
@@ -115,7 +112,7 @@ async def neighbor_evidence(
     exclude_spec: Any = None,
     repo_root: str | Path | None = None,
 ) -> list[dict]:
-    """Rows for the files that call, import, load or reference *lead*, production first."""
+    """Rows for the files that call, start, import, load or reference *lead*, production first."""
     if not lead or is_test_path(lead) or is_excluded(lead, exclude_spec):
         return []
     res = await session.execute(

@@ -17,6 +17,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.ingestion.models import TRIGGER_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import constructs_label, file_of_symbol
 from repowise.core.persistence.crud import construction_edges, get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
@@ -56,8 +57,10 @@ _CALLER_QUESTION = re.compile(
 #: Caller verbs that also describe ordinary "where is X done" questions, so they
 #: count only when the question names the symbol itself.
 _NAMED_CALLER_QUESTION = re.compile(
-    _SUBJECT + r"(?:uses?|registers?|references?|imports?|depends?\s+on)\b"
-    r"|\bwhere\s+(?:is|are|was|were)\s+[^?]{1,80}?\s+(?:used|registered|referenced|imported)\b"
+    _SUBJECT + r"(?:uses?|registers?|references?|imports?|depends?\s+on|starts?|queues?|"
+    r"enqueues?|schedules?)\b"
+    r"|\bwhere\s+(?:is|are|was|were)\s+[^?]{1,80}?\s+(?:used|registered|referenced|imported|"
+    r"started|queued|enqueued|scheduled)\b"
     r"|\bdepend(?:s|ing)?\s+on\b|\bused\s+by\b",
     re.IGNORECASE,
 )
@@ -84,8 +87,6 @@ _WEAK_IMPACT_QUESTION = re.compile(
 )
 
 _TARGET_KINDS = ("function", "method", "class")
-#: Links whose source makes the target run: a call, or code queueing it for a worker.
-TRIGGER_EDGE_TYPES = ("calls", "starts_job")
 #: A name with more definitions than this is too generic to answer for.
 _MAX_DEFS_PER_NAME = 4
 _MAX_TARGETS = 4
@@ -514,7 +515,7 @@ async def _registering_files(
     callers = [
         nodes[r["caller"]]
         for r in rows
-        if r["edge_type"] == "calls"
+        if r["edge_type"] in TRIGGER_EDGE_TYPES
         and "via_wrapper" not in r
         and r["caller"] in nodes
         and nodes[r["caller"]].kind in ("function", "method", "class")
@@ -614,7 +615,7 @@ def caller_sentence(rows: list[dict]) -> str | None:
     if calls := tests["calls"]:
         parts.append(f"{calls} test caller{'s' if calls != 1 else ''}")
     if starts := tests["starts_job"]:
-        parts.append(f"{starts} test{'s start' if starts != 1 else ' starts'} it as a job")
+        parts.append(f"{starts} test{'s that queue' if starts != 1 else ' that queues'} the job")
     if not parts:
         return None
     return "From the call graph: " + "; ".join(parts) + "."

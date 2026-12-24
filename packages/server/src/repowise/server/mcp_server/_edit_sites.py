@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.code_origin import UNMAINTAINED_ORIGINS, path_origin
 from repowise.core.fs_walk import PRUNED_DIRS, iter_glob
+from repowise.core.ingestion.celery_jobs import START_METHODS
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.persistence.batches import chunked
@@ -263,6 +264,17 @@ def _renames(
     return aliases, aliases & imported
 
 
+#: What follows a task's name where it is queued: ``sync_users.delay(1)``.
+_JOB_START_AFTER = re.compile(rf"\.(?:{'|'.join(sorted(START_METHODS))})\s*\(")
+
+
+def _runs(text: str, name: str) -> bool:
+    """Whether *text* calls *name*, or queues it as a job."""
+    return _calls(text, name) or any(
+        _JOB_START_AFTER.match(text, m.end()) for m in _word(name).finditer(text)
+    )
+
+
 def _calls(text: str, name: str) -> bool:
     """Whether *text* uses *name* in one of the call forms above."""
     return any(
@@ -296,12 +308,12 @@ def _call_texts(
             if not 0 < n <= len(lines):
                 continue
             text = lines[n - 1]
-            if not _calls(text, name):
+            if not _runs(text, name):
                 if imports is None:
                     imports = _import_lines(lines)
                 python = Path(rel).suffix in _PYTHON_EXTENSIONS
                 _, local = _renames(lines, name, imports, python)
-                if not any(_calls(text, a) for a in local):
+                if not any(_runs(text, a) for a in local):
                     continue
             out[(rel, n, name)] = text.strip()[:MAX_TEXT_CHARS]
     return out, moved

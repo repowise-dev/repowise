@@ -65,6 +65,8 @@ def _edge(rid, source, target, *, edge_type="calls", confidence=0.9, names=None)
         ("Which file triggers the nightly sweep?", set()),
         ("Which module registers renderWidget as a plugin?", {"renderWidget"}),
         ("Which handlers depend on load_config?", {"load_config"}),
+        ("What starts sync_users?", {"sync_users"}),
+        ("Where is sync_users queued?", {"sync_users"}),
     ],
 )
 def test_caller_questions_are_recognised(question, ids):
@@ -79,6 +81,7 @@ def test_caller_questions_are_recognised(question, ids):
         ("Which hashing algorithm does the app use?", set()),
         # A registration verb without a code-shaped name is a "where" question.
         ("Which file registers the global hotkey?", set()),
+        ("What starts the server?", set()),
         ("Which file registers the global hotkey? List them.", {"List"}),
     ],
 )
@@ -395,8 +398,39 @@ async def test_a_job_start_is_named_as_one_and_never_as_a_call(session, populate
     assert ev.graph_answered
     assert callers.caller_sentence(ev.rows) == (
         "From the call graph: save_user (app/views.py:8) starts sync_users as a job, "
-        "which runs separately; 1 test starts it as a job."
+        "which runs separately; 1 test that queues the job."
     )
+
+
+@pytest.mark.asyncio
+async def test_a_job_start_shows_its_line_and_who_imports_the_code_that_queues_it(
+    session, populated_db, tmp_path
+):
+    rid = populated_db
+    task = "app/tasks.py::sync_users"
+    py = {"language": "python"}
+    start = _edge(rid, "app/views.py::save_user", task, edge_type="starts_job")
+    start.call_lines_json = "[2]"
+    session.add_all(
+        [
+            _sym(rid, task, **py),
+            _sym(rid, "app/views.py::save_user", lines=(1, 2), **py),
+            start,
+            _edge(rid, "app/urls.py", "app/views.py", edge_type="imports", names=["save_user"]),
+        ]
+    )
+    await session.flush()
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app/views.py").write_text("def save_user(u):\n    sync_users.delay(u.id)\n")
+    ev = await callers.caller_evidence(
+        session, rid, "What starts sync_users?", {"sync_users"}, [], repo_root=tmp_path
+    )
+    assert [(r["file"], r["edge_type"]) for r in ev.rows] == [
+        ("app/views.py", "starts_job"),
+        ("app/urls.py", "imports"),
+    ]
+    assert ev.rows[0]["call_line"] == 2
+    assert ev.rows[0]["text"] == "sync_users.delay(u.id)"
 
 
 @pytest.mark.asyncio
