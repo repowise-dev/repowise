@@ -1,15 +1,6 @@
-/**
- * Architecture-metrics overlay (Phase 6) — turns the workspace
- * `ArchitectureMetrics` (computed by the core / REST layer) into a
- * `SystemMapOverlay` the Live System Map renders without any component change,
- * plus the shared role styling the DSM and the inspector reuse. The cyclic-core
- * services are highlighted and badged "core" so the architectural center is
- * obvious; the precise per-service role (Core / Shared / Control / Peripheral)
- * shows in the inspector. Additive (no dimming): the map stays legible.
- */
+/** How a service's core-periphery role is named and tinted, on the dependency matrix. */
 
-import type { ArchitectureMetrics, NodeRole, SystemGraph } from "@repowise-dev/types";
-import type { SystemMapBadge, SystemMapOverlay } from "./types";
+import type { NodeRole } from "@repowise-dev/types";
 
 export interface RoleStyle {
   label: string;
@@ -43,29 +34,6 @@ export const ROLE_STYLE: Record<NodeRole, RoleStyle> = {
   },
 };
 
-export const ROLE_ORDER: readonly NodeRole[] = ["core", "shared", "control", "peripheral"];
-
 export function roleStyle(role: NodeRole): RoleStyle {
   return ROLE_STYLE[role] ?? ROLE_STYLE.peripheral;
-}
-
-/**
- * Build the architecture overlay: highlight + badge the cyclic-core services.
- * Returns an empty overlay when there is no core, so passing it through is
- * always safe.
- */
-export function buildArchitectureOverlay(
-  _graph: SystemGraph,
-  metrics: ArchitectureMetrics | null | undefined,
-): SystemMapOverlay {
-  if (!metrics || metrics.core_members.length === 0) return {};
-
-  const nodeBadges: Record<string, SystemMapBadge> = {};
-  const highlightNodeIds = new Set<string>();
-  for (const id of metrics.core_members) {
-    highlightNodeIds.add(id);
-    nodeBadges[id] = { label: "core", tone: "info" };
-  }
-
-  return { highlightNodeIds, nodeBadges };
 }
