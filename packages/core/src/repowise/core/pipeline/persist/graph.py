@@ -591,6 +591,21 @@ async def stored_graph_fingerprint(session: Any, repo_id: str) -> str | None:
     ).scalar_one_or_none()
 
 
+async def graph_code_in_store(session: Any, repo_id: str, repo_path: Path) -> str | None:
+    """The ``graph_fingerprint()`` that rows read from the stored graph now belong to.
+
+    This build's also for a graph it stored short of a file that did not parse, whose
+    own stamp stays the older one.
+    """
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
+    from repowise.core.pipeline.incremental.feature import graph_rebuild_tried
+    from repowise.core.workspace.update.state import read_repo_state
+
+    if graph_rebuild_tried(read_repo_state(repo_path)):
+        return graph_fingerprint()
+    return await stored_graph_fingerprint(session, repo_id)
+
+
 async def stored_graph_outdated(
     session: Any, repo: Any, state: Mapping[str, Any] | None = None
 ) -> bool:
@@ -629,8 +644,8 @@ async def stored_graph_outdated(
 def graph_outdated(repo_path: Path, *, tried_counts: bool = True) -> bool:
     """:func:`stored_graph_outdated` for *repo_path*'s store; False for one that cannot be read.
 
-    *tried_counts* False asks what the store holds, whatever was tried: an
-    update that runs anyway rebuilds such a graph, and its scores with it.
+    *tried_counts* False asks what the store holds, whatever this code tried:
+    true too for a graph that stays short of a file that does not parse.
     """
     from repowise.core.persistence.crud.repository import read_repo_store
     from repowise.core.workspace.update.state import read_repo_state

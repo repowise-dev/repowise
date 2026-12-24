@@ -1812,12 +1812,6 @@ def _rebuild_index(run: UpdateRun) -> None:
     run.exclude_patterns = list(run.cfg.get("exclude_patterns") or [])
 
     _stage(run, "rebuild_graph")
-    if run.extraction_changed:
-        # Every score reads the graph; :func:`full_rescore_due` answers this stamp.
-        from repowise.core.workspace.update.state import owe_rescore
-
-        owe_rescore(run.repo_path)
-        run.state["health_analyzer_version"] = 0
 
     # Idle files' decay-only rows go to git_decay_map, outside git_meta_map, so
     # partial health's repo-wide aggregates are unaffected.
@@ -3108,6 +3102,12 @@ def _apply_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if opts.dry_run:
         console.print("[yellow]Dry run: no pages regenerated.[/yellow]")
         return _emit_done(run, UpdateOutcome.DRY_RUN)
+    if run.extraction_changed:
+        # Every score reads the graph; :func:`full_rescore_due` answers this stamp.
+        from repowise.core.workspace.update.state import owe_rescore
+
+        owe_rescore(run.repo_path)
+        run.state["health_analyzer_version"] = 0
     _analyze_changes(run)
     _refresh_knowledge_graph_stage(run)
     outcome = _index_only_update(opts, run) if run.index_only else _docs_update(opts, run)

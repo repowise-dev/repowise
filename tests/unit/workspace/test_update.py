@@ -509,6 +509,16 @@ class TestUpdateWorkspace:
         assert rows() == right
         assert member.update().skipped_reason == "up_to_date"
 
+        # Read against this build's graph, whole or not: the check every update ends with
+        # finds nothing left to read.
+        from repowise.cli.commands._index_outcome import refresh_stale_tables
+
+        read = AsyncMock()
+        monkeypatch.setattr("repowise.core.workspace.repo_routes.read_routes", read)
+        monkeypatch.setattr("repowise.core.workspace.statement_sites.read_statement_sites", read)
+        refresh_stale_tables(member.repo)
+        assert read.await_count == 0
+
     def test_a_graph_that_stays_short_is_rebuilt_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

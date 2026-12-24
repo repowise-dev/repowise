@@ -3103,13 +3103,13 @@ async def refresh_statement_sites(
         stamp_sites_fingerprint,
         stored_sites_stamp,
     )
-    from repowise.core.pipeline.persist.graph import stored_graph_fingerprint
+    from repowise.core.pipeline.persist.graph import graph_code_in_store
 
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
     fingerprint = sites_fingerprint(
-        repo_path, graph or await stored_graph_fingerprint(session, repo_id)
+        repo_path, graph or await graph_code_in_store(session, repo_id, repo_path)
     )
     if changed_paths is not None:
         stored, used = await stored_sites_stamp(session, repo_id)

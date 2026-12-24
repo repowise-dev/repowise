@@ -317,7 +317,7 @@ async def refresh_route_table(
         replace_http_routes,
         stamp_routes_fingerprint,
     )
-    from repowise.core.pipeline.persist.graph import stored_graph_fingerprint
+    from repowise.core.pipeline.persist.graph import graph_code_in_store
 
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
@@ -325,7 +325,7 @@ async def refresh_route_table(
     try:
         services = await _stored_services(session, repo_id)
         fingerprint = routes_fingerprint(
-            repo_path, services, graph or await stored_graph_fingerprint(session, repo_id)
+            repo_path, services, graph or await graph_code_in_store(session, repo_id, repo_path)
         )
         index = None
         if read is not None:
