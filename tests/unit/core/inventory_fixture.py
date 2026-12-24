@@ -47,7 +47,15 @@ SOURCES = {
     "import yaml\n",
     "src/old/legacy.py": "import requests\n",
     "tests/test_util.py": "import requests\n",
+    # A dot-directory: resolve_components' repo-wide catch-all excludes it (as a
+    # directory-derived one would too), so this test file stays unassigned, the
+    # same way sindresorhus/ky's whole test/ directory did in #7624.
+    ".ci/check_tool.py": "import pytest\n",
 }
+
+#: Test files among SOURCES: the ones under tests/, plus the dot-directory one above,
+#: which stays unassigned and so needs marking apart from the startswith("tests/") rule.
+TEST_FILES = {p for p in SOURCES if p.startswith("tests/")} | {".ci/check_tool.py"}
 
 
 def write_repo(root: Path) -> None:
@@ -89,6 +97,12 @@ def rows(root: Path) -> list:
             id=4, repository_id=REPO, name="pyyaml", ecosystem="pypi",
             version="6.0.1", declared_in="requirements.txt",
         ),
+        # Declared, dev-only, and imported nowhere: stays in declared_not_imported,
+        # marked dev there.
+        ExternalSystem(
+            id=5, repository_id=REPO, name="black", ecosystem="pypi",
+            declared_in="pyproject.toml", is_dev_dep=True,
+        ),
     ]  # fmt: skip
     for path in SOURCES:
         out.append(
@@ -98,7 +112,7 @@ def rows(root: Path) -> list:
                 node_type="file",
                 language="python",
                 is_entry_point=path == "src/app/main.py",
-                is_test=path.startswith("tests/"),
+                is_test=path in TEST_FILES,
             )
         )
     for node_id, system in (
@@ -106,6 +120,7 @@ def rows(root: Path) -> list:
         ("external:requests.adapters", 1),
         ("external:yaml", None),
         ("external:requests.compat", None),
+        ("external:pytest", 3),
     ):
         out.append(
             GraphNode(
@@ -123,6 +138,7 @@ def rows(root: Path) -> list:
         ("src/app/util.py", "external:requests.compat", '["urljoin"]'),
         ("src/old/legacy.py", "external:requests", "[]"),
         ("tests/test_util.py", "external:requests", "[]"),
+        (".ci/check_tool.py", "external:pytest", "[]"),
     ):
         out.append(
             GraphEdge(
