@@ -94,8 +94,6 @@ MAX_OMITTED_FILES = 5
 OVER_LINES_MIXED = f"over {MAX_LINES_MIXED} lines for a multi-word query; search one name for more"
 MAX_LINES_PER_FILE = 5
 MAX_SYMBOLS = 3
-# Similar-named symbols kept beside the lines of a name no symbol has.
-MAX_LOOSE_SYMBOLS = 3
 MAX_SCAN_FILES = 20_000
 MAX_SCAN_BYTES = 32_000_000
 # Wall-clock ceiling on the literal scan; past it the lines are marked incomplete.
@@ -1675,10 +1673,7 @@ def _reconcile_symbol_miss(response: dict, *, literal_scan: bool, query: str = "
     another name (``variantResponse`` for ``VariantResponse``), not a match.
     """
     response.pop("grep_hint", None)
-    other_case = bool(
-        literal_scan and response.get("exact_match") and _defined_in_another_case(response, query)
-    )
-    if other_case:
+    if literal_scan and response.get("exact_match") and _defined_in_another_case(response, query):
         response["exact_match"] = False
     if not literal_scan or response.get("exact_match") is not False:
         return
@@ -1689,26 +1684,6 @@ def _reconcile_symbol_miss(response: dict, *, literal_scan: bool, query: str = "
         )
     else:
         response.pop("note", None)
-    # The same name in another case is close enough to keep whole.
-    if not other_case:
-        _cut_loose_symbols(response)
-
-
-def _cut_loose_symbols(response: dict) -> None:
-    """Keep the closest few similar names; ``fuzzy_omitted`` counts the rest.
-
-    The lines already answer a name defined elsewhere (``subprocess.Popen``).
-    Symbol mode only: other modes serve rows that answer the rest of the question.
-    """
-    rows = response.get("results") or []
-    if response.get("mode") != "symbol" or len(rows) <= MAX_LOOSE_SYMBOLS:
-        return
-    kept, cut = rows[:MAX_LOOSE_SYMBOLS], rows[MAX_LOOSE_SYMBOLS:]
-    response["results"] = kept
-    response["fuzzy_omitted"] = len(cut)
-    gone = {r.get("path") for r in cut} - {r.get("path") for r in kept}
-    if candidates := response.get("candidates"):
-        response["candidates"] = [c for c in candidates if c.get("path") not in gone]
 
 
 def _defined_in_another_case(response: dict, query: str) -> bool:

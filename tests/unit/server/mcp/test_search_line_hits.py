@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from repowise.core.persistence.models import GraphEdge, GraphNode, Page
+from repowise.core.persistence.models import GraphEdge, GraphNode, Page, WikiSymbol
 from repowise.server.mcp_server import _edit_sites, _line_hits, _meta, _state
 from repowise.server.mcp_server._budget import enforce_response_budget
 from repowise.server.mcp_server.tool_search import search_codebase
@@ -226,31 +226,43 @@ def test_fuzzy_results_beside_literal_lines_keep_a_short_label():
     assert "other symbols" in out["note"]
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("mode", "literal_scan", "exact", "kept"),
+    ("query", "kept"),
     [
-        ("symbol", True, False, 3),
-        ("hybrid", True, False, 5),
-        ("symbol", False, False, 5),
-        ("symbol", True, True, 5),
+        ("connect", 3),  # used, never defined
+        (r"connect\(", 5),  # a pattern
+        ("run", 5),  # defined, and hidden here by the kind filter
+        ("nowhere", 5),  # no line to read instead
     ],
 )
-def test_only_loose_neighbours_beside_lines_are_cut(mode, literal_scan, exact, kept):
-    rows = [{"name": f"connect_{i}", "path": f"{i}.py"} for i in range(5)]
-    files = [{"path": r["path"]} for r in rows]
-    out = {
-        "results": rows,
-        "candidates": files,
-        "mode": mode,
-        "exact_match": exact,
-        "lines": [{"kind": "match"}],
-    }
+async def test_similar_names_are_cut_only_beside_the_lines_of_an_undefined_name(
+    tree, setup_mcp, session, query, kept
+):
+    stem = "connect" if query.startswith("connect") else query
+    symbols = [(f"lib/m{i}.py", f"{stem}_{i}", "class", 1) for i in range(5)]
+    session.add_all(
+        WikiSymbol(
+            repository_id=setup_mcp,
+            file_path=path,
+            symbol_id=f"{path}::{name}",
+            name=name,
+            qualified_name=name,
+            kind=kind,
+            signature=name,
+            start_line=line,
+            end_line=line + 1,
+            language="python",
+        )
+        for path, name, kind, line in [*symbols, ("app/widget.py", "run", "function", 3)]
+    )
+    await session.commit()
 
-    _line_hits._reconcile_symbol_miss(out, literal_scan=literal_scan, query="lib.connect")
+    out = await search_codebase(query, mode="symbol", symbol_kind="class")
 
-    assert out["results"] == rows[:kept]
-    assert out["candidates"] == files[:kept]
+    assert len(out["results"]) == kept
     assert out.get("fuzzy_omitted", 0) == 5 - kept
+    assert "candidates" not in out
 
 
 @pytest.mark.asyncio

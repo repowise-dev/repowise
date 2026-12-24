@@ -384,6 +384,8 @@ async def _search(
         )
         _pkg._lead_candidates(structured, issue, limit)
         await attach_line_hits(structured, query, resolved_mode, names, repo, fed)
+        if resolved_mode == "symbol" and query.strip().lower() not in names:
+            _cut_loose_symbols(structured, query)
         attach_ignored_arguments(structured, ignored)
         if fed is None and resolved_mode == "symbol" and kind is None:
             await _pkg.attach_directory_hit(structured, query, repo, limit)
@@ -414,6 +416,32 @@ async def _search(
         await _pkg.attach_directory_hit(response, query, repo, limit)
     _note_keyword_only(response, query, resolved_mode)
     return _flag_degraded_legs(_drop_echoed_candidates(response))
+
+
+# Similar names kept beside the lines of a name defined outside the index.
+_MAX_LOOSE_SYMBOLS = 3
+
+
+def _cut_loose_symbols(response: dict, query: str) -> None:
+    """Keep the closest few similar names once ``lines`` show where a name no
+    indexed symbol has (``subprocess.Popen``) is used; ``fuzzy_omitted`` counts
+    the rows left out. A pattern, or a definition among the lines, keeps all.
+    """
+    rows, lines = response.get("results") or [], response.get("lines")
+    if (
+        not lines
+        or len(rows) <= _MAX_LOOSE_SYMBOLS
+        or response.get("exact_match") is not False
+        or query_pattern(query)
+        or any(line.get("kind") == "definition" for line in lines)
+    ):
+        return
+    kept, cut = rows[:_MAX_LOOSE_SYMBOLS], rows[_MAX_LOOSE_SYMBOLS:]
+    response["results"] = kept
+    response["fuzzy_omitted"] = len(cut)
+    gone = {r.get("path") for r in cut} - {r.get("path") for r in kept}
+    if candidates := response.get("candidates"):
+        response["candidates"] = [c for c in candidates if c.get("path") not in gone]
 
 
 def _drop_echoed_signatures(response: dict) -> None:
