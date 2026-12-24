@@ -45,8 +45,8 @@ from repowise.server.mcp_server._edit_sites import (
     _MAX_FILE_BYTES,
     MAX_REFERENCES_PER_FILE,
     MAX_TEXT_CHARS,
-    OTHER_NAME_REASONS,
     SMALL_SET_LINES,
+    SPELLED_LINE_REASONS,
     _bare_name,
     _cap_references_per_file,
     _leaf,
@@ -1443,33 +1443,43 @@ async def _repo_line_rows(
     if served is not None and unindexed:
         served = await _with_unindexed_definitions(served, root, names, unindexed)
     if served is not None and search_scope():
-        # A qualified query (``Engine.run``) is not every line spelling ``run``.
-        spelled = names if set(names) <= set(candidates) else []
-        served = await _in_scope_lines(served, root, spelled)
+        served = await _in_scope_lines(served, root, names, candidates)
     return None if served is None else (*served, not sets)
 
 
 async def _in_scope_lines(
-    served: tuple[list[dict[str, Any]], list[str]], root: Path, names: list[str]
+    served: tuple[list[dict[str, Any]], list[str]],
+    root: Path,
+    names: list[str],
+    candidates: list[str],
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """*served* cut to the running search's scope.
+    """*served* cut to the running search's scope, with the scope's files read.
 
     An edit set spans the repo, so a symbol's uses in the scope are kept
-    wherever it is defined. Its reasons span the repo too: where it may miss a
-    line, the scope's own files are read for *names*, and the reasons are then
-    what that read left out and what no reading of the name can find.
+    wherever it is defined. It leaves out prose and other symbols of the name,
+    so every line of the scope that spells what was asked for is added. That
+    read settles a doubt about such lines, never one about a use under another
+    name. A qualified query (``Engine.run``) is not every line spelling ``run``:
+    only its own text is read, and settles nothing.
     """
-    rows, reasons = [r for r in served[0] if searched(r["path"])], served[1]
-    if not (reasons and names):
-        return rows, reasons
-    reasons = [r for r in reasons if r.startswith(OTHER_NAME_REASONS)]
+    rows = [r for r in served[0] if searched(r["path"])]
+    qualified = not set(names) <= set(candidates)
+    reasons = [
+        _SHARED_NAME.sub(r"\1: uses under another name are not searched", r)
+        for r in served[1]
+        if qualified or not SPELLED_LINE_REASONS.match(r)
+    ]
     seen = {(r["path"], r["line"]) for r in rows}
-    for name in names:
+    for name in candidates if qualified else names:
         found, why = await asyncio.to_thread(_scan_listed, root, name, True)
         rows += [r for r in found if (r["path"], r["line"]) not in seen]
         seen.update((r["path"], r["line"]) for r in found)
         reasons += [r for r in why if r not in reasons]
     return rows, reasons
+
+
+#: What :func:`_ambiguous_rows` says, which is no longer so once the scope is read.
+_SHARED_NAME = re.compile(r"(\d+ symbols share this name): definitions only.*")
 
 
 async def _symbol_sources(

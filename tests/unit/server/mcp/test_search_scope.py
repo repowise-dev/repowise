@@ -138,19 +138,63 @@ async def test_uses_in_the_scope_are_listed_for_a_name_defined_outside_it(monore
 
     result = await _search("settle_account", scope="packages/ui")
 
-    # The new file is not indexed, so only a read of the scope can find it.
+    # An edit the index has not seen may also export the symbol under another name.
     assert [(r["path"], r["line"]) for r in result["lines"]] == [("packages/ui/view.py", 1)]
-    assert result["complete"] is True and "hint" not in result
+    assert result["reasons"] == ["unindexed edits name it: packages/ui/view.py"]
 
 
 async def test_reading_the_scope_leaves_the_uses_under_another_name_unsettled(monorepo, tmp_path):
     renamed = "renamed on import or export: packages/ui/view.py"
-    served = ([], [renamed, "over 40 files import it"])
+    served = ([], [renamed, "low-confidence call edges", "java: same-package use is not scanned"])
+    names = ["settle_account"]
 
     with searching_in("packages/ui"):
-        _rows, reasons = await _in_scope_lines(served, tmp_path, ["settle_account"])
+        _rows, reasons = await _in_scope_lines(served, tmp_path, names, names)
 
     assert reasons == [renamed]
+
+
+def _commit_files(root: Path, files: dict[str, str]) -> None:
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "add", *files], check=True)
+    subprocess.run([*git, "commit", "-qm", "more"], check=True)
+
+
+async def test_a_document_that_names_a_symbol_defined_elsewhere_is_listed(monorepo, tmp_path):
+    _commit_files(tmp_path, {"docs/guide.md": "Call settle_account to settle.\n"})
+
+    result = await _search("settle_account", scope="docs")
+
+    assert [(r["path"], r["line"]) for r in result["lines"]] == [("docs/guide.md", 1)]
+    assert result["complete"] is True
+
+
+async def test_another_symbol_of_the_name_in_the_scope_is_listed_whole(monorepo, tmp_path):
+    text = "def settle_account():\n    pass\nsettle_account()\n"
+    _commit_files(tmp_path, {"packages/ui/own.py": text})
+
+    result = await _search("settle_account", scope="packages/ui")
+
+    assert {r["line"] for r in result["lines"]} == {1, 3}
+
+
+async def test_a_name_many_symbols_share_may_be_used_under_another(monorepo, session, tmp_path):
+    files = {f"packages/api/m{n}.py": "def go_run():\n    pass\n" for n in range(4)}
+    for path in files:
+        session.add_all(_symbol("repo1", path, "go_run", 1))
+    await session.commit()
+    _commit_files(tmp_path, {**files, "packages/ui/a.py": "from api.m0 import go_run as g\ng()\n"})
+
+    result = await _search("go_run", scope="packages/ui")
+
+    assert [r["line"] for r in result["lines"]] == [1]
+    assert result["complete"] is False
+    assert result["reasons"] == [
+        "4 symbols share this name: uses under another name are not searched"
+    ]
 
 
 async def test_a_qualified_name_does_not_list_the_scope_s_other_symbols(
@@ -158,11 +202,17 @@ async def test_a_qualified_name_does_not_list_the_scope_s_other_symbols(
 ):
     session.add_all(_symbol("repo1", _API, "Engine.run", 5))
     await session.commit()
-    (tmp_path / "packages/ui/job.py").write_text("def run():\n    pass\n", encoding="utf-8")
+    _commit_files(
+        tmp_path,
+        {
+            "packages/ui/job.py": "def run():\n    pass\n",
+            "packages/ui/README.md": "See Engine.run.\n",
+        },
+    )
 
     result = await _search("Engine.run", scope="packages/ui")
 
-    assert not result.get("lines")
+    assert [r["path"] for r in result["lines"]] == ["packages/ui/README.md"]
 
 
 async def test_a_directory_above_the_scope_is_not_a_hit(monorepo):
