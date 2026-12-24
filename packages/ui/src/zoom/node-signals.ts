@@ -2,8 +2,7 @@
  * What a card says about itself, in words. Pure, browser-free.
  *
  * The card draws its roles as icons and its health as a coloured number; the
- * hover card and the detail sheet say the same in words, and add on-flow,
- * which nearly every file is and so never earns a mark on the card.
+ * hover card and the detail sheet say the same in words.
  *
  * Every applicable role is named, not the winner of a priority cascade: a box
  * that is both an entry point and a hotspot is both.
