@@ -950,6 +950,11 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
         ),
         surfaces=_surfaces(run),
         starts=tuple(
-            run_starts(run.graph_builder, run.parsed_files, prior.metadata if prior else {})
+            run_starts(
+                run.graph_builder,
+                run.parsed_files,
+                prior.metadata if prior else {},
+                run.titled_flow_plans(),
+            )
         ),
     )

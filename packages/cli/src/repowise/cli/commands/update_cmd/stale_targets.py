@@ -199,7 +199,7 @@ def _graph_operations(
     """
     from repowise.core.generation.flow_pages import flow_pages_of_files, plans_for_index
     from repowise.core.generation.flow_titles import titled
-    from repowise.core.generation.onboarding.starts import linked, run_starts
+    from repowise.core.generation.onboarding.starts import run_starts
     from repowise.core.generation.onboarding.subkinds.how_it_works import (
         walkthrough_digest,
         walkthroughs,
@@ -208,7 +208,7 @@ def _graph_operations(
     plans = plans_for_index(run.graph_builder, run.parsed_files or [])
     called = titled(plans, kept)
     rows = walkthroughs(called, run.graph_builder.graph())
-    starts = linked(run_starts(run.graph_builder, run.parsed_files or [], how_it_works), called)
+    starts = run_starts(run.graph_builder, run.parsed_files or [], how_it_works, called)
     pages_of = flow_pages_of_files(plans)
     reached = {page_id for path in changed for page_id in pages_of.get(path, ())}
     titles = {plan.page_id: plan.title for plan in plans}

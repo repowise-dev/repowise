@@ -37,7 +37,7 @@ from ..docs import DocSection, doc_sections, rank_by_overlap, terms
 from ..registry import SubkindSpec, register
 from ..signals import OnboardingSignals, file_layer_map
 from ..slots import SLOT_HOW_IT_WORKS, SLOT_TITLES, WALKTHROUGHS_KEY
-from ..starts import STARTS_KEY, StartGroup, linked, starts_section, stored_starts, with_starts
+from ..starts import STARTS_KEY, StartGroup, starts_section, stored_starts, with_starts
 from ..surface import Journey, Surfaces
 
 if TYPE_CHECKING:
@@ -426,7 +426,7 @@ def _from_journeys(
 def _build(signals: OnboardingSignals) -> HowItWorksContext | None:
     archetype, evidence = _classify_archetype(signals)
     rows = walkthroughs(signals.flow_plans, signals.graph_builder.graph())
-    starts = linked(signals.starts, signals.flow_plans)
+    starts = list(signals.starts)
     if signals.journeys:
         return _from_journeys(signals, archetype, evidence, rows, starts)
 

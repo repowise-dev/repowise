@@ -13,7 +13,6 @@ from repowise.core.generation.flow_trace import FlowStep
 from repowise.core.generation.onboarding.slots import with_next_link
 from repowise.core.generation.onboarding.starts import (
     STARTS_KEY,
-    linked,
     run_starts,
     start_groups,
     starts_section,
@@ -41,7 +40,7 @@ def _holding(*files: str) -> SimpleNamespace:
 
 
 def _section(listed: EntryList, *plans: FlowPlan) -> str:
-    return starts_section(linked(start_groups(listed), plans), "shop")
+    return starts_section(start_groups(listed, plans), "shop")
 
 
 def test_each_kind_found_is_a_group_in_a_fixed_order() -> None:
@@ -89,7 +88,7 @@ def test_entries_that_read_the_same_are_one_row() -> None:
     ]
 
 
-def test_a_long_list_is_told_by_its_areas_the_largest_first() -> None:
+def test_a_long_list_is_told_by_its_areas() -> None:
     routes = [
         *(_route(f"DELETE /api/v1/{area}/{{id}}") for area in ("a", "b", "orders")),
         *(_route(f"GET /api/v1/f{i}") for i in range(6)),
@@ -100,13 +99,47 @@ def test_a_long_list_is_told_by_its_areas_the_largest_first() -> None:
     ]
     plan = _plan(routes[-2], "How a request to POST /api/v1/users is handled")
     assert _section(_listed(*routes), plan).splitlines()[4:] == [
-        "- `/api/v1/orders` (3 routes), such as `GET /api/v1/orders` in `src/api.py`",
         "- `/api/v1/users` (2 routes), such as **How a request to POST /api/v1/users is handled**",
+        "- `/api/v1/orders` (3 routes), such as `GET /api/v1/orders` in `src/api.py`",
         "- `DELETE /api/v1/a/{id}` in `src/api.py`",
         "- `DELETE /api/v1/b/{id}` in `src/api.py`",
         *(f"- `GET /api/v1/f{i}` in `src/api.py`" for i in range(4)),
         "- and 2 more",
     ]
+
+
+def test_what_has_a_walkthrough_comes_first_when_a_kind_is_cut() -> None:
+    names = [f"p{i:02}" for i in range(14)]
+    programs = [Entry(f"{n}/main.go", PROGRAM, n, file=f"{n}/main.go") for n in names]
+    plans = [_plan(programs[i], f"How {names[i]} works") for i in (12, 9)]
+    assert _section(_listed(*programs), *plans).splitlines()[4:] == [
+        "- **How p09 works**",
+        "- **How p12 works**",
+        *(f"- `p{i:02}` in `p{i:02}/main.go`" for i in range(6)),
+        "- and 6 more",
+    ]
+
+
+def test_an_area_is_told_by_its_walkthrough_and_comes_first() -> None:
+    routes = [
+        *(_route(f"GET /big/{i}") for i in range(9)),
+        *(_route(f"{m} /cart") for m in ("GET", "POST")),
+    ]
+    plan = _plan(routes[-1], "How a request to POST /cart is handled")
+    assert _section(_listed(*routes), plan).splitlines()[4:] == [
+        "- `/cart` (2 routes), such as **How a request to POST /cart is handled**",
+        "- `/big` (9 routes), such as `GET /big/0` in `src/api.py`",
+    ]
+
+
+def test_a_run_without_routes_links_the_walkthroughs_there_are_now() -> None:
+    entry = _route("GET /orders")
+    groups = start_groups(_listed(entry), [_plan(entry, "How orders were read")])
+    metadata = {STARTS_KEY: stored_starts(groups)}
+    now = _plan(entry, "How orders are read")
+    run = _holding("src/api.py")
+    assert run_starts(run, [], metadata, [now]) == start_groups(_listed(entry), [now])
+    assert run_starts(run, [], metadata, []) == start_groups(_listed(entry))
 
 
 def test_commands_go_by_group_or_verb_and_public_names_by_class() -> None:
@@ -167,8 +200,8 @@ def test_a_run_without_routes_reads_the_groups_back_from_the_page() -> None:
     routes = [_route(f"GET /{p}{i}", p) for p in ("a", "b", "c") for i in range(4)]
     groups = start_groups(_listed(*routes, Entry("j.py::run", JOB, "nightly", file="j.py")))
     metadata = json.loads(json.dumps({STARTS_KEY: stored_starts(groups)}))
-    assert run_starts(_holding("src/api.py", "j.py"), [], metadata) == groups
-    assert run_starts(_holding(), [], {}) == []
+    assert run_starts(_holding("src/api.py", "j.py"), [], metadata, []) == groups
+    assert run_starts(_holding(), [], {}, []) == []
 
 
 def test_when_a_shown_file_is_gone_the_stored_list_speaks_without_it() -> None:
@@ -180,9 +213,9 @@ def test_when_a_shown_file_is_gone_the_stored_list_speaks_without_it() -> None:
     metadata = {STARTS_KEY: stored_starts(start_groups(listed))}
     run = _holding("a.py")
     # Nothing to correct the numbers with: nothing is claimed.
-    assert run_starts(run, [], metadata) == []
+    assert run_starts(run, [], metadata, []) == []
     run.stored_entries = listed
-    assert run_starts(run, [], metadata) == start_groups(_listed(*routes[:9]))
+    assert run_starts(run, [], metadata, []) == start_groups(_listed(*routes[:9]))
 
 
 def test_a_file_the_page_does_not_name_is_counted_out_when_it_is_gone() -> None:
@@ -195,10 +228,10 @@ def test_a_file_the_page_does_not_name_is_counted_out_when_it_is_gone() -> None:
     assert {s.file for g in groups for s in g.starts} == {"a.py"}
     run = _holding("a.py", "b.py")
     run.stored_entries = listed
-    assert run_starts(run, [], {STARTS_KEY: stored_starts(groups)}) == groups
+    assert run_starts(run, [], {STARTS_KEY: stored_starts(groups)}, []) == groups
     run.graph = lambda: {"a.py": None}
     left = start_groups(_listed(*routes[:9]))
-    assert run_starts(run, [], {STARTS_KEY: stored_starts(groups)}) == left
+    assert run_starts(run, [], {STARTS_KEY: stored_starts(groups)}, []) == left
 
 
 def test_a_route_goes_with_the_file_that_registers_it() -> None:
@@ -206,7 +239,7 @@ def test_a_route_goes_with_the_file_that_registers_it() -> None:
     run = _holding("h.py")
     run.stored_entries = _listed(entry)
     metadata = {STARTS_KEY: stored_starts(start_groups(run.stored_entries))}
-    assert run_starts(run, [], metadata) == []
+    assert run_starts(run, [], metadata, []) == []
 
 
 def test_a_file_that_became_generated_starts_nothing(tmp_path) -> None:
@@ -218,7 +251,7 @@ def test_a_file_that_became_generated_starts_nothing(tmp_path) -> None:
     run = _holding("gen.py", "own.py")
     run.stored_entries, run._repo_path = listed, tmp_path
     metadata = {STARTS_KEY: stored_starts(start_groups(listed))}
-    (group,) = run_starts(run, parsed, metadata)
+    (group,) = run_starts(run, parsed, metadata, [])
     assert (group.count, [s.name for s in group.starts]) == (1, ["app own"])
 
 
@@ -242,7 +275,7 @@ def test_a_cut_list_does_not_vouch_for_a_file_it_lost() -> None:
     run = _holding("a.py")
     run.stored_entries = _listed(routes[0], route=1)
     metadata = {STARTS_KEY: stored_starts(start_groups(_listed(*routes)))}
-    (group,) = run_starts(run, [], metadata)
+    (group,) = run_starts(run, [], metadata, [])
     assert [s.name for s in group.starts] == ["GET /a"]
 
 
