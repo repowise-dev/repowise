@@ -39,6 +39,11 @@ from ..surface import Surface, Surfaces
 
 MAX_ENTRY_POINTS = 6
 _MAX_MANIFEST_SCRIPTS = 16
+#: The list as the keyless template prints it: above every quoted document, which
+#: can hold the same heading.
+_ENTRY_SECTION = re.compile(
+    r"\s*# Getting Started\n\s*(?:## Toolchain\n\s*[^\n]+\n\s*)?## Entry points\n((?:\s*- `.+`(?:\n|\Z))+)"
+)
 _MAX_DEPS_LISTED = 12
 _DOC_CHARS = 16000
 _INTRO_CHARS = 4000
@@ -215,8 +220,8 @@ def _partition_dependencies(
 
 def listed_entry_points(content: str) -> list[str]:
     """The entry points a page written without a model lists."""
-    section = content.partition("\n## Entry points\n")[2].partition("\n## ")[0]
-    return re.findall(r"^- `(.+)`$", section, re.MULTILINE)
+    section = _ENTRY_SECTION.match(content)
+    return re.findall(r"^- `(.+)`$", section[1], re.MULTILINE) if section else []
 
 
 def _user_doc_filter(path: str) -> bool:

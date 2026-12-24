@@ -197,8 +197,9 @@ def stale_front_pages(run: UpdateRun) -> None:
     again, too much for every commit. ``repowise update --full`` renders both.
 
     shortcut: what the overview derives from code inside existing files (lines,
-    churn, import cycles, cluster sizes, the map) marks nothing. Few commits move
-    more than the lines and churn; a stored digest of the rest would catch those.
+    churn, import cycles, cluster sizes, the map, which entry point comes first)
+    marks nothing. Few commits move more than the lines and churn; a stored
+    digest of the rest would catch those.
     """
     from repowise.cli.helpers import run_async
     from repowise.core.generation.onboarding.docs import is_readme, is_source_doc
