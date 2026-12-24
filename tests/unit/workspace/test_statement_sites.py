@@ -712,7 +712,7 @@ def test_a_helper_named_like_another_modules_function_closes_on_its_callers() ->
 
 
 async def test_an_up_to_date_update_rereads_sites_another_version_stored(tmp_path: Path) -> None:
-    from repowise.cli.commands.update_cmd.command import _reread_versioned_tables
+    from repowise.cli.commands._index_outcome import refresh_stale_tables
     from repowise.core.workspace.registry import open_repo_db
 
     repo = tmp_path / "svc"
@@ -726,7 +726,7 @@ async def test_an_up_to_date_update_rereads_sites_another_version_stored(tmp_pat
     finally:
         await index.close()
 
-    await _reread_versioned_tables(repo)
+    await asyncio.to_thread(refresh_stale_tables, repo)
 
     engine, session_factory = await open_repo_db(repo)
     try:

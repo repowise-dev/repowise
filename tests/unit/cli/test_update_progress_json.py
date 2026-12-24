@@ -271,7 +271,6 @@ def _spy_calls(monkeypatch) -> list[str]:
     spy(command, "save_state", "save_state")
     spy(persistence, "save_state", "save_state")
     spy(command, "stamp_head_commit", "stamp_head_commit")
-    spy(command, "_reread_versioned_tables", "reread_versioned_tables")
     spy(command, "_finish_outcome", "finish_outcome")
     spy(command, "consume_update_pending", "consume_update_pending")
     spy(command, "_record_update_outcome", "record_update_outcome")
@@ -309,7 +308,6 @@ class TestRunUpdateSequence:
         assert calls == [
             "save_state",
             "stamp_head_commit",
-            "reread_versioned_tables",
             "finish_outcome",
             "consume_update_pending",
         ]
@@ -362,9 +360,4 @@ class TestRunUpdateSequence:
         assert events[-1]["outcome"] == "noop"
         assert "Already up to date" in result.stderr
         # No save_state (nothing to backfill) and no outcome record on this path.
-        assert calls == [
-            "stamp_head_commit",
-            "reread_versioned_tables",
-            "finish_outcome",
-            "consume_update_pending",
-        ]
+        assert calls == ["stamp_head_commit", "finish_outcome", "consume_update_pending"]
