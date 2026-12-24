@@ -20,6 +20,7 @@ from sqlalchemy import select
 
 from repowise.cli.helpers import save_state
 from repowise.cli.main import cli
+from repowise.core.code_origin import _linguist_rules
 from repowise.core.persistence.crud import list_http_routes, stored_routes_fingerprint
 from repowise.core.persistence.models import Repository
 from repowise.core.pipeline import held_routes, run_pipeline
@@ -102,6 +103,7 @@ app = FastAPI()
 def list_users():
     return []
 """,
+    "api/pyproject.toml": '[project]\nname = "api"\nversion = "1"\n',
     "web/handlers.js": "exports.list = function (req, res) {};\n",
     "web/app.js": """const express = require('express');
 const handlers = require('./handlers');
@@ -227,6 +229,7 @@ def test_a_full_index_stores_the_routes_it_read_before_generation(
     handlers = {r.path: r.handler_symbol_id for r in stored}
     assert handlers["/base"] == "system/base.go::base"
     assert handlers["/items"] == "web/handlers.js::list"
+    assert {r.path: r.service for r in stored}["/users"] == "api"
     assert stored == _reread(repo)
 
 
@@ -282,6 +285,12 @@ def test_every_update_stores_what_its_stored_index_gives(repo: Path, reads) -> N
         updated = _stored(repo)
         assert _paths(updated) == served, what
         assert updated == _reread(repo), what
+    # Origins are judged as a full index judges them, also of a file the diff does not name.
+    _write(repo, {".gitattributes": "plugin/** linguist-vendored\n", "api/app.py": APP})
+    _linguist_rules.cache_clear()  # kept for the life of a process
+    _update(repo, "a folder marked vendored")
+    updated = _stored(repo)
+    assert "/tools" not in _paths(updated)
     _index(repo)
     assert updated == _stored(repo)
 
@@ -380,6 +389,8 @@ def test_a_run_that_cannot_promise_the_stored_rows_holds_none(repo: Path, monkey
 
     assert update(run.parsed_files) is not None
     assert update(run.parsed_files[:-1]) is None
+    ungrammared = dataclasses.replace(run.parsed_files[0], grammar_missing=True)
+    assert update([ungrammared, *run.parsed_files[1:]]) is None
     builder.build_units = dataclasses.replace(
         builder.build_units, failed_ecosystems=frozenset({"npm"})
     )

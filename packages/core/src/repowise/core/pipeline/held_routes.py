@@ -171,7 +171,9 @@ def _stored_whole(graph_builder: Any, parsed_files: list[Any], walked: Iterable[
         units is not None
         and not units.failed_ecosystems
         and getattr(graph_builder, "synthetic_edges_complete", True)
-        and {pf.file_info.path for pf in parsed_files}.issuperset(walked)
+        and {
+            pf.file_info.path for pf in parsed_files if not getattr(pf, "grammar_missing", False)
+        }.issuperset(walked)
     )
 
 
