@@ -126,6 +126,21 @@ async def _store(
         await engine.dispose()
 
 
+async def _freshness(repo: Path, page_id: str) -> str:
+    from sqlalchemy import select
+
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.models import Page
+
+    engine = create_engine(f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            query = select(Page.freshness_status).where(Page.id == page_id)
+            return (await session.execute(query)).scalar_one()
+    finally:
+        await engine.dispose()
+
+
 async def _edit_page(repo: Path, page_id: str, **values: str) -> None:
     from sqlalchemy import update
 
@@ -247,6 +262,7 @@ def test_how_it_works_after_an_update_reads_as_a_full_run_writes_it(repo: Path) 
     # A page a model wrote is marked and waits for its next generation.
     asyncio.run(_edit_page(repo, _HOW, provider_name="mock", freshness_status="fresh"))
     assert queued(after, "echo/entry.py") == set()
+    assert asyncio.run(_freshness(repo, _HOW)) == "stale"
 
 
 def test_how_it_works_calls_a_page_by_the_title_it_still_has(repo: Path) -> None:
