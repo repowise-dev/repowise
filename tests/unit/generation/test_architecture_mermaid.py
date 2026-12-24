@@ -389,6 +389,26 @@ class TestStructure:
             "client": ("client", "1 TypeScript file"),
         }
 
+    def test_many_shared_clients_leave_room_for_the_server(self):
+        clients = [f"client{i}" for i in range(8)]
+        files = {
+            **dict.fromkeys(["web/a.ts", "editor/a.ts"], "typescript"),
+            **{f"{c}/{n}.ts": "typescript" for c in clients for n in "ab"},
+            "api/routes.py": "python",
+        }
+        sm = build_system_map(
+            files,
+            [(f"{app}/a.ts", f"{c}/a.ts", "imports") for app in ("web", "editor") for c in clients],
+            repo_name="demo",
+            services=services_at(f"{d}/package.json" for d in ("web", "editor", "api", *clients)),
+            route_files={"api/routes.py"},
+            http_links=[(f"{c}/a.ts", "api/routes.py") for c in clients],
+        )
+        names = {n.id: n.name for n in sm.nodes}
+        assert [
+            (names[e.source], names[e.target]) for e in sm.edges if e.verb == "calls over HTTP"
+        ] == [("Shared clients", "api")]
+
     @pytest.mark.timeout(30)
     def test_a_dense_library_graph_folds_in_linear_time(self):
         """Libraries that each import every later one, behind a single way in.
