@@ -662,7 +662,9 @@ def _unmatched_from_dict(u: dict[str, Any]) -> UnmatchedConsumer:
         contract_type=u.get("contract_type", ""),
         reason=u.get("reason", UnmatchedReason.NO_PROVIDER),
         sites=u.get("sites", 1),
-        missing_route=MissingRoute.from_dict(missing) if (missing := u.get("missing_route")) else None,
+        missing_route=MissingRoute.from_dict(missing)
+        if (missing := u.get("missing_route"))
+        else None,
     )
 
 
