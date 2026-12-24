@@ -1011,8 +1011,9 @@ route it reaches. Each run prints the contracts found, links inside the repo
 (`contract_links`) and links to other repos known only by host
 (`service_links`). `get_context` on a route or client file then shows its
 callers or the routes it calls, and `get_change_risk` names callers a change
-leaves without their route. A workspace keeps its own contracts in
-`.repowise-workspace/contracts.json`.
+leaves without their route. `.repowise/run_view.json` beside it says
+[what runs](../scale/WORKSPACES.md#what-runs) in the repo. A workspace keeps
+its own contracts in `.repowise-workspace/contracts.json`.
 
 ```yaml
 contracts:

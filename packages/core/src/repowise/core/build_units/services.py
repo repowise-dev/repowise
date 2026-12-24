@@ -283,10 +283,83 @@ async def load_repo_services(session: AsyncSession, repository_id: str) -> RepoS
     return services_from_units(units, owned, files)
 
 
+async def load_libraries(
+    session: AsyncSession, repository_id: str, services: RepoServices
+) -> dict[str, tuple[str, ...]]:
+    """The other services whose code each service ships, by path (``""`` for the repo itself).
+
+    What a package depends on inside the repo, and what that depends on. An npm
+    manifest names its linter settings and test helpers beside what it runs, so
+    there a dependency counts when shipped code imports it.
+    """
+    from repowise.core.persistence.crud.build_units import load_build_unit_rows
+
+    packages = [
+        u
+        for u in await load_build_unit_rows(session, repository_id)
+        if not build_file_languages(u)
+    ]
+    at = {u.id: u.manifest if u.manifest in services.paths else u.root for u in packages}
+    known = {"", *services.paths}
+    deps: dict[str, set[str]] = {}
+    by_import: set[tuple[str, str]] = set()
+    for unit in packages:
+        for target in {at[d] for d in unit.deps if d in at} & known - {at[unit.id], ""}:
+            deps.setdefault(at[unit.id], set()).add(target)
+            if unit.ecosystem == "npm":
+                by_import.add((at[unit.id], target))
+    if by_import:
+        for source, target in by_import - await _imports_between(session, repository_id, services):
+            deps[source].discard(target)
+    return {
+        path: tuple(sorted(found))
+        for path in deps
+        if path in known and (found := _reachable(path, deps))
+    }
+
+
+async def _imports_between(
+    session: AsyncSession, repository_id: str, services: RepoServices
+) -> set[tuple[str, str]]:
+    """``(service, imported service)`` over the shipped files of the stored graph."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import GraphEdge
+
+    rows: Any = select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+        GraphEdge.repository_id == repository_id,
+        GraphEdge.edge_type == "imports",
+        GraphEdge.target_node_id.not_like("external:%"),
+    )
+    placed: dict[str, str] = {}
+
+    def place(path: str) -> str:
+        if path not in placed:
+            placed[path] = services.service_of(path) or ""
+        return placed[path]
+
+    return {
+        (place(source), place(target))
+        for source, target in await session.execute(rows)
+        if _ships(source)
+    }
+
+
+def _reachable(start: str, deps: Mapping[str, set[str]]) -> set[str]:
+    found: set[str] = set()
+    todo = [start]
+    while todo:
+        new = deps.get(todo.pop(), set()) - found - {start}
+        found |= new
+        todo.extend(new)
+    return found
+
+
 __all__ = [
     "NO_SERVICES",
     "RepoServices",
     "dockerfile_folders",
+    "load_libraries",
     "load_repo_services",
     "services_from_units",
     "services_of_index",
