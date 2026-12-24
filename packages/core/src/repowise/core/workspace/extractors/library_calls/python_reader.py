@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 
 from repowise.core.ingestion.python_local_refs import parse_python_module
 
@@ -37,6 +38,9 @@ _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 _THIS = "0"
 # Entries of a written table above which it is data, not a choice of paths.
 _MAX_ENTRIES = 200
+_OWN = This()
+_name = lru_cache(maxsize=4096)(Name)
+_unread = lru_cache(maxsize=128)(Unread)
 
 
 def read_python(path: str, source: str) -> Module | None:
@@ -52,6 +56,16 @@ def read_python(path: str, source: str) -> Module | None:
 
 
 def _expr(node: ast.AST | None) -> Expr:
+    """*node* lowered, once: an assigned call is also a call of its own."""
+    if node is None:
+        return _unread("nonetype")
+    known: Expr | None = getattr(node, "lowered", None)
+    if known is None:
+        known = node.lowered = _lower(node)  # type: ignore[attr-defined]
+    return known
+
+
+def _lower(node: ast.AST) -> Expr:
     match node:
         case ast.Constant(value=str() | int() as value) if not isinstance(value, bool):
             return Text(str(value))
@@ -63,15 +77,15 @@ def _expr(node: ast.AST | None) -> Expr:
             return _expr(value)
         case ast.Name(id=name):
             if name == _THIS:
-                return This()
-            return Name(name) if name.isidentifier() else Unread(name[1:])
+                return _OWN
+            return _name(name) if name.isidentifier() else _unread(name[1:])
         case ast.Attribute(value=value, attr=name):
             return Member(_expr(value), name)
         case (
             ast.BinOp(left=ast.Constant(value=int()), op=ast.Add() | ast.Mod())
             | ast.BinOp(op=ast.Add(), right=ast.Constant(value=int()))
         ):
-            return Unread("number")
+            return _unread("number")
         case ast.BinOp(left=left, op=ast.Add(), right=right):
             return Joined((_expr(left), _expr(right)))
         case ast.BinOp(left=left, op=ast.Mod(), right=right):
@@ -97,13 +111,13 @@ def _expr(node: ast.AST | None) -> Expr:
         ):
             return Table(tuple((None, _expr(v)) for v in values))
         case ast.Call(func=ast.Name(id="super"), args=[]):
-            return This()
+            return _OWN
         case ast.Call(func=ast.Name(id="Field"), args=args, keywords=keywords):
             default = [*args[:1], *(k.value for k in keywords if k.arg == "default")]
-            return _expr(default[0]) if default else Unread("field")
+            return _expr(default[0]) if default else _unread("field")
         case ast.Call(func=func, args=args, keywords=keywords):
             return _call(_expr(func), args, keywords, node)
-    return Unread(type(node).__name__.lower())
+    return _unread(type(node).__name__.lower())
 
 
 def _conditional(node: ast.IfExp) -> Expr:
@@ -211,7 +225,7 @@ def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function) -> Non
             joined = Joined((_expr(target), _expr(value)))
             _assign(target, joined, node.lineno, module, cls, fn)
         case ast.AugAssign(target=target):
-            _assign(target, Unread("value"), node.lineno, module, cls, fn)
+            _assign(target, _unread("value"), node.lineno, module, cls, fn)
         case ast.For(target=target, iter=source) | ast.AsyncFor(target=target, iter=source):
             _loop(target, source, node.lineno, module, cls, fn)
         case ast.withitem(context_expr=value, optional_vars=ast.expr() as target):
@@ -247,7 +261,7 @@ def _loop(
             ast.Call(func=ast.Attribute(value=of, attr="items"), args=[]),
         ):
             _assign(key, Each(_expr(of)), line, module, cls, fn)
-            _assign(value, Item(_expr(of), Unread("each")), line, module, cls, fn)
+            _assign(value, Item(_expr(of), _unread("each")), line, module, cls, fn)
         case ast.Tuple(elts=[_, value]), ast.Call(func=ast.Name(id="enumerate"), args=[of, *_]):
             _assign(value, Each(_expr(of)), line, module, cls, fn)
         case _:
