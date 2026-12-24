@@ -343,13 +343,7 @@ def _covering(
         return covers, None
     # Of those covered now, the ones that only took the name.
     took = [n for n in now if not (_covers_place(n, pattern) or had_it(n))]
-    certain = [n for n in now if n not in took]
-    always = [pattern] if any(n.repo == pattern for n in certain) else [n.id for n in certain]
-    renaming = Renaming(
-        tuple((n.name, n.service_path or "") for n in was),
-        tuple(n.id for n in took),
-        always=tuple(always),
-    )
+    renaming = _renaming(pattern, was, now, took)
     if now and not any(n.former for n in was):
         renaming = renaming.strict(exempts=allow)
     ids = {n.id for n in now}
@@ -358,6 +352,18 @@ def _covering(
     if renaming.covers in ("both", "earlier"):
         ids |= {n.id for n in was}
     return (lambda node, _tags: node.id in ids), renaming
+
+
+def _renaming(
+    pattern: str, was: list[SystemNode], now: list[SystemNode], took: list[SystemNode]
+) -> Renaming:
+    certain = [n for n in now if n not in took]
+    always = [pattern] if any(n.repo == pattern for n in certain) else [n.id for n in certain]
+    return Renaming(
+        tuple((n.name, n.service_path or "") for n in was),
+        tuple(n.id for n in took),
+        always=tuple(always),
+    )
 
 
 def _covers_place(node: SystemNode, pattern: str) -> bool:
