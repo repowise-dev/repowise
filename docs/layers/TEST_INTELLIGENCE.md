@@ -55,12 +55,14 @@ each function as runnable selectors
 
 #### Reach states
 
-Each inferred answer about a file is one of six states
+Each inferred answer about a file is one of these states, the same on the Tests page, a
+file's page, Fix first, `get_risk` and `get_context`
 ([how each is decided](../architecture/test-intelligence.md#one-walk-two-graph-sources)):
 
 | State | Meaning |
 |---|---|
-| `reached` | Tests reach the file. The answer names them and how |
+| `reached` | Tests reach the file, or are named for it. The answer names them and how |
+| `cannot_tell` | Only a longer chain of imports links a test to the file, so it may be tested. A coverage report answers it |
 | `unreached` | No walk reaches the file |
 | `new` | The index has not seen the file |
 | `no_signal` | The index holds no tests |
