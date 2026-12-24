@@ -371,7 +371,7 @@ def _method(
             spread = _spread_value(entry[3:])
             if spread in scope or local(spread) is not None:
                 found = _overridden(found, _method(spread, scope, strings, local, key))
-            elif _names_any(spread, (key, *scope)):
+            elif _may_set(spread, key, scope):
                 found = None  # Ceiling: any other spread (shared defaults) is taken to name none.
         elif (named := _ENTRY_RE.fullmatch(entry)) is not None and named.group("key") == key:
             value = TS_CAST_RE.sub("", named.group("value") or key).strip()
@@ -383,8 +383,21 @@ def _without(name: str, local: Local) -> Local:
     return lambda other: None if other == name else local(other)
 
 
-def _names_any(text: str, names: tuple[str, ...]) -> bool:
-    return any(word in names for word in re.findall(r"[A-Za-z_$][\w$]*", text))
+def _may_set(spread: str, key: str, scope: tuple[str, ...]) -> bool:
+    """Whether *spread* names *key*, or holds what a caller passed (``options.init``).
+
+    An object written out, on a condition or not, sets the entries it shows:
+    ``...(body && { body: JSON.stringify(body) })`` has no method.
+    """
+    if re.search(rf"(?<![\w$]){re.escape(key)}(?![\w$])", spread):
+        return True
+    nested = " ".join(re.findall(r"\.\.\.[^,}]*", spread))
+    outside = spread
+    while (shorter := re.sub(r"\{[^{}]*\}", " ", outside)) != outside:
+        outside = shorter
+    # What a condition tests is not spread: only what follows ``&&`` or ``?`` is.
+    text = f"{nested} {re.split(r'&&|(?<![?])[?](?![?.])', outside)[-1]}"
+    return any(word in scope for word in re.findall(r"[A-Za-z_$][\w$]*", text))
 
 
 def _spread_value(text: str) -> str:

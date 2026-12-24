@@ -302,6 +302,8 @@ _SPREADS = "const request = (url, options) => fetch(url, %s);\n"
         ("{ ...options ?? {} }", ", { method: 'POST' }", ["POST"]),
         ("{ ...options! /* the caller's */ }", ", { method: 'POST' }", ["POST"]),
         ("{ ...(options as RequestInit) }", ", { method: 'POST' }", ["POST"]),
+        ("{ ...(options.body && { body: options.body }) }", "", ["GET"]),
+        ("{ ...(options.body ? { body: options.body } : {}) }", "", ["GET"]),
         ("{ ...defaults, headers }", "", ["GET"]),
         ("{ // the caller's\n ...options }", ", { method: 'POST' } as RequestInit", ["POST"]),
     ],
@@ -317,6 +319,8 @@ def test_a_method_in_options_the_wrapper_spreads(
     [
         ("{ ...options?.init }", ", { init: { method: 'POST' } }"),
         ("{ ...(body && { method: 'PUT', body }) }", ""),
+        ("{ ...(body && { headers: options.headers, ...options }) }", ""),
+        ("{ ...(options.body ? { body: { a: 1 } } : options) }", ""),
     ],
 )
 def test_a_spread_that_may_hold_a_method_makes_no_wrapper(
