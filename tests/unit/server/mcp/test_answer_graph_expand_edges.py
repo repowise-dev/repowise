@@ -95,7 +95,7 @@ async def test_co_change_neighbour_is_still_expanded(setup_mcp, factory):
 
 
 @pytest.mark.asyncio
-async def test_an_added_neighbour_ranks_below_every_hit_search_found(setup_mcp, factory):
+async def test_an_added_neighbour_ranks_below_every_page_search_found(setup_mcp, factory):
     from repowise.server.mcp_server._answer_pipeline import expand_via_graph
 
     await _seed_co_change_partner_with_a_page(factory, setup_mcp)

@@ -223,7 +223,7 @@ async def expand_via_graph(
     """Add up to ``_GRAPH_EXPAND_MAX_NEW`` one-hop neighbours of the top hits.
 
     Only neighbours with a file page that are not yet candidates join, marked
-    ``_expanded_from``. They rank below every hit search found, so they fill
+    ``_expanded_from``. They rank below every page search found, so they fill
     empty slots: the neighbours of a top hit are mostly files everything
     imports, which say little about the question.
     """
@@ -253,7 +253,8 @@ async def expand_via_graph(
     if not additions:
         return hits
 
-    lowest = min(h.get("score", 0.0) for h in hits)
+    # Pages only here too, so a pageless file cannot move a page.
+    lowest = min(h.get("score", 0.0) for h in hits if h.get("page_type") != PAGELESS_FILE)
     for hit in additions:
         hit["score"] = min(hit["score"], lowest)
     return hits + additions
