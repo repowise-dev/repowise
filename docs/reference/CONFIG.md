@@ -628,7 +628,9 @@ the same way, so a developer portal shares it. See
 
 - Without a file, components derive from build units
   (when the units below the repo root hold at least half of the code files, with the rest in
-  `outside-build-units`), then module pages, then top-level directories.
+  `outside-build-units`), then module pages, then top-level directories. A
+  folder with a `Dockerfile` and code but no package is a component too, as it is
+  a service on the system map.
 - A declared component claims files its globs match, and the first declared
   wins. One named like a derived component replaces it and, without paths,
   keeps its directory.
