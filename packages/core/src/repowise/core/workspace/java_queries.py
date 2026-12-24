@@ -25,8 +25,8 @@ anonymous or local class, or a line another method shares, read from a
 constant another file may read, written in an annotation, and each statement
 of a ``.sql`` file in a module's ``src/main/resources`` (``data.sql``,
 ``import.sql``, migrations). Open sites can
-only make a join ambiguous. JPQL (``@Query`` without ``nativeQuery``,
-``@NamedQuery``, ``createQuery``) is not SQL and is not read.
+only make a join ambiguous. Spring Data JPQL names only the root table
+as an open site. ``@NamedQuery`` and ``createQuery`` are skipped.
 
 Libraries that write SQL no line of the repo shows. Hibernate (JPA) sends
 statements for every table its mapping holds, and those can say exactly what
@@ -264,6 +264,7 @@ class _Guard:
 
     all_open: bool = False
     jpa: bool = False
+    entities: dict[str, str | None] = field(default_factory=dict)
     tables: set[str] = field(default_factory=set)
     prefixes: set[str] = field(default_factory=set)
     #: Tables ``SimpleJdbcInsert`` writes.
@@ -380,7 +381,7 @@ class _Reader:
             for node in file.walk():
                 if node.type in _TEXTS and _outermost(file, node):
                     out.extend(self._sites_at(file, node))
-            out.extend(self._query_sites(file))
+            out.extend(self._query_sites(file, guard))
         out.extend(self._open_constants())
         return [replace(s, via="open") if guard.opens(s) else s for s in out]
 
@@ -443,17 +444,24 @@ class _Reader:
         placed = _site(file.path, sent, _line(node)) if sent != text else site
         return [placed if placed is not None else replace(site, via="open")]
 
-    def _query_sites(self, file: _File) -> list[StatementSite]:
-        """The native ``@Query`` texts of Spring Data JPA repository methods."""
+    def _query_sites(self, file: _File, guard: _Guard) -> list[StatementSite]:
+        """The ``@Query`` texts of Spring Data JPA repository methods."""
         if not (
             file.imports_type("Query", _JPA_QUERY) or file.imports_type("NativeQuery", _JPA_QUERY)
         ):
             return []
         out: list[StatementSite] = []
         for node in file.walk():
-            found = _native_query(file, node)
+            found = _repository_query(file, node)
             if found is not None:
-                out.extend(self._native_sites(file, *found))
+                pairs, method, native = found
+                if native is not None:
+                    out.extend(self._native_sites(file, pairs, method, native))
+                elif guard.entities and "value" in pairs:
+                    value = pairs["value"]
+                    text = self.text_of(file, value)
+                    if text and (site := _jpql_site(file.path, _line(value), text, guard)):
+                        out.append(site)
         return out
 
     def _native_sites(
@@ -985,9 +993,22 @@ def _pairs(file: _File, annotation: Any) -> dict[str, Any]:
     return out
 
 
-def _native_query(file: _File, node: Any) -> tuple[dict[str, Any], Any, str] | None:
-    """A ``@Query`` on a method whose ``nativeQuery`` is not ``false``: its
-    arguments, the method and the flag as written."""
+def _jpql_site(path: str, line: int, text: str, guard: _Guard) -> StatementSite | None:
+    """Resolve only the root entity. Hibernate writes the actual SQL."""
+    if "#{" in text:
+        return None
+    match = re.match(
+        r"(?is)\s*(select\s+[^('\"]*?\bfrom|delete\s+from|update)\s+([\w$]+)(?=\s|$)",
+        text,
+    )
+    if not match or not (table := guard.entities.get(match[2])):
+        return None
+    verb = match[1].split()[0].lower()
+    return StatementSite(path, line, "sql", "table", table, verb, "open")
+
+
+def _repository_query(file: _File, node: Any) -> tuple[dict[str, Any], Any, str | None] | None:
+    """Spring Data query arguments, method and native flag (None for JPQL)."""
     name = _annotation_name(file, node) if node.type == "annotation" else ""
     if name not in ("Query", "NativeQuery") or not file.imports_type(name, _JPA_QUERY):
         return None
@@ -996,7 +1017,7 @@ def _native_query(file: _File, node: Any) -> tuple[dict[str, Any], Any, str] | N
     if method is None or method.type != "method_declaration":
         return None
     flag = _native_flag(file, name, pairs)
-    return (pairs, method, flag) if flag is not None else None
+    return pairs, method, flag
 
 
 def _native_flag(file: _File, name: str, pairs: dict[str, Any]) -> str | None:
@@ -1281,6 +1302,27 @@ def _simple_inserts(text: str, guard: _Guard) -> None:
     guard.inserts.update(_bare(n) for n in named)
 
 
+def _record_entity(file: _File, node: Any, entities: dict[str, str | None]) -> None:
+    """Keep ambiguous names unresolved, even if a later declaration has a table."""
+    names = _mapped_names(file, node, "Entity")
+    if not names or node.parent is None:
+        return
+    entity = names[-1] or names[0]
+    if entity in entities:
+        entities[entity] = None
+        return
+    table = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", entity).lower()
+    for sibling in node.parent.named_children:
+        if sibling.type in ("annotation", "marker_annotation") and _annotation_name(file, sibling) == "Table":
+            mapped = _mapped_names(file, sibling, "Table")
+            if mapped is None:
+                entities[entity] = None
+                return
+            if mapped and mapped[0]:
+                table = _bare(mapped[0])
+    entities[entity] = table
+
+
 def _entity_tables(texts: Mapping[str, str], guard: _Guard) -> None:
     """Every table the repo's JPA mapping names (module docstring)."""
     guard.tables |= _HIBERNATE_TABLES
@@ -1295,10 +1337,11 @@ def _entity_tables(texts: Mapping[str, str], guard: _Guard) -> None:
             name = _annotation_name(file, node)
             if name == "Entity":
                 entities += 1
+                _record_entity(file, node, guard.entities)
             names = _mapped_names(file, node, name)
             if names is None:
                 guard.all_open = True
-                return
+                continue
             for base in names:
                 variants = _variants(base)
                 guard.tables |= variants

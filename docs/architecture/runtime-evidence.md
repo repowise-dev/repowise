@@ -2302,9 +2302,10 @@ open count site. Any other text is an open site: returned, stored, logged,
 handed to a repo method, sent from a lambda, an anonymous or local class, or a
 line another method shares, a constant another file may read, an annotation's
 text, a `StringBuilder`'s parts, and each statement of a `.sql` file in a
-module's `src/main/resources` (`data.sql`, `import.sql`, migrations). JPQL
-(`@Query` without `nativeQuery`, `createQuery` on an `EntityManager`) is not
-read.
+module's `src/main/resources` (`data.sql`, `import.sql`, migrations). Spring Data JPQL
+`@Query` reads only the root table of a select, update or delete as an open site.
+A unique entity maps to its literal table or its snake-case default. Custom naming
+strategies and `EntityManager.createQuery` are skipped.
 
 Hibernate sends statements no Java line shows, and its writes can say exactly
 what hand-written SQL says (`delete from owners where id=$1`). In a repo that

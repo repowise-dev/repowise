@@ -286,7 +286,7 @@ def test_a_native_query_names_its_repository_method() -> None:
 
 def test_jpql_is_never_read_as_sql() -> None:
     sites = _sites(REPORT)
-    assert [s.name for s in sites if s.file_path == NATIVE_PATH] == ["daily_report"] * 3
+    assert [s.name for s in sites if s.file_path == NATIVE_PATH] == ["daily_report", "reports", "daily_report", "daily_report"]
     local = _one_method(
         'String q = "SELECT o FROM Owner o";\n return em.createQuery(q).getResultList();',
         "import jakarta.persistence.EntityManager;\n",
@@ -848,3 +848,47 @@ def test_only_classpath_sql_files_are_read() -> None:
     texts["scripts/report.sql"] = "INSERT INTO audit_log (what, at) VALUES ('x', now());\n"
     statement = "INSERT INTO audit_log (what, at) VALUES ($1, now())"
     assert _issuer(texts, statement) == ("function", _method("audit"))
+
+def test_jpql_root_tables(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    code = """import org.springframework.data.jpa.repository.Query;
+interface Books {
+    @Query("select b from BookEntity b")
+    BookEntity find();
+    @Query(value = "delete from BookEntity b", nativeQuery = false)
+    void remove();
+    @Query(\"\"\"
+        update VolumeItem v set v.title = :title
+        \"\"\")
+    void rename();
+}
+"""
+    texts = _texts({
+        REPO: code,
+        "demo/Book.java": 'package demo; @Entity @Table(name="book") class BookEntity {}',
+        "demo/Item.java": 'package demo; @Entity(name="VolumeItem") class Item {}',
+    }, JPA_POM)
+    inputs: dict[str, list[str]] = {}
+    sites = read_sites(texts, inputs)
+    assert [(s.verb, s.name, s.line, s.via) for s in sites if s.file_path == REPO] == [
+        ("select", "book", 3, "open"),
+        ("delete", "book", 5, "open"),
+        ("update", "volume_item", 7, "open"),
+    ]
+    texts["demo/Book.java"] = texts["demo/Book.java"].replace('"book"', '"books"')
+    assert _touches(tmp_path, ["demo/Book.java"], inputs)
+    assert [s.name for s in _sites(texts) if s.file_path == REPO][:2] == ["books", "books"]
+
+
+def test_unresolved_jpql_has_no_table() -> None:
+    for extra in [
+        {"Other.java": "@Entity class Report {}"},
+        {"Report.java": "@Entity @Table(name=TABLE) class Report {}"},
+        {"Report.java": "@Entity(name=NAME) class Report {}"},
+        {"application.properties": "spring.jpa.hibernate.naming.physical-strategy=demo.Custom"},
+        {NATIVE_PATH: NATIVE.replace("FROM Report", "FROM #{#entityName}")},
+        {NATIVE_PATH: NATIVE.replace("FROM Report", "FROM Missing")},
+    ]:
+        texts = {**REPORT, **extra}
+        if "Report.java" in extra:
+            del texts["src/main/java/app/Report.java"]
+        assert not [s for s in _sites(texts) if s.file_path == NATIVE_PATH and s.name != "daily_report"]
