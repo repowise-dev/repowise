@@ -414,7 +414,10 @@ export function inServiceConsumers(
   ];
 }
 
-/** What is known of one call with no route, names in backticks. Its use is named only when it was proven. */
+/**
+ * What is known of one call with no route, names in backticks. Its use is named only when it was
+ * proven. `_missing_route_uses_said` in the server says it of all calls: keep the two verdicts alike.
+ */
 export function missingRouteProse(missing: MissingRoute): string {
   const at = missing.commit ? ` at commit ${missing.commit.slice(0, 7)}` : "";
   const found = `None of the routes read in \`${missing.repo}\`${at} fits this call.`;

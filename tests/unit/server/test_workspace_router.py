@@ -1665,8 +1665,10 @@ def _named(contract_id: str, symbol_name: str) -> dict:
 def test_a_path_is_served_in_the_letter_case_of_the_code(contract_id, symbol_name, path) -> None:
     from repowise.core.workspace.reads import unmatched_paths
 
-    found = unmatched_paths([_named(contract_id, symbol_name)])
+    call = _named(contract_id, symbol_name)
+    found = unmatched_paths([call], [call])
     assert found == ({("frontend", "client.ts", contract_id): path} if path else {})
+    assert unmatched_paths([call], []) == {}
 
 
 class TestMissingRouteStep:

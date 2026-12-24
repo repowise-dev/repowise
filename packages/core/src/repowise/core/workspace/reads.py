@@ -184,12 +184,18 @@ def list_contracts(
     }
 
 
-def unmatched_paths(contracts: Iterable[dict]) -> dict[tuple[str, str, str], str]:
-    """The paths of HTTP calls whose id lost the letter case of the code, keyed by
-    ``(repo, file_path, contract_id)``: a reader searches for what the code says."""
+def unmatched_paths(
+    contracts: Iterable[dict], rows: Iterable[dict]
+) -> dict[tuple[str, str, str], str]:
+    """The paths of the HTTP calls in *rows* whose id lost the letter case of the code, keyed
+    by ``(repo, file_path, contract_id)``: a reader searches for what the code says."""
+    asked = {(u["repo"], u["file_path"], u["contract_id"]) for u in rows}
     paths: dict[tuple[str, str, str], str] = {}
     for c in contracts:
         if c.get("contract_type") != "http" or c.get("role") != "consumer":
+            continue
+        key = (c["repo"], c["file_path"], c["contract_id"])
+        if key not in asked:
             continue
         path = c["contract_id"].split("::", 2)[2]
         # The name is the client, the method and the URL as written: keep its path.
@@ -203,7 +209,7 @@ def unmatched_paths(contracts: Iterable[dict]) -> dict[tuple[str, str, str], str
             cased.append(found.group() if found else segment)
             at = found.end() if found else at
         if (as_written := "/".join(cased)) != path:
-            paths.setdefault((c["repo"], c["file_path"], c["contract_id"]), as_written)
+            paths.setdefault(key, as_written)
     return paths
 
 

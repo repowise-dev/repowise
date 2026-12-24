@@ -23,6 +23,7 @@ from repowise.core.workspace.diagnostics import ROUTE_CALLER_USAGE_VALUES, UNMAT
 from repowise.core.workspace.origins import ContractOrigin, LinkStrategy
 from repowise.core.workspace.part_kinds import PART_KINDS
 from repowise.core.workspace.system_graph import _MATCH_TYPE_RANK, EDGE_KINDS
+from repowise.server.routers.workspace import _missing_route_uses_said
 
 _PACKAGES = pathlib.Path(__file__).resolve().parents[3] / "packages"
 _TYPES_SRC = _PACKAGES / "types/src"
@@ -50,6 +51,18 @@ def test_unmatched_reason_union_matches_python() -> None:
 
 def test_route_caller_usage_union_matches_python() -> None:
     assert _union_members("RouteCallerUsage", "workspace.ts") == set(ROUTE_CALLER_USAGE_VALUES)
+
+
+def test_do_next_and_the_contract_page_judge_a_call_with_no_route_alike() -> None:
+    """The step counts calls and the page names one, so each has its own sentence."""
+    source = (_PACKAGES / "ui/src/workspace/contract-facts.ts").read_text(encoding="utf-8")
+    prose = source.partition("export function missingRouteProse")[2].partition("\n}\n")[0]
+    shown = dict(re.findall(r'case "(\w+)":\s+return `(.*)`;', prose))
+    verdicts = {"unused": "it is probably a leftover.", "used": "it may fail for users."}
+    for usage in ROUTE_CALLER_USAGE_VALUES:
+        said = " ".join(_missing_route_uses_said([{"missing_route": {"usage": usage}}]))
+        for case, verdict in verdicts.items():
+            assert (verdict in said) == (verdict in shown.get(usage, "")) == (usage == case)
 
 
 def _assert_mirror(declared: set[str], owned: set[str], what: str, edit: str) -> None:

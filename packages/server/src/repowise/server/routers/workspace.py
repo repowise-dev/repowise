@@ -568,7 +568,7 @@ async def get_diagnostics(
 
     # Through the model, so an older artifact is served in today's shape.
     served = ExtractionDiagnostics.from_dict(diagnostics).to_dict()
-    paths = reads.unmatched_paths(enricher.contracts)
+    paths = reads.unmatched_paths(enricher.contracts, served["unmatched_consumers"])
     for u in served["unmatched_consumers"]:
         u["path"] = paths.get((u["repo"], u["file_path"], u["contract_id"]))
     return WorkspaceExtractionDiagnostics(**served)
@@ -736,7 +736,7 @@ def _missing_route_action(
 
 def _missing_routes_said(rows: list[dict], contracts: list[dict]) -> list[str]:
     """What each repository calls, and the repository and commit that have no route for it."""
-    paths = reads.unmatched_paths(contracts)
+    paths = reads.unmatched_paths(contracts, rows)
     # A row is one file, so a call two files make counts twice and is named once.
     asked: dict[tuple[str, str, str], Counter[str]] = {}
     for u in rows:
@@ -764,7 +764,10 @@ def _calls_listed(calls: Counter[str]) -> str:
 
 
 def _missing_route_uses_said(rows: list[dict]) -> list[str]:
-    """What is proven of the use of the functions that make the calls."""
+    """What is proven of the use of the functions that make the calls.
+
+    ``missingRouteProse`` in the UI package says it of one call: keep the two verdicts alike.
+    """
     n = len(rows)
     usage = Counter(u["missing_route"].get("usage") for u in rows)
 
