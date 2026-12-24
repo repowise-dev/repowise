@@ -66,7 +66,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # resolution also follows includes transitively, which names cannot bound:
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`).
-SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go"})
+SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go", "rust"})
 
 
 @dataclass(frozen=True)
@@ -516,9 +516,11 @@ def plan_patch(
     roots_changed = repo_roots(previous_paths) ^ repo_roots(current)
     if not surface_edits:
         return PatchPlan(True, scope=scope, removed=tuple(removed), roots_changed=roots_changed)
-    from .surface_names import path_set_reason, surface_keys
+    from .surface_names import path_set_reason, rust_module_reason, surface_keys
 
-    reason = path_set_reason(previous_paths, parsed_files, surface_edits)
+    reason = path_set_reason(
+        previous_paths, parsed_files, surface_edits
+    ) or rust_module_reason(surface_edits)
     if reason is not None:
         return PatchPlan(False, reason=reason)
     keys = surface_keys(surface_edits, parsed_files)
