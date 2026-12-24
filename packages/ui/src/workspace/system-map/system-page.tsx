@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { GraphEvidence, RunView, SystemGraph } from "@repowise-dev/types/workspace";
 import { claimCommandPaletteShortcut } from "../../lib/command-palette-scope";
-import { fitsMap, isDrawable, startingFilter, type MapFilter } from "./connections";
+import { changeFilter, fitsMap, isDrawable, startingFilter, type MapFilter } from "./connections";
 import { traceWords } from "./link-words";
 import { NOTE, TEXT_LINK } from "./map-styles";
 import { SYSTEM_PAGE_COPY, type GapWhat, type SystemPageCopy } from "./page-copy";
@@ -130,9 +130,13 @@ function useKeys(search: RefObject<HTMLInputElement | null>, clear: () => boolea
   }, [search]);
 }
 
+/** The part an id stands for: its own, its service's, a host's, or the first of a repository that is no part itself. */
+const partNamed = (view: SystemView, id: string): SystemPart | undefined =>
+  view.byId.get(id) ?? view.byService.get(id)?.[0] ?? view.parts.find((p) => p.run?.hosts.some((h) => h.id === id)) ?? view.parts.find((p) => p.repo === id && p.kind !== "unplaced");
+
 /** The part and the system the state names, and whether it names one that is not here. */
 function chosenIn(view: SystemView, state: SystemPageState) {
-  const part = state.part ? (view.byId.get(state.part) ?? view.byService.get(state.part)?.[0] ?? view.parts.find((p) => p.run?.hosts.some((h) => h.id === state.part))) : undefined;
+  const part = state.part ? partNamed(view, state.part) : undefined;
   const system = state.system ? view.systemById.get(state.system) : undefined;
   const missing = Boolean((state.part && !part) || (state.system && !system));
   return { part, system, missing };
@@ -304,7 +308,7 @@ export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onSt
           filter={shown}
           onFilter={(next) => {
             trace.stop();
-            setFilter({ view, filter: next });
+            setFilter({ view, filter: changeFilter(filter, shown, next) });
           }}
           tracing={tracing}
           onStep={trace.step}
@@ -318,7 +322,6 @@ export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onSt
           width={width}
           wide={wide}
           measure={measure}
-          unread={unread}
           panel={panel}
           search={searchField}
           copy={copy}

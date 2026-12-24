@@ -68,7 +68,7 @@ export interface MapFilter {
 }
 
 /** Past this many linked parts, or lines, a drawing is a tangle. */
-export const DRAWN_PARTS = 80;
+const DRAWN_PARTS = 80;
 export const DRAWN_LINES = 200;
 
 /** Whether the lines of one kind can be drawn at all. */
@@ -79,6 +79,12 @@ export function isDrawable(view: SystemView): boolean {
   const { roles } = startingFilter(view);
   const lines = connectionsOf([...linksInside(view), ...view.others.filter((l) => roles.has(l.role))]);
   return new Set(lines.flatMap((l) => [l.from, l.to])).size <= DRAWN_PARTS && lines.length <= DRAWN_LINES;
+}
+
+/** What the reader changed on the filter in view, put on the one kept: a trace shows more than was chosen. */
+export function changeFilter(kept: MapFilter, shown: MapFilter, next: MapFilter): MapFilter {
+  const apply = <T>(k: ReadonlySet<T>, s: ReadonlySet<T>, n: ReadonlySet<T>) => new Set([...[...k].filter((x) => n.has(x) || !s.has(x)), ...[...n].filter((x) => !s.has(x))]);
+  return { hidden: apply(kept.hidden, shown.hidden, next.hidden), roles: apply(kept.roles, shown.roles, next.roles) };
 }
 
 /** Everything found at run time; what is linked by packages alone would show no line at all, so it starts with those. */
@@ -133,9 +139,6 @@ export const OUTSIDE_ROW = "outside:row";
 
 /** Shared code that is shown unfolded. */
 const SHARED_SHOWN = 24;
-
-/** The repositories with files that could not be read. */
-type Unread = { has(repo: string): boolean } | undefined;
 
 export interface MapContent {
   /** The outside systems are the band `OUTSIDE`, most called first. */
@@ -196,20 +199,16 @@ function ranksOf(parts: readonly SystemPart[], lines: readonly Connection[]): Ma
   return rank;
 }
 
-function programBands(parts: readonly SystemPart[], lines: readonly Connection[], view: SystemView, copy: SystemPageCopy, unread: Unread): Band[] {
+function programBands(parts: readonly SystemPart[], lines: readonly Connection[], view: SystemView, copy: SystemPageCopy): Band[] {
   const rank = ranksOf(parts, lines);
-  const callee = (links: readonly SystemLink[]) => new Set(links.filter((l) => l.role === "calls").map((l) => l.provider));
-  const called = callee(view.links);
-  const drawn = callee(lines.flatMap((l) => l.links));
+  const called = new Set(view.links.filter((l) => l.role === "calls").map((l) => l.provider));
   const rows: SystemPart[][] = [];
   for (const p of parts) (rows[rank.get(p.id)!] ??= []).push(p);
   const plain = (row: SystemPart[]) => (row.some((p) => nodeKind(p.kind).place === "code") ? copy.bandServicesAndCode : copy.bandServices);
   const firstTitle = (row: SystemPart[]): string | null => {
     if (row.some((p) => nodeKind(p.kind).front)) return copy.bandFront;
-    // A filter hides what calls one of them, so the calls do not start here.
-    if (row.some((p) => called.has(p.id) && !drawn.has(p.id))) return null;
-    // Files that were not read may hold what reaches a part, so nothing is claimed for one beside them.
-    return row.some((p) => called.has(p.id) || (p.repo && unread?.has(p.repo))) ? copy.bandFirst : copy.bandNoCaller;
+    // One of them is called: a filter hides the caller, or the calls go round in a loop.
+    return row.some((p) => called.has(p.id)) ? null : copy.bandNoCaller;
   };
   const first = rows[0] ? firstTitle(rows[0]) : null;
   return rows.map((row, i) => ({
@@ -233,7 +232,7 @@ function toRow(lines: readonly Connection[], outside: ReadonlySet<string>): Conn
 }
 
 /** The parts and lines a filter leaves, in bands from the front to the data, then what the lines shown do not reach. */
-export function mapContent(view: SystemView, filter: MapFilter, copy: SystemPageCopy, outsideOpen = false, unread?: Unread): MapContent {
+export function mapContent(view: SystemView, filter: MapFilter, copy: SystemPageCopy, outsideOpen = false): MapContent {
   const parts = placed(view).filter((p) => !filter.hidden.has(copy.kind(p.kind)));
   const here = new Set(parts.map((p) => p.id));
   const every = [...view.links, ...view.others];
@@ -264,7 +263,7 @@ export function mapContent(view: SystemView, filter: MapFilter, copy: SystemPage
   return {
     lines: outsideOpen ? lines : [...lines.filter((l) => !far.includes(l)), ...toRow(far, beyond)],
     bands: [
-      ...programBands(on.filter((p) => place(p) === "program" || place(p) === "code"), lines, view, copy, unread),
+      ...programBands(on.filter((p) => place(p) === "program" || place(p) === "code"), lines, view, copy),
       ...band("data", on.filter((p) => place(p) === "data"), copy.colData),
       ...band(OUTSIDE, outside, copy.bandOutside(outside.length)),
       ...band("shared", shared, copy.bandShared(shared.length, rolesOf(shared)), shared.length > SHARED_SHOWN),

@@ -3593,7 +3593,6 @@
     "zoomFit": "适应窗口",
     "bandFront": "入口",
     "bandNoCaller": "未找到调用方",
-    "bandFirst": "调用从这里开始",
     "bandServices": "服务",
     "bandServicesAndCode": "服务及其使用的代码",
     "bandOutside": "此工作区之外（在代码中找到）：{n, number}",

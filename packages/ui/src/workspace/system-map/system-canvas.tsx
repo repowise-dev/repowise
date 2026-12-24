@@ -50,8 +50,6 @@ export interface SystemCanvasProps {
   /** The panel fits beside the map. */
   wide: boolean;
   measure: Measure;
-  /** Repositories with files that could not be read. */
-  unread: { has(repo: string): boolean };
   /** The answers of the chosen part. */
   panel: ReactNode;
   search: ReactNode;
@@ -65,7 +63,7 @@ function toggled(set: ReadonlySet<string>, key: string): Set<string> {
 }
 
 /** The drawing for what is chosen, traced and folded open. */
-function useDrawing({ view, selected, filter, tracing, onClear, width, wide, measure, unread, copy }: SystemCanvasProps): { drawing: Drawing; fold: (band: string) => void } {
+function useDrawing({ view, selected, filter, tracing, onClear, width, wide, measure, copy }: SystemCanvasProps): { drawing: Drawing; fold: (band: string) => void } {
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const keep = useMemo(() => new Set([...(selected ? [selected] : []), ...(tracing?.trace.steps.flat() ?? [])]), [selected, tracing?.trace]);
   // An outside system that is chosen needs its box.
@@ -78,7 +76,7 @@ function useDrawing({ view, selected, filter, tracing, onClear, width, wide, mea
   };
   // The panel's room is always left free, so that choosing a part moves no box.
   const room = Math.max(240, width - 2 * STAGE_PAD - 2 - (wide ? PANEL + SCROLL_BAR : 0));
-  const drawing = useMemo(() => drawSystem(view, { filter, room, measure, copy, opened: unfolded, keep, first, unread }), [view, filter, room, measure, copy, unfolded, keep, first, unread]);
+  const drawing = useMemo(() => drawSystem(view, { filter, room, measure, copy, opened: unfolded, keep, first }), [view, filter, room, measure, copy, unfolded, keep, first]);
   return { drawing, fold };
 }
 

@@ -117,6 +117,24 @@ describe("system page", () => {
     expect(screen.getByRole("group", { name: "Map" })).toBeInTheDocument();
   });
 
+  it("opens a repository's first part when the link names a repository that is no part itself", () => {
+    const inShop = (id: string) => ({ ...node(`shop::${id}`), repo: "shop", service_path: id, name: id });
+    mount({ graph: { ...shop, nodes: [...shop.nodes, inShop("api"), inShop("jobs")] } as SystemGraph }, { part: "shop" });
+    expect(screen.getByRole("heading", { name: "api" })).toBeInTheDocument();
+    expect(screen.queryByText("What this link names is not on this map.")).toBeNull();
+  });
+
+  it("keeps what was hidden before a trace when a filter changes during it", () => {
+    mount({ graph: { ...shop, edges: [...shop.edges, edge("alone", "cart", "package")] } as SystemGraph }, { part: "web" });
+    const filter = (name: RegExp) => screen.getByRole("button", { name });
+    fireEvent.click(filter(/^Messages/));
+    fireEvent.click(filter(/^What if this changes/));
+    expect(filter(/^Messages/)).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(filter(/^Packages/));
+    expect(filter(/^Packages/)).toHaveAttribute("aria-pressed", "true");
+    expect(filter(/^Messages/)).toHaveAttribute("aria-pressed", "false");
+  });
+
   it("lists systems with their neighbours when there is too much to draw", () => {
     const graph = makeSyntheticSystemGraph({ services: 140, edges: 400, groups: 20 });
     const changed = mount({ graph });

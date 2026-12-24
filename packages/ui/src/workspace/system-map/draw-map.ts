@@ -136,8 +136,6 @@ export interface DrawOptions {
   keep?: ReadonlySet<string>;
   /** Outside systems to name first in their folded row. */
   first?: ReadonlySet<string>;
-  /** Repositories with files that could not be read. */
-  unread?: { has(repo: string): boolean };
 }
 
 /** Beside the title of a band with a button. */
@@ -196,9 +194,9 @@ function textWidth(band: DrawnBand, room: number, measure: Measure): number {
 }
 
 export function drawSystem(view: SystemView, options: DrawOptions): Drawing {
-  const { filter, room, measure, copy, opened, unread } = options;
+  const { filter, room, measure, copy, opened } = options;
   const outsideOpen = Boolean(opened?.has(OUTSIDE));
-  const content = mapContent(view, filter, copy, outsideOpen, unread);
+  const content = mapContent(view, filter, copy, outsideOpen);
   const phone = room < 520;
   // Two boxes stand side by side on a phone.
   const widest = phone ? Math.max(BOX_MIN.width, Math.floor((room - GAP_X - 24) / 2)) : room;
