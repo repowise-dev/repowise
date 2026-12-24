@@ -144,7 +144,9 @@ SERVICES_FP_KEY = "services_fp"
 # imports gRPC or a generated package, names the queue of a two-argument Spring
 # ``convertAndSend``, and refuses a topic named by a Spring ``#{...}`` expression or a
 # Functions ``%Setting%``. An HTTP route is bound to the function that serves it
-# (:mod:`.route_handlers`), not to the one registering it.
+# (:mod:`.route_handlers`), not to the one registering it. A ``CREATE TABLE`` sqlglot
+# cannot parse (ClickHouse, T-SQL) is named by its header, and the tables EF Core
+# migrations leave are read.
 CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
@@ -832,7 +834,9 @@ async def run_contract_extraction(
         names = ServiceNameMap.from_dict(prior.service_names)
     else:
         names = await asyncio.to_thread(build_service_name_map, repo_paths, workspace_root)
-    matched = link_contracts(all_contracts, contract_config.service_bases, names)
+    matched = link_contracts(
+        all_contracts, contract_config.service_bases, names, services_by_repo
+    )
     links = matched.links
 
     # Merge manual links
@@ -869,7 +873,10 @@ async def run_contract_extraction(
 
 
 def link_contracts(
-    contracts: list[Contract], service_bases: dict[str, str], names: ServiceNameMap
+    contracts: list[Contract],
+    service_bases: dict[str, str],
+    names: ServiceNameMap,
+    services_by_repo: Mapping[str, RepoServices] | None = None,
 ) -> MatchState:
     """Resolve each consumer's target service or third-party host, then match.
 
@@ -880,7 +887,7 @@ def link_contracts(
     from .matching.third_party import mark_third_party_calls
 
     apply_base_paths(contracts, names.base_paths)
-    annotate_consumer_targets(contracts, service_bases, names)
+    annotate_consumer_targets(contracts, service_bases, names, services_by_repo)
     mark_third_party_calls(contracts)
     return run_matching(contracts, names.routes)
 
@@ -1125,6 +1132,7 @@ async def _extract_one_repo(
     """
     from .extractors import merge_openapi_providers
     from .extractors.base import held_source_files, iter_source_files
+    from .extractors.library_calls import resolve_library_calls, with_resolved_calls
     from .unmounted_routes import UNMOUNTED_PROVIDERS_STAT, drop_unmounted_providers
 
     code_surface = extraction.code_surface
@@ -1169,6 +1177,12 @@ async def _extract_one_repo(
         for c in found:
             c.meta.setdefault(EXTRACTION_LAYER_KEY, LAYER_REGEX)
         contracts.extend(found)
+
+    # Python calls whose URL is built away from the call, read through the stored graph.
+    if extraction.contract_config.detect_http and not extraction.routes_only:
+        sources = {path: content for path, _suffix, content in files}
+        resolved = await resolve_library_calls(alias, repo_index, sources)
+        contracts = with_resolved_calls(contracts, resolved)
 
     # Before binding, so a code provider's pre-set symbol id flows into
     # attach_signature_schemas and its parameter list becomes the schema.
