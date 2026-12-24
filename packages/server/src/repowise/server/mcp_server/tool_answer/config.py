@@ -405,8 +405,7 @@ _ANSWER_COVERAGE_FLOOR = 0.5
 #     (weighty unserved words, or an admission naming one), not one stray word.
 # 38: retrieval fuses a name-document leg (each production file's path and
 #     defined names), so cached citations and candidates rank differently.
-# 39: caller and impact questions also read who starts a symbol as a job.
-_ANSWER_SCHEMA_VERSION = 39
+_ANSWER_SCHEMA_VERSION = 38
 
 # Above this a whole-file Read costs more than the answer, so the low-confidence
 # hint names a ranged Read or a skeleton instead.
