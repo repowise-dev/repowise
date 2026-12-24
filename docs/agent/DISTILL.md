@@ -326,7 +326,7 @@ removed. Content outside the markers is never touched.
 | `pytest -q` (11 failures) | **61%**, all 11 `FAILED` lines kept |
 
 One run per command, with tokens estimated as characters divided by four. Output
-that is already small passes through untouched. More commands: [BENCHMARKS.md](../BENCHMARKS.md#command-output-compression).
+that is already small passes through untouched. More commands: [How we measured](../BENCHMARKS_METHODS.md#method-distill).
 
 ---
 

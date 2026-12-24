@@ -17,7 +17,7 @@ repowise serve                    # local dashboard and MCP server
 ```
 
 `--no-prose` makes no model calls. Indexing time and memory by repository size are in
-[BENCHMARKS.md](../BENCHMARKS.md#scale).
+[How we measured](../BENCHMARKS_METHODS.md#method-build).
 
 ## 2. Check what it says about code you know
 

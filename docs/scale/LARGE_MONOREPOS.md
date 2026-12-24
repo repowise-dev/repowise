@@ -15,7 +15,7 @@ It needs no model and no API key. The first index is a one-time cost. After it,
 4-million-line repository with its full history, with PostgreSQL on the same machine.
 The indexer and PostgreSQL together peak under 16 GiB.
 Measured peaks and index sizes for repositories of up to 15 million lines are in
-[BENCHMARKS.md](../BENCHMARKS.md#scale).
+[How we measured](../BENCHMARKS_METHODS.md#method-build).
 
 The rest of this page explains how to prepare the clone, choose a database and keep the
 index current.

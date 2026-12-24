@@ -72,7 +72,8 @@ when every part of it is read-only:
 - `tsc --noEmit`
 
 Test runners, linters, builds, installs and `terraform plan` run project code or
-write files. They are still rewritten, and the agent asks first. A read-only
+write files. They are still rewritten, and the agent asks first. Codex and Cursor
+cannot show that prompt, so there only commands that run without one are rewritten. A read-only
 command asks too when it does any of these:
 
 - names a path outside the repo

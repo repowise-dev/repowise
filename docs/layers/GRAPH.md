@@ -170,7 +170,7 @@ Rust and Python (against jedi, a static analyser) are measured in the same table
 
 Per-language figures, the five-tool table and sample sizes:
 [BENCHMARKS.md: accuracy by language](../BENCHMARKS.md#accuracy-by-language)
-and [call graph against a compiler](../BENCHMARKS.md#call-graph-against-a-compiler-five-tools).
+and [every repository and tool](../BENCHMARKS_METHODS.md#method-graph).
 
 - An empty caller or callee list means none were found, not that none exist.
   Typed languages with explicit declarations resolve best.

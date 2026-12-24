@@ -136,7 +136,7 @@ Kotlin, C# and Rust are graded against a compiler or analyser, and Apex against
 90 hand-graded rows, with recall against a census of literal references.
 
 Tables, intervals and pre-registrations are in
-[BENCHMARKS.md](../BENCHMARKS.md#call-graph-accuracy-by-language) and
+[How we measured](../BENCHMARKS_METHODS.md#method-graph) and
 [repowise-bench/graph](https://github.com/repowise-dev/repowise-bench/tree/master/graph).
 
 ### Resolution edge cases
