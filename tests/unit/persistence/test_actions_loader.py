@@ -514,8 +514,8 @@ async def test_a_test_reaching_through_a_helper_turns_add_tests_into_simplify(as
     assert (core.tests_reaching, core.tests_reaching_via) == (1, "import-graph")
 
     # Once production code imports the middle file it is a hub, not test
-    # support, and the second hop no longer counts. The test named for the file
-    # still does; without one the chain of imports leaves it unknown, never zero.
+    # support, and the second hop no longer counts; the package walk still
+    # does, since the two files share a folder.
     async_session.add(GraphNode(repository_id=rid, node_id="src/app.py", node_type="file"))
     async_session.add(
         GraphEdge(repository_id=rid, source_node_id="src/app.py",
@@ -524,30 +524,7 @@ async def test_a_test_reaching_through_a_helper_turns_add_tests_into_simplify(as
     await async_session.commit()
     clear_test_map_cache()
     facts = await load_repo_facts(async_session, rid)
-    core = facts.files["src/core.py"]
-    assert (core.tests_reaching, core.tests_reaching_via) == (1, "name-match")
-
-    await _rename_test(async_session, rid, "tests/test_core.py", "tests/test_behaviour.py")
-    core = (await load_repo_facts(async_session, rid)).files["src/core.py"]
-    assert (core.tests_reaching, core.tests_reaching_via) == (None, None)
-
-
-async def _rename_test(session, rid: str, old: str, new: str) -> None:
-    from sqlalchemy import update
-
-    from repowise.core.analysis.test_reachability import clear_test_map_cache
-    from repowise.core.persistence.models import GraphEdge, GraphNode
-
-    await session.execute(
-        update(GraphNode).where(GraphNode.repository_id == rid, GraphNode.node_id == old)
-        .values(node_id=new)
-    )
-    await session.execute(
-        update(GraphEdge).where(GraphEdge.repository_id == rid, GraphEdge.source_node_id == old)
-        .values(source_node_id=new)
-    )
-    await session.commit()
-    clear_test_map_cache()
+    assert facts.files["src/core.py"].tests_reaching == 1
 
 
 async def test_a_file_only_replacing_tests_reach_reads_mocked_only(async_session, monkeypatch) -> None:
@@ -562,6 +539,22 @@ async def test_a_file_only_replacing_tests_reach_reads_mocked_only(async_session
     monkeypatch.setattr(loader, "any_tests_reaching", mocked)
     core = (await loader.load_repo_facts(async_session, rid)).files["src/core.py"]
     assert (core.tests_reaching, core.tests_reaching_via) == (0, "mocked-only")
+
+
+async def test_a_file_the_graph_cannot_answer_for_is_unknown_not_zero(
+    async_session, monkeypatch
+) -> None:
+    from repowise.core.analysis.test_reachability import ReachRow
+    from repowise.core.persistence.crud.analysis import actions as loader
+
+    rid = await _seed(async_session)
+
+    async def unsure(_session, _repo_id, paths):
+        return {p: ReachRow("cannot_tell") for p in paths}
+
+    monkeypatch.setattr(loader, "any_tests_reaching", unsure)
+    core = (await loader.load_repo_facts(async_session, rid)).files["src/core.py"]
+    assert (core.tests_reaching, core.tests_reaching_via) == (None, None)
 
 
 async def test_a_failed_test_map_walk_is_unknown_not_zero(async_session, monkeypatch) -> None:

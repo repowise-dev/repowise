@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import func, select
 
 from repowise.core.analysis.risk_semantics import file_risk_scales
-from repowise.core.analysis.test_reachability import direct_importers
+from repowise.core.analysis.test_reachability import cached_test_masks, direct_importers
 from repowise.core.ids import framework_asset_path
 from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 from repowise.core.persistence.batches import chunked
@@ -366,6 +366,9 @@ async def _gather_evidence(
                 _since_date(since, as_of_ts), frozenset(indexed.scalars().all())
             )
 
+        # Read ahead of the cards, which share this session at the same time: a
+        # first read builds and stores the masks every card's test gap needs.
+        await cached_test_masks(session, repo_id)
         results = await asyncio.gather(
             *[
                 _assess_one_target(

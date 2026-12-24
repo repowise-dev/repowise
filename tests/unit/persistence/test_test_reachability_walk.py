@@ -785,7 +785,8 @@ async def test_a_chain_of_imports_alone_never_reads_as_tested(async_session):
     files = {}
     edges = []
     for ext in ("py", "java"):
-        chain = [f"src/{ext}/{n}.{ext}" for n in ("Top", "Mid", "Deep")]
+        # One folder each: files of one package reach each other.
+        chain = [f"src/{ext}/{n.lower()}/{n}.{ext}" for n in ("Top", "Mid", "Deep")]
         files |= dict.fromkeys(chain, False) | {f"src/{ext}/App.{ext}": False}
         test = f"tests/{ext}/test_behaviour.py" if ext == "py" else "tests/java/BehaviourTest.java"
         files[test] = True
@@ -796,12 +797,11 @@ async def test_a_chain_of_imports_alone_never_reads_as_tested(async_session):
     await _seed(async_session, repo.id, nodes=files, edges=edges)
     clear_test_map_cache()
 
-    deep = ["src/py/Deep.py", "src/java/Deep.java"]
+    py, java = deep = ["src/py/deep/Deep.py", "src/java/deep/Deep.java"]
     rows = await any_tests_reaching(async_session, repo.id, deep)
-    assert rows.keys() == {"src/py/Deep.py"}
-    assert rows["src/py/Deep.py"].state == "cannot_tell"
+    assert {p: row.state for p, row in rows.items()} == {py: "cannot_tell"}
     states = {p: row.state for p, row in (await file_tests(async_session, repo.id, deep)).items()}
-    assert states == {"src/py/Deep.py": "cannot_tell", "src/java/Deep.java": "untested"}
+    assert states == {py: "cannot_tell", java: "untested"}
 
 
 _SWAPPED = {

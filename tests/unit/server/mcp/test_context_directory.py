@@ -178,7 +178,7 @@ async def test_files_lists_every_file_with_its_tests(setup_mcp):
     # middleware.py has a graph node and no git row; it is listed all the same.
     assert files["total"] == 3 and files["complete"] is True
     assert "omitted" not in files and "note" not in files
-    assert files["listed_counts"] == {"tested": 1, "untested": 2}
+    assert files["listed_counts"] == {"tested": 1, "cannot_tell": 1, "untested": 1}
     assert files["rows"] == [
         {"path": "src/auth/middleware.py", "has_test": False},
         {

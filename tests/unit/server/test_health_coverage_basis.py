@@ -574,8 +574,8 @@ async def test_an_unreliable_call_edge_does_not_count_as_reaching(
     await _seed_graph(
         session,
         repo["id"],
-        nodes={"tests/test_a.py": True, "src/a.py": False},
-        edges=_calls("tests/test_a.py", "src/a.py", origin="global_unique"),
+        nodes={"tests/test_behaviour.py": True, "src/a.py": False},
+        edges=_calls("tests/test_behaviour.py", "src/a.py", origin="global_unique"),
     )
     await session.commit()
 
@@ -664,7 +664,7 @@ async def test_the_tab_and_the_file_page_agree_on_every_file(client, session, tm
         "src/called.py",
         "src/imported.py",
         "src/behind_helper.py",
-        "src/deep.py",
+        "lib/deep.py",
         "src/titled.py",
         "app/swapped.py",
         "src/lonely.py",
@@ -694,7 +694,7 @@ async def test_the_tab_and_the_file_page_agree_on_every_file(client, session, tm
             ("tests/test_a.py", "src/top.py", "imports"),
             ("src/top.py", "src/mid.py", "imports"),
             ("src/app.py", "src/mid.py", "imports"),
-            ("src/mid.py", "src/deep.py", "imports"),
+            ("src/mid.py", "lib/deep.py", "imports"),
         ],
     )
     await session.commit()
@@ -708,13 +708,13 @@ async def test_the_tab_and_the_file_page_agree_on_every_file(client, session, tm
         "src/called.py": True,
         "src/imported.py": True,
         "src/behind_helper.py": True,
-        "src/deep.py": False,
+        "lib/deep.py": False,
         "src/titled.py": True,
         "app/swapped.py": True,
         "src/lonely.py": False,
     }
     unsure = {f["file_path"] for f in tab["inferred"]["files"] if f.get("cannot_tell")}
-    assert unsure == {p for p, page in pages.items() if page.get("cannot_tell")} == {"src/deep.py"}
+    assert unsure == {p for p, page in pages.items() if page.get("cannot_tell")} == {"lib/deep.py"}
     assert tab["inferred"]["files_reached"] == 5
     assert tab["inferred"]["files_cannot_tell"] == 1
     assert tab["inferred"]["files_not_reached"] == 1
@@ -722,7 +722,7 @@ async def test_the_tab_and_the_file_page_agree_on_every_file(client, session, tm
         "src/called.py": "call-graph",
         "src/imported.py": "import-graph",
         "src/behind_helper.py": "indirect-import",
-        "src/deep.py": None,
+        "lib/deep.py": None,
         "src/titled.py": "name-match",
         "app/swapped.py": "mocked-only",
         "src/lonely.py": None,
