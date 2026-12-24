@@ -596,6 +596,29 @@ class TestTemporal:
         assert _extract(tmp_path, "w.ts", src) == []
 
 
+class TestSpringExpressions:
+    """``#{...}`` is evaluated at startup, so it names no destination in the file."""
+
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            '@KafkaListener(topics = "#{cfg.orders}")',
+            '@RabbitListener(queues = "#{ordersQueue.name}")',
+            '@JmsListener(destination = "#{cfg.orders}")',
+            '@KafkaListener(topics = "orders-#{cfg.env}")',
+        ],
+    )
+    def test_an_expression_is_counted_not_read(self, tmp_path: Path, annotation: str) -> None:
+        (tmp_path / "L.java").write_text(f"{annotation}\nvoid f(String m) {{}}", encoding="utf-8")
+        stats: dict[str, int] = {}
+        assert TopicExtractor().extract(tmp_path, "svc", stats=stats) == []
+        assert stats == {"topic_names_unresolved": 1}
+
+    def test_a_literal_beside_an_expression_is_still_read(self, tmp_path: Path) -> None:
+        src = '@KafkaListener(topics = {"#{cfg.orders}", "refunds"})\nvoid f(String m) {}'
+        assert _one(_extract(tmp_path, "L.java", src), "consumer").contract_id == "topic::refunds"
+
+
 class TestAws:
     def test_sqs_queue_url_names_its_last_segment(self, tmp_path: Path) -> None:
         src = (
@@ -1601,6 +1624,18 @@ class TestAzureServiceBus:
             ("consumer", "topic::refunds", "queue", ContractOrigin.ROUTE_REGISTRATION),
             ("consumer", "topic::orders", "topic", ContractOrigin.ROUTE_REGISTRATION),
         }
+
+    @pytest.mark.parametrize(
+        "args", ['"%OrdersQueue%"', '"%OrdersTopic%", "billing"', '"orders-%Env%"']
+    )
+    def test_a_trigger_naming_an_app_setting_is_counted_not_read(
+        self, tmp_path: Path, args: str
+    ) -> None:
+        src = f'public static void Run([ServiceBusTrigger({args}, Connection = "SB")] string m) {{ }}\n'
+        (tmp_path / "Run.cs").write_text(src, encoding="utf-8")
+        stats: dict[str, int] = {}
+        assert TopicExtractor().extract(tmp_path, "svc", stats=stats) == []
+        assert stats == {"topic_names_unresolved": 1}
 
     def test_a_commented_out_call_is_not_read(self, tmp_path: Path) -> None:
         src = _SB + '// var sender = client.CreateSender("old-orders");\n/* client.CreateProcessor("x"); */\n'
