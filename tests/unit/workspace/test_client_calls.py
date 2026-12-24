@@ -871,6 +871,12 @@ def test_a_base_on_an_unknown_host_keeps_its_own_name(tmp_path: Path) -> None:
         ("$.ajaxSetup({ headers: { type: 'x' } });\n$.ajax({ url: '/orders' });", ["GET::/orders"]),
         ("$.post('/orders', { method: 'DELETE' });", ["POST::/orders"]),
         ("$.ajax({ url: url(), type: 'GET' });", []),
+        ("$.getJSON('orders/open', show);", ["GET::/orders/open"]),
+        ("jQuery.post('orders/open', body);", ["POST::/orders/open"]),
+        ("const url = '/orders';\n$.ajax({ url, type: 'PUT' });", ["PUT::/orders"]),
+        ("const url = '/orders/' + id;\n$.get(url);", ["GET::/orders/{param}"]),
+        ("const API = '/api';\n$.get(API + '/orders');", ["GET::/api/orders"]),
+        ("const url = `/${x}`;\nfunction f(url) { $.ajax({ url, type: 'PUT' }); }", []),
         ("$cache.get('/orders');", []),
     ],
 )

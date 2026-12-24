@@ -31,6 +31,7 @@ from ..strings import (
     js_local_value,
     literal_span,
     match_paren,
+    resolve_string,
     select_argument,
     split_top_level,
     string_constants,
@@ -340,6 +341,7 @@ def jquery_calls(content: str) -> Iterator[ClientCallMatch]:
         if url.startswith("{"):
             options = args[:1]
             url = (_option_value(options, "url") or "").strip()
+        url = _settled_url(content, url, m.start())
         methods: list[str | None] = ["POST" if verb == "post" else "GET"]
         if verb == "ajax":
             methods = _ajax_methods(content, options, m.start(), default)
@@ -351,6 +353,15 @@ def jquery_calls(content: str) -> Iterator[ClientCallMatch]:
                 callee=verb,
                 method="GET" if method is None else method,
             )
+
+
+def _settled_url(content: str, url: str, start: int) -> str:
+    """The *url* expression of the call at *start* as a template, so that the file's constants
+    and the imported ones fill it; ``""`` for a name with no value there, such as a parameter."""
+    if re.fullmatch(r"[\w$]+", url):
+        url = js_local_value(content, url, start) or ""
+    text = resolve_string(url, JS_SYNTAX)
+    return url if text is None else f"`{text}`"
 
 
 def _sets_a_default_verb(content: str) -> bool:
@@ -798,7 +809,7 @@ class JsClientsDialect:
     # wrapper reads, the import a client library or an imported instance needs,
     # or the export an environment module is. Recorded as the dialect's
     # ceiling: this gate is the extension, near enough.
-    requires = ("fetch", "'/", '"/', "`/", "${", ".ajax", "http", "axios", "import", "require", "export")
+    requires = ("fetch", "'/", '"/', "`/", "${", "$.", "jQuery", "http", "axios", "import", "require", "export")
 
     def collect_mounts(self, ctx: ScanContext) -> dict[str, str]:
         return (
