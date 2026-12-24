@@ -81,11 +81,31 @@ async def test_a_caller_the_cap_had_cut_takes_the_room_of_a_test(setup_mcp, sess
 
 
 @pytest.mark.asyncio
+async def test_a_note_never_says_tests_follow_when_none_is_listed(setup_mcp, session, monkeypatch):
+    from repowise.server.mcp_server.tool_context import call_graph
+
+    monkeypatch.setattr(call_graph, "_SYMBOL_NEIGHBOR_LIMIT", 13)
+    examples = [f"examples/ex_{i:02}.py::run" for i in range(13)]
+    reply = await _callers(session, [VIEW, *_tests(12), *examples])
+
+    rows = [c["symbol_id"] for c in reply["callers"]]
+    assert rows == [VIEW, *examples[:12]]
+    assert reply["_callers_note"].startswith(
+        "Showing 13 of 26 callers: those outside tests by confidence, "
+        "12 callers in tests not shown."
+    )
+
+
+@pytest.mark.asyncio
 async def test_callers_of_a_wrapper_follow_only_a_listed_wrapper(setup_mcp, session):
     # Both wrappers forward to the class and share its name in part, one is a test helper.
     helper, factory = "tests/zz_helpers.py::make_store", "app/factory.py::make_store"
     repo = (await session.execute(select(Repository))).scalars().first()
-    for caller, wrapper in (("tests/a.py::uses", helper), ("app/main.py::boot", factory)):
+    for caller, wrapper in (
+        ("tests/a.py::uses", helper),
+        ("tests/b.py::boots", factory),
+        ("app/main.py::boot", factory),
+    ):
         session.add(
             GraphEdge(
                 id=f"tc_{caller}",
@@ -105,6 +125,12 @@ async def test_callers_of_a_wrapper_follow_only_a_listed_wrapper(setup_mcp, sess
         *((t, None) for t in _tests(5)),
         ("app/main.py::boot", factory),
     ]
+    note = reply["_callers_note"]
+    assert note.startswith("Showing 6 of 14 callers: ") and "tests last (13 in all)" in note
+    assert note.endswith(
+        "Rows added after them, through a wrapper (via_wrapper): 1. "
+        "Callers of a wrapper, in tests, not shown: 2."
+    )
 
 
 @pytest.mark.asyncio

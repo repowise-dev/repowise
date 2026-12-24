@@ -138,6 +138,8 @@ class _CallGraphRun:
     #: Calls constructing a Python ``__init__``'s class, served right after
     #: the direct callers: ``Foo(...)`` binds to the class, and runs this.
     construction_rows: list[dict[str, Any]] = field(default_factory=list)
+    #: Test callers served, where the rest are only counted.
+    tests_listed: int = 0
 
     def wants(self, direction: str) -> bool:
         return self.want_callers if direction == "in" else self.want_callees
@@ -486,8 +488,7 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
             "coverage itself may be incomplete."
         )
     if not cut:
-        # Appended only under the cap, so the callers_* counts never include
-        # wrapper hops.
+        # The callers_* counts never include wrapper hops; the note names them.
         hop = await forwarding_wrapper_callers(
             run.session,
             run.repository.id,
@@ -496,13 +497,9 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
             known_nodes=run.node_map,
             exclude_spec=run.exclude_spec,
         )
-        # A wrapper left out of the list (a test helper) takes its callers with it.
-        shown = {r["symbol_id"] for r in visible}
-        hop = [
-            h
-            for h in filter_dicts_by_key(hop, "file", run.exclude_spec)
-            if h["via_wrapper"] in shown
-        ]
+        hop = filter_dicts_by_key(hop, "file", run.exclude_spec)
+        if "callers_in_tests" in result_data:
+            hop = await _wrapper_rows_beside_few_tests(run, hop, visible)
         if hop:
             result_data[key] = visible + hop
     await attach_call_text(run.repo_root, result_data[key], run.node.node_id)
@@ -530,6 +527,26 @@ async def _row_origins(run: _CallGraphRun, rows: list[dict[str, Any]]) -> dict[s
     return {file: stored.get(file) or path_origin(file) for file in files}
 
 
+async def _wrapper_rows_beside_few_tests(
+    run: _CallGraphRun, hop: list[dict[str, Any]], visible: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The *hop* rows outside tests whose wrapper is listed, where the list holds few tests.
+
+    A test helper left out takes its callers with it. The rest are banked.
+    """
+    listed = {r["symbol_id"] for r in visible}
+    origins = await _row_origins(run, hop)
+    kept = [h for h in hop if h["via_wrapper"] in listed and origins[h.get("file") or ""] != "test"]
+    dropped = [h for h in hop if h not in kept]
+    said = [f"Rows added after them, through a wrapper (via_wrapper): {len(kept)}."] if kept else []
+    if dropped:
+        said.append(f"Callers of a wrapper, in tests, not shown: {len(dropped)}.")
+        if run.collector is not None:
+            run.collector.add(f"{run.target} :: callers of a wrapper, in tests", dropped)
+    run.result_data["_callers_note"] = " ".join([run.result_data["_callers_note"], *said])
+    return kept
+
+
 async def _few_tests(
     run: _CallGraphRun, rows: list[dict[str, Any]], emitted: list[dict[str, Any]], limit: int
 ) -> list[dict[str, Any]]:
@@ -552,7 +569,9 @@ async def _few_tests(
         if origins[r.get("file") or ""] != "test"
         and (id(r) in listed or r.get("via") != VIA_INTERFACE)
     ]
-    return (others + tests[:_TEST_ROW_CAP])[:limit]
+    # Callers outside tests fill the list first, even where that leaves no room for a test.
+    run.tests_listed = max(0, min(_TEST_ROW_CAP, limit - len(others)))
+    return others[:limit] + tests[: run.tests_listed]
 
 
 def _with_indirect_callers(
@@ -584,7 +603,11 @@ def _callers_order(run: _CallGraphRun, shown: int, total: int) -> str:
             f"then up to {_INTERFACE_ROW_CAP} reaching it through an interface (via: interface)"
         )
     if in_tests := run.result_data.get("callers_in_tests"):
-        parts.append(f"tests last ({in_tests} in all)")
+        parts.append(
+            f"tests last ({in_tests} in all)"
+            if run.tests_listed
+            else f"{in_tests} callers in tests not shown"
+        )
         if len(parts) == 1:
             return f"{shown} of {total} callers: those outside tests by confidence, {parts[0]}"
     if not parts:
