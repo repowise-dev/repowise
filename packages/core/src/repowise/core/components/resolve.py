@@ -50,7 +50,6 @@ from repowise.core.build_units.names import (
     ROUTE_SEGMENT,
     assign_names,
     folder_names,
-    former_names,
     hashed_name,
     package_slug,
 )
@@ -121,6 +120,7 @@ def derive_from_build_units(
     named = _unit_roots(units, files, repo_name)
     if not _holds_most_code(named, files):
         return []
+    former = _former_names(named)
     comps = [
         Component(
             name=name,
@@ -128,7 +128,7 @@ def derive_from_build_units(
             paths=(),
             source="build-unit",
             root=root or REPO_ROOT,
-            former=former_names(root, named[root]),
+            former=former[root],
         )
         for root, name in _unit_names(named, repo_name, services).items()
     ]
@@ -142,6 +142,26 @@ def derive_from_build_units(
             )
         )
     return comps
+
+
+def _former_names(named: dict[str, str]) -> dict[str, tuple[str, ...]]:
+    """What 0.65 called the component at each root of *named*: by its folder in a
+    workspace, by its package's whole name in a repo alone."""
+    folders = _assign_names([root for root in named if root])
+    wholes = {root: package_slug(package) for root, package in named.items()}
+    first: dict[str, str] = {}
+    for root in sorted(named, key=lambda r: (r.count("/") if r else -1, r)):
+        first.setdefault(wholes[root].lower(), root)
+    return {
+        root: tuple(
+            name
+            for name in dict.fromkeys(
+                (folders.get(root, ""), whole if first[whole.lower()] == root else "")
+            )
+            if name
+        )
+        for root, whole in wholes.items()
+    }
 
 
 def _unit_roots(
@@ -339,10 +359,16 @@ REPO_ROOT = "."
 
 
 def resolve_components(
-    declared: list[Component], derived: list[Component], file_paths: Iterable[str]
+    declared: list[Component],
+    derived: list[Component],
+    file_paths: Iterable[str],
+    meant: Mapping[str, str] = MappingProxyType({}),
 ) -> ResolvedComponents:
-    """Merge *declared* over *derived* and assign every file to at most one component."""
-    merged, remaining = _merge(declared, derived)
+    """Merge *declared* over *derived* and assign every file to at most one component.
+
+    *meant* maps a name that has moved to the derived component it stood for before.
+    """
+    merged, remaining = _merge(declared, derived, meant)
     # A declared twin of a repo-wide derived component (a root build unit,
     # outside-build-units) annotates it without claiming first: it still takes
     # only what no deeper derived component holds.
@@ -371,16 +397,24 @@ def resolve_components(
 
 
 def _merge(
-    declared: list[Component], derived: list[Component]
+    declared: list[Component], derived: list[Component], meant: Mapping[str, str]
 ) -> tuple[list[Component], list[Component]]:
     """``(declared, derived left)``: a declared component replaces its derived
     twin by name and, with no paths, takes the twin's root. An entry with no paths
-    written under a derived component's earlier name still finds it."""
+    written under a derived component's earlier name still finds it, and the
+    component that has that name now goes by its folder."""
     by_name = {c.name.lower(): c for c in derived}
     declared_names = {c.name.lower() for c in declared}
     merged: list[Component] = []
     for comp in declared:
+        before = meant.get(comp.name.lower(), "").lower() if not comp.paths else ""
         twin = by_name.pop(comp.name.lower(), None)
+        if twin and before in by_name and before not in declared_names:
+            taken = {*by_name, *declared_names}
+            other = next((n for n in folder_names(twin.root or "") if n.lower() not in taken), "")
+            other = other or hashed_name(twin.root or "")
+            by_name[other.lower()] = replace(twin, name=other)
+            twin = by_name.pop(before)
         old = formerly(derived, comp.name) if twin is None and not comp.paths else None
         if old and old.name.lower() not in declared_names:
             twin = by_name.pop(old.name.lower(), None)

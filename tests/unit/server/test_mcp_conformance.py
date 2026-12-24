@@ -338,13 +338,11 @@ def test_the_score_an_agent_reads_says_what_it_covers(names, found):
 def test_the_summary_names_the_new_name_of_a_service_a_rule_uses():
     from repowise.server.mcp_server.tool_conformance import conformance_payload
 
-    renamed = [{"where": "Rule src !-> db", "matcher": "src", "suggestion": "'cart'"}]
+    said = "Rule src !-> db: 'src' is now called 'cart' (cart/src)."
+    renamed = [{"where": "Rule src !-> db", "matcher": "src", "message": said}]
     payload = conformance_payload({"rules_evaluated": 1, "renamed_matchers": renamed})
-    assert "'src' is now 'cart'" in payload["summary"]
+    assert said in payload["summary"]
     assert payload["renamed_matchers"] == renamed
-    renamed[0]["still_covered"] = False
-    payload = conformance_payload({"rules_evaluated": 1, "renamed_matchers": renamed})
-    assert "'src' no longer covers 'cart'" in payload["summary"]
 
 
 def test_the_summary_counts_a_name_that_matches_nothing_once():

@@ -760,7 +760,7 @@ A `package_dependency` row appears only when the dependent's imports reach the f
 
 ### `get_conformance`
 
-`violations` (`source`, `target`, `rule_source` / `rule_target`, `edge_kind`), `cycles` (`nodes`, `length`), `violation_count`, `cycle_count`, `total_cycles`, `total_capped` (`total_cycles` is "at least"), `rules_evaluated`, `empty_matchers` (`where`, `matcher`, `suggestion`: rule names that match no service, only when there are any), `renamed_matchers` (same fields: rules that use an earlier name of a service, `suggestion` is the new one, and `still_covered` is false when the rule now covers another service instead). A report that never ran says so, not zero counts.
+`violations` (`source`, `target`, `rule_source` / `rule_target`, `edge_kind`), `cycles` (`nodes`, `length`), `violation_count`, `cycle_count`, `total_cycles`, `total_capped` (`total_cycles` is "at least"), `rules_evaluated`, `empty_matchers` (`where`, `matcher`, `suggestion`: rule names that match no service, only when there are any), `renamed_matchers` (`where`, `matcher`, `suggestion`, `covers`, `message`: rules that use a name a service had before, `suggestion` is its name now. `covers` is `earlier` when the rule keeps to that service, and `current` when another has the name and nothing stored says which one the rule means). A report that never ran says so, not zero counts.
 
 ### `get_dependency_path`
 

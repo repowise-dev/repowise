@@ -676,6 +676,10 @@ rules:
   name, and does not change the exit code. Without an index, or with a catalog
   entry that did not load, the names are not checked and the output says so.
 - A component's earlier name still matches, with a warning that says the new one.
+  When another component has that name now, the rule covers the one that had it in
+  the stored snapshots. With no snapshot it covers the one that has it now, and
+  the warning says that it could be either. A component's folder (`apps/api`) also
+  works as its name, and always means that component.
 - A wrapped gate runs exactly as the command alone. `doc_drift` is scoped to
   the change (`since`) unless set.
 - `require_owner_review` and `require_tests` are reported and exit 0. Only
@@ -1881,9 +1885,9 @@ conformance:
 Rules apply only to structural edges (HTTP, gRPC, socket, event, package, db),
 never to behavioral co-change. A `source` or `target` that matches no service
 gets a warning with the closest name, and does not change the exit code. One
-that uses a service's folder name from 0.65 still applies, with the new name in
-the warning. While
-the last workspace update left a repo unread, no name is called missing and the
+that uses a service's folder name from 0.65 still applies to
+that service, with the new name in the warning
+([more](../scale/WORKSPACES.md#architecture-conformance)). While the last workspace update left a repo unread, no name is called missing and the
 output says which repo.
 
 ## Deprecated / legacy aliases

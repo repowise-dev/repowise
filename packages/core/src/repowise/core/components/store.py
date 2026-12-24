@@ -41,6 +41,8 @@ class RepoComponents:
     catalog: Catalog
     resolved: ResolvedComponents
     test_files: set[str] = field(default_factory=set)
+    #: A name that has moved, lower case, to the component it stood for before.
+    meant: dict[str, str] = field(default_factory=dict)
 
 
 async def load_repo_components(
@@ -81,11 +83,55 @@ async def load_repo_components(
             files
         )
         derived = repo_wide_when_flat(derived, files, repo_name)
+    meant = await _earlier_meanings(session, repository_id, catalog.components, derived)
     return RepoComponents(
         catalog=catalog,
-        resolved=resolve_components(catalog.components, derived, files),
+        resolved=resolve_components(catalog.components, derived, files, meant),
         test_files={r[0] for r in rows if r[1]},
+        meant=meant,
     )
+
+
+#: Snapshot rows read for the earlier meaning of a moved name, newest first.
+#: Ceiling: a name that moved longer ago reads as one nothing is known of.
+_MEANING_ROWS = 500
+
+
+async def _earlier_meanings(
+    session: Any, repository_id: str, declared: list[Component], derived: list[Component]
+) -> dict[str, str]:
+    """The names that belong to another component now, to the one the newest snapshot
+    that says otherwise gave them to."""
+    from repowise.core.events.snapshot import component_definition
+    from repowise.core.persistence.models import ComponentSnapshot, SnapshotRun
+
+    now = {c.name.lower(): c for c in derived}
+    moved = {f.lower() for c in derived for f in c.former if now.get(f.lower(), c) is not c}
+    if not moved:
+        return {}
+    sources = {c.source for c in declared}
+    by_definition: dict[str, str] = {}
+    for comp in derived:
+        # In 0.65 a workspace gave each service's folder as the component's glob.
+        shapes = [([], source) for source in {comp.source, *sources}]
+        for paths, source in [*shapes, ([f"{comp.root}/**"], "service")]:
+            by_definition[component_definition(paths, comp.root, source)] = comp.name
+    rows = await session.execute(
+        select(ComponentSnapshot.component, ComponentSnapshot.facts_json)
+        .join(SnapshotRun, SnapshotRun.id == ComponentSnapshot.run_id)
+        .where(
+            SnapshotRun.repository_id == repository_id,
+            func.lower(ComponentSnapshot.component).in_(sorted(moved)),
+        )
+        .order_by(SnapshotRun.taken_at.desc())
+        .limit(_MEANING_ROWS)
+    )
+    out: dict[str, str] = {}
+    for name, facts in rows:
+        had = by_definition.get(json.loads(facts).get("definition"))
+        if had and had.lower() != name.lower():
+            out.setdefault(name.lower(), had)
+    return out
 
 
 async def _build_unit_components(

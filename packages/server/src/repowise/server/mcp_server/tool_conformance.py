@@ -145,15 +145,7 @@ def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict
         summary += f" Rule names were not checked: {report['matchers_not_checked']}."
     renamed = report.get("renamed_matchers") or []
     if renamed:
-        said = sorted(
-            {
-                f"'{one['matcher']}' is now {one['suggestion']}"
-                if one.get("still_covered", True)
-                else f"'{one['matcher']}' no longer covers {one['suggestion']}"
-                for one in renamed
-            }
-        )
-        summary += f" Rules that still use an earlier service name: {'; '.join(said[:3])}."
+        summary += " " + " ".join(sorted({one["message"] for one in renamed})[:3])
 
     return {
         "rules_evaluated": report.get("rules_evaluated", 0),

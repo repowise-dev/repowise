@@ -17,6 +17,44 @@ _GLOB = re.compile(r"[*?\[]")
 
 
 @dataclass(frozen=True)
+class Renaming:
+    """A name in a rule, and what had it before the names changed."""
+
+    #: What had it: the current name and the folder of each.
+    was: tuple[tuple[str, str], ...]
+    #: What has it now, written so that it can mean nothing else.
+    now: tuple[str, ...] = ()
+    #: The rule covers what had the name. Else it covers what has it now,
+    #: because nothing stored says which one the rule was written for.
+    kept: bool = True
+
+    def sentence(self, where: str, text: str) -> str:
+        names = _listed([f"'{name}'" for name, _ in self.was])
+        was = _listed([f"'{name}'" + (f" ({at})" if at else "") for name, at in self.was])
+        if not self.now:
+            return (
+                f"{where}: '{text}' is now called {was}. "
+                "The rule still covers it. Write the new name."
+            )
+        now = _listed([f"'{one}'" for one in self.now])
+        write = f"Write {names} for the first, or {now} for the other."
+        if self.kept:
+            return (
+                f"{where}: '{text}' meant {was} before the names changed, and the rule still "
+                f"covers that. The name now belongs to {now}. {write}"
+            )
+        return (
+            f"{where}: '{text}' could be either {was}, by the name it had up to 0.65, or {now}, "
+            f"by the name it has now. The rule covers the second. {write}"
+        )
+
+
+def _listed(names: list[str]) -> str:
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+    return ", ".join(names[:3]) + more
+
+
+@dataclass(frozen=True)
 class Matcher(Generic[T]):
     """One matcher as written, with the test it applies."""
 
@@ -25,10 +63,8 @@ class Matcher(Generic[T]):
     covers: Callable[[T], bool]
     #: The names a matcher of this form can take, for a suggestion.
     known: Collection[str] = ()
-    #: The current names of what an earlier release called this.
-    now: str = ""
-    #: Whether it still covers those: not when it now covers something else.
-    still: bool = True
+    #: What it was written for, when that has another name now.
+    renaming: Renaming | None = None
 
 
 @dataclass(frozen=True)
@@ -47,31 +83,21 @@ class EmptyMatcher:
 
 @dataclass(frozen=True)
 class RenamedMatcher:
-    """A matcher written for what is now called *now*."""
-
     where: str
     text: str
-    now: str
-    still: bool = True
+    renaming: Renaming
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "where": self.where,
             "matcher": self.text,
-            "suggestion": self.now,
-            "still_covered": self.still,
+            "suggestion": ", ".join(name for name, _ in self.renaming.was),
+            "covers": "earlier" if self.renaming.kept else "current",
+            "message": self.sentence(),
         }
 
     def sentence(self) -> str:
-        if self.still:
-            return (
-                f"{self.where}: '{self.text}' is now called {self.now}. "
-                "The rule still covers it. Write the new name."
-            )
-        return (
-            f"{self.where}: '{self.text}' no longer covers {self.now}, which it covered by "
-            "folder name before. Add a rule with the new name if it should."
-        )
+        return self.renaming.sentence(self.where, self.text)
 
 
 @dataclass(frozen=True)
@@ -109,7 +135,7 @@ def check_matchers(
     nothing then proves nothing, so none is named.
     """
     matchers = list(matchers)
-    renamed = tuple(RenamedMatcher(m.where, m.text, m.now, m.still) for m in matchers if m.now)
+    renamed = tuple(RenamedMatcher(m.where, m.text, m.renaming) for m in matchers if m.renaming)
     empty = [m for m in matchers if not any(m.covers(item) for item in items)]
     if not empty:
         return MatcherCheck(noun, renamed=renamed)

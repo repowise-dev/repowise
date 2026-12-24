@@ -67,7 +67,9 @@ _log = logging.getLogger("repowise.workspace.system_graph")
 # ---------------------------------------------------------------------------
 
 SYSTEM_GRAPH_FILENAME = "system_graph.json"
-SYSTEM_GRAPH_VERSION = 2
+SYSTEM_GRAPH_VERSION = 3
+#: The first version whose services have their packages' names, not their folders'.
+_PACKAGE_NAMES = 3
 
 #: Maps a contract's ``contract_type`` to the system-graph edge ``kind``. New
 #: contract transports add one line here, never an ``if/elif`` branch downstream.
@@ -172,6 +174,9 @@ class SystemNode:
     #: Id of the :class:`.grouping.ServiceGroup` this service belongs to; None
     #: when ungrouped, which every node is on an estate too small to group.
     group: str | None = None
+    #: Earlier names, oldest first, for the rules written with them. None when no
+    #: earlier graph says, as in a new workspace.
+    former: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -190,6 +195,8 @@ class SystemNode:
         }
         if self.group is not None:
             data["group"] = self.group
+        if self.former is not None:
+            data["former"] = self.former
         return data
 
     @classmethod
@@ -208,6 +215,7 @@ class SystemNode:
             is_isolated=data.get("is_isolated", False),
             provides=data.get("provides", {}),
             group=data.get("group"),
+            former=data.get("former"),
         )
 
 
@@ -651,6 +659,18 @@ def load_system_graph(workspace_root: Path) -> SystemGraph | None:
 # ---------------------------------------------------------------------------
 
 
+def _keep_former_names(graph: SystemGraph, last: SystemGraph) -> None:
+    """Note on each service what *last* called it, for the rules written with that name."""
+    before = {n.id: n for n in last.nodes}
+    for node in graph.nodes:
+        if (was := before.get(node.id)) is None:
+            continue
+        # A graph from before the package names says what each folder was called.
+        if was.former is not None or was.name != node.name or last.version < _PACKAGE_NAMES:
+            names = dict.fromkeys([*(was.former or ()), was.name])
+            node.former = [n for n in names if n != node.name]
+
+
 async def run_system_graph_build(
     ws_config: WorkspaceConfig,
     workspace_root: Path,
@@ -669,7 +689,7 @@ async def run_system_graph_build(
     if services_by_repo is None:
         services_by_repo = await load_services_by_repo(_indexed_repo_paths(ws_config, workspace_root))
     aliases = [r.alias for r in ws_config.repos]
-    last = None if services_by_repo.keys() >= set(aliases) else load_system_graph(workspace_root)
+    last = load_system_graph(workspace_root)
     services_by_repo = services_or_last(
         services_by_repo,
         aliases,
@@ -690,6 +710,8 @@ async def run_system_graph_build(
         repo_tags={entry.alias: entry.tags for entry in ws_config.repos},
     )
 
+    if last:
+        _keep_former_names(graph, last)
     out_path = save_system_graph(graph, workspace_root)
     _log.info(
         "System graph built: %d nodes, %d edges, %d unmatched consumers → %s",

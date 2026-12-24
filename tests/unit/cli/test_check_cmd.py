@@ -299,6 +299,43 @@ def test_a_rule_under_an_earlier_name_still_covers_the_component():
     assert evaluate(policy, evidence)[0].message == "No touched component matches this rule."
 
 
+def _moved(**stored):
+    """`api` was the component in apps/api; the SDK's package has that name now."""
+    api = {"name": "api-service", "root": "apps/api", "former": ["api"], "tags": [], **stored}
+    sdk = {"name": "api", "root": "libs/internal-sdk", "former": ["internal-sdk"], "tags": []}
+    evidence = _evidence(touched=[{**sdk, "files": ["libs/internal-sdk/a.ts"]}])
+    evidence["items"][1]["details"] += [api, sdk]
+    return evidence
+
+
+def _guard(name):
+    return parse_policy(
+        f"rules:\n- name: guard\n  match: {{components: {{names: ['{name}']}}}}\n"
+        "  when: {attribution: unknown}\n  action: fail\n"
+    )
+
+
+def test_a_rule_does_not_move_to_the_component_that_took_its_name():
+    policy, evidence = _guard("api"), _moved(meant_by=["api"])
+    assert evaluate(policy, evidence)[0].message == "No touched component matches this rule."
+    [said] = component_matchers(policy, evidence).lines()
+    assert "'api' meant 'api-service' (apps/api) before" in said
+    assert "or 'libs/internal-sdk' for the other" in said
+
+
+def test_a_name_that_moved_could_be_either_when_no_snapshot_says():
+    policy, evidence = _guard("api"), _moved()
+    assert evaluate(policy, evidence)[0].message != "No touched component matches this rule."
+    [said] = component_matchers(policy, evidence).lines()
+    assert "could be either 'api-service' (apps/api)" in said
+
+
+def test_a_folder_names_one_component():
+    policy, evidence = _guard("libs/internal-sdk"), _moved(meant_by=["api"])
+    assert evaluate(policy, evidence)[0].message != "No touched component matches this rule."
+    assert component_matchers(policy, evidence).lines() == []
+
+
 def test_components_that_were_not_loaded_make_no_name_missing():
     evidence = _evidence(("ledger", []), reason="no index")
     check = component_matchers(parse_policy(NAMED), evidence)

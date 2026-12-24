@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -11,7 +13,8 @@ from sqlalchemy import select
 from repowise.core.components.catalog import Component
 from repowise.core.components.resolve import resolve_components
 from repowise.core.components.store import load_repo_components
-from repowise.core.persistence.models import Repository
+from repowise.core.events.snapshot import component_definition
+from repowise.core.persistence.models import ComponentSnapshot, Repository, SnapshotRun
 from repowise.core.workspace.registry import open_repo_db
 from repowise.core.workspace.repo_index import load_services_by_repo
 
@@ -120,3 +123,52 @@ def test_an_earlier_name_two_components_had_finds_neither_in_any_order(flip: boo
         entries[::-1] if flip else entries, derived, ["cart/a.go", "pay/b.go"]
     )
     assert found.files == {"cart": ["cart/a.go"], "src": [], "pay": ["pay/b.go"]}
+
+
+def test_an_entry_under_a_name_that_moved_stays_on_its_files() -> None:
+    entry = Component(name="api", owner="group:a", source="components.yaml")
+    derived = [
+        Component(name="api-service", source="build-unit", root="apps/api", former=("api",)),
+        Component(name="api", source="build-unit", root="libs/internal-sdk"),
+    ]
+    files = ["apps/api/a.ts", "libs/internal-sdk/b.ts"]
+    found = resolve_components([entry], derived, files, {"api": "api-service"})
+    assert found.files == {"api": files[:1], "internal-sdk": files[1:]}
+
+
+@pytest.mark.parametrize("was", ["service", "build-unit"])
+def test_a_snapshot_says_what_a_moved_name_meant(tmp_path: Path, was: str) -> None:
+    """0.65 stored a workspace's components as services, and a repo's own as build units."""
+    repo = tmp_path / "novu"
+    for folder, module in {"apps/api": "x.io/api-service", "libs/sdk": "x.io/api"}.items():
+        (repo / folder).mkdir(parents=True)
+        (repo / folder / "go.mod").write_text(f"module {module}\n")
+        (repo / folder / "main.go").write_text("package main\n")
+    (repo / ".git").mkdir()
+    asyncio.run(store_units(repo))
+    paths = ["apps/api/**"] if was == "service" else []
+
+    async def meant(rows: list[tuple[str, str]]) -> dict[str, str]:
+        engine, sessions = await open_repo_db(repo)
+        try:
+            async with sessions() as session:
+                repo_id = await session.scalar(select(Repository.id))
+                for day, (name, definition) in enumerate(rows, start=1):
+                    run = SnapshotRun(
+                        repository_id=repo_id, taken_at=datetime(2026, 12, day, tzinfo=UTC), stamp="s"
+                    )
+                    session.add(run)
+                    await session.flush()
+                    facts = json.dumps({"definition": definition})
+                    session.add(ComponentSnapshot(run_id=run.id, component=name, facts_json=facts))
+                await session.flush()
+                return (await load_repo_components(session, repo_id, repo)).meant
+        finally:
+            await engine.dispose()
+
+    now = component_definition([], "libs/sdk", "build-unit")
+    assert asyncio.run(meant([])) == {}
+    assert asyncio.run(meant([("api", now)])) == {}
+    before = component_definition(paths, "apps/api", was)
+    # The run after the upgrade gives the name to the SDK. The one before still counts.
+    assert asyncio.run(meant([("api", before), ("api", now)])) == {"api": "api-service"}

@@ -55,15 +55,11 @@ def _candidates(path: str, package: str) -> list[str]:
     return [n for n in (own or package_slug(leaf), *folders) if n]
 
 
-def former_names(root: str, package: str) -> tuple[str, ...]:
-    """What earlier releases called the component at *root*: by its folder, or by its
-    package's name, whole or (in a workspace) the last part."""
-    names = [
-        *(folder_names(root) if root else ()),
-        package_slug(package),
-        package_slug(short_package_name(package)),
-    ]
-    return tuple(dict.fromkeys(n for n in names if n))
+def folder_beside(name: str, folder: str | None) -> str:
+    """The folder to show beside *name*, or ``""`` when the name already says it."""
+    if not folder or folder.rsplit("/", 1)[-1].lower() == name.lower():
+        return ""
+    return folder
 
 
 def short_package_name(package: str) -> str:
@@ -125,9 +121,9 @@ __all__ = [
     "CODEBASE_SEGMENTS",
     "ROUTE_SEGMENT",
     "assign_names",
+    "folder_beside",
     "folder_names",
     "folder_slug",
-    "former_names",
     "hashed_name",
     "package_slug",
     "short_package_name",

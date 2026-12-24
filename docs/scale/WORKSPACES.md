@@ -225,6 +225,7 @@ repowise folds contracts, package dependencies and co-changes into one **system 
 **A service has one name.** It is the last part of its package's name, so `src/cartservice/src` with the package `cartservice` is `cartservice`, and `github.com/acme/shop/checkout` is `checkout`. The maps, the run view, reports, components and rules all use it.
 
 - With no package name, it is the folder, or the folder above when its own is only `src` or `source`.
+- Where the name does not say the folder, the map and the reports show the folder beside it.
 - When two services in one repo want the same name, the one nearest the root keeps it and the other adds its parent folder (`api-legacy`).
 - A service that is a whole repo has the repo's name.
 - The id stays `repo::path`, so renaming a package breaks no link.
@@ -456,7 +457,9 @@ conformance:
 
 `allow: false` (the default) makes a **deny** rule, so a matching dependency is a violation. `allow: true` is an **exception** that permits an otherwise denied edge. Only structural edges (HTTP, gRPC, event, package, db) are checked, never co-change.
 
-Up to 0.65 a service was named by its folder. A rule that uses the folder name and covers nothing by a current name still covers that folder, and `workspace check` prints the new name to write. A rule that now covers another service keeps to that one, and the check names the service it no longer covers.
+Up to 0.65 a service was named by its folder. A rule written with that name still works, and `workspace check` prints the name to write now.
+
+A name can also move. When the package in `apps/api` is `api-service` and an SDK's package is `api`, a rule for `api` no longer says which one it means. The first update after the upgrade notes what every service was called, so the rule keeps covering `apps/api`. In a workspace with no earlier graph the rule covers the service that has the name now, and the warning says that it could be either. To end the warning, write the new name, or the id (`shop::libs/internal-sdk`) for the other service.
 
 A rule that names a repo covers each of its services, so it also applies to links between two services of that repo.
 

@@ -41,7 +41,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
-from repowise.core.empty_matchers import Matcher, MatcherCheck, check_matchers
+from repowise.core.empty_matchers import Matcher, MatcherCheck, Renaming, check_matchers
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
     WORKSPACE_DATA_DIR,
@@ -303,43 +303,53 @@ def _compile(
 ) -> _CompiledRule:
     return _CompiledRule(
         rule=rule,
-        source_pred=_covering(rule.source, nodes, tags_by_repo).covers,
-        target_pred=_covering(rule.target, nodes, tags_by_repo).covers,
+        source_pred=_covering(rule.source, nodes, tags_by_repo)[0],
+        target_pred=_covering(rule.target, nodes, tags_by_repo)[0],
     )
-
-
-@dataclass
-class _Covering:
-    """What a matcher covers, and the services it was written for by an earlier name."""
-
-    covers: MatcherPredicate
-    renamed: tuple[SystemNode, ...] = ()
-    #: Whether it still covers the renamed ones.
-    still: bool = True
 
 
 def _covering(
     raw: str, nodes: Collection[SystemNode], tags_by_repo: dict[str, list[str]]
-) -> _Covering:
-    """What *raw* covers among *nodes*.
+) -> tuple[MatcherPredicate, Renaming | None]:
+    """What *raw* covers among *nodes*, and what it was written for when names have changed.
 
-    Services were named by their folder up to 0.65. A matcher that covers nothing
-    by a current name still covers the folders it was written for. One that covers
-    something keeps to that, and the folders it lost are only named.
+    A name that has moved to another service keeps its earlier meaning when a
+    stored graph recorded it (:attr:`SystemNode.former`). With no record the
+    service that has the name now is covered, or, when none has it, the folder.
     """
     covers = compile_matcher(raw)
     pattern = raw.strip()
-    renamed = tuple(
-        n
-        for n in nodes
-        if n.service_path
-        and fnmatchcase(posixpath.basename(n.service_path), pattern)
-        and not covers(n, tags_by_repo)
+
+    def had_it(node: SystemNode) -> bool:
+        return any(fnmatchcase(name, pattern) for name in _earlier_names(node))
+
+    now = [n for n in nodes if covers(n, tags_by_repo)]
+    was = [n for n in nodes if n.service_path and not covers(n, tags_by_repo) and had_it(n)]
+    if not was:
+        return covers, None
+    kept = not now or any(n.former for n in was)
+    renaming = Renaming(
+        tuple((n.name, n.service_path or "") for n in was), tuple(n.id for n in now), kept
     )
-    if not renamed or any(covers(node, tags_by_repo) for node in nodes):
-        return _Covering(covers, renamed, still=False)
-    ids = {n.id for n in renamed}
-    return _Covering(lambda node, _tags: node.id in ids, renamed)
+    if not kept:
+        return covers, renaming
+    # Of those covered now, the ones that only took the name are not meant.
+    ids = {n.id for n in was}
+    ids |= {n.id for n in now if _covers_place(n, pattern) or had_it(n)}
+    return (lambda node, _tags: node.id in ids), renaming
+
+
+def _covers_place(node: SystemNode, pattern: str) -> bool:
+    return fnmatchcase(node.id, pattern) or fnmatchcase(node.repo, pattern)
+
+
+def _earlier_names(node: SystemNode) -> tuple[str, ...]:
+    """What *node* was called before; its folder (the name up to 0.65) when that is not known."""
+    if not node.service_path:
+        return (node.name,)
+    if node.former is None:
+        return (posixpath.basename(node.service_path),)
+    return tuple(node.former) or (node.name,)
 
 
 def _known_nodes(graph: SystemGraph, tags_by_repo: dict[str, list[str]]) -> list[SystemNode]:
@@ -416,14 +426,13 @@ def rule_matchers(
 
     def matcher(rule: ConformanceRule, side: str) -> Matcher[SystemNode]:
         text = getattr(rule, side).strip()
-        found = _covering(getattr(rule, side), nodes, tags_by_repo)
+        covers, renaming = _covering(getattr(rule, side), nodes, tags_by_repo)
         return Matcher(
             f"Rule {rule.source} {'->' if rule.allow else '!->'} {rule.target}",
             text,
-            lambda node: found.covers(node, tags_by_repo),
+            lambda node: covers(node, tags_by_repo),
             tags if text.startswith("tag:") else names,
-            ", ".join(sorted({f"'{n.name}'" for n in found.renamed})),
-            found.still,
+            renaming,
         )
 
     matchers = [matcher(rule, side) for rule in rules for side in ("source", "target")]

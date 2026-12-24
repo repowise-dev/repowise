@@ -41,7 +41,7 @@ from typing import Any
 
 import yaml
 
-from repowise.core.empty_matchers import Matcher, MatcherCheck, check_matchers
+from repowise.core.empty_matchers import Matcher, MatcherCheck, Renaming, check_matchers
 
 POLICIES_FILE = ".repowise/policies.yaml"
 MAX_POLICY_BYTES = 256_000
@@ -373,24 +373,41 @@ def evaluate(
 
 
 def _with_current_names(rule: Rule, known: list[Mapping[str, Any]]) -> Rule:
-    """*rule* with each earlier name of a component replaced by its current one."""
+    """*rule* with each name replaced by the current name of what it stands for."""
 
     def current(selector: Selector | None) -> Selector | None:
         if selector is None:
             return None
-        names = (_renamed(name, known) or name for name in selector.names)
-        return replace(selector, names=tuple(n.lower() for n in names))
+        return replace(selector, names=tuple(_stands_for(n, known)[0] for n in selector.names))
 
     return replace(rule, match=current(rule.match), exclude=current(rule.exclude))
 
 
-def _renamed(name: str, known: list[Mapping[str, Any]]) -> str:
-    """What the one component that an earlier release called *name* is called now, else ``""``."""
+def _stands_for(name: str, known: list[Mapping[str, Any]]) -> tuple[str, Renaming | None]:
+    """The component *name* covers, in lower case, and what it was written for when that has moved.
+
+    A name a derived component took from another keeps its earlier meaning when a
+    stored snapshot recorded it. A component's folder always means that component.
+    """
     named = [r for r in known if r.get("name")]
-    if any(str(r["name"]).lower() == name for r in named):
-        return ""
-    had = [str(r["name"]) for r in named if name in {str(f).lower() for f in r.get("former") or ()}]
-    return had[0] if len(had) == 1 else ""
+    holder = next((r for r in named if str(r["name"]).lower() == name), None)
+    others = [r for r in named if r is not holder]
+
+    def had(key: str) -> list[Mapping[str, Any]]:
+        return [r for r in others if name in {str(v).lower() for v in r.get(key) or ()}]
+
+    if holder and holder.get("declared"):
+        return name, None
+    if not holder and (at := [r for r in named if str(r.get("root", "")).lower() == name]):
+        return str(at[0]["name"]).lower(), None
+    recorded = had("meant_by")
+    was = recorded or had("former")
+    if len(was) != 1:
+        return name, None
+    kept = not holder or bool(recorded)
+    now = (str(holder.get("root") or holder["name"]),) if holder else ()
+    renaming = Renaming(((str(was[0]["name"]), str(was[0].get("root") or "")),), now, kept)
+    return (str(was[0]["name"]).lower() if kept else name), renaming
 
 
 def component_matchers(policy: Policy, evidence: Mapping[str, Any] | None) -> MatcherCheck:
@@ -421,19 +438,19 @@ def _selector_matchers(
         "tags": {str(t) for r in rows for t in r.get("tags") or ()},
         "criticality": {str(r["criticality"]) for r in rows if r.get("criticality")},
     }
-    current = {name: _renamed(name, rows) for name in selector.names}
+    stands_for = {name: _stands_for(name, rows) for name in selector.names}
     out = [
         Matcher(
             f"{where}.{key}",
             value,
-            Selector(**{key: ((key == "names" and current[value].lower()) or value,)}).matches,
+            Selector(**{key: (stands_for[value][0] if key == "names" else value,)}).matches,
             known[key],
-            f"'{current[value]}'" if key == "names" and current[value] else "",
+            stands_for[value][1] if key == "names" else None,
         )
         for key in _SELECTOR_KEYS
         for value in getattr(selector, key)
     ]
-    selector = replace(selector, names=tuple((current[n] or n).lower() for n in selector.names))
+    selector = replace(selector, names=tuple(stands_for[n][0] for n in selector.names))
     used = [key for key in _SELECTOR_KEYS if getattr(selector, key)]
     each_covers = all(
         any(Selector(**{key: getattr(selector, key)}).matches(r) for r in rows) for key in used

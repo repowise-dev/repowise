@@ -64,65 +64,9 @@ function roleOf(edge: SystemEdge): LinkRole | null {
   return edge.kind === "event" ? "messages" : "calls";
 }
 
-/** The name in running text and lists: "repo / name" where the bare name would not say which. */
-  label: string;
-  kind: SystemNode["kind"];
-  repo: string;
-  path: string | null;
-  /** What it provides, by contract type; empty when the graph does not say. */
-  provides: Record<string, number>;
-  /** Id of the system it belongs to; its own id when it is in no group. */
-  system: string;
-}
-
-export type LinkRole = "calls" | "messages" | "data";
-
-export interface SystemLink {
-  id: string;
-  user: string;
-  provider: string;
-  role: LinkRole;
-  /** The stored edges it folds: one per kind. */
-  edges: SystemEdge[];
-}
-
-export interface SystemGroup {
-  id: string;
-  label: string;
-  parts: string[];
-  /** Other systems with a link into this one, and the ones it links to. */
-  usedBy: Set<string>;
-  uses: Set<string>;
-}
-
-export interface SystemView {
-  parts: SystemPart[];
-  byId: ReadonlyMap<string, SystemPart>;
-  links: SystemLink[];
-  /** Package imports: a build dependency, listed in words and never drawn. */
-  imports: { user: string; provider: string }[];
-  systems: SystemGroup[];
-  systemById: ReadonlyMap<string, SystemGroup>;
-  repos: number;
-}
-
-function roleOf(edge: SystemEdge): LinkRole | null {
-  const family = edgeFamilyOf(edge);
-  if (family === "data") return "data";
-  if (family !== "runtime") return null;
-  return edge.kind === "event" ? "messages" : "calls";
-}
-
-/** Folders that say where code is kept, not what it is. */
-const PLAIN_FOLDERS = new Set(["src", "source", "app", "lib", "main", "server", "service", "code"]);
-
-/**
- * A part's name on its box: "cartservice/src" where the folder alone would say
- * nothing. Only what is shown: dependency rules match the stored name.
- */
-function shownName(n: SystemNode): string {
-  if (!n.service_path || !PLAIN_FOLDERS.has(n.name.toLowerCase())) return n.name;
-  return n.service_path.split("/").slice(-2).join("/");
+/** The folder to show beside a name that does not say where the part is: "api-service" in `apps/api`. */
+export function folderBeside({ name, path }: Pick<SystemPart, "name" | "path">): string | null {
+  return path && path.split("/").pop()!.toLowerCase() !== name.toLowerCase() ? path : null;
 }
 
 /** The name in running text: with the repository when there are several, and the whole path when that is still taken. */
