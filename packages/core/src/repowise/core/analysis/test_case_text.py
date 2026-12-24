@@ -44,28 +44,29 @@ _PYTHON = re.compile(
     re.M,
 )
 # A title tells a case from a helper's own ``test(value)``; ``it`` needs none.
-# ESLint's ``RuleTester`` declares the cases itself.
+# ESLint's ``ruleTester.run('name', ...)`` declares the cases itself.
 _JS = re.compile(
-    rf"{_START}(?:QUnit\.|Deno\.)?(?P<case>{_JS_NAMES})(?:\.\w+)*[ \t]*(?:\(\s{{0,80}}['\"`]|\.each\b|`)"
+    rf"{_START}(?:QUnit\.|Deno\.)?(?P<case>{_JS_NAMES})(?:\.\w+)*[ \t]*(?:\(\s{{0,80}}['\"`]|\.each[ \t]*[(<`]|`)"
     rf"|{_START}(?P<bare>it)[ \t]*\([ \t]*[\w.$]+[ \t]*,"
-    r"|\bnew[ \t]+(?:\w+\.)?(?P<rules>RuleTester)\(",
+    r"|\b(?P<rules>\w{0,40}[rR]uleTester)(?:\([^)\n]{0,200}\))?\.run\(\s{0,80}['\"`]",
     re.M,
 )
 # Not on an ``@interface``: that declares an annotation, not a case.
 _JVM = re.compile(
-    rf"{_START}(?:@\w+(?:\([^)\n]*\))?[ \t]+)*@(?P<case>(?i:{_JVM_NAMES}))\b"
+    rf"{_START}(?:@\w{{1,80}}(?:\([^)\n]{{0,200}}\))?[ \t]+){{0,8}}@(?:\w{{1,40}}\.){{0,6}}(?P<case>(?i:{_JVM_NAMES}))\b"
     r"(?![^;{]{0,200}@interface\b)",
     re.M,
 )
-_CPP = re.compile(rf"{_START}(?P<case>{_CPP_NAMES})[ \t]*\(", re.M)
+_CPP = re.compile(rf"{_START}(?P<case>{_CPP_NAMES})\s{{0,40}}\(", re.M)
 # ``[SkippableFact]`` and its kind subclass xunit's attributes and keep the word.
 _DOTNET = re.compile(
     rf"{_START}\[<?(?:[^\]\n]{{0,200}},)?[ \t]*(?:\w+\.)*"
-    r"(?P<case>\w*Fact|\w*Theory|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod)\b",
+    r"(?P<case>\w*Fact|\w*Theory|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod)(?:Attribute)?\b",
     re.M,
 )
 _RUST = re.compile(
-    rf"{_START}#[ \t]*\[[ \t]*(?:\w+::)*(?P<case>\w*_test|test|rstest|test_case)\b", re.M
+    rf"(?:{_START}|\][ \t]*)#[ \t]*\[[ \t]*(?:\w+::)*(?P<case>\w*_test|test|rstest|test_case)\b",
+    re.M,
 )
 
 _CASES: dict[str, re.Pattern[str]] = {

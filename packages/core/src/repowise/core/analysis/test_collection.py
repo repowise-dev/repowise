@@ -507,6 +507,7 @@ async def collect(
     from ..persistence.crud import get_test_coverage_summary
     from ..persistence.crud.analysis.coverage_map import map_is_truncated
     from ..persistence.crud.analysis.health.metrics import health_file_paths
+    from ..test_paths import is_test_related_path
     from .function_hunks import function_scoped_lines
 
     out = empty_result(len(change.files) + len(change.deleted))
@@ -548,7 +549,17 @@ async def collect(
     )
     modules = (
         await _module_scoped(
-            session, repo_id, repo_path, change, lines, functions, repo_keys, read_source, is_test
+            session,
+            repo_id,
+            repo_path,
+            change,
+            lines,
+            functions,
+            repo_keys,
+            read_source,
+            is_test,
+            # By name alone: a test only its text shows may be another's helper too.
+            is_support=lambda p: is_test_related_path(p) and not is_runnable_test(p, roots),
         )
         if usable
         else {}
@@ -590,15 +601,26 @@ async def collect(
 
 def _pick_changed_tests(change, known_tests: Collection[str], out: dict) -> None:
     """Each changed test is its own pick, one the index has not seen included."""
-    for path in change.files:
-        row = {"source_file": path, "test_file": path, "via": "changed-test"}
-        if path in known_tests and row not in out["inferred"]:
-            out["inferred"].append(row)
-            out["unknown"] = [p for p in out["unknown"] if p != path]
+    mine = [p for p in change.files if p in known_tests]
+    picked = {r["source_file"] for r in out["inferred"] if r["test_file"] == r["source_file"]}
+    out["inferred"] += [
+        {"source_file": p, "test_file": p, "via": "changed-test"} for p in mine if p not in picked
+    ]
+    out["unknown"] = [p for p in out["unknown"] if p not in set(mine)]
 
 
 async def _module_scoped(
-    session, repo_id, repo_path, change, lines, functions, repo_keys, read_source, is_test
+    session,
+    repo_id,
+    repo_path,
+    change,
+    lines,
+    functions,
+    repo_keys,
+    read_source,
+    is_test,
+    *,
+    is_support,
 ) -> dict[str, frozenset[str]]:
     """The changed Python files with module-level changes the per-test map can answer
     (:func:`~.module_hunks.module_scoped_tests`), with the test files each needs."""
@@ -619,6 +641,7 @@ async def _module_scoped(
         repo_keys=repo_keys,
         read_source=read_source,
         is_test=is_test,
+        is_support=is_support,
     )
 
 

@@ -10,6 +10,11 @@ from repowise.core.analysis.test_selection import TestSelectionConfig
 from repowise.core.pytest_roots import read_pytest_roots
 
 _CASES = {
+    "tests/lib/rules/inline.js": "new RuleTester({ env: 1 }).run('inline', rule, {})\n",
+    "src/Shop.Tests/Spelled.cs": "class Spelled { [FactAttribute] void A() {} }\n",
+    "src/test/java/shop/Spelled.java": "class Spelled {\n  @org.junit.Test public void a() {}\n}\n",
+    "tests/split.cpp": "TEST\n(Cart, Adds) {}\n",
+    "tests/gated.rs": "#[cfg(test)] #[test] fn works() {}\n",
     "test/app.js": "describe('app', () => {\n  it('listens', () => {})\n})\n",
     "test/inline.js": "describe('app', () => { it.only(`listens`, run) })\n",
     "__tests__/base.ts": "test.each([1, 2])('adds %d', (n) => {})\n",
@@ -31,6 +36,8 @@ _CASES = {
     "app/tests/cart_tests.py": "class CartTests(TestCase):\n    def test_adds(self): pass\n",
 }
 _HELPERS = {
+    "test/rules.js": "const ruleTester = new RuleTester()\nmodule.exports = ruleTester\n",
+    "test/each.js": "module.exports = {}\ntest.each = factory\n",
     "test/data.js": "module.exports = { test: (v) => /x/.test(v) }\n",
     "test/matcher.js": "class Matcher {\n  test(value) {\n    return value\n  }\n}\n",
     "test/notes.js": "// it('used to listen', () => {})\nmodule.exports = 1\n",
@@ -75,6 +82,23 @@ def test_the_text_is_not_asked(path: str) -> None:
     assert not content_decides(path)
 
 
+@pytest.mark.timeout(20)
+@pytest.mark.parametrize(
+    "text",
+    [
+        ("src/test/java/A.java", "@a() " * 40_000),
+        ("src/test/java/A.java", ";@a(" * 40_000),
+        ("tests/a.py", "class TestA: pass\n" * 20_000),
+        ("test/a.js", "ruleTester" * 20_000),
+        ("src/Shop.Tests/A.cs", ";[a.a.a," * 20_000),
+        ("tests/a.rs", "]#[a::" * 20_000),
+    ],
+    ids=lambda t: f"{t[0]}:{t[1][:6]}",
+)
+def test_a_hostile_file_is_read_in_linear_time(text: tuple[str, str]) -> None:
+    assert not holds_test_case(*text)
+
+
 def test_pytest_config_has_the_last_word_on_a_python_file() -> None:
     default = read_pytest_roots([("pytest.ini", "[pytest]\naddopts = -q\n")])
     assert not content_decides("tests/cart_tests.py", default)
@@ -101,8 +125,10 @@ def _change(*files: str):
 
 
 def _select(checkout: Checkout, change, inferred: dict[str, list[str]]):
-    from types import SimpleNamespace
+    return _decide(checkout, change, _result(checkout, change, inferred))
 
+
+def _result(checkout: Checkout, change, inferred: dict[str, list[str]]) -> dict:
     result = empty_result(len(change.files))
     result.update(no_index=False, graph_error=None, index_problem=None, index_gap=[])
     result["placed_tests"] = set(checkout.tracked)
@@ -111,6 +137,12 @@ def _select(checkout: Checkout, change, inferred: dict[str, list[str]]):
         for source, tests in inferred.items()
         for t in tests
     ]
+    return result
+
+
+def _decide(checkout: Checkout, change, result: dict):
+    from types import SimpleNamespace
+
     plan = SimpleNamespace(namers={}, scopes={}, project_dirs=frozenset())
     return select(change, result, TestSelectionConfig(), checkout, plan)
 
@@ -121,6 +153,34 @@ def test_the_selection_runs_a_test_only_its_text_shows() -> None:
     assert checkout.tests == (sorted([*_CASES, "tests/test_a.py"]), [])
     selection = _select(checkout, _change("src/app.js"), {"src/app.js": ["test/app.js"]})
     assert selection.test_files == ("test/app.js",)
+    # A subset would call the rest safe to skip, which the helper rule forbids.
+    assert selection.run_all
+
+
+def test_a_suite_only_its_text_shows_still_runs_everything() -> None:
+    """Every known test is selected, and texts are read on a best effort: not proof."""
+    checkout = _checkout({"src/app.js": "x", "test/app.js": _CASES["test/app.js"]})
+    selection = _select(checkout, _change("src/app.js"), {"src/app.js": ["test/app.js"]})
+    assert selection.run_all
+    assert selection.test_files == ("test/app.js",)
+
+
+def test_a_changed_test_runs_though_the_map_measured_it_before() -> None:
+    """A new case in it has no row yet, so the map cannot rule the file out."""
+    checkout = _checkout({"tests/cart_tests.py": "def test_a(): pass\n", "tests/test_b.py": ""})
+    change = _change("tests/cart_tests.py")
+    result = _result(checkout, change, {"tests/cart_tests.py": list(checkout.tracked)})
+    result["measured_test_files"] = ["tests/cart_tests.py", "tests/test_b.py"]
+    result["module_covered"] = {"tests/cart_tests.py": ["tests/test_b.py"]}
+    assert set(_decide(checkout, change, result).test_files) == set(checkout.tracked)
+
+
+def test_an_always_run_test_stays_when_the_first_test_is_found_by_text() -> None:
+    checkout = _checkout({"src/app.js": "x", "test/app.js": _CASES["test/app.js"]})
+    change = _change("src/app.js")
+    result = _result(checkout, change, {"src/app.js": ["test/app.js"]})
+    result["always_run_tests"] = {"generic/walk.test": "it lists the source tree"}
+    assert "generic/walk.test" in _decide(checkout, change, result).test_files
 
 
 @pytest.mark.parametrize("shared", ["test/app.js", "test/data.js"])

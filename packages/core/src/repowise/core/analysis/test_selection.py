@@ -893,9 +893,12 @@ def _function_notes(
 def _always_running(inp: SelectionInput) -> dict[str, str]:
     """``{test file: why it runs with every subset}``; a detected reason wins.
 
-    A detected test the checkout no longer has is left out, like any test.
+    A detected test the checkout no longer has is left out, like any test. With
+    no test known by its name, there is no list to judge that by.
     """
     known = set(inp.known_tests)
+    if not any(is_runnable_test(t, is_test=True) for t in known):
+        known = set()
     out = {t: f"{_EVERY_SUBSET}{_UNPLACED_REASON}" for t in inp.unplaced_tests}
     for test, reason in sorted(inp.always_run_tests.items()):
         if not known or test in known:
@@ -1057,9 +1060,9 @@ def _scoped_tests(
             found, why = routes[route]
             mine += found
             reasons.update(dict.fromkeys(f"{path} changed; {r}" for r in why))
-            if route in scope.namers and not (found or why):
+            if route in scope.namers and not (ev.vouched(found) or why):
                 reasons[f"{path} is named by {route}, and no test is known to reach it."] = None
-        if not mine and len(reasons) == before:
+        if not ev.vouched(mine) and len(reasons) == before:
             reasons[f"{path} changed: {scope.why}, and no such test is known."] = None
         tests += mine
         files = {f for _, f in mine if f}
@@ -1544,6 +1547,16 @@ class _Evidence:
         """Whether *path* is a test by its name (a ``.test`` file by being known)."""
         return is_runnable_test(path, is_test=True if path in self.known else None)
 
+    @functools.cached_property
+    def shows_by_name(self) -> bool:
+        """Whether some known test is one by its name."""
+        return any(map(self.named, self.known))
+
+    def vouched(self, tests: Iterable[_TestRef]) -> bool:
+        """Whether *tests* hold one its name shows. Texts are read on a best effort,
+        so tests only their text shows may not be all there are."""
+        return any(f is None or self.named(f) for _, f in tests)
+
     def present(self, tests: list[_TestRef]) -> list[_TestRef]:
         """*tests* the checkout still has; a test this change deletes is gone."""
         return [(t, f) for t, f in tests if f not in self.missing and f not in self.deleted]
@@ -1609,7 +1622,8 @@ def _file_tests(
     # A deleted test needs no run of its own; the tests importing it do.
     if path in ev.deleted and is_runnable_test(path):
         basis = "deleted-test"
-    if not (route_only or tests or helpers or basis in _SELF_SUFFICIENT):
+    shown = ev.present(covered) or ev.vouched(tests)
+    if not (route_only or shown or helpers or basis in _SELF_SUFFICIENT):
         reasons.append(_no_test_reason(path, basis, ev))
     return tests, basis, reasons
 
@@ -1631,14 +1645,15 @@ def _function_scoped(
 
     For a file answered by its changed functions, those not covering them: they
     only import them. For a module-level change, those that ran no code reading
-    a changed name and import none. One the map never ran stays."""
+    a changed name and import none. One the map never ran stays, and so does a
+    changed test itself, whose new cases the map has not seen."""
     if path in ev.functions:
         mine = {f for _, f in covered}
     elif path in ev.modules:
         mine = set(ev.modules[path])
     else:
         return tests
-    return [(t, f) for t, f in tests if f in mine or f not in ev.measured]
+    return [(t, f) for t, f in tests if f in mine or f == path or f not in ev.measured]
 
 
 def _scope_files(path: str, found: list[_TestRef], basis: str) -> tuple[set[str], str]:
@@ -1790,7 +1805,7 @@ def _helper_route_reasons(
 def _all_tests_selected(tests: list[_TestRef], ev: _Evidence) -> bool:
     """Whether *tests*, with the tests every selection runs, hold every known test."""
     selected = {f for _, f in tests if f} | ev.every_subset
-    return bool(ev.known_tests) and set(ev.known_tests) <= selected
+    return ev.shows_by_name and ev.known <= selected
 
 
 def _unfiled_reasons(path: str, tests: list[_TestRef]) -> list[str]:
