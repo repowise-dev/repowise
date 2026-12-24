@@ -94,7 +94,7 @@ class Checkout:
         # Opening each file is most of the cost on a cold disk, so several at once.
         # One that cannot be read stays a helper, as its name says.
         with ThreadPoolExecutor(_READERS) as pool:
-            held = pool.map(lambda p: holds_test_case(p, self.read(p) or ""), unsaid)
+            held = pool.map(lambda p: holds_test_case(p, self.read(p) or "", self.roots), unsaid)
             tests += itertools.compress(unsaid, held)
         return sorted(tests), sorted(unreadable)
 

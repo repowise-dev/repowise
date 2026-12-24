@@ -108,6 +108,22 @@ def test_pytest_config_has_the_last_word_on_a_python_file() -> None:
     assert content_decides("test/app.js", narrow)
 
 
+def test_a_bare_test_function_needs_a_config_that_collects_its_file() -> None:
+    helper = "def test_client(app):\n    return app\n"
+    unconfigured = read_pytest_roots(())
+    assert not holds_test_case("tests/utils.py", helper, unconfigured)
+    assert holds_test_case(
+        "tests/utils.py", "class CartTests(TestCase):\n    def test_a(self): ...\n", unconfigured
+    )
+    collected = read_pytest_roots([("pytest.ini", "[pytest]\npython_files = *.py\n")])
+    assert holds_test_case("tests/utils.py", helper, collected)
+
+
+@pytest.mark.parametrize("path", ["vendor/lib/test/a.js", "third_party/x/tests/a.cc"])
+def test_a_vendored_file_is_never_decided_by_its_text(path: str) -> None:
+    assert not content_decides(path)
+
+
 def _checkout(texts: dict[str, str]) -> Checkout:
     return Checkout(
         tracked=sorted(texts),
@@ -167,7 +183,7 @@ def test_a_suite_only_its_text_shows_still_runs_everything() -> None:
 
 def test_a_changed_test_runs_though_the_map_measured_it_before() -> None:
     """A new case in it has no row yet, so the map cannot rule the file out."""
-    checkout = _checkout({"tests/cart_tests.py": "def test_a(): pass\n", "tests/test_b.py": ""})
+    checkout = _checkout({"tests/cart_tests.py": _CASES["app/tests/cart_tests.py"], "tests/test_b.py": ""})
     change = _change("tests/cart_tests.py")
     result = _result(checkout, change, {"tests/cart_tests.py": list(checkout.tracked)})
     result["measured_test_files"] = ["tests/cart_tests.py", "tests/test_b.py"]

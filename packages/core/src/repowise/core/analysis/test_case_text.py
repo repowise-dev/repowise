@@ -16,6 +16,7 @@ import re
 from collections.abc import Iterator
 from pathlib import PurePosixPath
 
+from ..code_origin import UNMAINTAINED_ORIGINS, path_origin
 from ..pytest_roots import PytestRoots
 from ..test_paths import is_test_path
 from ..test_runners import JS_SUFFIXES, PYTHON_SUFFIXES
@@ -82,12 +83,15 @@ _CASES: dict[str, re.Pattern[str]] = {
 def content_decides(path: str, roots: PytestRoots | None = None) -> bool:
     """Whether *path* sits in a test tree and only its text can say it holds a test.
 
-    Scaffolding (``tests/helpers/``, ``conftest.py``) never does. Under a pytest
+    Scaffolding (``tests/helpers/``, ``conftest.py``) never does, nor does a
+    vendored or generated file. Under a pytest
     config (*roots*) a Python file must also have a name pytest collects;
     another runner (``unittest``) may take any name.
     """
     pure = PurePosixPath(path)
     if pure.suffix.lower() not in _CASES or pure.name == "__init__.py" or not is_test_path(path):
+        return False
+    if path_origin(path) in UNMAINTAINED_ORIGINS:
         return False
     if roots is None or pure.suffix.lower() not in PYTHON_SUFFIXES:
         return True
@@ -95,17 +99,22 @@ def content_decides(path: str, roots: PytestRoots | None = None) -> bool:
     return collected is None or (collected and roots.may_collect_name(path))
 
 
-def holds_test_case(path: str, text: str) -> bool:
+def holds_test_case(path: str, text: str, roots: PytestRoots | None = None) -> bool:
     """Whether *text* declares a case a runner of *path*'s language runs.
 
     A case written in a comment or a string (a template, a test's own input)
-    is not one.
+    is not one, unless an odd quote before it hides that. Where *roots* names no
+    pytest config, a bare ``def test_client()`` in a file no default collects is
+    a helper: only a test class counts, which ``unittest`` runs from any file.
     """
     pattern = _CASES.get(PurePosixPath(path).suffix.lower())
     if pattern is None:
         return False
     python = pattern is _PYTHON
-    found = list(_python_cases(text) if python else _named_cases(pattern, text))
+    functions = roots is None or roots.collects(path) is not None
+    found = list(
+        _python_cases(text, functions=functions) if python else _named_cases(pattern, text)
+    )
     if not found:
         return False
     if any(_plainly_code(text, at) for at in found[:_LOOK_AT]):
@@ -122,14 +131,14 @@ def _named_cases(pattern: re.Pattern[str], text: str) -> Iterator[int]:
         yield m.start(m.lastgroup)
 
 
-def _python_cases(text: str) -> Iterator[int]:
+def _python_cases(text: str, *, functions: bool) -> Iterator[int]:
     in_tests = False
     for m in _PYTHON.finditer(text):
         if m["method"]:
             if in_tests:
                 yield m.start("method")
             continue
-        if m["case"]:
+        if m["case"] and functions:
             yield m.start("case")
         in_tests = m["tests"] is not None
 
