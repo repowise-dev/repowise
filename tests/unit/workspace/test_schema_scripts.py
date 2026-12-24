@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 
 from repowise.core.workspace.contracts import Contract
-from repowise.core.workspace.matching import match_contracts
+from repowise.core.workspace.diagnostics import UnmatchedReason, build_diagnostics
+from repowise.core.workspace.matching import match_contracts, run_matching
 
 CONFIG, PORTAL = "sql/configdb.sql", "sql/portaldb.sql"
 
@@ -140,3 +141,32 @@ def test_a_full_dump_stays_beside_the_script_of_the_database() -> None:
         *_reads("biz", "settings", "cluster", "release"),
     ]
     assert _scripts_of("settings", rows) == {"biz": {CONFIG, dump}}
+
+
+def test_a_script_in_the_readers_own_service_rules_out_the_other_database() -> None:
+    own = [
+        _row("provider", CONFIG, t, "biz", schema="create")
+        for t in ("settings", "cluster", "release")
+    ]
+    rows = [
+        *own,
+        *_script(PORTAL, "settings", "role", "favorite"),
+        *_reads("biz", "settings", "cluster", "release"),
+    ]
+    assert match_contracts(rows) == []
+    report = build_diagnostics(rows, [])
+    assert {u.reason for u in report.in_service_consumers} == {UnmatchedReason.INTERNAL_ONLY}
+    assert report.unmatched_consumers == []
+
+
+def test_a_partial_script_does_not_hide_the_model_of_the_readers_own_service() -> None:
+    models = [_row("provider", f"biz/{t}.py", t, "biz") for t in ("settings", "cluster", "release")]
+    rows = [
+        *TWO_DATABASES,
+        *_script("sql/delta/v2.sql", "settings", "cluster"),
+        *models,
+        *_reads("biz", "settings"),
+    ]
+    settings = [c for c in rows[:-1] if c.contract_id == "data::settings"]
+    kept = run_matching(rows).schema_scripts.of_own_database(settings, rows[-1])
+    assert {c.file_path for c in kept} == {CONFIG, "sql/delta/v2.sql", "biz/settings.py"}

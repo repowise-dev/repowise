@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
     from .common import MatchState
+    from .schemas import SchemaScripts
 
 # How strongly a declaration claims a table: creating its schema, evolving it,
 # or only modelling it.
@@ -57,9 +58,11 @@ def own_schema_first(providers: list[Contract], reader: Contract) -> list[Contra
     return own if creates else providers
 
 
-def own_scripts(state: MatchState, servers: list[Contract], reader: Contract) -> list[Contract]:
-    """*servers* without the schema scripts of a database the reader's service does not use."""
-    return state.schema_scripts.of_own_database(servers, reader)
+def own_database(
+    providers: list[Contract], reader: Contract, scripts: SchemaScripts
+) -> list[Contract]:
+    """*providers* that can declare *reader*'s own table: by its repo, then by its schema script."""
+    return scripts.of_own_database(own_schema_first(providers, reader), reader)
 
 
 def shared_table_pass(state: MatchState) -> None:
@@ -72,7 +75,7 @@ def shared_table_pass(state: MatchState) -> None:
     shared table, and two services that only model a table say nothing about
     whose it is. A declaration in a test says nothing either way. Each modelling
     service is linked once, from its first model to the owner's strongest
-    declaration in a schema of its own database (:func:`own_scripts`).
+    declaration in a schema of its own database (:class:`.schemas.SchemaScripts`).
     """
     for key, providers in state.provider_index.items():
         if not key.startswith("data::"):
@@ -90,7 +93,9 @@ def shared_table_pass(state: MatchState) -> None:
             if len(defining) != 1:
                 continue
             owner = defining[0]
-            declared = own_scripts(state, by_service[(owner.repo, owner.service)], other)
+            declared = state.schema_scripts.of_own_database(
+                by_service[(owner.repo, owner.service)], other
+            )
             owner = min(declared, key=_rank)
             if other is not owner and not internal(owner, other) and accepts(owner, other):
                 state.add(other, owner, LinkStrategy.SHARED_TABLE)
@@ -117,7 +122,7 @@ def qualified_table_pass(state: MatchState) -> None:
         if not dot or not schema or not bare:
             continue
         declared = [p for p in state.provider_index.get(f"data::{bare}", []) if not in_test(p)]
-        providers = own_scripts(state, own_schema_first(declared, consumer), consumer)
+        providers = own_database(declared, consumer, state.schema_scripts)
         if len({p.repo for p in providers}) != 1:
             continue
         for provider in providers:
