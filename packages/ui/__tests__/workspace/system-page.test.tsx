@@ -119,9 +119,11 @@ describe("system page", () => {
 
   it("opens a repository's first part when the link names a repository that is no part itself", () => {
     const inShop = (id: string) => ({ ...node(`shop::${id}`), repo: "shop", service_path: id, name: id });
-    mount({ graph: { ...shop, nodes: [...shop.nodes, inShop("api"), inShop("jobs")] } as SystemGraph }, { part: "shop" });
+    mount({ graph: { ...shop, nodes: [...shop.nodes, inShop("api"), inShop("jobs")], edges: [...shop.edges, edge("shop::api", "cart")] } as SystemGraph }, { part: "shop" });
     expect(screen.getByRole("heading", { name: "api" })).toBeInTheDocument();
     expect(screen.queryByText("What this link names is not on this map.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByRole("button", { name: /^api,/ })).toHaveFocus();
   });
 
   it("keeps what was hidden before a trace when a filter changes during it", () => {

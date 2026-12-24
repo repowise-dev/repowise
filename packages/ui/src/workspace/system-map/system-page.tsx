@@ -248,7 +248,7 @@ export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onSt
   const drawn = drawable && !system;
   const listed = !drawn && !chosen;
   const wide = width >= WIDE;
-  const { go, show, openSystem, open, clear, leave, pick } = useMoves(root, state, onStateChange, !drawn ? "alone" : wide ? "beside" : "under", drawable);
+  const { go, show, openSystem, open, clear, leave, pick } = useMoves(root, { ...state, part: selected }, onStateChange, !drawn ? "alone" : wide ? "beside" : "under", drawable);
 
   const answers = useMemo(() => (selected ? answersFor(view, selected) : null), [view, selected]);
   const impact = useImpact(host.loadImpact, part?.service ?? null);
