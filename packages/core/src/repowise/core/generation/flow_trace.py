@@ -58,7 +58,9 @@ GIVEN_DISCOUNT = 0.2
 MAX_GIVEN = 8
 # A node with this many fresh callees or fewer keeps them all (a thin orchestrator).
 THIN_ORCHESTRATOR = 8
-FANOUT = (6, 6, 3, 2)
+# Above it, how many are kept per depth. The entry's own calls are the outline of the
+# operation, so it keeps most of them; what one step further down calls is detail.
+FANOUT = (16, 6, 3, 2)
 DEPTH_DECAY = 0.6
 BRANCH_DISCOUNT = {
     "conditional": 0.35,
