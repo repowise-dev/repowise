@@ -180,16 +180,22 @@ def npm_entry_files(
     """The source files a package's consumers import from: what ``main``,
     ``module``, ``types`` and each ``exports`` key name, build output read as
     its source. ``None`` when a key names no file here, or many (``./*``).
+    Empty for an app: no key names an entry or what to publish, and the
+    ``index`` npm falls back to is not there.
 
     Ceiling: a bundle named after nothing in the source reads as the package's
     ``index`` for its main entry, and leaves the whole package open for a subpath.
     """
     from repowise.core.ingestion.resolvers.ts_workspace.exports import _build_exports_map
 
+    if not manifest:  # it did not parse
+        return None
     keys = _build_exports_map(dict(manifest))
     if not keys and isinstance(manifest.get("exports"), dict):  # conditions only
         keys = _build_exports_map({"exports": {".": manifest["exports"]}})
     main = [manifest.get(k) for k in ("main", "module", "types", "typings")]
+    if not (keys or any(main) or any(manifest.get(k) for k in ("files", "bin", "browser"))):
+        return _index_files(package_dir, files)
     keys["."] = (*keys.get(".", ()), *(t for t in main if isinstance(t, str)))
     out: set[str] = set()
     for key, targets in keys.items():
@@ -238,7 +244,7 @@ def read_npm_published(
     out: Published = {}
     for package_dir in dict.fromkeys(paths.values()):
         entries = npm_entry_files(package_dir, manifests[package_dir], edges.files)
-        if not entries:
+        if entries is None:
             continue
         found = _follow([(e, ALL, ALL) for e in entries], edges)
         out |= {p: _frozen(found.get(p, set())) for p, d in paths.items() if d == package_dir}

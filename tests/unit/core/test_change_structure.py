@@ -734,8 +734,12 @@ def test_a_package_whose_entries_are_not_plain_leaves_its_files_open():
 
     files = {"src/index.ts", "src/a.ts"}
     assert npm_entry_files("", {"main": "./dist/index.js"}, files) == {"src/index.ts"}
-    assert npm_entry_files("", {}, files) == {"src/index.ts"}
+    assert npm_entry_files("", {"name": "p"}, files) == {"src/index.ts"}
+    assert npm_entry_files("", {}, files) is None  # a manifest that did not parse
     assert npm_entry_files("", {"exports": {"./*": "./dist/*.js"}}, files) is None
+    # An app says nothing to import and has no index: nothing of it is published.
+    assert npm_entry_files("web", {"name": "web"}, {"web/src/lib/a.ts"}) == set()
+    assert npm_entry_files("web", {"files": ["src"]}, {"web/src/lib/a.ts"}) is None
     assert (
         npm_entry_files("", {"exports": {".": "./dist/a.js", "./b": "./dist/b.js"}}, files) is None
     )
