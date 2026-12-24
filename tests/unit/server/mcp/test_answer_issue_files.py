@@ -254,5 +254,8 @@ async def test_a_bare_file_name_places_only_a_production_file(
     _patch_retrieval(monkeypatch, answer_mod)
     bare, _ = await _pool(answer_mod, "How does the parser read setup.py files?")
     written, _ = await _pool(answer_mod, f"How does the parser read {path}?")
+    windows = path.replace("/", "\\")
+    typed, _ = await _pool(answer_mod, f"How does the parser read {windows}?")
     assert path not in bare
     assert path in written[:5]
+    assert path in typed[:5]
