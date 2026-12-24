@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 import repowise.core.workspace.service_names as service_names
+import repowise.core.workspace.service_names.base as service_names_base
 from repowise.core.workspace.contracts import Contract, ContractStore
 from repowise.core.workspace.cross_repo import CrossRepoOverlay
 from repowise.core.workspace.matching import annotate_consumer_targets, run_matching
@@ -24,10 +25,13 @@ from repowise.core.workspace.service_names import (
     service_names_fingerprint,
 )
 from repowise.core.workspace.service_names.base import (
+    Claim,
     ServiceNameSource,
     address_path,
     host_of,
+    image_name,
     join_config_path,
+    known_image_name,
 )
 from repowise.core.workspace.system_graph import build_system_graph
 
@@ -756,3 +760,53 @@ def test_terraform_refuses_unfinished_literals_and_nonliteral_containers(tmp_pat
     from repowise.core.workspace.service_names.terraform import read
 
     assert list(read(SourceFile(tmp_path / "main.tf", text))) == []
+
+
+# ---------------------------------------------------------------------------
+# Odd files
+# ---------------------------------------------------------------------------
+
+
+def test_a_number_too_long_for_a_port_leaves_the_rest_of_the_file(tmp_path: Path) -> None:
+    compose = "services:\n  {}:\n    image: org/shop\n    ports: ['{}:80']\n"
+    (tmp_path / "shop" / "good").mkdir(parents=True)
+    (tmp_path / "shop" / "compose.yml").write_text(compose.format("odd", "1" * 5000))
+    (tmp_path / "shop" / "good" / "compose.yml").write_text(compose.format("cart", "8080"))
+    found = build_service_name_map(_repos(tmp_path, "shop"))
+    ports = {w.name: (w.ports, w.host_ports) for w in found.workloads}
+    assert ports == {"odd": ((80,), ()), "cart": ((80,), (8080,))}
+    assert found.unread == ()
+
+
+def test_a_file_a_source_fails_on_is_counted_and_the_others_are_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def read(file):
+        yield Claim(name=file.text, aliases=("shop",))
+        if file.text == "odd":
+            raise RecursionError
+
+    source = ServiceNameSource(name="odd", filenames=("*.odd",), read=read)
+    monkeypatch.setattr(service_names, "SOURCES", (source,))
+    (tmp_path / "shop" / "tests").mkdir(parents=True)
+    (tmp_path / "shop" / "demo").mkdir()
+    for rel, text in {
+        "a.odd": "odd",
+        "shop/a.odd": "odd",
+        "shop/b.odd": "cart",
+        "shop/demo/a.odd": "odd",
+    }.items():
+        (tmp_path / rel).write_text(text)
+    found = build_service_name_map(_repos(tmp_path, "shop"), tmp_path)
+    assert _mapped(found) == {"cart": ("shop", "odd")}
+    assert found.unread == ("shop/a.odd", "a.odd")
+    assert ServiceNameMap.from_dict(found.to_dict()) == found
+
+
+@pytest.mark.parametrize("opening", ["${", "{{"])
+def test_a_placeholder_never_closed_is_read_once(opening: str) -> None:
+    """The first opening takes the rest of the name, so no later one is scanned from again."""
+    name = opening * 20_000
+    assert service_names_base._PLACEHOLDER_RE.findall(name) == [name]
+    assert (image_name(f"org/{name}"), known_image_name(f"org/{name}")) == ("", "")
+    assert known_image_name("org/cart:" + opening) == "cart"

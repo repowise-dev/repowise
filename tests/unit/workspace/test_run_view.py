@@ -267,6 +267,15 @@ def test_workloads_with_an_unreadable_image_are_counted_and_not_listed(tmp_path:
     assert visible_run_view({**view, "repos": ["shop", "x"]}, ["shop"])["notes"] == []
 
 
+def test_deploy_files_that_fail_are_counted(tmp_path: Path) -> None:
+    deep = "services:\n  odd:\n    image: org/odd\n    x: " + "[" * 5000 + "]" * 5000
+    files = {**CODE, "shop/compose.yml": COMPOSE, "shop/deploy/compose.yml": deep}
+    view = _view(tmp_path, files, SHOP)
+    assert "orders" in _nodes(view)
+    text = "1 deploy or settings file could not be read"
+    assert view["notes"] == [{"repo": None, "code": "unread_files", "text": text}]
+
+
 def test_two_programs_on_one_store_are_connected(tmp_path: Path) -> None:
     files = {
         **CODE,

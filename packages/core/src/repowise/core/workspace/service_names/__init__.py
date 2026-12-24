@@ -219,6 +219,8 @@ class ServiceNameMap:
     #: What the deploy files start, and what the Dockerfiles build.
     workloads: tuple[DeployedWorkload, ...] = ()
     images: tuple[BuiltImage, ...] = ()
+    #: Files a source failed on: what they say is missing here.
+    unread: tuple[str, ...] = ()
 
     def lookup(self, name: str, kind: str = HOST) -> ServiceName | None:
         return self.entries.get((kind, name.lower()))
@@ -251,6 +253,7 @@ class ServiceNameMap:
             "routes": [asdict(r) for r in self.routes],
             "workloads": [_given(w) for w in self.workloads],
             "images": [_given(i) for i in self.images],
+            "unread": list(self.unread),
             "ambiguous": [[*key, list(repos)] for key, repos in sorted(self.ambiguous.items())],
         }
 
@@ -268,6 +271,7 @@ class ServiceNameMap:
                 for w in data.get("workloads", [])
             ),
             images=tuple(BuiltImage(**_tuples(i)) for i in data.get("images", [])),
+            unread=tuple(data.get("unread", [])),
         )
 
 
@@ -318,6 +322,7 @@ class _Reading:
     #: ``(source, workload, file, repo of the file)``.
     workloads: list[tuple[str, Workload, str, str | None]] = field(default_factory=list)
     images: list[BuiltImage] = field(default_factory=list)
+    unread: list[str] = field(default_factory=list)
 
 
 def _read(path: Path) -> str | None:
@@ -331,17 +336,26 @@ def _read(path: Path) -> str | None:
 
 def _claims_in(
     path: Path, parent_dirs: tuple[str, ...]
-) -> list[tuple[ServiceNameSource, Claim | Workload | Image]]:
+) -> tuple[list[tuple[ServiceNameSource, Claim | Workload | Image]], bool]:
+    """What the sources read in the file, and whether one of them failed on it."""
+    failed = False
     out: list[tuple[ServiceNameSource, Claim | Workload | Image]] = []
     text: str | None = None
     for source in SOURCES:
         if not source.gates(path.name, parent_dirs):
             continue
         if text is None and (text := _read(path)) is None:
-            return out  # read once, however many sources gate it
-        if not source.marker or source.marker in text:
-            out.extend((source, c) for c in source.read(SourceFile(path, text)))
-    return out
+            break  # read once, however many sources gate it
+        if source.marker and source.marker not in text:
+            continue
+        try:
+            claims = list(source.read(SourceFile(path, text)))
+        except Exception as exc:  # one odd file must not cost the others
+            _log.warning("Skipped %s: %s failed on it (%s)", path, source.name, type(exc).__name__)
+            failed = True
+        else:
+            out.extend((source, c) for c in claims)
+    return out, failed
 
 
 def _walk(alias: str, root: Path, out: _Reading) -> None:
@@ -353,13 +367,15 @@ def _walk(alias: str, root: Path, out: _Reading) -> None:
         if any(name.endswith(_CODE_SUFFIXES) for name in filenames):
             code_folders.add(_posix(rel_dir))
         for filename in sorted(filenames):
-            claims = _claims_in(dirpath / filename, parents)
-            if not claims:
+            claims, failed = _claims_in(dirpath / filename, parents)
+            if not claims and not failed:
                 continue
             rel = (rel_dir / filename).as_posix()
             origin = code_origin(rel, repo_root=root)
             if origin in _NOT_DEPLOYED:
                 continue
+            if failed:
+                out.unread.append(f"{alias}/{rel}")
             for source, claim in claims:
                 if isinstance(claim, Claim):
                     out.names.append(_Found(source, claim, alias, f"{alias}/{rel}"))
@@ -410,7 +426,10 @@ def _workspace_root_files(workspace_root: Path, out: _Reading) -> None:
     except OSError:
         return
     for path in entries:
-        for source, claim in _claims_in(path, ()):
+        claims, failed = _claims_in(path, ())
+        if failed:
+            out.unread.append(path.name)
+        for source, claim in claims:
             if isinstance(claim, Claim):
                 out.names.append(_Found(source, claim, None, path.name))
             elif isinstance(claim, Workload):
@@ -554,6 +573,7 @@ def build_service_name_map(
         repos=frozenset(repo_paths),
         workloads=tuple(_deployed(resolver, *w) for w in reading.workloads),
         images=tuple(reading.images),
+        unread=tuple(reading.unread),
     )
     claimed: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
     own: dict[tuple[str, str], set[str]] = defaultdict(set)
