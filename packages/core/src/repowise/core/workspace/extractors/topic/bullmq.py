@@ -41,6 +41,7 @@ _BULL_IMPORT_RE = re.compile(
 )
 _PROCESS_CALL_RE = re.compile(r"\.\s*process\s*\(")
 _PROCESS_RECEIVER_RE = re.compile(r"(?<![\w$.])(?P<receiver>(?:this\s*\.\s*)?[A-Za-z_$][\w$]*)\s*$")
+_OPEN_PAREN_RE = re.compile(r"\(")
 _CONTROL_PAREN_RE = re.compile(r"\b(?:if|for|while|switch|with)\s*$")
 _PARAM_BODY_RE = re.compile(r"\s*(?::[^{};=`]*?)?\s*(?:=>|\{)")
 _IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
@@ -94,87 +95,104 @@ def _param_names(parameter: str) -> set[str]:
     return {m.group(0)} if m else set()
 
 
+def _bound_in_param_list(code: str, ctx: ScanContext, pos: int, receiver: str) -> bool:
+    """Whether the parenthesised list starting at *pos* is a parameter list binding *receiver*."""
+    if ctx.in_string(pos) or _CONTROL_PAREN_RE.search(code, max(0, pos - 16), pos):
+        return False
+    close = match_paren(code, pos)
+    if close < 0 or not _PARAM_BODY_RE.match(code, close + 1):
+        return False
+    inner = code[pos + 1 : close]
+    if receiver not in inner:
+        return False
+    return any(receiver in _param_names(param) for param in split_top_level(inner, ","))
+
+
 def _bound_otherwise(ctx: ScanContext, receiver: str) -> bool:
     """Whether the file binds *receiver* as a parameter, loop or destructured name."""
     if receiver.startswith("this."):
         return False
     code = ctx.uncommented
-    for m in _other_binding_re(receiver).finditer(code):
-        if not ctx.in_string(m.start()):
-            return True
-    for m in re.finditer(r"\(", code):
-        pos = m.start()
-        if ctx.in_string(pos):
-            continue
-        if _CONTROL_PAREN_RE.search(code, max(0, pos - 16), pos):
-            continue
-        close = match_paren(code, pos)
-        if close < 0:
-            continue
-        if not _PARAM_BODY_RE.match(code, close + 1):
-            continue
-        inner = code[pos + 1 : close]
-        if receiver not in inner:
-            continue
-        for param in split_top_level(inner, ","):
-            if receiver in _param_names(param):
-                return True
-    return False
+    if any(not ctx.in_string(m.start()) for m in _other_binding_re(receiver).finditer(code)):
+        return True
+    return any(
+        _bound_in_param_list(code, ctx, m.start(), receiver) for m in _OPEN_PAREN_RE.finditer(code)
+    )
+
+
+def _constructor_queue_name(ctx: ScanContext, m: re.Match[str], strings: FileStrings) -> str | None:
+    """Queue name from a single ``new Queue(...)`` assignment match, or ``None``."""
+    if m.group("ctor") is None:
+        return None
+    ctor_args = call_arguments(ctx.content, m.end() - 1)
+    if not ctor_args:
+        return None
+    names, refused = strings.resolve(ctor_args, _FIRST)
+    if refused or len(names) != 1:
+        return None
+    return names[0] or None
 
 
 def _queue_for_receiver(ctx: ScanContext, receiver: str, strings: FileStrings) -> str | None:
     """The queue name *receiver* is uniquely bound to via ``new Queue("name")``, or ``None``."""
     if _bound_otherwise(ctx, receiver):
         return None
-    queue_name: str | None = None
-    assignments = 0
-    for m in _assignment_re(receiver).finditer(ctx.content):
-        if ctx.in_comment(m.start()) or ctx.in_string(m.start()):
-            continue
-        assignments += 1
-        if assignments > 1 or m.group("ctor") is None:
-            return None
-        ctor_args = call_arguments(ctx.content, m.end() - 1)
-        if not ctor_args:
-            return None
-        names, refused = strings.resolve(ctor_args, _FIRST)
-        if refused or len(names) != 1 or not names[0]:
-            return None
-        queue_name = names[0]
-    return queue_name if assignments == 1 else None
+    matches = [
+        m
+        for m in _assignment_re(receiver).finditer(ctx.content)
+        if not ctx.in_comment(m.start()) and not ctx.in_string(m.start())
+    ]
+    if len(matches) != 1:
+        return None
+    return _constructor_queue_name(ctx, matches[0], strings)
+
+
+def _valid_process_args(args: list[str] | None) -> bool:
+    """Whether *args* matches one of Bull / bee-queue's 1–3 argument ``.process()`` forms."""
+    if args is None:
+        return False
+    trimmed = args[:-1] if args and not args[-1] else args
+    return 1 <= len(trimmed) <= 3 and all(trimmed)
+
+
+def _process_call_receiver(ctx: ScanContext, uncommented: str, m: re.Match[str]) -> str | None:
+    """Normalized receiver name for a valid ``receiver.process(...)`` match, or ``None``."""
+    if ctx.in_string(m.start()):
+        return None
+    rec_match = _PROCESS_RECEIVER_RE.search(uncommented, max(0, m.start() - 80), m.start())
+    if rec_match is None:
+        return None
+    if not _valid_process_args(call_arguments(ctx.content, m.end() - 1)):
+        return None
+    return re.sub(r"\s+", "", rec_match.group("receiver"))
+
+
+def _resolve_receiver(
+    ctx: ScanContext,
+    receiver: str,
+    strings: FileStrings,
+    cache: dict[str, str | None],
+) -> str | None:
+    if receiver not in cache:
+        cache[receiver] = _queue_for_receiver(ctx, receiver, strings)
+    return cache[receiver]
 
 
 def _process_consumers(ctx: ScanContext, broker: str) -> list[Contract]:
     """``consumer`` contracts for ``queue.process(...)`` calls in Bull / bee-queue files."""
-    if "process" not in ctx.content:
+    if "process" not in ctx.content or _BULL_IMPORT_RE.search(ctx.uncommented) is None:
         return []
-    if _BULL_IMPORT_RE.search(ctx.uncommented) is None:
+    strings = file_strings(ctx)
+    if strings is None:
         return []
-    strings: FileStrings | None = None
     resolved: dict[str, str | None] = {}
     out: list[Contract] = []
     uncommented = ctx.uncommented
     for m in code_matches(ctx, _PROCESS_CALL_RE):
-        if ctx.in_string(m.start()):
+        receiver = _process_call_receiver(ctx, uncommented, m)
+        if receiver is None:
             continue
-        rec_match = _PROCESS_RECEIVER_RE.search(uncommented, max(0, m.start() - 80), m.start())
-        if rec_match is None:
-            continue
-        args = call_arguments(ctx.content, m.end() - 1)
-        if args is None:
-            continue
-        if args and not args[-1]:
-            args = args[:-1]
-        if not (1 <= len(args) <= 3) or not all(args):
-            continue
-        receiver = re.sub(r"\s+", "", rec_match.group("receiver"))
-        if receiver not in resolved:
-            if strings is None:
-                strings = file_strings(ctx)
-                if strings is None:
-                    return []
-            resolved[receiver] = _queue_for_receiver(ctx, receiver, strings)
-        queue_name = resolved[receiver]
+        queue_name = _resolve_receiver(ctx, receiver, strings, resolved)
         if queue_name:
             out.append(
                 topic_contract(
