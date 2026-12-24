@@ -434,6 +434,7 @@ class ExpressDialect:
                 line=line_at(ctx.content, route.offset),
                 handler=handler.name,
                 handler_lines=handler.lines,
+                handler_wraps=handler.wraps,
             )
             if c is not None:
                 out.append(c)

@@ -1022,9 +1022,9 @@ Performance group, together with `wiki.page_versions_keep` and
 Contracts inside one repository, on by default. `init`, `update` and a sync from
 the web UI read the repo's HTTP routes and client calls, gRPC services, sockets
 and message topics into `.repowise/contracts.json` and link each caller to the
-route it reaches. The commands print the contracts found, links inside the repo
-(`contract_links`) and links to other repos known only by host
-(`service_links`); a repo with none prints nothing. `get_context` on a route or
+route it reaches, and an API gateway to the services its settings forward to. The
+commands print the contracts found, links inside the repo and links to other repos
+known only by host; a repo with none prints nothing. `get_context` on a route or
 client file then shows its callers or the routes it calls, and
 `get_change_risk` names callers a change leaves without their route.
 `.repowise/run_view.json` beside it says

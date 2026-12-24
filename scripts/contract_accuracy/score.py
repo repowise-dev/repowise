@@ -56,8 +56,9 @@ from run import fetch_repo  # noqa: E402
 DEFAULT_WORK_DIR = Path.home() / ".cache" / "repowise-contract-accuracy"
 
 
-def read_contracts(name: str, repo: Path) -> list[Any]:
-    """The contracts of the checkout at *repo*, with its symbols parsed and no index."""
+def read_contracts(name: str, repo: Path) -> tuple[list[Any], Any]:
+    """The contracts and the services of the checkout at *repo*, with its symbols parsed
+    and no index."""
     import structlog
 
     structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
@@ -91,6 +92,7 @@ def read_contracts(name: str, repo: Path) -> list[Any]:
     index = RepoIndex.from_symbols(name, symbols.values(), repo_id=name)
     config = ContractConfig()
     exclude = make_exclude_predicate(tuple(config.exclude_globs))
+    services = services_of(repo, {info.path for info in files})
     extraction = contracts._RepoExtraction(
         contract_config=config,
         exclude=exclude,
@@ -98,11 +100,11 @@ def read_contracts(name: str, repo: Path) -> list[Any]:
         message_types=build_message_type_index(
             {name: repo}, exclude, config.contract_project_pattern
         ),
-        services_by_repo={name: services_of(repo, {info.path for info in files})},
+        services_by_repo={name: services},
         workspace_index=WorkspaceIndex({name: index}),
     )
     found, _stats = asyncio.run(contracts._extract_one_repo(extraction, name, repo))
-    return found
+    return found, services
 
 
 def services_of(repo: Path, paths: set[str]) -> Any:
@@ -117,21 +119,28 @@ def services_of(repo: Path, paths: set[str]) -> Any:
     return services_of_index(collect_build_units(ctx), paths)
 
 
-def link_together(found: dict[str, list[Any]], repos: dict[str, Path], root: Path) -> Any:
+def link_together(
+    found: dict[str, list[Any]], repos: dict[str, Path], root: Path, services: dict[str, Any]
+) -> Any:
     """The match state of the repositories in *found* as one workspace at *root*."""
     from repowise.core.workspace.contracts import link_contracts
     from repowise.core.workspace.service_names import build_service_name_map
 
-    names = build_service_name_map({n: repos[n].resolve() for n in found}, root.resolve())
-    return link_contracts([c for rows in found.values() for c in rows], {}, names)
+    paths = {n: repos[n].resolve() for n in found}
+    services = {n: services[n] for n in found}
+    names = build_service_name_map(paths, root.resolve(), services)
+    return link_contracts([c for rows in found.values() for c in rows], {}, names, services)
 
 
-def draw_links(found: dict[str, list[Any]], repos: dict[str, Path], root: Path) -> list[Any]:
+def draw_links(
+    found: dict[str, list[Any]], repos: dict[str, Path], root: Path, services: dict[str, Any]
+) -> list[Any]:
     """The links inside each system: the repositories that share the part before ``/``."""
     systems: dict[str, dict[str, list[Any]]] = defaultdict(dict)
     for name, rows in found.items():
         systems[name.partition("/")[0]][name] = rows
-    return [link for rows in systems.values() for link in link_together(rows, repos, root).links]
+    states = [link_together(rows, repos, root, services) for rows in systems.values()]
+    return [link for state in states for link in state.links]
 
 
 def write_dump(folder: Path, found: dict[str, list[Any]], links: list[Any]) -> None:
@@ -355,23 +364,26 @@ def main() -> int:
             name: {repo: pool.submit(read_contracts, repo, path) for repo, path in paths.items()}
             for name, paths in nested.items()
         }
-        found = {name: future.result() for name, future in running.items()}
-        found_inside = {
+        read = {name: future.result() for name, future in running.items()}
+        read_inside = {
             name: {repo: future.result() for repo, future in reads.items()}
             for name, reads in inside.items()
         }
+    found, homes = ({n: r[i] for n, r in read.items()} for i in (0, 1))
     results, workspace_links = {}, {}
     for name, spec in workspaces.items():
+        reads = read_inside.get(name) or {r: read[r] for r in spec["repos"]}
         # Linking writes on the contracts it reads, so each workspace gets its own.
-        rows = copy.deepcopy(found_inside.get(name) or {r: found[r] for r in spec["repos"]})
+        rows = {r: copy.deepcopy(contracts) for r, (contracts, _) in reads.items()}
         where = args.work_dir / "nested" / name if name in nested else root
-        state = link_together(rows, nested.get(name, repos), where)
+        folders = {r: at for r, (_, at) in reads.items()}
+        state = link_together(rows, nested.get(name, repos), where, folders)
         workspace_links[name] = [*state.links, *state.service_links]
         contracts = [c for of_repo in rows.values() for c in of_repo]
         results[name] = grade_connections(
             services, connections, contracts, workspace_links[name], spec["repos"]
         )
-    links = draw_links(found, repos, root)
+    links = draw_links(found, repos, root, homes)
     after, shown = verdicts_of(labels, found), connection_verdicts(results)
 
     if args.dump:

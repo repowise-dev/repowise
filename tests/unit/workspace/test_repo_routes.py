@@ -150,8 +150,7 @@ def test_an_express_route_names_the_imported_modules_function(tmp_path: Path) ->
     assert [(r.path, r.handler, r.handler_symbol_id) for r in _rows(contracts, index)] == [
         ("/users", "user.list", "user.js::list"),
         ("/", None, None),
-        # A call wrapping the handler names the wrapper's result, not a function.
-        ("/w", None, None),
+        ("/w", "user.list", "user.js::list"),
     ]
 
 
