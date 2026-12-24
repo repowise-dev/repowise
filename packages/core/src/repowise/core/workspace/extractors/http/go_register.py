@@ -62,7 +62,10 @@ _FUNC_DECL_RE = re.compile(
 )
 _IMPORT_RE = re.compile(r"^import\s*(?:\((?P<block>[^)]*)\)|(?P<one>[^\n]+))", re.M)
 _IMPORT_SPEC_RE = re.compile(r"(?:(?P<alias>[\w.]+)\s+)?\"(?P<path>[^\"]+)\"")
-_CALL_RE = re.compile(r"(?<![\w.])(?:(?P<pkg>\w+)\s*\.\s*)?(?P<func>\w+)\s*(?:\[[^\]\n]*\]\s*)?\(")
+#: ``pkg.Func(`` on one line: a comment ending ``See registerX.`` above ``registerX(r)`` is no package.
+_CALL_RE = re.compile(
+    r"(?<![\w.])(?:(?P<pkg>\w+)[ \t]*\.[ \t]*)?(?P<func>\w+)\s*(?:\[[^\]\n]*\]\s*)?\("
+)
 _GROUP_ARG_RE = re.compile(
     r"(?P<base>\w+)\s*\.\s*Group\s*\(\s*[\"`](?P<prefix>[^\"`]*)[\"`]\s*(?:,[\s\S]*)?\)"
 )

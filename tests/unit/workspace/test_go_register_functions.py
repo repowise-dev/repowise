@@ -460,3 +460,20 @@ func c(r *gin.Engine) {{
 """
     _write(tmp_path, {"main.go": main})
     assert ("http::GET::/health", "main.go", 7) in _routes(tmp_path)
+
+
+def test_a_comment_naming_the_register_function_above_its_call(tmp_path: Path) -> None:
+    main = MAIN.replace(
+        "\tarticles.Articles",
+        "\tarticles := v1.Group(\"/articles\")\n\t// Open to all. See registerArticles.\n"
+        "\tregisterArticles(articles)\n\tother.Articles",
+    )
+    helper = ARTICLES.replace("package articles", "package main").replace(
+        "ArticlesRegister", "registerArticles"
+    )
+    _write(tmp_path, {"main.go": main, "helper.go": helper})
+    assert {route for route, _, _ in _routes(tmp_path)} == {
+        "http::GET::/api/articles/feed",
+        "http::POST::/api/articles",
+        "http::DELETE::/api/articles/{param}/comments/{param}",
+    }
