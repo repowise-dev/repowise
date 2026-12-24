@@ -48,8 +48,16 @@ async def get_workspace_run_view(request: Request) -> _Response:
     "/repos/{repo_id}/run-view", response_model=_Response, response_model_exclude_unset=True
 )
 async def get_repo_run_view(repo: Repository = Depends(resolve_local_repo)) -> _Response:
-    """The programs inside one repository. Needs ``contracts.in_repo``."""
+    """The programs inside one repository. None where ``contracts.in_repo`` is off."""
+    from repowise.core.workspace.config import in_repo_contracts_on
+
+    if not await asyncio.to_thread(in_repo_contracts_on, repo.local_path):
+        return RunViewUnavailable(
+            available=False,
+            reason="This repository keeps no run view of its own: `contracts.in_repo` is off, "
+            "or it is in a workspace, whose run view covers it.",
+        )
     return await _stored(
         Path(repo.local_path) / ".repowise",
-        "This repository has no run view. Set `contracts.in_repo` to true and run `repowise update`.",
+        "This repository has no run view yet. Run `repowise update`.",
     )

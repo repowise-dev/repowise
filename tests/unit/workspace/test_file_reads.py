@@ -582,6 +582,6 @@ def test_a_new_service_moves_no_route_read(repo: Path, monkeypatch: pytest.Monke
 
 
 def test_only_a_repo_that_reads_its_contracts_keeps_routes(repo: Path) -> None:
-    assert repo_routes._reads_for_contracts(repo, reuse=False) is None
-    (repo / ".repowise/config.yaml").write_text("contracts:\n  in_repo: true\n", encoding="utf-8")
     assert repo_routes._reads_for_contracts(repo, reuse=False) is not None
+    (repo / ".repowise/config.yaml").write_text("contracts:\n  in_repo: false\n", encoding="utf-8")
+    assert repo_routes._reads_for_contracts(repo, reuse=False) is None
