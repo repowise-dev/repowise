@@ -161,3 +161,10 @@ def test_a_name_no_member_defines_keeps_the_external_node() -> None:
         "backend/middleware/local_jwt.py",
         "external:middleware",
     )
+
+
+def test_relative_import_with_space_after_dot_resolves() -> None:
+    imp = _imp(". local_jwt", ["verify"])
+    assert resolve_python_import_all(imp, "backend/middleware/auth.py", _ctx()) == (
+        "backend/middleware/local_jwt.py",
+    )

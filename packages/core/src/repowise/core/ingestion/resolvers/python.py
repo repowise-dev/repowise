@@ -116,11 +116,12 @@ def _resolve_file(module_path: str, importer_path: str, ctx: ResolverContext) ->
 
 def _relative_stem(module_path: str, importer_path: str) -> str:
     """The repo path, without suffix, a relative *module_path* names."""
-    dots = len(module_path) - len(module_path.lstrip("."))
+    compact = "".join(module_path.split())
+    dots = len(compact) - len(compact.lstrip("."))
     base = Path(importer_path).parent
     for _ in range(dots - 1):
         base = base.parent
-    rest = module_path[dots:].replace(".", "/")
+    rest = compact[dots:].replace(".", "/")
     return (base / rest).as_posix() if rest else base.as_posix()
 
 
