@@ -27,6 +27,7 @@ from repowise.core.workspace.extractors.http.paths import (
     absolute_host,
     extract_path_from_url,
     flatten_interpolations,
+    host_prefix,
 )
 from repowise.core.workspace.extractors.strings import (
     CSHARP_SYNTAX,
@@ -429,6 +430,26 @@ class TestConsumerUrlShapes:
     ])
     def test_absolute_host(self, url, host):
         assert absolute_host(url) == host
+
+    @pytest.mark.parametrize(("url", "prefix"), [
+        ("http://user${domain}/cards", "user"),
+        ("http://User{domain}:8080/cards", "user"),
+        ("${proto}://user-db${domain}", "user-db"),
+        ("http://user/cards", None),
+        ("http://user:${port}/cards", None),
+        ("http://${host}/cards", None),
+        ("https://api${env}.example.com/x", None),
+        ("https://user.${zone}/cards", None),
+        ("http://127.0.0.1${suffix}/x", None),
+        ("http://user${d}:pw@shop/x", None),
+        ("/user${id}/cards", None),
+    ])
+    def test_host_prefix(self, url, prefix):
+        assert host_prefix(url) == prefix
+        ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
+        contract = build_consumer_contract(ctx, method="GET", url=f"{url}/a", client="fetch")
+        assert contract is not None
+        assert contract.meta.get("host_prefix") == prefix
 
     @pytest.mark.parametrize("url", ["http://[::1]:8080/", "//[::1]/"])
     def test_ipv6_loopback_root_names_no_service(self, url):
