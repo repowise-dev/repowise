@@ -66,6 +66,8 @@ _HERITAGE_EDGE_TYPES = frozenset({"extends", "implements"})
 # Ancestors within four hops: ``heritage_ancestors`` bounds expansion, not
 # reach, so 3 reaches 4. Same depth the resolver's inherited tier uses.
 _MAX_EXPAND_DEPTH = 3
+# Past any chain of interfaces written by hand; the walk visits each one once.
+_WHOLE_CHAIN = 100
 
 # A base method answered by more implementations than this is a dispatch point
 # too broad to say anything useful about — every implementation would gain an
@@ -202,12 +204,18 @@ def _same_labels(base: dict, impl: dict) -> bool:
 
 
 def _listed_interfaces(graph, type_id: str, parents_of: Callable[[str], Iterable[str]]) -> set[str]:
-    """The interfaces *type_id* is declared with, and those they extend."""
+    """The interfaces a C# *type_id* is declared with, and all those they extend.
+
+    Followed to the end: a base class can bring one within
+    :data:`_MAX_EXPAND_DEPTH` that the type itself lists through a longer chain.
+    """
+    if graph.nodes[type_id].get("language") != "csharp":
+        return set()
 
     def interfaces(of: str) -> list[str]:
         return [p for p in parents_of(of) if graph.nodes[p].get("kind") == "interface"]
 
-    return heritage_ancestors(type_id, interfaces, max_expand_depth=_MAX_EXPAND_DEPTH)
+    return heritage_ancestors(type_id, interfaces, max_expand_depth=_WHOLE_CHAIN)
 
 
 def _is_override(base: dict, impl: dict, owner: dict, lists_owner: bool) -> bool:

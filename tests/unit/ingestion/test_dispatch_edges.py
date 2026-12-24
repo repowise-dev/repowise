@@ -834,8 +834,12 @@ def test_only_an_overridable_csharp_member_dispatches(tmp_path: Path) -> None:
         "    public static void Shared() { }\n    public void Fixed() { }\n}\n"
         # The interface runs ``Quick``'s, which the namesake below it only hides.
         "public class Quicker : Quick {\n    public new void Go() { }\n}\n"
-        "public interface INamed : IJob { }\n"
+        # Five steps to ``IJob`` through the interfaces, two through ``Quick``.
+        "public interface I1 : IJob { }\npublic interface I2 : I1 { }\n"
+        "public interface I3 : I2 { }\npublic interface INamed : I3 { }\n"
         "public class Named : Quick, INamed {\n    public new void Go() { }\n}\n"
+        "public class Slow : IJob {\n    public virtual void Go() { }\n}\n"
+        "public class Slower : Slow {\n    public override void Go() { }\n}\n"
         "public abstract class Job {\n"
         "    public void Plain() { }\n    public static void Shared() { }\n"
         "    public virtual void Open() { }\n    public abstract void Must();\n}\n"
@@ -849,6 +853,9 @@ def test_only_an_overridable_csharp_member_dispatches(tmp_path: Path) -> None:
     assert {(a.partition("::")[2], b.partition("::")[2]) for a, b in pairs} == {
         ("IJob::Go", "Quick::Go"),
         ("IJob::Go", "Named::Go"),
+        ("IJob::Go", "Slow::Go"),
+        ("IJob::Go", "Slower::Go"),
+        ("Slow::Go", "Slower::Go"),
         ("IJob::Make", "Quick::Make"),
         ("Job::Open", "Print::Open"),
         ("Job::Open", "Fast::Open"),
