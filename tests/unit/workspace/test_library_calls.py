@@ -850,9 +850,10 @@ def of_a_record(row):
     requests.get(row["base_url"] + "/rows")  # -> GET /rows
 
 
-def of_records(port):
+def of_records(port, prefix):
     of_a_record({"url": load(), "base_url": load()})
     of_a_record({"url": f"http://localhost:{port}/", "base_url": load()})
+    of_a_record({"url": f"http://{prefix}{port}:8000", "base_url": load()})
 
 
 def visit(row, left):
@@ -969,7 +970,7 @@ def with_a_callback():
     and_a_callback(API + "/logged", print)  # -> POST /v2/logged
 
 
-def of_an_object_no_one_names(pool, bus, other):
+def of_another_class(pool, bus, other: Cache):
     first = First()
     bus.on("x", first.fetch)
     pool.submit(other.fetch, "/other")

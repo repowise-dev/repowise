@@ -168,22 +168,20 @@ class Project:
     def _is_the_only(self, reached: list[Function], fn: Function, call: Call) -> bool:
         """Whether *call*, a name that *fn* hands over, can mean nothing but the one in *reached*.
 
-        The index has no line for such a name, so another ``x.load`` in *fn* leaves it open.
+        The index has no line for such a name: another ``x.load`` anywhere in *fn* may be the
+        one it stands for.
         """
-        if len(reached) != 1 or any(
-            c.callee != call.callee for c in fn.calls if c.name == call.name
-        ):
+        lines = self.sources[fn.path].split("\n")[max(fn.start - 1, 0) : fn.end or None]
+        name = re.escape(call.name)
+        owners = set(re.findall(rf"([\w.]*)\s*\.\s*{name}\b", "\n".join(lines)))
+        if len(reached) != 1 or len(owners) != isinstance(call.callee, Member):
             return False
-        if not isinstance(call.callee, Member):
-            return True
-        of = call.callee.of
+        of = call.callee.of if isinstance(call.callee, Member) else None
+        if not isinstance(of, Name):
+            return of is None or reached[0].owner is not None
         if reached[0].owner is None:  # `module.load`
-            return isinstance(of, Name) and self.taken(fn, of.name) is not None
-        # A variable has to be one object, of a class that the code names.
-        given = len(fn.assigned.get(of.name, ())) if isinstance(of, Name) else 1
-        if isinstance(of, Name) and of.name in fn.params:
-            return not given and of.name in fn.types
-        return given < 2
+            return self.taken(fn, of.name) is not None
+        return len(fn.assigned.get(of.name, ())) + (of.name in fn.params) < 2
 
     def callers(self, fn: Function) -> Iterator[tuple[Function, Call]]:
         """Each call that reaches *fn*, with the function it is written in."""

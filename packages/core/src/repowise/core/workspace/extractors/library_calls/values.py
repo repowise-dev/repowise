@@ -174,7 +174,8 @@ def _may_have_a_path(address: Template) -> bool:
         return False
     text = "".join(p if isinstance(p, str) else "{}" for p in pieces)
     rest = (text.partition("://")[2] or text).rstrip("/")
-    return "/" in rest or "{}{}" in rest
+    # Two unknown parts are a host and a path, but not in front of a port.
+    return "/" in rest or "{}{}" in rest.rpartition(":")[2]
 
 
 def _whole(template: Template) -> str | None:
