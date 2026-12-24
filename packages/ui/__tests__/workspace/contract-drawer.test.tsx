@@ -182,6 +182,20 @@ describe("ContractDrawer", () => {
     expect(screen.getByText(/add its repository to the workspace/i)).toBeInTheDocument();
   });
 
+  it("names a call with no route in place of its recorded reason", () => {
+    render(
+      <ContractDrawer
+        contract={contract({ role: "consumer" })}
+        open
+        onOpenChange={() => {}}
+        unmatchedReason="no_provider"
+        missingRoute={{ repo: "api", commit: null, line: 1, function: "f", usage: "tests_only", used_in: [] }}
+      />,
+    );
+    expect(screen.getByText("No route found")).toBeInTheDocument();
+    expect(screen.getByText("None of the routes read in api fits this call. Only tests use f.")).toBeInTheDocument();
+  });
+
   it("shows loading until a deep-linked contract arrives", () => {
     render(
       <ContractDrawer contract={null} pendingId="http::GET::/x" open onOpenChange={() => {}} loading />,

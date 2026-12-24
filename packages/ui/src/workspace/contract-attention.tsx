@@ -5,7 +5,8 @@
  * diagnostics the page already holds.
  *
  * Two lists with different weights. Client calls that resolve to no provider
- * are grouped by the reason the matcher recorded, actionable reasons first and
+ * are grouped by the reason the matcher recorded, with the calls that surely
+ * have no route in a group of their own on top, then actionable reasons, all
  * open; the reasons that need nothing (a third-party host, a call inside one
  * service) start closed. Providers nothing calls are summarised per repository
  * and type rather than listed, because most of them are ordinary exported code
@@ -28,7 +29,13 @@ import {
 } from "./contract-ai-prompt";
 import { ContractIdentity } from "./contract-identity";
 import { FilePath } from "../shared/file-path";
-import { sortUnmatchedReasons, unmatchedReasonCopy, type OrphanGroup } from "./contract-facts";
+import {
+  missingRouteProse,
+  sortUnmatchedReasons,
+  unmatchedGroup,
+  unmatchedReasonCopy,
+  type OrphanGroup,
+} from "./contract-facts";
 import type { ContractRef } from "./contract-drawer";
 
 /** Rows an open group shows before "Show all". */
@@ -69,9 +76,10 @@ export const ContractAttention = memo(function ContractAttention({
   const groups = useMemo(() => {
     const byReason = new Map<string, UnmatchedConsumer[]>();
     for (const u of unmatched) {
-      const bucket = byReason.get(u.reason);
+      const group = unmatchedGroup(u) ?? "";
+      const bucket = byReason.get(group);
       if (bucket) bucket.push(u);
-      else byReason.set(u.reason, [u]);
+      else byReason.set(group, [u]);
     }
     return sortUnmatchedReasons(
       [...byReason.entries()].map(([reason, rows]) => ({ reason, rows, count: rows.length })),
@@ -220,6 +228,11 @@ function UnmatchedGroup({
                 <ContractIdentity contractId={u.contract_id} />
                 <span className="text-xs text-[var(--color-text-secondary)]">{u.repo}</span>
                 <FilePath path={u.file_path} fold />
+                {u.missing_route ? (
+                  <span className="text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere] md:col-span-3">
+                    {missingRouteProse(u.missing_route)}
+                  </span>
+                ) : null}
               </button>
             </li>
           ))}

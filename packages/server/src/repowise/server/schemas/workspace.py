@@ -192,6 +192,8 @@ class WorkspaceContractDetail(BaseModel):
     #: system graph's diagnostics.
     #: None for providers, for linked consumers, and when no graph is built.
     unmatched_reason: str | None = None
+    #: Set only when this call surely has no route.
+    missing_route: WorkspaceMissingRoute | None = None
 
 
 class WorkspaceCoChangeEvidence(BaseModel):

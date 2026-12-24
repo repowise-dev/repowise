@@ -6716,6 +6716,7 @@ export interface WorkspaceContractDetail {
   contract_schema?: Record<string, unknown> | null;
   links?: WorkspaceContractLinkEntry[];
   unmatched_reason?: string | null;
+  missing_route?: WorkspaceMissingRoute | null;
 }
 
 export interface WorkspaceContractEntry {
@@ -6768,7 +6769,7 @@ export interface WorkspaceContractsResponse {
 }
 
 export interface WorkspaceCrossRepoAction {
-  kind: "breaking_contract" | "changed_contract";
+  kind: "breaking_contract" | "changed_contract" | "missing_route";
   title: string;
   impact: string;
   count: number;

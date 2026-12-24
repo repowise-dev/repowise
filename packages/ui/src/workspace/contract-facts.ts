@@ -11,6 +11,7 @@ import { contractTypeLabel } from "./contract-type-label";
 import type {
   ContractSchema,
   ExtractionDiagnostics,
+  MissingRoute,
   SchemaField,
   UnmatchedConsumer,
 } from "@repowise-dev/types/workspace";
@@ -307,6 +308,16 @@ export function parseContractId(id: string): ContractIdParts {
   return { kind, method: null, label: kind === "grpc" ? label.replace(/\/\*$/, "") : label, qualifier: null };
 }
 
+/** The group of calls that surely have no route, set apart from the recorded reasons. */
+export const MISSING_ROUTE = "missing_route";
+
+/** The group a consumer is shown in: its recorded reason, unless its route is surely missing. */
+export function unmatchedGroup(
+  u: { reason: string | null; missing_route?: MissingRoute | null | undefined },
+): string | null {
+  return u.missing_route ? MISSING_ROUTE : u.reason;
+}
+
 /** Why a consumer matched no provider, in words, with what to do about it. */
 export interface UnmatchedReasonCopy {
   /** Heading for one consumer in this state. */
@@ -320,11 +331,18 @@ export interface UnmatchedReasonCopy {
 }
 
 export const UNMATCHED_REASONS: Record<string, UnmatchedReasonCopy> = {
-  no_provider: {
-    title: "No provider found",
-    short: "no provider found",
+  [MISSING_ROUTE]: {
+    title: "No route found",
+    short: "no route found",
     meaning:
-      "Nothing in the workspace declares these routes: a typo, a removed endpoint, a service outside the workspace, or a framework extraction does not read.",
+      "The repository that should serve these calls was read, and it has no route they could reach.",
+    actionable: true,
+  },
+  no_provider: {
+    title: "Could not be matched",
+    short: "could not be matched",
+    meaning:
+      "Nothing read in this workspace fits these. Often the other side is outside the workspace or written in a form repowise does not read, so this does not show that the code is wrong.",
     actionable: true,
   },
   unlinked: {
@@ -358,7 +376,7 @@ export const UNMATCHED_REASONS: Record<string, UnmatchedReasonCopy> = {
 };
 
 const UNKNOWN_REASON: UnmatchedReasonCopy = {
-  title: "No provider found",
+  title: "Could not be matched",
   short: "no reason recorded",
   meaning:
     "These calls matched no declaration and no reason was recorded. Reasons come from the system graph, so rebuild it to get one.",
@@ -369,7 +387,7 @@ export function unmatchedReasonCopy(reason: string | null | undefined): Unmatche
   return (reason && UNMATCHED_REASONS[reason]) || UNKNOWN_REASON;
 }
 
-/** Actionable reasons first, then by size. */
+/** Calls with no route first, then what a reader can act on, then by size. */
 export function sortUnmatchedReasons<T extends { reason: string; count: number }>(
   groups: T[],
 ): T[] {
@@ -377,6 +395,7 @@ export function sortUnmatchedReasons<T extends { reason: string; count: number }
     .slice()
     .sort(
       (a, b) =>
+        Number(b.reason === MISSING_ROUTE) - Number(a.reason === MISSING_ROUTE) ||
         Number(unmatchedReasonCopy(b.reason).actionable) -
           Number(unmatchedReasonCopy(a.reason).actionable) || b.count - a.count,
     );
@@ -395,6 +414,23 @@ export function inServiceConsumers(
   ];
 }
 
+/** What is known of one call with no route. Its use is named only when it was proven. */
+export function missingRouteProse(missing: MissingRoute): string {
+  const at = missing.commit ? ` at commit ${missing.commit.slice(0, 7)}` : "";
+  const found = `None of the routes read in ${missing.repo}${at} fits this call.`;
+  const more = missing.used_in.length - 1;
+  switch (missing.usage) {
+    case "unused":
+      return `${found} Nothing in this workspace uses ${missing.function}, so it is probably a leftover.`;
+    case "used":
+      return `${found} ${missing.function} is used in ${missing.used_in[0]}${more > 0 ? ` and ${more} more ${more === 1 ? "file" : "files"}` : ""}, so it may fail for users.`;
+    case "tests_only":
+      return `${found} Only tests use ${missing.function}.`;
+    default:
+      return found;
+  }
+}
+
 /** One consumer's unmatched state as a paragraph, with the concrete next step. */
 export function unmatchedConsumerProse(reason: string | null, contract: ContractEntry): string {
   const host = contractMetaString(contract.meta, "host");
@@ -404,7 +440,7 @@ export function unmatchedConsumerProse(reason: string | null, contract: Contract
     case "internal_only":
       return "The only declarations matching this call live in the same repository and the same service as the call itself, so it never crosses a boundary. Intra-service calls are left out of the link set on purpose: a link is a claim that two services depend on each other.";
     case "no_provider":
-      return `Nothing in this workspace declares ${contractHeading(contract)}. Check for a typo in the path, an endpoint that was renamed or removed, a service outside these repositories, or a route declared in a form extraction does not recognise.`;
+      return `No declaration of ${contractHeading(contract)} was read in this workspace. It may be in a service outside these repositories, or written in a form repowise does not read. A typo or a renamed endpoint looks the same, so check the path too.`;
     case "unlinked":
       return "A declaration with this id exists in another service, but no link was formed between the two. That is rare, and it points at a gap in the matcher rather than at the code.";
     case "ambiguous_provider":

@@ -3278,12 +3278,12 @@
       "topicRead": "Topic calls read",
       "topicSub": "{unresolved} names not resolvable, {files} files on a messaging SDK no extractor reads"
     },
-    "reasons": {
-      "no_provider": "no provider found",
-      "unlinked": "unlinked",
-      "ambiguous_provider": "several repos serve it",
-      "unknown": "no reason recorded",
-      "everyMatched": "every consumer matched a provider"
+    "unmatched": {
+      "http": "{count, plural, one {# HTTP call} other {# HTTP calls}}",
+      "data": "{count, plural, one {# table read} other {# table reads}}",
+      "other": "{count, plural, one {# other consumer} other {# other consumers}}",
+      "outsideHosts": "not counted: {count, plural, one {# call to an outside host} other {# calls to outside hosts}}",
+      "none": "every consumer matched a provider"
     },
     "filters": {
       "allTypes": "All",
@@ -3354,12 +3354,13 @@
         "manifest": "Declared in a manifest"
       },
       "reasonTitle": {
-        "no_provider": "No provider found",
+        "missing_route": "No route found",
+        "no_provider": "Could not be matched",
         "unlinked": "No link formed",
         "internal_only": "Not a cross-repo link",
         "external_host": "Outside this workspace",
         "ambiguous_provider": "Several repos serve this route",
-        "unknown": "No provider found"
+        "unknown": "Could not be matched"
       },
       "prose": {
         "unlinkedProviderWithService": "Nothing in this workspace resolves to this contract. It may be called from outside the workspace, or by code extraction cannot follow, and a call from inside {repo}/{service} is excluded by construction. Neither reading makes it dead code.",
@@ -3370,7 +3371,12 @@
         "unmatchedExternalHost": "This call goes to {host}, which is not a service in this workspace. Calls to a literal external host are left out of matching on purpose, so there is nothing to link. If {host} is one of your own services, add its repository to the workspace.",
         "unmatchedExternalHostGeneric": "This call goes to a third-party host, which is not a service in this workspace. Calls to a literal external host are left out of matching on purpose, so there is nothing to link. If that host is one of your own services, add its repository to the workspace.",
         "unmatchedInternalOnly": "The only declarations matching this call live in the same repository and the same service as the call itself, so it never crosses a boundary. Intra-service calls are left out of the link set on purpose: a link is a claim that two services depend on each other.",
-        "unmatchedNoProvider": "Nothing in this workspace declares {contract}. Check for a typo in the path, an endpoint that was renamed or removed, a service outside these repositories, or a route declared in a form extraction does not recognise.",
+        "missingRouteAt": "None of the routes read in {repo} at commit {commit} fits this call.",
+        "missingRoute": "None of the routes read in {repo} fits this call.",
+        "missingRouteUnused": "{found} Nothing in this workspace uses {name}, so it is probably a leftover.",
+        "missingRouteUsed": "{found} {name} is used in {file}{more, plural, =0 {} one { and # more file} other { and # more files}}, so it may fail for users.",
+        "missingRouteTestsOnly": "{found} Only tests use {name}.",
+        "unmatchedNoProvider": "No declaration of {contract} was read in this workspace. It may be in a service outside these repositories, or written in a form repowise does not read. A typo or a renamed endpoint looks the same, so check the path too.",
         "unmatchedAmbiguousProvider": "Two or more repositories serve this route, and neither the host nor the base of the call says which one it reaches, so no link is drawn to any of them. To place it, add a contracts.service_bases entry for its host or base, or a manual link.",
         "unmatchedUnlinked": "A declaration with this id exists in another service, but no link was formed between the two. That is rare, and it points at a gap in the matcher rather than at the code.",
         "unmatchedDefault": "This call matched no declaration, and no reason was recorded for it. Reasons come from the system graph, so a workspace that has not built one reports the count without the explanation."

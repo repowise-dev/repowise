@@ -31,7 +31,7 @@ __all__ = [
     "link_row",
     "list_co_changes",
     "list_contracts",
-    "unmatched_reason",
+    "unmatched_row",
 ]
 
 
@@ -182,13 +182,13 @@ def list_contracts(
     }
 
 
-def unmatched_reason(
+def unmatched_row(
     diagnostics: dict | None, repo: str, file_path: str, contract_id: str
-) -> str | None:
-    """Why one consumer matched nothing, from the system graph's diagnostics.
+) -> dict[str, Any]:
+    """What the system graph's diagnostics know of one consumer that matched nothing.
 
-    The reasons live in ``system_graph.json``, not ``contracts.json``, keyed by
-    the same ``(repo, file_path, contract_id)`` triple. None when no graph is
+    The rows live in ``system_graph.json``, not ``contracts.json``, keyed by
+    the same ``(repo, file_path, contract_id)`` triple. Empty when no graph is
     built or the consumer did match. A consumer served inside its own service
     is listed apart and reads ``internal_only``.
     """
@@ -203,8 +203,8 @@ def unmatched_reason(
             and u.get("file_path") == file_path
             and u.get("contract_id") == contract_id
         ):
-            return u.get("reason")
-    return None
+            return u
+    return {}
 
 
 def contract_detail(
@@ -216,7 +216,7 @@ def contract_detail(
     file_path: str,
     contract_id: str,
 ) -> dict[str, Any] | None:
-    """One contract with its schema, its links and its unmatched reason, or None.
+    """One contract with its schema, its links and why it is unmatched, or None.
 
     The triple is the shareable identity, not a primary key: one file may call
     the same endpoint from two lines, and the first row wins. The links are
@@ -253,15 +253,16 @@ def contract_detail(
             and lk.get("provider_file") == file_path
         ]
 
-    reason = None
+    unmatched: dict[str, Any] = {}
     if role == "consumer" and not own:
-        reason = unmatched_reason(diagnostics, repo, file_path, contract_id)
+        unmatched = unmatched_row(diagnostics, repo, file_path, contract_id)
 
     return {
         "contract": contract_row(match),
         "contract_schema": match.get("schema"),
         "links": [link_row(lk) for lk in own],
-        "unmatched_reason": reason,
+        "unmatched_reason": unmatched.get("reason"),
+        "missing_route": unmatched.get("missing_route"),
     }
 
 

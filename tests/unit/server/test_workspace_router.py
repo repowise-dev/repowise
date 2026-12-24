@@ -695,6 +695,21 @@ class TestGetContractDetail:
         assert data["unmatched_reason"] is None
 
     @pytest.mark.asyncio
+    async def test_a_call_with_no_route_says_what_is_known_of_it(self, tmp_path: Path) -> None:
+        call = _call_with_no_route("http::POST::/api/embed", "unused", "embed")
+        enricher = _make_enricher(tmp_path)
+        params = {"repo": "backend", "file": "ollama.py", "id": "http::POST::/api/embed"}
+        app = _make_workspace_app(ws_config=_make_ws_config(), enricher=enricher)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            before = (await c.get("/api/workspace/contracts/detail", params=params)).json()
+            enricher.get_diagnostics = lambda: {
+                "unmatched_consumers": [{**call, "repo": "backend", "file_path": "ollama.py"}]
+            }
+            after = (await c.get("/api/workspace/contracts/detail", params=params)).json()
+        assert before["missing_route"] is None
+        assert after["missing_route"] == {**call["missing_route"], "line": None}
+
+    @pytest.mark.asyncio
     async def test_unmatched_consumer_reports_its_reason(self, tmp_path: Path) -> None:
         transport = ASGITransport(app=self._app(tmp_path))
         async with AsyncClient(transport=transport, base_url="http://test") as c:
@@ -1596,6 +1611,71 @@ class TestGetDiagnostics:
         payload = diagnostics.to_dict()
 
         assert set(payload) == set(WorkspaceExtractionDiagnostics.model_fields)
+
+
+# ---------------------------------------------------------------------------
+# GET /api/workspace/actions
+# ---------------------------------------------------------------------------
+
+
+def _call_with_no_route(contract_id: str, usage: str, function: str | None = None) -> dict:
+    return {
+        "repo": "frontend",
+        "file_path": "client.ts",
+        "contract_id": contract_id,
+        "contract_type": "http",
+        "reason": "no_provider",
+        "missing_route": {
+            "repo": "backend",
+            "commit": "0123456789abcdef",
+            "function": function,
+            "usage": usage,
+            "used_in": ["pages/teams.ts"] if usage == "used" else [],
+        },
+    }
+
+
+class TestMissingRouteStep:
+    @staticmethod
+    async def _steps(rows: list[dict]) -> list[dict]:
+        enricher = CrossRepoEnricher(Path("absent.json"))
+        enricher.get_diagnostics = lambda: {"unmatched_consumers": rows}
+        app = _make_workspace_app(ws_config=_make_ws_config(), enricher=enricher)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            return (await c.get("/api/workspace/actions")).json()["cross_repo"]
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_is_only_unmatched_is_no_step(self) -> None:
+        row = _call_with_no_route("http::GET::/teams", "unused")
+        del row["missing_route"]
+        assert await self._steps([row]) == []
+
+    @pytest.mark.asyncio
+    async def test_one_call(self) -> None:
+        assert await self._steps([_call_with_no_route("http::GET::/teams", "unused", "f")]) == [
+            {
+                "kind": "missing_route",
+                "title": "Check 1 call with no route",
+                "impact": (
+                    "frontend calls GET /teams. No route in backend fits, read at commit 0123456."
+                    " Nothing uses it, so it is probably a leftover."
+                ),
+                "count": 1,
+                "repos": ["backend", "frontend"],
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_many_calls_name_three_and_count_each_use_that_was_proven(self) -> None:
+        uses = ["unused", "unused", "used", "unknown", "tests_only"]
+        rows = [_call_with_no_route(f"http::GET::/r{i}", u, "f") for i, u in enumerate(uses)]
+        (step,) = await self._steps(rows)
+        assert step["title"] == "Check 5 calls with no route"
+        assert step["impact"] == (
+            "frontend calls GET /r0, GET /r1, GET /r2 and 2 more. No route in backend fits,"
+            " read at commit 0123456. Nothing uses 2 of them, so they are probably leftovers."
+            " Code outside tests uses 1 of them, so it may fail for users."
+        )
 
 
 # ---------------------------------------------------------------------------
