@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
+from repowise.core.build_units.services import RepoServices
 from repowise.core.workspace.config import (
     ConformanceConfig,
     ConformanceRule,
@@ -514,7 +515,7 @@ def test_a_rule_under_the_folder_name_still_covers_the_service():
             "suggestion": "cart",
             "covers": "earlier",
             "message": "Rule src !-> db: 'src' is now called 'cart' (cart/src). "
-            "The rule still covers it. Write the new name.",
+            "It still covers that. Write the new name.",
         }
     ]
     # An exception written that way still holds too.
@@ -551,7 +552,7 @@ def test_a_name_that_moved_keeps_what_it_meant_before(allow: bool) -> None:
     [renamed] = rule_matchers(graph, rules, {"novu": []}).to_dict()["renamed_matchers"]
     assert (renamed["suggestion"], renamed["covers"]) == ("api-service", "earlier")
     assert renamed["message"].endswith(
-        "'api' meant 'api-service' (apps/api) before the names changed, and the rule still covers "
+        "'api' meant 'api-service' (apps/api) before the names changed, and it still covers "
         "that. The name now belongs to 'novu::libs/internal-sdk'. Write 'api-service' for the "
         "first, or 'novu::libs/internal-sdk' for the other."
     )
@@ -577,11 +578,30 @@ def test_a_graph_keeps_the_names_of_the_ones_before_it() -> None:
     first = _graph([_novu("apps/api", "api"), _novu("libs/dal", "dal")], [])
     first.version = 2  # up to 0.65 a service had its folder's name
     second = _graph([_novu("apps/api", "api-service"), _novu("libs/dal", "dal")], [])
-    _keep_former_names(second, first)
+    _keep_former_names(second, first, {})
     assert [n.former for n in second.nodes] == [["api"], []]
     third = _graph([_novu("apps/api", "gateway"), _novu("libs/new", "new")], [])
-    _keep_former_names(third, SystemGraph.from_dict(second.to_dict()))
+    _keep_former_names(third, SystemGraph.from_dict(second.to_dict()), {})
     assert [n.former for n in third.nodes] == [["api", "api-service"], None]
+
+
+def test_a_service_that_loses_its_links_keeps_its_earlier_name() -> None:
+    first = _moved_api(["api"], ["internal-sdk"])
+    names = {"apps/api": "api-service", "libs/internal-sdk": "api"}
+    here = {"novu": RepoServices(tuple(names), names)}
+    rules = [ConformanceRule(source="api", target="dal")]
+    alone = _moved_api(None, None)
+    alone.nodes = [n for n in alone.nodes if n.service_path != "apps/api"]
+    _keep_former_names(alone, first, here)
+    assert [(n.id, n.former) for n in alone.unlinked] == [("novu::apps/api", ["api"])]
+    assert check_conformance(alone, rules) == []
+    back = _moved_api(None, None)
+    _keep_former_names(back, SystemGraph.from_dict(alone.to_dict()), here)
+    assert "api" in next(n for n in back.nodes if n.service_path == "apps/api").former
+    # A folder that is no service any more is forgotten.
+    gone = _graph([], [])
+    _keep_former_names(gone, first, {"novu": RepoServices(("libs/internal-sdk",))})
+    assert [n.id for n in gone.unlinked] == ["novu::libs/internal-sdk"]
 
 
 def test_a_repo_the_update_did_not_read_holds_every_name_back():

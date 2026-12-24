@@ -120,12 +120,15 @@ async def _earlier_meanings(
         shapes = [([], source) for source in {comp.source, *sources}]
         for paths, source in [*shapes, ([f"{comp.root}/**"], "service")]:
             by_definition[component_definition(paths, comp.root, source)] = comp.name
+    present = [d for d, name in by_definition.items() if name.lower() in moved]
     rows = await session.execute(
         select(ComponentSnapshot.component, ComponentSnapshot.facts_json)
         .join(SnapshotRun, SnapshotRun.id == ComponentSnapshot.run_id)
         .where(
             SnapshotRun.repository_id == repository_id,
             func.lower(ComponentSnapshot.component).in_(sorted(moved)),
+            # What the name means now is in every newer run, and would fill the limit.
+            *(~ComponentSnapshot.facts_json.contains(d) for d in present),
         )
         .order_by(SnapshotRun.taken_at.desc())
         .limit(_MEANING_ROWS)

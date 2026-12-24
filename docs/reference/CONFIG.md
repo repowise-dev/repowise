@@ -677,9 +677,11 @@ rules:
   entry that did not load, the names are not checked and the output says so.
 - A component's earlier name still matches, with a warning that says the new one.
   When another component has that name now, the rule covers the one that had it in
-  the stored snapshots. With no snapshot it covers the one that has it now, and
-  the warning says that it could be either. A component's folder (`apps/api`) also
-  works as its name, and always means that component.
+  the stored snapshots or system graph. With neither it covers the one that has it
+  now, and the warning says that it could be either. A component's folder
+  (`apps/api`) also works as its name, and always means that component.
+- The same holds for an entry with no paths in `.repowise/components.yaml` or
+  `catalog-info.yaml`. `repowise components list` prints the warning.
 - A wrapped gate runs exactly as the command alone. `doc_drift` is scoped to
   the change (`since`) unless set.
 - `require_owner_review` and `require_tests` are reported and exit 0. Only

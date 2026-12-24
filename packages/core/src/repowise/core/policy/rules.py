@@ -397,7 +397,9 @@ def _stands_for(name: str, known: list[Mapping[str, Any]]) -> tuple[str, Renamin
         return [r for r in others if name in {str(v).lower() for v in r.get(key) or ()}]
 
     if holder and holder.get("declared"):
-        return name, None
+        # An entry that keeps its earlier meaning is what the rule was written with.
+        moved = Renaming.from_dict(holder.get("renaming"))
+        return name, moved if moved and not moved.kept else None
     if not holder and (at := [r for r in named if str(r.get("root", "")).lower() == name]):
         return str(at[0]["name"]).lower(), None
     recorded = had("meant_by")

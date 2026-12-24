@@ -355,7 +355,8 @@ def _earlier_names(node: SystemNode) -> tuple[str, ...]:
 def _known_nodes(graph: SystemGraph, tags_by_repo: dict[str, list[str]]) -> list[SystemNode]:
     """Every service a rule may name: a repo no link was found for has no node, but it exists."""
     alone = sorted(set(tags_by_repo) - {n.repo for n in graph.nodes})
-    return [*graph.nodes, *(SystemNode(id=r, repo=r, service_path=None, name=r) for r in alone)]
+    repos = [SystemNode(id=r, repo=r, service_path=None, name=r) for r in alone]
+    return [*graph.nodes, *graph.unlinked, *repos]
 
 
 def check_conformance(

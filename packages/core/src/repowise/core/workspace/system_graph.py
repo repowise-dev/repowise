@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -291,6 +292,8 @@ class SystemGraph:
     repo_provenance: dict[str, dict[str, str]] = field(default_factory=dict)
     #: Service groups (see :mod:`.grouping`); empty on an estate too small to group.
     groups: list[ServiceGroup] = field(default_factory=list)
+    #: Services no link reaches now that an earlier graph had, for their earlier names.
+    unlinked: list[SystemNode] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -303,6 +306,8 @@ class SystemGraph:
         }
         if self.groups:
             data["groups"] = [g.to_dict() for g in self.groups]
+        if self.unlinked:
+            data["unlinked"] = [n.to_dict() for n in self.unlinked]
         return data
 
     @classmethod
@@ -315,6 +320,7 @@ class SystemGraph:
             edges=[SystemEdge.from_dict(e) for e in data.get("edges", [])],
             diagnostics=ExtractionDiagnostics.from_dict(data.get("diagnostics", {})),
             groups=[ServiceGroup.from_dict(g) for g in data.get("groups", [])],
+            unlinked=[SystemNode.from_dict(n) for n in data.get("unlinked", [])],
         )
 
     def adjacency(
@@ -660,10 +666,20 @@ def load_system_graph(workspace_root: Path) -> SystemGraph | None:
 # ---------------------------------------------------------------------------
 
 
-def _keep_former_names(graph: SystemGraph, last: SystemGraph) -> None:
+def _keep_former_names(
+    graph: SystemGraph, last: SystemGraph, services_by_repo: Mapping[str, RepoServices]
+) -> None:
     """Note on each service what *last* called it, for the rules written with that name."""
-    before = {n.id: n for n in last.nodes}
-    for node in graph.nodes:
+    before = {n.id: n for n in [*last.nodes, *last.unlinked]}
+    linked = {n.id for n in graph.nodes}
+    graph.unlinked = [
+        SystemNode(n.id, n.repo, n.service_path, services.name_of(n.service_path, n.repo))
+        for n in before.values()
+        if n.id not in linked
+        and (services := services_by_repo.get(n.repo))
+        and n.service_path in services.paths
+    ]
+    for node in [*graph.nodes, *graph.unlinked]:
         if (was := before.get(node.id)) is None:
             continue
         # A graph from before the package names says what each folder was called.
@@ -675,7 +691,7 @@ def _keep_former_names(graph: SystemGraph, last: SystemGraph) -> None:
 def earlier_service_names(graph: SystemGraph, repo: str) -> dict[str, str]:
     """Each earlier name, lower case, that only one service of *repo* had, to its folder."""
     had: dict[str, set[str]] = defaultdict(set)
-    for node in graph.nodes:
+    for node in [*graph.nodes, *graph.unlinked]:
         if node.repo == repo and node.service_path:
             folder_name = [node.name] if graph.version < _PACKAGE_NAMES else []
             for name in (*(node.former or ()), *folder_name):
@@ -723,7 +739,7 @@ async def run_system_graph_build(
     )
 
     if last:
-        _keep_former_names(graph, last)
+        _keep_former_names(graph, last, services_by_repo)
     out_path = save_system_graph(graph, workspace_root)
     _log.info(
         "System graph built: %d nodes, %d edges, %d unmatched consumers → %s",

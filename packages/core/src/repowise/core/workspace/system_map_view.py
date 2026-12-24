@@ -21,7 +21,7 @@ __all__ = ["lean_system_graph"]
 
 #: Top-level keys the map never reads. Every other key passes through, so a
 #: field added to the graph reaches the map without a change here.
-_DROPPED_KEYS = frozenset({"diagnostics", "repo_provenance"})
+_DROPPED_KEYS = frozenset({"diagnostics", "repo_provenance", "unlinked"})
 
 
 def _lean_edge(raw: dict[str, Any]) -> dict[str, Any]:

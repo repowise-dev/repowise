@@ -127,15 +127,37 @@ def test_an_earlier_name_two_components_had_finds_neither_in_any_order(flip: boo
     assert found.files == {"cart": ["cart/a.go"], "src": [], "pay": ["pay/b.go"]}
 
 
-def test_an_entry_under_a_name_that_moved_stays_on_its_files() -> None:
-    entry = Component(name="api", owner="group:a", source="components.yaml")
-    derived = [
-        Component(name="api-service", source="build-unit", root="apps/api", former=("api",)),
-        Component(name="api", source="build-unit", root="libs/internal-sdk"),
-    ]
-    files = ["apps/api/a.ts", "libs/internal-sdk/b.ts"]
-    found = resolve_components([entry], derived, files, {"api": "api-service"})
-    assert found.files == {"api": files[:1], "internal-sdk": files[1:]}
+_API, _SDK = "apps/api/a.ts", "libs/internal-sdk/b.ts"
+_MOVED = [
+    Component(name="api-service", source="build-unit", root="apps/api", former=("api",)),
+    Component(
+        name="api", source="build-unit", root="libs/internal-sdk", former=("internal-sdk",)
+    ),
+]
+
+
+@pytest.mark.parametrize("paths", [(), ("apps/api/**",)])
+def test_an_entry_under_a_name_that_moved_stays_on_its_files(paths: tuple[str, ...]) -> None:
+    entry = Component(name="api", paths=paths)
+    found = resolve_components([entry], _MOVED, [_API, _SDK], {"api": "api-service"})
+    assert found.files == {"api": [_API], "internal-sdk": [_SDK]}
+    said = found.get("api").renaming
+    assert said is None if paths else said.kept and said.now == ("internal-sdk",)
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_entries_for_both_names_that_moved_keep_their_files(flip: bool) -> None:
+    entries = [Component(name="api"), Component(name="internal-sdk")]
+    found = resolve_components(
+        entries[::-1] if flip else entries, _MOVED, [_API, _SDK], {"api": "api-service"}
+    )
+    assert found.files == {"api": [_API], "internal-sdk": [_SDK]}
+
+
+def test_an_entry_that_could_be_either_says_so() -> None:
+    found = resolve_components([Component(name="api")], _MOVED, [_API, _SDK])
+    assert found.files == {"api": [_SDK], "api-service": [_API]}
+    assert not found.get("api").renaming.kept
 
 
 @pytest.mark.parametrize("was", ["service", "build-unit"])

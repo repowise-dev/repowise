@@ -289,7 +289,7 @@ def test_a_rule_under_an_earlier_name_still_covers_the_component():
     assert check.empty == ()
     assert check.lines() == [
         "Rule guard, match.names: 'src' is now called 'Cart'. "
-        "The rule still covers it. Write the new name."
+        "It still covers that. Write the new name."
     ]
     # Two components had it: the rule says neither.
     known[1]["former"] = ["src"]
@@ -326,6 +326,14 @@ def test_a_rule_does_not_move_to_the_component_that_took_its_name():
 def test_a_name_that_moved_could_be_either_when_no_snapshot_says():
     policy, evidence = _guard("api"), _moved()
     assert evaluate(policy, evidence)[0].message != "No touched component matches this rule."
+    [said] = component_matchers(policy, evidence).lines()
+    assert "could be either 'api-service' (apps/api)" in said
+
+
+def test_a_rule_warns_when_a_catalog_entry_could_be_either():
+    policy, evidence = _guard("api"), _moved()
+    renaming = {"was": [["api-service", "apps/api"]], "now": ["internal-sdk"], "kept": False}
+    evidence["items"][1]["details"][-1].update(declared=True, renaming=renaming)
     [said] = component_matchers(policy, evidence).lines()
     assert "could be either 'api-service' (apps/api)" in said
 

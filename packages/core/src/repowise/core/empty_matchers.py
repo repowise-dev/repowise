@@ -7,7 +7,7 @@ same as a rule nothing broke. Every check of declared rules asks here.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
@@ -24,9 +24,15 @@ class Renaming:
     was: tuple[tuple[str, str], ...]
     #: What has it now, written so that it can mean nothing else.
     now: tuple[str, ...] = ()
-    #: The rule covers what had the name. Else it covers what has it now,
+    #: The name covers what had it before. Else it covers what has it now,
     #: because nothing stored says which one the rule was written for.
     kept: bool = True
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any] | None) -> Renaming | None:
+        if not data:
+            return None
+        return cls(tuple((n, at) for n, at in data["was"]), tuple(data["now"]), data["kept"])
 
     def sentence(self, where: str, text: str) -> str:
         names = _listed([f"'{name}'" for name, _ in self.was])
@@ -34,18 +40,18 @@ class Renaming:
         if not self.now:
             return (
                 f"{where}: '{text}' is now called {was}. "
-                "The rule still covers it. Write the new name."
+                "It still covers that. Write the new name."
             )
         now = _listed([f"'{one}'" for one in self.now])
         write = f"Write {names} for the first, or {now} for the other."
         if self.kept:
             return (
-                f"{where}: '{text}' meant {was} before the names changed, and the rule still "
+                f"{where}: '{text}' meant {was} before the names changed, and it still "
                 f"covers that. The name now belongs to {now}. {write}"
             )
         return (
             f"{where}: '{text}' could be either {was}, by the name it had up to 0.65, or {now}, "
-            f"by the name it has now. The rule covers the second. {write}"
+            f"by the name it has now. It covers the second. {write}"
         )
 
 

@@ -36,7 +36,7 @@ Declared components merge over derived ones:
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cache
 from types import MappingProxyType
@@ -54,6 +54,7 @@ from repowise.core.build_units.names import (
     package_slug,
 )
 from repowise.core.components.catalog import Component
+from repowise.core.empty_matchers import Renaming
 
 
 @dataclass
@@ -405,23 +406,55 @@ def _merge(
     component that has that name now goes by its folder."""
     by_name = {c.name.lower(): c for c in derived}
     declared_names = {c.name.lower() for c in declared}
+    moved = {
+        comp.name.lower(): was
+        for comp in declared
+        if (was := _written_for(comp, derived, meant)) and was[0].name.lower() not in declared_names
+    }
+    # The names of derived components that an entry stands for, rather than only shares.
+    claimed = declared_names - {
+        c.name.lower() for c in declared if (m := moved.get(c.name.lower())) and (m[1] or c.paths)
+    }
     merged: list[Component] = []
     for comp in declared:
-        before = meant.get(comp.name.lower(), "").lower() if not comp.paths else ""
         twin = by_name.pop(comp.name.lower(), None)
-        if twin and before in by_name and before not in declared_names:
-            taken = {*by_name, *declared_names}
-            other = next((n for n in folder_names(twin.root or "") if n.lower() not in taken), "")
-            other = other or hashed_name(twin.root or "")
-            by_name[other.lower()] = replace(twin, name=other)
-            twin = by_name.pop(before)
-        old = formerly(derived, comp.name) if twin is None and not comp.paths else None
-        if old and old.name.lower() not in declared_names:
-            twin = by_name.pop(old.name.lower(), None)
+        was, recorded = moved.get(comp.name.lower(), (None, False))
+        if twin and was:
+            aside = _folder_name(twin, {*by_name, *declared_names})
+            if recorded or comp.paths:
+                by_name[aside.lower()] = replace(twin, name=aside)
+                twin = None
+            if not comp.paths:
+                named = ((was.name, was.root or ""),)
+                comp = replace(comp, renaming=Renaming(named, (aside,), kept=recorded))
+        if twin is None and not comp.paths:
+            old = was if recorded else formerly(derived, comp.name)
+            if old and old.name.lower() not in claimed:
+                left = next((k for k, c in by_name.items() if c.root == old.root), "")
+                twin = by_name.pop(left, None)
         if twin is not None and not comp.paths:
             comp = replace(comp, root=twin.root)
         merged.append(comp)
     return merged, sorted(by_name.values(), key=lambda c: c.name.lower())
+
+
+def _written_for(
+    comp: Component, derived: list[Component], meant: Mapping[str, str]
+) -> tuple[Component, bool] | None:
+    """The derived component that had the name of *comp* when another has it now, and
+    whether that is recorded."""
+    name = comp.name.lower()
+    others = [c for c in derived if c.name.lower() != name]
+    if len(others) == len(derived):
+        return None
+    recorded = next((c for c in others if c.name.lower() == meant.get(name, "").lower()), None)
+    was = recorded or formerly(others, name)
+    return (was, recorded is not None) if was else None
+
+
+def _folder_name(comp: Component, taken: Collection[str]) -> str:
+    names = (n for n in folder_names(comp.root or "") if n.lower() not in taken)
+    return next(names, "") or hashed_name(comp.root or "")
 
 
 def _under(path: str, root: str | None) -> bool:
