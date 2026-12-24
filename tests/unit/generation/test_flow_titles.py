@@ -105,6 +105,8 @@ def test_a_title_keeps_its_stars_and_underscores_in_markdown() -> None:
         ("GetUser godoc\n@Summary Get a user\n@Router /users [get]", "GetUser godoc"),
         ("One line.<p>Another one.", "One line"),
         ("Writes `<br>` into it.", "Writes `<br>` into it"),
+        ("Use {@code <p>} to split.", "Use `<p>` to split"),
+        ("<p>Returns the `id`</p>", "Returns the `id`"),
         ("@public-api clients call this.", "@public-api clients call this"),
         ("Save it\nArgs:\n    key: The key.", "Save it"),
         ("@property-read string $name", ""),

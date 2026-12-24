@@ -55,7 +55,7 @@ _LEADING_TAGS_RE = re.compile(
 )
 # Where a docstring stops being prose: ``@param x``, ``:returns:``, ``Args:``, swaggo's ``@Router``.
 _DOC_TAG_RE = re.compile(
-    r"^\s*(?:[@\\](?:params?|tparam|receiver|returns?|throws|exception|see|since|author|version|deprecated"
+    r"^[ \t]*(?:[@\\](?:params?|tparam|receiver|returns?|throws|exception|see|since|author|version|deprecated"
     r"|template|var|typeParam|remarks|example|internal|private|public|protected|async|static"
     r"|constructor|override|inheritdoc|type|extends|implements|mixin|noinspection|brief"
     r"|description|summary|router|tags|accept|produce|success|failure|security"
@@ -65,8 +65,9 @@ _DOC_TAG_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 # A comment line written for a tool: ``swagger:route GET /x``, ``go:generate ..``, ``pylint: ..``.
-_TOOL_LINE_RE = re.compile(r"(?m)^\s*(?:(?:swagger|go|nolint):\S|(?:pylint|eslint|noqa):).*$")
-_BREAK_TAG_RE = re.compile(r"(?<!`)</?(?:p|br)\s*/?>(?!`)|\{@?inheritdoc\}", re.IGNORECASE)
+_TOOL_LINE_RE = re.compile(r"(?m)^[ \t]*(?:(?:swagger|go|nolint):\S|(?:pylint|eslint|noqa):).*$")
+# A code span is matched first, so a tag inside one stays.
+_BREAK_TAG_RE = re.compile(r"(`[^`\n]*`)|</?(?:p|br)\s*/?>|\{@?inheritdoc\}", re.IGNORECASE)
 # Javadoc and TSDoc: ``{@link Store#save(int, int) the store}``, ``{@code x}``.
 _LINK_TAG_RE = re.compile(r"\{@link(?:plain|code)?\s+([^\s{}(|]+)(?:\([^()]*\))?\s*\|?([^{}]*)\}")
 _CODE_TAG_RE = re.compile(r"\{@(?:code|literal|value)\s+((?:[^{}]|\{[^{}]*\})+)\}")
@@ -81,8 +82,9 @@ def first_sentence(text: object, limit: int = _SYMBOL_DOC_LIMIT) -> str:
     """The first sentence of a docstring's prose, without markup, tool lines and ``@param`` blocks."""
     prose = _LEADING_TAGS_RE.sub("", str(text or ""))
     prose = _TOOL_LINE_RE.sub("", _DOC_TAG_RE.split(prose, maxsplit=1)[0])
-    prose = _LINK_TAG_RE.sub(_link_text, _BREAK_TAG_RE.sub(" ", prose))
+    prose = _LINK_TAG_RE.sub(_link_text, prose)
     prose = _CODE_TAG_RE.sub(lambda m: f"`{m.group(1).strip()}`", prose)
+    prose = _BREAK_TAG_RE.sub(lambda m: m.group(1) or " ", prose)
     return opening(as_markdown(prose), limit)
 
 
