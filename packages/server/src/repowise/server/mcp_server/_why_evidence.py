@@ -25,7 +25,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from repowise.core.analysis.decisions.provenance import SOURCE_RANK
+from repowise.core.analysis.decisions.provenance import rank_for_source
 from repowise.core.git_sha import is_full_sha, is_sha_prefix
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._references import (
@@ -365,9 +365,7 @@ def decision_evidence_refs(
     unique: dict[str, dict[str, Any]] = {}
     for ref in refs:
         existing = unique.get(ref["id"])
-        if existing is None or SOURCE_RANK.get(ref["source"], 0) > SOURCE_RANK.get(
-            existing["source"], 0
-        ):
+        if existing is None or rank_for_source(ref["source"]) > rank_for_source(existing["source"]):
             unique[ref["id"]] = ref
     return [unique[ref_id] for ref_id in sorted(unique)]
 
