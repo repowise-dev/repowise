@@ -491,6 +491,10 @@ class TestOrmProviders:
             'void M() { mb.Entity<A>(buildAction: e => { e.ToTable("t"); }); }',
             'void M() { _ = mb.Entity<A>(e => { e.HasKey(a => a.Id); e.ToTable("t"); }); }',
             'EntityTypeBuilder<A> _e; void M() { this._e.ToTable("t"); }',
+            'void M(EntityTypeBuilder<A> e) { _ = e.ToTable("t"); }',
+            'void M(EntityTypeBuilder<A> e) { if (Db.IsNpgsql()) e.ToTable("t"); }',
+            'void M(EntityTypeBuilder<A> e) { e.HasComment("a; b {c}").ToTable("t"); }',
+            'void M(EntityTypeBuilder<A> e) {\n#if PG\n e.ToTable("t");\n#endif\n }',
             'void M(EntityTypeBuilder<A>? e) { e.ToTable("t"); }',
             'EntityTypeBuilder<A> _e; void M() { _e.ToTable("t"); }',
             'void M() { mb.Entity<A>(e => { e.ToTable("t"); }); '

@@ -71,7 +71,7 @@ _PARAMETER_RE = re.compile(
 )
 # After a `}` in the middle of a chain: `HasKey(o => new { o.X }).ToTable(`.
 _CHAIN_GOES_ON_RE = re.compile(r"\s*[),]")
-_FIRST_WORD_RE = re.compile(r"\s*(?:this\.)?(\w+)\s*\.")
+_CALLED_ON_RE = re.compile(r"\b(\w+)\s*[!?]?\s*\.")
 
 _FLUENT_TOKENS = ("EntityTypeBuilder", "ModelBuilder", "Entity<")
 
@@ -169,19 +169,28 @@ def _configured(ctx: ScanContext, m: re.Match[str], variables: dict[str, str]) -
     return entity
 
 
+def _statement_start(ctx: ScanContext, at: int) -> int:
+    end = at
+    while True:
+        end = max(ctx.uncommented.rfind(c, 0, end) for c in ";{}")
+        if end < 0 or not ctx.in_string(end):
+            return end + 1
+
+
 def _entity_at(
     ctx: ScanContext, at: int, variables: dict[str, str], last: tuple[str | None, int]
 ) -> str | None:
     """The entity a ``ToTable`` at *at* is for; *last* is the one named last, and where."""
     entity, named_at = last
-    start = max(ctx.uncommented.rfind(c, 0, at) for c in ";{}") + 1
+    start = _statement_start(ctx, at)
     if named_at >= start:
         return entity  # the statement says its entity itself
     if _CHAIN_GOES_ON_RE.match(ctx.uncommented, start):
         return entity
-    # Calls on a variable. A name that is not in *variables* is some other builder's.
-    first = _FIRST_WORD_RE.match(ctx.uncommented, start)
-    return variables.get(first[1]) if first else None
+    # Calls on a variable: `b.ToTable(`, `if (postgres) b.ToTable(`. A name that is not in
+    # *variables* is some other builder's.
+    called_on = _CALLED_ON_RE.findall(ctx.uncommented, start, at + 1)
+    return next((variables[name] for name in called_on if name in variables), None)
 
 
 def _read_fluent(ctx: ScanContext, out: _File) -> None:
