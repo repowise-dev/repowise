@@ -70,7 +70,6 @@ export function App({ host, params, repo, refreshToken }: ViewProps<"architectur
       map.scope === "communities" || map.activeCommunity !== null ? map.population : undefined,
     activeCommunity: map.activeCommunity,
     graphLimit: map.graphLimit,
-    flowsRequested: map.flowsRequested,
   });
 
   const openIfFile = useCallback(
@@ -134,8 +133,6 @@ export function App({ host, params, repo, refreshToken }: ViewProps<"architectur
         hotFilesGraph={data.hotFilesGraph.data}
         isLoadingHotFilesGraph={data.hotFilesGraph.isLoading}
         communities={data.communities.data}
-        executionFlows={data.executionFlows.data}
-        onFlowsVisibilityChange={map.handleFlowsVisibilityChange}
         viewMode={map.viewMode}
         activeModule={map.activeModule}
         onModuleGroupsChange={map.setModuleGroups}

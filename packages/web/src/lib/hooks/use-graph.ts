@@ -9,7 +9,6 @@ import {
   getCommunityDetail,
   getCommunitySlice,
   getDeadCodeGraph,
-  getExecutionFlows,
   getGraph,
   getGraphMetrics,
   getHotFilesGraph,
@@ -23,7 +22,6 @@ import type {
   CommunitySliceResponse,
   CommunitySummaryItem,
   DeadCodeGraphResponse,
-  ExecutionFlowsResponse,
   GraphExportResponse,
   GraphMetricsResponse,
   HotFilesGraphResponse,
@@ -171,16 +169,4 @@ export function useCallersCallees(
     SWR_OPTS,
   );
   return { data, error, isLoading };
-}
-
-export function useExecutionFlows(
-  repoId: string | null,
-  params?: { top_n?: number; max_depth?: number },
-) {
-  const { data, error, isLoading } = useSWR<ExecutionFlowsResponse>(
-    repoId ? `flows:${repoId}:${params?.top_n ?? 5}` : null,
-    () => getExecutionFlows(repoId!, params),
-    SWR_OPTS,
-  );
-  return { flows: data, error, isLoading };
 }
