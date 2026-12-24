@@ -603,7 +603,7 @@ def plans_for_index(graph_builder: Any, parsed_files: list[Any]) -> list[FlowPla
 
 def _select_for_index(graph_builder: Any, parsed_files: list[Any]) -> list[FlowPlan]:
     from repowise.core.ingestion.package_roots import package_roots_from_paths
-    from repowise.core.pipeline.held_routes import origins_of_build
+    from repowise.core.run_origins import origins_of_build
 
     from .page_generator.helpers import indexed_parsed_files
 
