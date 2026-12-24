@@ -841,7 +841,11 @@ def test_iis_expresss_https_port_counts_as_a_listener(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("uri", "to"),
-    [("lb://orders-svc/${BASE:}", "services/orders"), ("lb://${X:orders-svc}", None)],
+    [
+        ("lb://orders-svc/${BASE:}", "services/orders"),
+        ("lb://${X:orders-svc}", None),
+        ("lb://@project.artifactId@", None),
+    ],
 )
 def test_only_a_placeholder_in_the_host_hides_a_target(
     tmp_path: Path, uri: str, to: str | None
@@ -851,4 +855,6 @@ def test_only_a_placeholder_in_the_host_hides_a_target(
     (shop / "gateway/src/main/resources/application.yml").write_text(
         json.dumps({"spring.cloud.gateway.routes": [route]})
     )
-    assert _targets(build_service_name_map({"shop": shop}, None, services)) == {"/a": to}
+    m = build_service_name_map({"shop": shop}, None, services)
+    assert _targets(m) == {"/a": to}
+    assert to or m.routes[0].name == ""

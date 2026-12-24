@@ -853,6 +853,17 @@ def test_a_module_maven_names_keeps_its_base_path_and_takes_no_profiles_name(tmp
     assert [b.path for b in m.base_paths] == ["/ord"]
 
 
+def test_a_plain_at_sign_in_a_name_or_a_base_path_is_read(tmp_path: Path) -> None:
+    resources = tmp_path / "shop" / "src" / "main" / "resources"
+    resources.mkdir(parents=True)
+    (resources / "application.properties").write_text(
+        "spring.application.name=svc@1\nserver.servlet.context-path=/@team\n"
+    )
+    m = build_service_name_map({"shop": tmp_path / "shop"})
+    assert [name for _, name in m.entries] == ["svc@1"]
+    assert [b.path for b in m.base_paths] == ["/@team"]
+
+
 def test_a_base_path_maven_fills_in_is_not_read(tmp_path: Path) -> None:
     resources = tmp_path / "shop" / "src" / "main" / "resources"
     resources.mkdir(parents=True)

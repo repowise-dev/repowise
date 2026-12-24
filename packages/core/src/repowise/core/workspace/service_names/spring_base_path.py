@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .base import Claim, ServiceNameSource, SourceFile
-from .yaml_docs import load_maven_docs
+from .yaml_docs import MAVEN_RE, load_maven_docs
 
 # Relaxed binding: dashes and underscores dropped, lowercased.
 _KEYS = frozenset({"server.servlet.contextpath", "server.contextpath", "spring.webflux.basepath"})
@@ -63,7 +63,7 @@ def _values(file: SourceFile) -> set[str]:
     for key, value in (kv for doc in _docs(file) for kv in doc):
         if _relaxed(key) in _KEYS and isinstance(value, str):
             path = value.strip().strip("'\"").rstrip("/").lower()
-            if path.startswith("/") and not {"$", "{", "@"} & set(path):
+            if path.startswith("/") and not {"$", "{"} & set(path) and not MAVEN_RE.search(path):
                 out.add(path)
     return out
 

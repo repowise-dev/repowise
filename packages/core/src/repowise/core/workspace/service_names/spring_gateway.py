@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from .base import PREFIX, Claim, Route, ServiceNameSource, SourceFile, host_of, literal_prefix
-from .yaml_docs import load_maven_docs
+from .yaml_docs import MAVEN_RE, load_maven_docs
 
 _SCG_RE = re.compile(
     r"^spring\.cloud\.gateway(?:\.server\.webflux|\.server\.webmvc|\.mvc)?\.routes\[(\d+)\]\.(.+)$"
@@ -124,7 +124,8 @@ def _forwarded(prefix: str, filters: list[tuple[str, list[str]]]) -> str | None:
 
 def _service(uri: str) -> str | None:
     uri = uri.strip()
-    if "${" in "/".join(uri.split("/")[:3]):
+    address = "/".join(uri.split("/")[:3])
+    if "${" in address or MAVEN_RE.search(address):
         return None  # the scheme or the host is not known
     if uri.lower().startswith("lb:"):
         return uri.split("://", 1)[-1].split("/")[0].split(":")[0].lower() or None

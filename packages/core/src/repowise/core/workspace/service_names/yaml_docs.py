@@ -7,7 +7,9 @@ from typing import Any
 
 #: Real files stay under 30.
 _MAX_DEPTH = 100
-#: A bare ``@project.artifactId@``, which Maven fills in when it builds: not YAML yet.
+#: A value Maven fills in when it builds, anywhere in a text.
+MAVEN_RE = re.compile(r"@[\w.-]+@")
+#: A bare ``@project.artifactId@``, which is not YAML yet.
 _MAVEN_VALUE_RE = re.compile(
     r"^([ \t]*(?:-[ \t]+)?(?:[\w.-]+:[ \t]+)?)(@[\w.-]+@)[ \t]*(?:[ \t]#.*)?$", re.MULTILINE
 )

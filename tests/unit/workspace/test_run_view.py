@@ -81,7 +81,7 @@ def _view(
 ) -> View:
     """The run view of a workspace holding *files* (``<repo>/<path>``, or a file at its root)."""
     _write(root, files)
-    names = build_service_name_map({r: root / r for r in services}, root)
+    names = build_service_name_map({r: root / r for r in services}, root, services)
     store = ContractStore(
         contracts=contracts or [], contract_links=links or [], service_names=names.to_dict()
     )
@@ -266,6 +266,23 @@ def test_a_gateway_routes_to_the_programs_it_names(tmp_path: Path) -> None:
         ("web", "routes", "orders"),
         ("web", "routes", "stock"),
     }
+
+
+def test_a_gateway_routes_to_the_program_of_the_service_on_a_localhost_port(tmp_path: Path) -> None:
+    clusters = {"o": {"Destinations": {"d": {"Address": "http://localhost:5001"}}}}
+    routes = {"o": {"ClusterId": "o", "Match": {"Path": "/orders/{**rest}"}}}
+    launch = {"profiles": {"http": {"applicationUrl": "http://localhost:5001"}}}
+    files = {
+        "shop/Proxy/Proxy.csproj": "<Project/>",
+        "shop/Proxy/appsettings.json": json.dumps(
+            {"ReverseProxy": {"Routes": routes, "Clusters": clusters}}
+        ),
+        "shop/Orders/Orders.csproj": "<Project/>",
+        "shop/Orders/Properties/launchSettings.json": json.dumps(launch),
+        "shop/compose.yml": "services:\n  edge: {build: Proxy}\n  orders-api: {build: Orders}\n",
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices(("Orders", "Proxy"))})
+    assert {k for k in _edges(view) if k[1] == "routes"} == {("Proxy", "routes", "Orders")}
 
 
 def test_code_nothing_deploys_can_run_when_it_serves(tmp_path: Path) -> None:

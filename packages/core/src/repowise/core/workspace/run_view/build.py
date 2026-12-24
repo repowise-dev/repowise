@@ -377,11 +377,14 @@ class _Builder:
         own = route.file.startswith(f"{route.gateway}/")
         file = route.file[len(route.gateway) + 1 :] if own else route.file
         gateways = [n for _, n in _around(self._units.get(route.gateway, []), file)] if own else []
+        units = self._units.get(route.repo or route.gateway, ())
         targets = [
             node
-            for unit, node in self._units.get(route.repo or route.gateway, ())
+            for unit, node in units
             if route.name in {unit.name, *(w.name for w in unit.workloads)}
         ]
+        if not targets and route.service:  # named by a port or a folder, not by a program
+            targets = [node for unit, node in units if unit.service == route.service]
         if len(gateways) != 1 or len(targets) != 1 or gateways[0] is targets[0]:
             return
         edge = self._edge(gateways[0], targets[0], "routes", "http", "config")
