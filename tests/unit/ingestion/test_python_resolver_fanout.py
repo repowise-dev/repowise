@@ -8,6 +8,8 @@ every imported name as a submodule file and fans the edge out.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import networkx as nx
 
 from repowise.core.ingestion.models import Import, NamedBinding
@@ -222,3 +224,79 @@ def test_package_init_importing_its_own_submodule_fans_out() -> None:
     assert targets == ("app/pkg/views.py",)
     imp = _imp("pkg", ["some_function"])
     assert resolve_python_import_all(imp, "app/pkg/__init__.py", _ctx(paths)) == ()
+
+
+def _build_import_edges(tmp_path: Path, files: dict[str, str]) -> set[tuple[str, str]]:
+    from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+
+    for rel, content in files.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    builder, parser = GraphBuilder(tmp_path), ASTParser()
+    for info in FileTraverser(tmp_path).traverse():
+        builder.add_file(parser.parse_file(info, Path(info.abs_path).read_bytes()))
+    return {
+        (a, b)
+        for a, b, data in builder.build().edges(data=True)
+        if data.get("edge_type") == "imports"
+    }
+
+
+def test_python_relative_import_with_space_after_dot_resolves(tmp_path: Path) -> None:
+    """``from . operators import run`` resolves identically to ``from .operators import run`` (#8186)."""
+    edges = _build_import_edges(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/operators.py": "def run():\n    return 1\n",
+            "pkg/panels.py": "def draw():\n    return 2\n",
+            "pkg/app.py": (
+                "from . operators import run\n"
+                "from .panels import draw\n"
+                "print(run() + draw())\n"
+            ),
+        },
+    )
+    assert ("pkg/app.py", "pkg/operators.py") in edges
+    assert ("pkg/app.py", "pkg/panels.py") in edges
+
+
+def test_python_relative_import_with_multiple_spaces_after_dot_resolves(tmp_path: Path) -> None:
+    """Multiple spaces after the dot in ``from .  operators import run`` resolve cleanly (#8186)."""
+    edges = _build_import_edges(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/operators.py": "def run():\n    return 1\n",
+            "pkg/app.py": "from .  operators import run\nprint(run())\n",
+        },
+    )
+    assert ("pkg/app.py", "pkg/operators.py") in edges
+
+
+def test_python_absolute_import_with_spaces_around_dot_resolves(tmp_path: Path) -> None:
+    """``from pkg . c import c`` resolves to ``pkg/c.py`` (#8186)."""
+    edges = _build_import_edges(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/c.py": "def c():\n    return 3\n",
+            "main.py": "from pkg . c import c\nprint(c())\n",
+        },
+    )
+    assert ("main.py", "pkg/c.py") in edges
+
+
+def test_python_bare_relative_import_unchanged(tmp_path: Path) -> None:
+    """``from . import operators`` continues to resolve to ``pkg/operators.py``."""
+    edges = _build_import_edges(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/operators.py": "def run():\n    return 1\n",
+            "pkg/app.py": "from . import operators\nprint(operators.run())\n",
+        },
+    )
+    assert ("pkg/app.py", "pkg/operators.py") in edges

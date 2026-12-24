@@ -92,6 +92,8 @@ def _extract_imports(
         seen_imports[dedup_key] = []
 
         module_text = node_text(module_nodes[0], src).strip().strip("\"'` ")
+        if language == "python":
+            module_text = "".join(module_text.split())
         if language == "tcl" and module_nodes[0].type == "braced_word":
             module_text = unwrap_word(module_text)
         if not module_text:
