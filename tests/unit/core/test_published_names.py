@@ -1,0 +1,244 @@
+"""Every way a package hands a name on keeps it published."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from repowise.core.changes import published_names as names
+
+_MAIN = {"name": "p", "main": "dist/index.js"}
+
+
+class _Source:
+    """One commit's files, held in memory."""
+
+    def __init__(self, files):
+        self.files = {p: t if isinstance(t, str) else json.dumps(t) for p, t in files.items()}
+
+    def read(self, _sha, paths):
+        return {p: self.files[p].encode() for p in paths if p in self.files}
+
+
+@pytest.fixture
+def npm(monkeypatch):
+    """The names published from *path*: ``None`` is every one, ``"open"`` a package not read."""
+    monkeypatch.setattr(names, "_tree", lambda source, _sha: set(source.files))
+
+    def published(files, path="src/a.ts", manifest=None):
+        manifest = manifest or _MAIN
+        text = "export function foo() {}\nexport function keep() {}\n"
+        source = _Source({path: text, **files})
+        got = names.read_npm_published(source, "sha", {path: ""}, {"": manifest})
+        return got.get(path, "open")
+
+    return published
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        'export * as util from "./a";\n',
+        'import * as util from "./a";\nexport { util };\n',
+        'import a = require("./a");\nexport = a;\n',
+        'export import util = require("./a");\n',
+        'export const load = () => import("./a");\n',
+        'module.exports = { ...require("./a") };\n',
+        'Object.assign(module.exports, require("./a"));\n',
+    ],
+)
+def test_a_module_handed_on_whole_publishes_every_name(npm, index):
+    assert npm({"src/index.ts": index}) is None
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        'import { foo } from "./a";\nexport default { foo };\n',
+        'import { foo } from "./a";\nexport const bar = foo;\n',
+        'export {\n  // the one, } not all\n  foo,\n} from "./a";\n',
+        'import {\n  foo, // yes\n} from "./a";\nexport { /* a */ foo as bar };\n',
+    ],
+)
+def test_an_imported_name_used_as_a_value_or_beside_a_comment_is_published(npm, index):
+    assert npm({"src/index.ts": index}) == {"foo"}
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        'export * from "@/a";\n',
+        'export * from "#a";\n',
+        'export * from "p/a";\n',
+        'export * from "./generated";\n',
+        "module.exports = require(name);\n",
+    ],
+)
+def test_an_import_that_leads_nowhere_leaves_the_package_open(npm, index):
+    assert npm({"src/index.ts": index}) == "open"
+
+
+def test_another_package_or_a_stylesheet_is_no_doubt(npm):
+    index = 'export * from "react";\nexport { join } from "node:path";\nimport "./a.css";\n'
+    manifest = {**_MAIN, "peerDependencies": {"react": "*"}}
+    assert npm({"src/index.ts": index}, manifest=manifest) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("manifest", "files", "path"),
+    [
+        ({"main": "./lib"}, {"lib/index.js": 'exports.a = require("./a");\n'}, "lib/a.ts"),
+        ({"main": "index"}, {"index.ts": 'export * from "./a";\n'}, "a.ts"),
+        ({"main": "dist/index"}, {"src/index.ts": 'export * from "./a";\n'}, "src/a.ts"),
+        # No ``exports`` and a script as written: ``p/lib/a`` can be imported too.
+        ({"main": "index.js"}, {"index.js": "exports.z = 1;\n"}, "lib/a.js"),
+        ({}, {"index.js": "exports.z = 1;\n"}, "lib/a.js"),
+        ({"types": "index.d.ts"}, {"index.d.ts": "export declare const z: number;\n"}, "a.js"),
+        (
+            {"exports": {".": "./src/index.ts", "./x/": "./src/"}},
+            {"src/index.ts": "export const z = 1;\n"},
+            "src/a.ts",
+        ),
+        (
+            {"main": "dist/index.js", "publishConfig": {"exports": {"./a": "./dist/a.js"}}},
+            {"src/index.ts": "export const z = 1;\n"},
+            "src/a.ts",
+        ),
+        (
+            {"main": "dist/index.js"},
+            {"src/index.ts": "export const z = 1;\n", "extra/package.json": '{"main": "../src/a"}'},
+            "src/a.ts",
+        ),
+    ],
+)
+def test_an_entry_is_found_the_way_node_finds_it_or_leaves_the_package_open(
+    npm, manifest, files, path
+):
+    assert npm(files, path=path, manifest={"name": "p", **manifest}) in (None, "open")
+
+
+def test_a_published_class_publishes_its_bases_and_the_types_it_names(npm):
+    files = {
+        "src/index.ts": 'export { Client } from "./client";\n',
+        "src/client.ts": (
+            'import { Base } from "./base";\nimport { Reply } from "./reply";\n'
+            'import { clean } from "./a";\n'
+            "export class Client extends Base {\n"
+            "  send(text: string): Reply {\n    return clean(text);\n  }\n}\n"
+        ),
+        "src/base.ts": "export class Base {}\nexport function inner() {}\n",
+        "src/reply.ts": "export class Reply {}\n",
+    }
+    # A helper only its body calls stays inside.
+    assert npm(files) == frozenset()
+    source = _Source({"src/a.ts": "export const clean = 1;\n", **files})
+    paths = {"src/base.ts": "", "src/reply.ts": ""}
+    assert names.read_npm_published(source, "sha", paths, {"": _MAIN}) == {
+        "src/base.ts": {"Base"},
+        "src/reply.ts": {"Reply"},
+    }
+
+
+def test_a_tree_or_a_barrel_that_cannot_be_read_leaves_the_package_open(npm, monkeypatch):
+    files = {"src/index.ts": 'export * from "./b";\n', "src/b.ts": "export const = {{{\n"}
+    assert npm(files) == "open"
+    monkeypatch.setattr(names, "MAX_READ", 1)
+    assert npm({"src/index.ts": 'export * from "./b";\n', "src/b.ts": ""}) == "open"
+    monkeypatch.setattr(names, "_tree", lambda *_args: None)
+    assert npm({"src/index.ts": ""}) == "open"
+
+
+def test_a_long_barrel_is_read_a_round_at_a_time(npm, monkeypatch):
+    reads = []
+    read = _Source.read
+    monkeypatch.setattr(_Source, "read", lambda *args: reads.append(1) or read(*args))
+    files = {f"src/m{i}.ts": f"export const m{i} = 1;\n" for i in range(50)}
+    files["src/index.ts"] = "".join(f'export * from "./m{i}";\n' for i in range(50))
+    assert npm(files) == frozenset()
+    assert len(reads) == 2
+
+
+@pytest.fixture
+def offered(monkeypatch):
+    """Which of ``foo`` in ``src/a.ts`` every entry that had it still exports."""
+    trees = {}
+    monkeypatch.setattr(names, "_tree", lambda _source, sha: set(trees[sha]))
+
+    def still(before, after, manifest):
+        trees.update(before=before, after=after)
+        source = SimpleNamespace(read=lambda sha, paths: _Source(trees[sha]).read(sha, paths))
+        gone = {"src/a.ts": {"foo"}}
+        both = (manifest, manifest)
+        return names.npm_still_offered(source, ("before", "after"), gone, "", both)
+
+    return still
+
+
+def test_a_name_counts_as_kept_only_where_each_entry_still_exports_it(offered):
+    two = {"name": "p", "exports": {".": "./src/index.ts", "./b": "./src/b.ts"}}
+    index = 'export * from "./a";\n'
+    foo = "export function foo() {}\n"
+    before = {"src/index.ts": index, "src/a.ts": foo, "src/b.ts": "export const z = 1;\n"}
+    moved = {**before, "src/a.ts": 'export * from "./c";\n', "src/c.ts": foo}
+    assert offered(before, moved, two) == {("src/a.ts", "foo")}
+    # The other entry's ``foo`` is another one.
+    other = {**before, "src/a.ts": "export const y = 1;\n", "src/b.ts": foo}
+    assert offered(before, other, two) == set()
+    # It was exported under a second name too, which nothing here follows.
+    named = {**before, "src/index.ts": index + 'export { foo as bar } from "./a";\n'}
+    assert offered(named, moved, two) == set()
+
+
+_FOO = "def foo():\n    return 1\n\n\ndef keep():\n    return 2\n"
+
+
+@pytest.mark.parametrize(
+    "face",
+    [
+        "import pkg._a as a\nfoo = a.foo\n",
+        "import pkg._a\n",
+        "from . import _a\nfoo = _a.foo\n",
+        'import importlib\ndef __getattr__(n):\n    return getattr(importlib.import_module("pkg._a"), n)\n',
+        'import lazy_loader as lazy\nlazy.attach(__name__, submod_attrs={"_a": ["foo"]})\n',
+    ],
+)
+def test_a_private_module_handed_on_whole_publishes_every_name(face):
+    sources = {"pkg/__init__.py": face, "pkg/_a.py": _FOO}
+    assert names.python_published(sources, ["pkg/_a.py"]) == {"pkg/_a.py": None}
+
+
+@pytest.mark.parametrize(
+    ("path", "face"),
+    [
+        ("pkg/__init__.py", "from ._a import (\n    keep,  # (main)\n    foo,\n)\n"),
+        ("pkg/__init__.py", "try: from ._a import foo\nexcept ImportError: foo = None\n"),
+        ("pkg/__init__.pyi", "from ._a import foo as foo\n"),
+        ("pkg/__init__.py", '__all__ = ["foo"]\n'),
+    ],
+)
+def test_a_name_a_public_module_imports_or_lists_is_published(path, face):
+    published = names.python_published({path: face, "pkg/_a.py": _FOO}, ["pkg/_a.py"])
+    assert "foo" in published["pkg/_a.py"]
+
+
+@pytest.mark.parametrize(
+    "listed", ['__all__ = ["*"]\n', '__all__ = ["keep"] + _more\n', "__all__ = [*_names]\n"]
+)
+def test_a_list_that_is_not_plain_publishes_every_name(listed):
+    sources = {"pkg/__init__.py": "from ._a import *\n", "pkg/_a.py": listed + _FOO}
+    assert names.python_published(sources, ["pkg/_a.py"])["pkg/_a.py"] in (None, {"*"})
+
+
+def test_a_public_class_publishes_the_private_ones_it_builds_on():
+    sources = {
+        "pkg/__init__.py": "from ._client import Client\n",
+        "pkg/_client.py": (
+            "from ._base import Base, helper\n\n\nclass Local:\n    pass\n\n\n"
+            "class Client(Base):\n    def send(self) -> 'Local':\n        return helper(1)\n"
+        ),
+        "pkg/_base.py": "class Base:\n    pass\n\n\ndef helper(n):\n    return n\n",
+    }
+    got = names.python_published(sources, ["pkg/_client.py", "pkg/_base.py"])
+    assert got == {"pkg/_client.py": {"Client", "Local"}, "pkg/_base.py": {"Base"}}

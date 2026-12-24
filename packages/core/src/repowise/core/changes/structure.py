@@ -65,7 +65,7 @@ class ApiInputs:
     #: Head-side text of each parsed production file, for what the parser
     #: keeps no symbol of (an attribute a class assigns).
     head_text: Mapping[str, str] = field(default_factory=dict)
-    #: C# ``partial`` classes that lost a part and still have another.
+    #: C# ``partial`` classes, namespace included, that lost a part and still have another.
     partial: frozenset[str] = frozenset()
 
 
@@ -465,7 +465,8 @@ def _npm_packages(
     source: Any, sha: str | None, paths: Sequence[str]
 ) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
     """``({directory: its package.json}, {path: the nearest such directory})``
-    at *sha*; a manifest that does not parse is an empty one."""
+    at *sha*; a manifest that does not parse is an empty one, and one that names
+    no package (a folder's ``{"type": "module"}``) starts none."""
     import json
     import posixpath
 
@@ -480,6 +481,8 @@ def _npm_packages(
             data = json.loads(raw)
         except ValueError:
             data = None
+        if isinstance(data, dict) and not (data.get("name") or data.get("private")):
+            continue
         manifests[folders[rel]] = data if isinstance(data, dict) else {}
     nearest = {p: next((d for d in around(p) if d in manifests), None) for p in paths}
     return manifests, {p: d for p, d in nearest.items() if d is not None}
@@ -508,65 +511,92 @@ def _unpublished(
     from repowise.core.changes import published_names as names
 
     kept = {(s.id, s.signature) for pf in head for s in pf.symbols or ()}
-    moved = {}
+    moved: dict[str, list[Any]] = {}
     for pf in base:
         mine = [s for s in pf.symbols or () if s.id in public]
         if any((s.id, s.signature) not in kept for s in mine):
             moved[pf.file_info.path] = mine
-    private = [p for p in moved if names.is_private_python(p)]
-    scripts = [p for p in moved if p.endswith(JS_SUFFIXES)]
+    # A renamed file is parsed under its new name, and stood at its old one.
+    was = _base_names(pair)
+    private = {p: was.get(p, p) for p in moved if names.is_private_python(was.get(p, p))}
+    scripts = {p: was.get(p, p) for p in moved if p.endswith(JS_SUFFIXES)}
     if not (private or scripts) or not getattr(source, "repo_path", None):
         return frozenset()
-    top = {s.id: _local(s.id).split("::", 1)[0] for mine in moved.values() for s in mine}
-    published = names.read_python_published(source, pair.base_sha, private) if private else {}
-    out: set[str] = set()
+    shown = (
+        names.read_python_published(source, pair.base_sha, sorted(private.values()))
+        if private
+        else {}
+    )
+    kept_names: set[tuple[str, str]] = set()
     if scripts:
-        manifests, package_of = _npm_packages(source, pair.base_sha, scripts)
-        published |= names.read_npm_published(source, pair.base_sha, package_of, manifests)
+        manifests, package_of = _npm_packages(source, pair.base_sha, list(scripts.values()))
+        shown |= names.read_npm_published(source, pair.base_sha, package_of, manifests)
         there = {sid for sid, _signature in kept}
-        # A member removed from a class that stayed is a removal, wherever it is exported.
-        gone = [
-            s.id
-            for p in scripts
-            for s in moved[p]
-            if p in published and f"{p}::{top[s.id]}" not in there
-        ]
+        gone: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+        for path, old in scripts.items():
+            # A member removed from a class that stayed is a removal, wherever it is exported.
+            lost = {_top(s) for s in moved[path] if f"{path}::{_top(s)}" not in there}
+            if lost and old in shown:
+                gone[package_of[old]][old] = lost
         if gone and pair.head_sha:
-            now, _ = _npm_packages(source, pair.head_sha, [f"{d}/package.json" for d in manifests])
-            offered = names.npm_offered(source, pair.head_sha, now)
-            out = {sid for sid in gone if top[sid] in offered}
-    out |= {
-        s.id
-        for path, shown in published.items()
-        if shown is not None
-        for s in moved[path]
-        if top[s.id] not in shown
-    }
+            now, _ = _npm_packages(source, pair.head_sha, [f"{d}/package.json" for d in gone])
+            for d, lost_names in gone.items():
+                shas, both = (pair.base_sha, pair.head_sha), (manifests[d], now.get(d, {}))
+                kept_names |= names.npm_still_offered(source, shas, lost_names, d, both)
+    out: set[str] = set()
+    for path, symbols in moved.items():
+        old = was.get(path, path)
+        if old not in shown:
+            continue
+        public_here = shown[old]
+        out |= {
+            s.id
+            for s in symbols
+            if (public_here is not None and _top(s) not in public_here)
+            or (old, _top(s)) in kept_names
+        }
     return frozenset(out)
+
+
+def _top(sym: Any) -> str:
+    """The name at the top of its file that holds *sym*."""
+    return _local(sym.id).split("::", 1)[0]
+
+
+def _base_names(pair: Any) -> dict[str, str]:
+    """``{a renamed file's new path: its old one}``."""
+    return {new: old for old, new in pair.rename_map().items()}
 
 
 def _partial_left(
     source: Any, head_sha: str | None, base: Sequence[Any], head: Sequence[Any]
 ) -> frozenset[str]:
     """The C# ``partial`` classes *base* declares and *head* does not that some
-    file of the head commit still does. Blocking (one git read, only for such a class)."""
+    file of the head commit still does, namespace included. Blocking (git reads
+    and parsing, only for such a class)."""
     from repowise.core.analysis.git_cli import run_git
 
-    def parts(parsed: Sequence[Any]) -> set[str]:
+    def parts(parsed: Sequence[Any]) -> dict[str, str]:
         return {
-            s.name
+            _in_holder(s, holders): s.name
             for pf in parsed
             if pf.file_info.path.endswith(".cs")
+            for holders in [_cs_holders(pf)]
             for s in pf.symbols or ()
             if s.kind in _CONTAINERS and "partial" in s.modifiers
         }
 
-    lost = sorted(parts(base) - parts(head))
+    left, still = parts(base), parts(head)
+    lost = {name for held, name in left.items() if held not in still}
     if not lost or not head_sha or not getattr(source, "repo_path", None):
         return frozenset()
-    declares = rf"partial +(class|struct|interface|record|record +struct) +({'|'.join(lost)})\b"
-    proc = run_git(["-C", source.repo_path, "grep", "-hoE", declares, head_sha, "--", "*.cs"])
-    return frozenset(line.split()[-1] for line in proc.stdout.splitlines() if line.strip())
+    names = "|".join(sorted(lost))
+    declares = rf"partial +(class|struct|interface|record|record +struct) +({names})([^A-Za-z0-9_]|$)"
+    proc = run_git(["-C", source.repo_path, "grep", "-l", "-E", declares, head_sha, "--", "*.cs"])
+    files = [line.split(":", 1)[1] for line in proc.stdout.splitlines() if ":" in line]
+    if len(files) > MAX_PARSED_FILES:
+        return frozenset()
+    return frozenset(left.keys() & parts(parse_files(source.read(head_sha, sorted(files)))).keys())
 
 
 async def api_inputs(
@@ -591,7 +621,12 @@ async def api_inputs(
     base_parsed, head_parsed, unparsed, head_text = await asyncio.to_thread(
         _parsed_sides, source, pair, production
     )
-    closed = await asyncio.to_thread(closed_paths, source, pair.base_sha or None, production)
+    was = _base_names(pair)
+    at_base = {p: was.get(p, p) for p in production}
+    shut = await asyncio.to_thread(
+        closed_paths, source, pair.base_sha or None, sorted(set(at_base.values()))
+    )
+    closed = frozenset(p for p, old in at_base.items() if old in shut)
     public = await asyncio.to_thread(public_ids, base_parsed)
     open_files = [pf for pf in base_parsed if pf.file_info.path not in closed]
     public -= await asyncio.to_thread(_unpublished, source, pair, open_files, head_parsed, public)
@@ -666,6 +701,10 @@ class _Head:
     by_id: dict[str, Any]
     #: ``{(file, class name)}`` the head side declares.
     classes: frozenset[tuple[str, str]]
+    #: ``{name: (file, symbol)}`` of everything the head side declares.
+    named: dict[str, list[tuple[str, Any]]]
+    #: What holds each C# symbol of either side, by the symbol's ``id()``.
+    holders: dict[int, str]
 
 
 def _head_view(inputs: ApiInputs) -> _Head:
@@ -692,15 +731,49 @@ def _head_view(inputs: ApiInputs) -> _Head:
         for s in pf.symbols or ()
         if s.kind in _CONTAINERS
     )
-    return _Head(files, frozenset(by_id), members, bases, by_name, new, by_id, classes)
+    named: dict[str, list[tuple[str, Any]]] = defaultdict(list)
+    for path, pf in files.items():
+        for s in pf.symbols or ():
+            named[s.name].append((path, s))
+    holders: dict[int, str] = {}
+    for pf in (*inputs.base_parsed, *inputs.head_parsed):
+        if pf.file_info.path.endswith(".cs"):
+            holders |= _cs_holders(pf)
+    return _Head(
+        files, frozenset(by_id), members, bases, by_name, new, by_id, classes, named, holders
+    )
 
 
-def _holder(sym: Any, pf: Any) -> str | None:
-    """What *sym* of file *pf* is a member of. C#'s ``namespace X;`` holds the
-    whole file without being any symbol's parent, as a ``namespace X { }`` is."""
-    if sym.parent_name or pf is None or not pf.file_info.path.endswith(".cs"):
-        return sym.parent_name
-    return next((s.name for s in pf.symbols or () if s.kind == "module"), None)
+def _cs_holders(pf: Any) -> dict[int, str]:
+    """``{id(symbol): the namespace and classes around it}`` of a C# file, whose
+    ``namespace X;`` holds the whole file without being any symbol's parent."""
+    symbols = pf.symbols or ()
+    whole = next((s.name for s in symbols if s.kind == "module"), "")
+    classes: dict[str, list[Any]] = defaultdict(list)
+    for s in symbols:
+        if s.kind in _CONTAINERS:
+            classes[s.name].append(s)
+    out: dict[int, str] = {}
+
+    def held(sym: Any, depth: int = 0) -> str:
+        if sym.parent_name is None or depth > 8:
+            return whole
+        around = [
+            c
+            for c in classes.get(sym.parent_name, ())
+            if c is not sym and c.start_line <= sym.start_line <= c.end_line
+        ]
+        # The innermost; with none, the parent is a namespace's block.
+        near = max(around, key=lambda c: c.start_line, default=None)
+        return f"{held(near, depth + 1)}.{near.name}" if near else sym.parent_name
+
+    for s in symbols:
+        out[id(s)] = held(s)
+    return out
+
+
+def _in_holder(sym: Any, holders: Mapping[int, str]) -> str:
+    return f"{holders.get(id(sym), '')}.{sym.name}"
 
 
 def _bare(name: str) -> str:
@@ -859,8 +932,10 @@ def _removal(
             return _inherited_effect(c, base, found)
         if _is_property(base) and _assigned(head, c.file, parent, c.name, inputs):
             return None
-    elif _still_bound(head.files.get(c.file), c.name):  # an alias or re-export kept the name
-        return None
+    elif not any(
+        path == c.file and s.parent_name is None for path, s in head.named.get(c.name, ())
+    ) and _still_bound(head.files.get(c.file), c.name):
+        return None  # an alias or re-export kept the name, not an overload that takes other calls
     if c.file in inputs.closed:
         # Nothing outside the repository can import it. Ceiling: an importer
         # inside the repository the change left alone breaks the repository's
@@ -896,16 +971,17 @@ def _still_offered(c: Any, base: Any, head: _Head, inputs: ApiInputs) -> bool:
     """
     if base is None:
         return False
-    held_by = _holder(base, next(p for p in inputs.base_parsed if p.file_info.path == c.file))
+
+    def held_by(sym: Any) -> str | None:
+        return head.holders.get(id(sym), sym.parent_name)
+
     same = [
         s
-        for path, pf in head.files.items()
-        if path == c.file or _one_unit(path, c.file)
-        for s in pf.symbols or ()
-        if s.name == c.name and _holder(s, pf) == held_by
+        for path, s in head.named.get(c.name, ())
+        if (path == c.file or _one_unit(path, c.file)) and held_by(s) == held_by(base)
     ]
     if base.kind in _CONTAINERS:
-        return c.name in inputs.partial or any(
+        return _in_holder(base, head.holders) in inputs.partial or any(
             s.kind == base.kind and s.visibility == "public" for s in same
         )
     if any(s.visibility == "public" and _same_contract(c, base, s) for s in same):
@@ -916,16 +992,42 @@ def _still_offered(c: Any, base: Any, head: _Head, inputs: ApiInputs) -> bool:
         and re.search(r"\(\s*\)", base.signature or "") is not None
         and not same
         and any(cls == base.parent_name for _path, cls in head.classes)
+        and not any(
+            _takes_values(inputs.head_text.get(path, ""), c.name)
+            for path, cls in head.classes
+            if cls == base.parent_name
+        )
     )
+
+
+def _takes_values(text: str, cls: str) -> bool:
+    """Whether *text* declares *cls* with a primary constructor (``class A(int n)``),
+    beside which the compiler writes no empty one."""
+    return (
+        re.search(rf"\b(?:class|struct|record)\s+{re.escape(cls)}\s*(?:<[^>]*>)?\s*\(\s*\w", text)
+        is not None
+    )
+
+
+#: A Go file built for one system or processor only, by its name.
+_GO_ONE_SYSTEM = re.compile(
+    r"_(?:aix|android|darwin|dragonfly|freebsd|illumos|ios|js|linux|netbsd|openbsd|plan9|solaris"
+    r"|unix|wasip1|windows|386|amd64|arm|arm64|loong64|mips\w*|ppc64\w*|riscv64|s390x|wasm)\.go$"
+)
 
 
 def _one_unit(path: str, other: str) -> bool:
     """Whether two files declare into one namespace, so callers name neither:
-    any two C# files, two Go files of one folder."""
+    any two C# files, two Go files of one folder that build for every system
+    (``f_linux.go`` stands in for ``f_windows.go`` nowhere)."""
     if path.endswith(".cs") and other.endswith(".cs"):
         return True
     both_go = path.endswith(".go") and other.endswith(".go")
-    return both_go and path.rpartition("/")[0] == other.rpartition("/")[0]
+    return (
+        both_go
+        and path.rpartition("/")[0] == other.rpartition("/")[0]
+        and not (_GO_ONE_SYSTEM.search(path) or _GO_ONE_SYSTEM.search(other))
+    )
 
 
 def _same_contract(c: Any, base: Any, new: Any) -> bool:

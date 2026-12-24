@@ -29,6 +29,8 @@ from repowise.core.analysis.signature_effect import (
         ("F(Int32 n) -> String", "F(int n) -> string", "csharp", EFFECT_NONE),
         # On a value type the mark is another type.
         ("F(int n) -> void", "F(int? n) -> void", "csharp", EFFECT_BREAKING),
+        ("F(KeyValuePair<K, V>? n)", "F(KeyValuePair<K, V> n)", "csharp", EFFECT_BREAKING),
+        ("F(List<KeyValuePair<K, V>>? n)", "F(List<KeyValuePair<K, V>> n)", "csharp", EFFECT_NONE),
         ("F() -> DateTime", "F() -> DateTime?", "csharp", EFFECT_BREAKING),
         ("f(@A String s) -> void", "f(@A String s, int n) -> void", "java", EFFECT_BREAKING),
     ],
@@ -460,6 +462,7 @@ def test_parameter_renames_follow_whether_callers_can_name_them(before, after, l
         ("void f(Map<K, V> m)", "void f(Map<? extends K, ? extends V> m)", EFFECT_COMPATIBLE),
         ("void f(Map<? extends K, V> m)", "void f(Map<K, V> m)", EFFECT_BREAKING),
         ("void f(Map<K, V> m)", "void f(Map<? extends K, W> m)", EFFECT_BREAKING),
+        ("void f(List<List<K>> m)", "void f(List<List<? extends K>> m)", EFFECT_BREAKING),
     ],
 )
 def test_a_java_wildcard_added_to_a_parameter_keeps_every_call(before, after, effect):

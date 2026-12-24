@@ -42,7 +42,7 @@ explicitly rather than reimplementing the walk.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -52,8 +52,10 @@ from ..ingestion.models import EXTENSION_TO_LANGUAGE
 from ..ingestion.resolution_basis import link_level, supports_claim
 from ..test_paths import is_unambiguous_test_path
 from .signature_effect import (
+    EFFECT_BREAKING,
     EFFECT_COMPATIBLE,
     EFFECT_NONE,
+    EFFECT_UNKNOWN,
     SignatureEffect,
     classify_signature_change,
 )
@@ -82,6 +84,8 @@ class SymbolFacts:
     signature: str
     start_line: int
     end_line: int
+    #: Every declaration's signature under this id, overloads of one arity included.
+    signatures: tuple[str, ...] = ()
 
 
 @dataclass
@@ -193,12 +197,35 @@ def symbol_index(
             if facts is not None:
                 # Same-arity overloads in one class share an id -- Java and C#
                 # register a parameter-count discriminator, so ``foo(int)`` and
-                # ``foo(String)`` stay one node -- and the last one still wins
-                # for them. Keying those apart is a separate change.
-                bucket[facts.symbol_id] = facts
+                # ``foo(String)`` stay one node -- so the last one stands for
+                # them, with every one's signature.
+                before = bucket.get(facts.symbol_id)
+                both = (*before.signatures, facts.signature) if before else (facts.signature,)
+                bucket[facts.symbol_id] = replace(facts, signatures=both)
         if bucket:
             out[path] = bucket
     return out
+
+
+#: Signature effects from the mildest to the worst.
+_EFFECTS = (EFFECT_NONE, EFFECT_COMPATIBLE, EFFECT_UNKNOWN, EFFECT_BREAKING)
+
+
+def _signature_effect(prior: SymbolFacts, now: SymbolFacts, lang: str | None) -> Any:
+    """What became of the signatures under one id, ``None`` for nothing. Each
+    one gone is read against the one that serves its calls best, and the worst
+    of them counts: with ``f(String)`` deleted beside ``f(int)``, its calls break."""
+    worst = None
+    for old in prior.signatures:
+        if old in now.signatures:
+            continue
+        found = min(
+            (classify_signature_change(old, new, lang, now.kind) for new in now.signatures),
+            key=lambda e: _EFFECTS.index(e.effect),
+        )
+        if worst is None or _EFFECTS.index(found.effect) > _EFFECTS.index(worst.effect):
+            worst = found
+    return None if worst is None or worst.effect == EFFECT_NONE else worst
 
 
 def _facts(sym: Any, path: str, kinds: frozenset[str]) -> SymbolFacts | None:
@@ -313,15 +340,9 @@ def analyze_contract_impact(
             if facts.kind in removal_only_kinds:
                 continue
             prior = base_syms.get(symbol_id)
-            effect = None
-            if prior is not None and prior.signature != facts.signature:
-                effect = classify_signature_change(
-                    prior.signature, facts.signature, _language(path), facts.kind
-                )
-                # The text moved but the contract did not: fall through to the
-                # body check, so only a real edit inside the symbol is reported.
-                if effect.effect == EFFECT_NONE:
-                    effect = None
+            # The text may move and the contract not: that falls through to the
+            # body check, so only a real edit inside the symbol is reported.
+            effect = None if prior is None else _signature_effect(prior, facts, _language(path))
             if prior is None:
                 # A file with no base side at all (added by this change, or
                 # missing from the snapshot) would otherwise report every symbol

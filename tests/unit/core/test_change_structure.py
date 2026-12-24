@@ -613,14 +613,16 @@ def test_a_partial_class_with_a_part_the_change_left_alone_is_not_removed(tmp_pa
     part = "namespace N;\npublic partial class %s { public void F() {} }\n"
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "config", "commit.gpgsign", "false")
-    _write(tmp_path, {"A.cs": part % "A"})
+    # ``B`` lives on in another namespace, which is another class.
+    other = (part % "B").replace("N;", "M;")
+    _write(tmp_path, {"A.cs": part % "A", "B.cs": other})
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-q", "-m", "feat: seed")
     source = GitRevisionSource(str(tmp_path), hunks=False)
     lost = {"A.One.cs": part % "A", "B.One.cs": part % "B"}
     base = st.parse_files({p: t.encode() for p, t in lost.items()})
     head = _git(tmp_path, "rev-parse", "HEAD")
-    assert st._partial_left(source, head, base, []) == {"A"}
+    assert st._partial_left(source, head, base, []) == {"N.A"}
     assert st._partial_left(None, head, base, base) == frozenset()
 
 
@@ -635,6 +637,12 @@ def test_overloads_that_share_an_id_break_nobody_when_each_still_fits():
     base = {"P.java": java % ("String", "long[]")}
     assert _rows(base, {"P.java": java % ("long[]", "String")}) == {}
     assert len(_rows(base, {"P.java": java % ("int[]", "String")})) == 1
+    # One deleted: its calls do not fit the one that stays, first or last.
+    one = "public class P {\n public int f(%s s) { return 1; }\n}\n"
+    for left in ("String", "long[]"):
+        assert len(_rows(base, {"P.java": one % left})) == 1
+    kotlin = "package p\n\nfun f(x: Int) {}\n"
+    assert len(_rows({"A.kt": kotlin + "fun f(x: String) {}\n"}, {"A.kt": kotlin})) == 1
 
 
 def test_a_constructor_the_compiler_writes_is_no_removal():
@@ -643,6 +651,22 @@ def test_a_constructor_the_compiler_writes_is_no_removal():
     # With another constructor left the compiler writes none.
     head = {"A.java": "public class A {\n public A(int n) {}\n public void f() {}\n}\n"}
     assert list(_rows(base, head).values()) == ["measured"]
+
+
+def test_a_primary_constructor_leaves_no_empty_one():
+    base = {"A.cs": "namespace N;\npublic class A { public A() {} public void F() {} }\n"}
+    head = {"A.cs": "namespace N;\npublic class A(int n) { public void F() {} }\n"}
+    assert list(_rows(base, head).values()) == ["measured"]
+
+
+def test_what_stands_in_another_namespace_or_for_another_system_hides_no_removal():
+    cls = "namespace %s;\npublic class A { public void F() {} %s}\n"
+    base = {"x/A.cs": cls % ("X", "public void G() {} "), "y/A.cs": cls % ("Y", "")}
+    head = {"x/A.cs": "namespace X;\npublic class A { public void G() {} }\n"}
+    assert _rows(base, {**head, "y/A.cs": cls % ("Y", "") + "\n"}) == {"A.F": "measured"}
+    go = "package p\n\nfunc F(a int) {}\n"
+    linux = {"p/f_linux.go": go + "\n"}
+    assert _rows({"p/f_windows.go": go, "p/f_linux.go": go}, linux) == {"F": "measured"}
 
 
 def test_a_removed_constant_or_alias_is_a_row_and_an_edited_one_is_not():
@@ -673,7 +697,9 @@ def test_a_private_python_module_counts_only_the_names_a_public_one_imports(tmp_
     _git(tmp_path, "commit", "-q", "-m", "feat: seed")
     base = st.parse_files({p: t.encode() for p, t in files.items()})
     source, public = GitRevisionSource(str(tmp_path), hunks=False), st.public_ids(base)
-    pair = SimpleNamespace(base_sha=_git(tmp_path, "rev-parse", "HEAD"), head_sha=None)
+    pair = SimpleNamespace(
+        base_sha=_git(tmp_path, "rev-parse", "HEAD"), head_sha=None, rename_map=dict
+    )
     hidden = st._unpublished(source, pair, base, [], public)
     assert hidden == {"pkg/_impl.py::inner", "pkg/_impl.py::tested"}
     # Nothing in a private module moved: no history is read at all.
@@ -684,7 +710,7 @@ def test_a_star_import_publishes_what_the_private_module_lists():
     from repowise.core.changes.published_names import python_published
 
     star = {"pkg/__init__.py": "from ._a import *\n", "pkg/_a.py": '__all__ = ["one"]\n'}
-    assert python_published(star, ["pkg/_a.py"]) == {"pkg/_a.py": frozenset({"one"})}
+    assert python_published(star, ["pkg/_a.py"]) == {"pkg/_a.py": frozenset({"one", "__all__"})}
     star["pkg/_a.py"] += "__all__ += extra\n"
     assert python_published(star, ["pkg/_a.py"]) == {"pkg/_a.py": None}
     module = {"pkg/__init__.py": "from ._in import models\n"}
@@ -723,7 +749,9 @@ def test_a_script_file_counts_only_the_names_its_package_entry_exports(tmp_path)
     _write(tmp_path, now)
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-q", "-m", "refactor: move")
-    pair = SimpleNamespace(base_sha=before, head_sha=_git(tmp_path, "rev-parse", "HEAD"))
+    pair = SimpleNamespace(
+        base_sha=before, head_sha=_git(tmp_path, "rev-parse", "HEAD"), rename_map=dict
+    )
     head = st.parse_files({p: now[p].encode() for p in ("src/index.ts", "src/box.ts")})
     hidden = st._unpublished(source, pair, base, head, public)
     assert hidden == {"src/env.ts::inner", "src/env.ts::debug", "src/extra.ts::more"}
@@ -733,18 +761,18 @@ def test_a_package_whose_entries_are_not_plain_leaves_its_files_open():
     from repowise.core.changes.published_names import npm_entry_files
 
     files = {"src/index.ts", "src/a.ts"}
-    assert npm_entry_files("", {"main": "./dist/index.js"}, files) == {"src/index.ts"}
-    assert npm_entry_files("", {"name": "p"}, files) == {"src/index.ts"}
+    assert npm_entry_files("", {"main": "./dist/index.js"}, files) == {".": {"src/index.ts"}}
+    assert npm_entry_files("", {"name": "p"}, files) == {".": {"src/index.ts"}}
     assert npm_entry_files("", {}, files) is None  # a manifest that did not parse
     assert npm_entry_files("", {"exports": {"./*": "./dist/*.js"}}, files) is None
     # An app says nothing to import and has no index: nothing of it is published.
-    assert npm_entry_files("web", {"name": "web"}, {"web/src/lib/a.ts"}) == set()
+    assert npm_entry_files("web", {"name": "web"}, {"web/src/lib/a.ts"}) == {}
     assert npm_entry_files("web", {"files": ["src"]}, {"web/src/lib/a.ts"}) is None
     assert (
         npm_entry_files("", {"exports": {".": "./dist/a.js", "./b": "./dist/b.js"}}, files) is None
     )
     styles = {"exports": {".": "./dist/index.js", "./x.css": "./dist/x.css"}}
-    assert npm_entry_files("", styles, files) == {"src/index.ts"}
+    assert npm_entry_files("", styles, files) == {".": {"src/index.ts"}}
 
 
 def test_a_private_root_package_that_lists_its_files_and_entry_is_published():

@@ -239,13 +239,21 @@ def _normalize(signature: str, lang: str | None) -> str:
 
 
 def _without_hint(m: re.Match[str]) -> str:
-    """A C# nullable mark kept only where it names another type.
+    """A C# nullable mark kept only where it names another type: ``int?``, or
+    ``KeyValuePair<K, V>?`` by the name its type arguments follow.
 
     CEILING: a struct or enum outside :data:`_CS_VALUE_TYPES` reads as a
     reference type, so ``Color`` becoming ``Color?`` is missed; the text does
     not say which it is, and most such marks are nullable hints being added.
     """
-    return m.group() if m["type"] in _CS_VALUE_TYPES else m["type"]
+    name = m["type"]
+    if name.endswith(">"):
+        depth, at = 0, m.end("type")
+        while at and (depth or at == m.end("type")):
+            at -= 1
+            depth += {">": 1, "<": -1}.get(m.string[at], 0)
+        name = re.split(r"[^\w]", m.string[:at])[-1]
+    return m.group() if name in _CS_VALUE_TYPES else m["type"]
 
 
 def _top_level_mask(text: str, lang: str | None) -> list[bool] | None:
@@ -850,11 +858,25 @@ def _compare_type(old: str, new: str, lang: str | None, subject: str | None, not
 _WILDCARD = re.compile(r"\? (?:extends|super) ")
 
 
+def _outer_wildcards(text: str) -> tuple[str, int]:
+    """A Java type without the wildcards of its own type arguments, and how many
+    there were. One deeper down stays: ``List<List<String>>`` is no
+    ``List<List<? extends String>>``."""
+    out, count = text, 0
+    for m in reversed(list(_WILDCARD.finditer(text))):
+        before = text[: m.start()]
+        if before.count("<") - before.count(">") == 1:
+            out, count = out[: m.start()] + out[m.end() :], count + 1
+    return out, count
+
+
 def _widens(narrow: str, wide: str, lang: str | None) -> bool:
     """Whether every member of the union *narrow* is a member of the union
     *wide*, or Java's *wide* is *narrow* with wildcards for its type arguments."""
-    if lang == "java" and _WILDCARD.sub("", narrow) == _WILDCARD.sub("", wide):
-        return len(_WILDCARD.findall(wide)) > len(_WILDCARD.findall(narrow))
+    if lang == "java":
+        (bare, had), (same, has) = _outer_wildcards(narrow), _outer_wildcards(wide)
+        if bare == same:
+            return has > had
     lhs, rhs = _split(narrow, lang, seps="|"), _split(wide, lang, seps="|")
     return lhs is not None and rhs is not None and set(lhs) < set(rhs)
 
