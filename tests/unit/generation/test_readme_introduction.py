@@ -44,7 +44,7 @@ _GENERIC = "Lens gives you a `Vec<T>` of images, documented at <https://lens.dev
             (13, 13),
         ),
         (f"# News Reader\n\n{_SAYS}\n", _SAYS, (3, 3)),
-        (f"{_SAYS} It folds `<details>` too.\n", f"{_SAYS} It folds `<details>` too.", (1, 1)),
+        (f"{_SAYS} It folds `<details>` and `</details>` too.\n", f"{_SAYS} It folds `<details>` and `</details>` too.", (1, 1)),
         (f"# Lens\n\n{_SAYS}\n***\n", _SAYS, (3, 3)),
         ("# Lens\n\nLens 是一个用于浏览本地图片的工具。\n", "Lens 是一个用于浏览本地图片的工具。", (3, 3)),
         # A paragraph past the limit ends with its last whole sentence.
