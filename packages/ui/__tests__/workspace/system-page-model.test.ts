@@ -35,7 +35,7 @@ describe("system view", () => {
     expect(view.parts.map((p) => p.label)).toEqual(["alone", "bill / api", "lib", "shop / api", "shop / jobs"]);
   });
 
-  it("gives every part and system a name of its own, and a folder like src its parent", () => {
+  it("gives every part and system a label of its own, and shows the stored name", () => {
     const at = (id: string, group: string) => node(id, group);
     const { parts, systems } = buildSystemView(
       graph(
@@ -44,8 +44,8 @@ describe("system view", () => {
         [{ id: "linked:1", label: "api" }, { id: "linked:2", label: "api" }, { id: "g3", label: "Shop" }],
       ),
     );
-    expect(parts.map((p) => p.label)).toEqual(["a / api", "b / api", "c / api", "c / x/api", "d / cart/src", "d / web"]);
-    expect(parts.find((p) => p.id === "d::cart/src")!.name).toBe("cart/src");
+    expect(parts.map((p) => p.label)).toEqual(["a / api", "b / api", "c / api", "c / x/api", "d / src", "d / web"]);
+    expect(parts.find((p) => p.id === "d::cart/src")!.name).toBe("src");
     // The linked systems go by their most used part.
     expect(systems.map((x) => x.label)).toEqual(["Shop", "b / api", "c / api"]);
   });

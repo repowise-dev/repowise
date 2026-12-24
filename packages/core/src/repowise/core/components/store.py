@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from repowise.core.components.catalog import Catalog, Component, read_catalog
 from repowise.core.components.ownership import Activity, assess_component, build_activity
 from repowise.core.components.resolve import (
+    REPO_ROOT,
     ResolvedComponents,
     derive_from_build_units,
     derive_from_directories,
@@ -41,6 +42,8 @@ class RepoComponents:
     catalog: Catalog
     resolved: ResolvedComponents
     test_files: set[str] = field(default_factory=set)
+    #: A name that has moved, lower case, to the component it stood for before.
+    meant: dict[str, str] = field(default_factory=dict)
 
 
 async def load_repo_components(
@@ -49,14 +52,9 @@ async def load_repo_components(
     repo_root: Path | str,
     *,
     is_excluded: Callable[[str], bool] | None = None,
-    in_workspace: bool = False,
 ) -> RepoComponents:
-    """Declared and derived components for one indexed repository.
-
-    A member of a workspace is found from its checkout; *in_workspace* says so
-    for a caller that knows it without one.
-    """
-    from repowise.core.workspace.config import find_workspace_root
+    """Declared and derived components for one indexed repository."""
+    from repowise.core.workspace.config import member_alias
 
     root = Path(repo_root).resolve()
     catalog = read_catalog(repo_root)
@@ -70,9 +68,8 @@ async def load_repo_components(
     rows = [r for r in rows if not (is_excluded and is_excluded(r[0]))]
     files = [r[0] for r in rows]
 
-    repo_name = root.name
-    member = in_workspace or find_workspace_root(root) is not None
-    derived = await _build_unit_components(session, repository_id, files, repo_name, member)
+    repo_name = member_alias(root) or root.name
+    derived = await _build_unit_components(session, repository_id, files, repo_name, root.name)
     if not derived:
         modules = (
             await session.execute(
@@ -86,28 +83,104 @@ async def load_repo_components(
         derived = derive_from_modules((m[0], m[1]) for m in modules) or derive_from_directories(
             files
         )
-        derived = repo_wide_when_flat(derived, files, repo_name)
+        derived = repo_wide_when_flat(derived, files, repo_name, root.name)
+    meant = await _earlier_meanings(session, repository_id, root, catalog.components, derived)
     return RepoComponents(
         catalog=catalog,
-        resolved=resolve_components(catalog.components, derived, files),
+        resolved=resolve_components(catalog.components, derived, files, meant),
         test_files={r[0] for r in rows if r[1]},
+        meant=meant,
     )
 
 
-async def _build_unit_components(
-    session: Any, repository_id: str, files: list[str], repo_name: str, short_names: bool
-) -> list[Component]:
-    """Components for the repo's stored build units (:func:`derive_from_build_units`).
+#: Snapshot rows read for the earlier meaning of a moved name, newest first.
+#: Ceiling: a name that moved longer ago reads as one nothing is known of.
+_MEANING_ROWS = 500
 
-    With *short_names* a unit goes by the last part of its package name, close to
-    the folder its service is named by: a Go module's name is its whole path.
-    """
-    from repowise.core.build_units.services import short_package_name
+
+async def _earlier_meanings(
+    session: Any,
+    repository_id: str,
+    root: Path,
+    declared: list[Component],
+    derived: list[Component],
+) -> dict[str, str]:
+    """The names that belong to another component now, to the one the newest snapshot
+    that says otherwise gave them to, or else the workspace's stored graph."""
+    from repowise.core.events.snapshot import component_definition
+    from repowise.core.persistence.models import ComponentSnapshot, SnapshotRun
+
+    now = {c.name.lower(): c for c in derived}
+    moved = {
+        name
+        for c in derived
+        for name in map(str.lower, c.former)
+        # The repo-wide component has always had the repo's name.
+        if (holder := now.get(name, c)) is not c and holder.root != REPO_ROOT
+    }
+    if not moved:
+        return {}
+    sources = {c.source for c in declared}
+    by_definition: dict[str, str] = {}
+    for comp in derived:
+        # In 0.65 a workspace gave each service's folder as the component's glob.
+        shapes = [([], source) for source in {comp.source, *sources}]
+        for paths, source in [*shapes, ([f"{comp.root}/**"], "service")]:
+            by_definition[component_definition(paths, comp.root, source)] = comp.name
+    rows = await session.execute(
+        select(ComponentSnapshot.component, ComponentSnapshot.facts_json)
+        .join(SnapshotRun, SnapshotRun.id == ComponentSnapshot.run_id)
+        .where(
+            SnapshotRun.repository_id == repository_id,
+            func.lower(ComponentSnapshot.component).in_(sorted(moved)),
+            # What the name means now is in every newer run, and would fill the limit.
+            *(
+                ~(
+                    (func.lower(ComponentSnapshot.component) == name.lower())
+                    & ComponentSnapshot.facts_json.contains(definition)
+                )
+                for definition, name in by_definition.items()
+                if name.lower() in moved
+            ),
+        )
+        .order_by(SnapshotRun.taken_at.desc())
+        .limit(_MEANING_ROWS)
+    )
+    out: dict[str, str] = {}
+    for name, facts in rows:
+        had = by_definition.get(json.loads(facts).get("definition"))
+        if had and had.lower() != name.lower():
+            out.setdefault(name.lower(), had)
+    by_root = {c.root: c.name for c in derived}
+    for name, path in _earlier_service_names(root).items():
+        had = by_root.get(path)
+        if name in moved and had and had.lower() != name:
+            out.setdefault(name, had)
+    return out
+
+
+def _earlier_service_names(root: Path) -> dict[str, str]:
+    """What the services here were called, by the workspace graph; empty outside a workspace."""
+    from repowise.core.workspace.config import find_workspace_root, member_alias
+    from repowise.core.workspace.system_graph import earlier_service_names, load_system_graph
+
+    alias, ws_root = member_alias(root), find_workspace_root(root)
+    graph = load_system_graph(ws_root) if alias and ws_root else None
+    return earlier_service_names(graph, alias) if graph and alias else {}
+
+
+async def _build_unit_components(
+    session: Any, repository_id: str, files: list[str], repo_name: str, checkout: str
+) -> list[Component]:
+    """Components for the repo's stored build units (:func:`derive_from_build_units`),
+    each called what the service there is called."""
+    from repowise.core.build_units.services import services_of_units
     from repowise.core.persistence.crud.build_units import load_build_unit_rows
 
     units = await load_build_unit_rows(session, repository_id)
-    named = [(short_package_name(u.name) if short_names else u.name, u.root) for u in units]
-    return derive_from_build_units(named, files, repo_name)
+    services = await services_of_units(session, repository_id, units)
+    names = {path: services.name_of(path, repo_name) for path in services.paths}
+    return derive_from_build_units([(u.name, u.root) for u in units], files, repo_name, names, checkout)
 
 
 _GIT_COLUMNS = (

@@ -54,7 +54,7 @@ from repowise.core.analysis.execution_flows import (
 )
 from repowise.core.analysis.execution_graph import is_walkable_execution_edge
 from repowise.core.entries.declared import declared_entries
-from repowise.core.entries.model import API, CLI, FUNCTION, ROUTE, TOOL, Entry
+from repowise.core.entries.model import CLI, FUNCTION, Entry
 from repowise.core.entries.programs import program_name, python_scripts
 from repowise.core.entries.source import LineReader, file_paths, line_reader
 from repowise.core.ids import file_path_of
@@ -67,6 +67,7 @@ from .flow_entries import (
     is_ui_path,
     quickstart_entries,
 )
+from .flow_titles import flow_titles
 from .flow_trace import FlowStep, Implementation, trace
 from .models import compute_page_id
 
@@ -499,34 +500,6 @@ def _display_name(attrs: dict, node: str) -> str:
     return tail.replace("::", ".") if "::" in tail else name
 
 
-def flow_title(entry: FlowStep, *, with_path: bool = False) -> str:
-    """``How <operation> works``, with the file when the name says nothing alone."""
-    bare = entry.name.rsplit(".", 1)[-1]
-    if with_path or TIER1_NAMES.match(bare) or bare in {"App", "constructor", "handle", "index"}:
-        return f"How {entry.name} in {entry.path} works"
-    return f"How {entry.name} works"
-
-
-def _public_title(entry: Entry) -> str | None:
-    """The title a declared entry reads by: what the user types or calls."""
-    if entry.kind == TOOL:
-        return f"How the {entry.public} tool answers a call"
-    if entry.kind == ROUTE:
-        return f"How a request to {entry.public} is handled"
-    if entry.kind in (CLI, API):
-        return f"How {entry.public} works"
-    return None
-
-
-def _titles(entries: list[Entry], heads: list[FlowStep]) -> list[str]:
-    """One title per plan, naming the file wherever two would read the same."""
-    plain = [_public_title(e) or flow_title(h) for e, h in zip(entries, heads, strict=True)]
-    return [
-        t if plain.count(t) == 1 else (_public_title(e) or flow_title(h, with_path=True))
-        for e, h, t in zip(entries, heads, plain, strict=True)
-    ]
-
-
 def select_flow_plans(
     graph: Any,
     *,
@@ -556,7 +529,7 @@ def select_flow_plans(
     same = _sameness(index, roots, cands)
     picked = _pick_diverse(cands, roots, flow_page_limit(code_file_count), same)
     traced = [trace_steps(index, c.entry.node, read) for c in picked]
-    titles = _titles([c.entry for c in picked], [steps[0] for steps, _ in traced])
+    titles = flow_titles([c.entry for c in picked], [steps[0] for steps, _ in traced], graph)
     return [
         FlowPlan(
             entry_id=c.entry.node,

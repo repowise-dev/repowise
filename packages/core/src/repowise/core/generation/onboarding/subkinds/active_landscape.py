@@ -176,5 +176,6 @@ register(
         template="active_landscape.j2",
         build_context=_build,
         deterministic=True,
+        needs_git_history=True,
     )
 )

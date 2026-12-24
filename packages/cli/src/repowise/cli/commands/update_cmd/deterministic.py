@@ -192,9 +192,9 @@ def regenerate_deterministic_page_ids(
     unrelated module/overview/onboarding pages while the level ladder reaches
     the requested structural level.
     """
-    if any(pid.startswith("onboarding:") for pid in page_ids):
+    if counting := page_ids & _history_page_ids():
         git_meta_map, page_ids = _with_repo_wide_git(
-            repo_path, git_meta_map, parsed_files, page_ids, degraded
+            repo_path, git_meta_map, parsed_files, page_ids, counting, degraded
         )
     if not page_ids:
         return []
@@ -230,20 +230,57 @@ def regenerate_deterministic_page_ids(
     return pages
 
 
+def _declared_systems(
+    repo_path: Path, page_ids: set[str] | None, degraded: list[str]
+) -> list[dict]:
+    """The declared dependencies, which the repository-wide pages tell its kind from.
+
+    *page_ids* are the pages to render, ``None`` for all of them.
+    """
+    if page_ids is not None and not any(
+        pid.partition(":")[0] in _REPO_WIDE_MODEL_TYPES for pid in page_ids
+    ):
+        return []
+    from repowise.core.ingestion.external_systems import external_system_rows
+
+    try:
+        return external_system_rows(repo_path)
+    except Exception as exc:
+        degraded.append(f"Declared dependencies: {exc}")
+        return []
+
+
+def _history_page_ids() -> set[str]:
+    """The onboarding pages that count every file's history."""
+    from repowise.core.generation.models import compute_page_id
+    from repowise.core.generation.onboarding import iter_specs, target_path
+
+    return {
+        compute_page_id("onboarding", target_path(spec.slot))
+        for spec in iter_specs()
+        if spec.needs_git_history
+    }
+
+
 def _with_repo_wide_git(
-    repo_path: Path, git_meta_map: dict, parsed_files: list, page_ids: set[str], degraded: list[str]
+    repo_path: Path,
+    git_meta_map: dict,
+    parsed_files: list,
+    page_ids: set[str],
+    counting: set[str],
+    degraded: list[str],
 ) -> tuple[dict, set[str]]:
-    """Every file's git row, for the onboarding pages that count history repo-wide.
+    """Every file's git row, for the pages of *counting*, which count history repo-wide.
 
     An update indexes git for its changed files only. Without the stored rows the
-    page would be built from that slice. Unreadable: the onboarding pages stay
-    stale for the next run.
+    page would be built from that slice. Unreadable: those pages stay stale for
+    the next run.
     """
     full = with_stored_git_meta(repo_path, git_meta_map, [pf.file_info.path for pf in parsed_files])
     if full is not None:
         return full, page_ids
     degraded.append("Onboarding page refresh: stored git history unreadable")
-    return git_meta_map, {pid for pid in page_ids if not pid.startswith("onboarding:")}
+    return git_meta_map, page_ids - counting
 
 
 def _render_pages(
@@ -361,6 +398,11 @@ def _render_pages(
                     repo_path=repo_path,
                     dead_code_report=dead_code_report,
                     only_page_ids=only_page_ids,
+                    external_systems=(
+                        _declared_systems(repo_path, only_page_ids, degraded)
+                        if complete_context
+                        else None
+                    ),
                     # Without it a failed embed was logged and nothing else.
                     on_warning=degraded.append,
                 )

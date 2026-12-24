@@ -36,17 +36,27 @@ Declared components merge over derived ones:
 
 from __future__ import annotations
 
-import hashlib
-import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cache
+from types import MappingProxyType
 
 import pathspec
 from pathspec.patterns.gitwildmatch import GitWildMatchPatternError
 
 from repowise.core.analysis.health.aggregation import module_label
+from repowise.core.build_units.names import (
+    CODEBASE_SEGMENTS,
+    ROUTE_SEGMENT,
+    assign_names,
+    folder_names,
+    folder_slug,
+    hashed_name,
+    package_slug,
+    root_name,
+)
 from repowise.core.components.catalog import Component
+from repowise.core.empty_matchers import Renaming
 
 
 @dataclass
@@ -57,8 +67,16 @@ class ResolvedComponents:
     unassigned: list[str] = field(default_factory=list)
 
     def get(self, name: str) -> Component | None:
+        """The component called *name*, or the one an earlier release called that."""
         wanted = name.lower()
-        return next((c for c in self.components if c.name.lower() == wanted), None)
+        named = next((c for c in self.components if c.name.lower() == wanted), None)
+        return named or formerly(self.components, name)
+
+
+def formerly(components: Iterable[Component], name: str) -> Component | None:
+    """The one component *name* used to stand for. None when several had it."""
+    had = [c for c in components if name.lower() in {f.lower() for f in c.former}]
+    return had[0] if len(had) == 1 else None
 
 
 def compile_globs(globs: Iterable[str]) -> tuple[pathspec.PathSpec, list[str]]:
@@ -80,12 +98,20 @@ OUTSIDE_UNITS = "outside-build-units"
 
 
 def derive_from_build_units(
-    units: Iterable[tuple[str, str]], file_paths: Iterable[str], repo_name: str
+    units: Iterable[tuple[str, str]],
+    file_paths: Iterable[str],
+    repo_name: str,
+    services: Mapping[str, str] = MappingProxyType({}),
+    checkout: str = "",
 ) -> list[Component]:
     """Components for ``(name, root)`` build units, or none when they hold under half the code.
 
+    A unit whose root is in *services* has the name given there, and the others
+    are named by the same rule (:mod:`repowise.core.build_units.names`). *checkout*
+    is the repo's own folder, which named the repo up to 0.65.
+
     A unit at the repo root (``""``) takes every file no deeper unit holds and
-    is named after the repo when its own name is empty. Folders that keep their
+    is named after the repo. Folders that keep their
     members in type folders (:func:`type_folder_roots`) and lie outside every
     unit count as units too. With no unit at the root, the files outside every
     unit go to :data:`OUTSIDE_UNITS`.
@@ -99,15 +125,17 @@ def derive_from_build_units(
     named = _unit_roots(units, files, repo_name)
     if not _holds_most_code(named, files):
         return []
+    former = _former_names(named, checkout or repo_name)
     comps = [
         Component(
             name=name,
-            title=named[root] if _unit_slug(named[root]) else None,
+            title=named[root] if package_slug(named[root]) else None,
             paths=(),
             source="build-unit",
             root=root or REPO_ROOT,
+            former=former[root],
         )
-        for root, name in _unit_names(named, repo_name).items()
+        for root, name in _unit_names(named, repo_name, services).items()
     ]
     if "" not in named:  # dropped by resolve_components when it holds no file
         comps.append(
@@ -119,6 +147,28 @@ def derive_from_build_units(
             )
         )
     return comps
+
+
+def _former_names(named: dict[str, str], checkout: str) -> dict[str, tuple[str, ...]]:
+    """What 0.65 called the component at each root of *named*: by its folder in a
+    workspace, by its package's whole name in a repo alone."""
+    folders = _assign_names([root for root in named if root])
+    wholes = {root: package_slug(package) for root, package in named.items()}
+    if "" in wholes:
+        wholes[""] = wholes[""] or folder_slug(checkout) or "repo"
+    first: dict[str, str] = {}
+    for root in sorted(named, key=lambda r: (r.count("/") if r else -1, r)):
+        first.setdefault(wholes[root].lower(), root)
+    return {
+        root: tuple(
+            name
+            for name in dict.fromkeys(
+                (folders.get(root, ""), whole if first[whole.lower()] == root else "")
+            )
+            if name
+        )
+        for root, whole in wholes.items()
+    }
 
 
 def _unit_roots(
@@ -159,36 +209,16 @@ def _contains(root: str, path: str) -> bool:
     return not root or path == root or path.startswith(f"{root}/")
 
 
-def _unit_names(named: dict[str, str], repo_name: str) -> dict[str, str]:
-    """A unique component name per unit root, from the unit's own name.
-
-    Names keep ``.`` and ``_`` (``Nop.Web``), as Backstage allows. A name a
-    shallower root already took, or :data:`OUTSIDE_UNITS`, falls back to the
-    root's derived names (:func:`_names`).
-    """
-    taken = {OUTSIDE_UNITS}
-    out: dict[str, str] = {}
-    for root in sorted(named, key=lambda r: (r.count("/") if r else -1, r)):
-        own = _unit_slug(named[root]) or (_slug(repo_name) if not root else "") or "repo"
-        name = _free_name([own, *(_names(root) if root else [])], taken)
-        taken.add(name.lower())
-        out[root] = name
-    return out
-
-
-def _free_name(cands: list[str], taken: set[str]) -> str:
-    """The first of *cands* not in *taken* (lower-cased), else the first numbered."""
-    name = next((c for c in cands if c and c.lower() not in taken), "")
-    n = 1
-    while not name or name.lower() in taken:
-        name, n = f"{cands[0][:56]}-{n}", n + 1
-    return name
-
-
-def _unit_slug(text: str) -> str:
-    """*text* as a Backstage name, keeping ``.`` and ``_`` between words."""
-    name = re.sub(r"[-_.]{2,}", "-", re.sub(r"[^a-zA-Z0-9_.]+", "-", text))
-    return name.strip("-_.")[:63].strip("-_.")
+def _unit_names(
+    named: dict[str, str], repo_name: str, services: Mapping[str, str]
+) -> dict[str, str]:
+    """A unique component name per unit root: the name of the service there, when it is one."""
+    out = {root: services[root] for root in named if root in services}
+    if "" in named:
+        whole = package_slug(repo_name) or "repo"
+        out[""] = root_name(whole, services.values())
+    rest = {root: name for root, name in named.items() if root not in out}
+    return out | assign_names(rest, taken=[OUTSIDE_UNITS, *out.values()])
 
 
 def type_folder_roots(file_paths: Iterable[str]) -> list[str]:
@@ -232,11 +262,12 @@ def derive_from_directories(file_paths: Iterable[str]) -> list[Component]:
 
 
 def repo_wide_when_flat(
-    derived: list[Component], file_paths: Iterable[str], repo_name: str
+    derived: list[Component], file_paths: Iterable[str], repo_name: str, checkout: str = ""
 ) -> list[Component]:
     """*derived*, or one component for the whole repo when *derived* does not
     divide it (see the module docstring). Dot-directories and root dot-files
-    stay unassigned, as they do under directory derivation."""
+    stay unassigned, as they do under directory derivation. Up to 0.65 that one
+    was called after *checkout*, the repo's own folder."""
     files = [p for p in file_paths if not p.startswith(".")]
     if not files:
         return derived
@@ -248,12 +279,15 @@ def repo_wide_when_flat(
     placed_code = sum(1 for p in placed if p.lower().endswith(code))
     if placed and at_root * 2 <= len(files) and root_code <= placed_code:
         return derived
+    name = package_slug(repo_name) or "repo"
+    was = folder_slug(checkout or repo_name) or "repo"
     return [
         Component(
-            name=_slug(repo_name) or "repo",
+            name=name,
             paths=("**", "!/.*"),
             source="repo",
             root=REPO_ROOT,
+            former=(was,) if was != name else (),
         )
     ]
 
@@ -267,8 +301,8 @@ def _code_suffixes() -> tuple[str, ...]:
 
 def _names_place(root: str | None) -> bool:
     """Whether *root*'s last place segment says more than layout or tests."""
-    parts = [p for p in (root or "").split("/") if p and not _ROUTE_SEGMENT.match(p)]
-    return bool(parts) and parts[-1].lower() not in _CODEBASE_SEGMENTS | _TEST_SEGMENTS
+    parts = [p for p in (root or "").split("/") if p and not ROUTE_SEGMENT.match(p)]
+    return bool(parts) and parts[-1].lower() not in CODEBASE_SEGMENTS | _TEST_SEGMENTS
 
 
 def _derived(roots: Iterable[tuple[str, str | None]], source: str) -> list[Component]:
@@ -300,7 +334,7 @@ def _assign_names(roots: list[str]) -> dict[str, str]:
     qualified names depend only on the set of roots, never on input order. The
     last candidate (a hash of the root) is unique, so no root is dropped.
     """
-    cands = {r: _names(r) for r in roots}
+    cands = {r: [*folder_names(r), hashed_name(r)] for r in roots}
     names: dict[str, str] = {}
     for r in sorted(roots, key=lambda r: (r.count("/"), r)):
         if cands[r][0].lower() not in {n.lower() for n in names.values()}:
@@ -328,58 +362,23 @@ def _assign_names(roots: list[str]) -> dict[str, str]:
     return names
 
 
-#: A framework route segment that names a parameter or a group, not a place:
-#: ``[id]``, ``[...slug]``, ``[[...opt]]``, ``(group)``, ``{id}``, ``:id``, ``$id``.
-#: Braces and prefixes take a bare identifier only, so a template directory
-#: such as ``{{cookiecutter.name}}`` is not a route.
-_ROUTE_SEGMENT = re.compile(r"^(\[.*\]|\(.*\)|\{[\w.-]+\}|[:$][\w-]+)$")
-#: Layout directories too generic to tell two same-named components apart.
-_LAYOUT_SEGMENTS = frozenset({"src", "lib", "app", "apps", "packages", "pkg", "internal", "source"})
-#: Layout directories that hold one codebase (``packages`` or ``apps`` hold several).
-_CODEBASE_SEGMENTS = frozenset({"src", "source", "lib", "app"})
 #: Directories that hold a repo's tests rather than a part of it.
 _TEST_SEGMENTS = frozenset({"test", "tests", "spec", "specs", "__tests__", "e2e"})
 #: The ``root`` of a repo-wide component: every path outside a dot-directory.
 REPO_ROOT = "."
 
 
-def _names(root: str) -> list[str]:
-    """Candidate names for *root*, best first.
-
-    The last segment that is not a route parameter or group, then that name
-    qualified by one ancestor, nearest first and skipping layout directories
-    (``packages/web/src/app/workspace`` becomes ``workspace-web``), then the
-    whole path, then the name with a hash of the root. A root made only of
-    route segments is named from them. A layout leaf such as ``src`` keeps its
-    name: its parent usually names the parent's own component.
-    """
-    parts = root.split("/")
-    places = [p for p in parts if not _ROUTE_SEGMENT.match(p)] or parts
-    leaf = _slug(places[-1])
-    qualified = (
-        [_slug(f"{leaf}-{p}") for p in reversed(places[:-1]) if p.lower() not in _LAYOUT_SEGMENTS]
-        if leaf
-        else []
-    )
-    digest = hashlib.sha1(root.encode("utf-8")).hexdigest()[:6]
-    hashed = f"{(leaf or _slug(root))[:56].strip('-')}-{digest}".lstrip("-")
-    out: list[str] = []
-    for name in (leaf, *qualified, _slug(root), hashed):
-        if name and name.lower() not in {n.lower() for n in out}:
-            out.append(name)
-    return out
-
-
-def _slug(text: str) -> str:
-    """A valid Backstage name made from a path."""
-    return re.sub(r"[^a-zA-Z0-9]+", "-", text).strip("-")[:63].strip("-")
-
-
 def resolve_components(
-    declared: list[Component], derived: list[Component], file_paths: Iterable[str]
+    declared: list[Component],
+    derived: list[Component],
+    file_paths: Iterable[str],
+    meant: Mapping[str, str] = MappingProxyType({}),
 ) -> ResolvedComponents:
-    """Merge *declared* over *derived* and assign every file to at most one component."""
-    merged, remaining = _merge(declared, derived)
+    """Merge *declared* over *derived* and assign every file to at most one component.
+
+    *meant* maps a name that has moved to the derived component it stood for before.
+    """
+    merged, remaining = _merge(declared, derived, meant)
     # A declared twin of a repo-wide derived component (a root build unit,
     # outside-build-units) annotates it without claiming first: it still takes
     # only what no deeper derived component holds.
@@ -408,18 +407,88 @@ def resolve_components(
 
 
 def _merge(
-    declared: list[Component], derived: list[Component]
+    declared: list[Component], derived: list[Component], meant: Mapping[str, str]
 ) -> tuple[list[Component], list[Component]]:
     """``(declared, derived left)``: a declared component replaces its derived
-    twin by name and, with no paths, takes the twin's root."""
-    by_name = {c.name.lower(): c for c in derived}
+    twin by name and, with no paths, takes the twin's root. An entry with no paths
+    written under a derived component's earlier name still finds it, and the
+    component that has that name now goes by its folder."""
+    left = {c.name.lower(): c for c in derived}
+    names = {c.name.lower() for c in declared}
+    moved = {
+        c.name.lower(): was
+        for c in declared
+        if (was := _written_for(c, derived, meant, names))
+    }
+    # Entries that share a derived component's name and stand for another.
+    elsewhere = {n for c in declared if (n := c.name.lower()) in moved and (moved[n][2] or c.paths)}
     merged: list[Component] = []
     for comp in declared:
-        twin = by_name.pop(comp.name.lower(), None)
-        if twin is not None and not comp.paths:
-            comp = replace(comp, root=twin.root)
-        merged.append(comp)
-    return merged, sorted(by_name.values(), key=lambda c: c.name.lower())
+        twin = left.pop(comp.name.lower(), None)
+        if was := moved.get(comp.name.lower()):
+            comp, twin = _after_move(comp, twin, *was, left, names)
+        merged.append(comp if comp.paths else _rooted(comp, twin, derived, left, names - elsewhere))
+    return merged, sorted(left.values(), key=lambda c: c.name.lower())
+
+
+def _after_move(
+    comp: Component,
+    twin: Component | None,
+    was: Component,
+    holder: Component,
+    recorded: bool,
+    left: dict[str, Component],
+    names: Collection[str],
+) -> tuple[Component, Component | None]:
+    """*comp* and its twin, when *holder* only took the name and *was* had it before.
+
+    *twin* is the holder, None when an entry before this one stands for it."""
+    if not comp.paths:
+        had, folder = ((was.name, was.root or ""),), folder_names(holder.root or "")[0]
+        comp = replace(comp, renaming=Renaming(had, (folder,), "earlier" if recorded or twin is None else "current"))
+    if twin is None or not (recorded or comp.paths):
+        return comp, twin
+    aside = _folder_name(twin, {*left, *names})
+    left[aside.lower()] = replace(twin, name=aside)
+    return comp, None if comp.paths else left.pop(was.name.lower(), None)
+
+
+def _rooted(
+    comp: Component,
+    twin: Component | None,
+    derived: list[Component],
+    left: dict[str, Component],
+    claimed: Collection[str],
+) -> Component:
+    """*comp* with the root of its *twin*, or of the one in *left* that used to have its name."""
+    old = formerly(derived, comp.name) if twin is None else None
+    if old and old.name.lower() not in claimed:
+        twin = left.pop(next((k for k, c in left.items() if c.root == old.root), ""), None)
+    return replace(comp, root=twin.root) if twin else comp
+
+
+def _written_for(
+    comp: Component, derived: list[Component], meant: Mapping[str, str], names: Collection[str]
+) -> tuple[Component, Component, bool] | None:
+    """The derived component that had the name of *comp*, the one that has it now, and
+    whether the entry stands for the first: that is recorded, and no entry of *names* does."""
+    name = comp.name.lower()
+    others = [c for c in derived if c.name.lower() != name]
+    holder = next((c for c in derived if c.name.lower() == name), None)
+    if holder is None or holder.root == REPO_ROOT:
+        return None  # nobody has it now, or the repo-wide one, which always had
+    recorded = next((c for c in others if c.name.lower() == meant.get(name, "").lower()), None)
+    was = recorded or formerly(others, name)
+    if was is None:
+        return None
+    # An entry under the new name has its files, unless that name has moved as well.
+    free = was.name.lower() not in names or was.name.lower() in meant
+    return was, holder, recorded is not None and free
+
+
+def _folder_name(comp: Component, taken: Collection[str]) -> str:
+    names = (n for n in folder_names(comp.root or "") if n.lower() not in taken)
+    return next(names, "") or hashed_name(comp.root or "")
 
 
 def _under(path: str, root: str | None) -> bool:
