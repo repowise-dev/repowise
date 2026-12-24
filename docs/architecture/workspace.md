@@ -375,13 +375,15 @@ What it leaves out:
 How the System Map words it:
 
 - The map uses the run view when it finds at least two connected services.
+- When it does not, the map shows the system graph's services with the outside systems of the
+  run view, each beside the service whose code calls it.
 - A line without an arrow head means the configuration names a store but not which way the
   data goes.
 - A call opens to the file and line it was read from, on both sides when the code that
   serves it was found.
 - A service no deploy file starts says "Can run, no deploy file found", and an image no code
   was matched to is named as "Not placed" under the map.
-- When nothing was found to or from a service, **If it changes** says it cannot tell instead
+- When nothing was found to or from a service, **What if this changes?** says it cannot tell instead
   of counting zero.
 - Links made for the earlier map open the same service or system when it is on this one, and
   the page says so when it is not.
