@@ -1,17 +1,12 @@
 # Components, policy and reports
 
-Use this page to roll the index up to the parts of the codebase your
-organisation owns, hold some changes to a higher bar, and write evidence
-documents for people outside the team. Three layers do this.
-**Components** name the parts of the codebase your organisation owns (a service,
-a library, the payments module), so health, hotspots, bus factor, test reach,
-dead code and changes all roll up to "the payments component" and not to a list
-of files. **Change policy** holds some changes to a higher bar than others, with
-rules that live next to the code. **Evidence reports** (`repowise report`) write
-documents a team hands to someone else: an auditor, an acquirer, a board or a
-migration committee.
+This page covers three things built on the index:
 
-All three are built from the local index. Nothing is sent anywhere.
+- **Components** name the parts of the codebase you own, such as a service, a library or the payments module. Health, hotspots, bus factor, test reach, dead code and changes then roll up to "the payments component" and not to a list of files.
+- **Change policy** holds some changes to a higher bar than others, with rules that live next to the code.
+- **Evidence reports** (`repowise report`) are documents you hand to someone else: an auditor, an acquirer, a board or a migration committee.
+
+All three are built from the local index. The only thing that can call a model is the wording of the [repo report](#the-repo-report), and only when you have one configured.
 
 ## Quick start
 
@@ -58,17 +53,11 @@ spec:
   lifecycle: production
 ```
 
-With no file, components are derived from build units,
-then module pages or top-level directories. Build units are the projects and modules
-build files declare (a `.csproj`, a Gradle or Maven module, a `package.json` workspace
-package, a Go module, a Python package), plus each folder that keeps its members in
-type folders, such as a mainframe application's `cbl`, `cpy` and `jcl` folders. They
-are used when the units below the repo root hold at least half of the code files, so a
-lone root manifest divides nothing. Files outside every unit form
-one component, `outside-build-units`, so bus factor and test reach still count them. A component has the name its [service](../scale/WORKSPACES.md#system-graph) has: the last part of its package name, so a Go module's component is `cart`, not its whole path. A repo those do not divide (every file at the root, or only
-layout and test directories such as `src` and `test`) is one component named after
-the repo. A full example is in
-[examples/components](../../examples/components/components.yaml).
+With no file, components come from what your build files declare: .NET projects, Gradle and
+Maven modules, npm workspace packages, Go modules, Python packages. A repo those do not
+divide uses its module pages or top-level directories. The rules are in
+[build units](../architecture/build-units.md#components-from-build-units), and a full
+example is in [examples/components](../../examples/components/components.yaml).
 
 #### Declared owners against recent activity
 
@@ -151,56 +140,25 @@ stored.
 
 #### The repo report
 
-`init` writes it once, after the first index, to `.repowise/reports/` (the
-baseline `first-look.json` and its exports `repo-report.md` and
-`repo-report.html`), and names it in the finish panel (`--progress json`
-carries a `report` object). `repowise report` (also
-`report repo`, alias `report first-look`) opens it as a living report: each item
-with its status, what is new since the first look and what was resolved.
-`--format json` hands its items to an agent, `--prompt` prints the whole-report
-agent prompt, and `--since-last` lists what was fixed since. Items one fix
-covers are one item with every location. The Markdown and JSON exports carry
-no prompts.
+`init` writes this report after the first index, to `.repowise/reports/`. Run
+`repowise report` to open it with each item's current status, what is new since the first
+look and what was resolved.
 
-`repowise mark ID done|ack|false-positive|snooze` records an answer to one
-item, in the stores the web app and `repowise next` read. `ack` and
-`false-positive` need `--reason`. A security finding is never marked a false
-positive there. Use a `repowise-security-ignore` comment on its line, or the
-security baseline. The report's "Work through this report" prompt
-(`repowise report --prompt`) lists the open items with their ids, places and
-one-line text, and asks the agent to mark each one. It lists what each section
-shows and says how many open tasks that leaves out, which `--format json` holds.
-Standing conditions such as a bus factor of 1 are not tasks, so the prompt leaves
-them out. A section's own prompt in the app keeps them.
+| Command | What it does |
+|---|---|
+| `repowise report --format json` | Gives an agent the items |
+| `repowise report --prompt` | Prints a prompt that asks your agent to work through the open items |
+| `repowise report --since-last` | Lists what was fixed since |
+| `repowise report --llm` | Has your model write the wording. It shows the cost first |
+| `repowise mark ID done\|ack\|false-positive\|snooze` | Records your answer to one item, for the web app and `repowise next` too |
 
-The wording comes from templates over the stored findings, with no model and no
-cost. When a model is configured, it writes the wording once at `init`, and
-again only when asked (`repowise report --llm`, which shows the cost first).
-Later reads reuse that wording for each item whose facts have not changed.
-`prose_source` in the JSON says who wrote the wording, when, and what it cost.
+The wording comes from templates. With a model configured, `init` has it write the wording
+once.
 
-#### The remediation report
-
-The remediation report turns stored findings into units of work. A unit is one
-thing to fix, under one theme: `security`, `dependencies`, `complexity`,
-`performance`, `structure`, `dead-code`, `tests` or `knowledge`. Each unit has
-a stable `ru_` id built from the identity its source layer keeps across runs,
-the measured facts behind it, a size (`S` to `XL` on a named driver such as
-lines touched, lines removed or distinct secrets) and its status. Units come
-from production code only, by each file's stored code origin. A secret is the
-exception, because a leaked key leaks wherever it sits.
-
-Whether a unit is sized or listed as an observation is decided by one table,
-`finding_precision.yaml`, which ships with Repowise. Each row maps a source
-layer, a kind and a language family (`jvm`, `dotnet`, `python`, `js_ts`, `go`,
-`cobol`, `c_cpp`, `other`) to `sized` or `observation`. Measured facts are
-sized wherever they are computed. An inferred claim is sized only when its row
-carries a labelled sample with at least 95% precision on 50 or more findings. A
-refactoring plan is attached to a unit only when its plan type is cleared for
-the language. What is not sized is counted under `observations` by theme, kind
-and reason.
-`repowise mark` takes a unit id as it takes a repo report item id. The answer
-goes to the same stored rows, so it shows in both reports.
+`ack` and `false-positive` need `--reason`. A security finding cannot be marked a false
+positive here: use a `repowise-security-ignore` comment on its line, or the security
+baseline. How items are grouped and worded is in
+[architecture/changes.md](../architecture/changes.md#the-repo-report).
 
 #### The change report period
 
@@ -216,21 +174,17 @@ repowise report changes [--since DATE|all] [--until DATE] [--no-build] [--refres
 #### How to read them
 
 Every item says how it is known: `measured`, `inferred`, `declared` or `unresolved`.
-Missing evidence is reported as unresolved, never as a low score or a pass. Code a layer
-does not judge counts as missing evidence: the dead-code section names production files in
-languages no pass judges (COBOL, for example) in an `unresolved` `dead-code:not-judged`
-item, and a repository with only such code gets an `unresolved` `dead-code` item instead
-of a finding count. Dead-code findings are candidates for a person to confirm, not a
-removal list: the `dead-code` item names the ten files holding the strongest ones, each
-with its confidence, and its JSON data carries them as `top_files`. Assessment items keep the OpenSSF Scorecard check shape, so existing
-tooling can read them. The
-change report ends with a method appendix that states what git alone cannot attest,
-such as a review that left no trace in the history.
+Missing evidence is `unresolved`, never a low score or a pass. That includes code a layer
+does not judge, such as COBOL in the dead-code section. Dead-code findings are candidates
+for a person to confirm, not a removal list. The change report ends with a method appendix
+that states what git alone cannot attest, such as a review that left no trace in the
+history. The item format is in
+[items and evidence](../architecture/changes.md#items-and-evidence).
 
 ## Tuning
 
 Components are declared in `.repowise/components.yaml` (or the `catalog-info.yaml`
-your portal uses) and teams in `.repowise/teams.yaml`; policy rules in
+your portal uses), teams in `.repowise/teams.yaml` and policy rules in
 `.repowise/policies.yaml`. Every key:
 [components.yaml](../reference/CONFIG.md#repowisecomponentsyaml) and
 [policies.yaml](../reference/CONFIG.md#repowisepoliciesyaml).
