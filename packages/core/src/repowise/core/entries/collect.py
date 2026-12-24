@@ -20,6 +20,8 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+import networkx as nx
+
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.analysis.execution_roles import seed_roles
 from repowise.core.build_units.services import NO_SERVICES, RepoServices, services_of_build
@@ -41,9 +43,11 @@ if TYPE_CHECKING:
 
 # File names that say "the program" and nothing about which one.
 _UNNAMED = frozenset({"main", "__main__", "program", "app", "index", "server"})
+# A component is mounted by the program, whatever its file is called (``run.vue``).
+_COMPONENTS = frozenset({"vue", "svelte", "astro"})
 # Where one file can be a program and a module of another. Elsewhere the language says.
 _MODULE_LANGUAGES = frozenset(
-    {"python", "php", "typescript", "javascript", "vue", "svelte", "astro"}
+    {"python", "php", "typescript", "javascript", "vue", "svelte", "astro", "dart"}
 )
 _JS_EXPORT = re.compile(r"\s*export\b|.*\bexports\b")
 # ``app.listen(80)`` at the top level and not in a one-line function, or the
@@ -186,7 +190,7 @@ def _starts_a_program(graph: Any, info: Any, read: LineReader) -> bool:
     if not (info.is_entry_point and node.get("is_entry_point")) or _excluded(graph, info.path):
         return False
     spec = REGISTRY.get(info.language)
-    if spec is None or not spec.is_code or spec.is_infra:
+    if spec is None or not spec.is_code or spec.is_infra or info.language in _COMPONENTS:
         return False
     if PurePosixPath(info.path).stem in _LIBRARY_STEMS and not (
         info.is_application_main or _is_run_index(info, read)
@@ -230,12 +234,13 @@ def _one_each(
     }
     starts -= fronts
     seconds = _seconds_of_a_dotnet_project(started, services)
+    cycles = _import_cycles(graph)
     return sorted(
         path
         for path, language in started.items()
         if path not in installed
         and path not in fronts
-        and not _is_module(graph, path, language, starts, read)
+        and not _is_module(graph, path, language, starts, cycles.get(path, {path}), read)
         and path not in seconds
     )
 
@@ -255,35 +260,53 @@ def _seconds_of_a_dotnet_project(started: Mapping[str, str], services: RepoServi
 
 
 def _is_module(
-    graph: Any, path: str, language: str, starts: Collection[str], read: LineReader
+    graph: Any,
+    path: str,
+    language: str,
+    starts: Collection[str],
+    cycle: Collection[str],
+    read: LineReader,
 ) -> bool:
-    """Whether *path* is imported as a part of something else, whatever its name says."""
+    """Whether *path* is imported as a part of something else, whatever its name says.
+
+    A program's own modules may import it back: only what loads the whole *cycle*
+    from outside counts. A web page that loads a script starts it.
+    """
     if language not in _MODULE_LANGUAGES:
         return False
-    importers = {
-        source
-        for source, _, kind in graph.in_edges(path, data="edge_type")
-        if kind == "imports" and source != path and not _excluded(graph, source)
+    if language == "python":
+        # A worker may import the server's ``main.py``: only another program's own module goes.
+        return any(p in starts for p in _importers(graph, path, cycle)) and not (
+            has_python_main_guard("\n".join(read(path)))
+        )
+    return any(True for member in cycle for _ in _importers(graph, member, cycle))
+
+
+def _importers(graph: Any, path: str, cycle: Collection[str]) -> Iterator[str]:
+    """The code files outside *cycle* that import *path*."""
+    for source, _, kind in graph.in_edges(path, data="edge_type"):
+        if (
+            kind == "imports"
+            and source not in cycle
+            and graph.nodes[source].get("language") in _MODULE_LANGUAGES
+            and not _excluded(graph, source)
+        ):
+            yield source
+
+
+def _import_cycles(graph: Any) -> dict[str, set[str]]:
+    """``path -> the files it imports in a circle with``, itself too, for those in one."""
+    imports = nx.DiGraph(
+        (source, target)
+        for source, target, kind in graph.edges(data="edge_type")
+        if kind == "imports"
+    )
+    return {
+        path: files
+        for files in nx.strongly_connected_components(imports)
+        if len(files) > 1
+        for path in files
     }
-    # A worker may import the server's ``main.py``: only another program's own module goes.
-    if language == "python" and (
-        importers.isdisjoint(starts) or has_python_main_guard("\n".join(read(path)))
-    ):
-        return False
-    outside = _not_loaded_by(graph, path, importers)
-    return bool(outside) if language != "python" else any(p in starts for p in outside)
-
-
-def _not_loaded_by(graph: Any, path: str, importers: set[str]) -> set[str]:
-    """The *importers* of *path* it does not load itself: an ``app.py`` its own
-    modules import back is still the program."""
-    seen, queue = {path}, [path]
-    while importers - seen and queue:
-        edges = graph.out_edges(queue.pop(), data="edge_type")
-        new = {target for _, target, kind in edges if kind == "imports"} - seen
-        seen |= new
-        queue.extend(new)
-    return importers - seen
 
 
 def _main_of(graph: Any, path: str) -> str:

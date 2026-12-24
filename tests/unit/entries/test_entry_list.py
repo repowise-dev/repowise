@@ -241,6 +241,36 @@ def test_a_program_its_own_modules_import_back_is_one(tmp_path: Path) -> None:
     assert "app.py" in listed.values()
 
 
+def test_a_module_that_imports_its_loader_back_is_not_a_program(tmp_path: Path) -> None:
+    """Each feature's ``app.ts`` is in one circle with ``main.ts``, which the command loads."""
+    listed = _listed(
+        tmp_path,
+        {
+            "package.json": '{"name": "books", "bin": "bin/books.js"}',
+            "bin/books.js": "const { run } = require('../src/main');\nrun();\n",
+            "src/main.ts": "import { app } from './budget/app';\n"
+            "export const send = (m: string) => app(m);\nexport function run() { send('x'); }\n",
+            "src/budget/app.ts": "import { send } from '../main';\n"
+            "export const app = (m: string) => { if (!m) send('y'); };\n",
+        },
+    )
+    assert {n for (kind, _), n in listed.items() if kind == "program"} == {"bin/books.js"}
+
+
+def test_a_script_a_page_loads_is_the_program_and_a_component_never_is(tmp_path: Path) -> None:
+    listed = _listed(
+        tmp_path,
+        {
+            "package.json": '{"name": "shop"}',
+            "index.html": '<html><body><script type="module" src="/src/main.ts"></script></body></html>\n',
+            "src/main.ts": "import App from './app.vue';\ncreateApp(App).mount('#app');\n",
+            "src/app.vue": "<template><b/></template>\n",
+            "src/deploy/run.vue": "<template><b/></template>\n",
+        },
+    )
+    assert {n for (kind, _), n in listed.items() if kind == "program"} == {"src/main.ts"}
+
+
 def test_a_script_whose_function_is_imported_does_not_become_the_files_main(tmp_path: Path) -> None:
     files = {
         "pyproject.toml": PYPROJECT.format("tool.cli"),
