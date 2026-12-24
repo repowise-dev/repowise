@@ -33,6 +33,7 @@ from repowise.server.services.zoom_builder.tree import (
     file_id,
     folder_id,
 )
+from tests.unit._build_units import services_at
 
 # ---------------------------------------------------------------------------
 # tree
@@ -719,6 +720,9 @@ def test_compute_file_signals_keeps_import_reachability_when_calls_are_absent():
 # ---------------------------------------------------------------------------
 
 
+_SERVICES = services_at(["pyproject.toml", "web/package.json"])
+
+
 def _boundary_view() -> ArchitectureView:
     """Two deployables (a Python CLI at the root, a Next app under web/) that
     reach one database and a framework; a test reaches the database too."""
@@ -779,7 +783,7 @@ def _boundary_view() -> ArchitectureView:
 
 
 def test_externals_are_runtime_systems_production_code_imports():
-    zoom = assemble_zoom_map(_boundary_view())
+    zoom = assemble_zoom_map(_boundary_view(), services=_SERVICES)
     assert [e.id for e in zoom.externals] == ["ext:sqlalchemy"]
     ext = zoom.externals[0]
     assert (ext.kind, ext.display_name, ext.ecosystem) == ("db", "SQLAlchemy", "pypi")
@@ -788,7 +792,7 @@ def test_externals_are_runtime_systems_production_code_imports():
 
 
 def test_external_relations_link_every_level_down_to_the_importing_file():
-    zoom = assemble_zoom_map(_boundary_view())
+    zoom = assemble_zoom_map(_boundary_view(), services=_SERVICES)
     store = file_id("app/store.py")
     chain = []
     node = zoom.nodes[store]
@@ -803,7 +807,7 @@ def test_external_relations_link_every_level_down_to_the_importing_file():
 
 
 def test_containers_carry_kind_technologies_and_tag_the_tree():
-    zoom = assemble_zoom_map(_boundary_view())
+    zoom = assemble_zoom_map(_boundary_view(), services=_SERVICES)
     by_path = {c.path: c for c in zoom.containers}
     assert set(by_path) == {"", "web"}
     assert (by_path[""].kind, by_path[""].name) == ("cli", "proj")
@@ -818,9 +822,9 @@ def test_containers_carry_kind_technologies_and_tag_the_tree():
 
 
 def test_boundaries_follow_a_focused_subtree():
-    full = assemble_zoom_map(_boundary_view())
+    full = assemble_zoom_map(_boundary_view(), services=_SERVICES)
     web = next(n for n in full.nodes.values() if n.kind == "folder" and n.path == "web/app")
-    focused = assemble_zoom_map(_boundary_view(), focus=web.id)
+    focused = assemble_zoom_map(_boundary_view(), services=_SERVICES, focus=web.id)
     assert focused.externals == ()
     assert focused.external_relations == ()
     assert [c.path for c in focused.containers] == ["web"]
@@ -845,7 +849,7 @@ def test_container_kind_precedence():
 def test_zoom_response_serializes_the_boundaries():
     from repowise.server.routers.c4 import _zoom_response
 
-    body = _zoom_response(assemble_zoom_map(_boundary_view())).model_dump()
+    body = _zoom_response(assemble_zoom_map(_boundary_view(), services=_SERVICES)).model_dump()
     assert body["externals"][0]["id"] == "ext:sqlalchemy"
     assert body["external_relations"][0]["target_id"] == "ext:sqlalchemy"
     assert {c["kind"] for c in body["containers"]} == {"cli", "web_app"}
@@ -905,10 +909,10 @@ def test_only_production_code_reaching_an_editor_host_makes_an_extension():
     host = _node("external:vscode", language="external")
     from_test = ArchEdge("tests/test_store.py", "external:vscode", "imports", "forward", 1.0, 1.0)
     view = replace(view, nodes=[*view.nodes, host], edges=[*view.edges, from_test])
-    root = next(c for c in assemble_zoom_map(view).containers if c.path == "")
+    root = next(c for c in assemble_zoom_map(view, services=_SERVICES).containers if c.path == "")
     assert root.kind == "cli"
 
     from_code = replace(from_test, source="app/store.py")
     view = replace(view, edges=[*view.edges, from_code])
-    root = next(c for c in assemble_zoom_map(view).containers if c.path == "")
+    root = next(c for c in assemble_zoom_map(view, services=_SERVICES).containers if c.path == "")
     assert root.kind == "extension"

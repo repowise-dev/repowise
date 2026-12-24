@@ -12,5 +12,5 @@ def load_yaml_docs(text: str) -> list[Any]:
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     try:
         return [d for d in yaml.load_all(text, Loader=loader) if d is not None]
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):  # a ValueError is an impossible date
         return []

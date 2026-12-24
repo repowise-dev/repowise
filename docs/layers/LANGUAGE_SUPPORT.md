@@ -160,6 +160,14 @@ function a managed caller reaches has callers and is not reported as dead.
 Details in
 [GRAPH.md](GRAPH.md#calls-across-a-native-boundary).
 
+## Calls nothing decided
+
+A call that may run code of the repository, where the resolver could not say
+which, is kept with its name, calling function, first line and reason. The
+`open_calls` table holds these calls packed per file, for every language with
+calls. A code file without a record was not read, which is not the same as
+having no such call.
+
 ## References into packages
 
 References from repo code into packages and the standard library are kept in
@@ -350,6 +358,7 @@ vocabulary, and every origin has exactly one confidence:
 
 | Origin | Confidence | What it means |
 |--------|:---:|---|
+| `pascal_property_accessor` | 1.0 | Pascal: a property's `read` or `write` clause names this member |
 | `same_file` | 0.95 | Defined in the calling file. A certainty |
 | `self_scope` | 0.95 | `self` / `this`, a method on the caller's own class |
 | `enclosing_class` | 0.95 | A bare call bound to the caller's own class |
@@ -387,7 +396,7 @@ vocabulary, and every origin has exactly one confidence:
 | `return_type_global` | 0.75 | The returned type and method pair exists somewhere in the repo |
 | `global_unique` | 0.50 | The name is unique repo-wide. **A guess, and labelled as one** |
 
-That is the complete vocabulary of 36. You can filter a graph by confidence, and
+That is the complete vocabulary of 37. You can filter a graph by confidence, and
 both the MCP tools and the web UI surface which origin produced an edge, so an
 agent reading an execution flow can tell a fact from an inference. How an
 agent should read each confidence band, receiver typing, execution-flow

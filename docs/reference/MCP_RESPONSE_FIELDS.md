@@ -96,7 +96,7 @@ A value outside a closed vocabulary is dropped, so the response is the one you w
 "ignored_arguments": [
   { "argument": "kind",
     "values": ["unused_exports"],
-    "valid": ["unreachable_file", "unused_export", "unused_internal", "zombie_package"] }
+    "valid": ["unreachable_file", "unused_export", "unused_internal", "unused_method", "zombie_package"] }
 ]
 ```
 
@@ -195,7 +195,7 @@ Per target, under `targets`:
 | `error` (submodule) | A target inside a git submodule the index skipped: `"<path> is a git submodule (<url>) that is not indexed"` |
 | `cross_repo` | Workspace: `co_changes_with` in other repos, contract `consumers` / `providers` |
 | `in_repo_contracts` | With `contracts.in_repo` on: one line naming the routes this file serves or calls and up to 3 sites as `file:line`. `include=["callers"]` adds `in_repo_callers`, `include=["callees"]` adds `in_repo_routes` (up to 20 each, with `_total`) |
-| `*_basis` | Beside an empty `callers`, `callees` or `used_by`: language, resolved call edges, guess share. An empty list means no resolved edge, not proof of none |
+| `*_basis` | Beside an empty `callers`, `callees` or `used_by`: language, resolved call edges, guess share. An empty list means no resolved edge, not proof of none. Under `callers` for a symbol, `unresolved_call_sites` is the number of places (functions, or a file's module code) that call its name where the resolver could not decide what runs. Names collide, so it is not a count of callers. `null` means the index has no answer: it recorded no such calls, it resolved no call in this language, or it found none while the calls of some files were not read in full |
 
 Top level: `targets`, `_meta`, `ignored_arguments`, `suspects` when asked, and `dropped_targets` with `recovery` when the budget dropped targets.
 
@@ -760,7 +760,7 @@ A `package_dependency` row appears only when the dependent's imports reach the f
 
 ### `get_conformance`
 
-`violations` (`source`, `target`, `rule_source` / `rule_target`, `edge_kind`), `cycles` (`nodes`, `length`), `violation_count`, `cycle_count`, `total_cycles`, `total_capped` (`total_cycles` is "at least"), `rules_evaluated`. A report that never ran says so, not zero counts.
+`violations` (`source`, `target`, `rule_source` / `rule_target`, `edge_kind`), `cycles` (`nodes`, `length`), `violation_count`, `cycle_count`, `total_cycles`, `total_capped` (`total_cycles` is "at least"), `rules_evaluated`, `empty_matchers` (`where`, `matcher`, `suggestion`: rule names that match no service, only when there are any). A report that never ran says so, not zero counts.
 
 ### `get_dependency_path`
 
@@ -769,6 +769,15 @@ The path, or else nearest common ancestors, shared neighbours, community analysi
 ### `get_execution_flows`
 
 Scored entry points, each with a breadth-first call trace and whether it crosses community boundaries.
+
+With `entry_point`, the flow also has `effects`:
+
+| Field | Meaning |
+|-------|---------|
+| `rows` | Up to 30 effects, nearest first: `effect`, `ref` (a contract id, `data::<table>` or `function::<name>`), `line`, `read_from`; `in`, `hops` and `link` (`proven`, `unmeasured`) when it is not in the entry point itself; `more_places` when others do the same |
+| `total`, `functions_walked` | All effects found, and how many functions were read |
+| `stopped` | Counts of what was met and not followed: `beyond_max_depth`, `beyond_function_cap`, `guessed_links`, `test_example_or_excluded`, `statements_without_a_table`; and `packages_called`, the database and network packages the walked functions call |
+| `not_read` | What no count covers, and any input that is missing |
 
 ### `generate_refactoring_code`
 

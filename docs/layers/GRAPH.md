@@ -9,7 +9,7 @@ earns, so an agent or a reviewer can tell a fact from a guess.
 
 <p>
   <img src="https://img.shields.io/badge/18-edge_types-3178C6?style=flat-square&labelColor=0A0A0A" alt="18 edge types" />
-  <img src="https://img.shields.io/badge/36-resolution_origins-059669?style=flat-square&labelColor=0A0A0A" alt="36 resolution origins" />
+  <img src="https://img.shields.io/badge/37-resolution_origins-059669?style=flat-square&labelColor=0A0A0A" alt="37 resolution origins" />
   <img src="https://img.shields.io/badge/31-full--AST_languages-F59520?style=flat-square&labelColor=0A0A0A" alt="31 full-AST languages" />
   <img src="https://img.shields.io/badge/0-LLM_calls-1E293B?style=flat-square&labelColor=0A0A0A" alt="zero LLM calls" />
 </p>
@@ -49,7 +49,7 @@ An edge is two claims, made in two stages that fail in different ways:
 | Stage | What it does | Fails when | Costs you |
 |---|---|---|---|
 | Capture | A per-language tree-sitter query notices that a call was written | no query covers that call shape | recall: the edge does not exist |
-| Resolution | Turns the captured name and receiver into one declaration in one file; the 36 resolution origins live here | the receiver cannot be typed, or the name is ambiguous | precision if it guesses, recall if it declines |
+| Resolution | Turns the captured name and receiver into one declaration in one file; the 37 resolution origins live here | the receiver cannot be typed, or the name is ambiguous | precision if it guesses, recall if it declines |
 
 A missed capture is silent, so it is measured against a compiler. A bad
 resolution is visible, because the origin on the edge names the strategy, so a
@@ -82,10 +82,10 @@ features disagree about what counts as a dependency:
 ### Every edge says how it got there
 
 Each `calls` and `references` edge is stamped with a **resolution origin**: the
-named strategy that produced it. There are 36, from a closed vocabulary, and
+named strategy that produced it. There are 37, from a closed vocabulary, and
 each one carries exactly one confidence, so the origin distribution and the
-confidence histogram are two views of the same data. 18 are base origins
-(same file, own class, import, package, ancestor, repo-wide name); the other 18
+confidence histogram are two views of the same data. 19 are base origins
+(same file, own class, import, package, ancestor, property accessor, repo-wide name); the other 18
 are [receiver-typing variants](#typing-the-receiver). Every origin, with its
 confidence and what it establishes, is in
 [LANGUAGE_SUPPORT.md](LANGUAGE_SUPPORT.md#every-call-edge-says-how-it-was-resolved).
@@ -105,7 +105,7 @@ from "this shares a method name with something that breaks".
 
 ### Typing the receiver
 
-18 of the 36 origins read the receiver's declaration and resolve the method on
+18 of the 37 origins read the receiver's declaration and resolve the method on
 that type, instead of matching a bare method name.
 
 ```java
@@ -221,7 +221,9 @@ and [call graph against a compiler](../BENCHMARKS.md#call-graph-against-a-compil
 - `dispatches_to` compares no signature: a possible target, not a proven override.
 - `global_unique` at 0.50 is a labelled guess, kept for reachability. It skips
   the method names of a language's built-in types, and never lands a
-  production caller in test, tooling or docs-example code.
+  production caller in test, tooling or docs-example code. From TypeScript,
+  JavaScript or a component file it is no caller in a change's API breaks or in
+  `get_context`, and it makes no two files neighbours in an answer.
 - Unused methods are not reported for any language, because method-level
   precision is too low to recommend deletions.
 - Recall is lower than the leading tool in four of seven compiler-graded cells.

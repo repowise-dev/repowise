@@ -23,6 +23,7 @@ from repowise.core.workspace.conformance import (
     check_conformance,
     compile_matcher,
     load_conformance_report,
+    rule_matchers,
     run_conformance_check,
     save_conformance_report,
     tags_by_repo_from_config,
@@ -456,3 +457,61 @@ def test_a_capped_count_with_only_long_cycles_still_lists_one():
         cycles, total, capped = detect_cycles(g)
     assert (total, capped) == (1, True)
     assert [c.length for c in cycles] == [7]
+
+
+# ---------------------------------------------------------------------------
+# Matchers that cover nothing
+# ---------------------------------------------------------------------------
+
+
+def _shop() -> SystemGraph:
+    return _graph([_node("shop::web", name="web"), _node("shop::db", name="db")], [])
+
+
+def test_a_rule_side_that_covers_no_service_is_named_with_its_closest_name():
+    rules = [
+        ConformanceRule(source="web", target="db"),
+        ConformanceRule(source="*", target="shop::webb"),
+        ConformanceRule(source="tag:uii", target="legacy-*", allow=True),
+    ]
+    report = build_conformance_report(_shop(), rules, {"shop": ["ui", "store"]})
+    assert report.matchers == {
+        "empty_matchers": [
+            {"where": "Rule * !-> shop::webb", "matcher": "shop::webb", "suggestion": "shop::web"},
+            {"where": "Rule tag:uii -> legacy-*", "matcher": "tag:uii", "suggestion": "tag:ui"},
+            {"where": "Rule tag:uii -> legacy-*", "matcher": "legacy-*", "suggestion": None},
+        ],
+        "matchers_not_checked": None,
+    }
+    # A warning only: nothing is violated.
+    assert not report.has_findings
+    assert ConformanceReport.from_dict(report.to_dict()).matchers == report.matchers
+
+
+def test_a_repo_the_update_did_not_read_holds_every_name_back():
+    rules = [ConformanceRule(source="invoices", target="db")]
+    check = rule_matchers(_shop(), rules, {"shop": [], "billing": []})
+    assert check.empty == ()
+    assert check.not_checked == "the last workspace update did not read billing"
+
+    read = _shop()
+    read.repo_provenance = {"billing": {"head": "abc"}}
+    billing = [ConformanceRule(source="billing", target="db")]
+    named = rule_matchers(read, billing, {"shop": [], "billing": []})
+    assert named.empty == ()  # it exists, and no link was found for it
+
+
+def test_a_tag_of_a_repo_with_no_link_is_not_empty():
+    graph = _shop()
+    graph.repo_provenance = {"vault": {"head": "abc"}}
+    rules = [ConformanceRule(source="web", target="tag:storage")]
+    assert rule_matchers(graph, rules, {"shop": [], "vault": ["storage"]}).lines() == []
+
+
+def test_a_graph_with_no_service_names_no_matcher():
+    check = rule_matchers(_graph([], []), [ConformanceRule(source="web", target="db")])
+    assert (check.empty, check.not_checked) == ((), "no service in the system graph is known")
+
+
+def test_a_report_from_before_the_matcher_check_says_nothing_about_it():
+    assert ConformanceReport.from_dict({"generated_at": "2026-01-01"}).matchers is None
