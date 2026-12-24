@@ -205,8 +205,8 @@ size of the change that touched them (`interface.compare_window`), by the public
 - A symbol added and removed inside the window, or changed and changed back, is no row: its reader
   never met it.
 - Each row names the window's newest change whose own patch touches the symbol's declaration in its
-  file, else a line naming the symbol, else the file. A break no change of the window lists the file
-  of came with a commit outside it, and is left out.
+  file, else a line naming the symbol, else the file. A break in a file no change of the window
+  touched came with a commit outside it, and is left out.
 - The compare is kept under its two ends and its changes, so the same window reads it back. One that
   failed is made again after ten minutes.
 - A file that parses at one end only is compared at neither. The production changes that touched it

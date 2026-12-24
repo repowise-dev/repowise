@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -217,7 +217,10 @@ def change_behind(
     """The id of the window change each of *api* comes from: the newest one
     whose patch touches the symbol's declaration in the row's file (for a
     removal, removes it), else a line naming the symbol, else the file.
-    ``None`` when no change lists the file. Blocking (git reads).
+    ``None`` when no change touched the file. Blocking (git reads).
+
+    A merge other changes were split out of holds their lines too, so of those
+    landed together each counts for the files it lists only.
 
     Ceiling: a signature edited on a line that does not name the symbol (a
     parameter on its own line) falls back to the file's newest change.
@@ -226,19 +229,23 @@ def change_behind(
 
     old_path, signatures = old_path or {}, signatures or {}
     files_of = {r.head_sha: {f["path"] for f in stored_files(r)} for r in rows}
+    together = Counter(r.merged_at for r in rows)
     seeks = []
     for row in api:
         paths = {row["path"], old_path.get(row["path"], row["path"])}
-        owners = [r for r in rows if paths & files_of[r.head_sha]]
-        seeks.append(_Seek(row, paths, owners, signatures.get(row.get("symbol_id") or "", "")))
-    # Only the files with a row, in the changes that list one of them.
-    listed = {r.head_sha for s in seeks for r in s.owners}
-    wanted = [r.head_sha for r in rows if r.head_sha in listed]
-    paths = sorted({p for s in seeks for p in s.paths})
-    for i in range(0, len(wanted), _PATCHES):
-        patches = _patches(root, wanted[i : i + _PATCHES], paths)
-        for seek in seeks:
-            seek.read(patches)
+        seeks.append(_Seek(row, paths, signatures.get(row.get("symbol_id") or "", "")))
+    wanted = sorted({p for s in seeks for p in s.paths})
+    for i in range(0, len(rows), _PATCHES):
+        batch = rows[i : i + _PATCHES]
+        patches = _patches(root, [r.head_sha for r in batch], wanted)
+        if patches is None:  # the rows are measured whoever made them
+            newest = [[r for r in rows if s.paths & files_of[r.head_sha]] or rows for s in seeks]
+            return [s.found or owners[0].change_id for s, owners in zip(seeks, newest, strict=True)]
+        for r in batch:
+            for path, lines in patches.get(r.head_sha, {}).items():
+                if together[r.merged_at] == 1 or path in files_of[r.head_sha]:
+                    for seek in seeks:
+                        seek.read(r.change_id, path, lines)
         if all(s.declared for s in seeks):
             break
     return [s.found for s in seeks]
@@ -247,8 +254,8 @@ def change_behind(
 class _Seek:
     """One row's search for its change, over patches read newest first."""
 
-    def __init__(self, row: Mapping[str, Any], paths: set[str], owners: list, signature: str):
-        self.paths, self.owners = paths, owners
+    def __init__(self, row: Mapping[str, Any], paths: set[str], signature: str) -> None:
+        self.paths = paths
         self.signs = "-" if row["change"] == "removed" else "+-"
         name = re.escape(row["symbol"])
         before = signature.split("\n")[0].partition(row["symbol"])[0].split()
@@ -261,29 +268,27 @@ class _Seek:
 
     @property
     def found(self) -> str | None:
-        newest = self.owners[0].change_id if self.owners else None
-        return self.declared or self.named or self.touched or newest
+        return self.declared or self.named or self.touched
 
-    def read(self, patches: Mapping[tuple[str, str], list[str]]) -> None:
-        for owner in self.owners:
-            if self.declared:
+    def read(self, change_id: str, path: str, lines: Sequence[str]) -> None:
+        if self.declared or path not in self.paths:
+            return
+        self.touched = self.touched or change_id
+        for line in lines:
+            if line[0] not in self.signs or not self.names.search(line):
+                continue
+            self.named = self.named or change_id
+            if self.declares.search(line[1:]):
+                self.declared = change_id
                 return
-            for line in (ln for p in self.paths for ln in patches.get((owner.head_sha, p), ())):
-                self.touched = self.touched or owner.change_id
-                if line[0] not in self.signs:
-                    continue
-                if self.declares.search(line[1:]):
-                    self.declared = owner.change_id
-                    return
-                if not self.named and self.names.search(line[1:]):
-                    self.named = owner.change_id
 
 
 def _patches(
     root: str, shas: Sequence[str], paths: Sequence[str]
-) -> dict[tuple[str, str], list[str]]:
-    """``{(commit, path): its lines added and removed, with their sign}``, each
-    commit against its first parent; empty when git cannot say."""
+) -> dict[str, dict[str, list[str]]] | None:
+    """``{commit: {path: its lines added and removed, with their sign}}``, each
+    commit against its first parent; a renamed file's removed lines are under
+    its old name. ``None`` when git cannot say."""
     from repowise.core.analysis.git_cli import run_git
 
     quiet = ["-c", "core.quotePath=false", "-c", "log.showRoot=true"]
@@ -297,14 +302,13 @@ def _patches(
             ["-C", root, "--literal-pathspecs", *quiet, "log", *walk, *patch, *prefixes, "--stdin"],
             input=wanted,
         )
-    except Exception as exc:  # the rows are measured whoever made them
+        if proc.returncode != 0:
+            raise ValueError((proc.stderr or "").strip())
+    except Exception as exc:
         logger.debug("window_patches_failed", error=f"{type(exc).__name__}: {exc}"[:200])
-        return {}
-    out: dict[tuple[str, str], list[str]] = defaultdict(list)
-    if proc.returncode != 0:
-        logger.debug("window_patches_failed", error=(proc.stderr or "").strip()[:200])
-        return out
-    sha, path, in_hunk = "", "", False
+        return None
+    out: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    sha, side, in_hunk = "", {"-": "", "+": ""}, False
     for line in proc.stdout.split("\n"):
         if line.startswith(_COMMIT):
             sha, in_hunk = line[1:].strip(), False
@@ -313,9 +317,9 @@ def _patches(
         elif line.startswith("@@"):
             in_hunk = True
         elif in_hunk and line[:1] in ("+", "-"):
-            out[sha, path].append(line)
+            out[sha][side[line[0]]].append(line)
         elif not in_hunk and line.startswith(("--- a/", "+++ b/")):
-            path = line[6:].rstrip("\t")
+            side[line[0]] = line[6:].rstrip("\t")
     return out
 
 

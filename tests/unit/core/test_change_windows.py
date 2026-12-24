@@ -701,6 +701,23 @@ async def test_of_two_changes_one_merge_carried_the_one_that_broke_it_is_named(s
 
 
 @pytest.mark.asyncio
+async def test_a_file_rewritten_under_a_new_name_names_the_change_that_renamed_it(store):
+    r, factory, repo_id = store
+    body = _TWO + "\n\ndef three():\n    return [1, 2, 3]\n"
+    _write(r, {"src/api.py": body}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": body + "\n\nLATER = 1\n"}, "feat: later (#2)", at=T0 - 60)
+    (r.root / "src/api.py").unlink()
+    _write(r, {"src/new.py": body}, "refactor: rename (#3)", at=T0)
+    # Rewritten since, so the two ends do not read as one renamed file.
+    _write(r, {"src/new.py": "".join(f"def n{i}():\n    pass\n" for i in range(30))}, "feat: new (#4)", at=T0 + 60)
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(factory, repo_id, r)
+    assert {(b["symbol"], b["change_id"]) for b in out["might_break"]} == {
+        ("one", "pr-3"), ("two", "pr-3"), ("three", "pr-3")
+    }
+
+
+@pytest.mark.asyncio
 async def test_a_compare_that_failed_is_made_again_after_its_wait(store, monkeypatch):
     from repowise.core.changes import interface
 
