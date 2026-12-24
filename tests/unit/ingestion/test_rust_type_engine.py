@@ -1007,3 +1007,36 @@ def test_modules_of_one_name_in_two_modules_are_not_one(asked: Asked) -> None:
         }
     )
     assert found == {"b": "src/b/imp.rs::f@1"}
+
+
+# The walks up the modules must end. A walk that doesn't would take the whole run with it.
+@pytest.mark.timeout(60)
+def test_a_file_read_as_text_does_not_become_a_module(asked: Asked) -> None:
+    found = asked(
+        {
+            "src/lib.rs": "macro_rules! here { () => {} }\nmod input;\nfn top() {}\n",
+            "src/input/mod.rs": "mod kafka;\nfn up() {}\n",
+            "src/input/kafka.rs": "mod tests;\nfn go() { super::/*super*/up(); }\n",
+            "src/input/kafka/tests.rs": 'const A: &str = include_str!("../kafka.rs");\n'
+            'const B: &[u8] = include_bytes!("../kafka.rs");\n'
+            "fn t() { assert!(super::super::/*far*/up()); crate::/*root*/top(); super::/*near*/go(); }\n",
+        }
+    )
+    assert found == {
+        "super": "src/input/mod.rs::up@2",
+        "far": "src/input/mod.rs::up@2",
+        "root": "src/lib.rs::top@3",
+        "near": "src/input/kafka.rs::go@2",
+    }
+
+
+@pytest.mark.timeout(60)
+def test_files_that_include_each_other_end_a_walk_up(asked: Asked) -> None:
+    found = asked(
+        {
+            "src/lib.rs": "",
+            "src/a.rs": 'include!("b.rs");\nfn f() { assert!(true); /*a*/own(); }\nfn own() {}\n',
+            "src/b.rs": 'include!("a.rs");\nfn g() { assert!(true); crate::/*b*/none(); }\n',
+        }
+    )
+    assert found["a"] == "own@3"
