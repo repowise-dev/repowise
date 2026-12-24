@@ -374,6 +374,7 @@ _SPREADS = "const send = (url, options) => fetch(url, %s);\n"
         ("{ ...(body && { [options.key]: 'POST' }) }", ", raw", []),
         ("{ ...(!options?.headers.has('X') && { headers }) }", ", raw", ["GET"]),
         ("{ ...(!isEmpty(Object.keys(options)) && { headers }) }", ", raw", ["GET"]),
+        ("{ ...(raw && { headers: { a: `Bearer ${raw}` } }) }", ", raw", ["GET"]),
         ("{ ...((raw || body) && { body: raw || body }) }", ", raw", ["GET"]),
         ("{ ...options }", ", { method: raw.method }", []),
         ("{ ...options }", ", { method: raw.method, ...rest }", []),
