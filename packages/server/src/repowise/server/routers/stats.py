@@ -9,6 +9,7 @@ query, and nothing recomputes analysis.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -37,7 +38,7 @@ router = APIRouter(
 )
 
 # Blame rows read for the most-rewritten award. Ordered by the indexed
-# mod_count, so this only needs headroom for test functions to be skipped.
+# mod_count, so this only needs headroom for non-production functions to be skipped.
 _BLAME_CANDIDATES = 50
 
 
@@ -62,7 +63,14 @@ async def _largest_cycle(session: AsyncSession, repo_id: str) -> dict[str, Any] 
     return {"files": max(int(n) for (n,) in sizes), "cycle_count": len(sizes)}
 
 
-async def _most_central(session: AsyncSession, repo_id: str) -> dict[str, Any] | None:
+async def _most_central(
+    session: AsyncSession, repo_id: str, production: Callable[[str], bool]
+) -> dict[str, Any] | None:
+    """The most-imported production file, else the top production file by PageRank.
+
+    Neither query has a limit: origin is judged in Python, and a cap in SQL
+    could fill up with generated files and hide the winner.
+    """
     candidates = await _rows(
         session,
         select(
@@ -82,28 +90,30 @@ async def _most_central(session: AsyncSession, repo_id: str) -> dict[str, Any] |
             GraphNode.external_system_id.is_(None),
             ~GraphNode.node_id.like("external:%"),
         )
-        .order_by(GraphMetric.in_degree.desc())
-        .limit(10),
+        .order_by(GraphMetric.in_degree.desc()),
     )
-    hit = sh.most_imported_file(candidates)
+    hit = sh.most_imported_file(candidates, production)
     if hit is not None:
         return hit
     # Graph metrics not materialized: fall back to the PageRank pick.
-    central = (
-        await session.execute(
-            select(GraphNode.node_id, GraphNode.pagerank)
-            .where(GraphNode.repository_id == repo_id, GraphNode.node_type == "file")
-            .order_by(GraphNode.pagerank.desc())
-            .limit(1)
+    ranked = await _rows(
+        session,
+        select(GraphNode.node_id, GraphNode.pagerank)
+        .where(
+            GraphNode.repository_id == repo_id,
+            GraphNode.node_type == "file",
+            GraphNode.pagerank > 0,
         )
-    ).first()
-    if central is None or not (central[1] or 0) > 0:
+        .order_by(GraphNode.pagerank.desc()),
+    )
+    central = next((n for n in ranked if production(n["node_id"])), None)
+    if central is None:
         return None
-    return {"path": central[0], "pagerank": round(float(central[1]), 4)}
+    return {"path": central["node_id"], "pagerank": round(float(central["pagerank"]), 4)}
 
 
 async def _symbol_records(
-    session: AsyncSession, repo_id: str, is_test: Any
+    session: AsyncSession, repo_id: str, production: Callable[[str], bool]
 ) -> dict[str, Any]:
     """Function, symbol-shape and function-blame records."""
     functions = await _rows(
@@ -144,7 +154,7 @@ async def _symbol_records(
         .order_by(GitFunctionBlame.mod_count.desc())
         .limit(_BLAME_CANDIDATES),
     )
-    out = sh.build_function_records(functions, is_test)
+    out = sh.build_function_records(functions, production)
     optional = {
         "most_complex_symbol": (
             {"name": complex_sym[0], "file_path": complex_sym[1], "complexity": int(complex_sym[2])}
@@ -152,7 +162,7 @@ async def _symbol_records(
             else None
         ),
         "symbol_shape": sh.symbol_shape(int(shape[0] or 0), int(shape[1] or 0), int(shape[2] or 0)),
-        "most_patched_function": sh.most_patched_function(blame, is_test),
+        "most_patched_function": sh.most_patched_function(blame, production),
     }
     out.update({k: v for k, v in optional.items() if v})
     return out
@@ -225,12 +235,13 @@ async def stats_highlights(
     )
 
     activity = sh.build_commit_pass(commits, totals)
+    production = sh.production_checker(metrics)
     records = {
         **sh.build_file_records(metrics, all_meta, totals["first_commit_at"]),
-        **await _symbol_records(session, repo_id, sh.is_test_checker(metrics)),
+        **await _symbol_records(session, repo_id, production),
     }
     optional = {
-        "most_central_file": await _most_central(session, repo_id),
+        "most_central_file": await _most_central(session, repo_id, production),
         "largest_cycle": await _largest_cycle(session, repo_id),
         "biggest_commit": activity.pop("biggest_commit"),
         "widest_commit": activity.pop("widest_commit"),
