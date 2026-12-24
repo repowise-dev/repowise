@@ -80,9 +80,9 @@ def coverage_lines(coverage: dict) -> list[str]:
     added" and "Nothing measured removes or breaks a public declaration" as if measured.
     """
     lines = []
-    pending = coverage.get("structure_pending", 0)
-    # The compare alone is said under "Might break for you".
-    if pending > (1 if coverage.get("api_pending") else 0):
+    # The pending compare is no change, and is said under "Might break for you".
+    pending = coverage.get("structure_pending", 0) - bool(coverage.get("api_pending"))
+    if pending > 0:
         lines.append(
             f"The structure of {pending} larger change(s) is not read yet, "
             "so these counts may grow."

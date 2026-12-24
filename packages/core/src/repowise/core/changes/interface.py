@@ -18,7 +18,7 @@ import asyncio
 import hashlib
 import re
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -173,15 +173,16 @@ async def compare_window(
     from repowise.core.changes.collect import file_origins
 
     root = str(repo_root)
+    between = f"{ends.base}..{ends.head}" if ends.base else ends.head
+    held = await asyncio.to_thread(_lines, root, ["rev-list", between])
+    if not {r.head_sha for r in rows} <= set(held):
+        return Interface(reason=NOT_HERE)
     if not ends.base:
         if await asyncio.to_thread(_lines, root, ["rev-parse", "--is-shallow-repository"]) != [
             "false"
         ]:
             return Interface(reason="the clone's history starts inside this window")
         return Interface([])  # its reader had nothing yet
-    held = await asyncio.to_thread(_lines, root, ["rev-list", f"{ends.base}..{ends.head}"])
-    if not {r.head_sha for r in rows} <= set(held):
-        return Interface(reason=NOT_HERE)
     source = GitRevisionSource(root, hunks=False)
     pair = await asyncio.to_thread(source.resolve, f"{ends.base}..{ends.head}")
     paths = sorted({c.path for c in pair.changes})
@@ -232,17 +233,17 @@ def change_behind(
     First the main-line commit that made it: the newest between the two ends
     whose patch touches the symbol's declaration in the row's file (for a
     removal, removes it), else a line naming the symbol, else the file. Then
-    the window change that commit landed: ``None`` when it landed none (it is
-    outside the window, though between its ends by an older date), and of the
-    several a merge carried, the one whose own patch reads so.
+    the window change that commit landed, and of the several a merge carried,
+    the one whose own patch reads so. ``None`` when a commit that landed none
+    made the row: one with an older date lies outside the window, though
+    between its ends.
 
     Ceilings: a signature edited on a line that does not name the symbol (a
-    parameter on its own line) falls back to the file's newest change, two
+    parameter on its own line) falls back to the file's newest change, a later
+    edit further along the declaration's line reads as the declaration's, two
     classes' methods of one name are not told apart, and what was done under
     the name between two renames is credited to one of the renames.
     """
-    from repowise.core.changes.ranking import stored_files
-
     if not api:
         return []
     old_path, signatures = old_path or {}, signatures or {}
@@ -256,31 +257,45 @@ def change_behind(
         ["--literal-pathspecs", "rev-list", "--first-parent", "--stdin"],
         "\n".join([ends.head, *([f"^{ends.base}"] if ends.base else []), "--", *wanted]) + "\n",
     )
-    _read_patches(root, line, wanted, seeks, lambda _seek, _sha: True)
-
     carried: dict[str, list[Any]] = defaultdict(list)
     for r in rows:
         carried[ends.landed.get(r.head_sha, r.head_sha)].append(r)
-    #: ``{row: its search among the changes its merge carried}``.
-    parts = {i: s.anew() for i, s in enumerate(seeks) if len(carried.get(s.found or "", ())) > 1}
-    of = {id(part): {r.head_sha for r in carried[seeks[i].found]} for i, part in parts.items()}
-    # A merge's own patch holds every change's it carried, so it is no evidence.
-    own = [r.head_sha for r in rows if any(r.head_sha in shas for shas in of.values())]
-    own = [sha for sha in own if ends.landed.get(sha, sha) != sha]
-    _read_patches(root, own, wanted, list(parts.values()), lambda s, sha: sha in of[id(s)])
+    # A commit outside the window owns a row only by its declaration.
+    _read_patches(root, line, wanted, seeks, carried)
+    parts = {}
+    for i, seek in enumerate(seeks):
+        if len(landed := carried.get(seek.found or "", ())) > 1:
+            # The merge's own patch holds every change's it carried: no evidence.
+            parts[i] = seek.anew({r.head_sha for r in landed} - {seek.found})
+    own = [r.head_sha for r in rows if any(r.head_sha in p.among for p in parts.values())]
+    _read_patches(root, own, wanted, list(parts.values()), own)
 
-    id_of = {r.head_sha: r.change_id for r in rows}
     out: list[str | None] = []
     for i, seek in enumerate(seeks):
-        landed = carried.get(seek.found or "", [])
-        found = parts[i].found if i in parts else None
-        if landed and found is None:
-            # Nobody's own patch has it: what the merge itself did, else its newest.
-            lists = [r for r in landed if seek.paths & {f["path"] for f in stored_files(r)}]
-            itself = [r for r in landed if r.head_sha == seek.found]
-            found = (lists or itself or landed)[0].head_sha
-        out.append(id_of[found] if found else None)
+        landed = carried.get(seek.found or "", ())
+        if i in parts:
+            out.append(_carrier(seek, parts[i], landed).change_id)
+        else:
+            out.append(landed[0].change_id if landed else None)
     return out
+
+
+def _carrier(seek: _Seek, part: _Seek, landed: Sequence[Any]) -> Any:
+    """Which of the changes a merge *landed* made the row *seek* found in it;
+    *part* is the same search over their own patches."""
+    of = {r.head_sha: r for r in landed}
+    if not part.declared and seek.declared in of:
+        return of[seek.declared]  # the merge's own doing, or of a commit no change claims
+    if part.found:
+        return of[part.found]
+    # The merge's own doing, and it is no change of the window: one it carried.
+    return next((r for r in landed if seek.paths & _paths(r)), landed[0])
+
+
+def _paths(row: Any) -> set[str]:
+    from repowise.core.changes.ranking import stored_files
+
+    return {f["path"] for f in stored_files(row)}
 
 
 def _read_patches(
@@ -288,10 +303,10 @@ def _read_patches(
     shas: Sequence[str],
     paths: Sequence[str],
     seeks: Sequence[_Seek],
-    reads: Callable[[_Seek, str], bool],
+    lesser: Container[str],
 ) -> None:
-    """Show each of *seeks* the patches of *shas* it *reads*, in order, until
-    every one has found its declaration."""
+    """Show each of *seeks* the patches of *shas* in order, until every one has
+    found its declaration; a lesser hit counts in the commits of *lesser* only."""
     for i in range(0, len(shas), _PATCHES):
         if all(s.declared for s in seeks):
             return
@@ -300,15 +315,22 @@ def _read_patches(
         for sha in batch:
             for path, lines in patches.get(sha, {}).items():
                 for seek in seeks:
-                    if reads(seek, sha):
-                        seek.read(sha, path, lines)
+                    seek.read(sha, path, lines, sha in lesser)
 
 
 class _Seek:
     """One row's search for the commit behind it, over patches read newest first."""
 
-    def __init__(self, row: Mapping[str, Any], paths: set[str], signature: str) -> None:
+    def __init__(
+        self,
+        row: Mapping[str, Any],
+        paths: set[str],
+        signature: str,
+        among: Container[str] | None = None,
+    ) -> None:
         self._of = (row, paths, signature)
+        #: The commits it reads; ``None`` is every one.
+        self.among = among
         self.paths = paths
         self.signs = "-" if row["change"] == "removed" else "+-"
         name = re.escape(row["symbol"])
@@ -322,21 +344,24 @@ class _Seek:
         self.named: str | None = None
         self.touched: str | None = None
 
-    def anew(self) -> _Seek:
-        return _Seek(*self._of)
+    def anew(self, among: Container[str]) -> _Seek:
+        """The same search, not begun, over the commits *among* only."""
+        return _Seek(*self._of, among)
 
     @property
     def found(self) -> str | None:
         return self.declared or self.named or self.touched
 
-    def read(self, sha: str, path: str, lines: Sequence[str]) -> None:
+    def read(self, sha: str, path: str, lines: Sequence[str], lesser: bool = True) -> None:
         if self.declared or path not in self.paths:
             return
-        self.touched = self.touched or sha
+        if self.among is not None and sha not in self.among:
+            return
+        self.touched = self.touched or (sha if lesser else None)
         for line in lines:
             if line[0] not in self.signs or not self.names.search(line):
                 continue
-            self.named = self.named or sha
+            self.named = self.named or (sha if lesser else None)
             if self.declares.search(line[1:]):
                 self.declared = sha
                 return

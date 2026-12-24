@@ -474,7 +474,7 @@ async def test_prose_waits_for_structure_a_running_index_kept_from_being_kept(se
     monkeypatch.setattr("repowise.core.pipeline.commit_health_drain._run_active", lambda _p: True)
     busy = await br.briefing(factory, repo_id, root, br.Request(), wait=None)
     # Nothing kept beside the index, and no prose that would say nothing breaks.
-    assert busy["coverage"]["structure_pending"] == 1
+    assert busy["coverage"]["structure_pending"] == 2  # the change, and the window's compare
     assert busy["prose"] is None and busy["prose_status"] == "writing"
     assert provider.calls == []
 

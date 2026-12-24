@@ -403,7 +403,7 @@ def coverage(facts: WindowFacts) -> dict[str, Any]:
     return {
         "changes": cov.changes,
         "structure_read": cov.structure_read,
-        "structure_pending": max(cov.structure_pending, int(facts.unread)),
+        "structure_pending": cov.structure_pending + int(found is None),
         "structure_failed": cov.structure_failed,
         "summaries": cov.summaries,
         "api_eligible": len(eligible),

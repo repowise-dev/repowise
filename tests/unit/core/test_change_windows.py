@@ -744,7 +744,7 @@ async def test_a_removal_the_merge_itself_made_is_named_by_the_merge(store):
     _write(r, {"src/api.py": _TWO, "src/b.py": "b = 1\n"}, "feat: api (#1)", at=T0 - 20 * 86_400)
     r.git("checkout", "-q", "-b", "release", at=T0)
     _write(r, {"src/b.py": "b = 2\n"}, "fix: b (#5)", at=T0)
-    _write(r, {"src/b.py": "b = 3\n"}, "fix: b again (#6)", at=T0 + 60)
+    _write(r, {"src/api.py": _TWO + "\n\nLATER = 1\n"}, "feat: later (#6)", at=T0 + 60)
     # No change claims this one, so the merge stays a change of its own.
     _write(r, {"src/c.py": "c = 1\n"}, "wip", at=T0 + 90)
     r.git("checkout", "-q", "main", at=T0)
@@ -775,6 +775,26 @@ async def test_a_failed_patch_read_names_no_change_and_is_made_again(store, monk
     interface._RUNS.failures.clear()
     out = await _brief(factory, repo_id, r)
     assert [(b["symbol"], b["change_id"]) for b in out["might_break"]] == [("two", "pr-5")]
+
+
+def test_a_commit_outside_the_window_owns_a_row_only_by_its_declaration(tmp_path):
+    from types import SimpleNamespace
+
+    from repowise.core.changes.interface import Ends, change_behind
+
+    r = _Repo(tmp_path / "r")
+    sign = "def two(\n    a{},\n):\n    pass\n"
+    base = _write(r, {"src/api.py": sign.format("=1") + "\n\ndef old():\n    pass\n"}, "a", at=T0)
+    ours = _write(r, {"src/api.py": sign.format("") + "\n\ndef old():\n    pass\n"}, "b", at=T0 + 1)
+    head = _write(r, {"src/api.py": sign.format("") + "\n\nY = 1\n"}, "c", at=T0 + 2)
+    row = SimpleNamespace(change_id="ours", head_sha=ours, files_json='[{"path": "src/api.py"}]')
+    api = [
+        {"symbol": "two", "change": "signature", "path": "src/api.py"},
+        {"symbol": "old", "change": "removed", "path": "src/api.py", "symbol_id": "old"},
+    ]
+    signs = {"old": "def old()"}
+    found = change_behind(str(r.root), Ends(base, head), api, [row], signatures=signs)
+    assert found == ["ours", None]
 
 
 def test_a_symbol_whose_name_is_part_of_its_keyword_still_finds_its_declaration():
