@@ -142,6 +142,16 @@ def test_a_run_without_routes_links_the_walkthroughs_there_are_now() -> None:
     assert run_starts(run, [], metadata, []) == start_groups(_listed(entry))
 
 
+def test_a_run_without_routes_picks_the_rows_a_full_run_picks() -> None:
+    programs = [Entry(f"{i}.go", PROGRAM, f"p{i:02}", file=f"{i}.go") for i in range(14)]
+    listed = _listed(*programs)
+    before = start_groups(listed, [_plan(programs[9], "How p09 works")])
+    now = [_plan(programs[13], "How p13 works")]
+    run = _holding(*(e.file for e in programs))
+    run.stored_entries = listed
+    assert run_starts(run, [], {STARTS_KEY: stored_starts(before)}, now) == start_groups(listed, now)
+
+
 def test_commands_go_by_group_or_verb_and_public_names_by_class() -> None:
     commands = ["app db down", "app db up", "app add-index", "app add-table"]
     commands += [f"app c{i}" for i in range(7)]
@@ -268,6 +278,14 @@ def test_routes_that_share_a_function_are_not_all_the_same_walkthrough() -> None
         "- `GET /u`: **How h works**",
         "- `POST /u` in `a.py`",
     ]
+
+
+def test_a_cut_list_leaves_the_page_as_it_is_while_nothing_left() -> None:
+    routes = [_route("GET /a", file="a.py"), _route("GET /z", file="z.py")]
+    groups = start_groups(_listed(*routes))
+    run = _holding("a.py", "z.py")
+    run.stored_entries = _listed(routes[0], route=1)
+    assert run_starts(run, [], {STARTS_KEY: stored_starts(groups)}, []) == groups
 
 
 def test_a_cut_list_does_not_vouch_for_a_file_it_lost() -> None:
