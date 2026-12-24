@@ -248,75 +248,77 @@ async def test_hybrid_retrieve_fuses_the_leg(setup_mcp, session):
     assert _answer_pipeline.retrieval_legs().get("names") == "ok"
 
 
+@pytest.fixture
+def sealed_dir(tmp_path, monkeypatch):
+    """Where the served index keeps its sealed copies, signed with a key of the test's own."""
+    from repowise.core import cache_seal
+
+    monkeypatch.setenv("REPOWISE_CACHE_HMAC_KEY", "ab" * 32)
+    cache_seal.reset_key_cache_for_tests()
+    (tmp_path / ".repowise").mkdir()
+    yield tmp_path / ".repowise" / "mcp_cache"
+    cache_seal.reset_key_cache_for_tests()
+
+
 @pytest.mark.asyncio
-async def test_a_build_outliving_its_caller_is_sealed_when_it_completes(ctx, repo_id, monkeypatch):
+async def test_a_build_outliving_its_caller_is_sealed_when_it_completes(
+    ctx, repo_id, sealed_dir, monkeypatch
+):
     import asyncio
-    import time
+    import threading
 
     from repowise.server.mcp_server import _graph_files, _name_documents
-
-    # Point _stored_path at tmp_path so the test exercises sealing without needing
-    # a full .repowise/ index directory on disk.
-    sealed_path = ctx.path + "/name_documents.cache"
-    monkeypatch.setattr(
-        _name_documents, "_stored_path", lambda _repo, _rid, _name: _graph_files.Path(sealed_path)
-    )
-    monkeypatch.setattr(
-        _graph_files, "_stored_path", lambda _repo, _rid, _name: _graph_files.Path(sealed_path)
-    )
-    _name_documents._BUILDS.clear()
-    _graph_files.reset_cache()
 
     real = _name_documents.build_name_index
+    calls = []
+    started, may_finish = threading.Event(), threading.Event()
 
-    def slow(paths, rows):
-        time.sleep(0.25)
+    def held(paths, rows):
+        calls.append(1)
+        started.set()
+        may_finish.wait(10)
         return real(paths, rows)
 
-    monkeypatch.setattr(_name_documents, "build_name_index", slow)
-    with pytest.raises(TimeoutError):
-        await asyncio.wait_for(name_document_pages(ctx, _QUESTION, max_files=8), timeout=0.05)
+    monkeypatch.setattr(_name_documents, "_BUILDS", {})
+    monkeypatch.setattr(_name_documents, "build_name_index", held)
+    question = asyncio.create_task(name_document_pages(ctx, _QUESTION, max_files=8))
+    assert await asyncio.to_thread(started.wait, 10)
+    question.cancel()  # what a timeout does to its caller
+    with pytest.raises(asyncio.CancelledError):
+        await question
+    sealed = sealed_dir / f"{repo_id}.name_documents"
+    assert not sealed.exists()
+    may_finish.set()
+    async with asyncio.timeout(10):
+        while not sealed.exists():
+            await asyncio.sleep(0.01)
+    await asyncio.gather(*list(_graph_files._PENDING_STORES))
 
-    # Wait for the shielded build and its background seal write to finish.
-    await asyncio.sleep(0.45)
-    if _graph_files._PENDING_STORES:
-        await asyncio.gather(*list(_graph_files._PENDING_STORES))
-
-    assert _graph_files.Path(sealed_path).exists()
+    # What a new process starts with: it loads the sealed copy, builds nothing.
+    _graph_files.reset_cache()
+    _name_documents._BUILDS.clear()
+    assert (await _paths(ctx))[0] == (_TARGET, "file")
+    assert calls == [1]
 
 
 @pytest.mark.asyncio
-async def test_a_normal_cold_build_is_sealed_once(ctx, monkeypatch):
+async def test_a_normal_cold_build_is_sealed_once(ctx, sealed_dir, monkeypatch):
     import asyncio
 
-    from repowise.server.mcp_server import _graph_files, _name_documents
+    from repowise.server.mcp_server import _graph_files
 
-    sealed_path = ctx.path + "/name_documents_once.cache"
-    monkeypatch.setattr(
-        _name_documents, "_stored_path", lambda _repo, _rid, _name: _graph_files.Path(sealed_path)
-    )
-    monkeypatch.setattr(
-        _graph_files, "_stored_path", lambda _repo, _rid, _name: _graph_files.Path(sealed_path)
-    )
-    _name_documents._BUILDS.clear()
-    _name_documents._WAITERS.clear()
-    _graph_files.reset_cache()
+    stored = []
+    real = _graph_files._store
 
-    store_calls: list[str] = []
-    real_store_soon = _graph_files._store_soon
+    def spy(path, repo_id, name, key, value):
+        stored.append(name)
+        real(path, repo_id, name, key, value)
 
-    def spy_store_soon(path, repo_id, name, key, value):
-        store_calls.append(name)
-        return real_store_soon(path, repo_id, name, key, value)
-
-    monkeypatch.setattr(_name_documents, "_store_soon", spy_store_soon)
-    monkeypatch.setattr(_graph_files, "_store_soon", spy_store_soon)
-
+    monkeypatch.setattr(_graph_files, "_store", spy)
     await name_document_pages(ctx, _QUESTION, max_files=8)
-    if _graph_files._PENDING_STORES:
-        await asyncio.gather(*list(_graph_files._PENDING_STORES))
+    await asyncio.gather(*list(_graph_files._PENDING_STORES))
 
-    assert [n for n in store_calls if n == "name_documents"] == ["name_documents"]
+    assert stored.count("name_documents") == 1
 
 
 @pytest.mark.asyncio
