@@ -57,7 +57,10 @@ def dangling_calls(graph: Any, store: Any) -> list[dict[str, Any]]:
                 "contract_id": u.contract_id,
                 "type": u.contract_type,
                 "reason": u.reason,
-                "target": meta.get("target_repo") or meta.get("host") or meta.get("base_token"),
+                "target": next(
+                    (meta[k] for k in ("target_repo", "host", "host_prefix", "base_token") if meta.get(k)),
+                    None,
+                ),
                 "external": bool(meta.get("external")) or u.reason == "external_host",
             }
         )

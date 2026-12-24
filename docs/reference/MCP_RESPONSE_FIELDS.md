@@ -751,7 +751,7 @@ Impacted services with `score` (0 to 1 relative path weight, uncalibrated), `dis
 
 ### `get_architecture`
 
-`score` (1 to 10, higher is lower coupling), `architecture_type` (`core-periphery`, `hierarchical`), `propagation_cost_pct`, `core_size`, `core_ratio`, `core_members`, `cycle_count`, `cycle_count_capped` (the count is a floor), `conformance_violations`, `role_breakdown` (Core, Shared, Control, Peripheral), `evidence`, `http_calls`, `summary`.
+`score` (1 to 10, higher is lower coupling), `score_coverage` (how many services the score has evidence for, in words), `architecture_type` (`core-periphery`, `hierarchical`), `propagation_cost_pct`, `core_size`, `core_ratio`, `core_members`, `cycle_count`, `cycle_count_capped` (the count is a floor), `conformance_violations`, `role_breakdown` (Core, Shared, Control, Peripheral), `evidence`, `http_calls`, `summary`.
 
 ### Cross-repo link rows
 

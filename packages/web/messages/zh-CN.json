@@ -2954,6 +2954,8 @@
     "ledeSeeSystemMap": "查看系统地图",
     "ledeSentence": "这里的改动可经 {services} 个服务之间的 {links} 条结构链接触达全系统的 {pct}%。评分会把这一触达范围与相互依赖的核心规模以及循环依赖一起权衡；它每次请求都从系统图重新计算，因此不依赖下方检查是否运行过。",
     "notDetermined": "无法确定",
+    "ledeCoverage": "评分的覆盖范围：{coverage}。",
+    "ledeCoveragePartial": "评分基于部分证据：{coverage}。未检测到的依赖可能会拉低评分。",
     "ledeNotDetermined": "无法确定：{reason}。在没有任何链接的图上评分会显得完全解耦，因此不给出分数。",
     "cyclesTitleUndetermined": "循环依赖",
     "cyclesNotDeterminedTitle": "无法确定循环依赖",
@@ -3056,7 +3058,8 @@
       "dangling": "悬空调用",
       "danglingSub": "未匹配到其他服务的提供方",
       "architecture": "架构评分",
-      "architectureSub": "满分 10，按固定公式计算",
+      "architectureSub": "按固定公式计算",
+      "architectureCoverage": "满分 10，按固定公式计算：{coverage}",
       "notDetermined": "无法确定"
     },
     "section": {
@@ -3498,6 +3501,7 @@
     "unit": {
       "http": "{n, number} 条路由",
       "grpc": "{n, number} 个 gRPC 方法",
+      "grpc_service": "{n, number} 个 gRPC 服务",
       "socket": "{n, number} 个套接字通道",
       "event": "{n, number} 个主题",
       "db": "{n, number} 个数据表",

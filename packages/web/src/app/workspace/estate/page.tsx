@@ -159,7 +159,10 @@ export default async function EstatePage() {
         : architecture.basis === "unresolved" || architecture.score == null
           ? t("ribbon.notDetermined")
           : architecture.score.toFixed(1),
-      sub: t("ribbon.architectureSub"),
+      sub:
+        architecture?.score != null && architecture.basis !== "unresolved" && evidence?.coverage
+          ? t("ribbon.architectureCoverage", { coverage: evidence.coverage })
+          : t("ribbon.architectureSub"),
     },
   ];
 

@@ -70,6 +70,8 @@ class WorkspaceCrossRepoSummary(BaseModel):
 class WorkspaceContractSummary(BaseModel):
     total_contracts: int = 0
     total_links: int = 0
+    #: The links whose two ends are in different repositories.
+    links_between_repos: int = 0
     by_type: dict[str, int] = {}
 
 
@@ -519,9 +521,12 @@ class WorkspaceGraphEvidence(BaseModel):
 
     state: Literal["measured", "partial", "insufficient"]
     determined: bool
+    #: What an architecture score rests on, in words, shown wherever the score is.
+    coverage: str = ""
     summary: str = ""
     reasons: list[WorkspaceEvidenceReason] = []
     services: int = 0
+    services_covered: int = 0
     runtime_edges: int = 0
     build_edges: int = 0
     providers: int = 0
@@ -546,6 +551,8 @@ class WorkspaceSystemMapEdge(WorkspaceSystemEdge):
     contract_refs: list[str] | None = None
     #: Distinct refs the full edge keeps.
     ref_count: int = 0
+    #: The refs are gRPC services as a whole, not methods of one.
+    whole_services: bool = False
 
 
 class WorkspaceSystemGraphMapResponse(BaseModel):

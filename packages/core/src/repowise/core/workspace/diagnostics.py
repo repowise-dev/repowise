@@ -37,6 +37,7 @@ from repowise.core.workspace.matching.common import (
     match_id,
     shared_idl,
 )
+from repowise.core.workspace.matching.schemas import SchemaScripts
 from repowise.core.workspace.network_probe import (
     UNRECOGNISED_CALL_FILES_STAT,
     UNRECOGNISED_MESSAGE_FILES_STAT,
@@ -586,6 +587,7 @@ def _contract_key(repo: str, file_path: str, contract_id: str) -> tuple[str, str
 def _classify_unmatched(
     consumer: Contract,
     candidates: list[Contract],
+    scripts: SchemaScripts,
 ) -> str:
     """The :class:`UnmatchedReason` of a *consumer* with no link; *candidates* serve its id."""
     if consumer.meta.get("external"):
@@ -594,13 +596,15 @@ def _classify_unmatched(
         return UnmatchedReason.AMBIGUOUS_PROVIDER
     if not candidates:
         return UnmatchedReason.NO_PROVIDER
+    rules = MATCHERS.get(consumer.contract_type)
+    if rules is not None and rules.narrow is not None:
+        candidates = rules.narrow(candidates, consumer, scripts)
     # A matching provider exists. If every one shares this consumer's repo AND
     # service boundary, the call is intra-service and was filtered on purpose;
     # so is one its own service serves first (`TypeMatcher.own_service_first`).
     internal = [
         same_service(p.repo, p.service, consumer.repo, consumer.service) for p in candidates
     ]
-    rules = MATCHERS.get(consumer.contract_type)
     own_first = rules.own_service_first if rules is not None else None
     if all(internal) or (own_first is not None and any(internal) and own_first(consumer)):
         return UnmatchedReason.INTERNAL_ONLY
@@ -624,6 +628,7 @@ def build_diagnostics(
     """
     stats_by_repo = extraction_stats or {}
     matched_consumers, matched_providers, weak_links = _matched_endpoints(links)
+    scripts = SchemaScripts(contracts)  # every row matching read, tooling included
     contracts = _runtime_contracts(contracts, matched_consumers)
     # A vendored proto copy is counted with its repo's rows, never as an orphan.
     vendored = shared_idl(contracts)
@@ -671,7 +676,7 @@ def build_diagnostics(
         )
 
     unmatched, in_service = _unmatched_consumers(
-        consumers, matched_consumers, providers, declared_grpc_names(contracts)
+        consumers, matched_consumers, providers, declared_grpc_names(contracts), scripts
     )
     by_reason: dict[str, int] = defaultdict(int)
     for u in unmatched:
@@ -802,6 +807,7 @@ def _unmatched_consumers(
     matched_consumers: set[tuple[str, str, str]],
     providers: list[Contract],
     grpc_names: dict[tuple[str, str], str],
+    scripts: SchemaScripts,
 ) -> tuple[list[UnmatchedConsumer], list[UnmatchedConsumer]]:
     """Consumers that formed no link: (unmatched, served in their own service)."""
     # On the ids matching reads, or a service of another repo would count as its server.
@@ -815,7 +821,7 @@ def _unmatched_consumers(
         # A binding is wiring its queue's consumers are matched through, not a call.
         if key in matched_consumers or c.meta.get("kind") == TOPIC_KIND_BINDING:
             continue
-        reason = _classify_unmatched(c, by_id.get(match_id(c, grpc_names), []))
+        reason = _classify_unmatched(c, by_id.get(match_id(c, grpc_names), []), scripts)
         row = UnmatchedConsumer(
             repo=c.repo,
             file_path=c.file_path,

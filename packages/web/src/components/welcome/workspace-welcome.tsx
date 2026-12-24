@@ -46,7 +46,7 @@ export interface WorkspaceWelcomeFacts {
   /** Indexed members and their files. */
   repoCount: number;
   fileCount: number;
-  /** Contract links between members; null when not read. */
+  /** Contract links from one member to another; null when not read. */
   contractLinks: number | null;
   /** The pair that changed together most. */
   /** `sessions`: the work sessions the busiest cross-repo file pair shared. */
