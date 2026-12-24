@@ -138,7 +138,7 @@ callers. Only production files count, by their `code_origin`.
   script publishes), Go `internal/` packages, members of a hidden class or a function body, and
   a name in a private Python module (`pkg/_client.py`) that no public module imports. In a
   published npm package only what its entry files export counts (`main`, `module`, `types`,
-  `exports`, followed through re-exports). When an entry names no source file, all count. A changed
+  `exports`, followed through re-exports). An app, whose manifest names no entry and has no `index`, exports nothing. When an entry names no source file, all count. A changed
   signature in a private package with production callers outside the change still shows.
 - `certainty` is `measured`, or `uncertain` for a symbol that moved to another file (only the
   old import path breaks), a signature whose effect is unknown, a framework-registered handler
