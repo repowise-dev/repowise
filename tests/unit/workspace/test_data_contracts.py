@@ -328,6 +328,76 @@ class TestOrmProviders:
         assert "data::users" in ids
         assert "data::legacy_orders" in ids
 
+    def _efcore_models(self, tmp_path: Path, **files: str) -> set[tuple[str, str]]:
+        """Each table as ``(file, name)``; ``A__B`` is the file ``A/B.cs``."""
+        for name, content in files.items():
+            _write(tmp_path, f"{name.replace('__', '/')}.cs", content)
+        found = DataExtractor().extract(tmp_path, "svc")
+        return {(c.file_path, c.contract_id.removeprefix("data::")) for c in found}
+
+    @pytest.mark.parametrize(
+        ("naming", "table"),
+        [
+            ('[Table("IssueCategory")]\npublic class IssueCategories : Entity {}', "issuecategory"),
+            ("[Table(nameof(Issue))]\n[Index(nameof(Id))]\nclass IssueCategories {}", "issue"),
+            (
+                "class C : IEntityTypeConfiguration<IssueCategories> {\n"
+                '  void Configure(EntityTypeBuilder<IssueCategories> b) { b.ToTable("Issue"); } }',
+                "issue",
+            ),
+            ('b.Entity<Domain.IssueCategories>(e => { e.ToTable("Issue", "ops"); });', "ops.issue"),
+            (
+                "var issue = b.Entity<IssueCategories>();\nvar other = b.Entity<Other>();\n"
+                "issue.ToTable(nameof(Issue));",
+                "issue",
+            ),
+        ],
+        ids=["attribute", "nameof", "configuration", "fluent with schema", "variable"],
+    )
+    def test_efcore_entity_named_elsewhere_drops_the_property_name(
+        self, tmp_path: Path, naming: str, table: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext {\n"
+            "  public DbSet<IssueCategories> Categories { get; set; }\n"
+            "  public DbSet<Request> Requests => Set<Request>();\n}",
+            Naming=naming,
+        )
+        assert found == {("Context.cs", "requests"), ("Naming.cs", table)}
+
+    def test_efcore_table_of_a_part_or_a_join_does_not_rename_the_entity(
+        self, tmp_path: Path
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="DbSet<Post> Posts { get; set; }\n"
+            'b.Entity<Post>().HasMany(p => p.Tags).UsingEntity(j => j.ToTable("PostTags"));\n'
+            'b.Entity<Post>().OwnsOne(p => p.Meta, m => m.ToTable("PostMeta"));',
+        )
+        assert found == {("Context.cs", t) for t in ("posts", "posttags", "postmeta")}
+
+    def test_efcore_name_counts_for_the_nearest_context(self, tmp_path: Path) -> None:
+        context = "class Db : DbContext { public DbSet<User> Users { get; set; } }"
+        found = self._efcore_models(
+            tmp_path,
+            shop__Db=context,
+            blog__Db=context,
+            shop__User='[Table("Customer")] public class User {}',
+        )
+        assert found == {("blog/Db.cs", "users"), ("shop/User.cs", "customer")}
+
+    def test_efcore_reads_only_dbset_properties_of_entities(self, tmp_path: Path) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Repository="class Repo<T> where T : class { DbSet<T> _db { get; } }",
+            IContext="interface I { DbSet<TEntity> Set<TEntity>() where TEntity : class; }",
+            Mock="DbSet<Order> BuildOrders(DbSet<Order> orders) { DbSet<Order> set = orders; }",
+            DbModelSnapshot='class S : ModelSnapshot { void M() { b.ToTable("Old"); } }',
+            ForeignKeys='Create.ForeignKey().FromTable("A").ToTable("B");',
+        )
+        assert found == set()
+
     def test_efcore_migrations_declare_the_tables_they_leave(self, tmp_path: Path) -> None:
         def migration(name: str, up: str, down: str = "") -> None:
             _write(
