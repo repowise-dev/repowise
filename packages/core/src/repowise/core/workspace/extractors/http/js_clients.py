@@ -55,7 +55,12 @@ from .node_clients import (
     client_calls,
     client_mounts,
 )
-from .thin_wrappers import imported_constants, thin_wrapper_calls, thin_wrapper_mounts
+from .thin_wrappers import (
+    METHOD_ENTRY_RE,
+    imported_constants,
+    thin_wrapper_calls,
+    thin_wrapper_mounts,
+)
 from .url_builders import settle_url_builders, url_builder_mounts
 from .wrappers import GENERIC_ARGS
 
@@ -272,20 +277,24 @@ _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 def fetch_methods(content: str, start: int) -> list[str | None]:
     """The verbs the options of the ``fetch`` at *start* name, ``[None]`` when they name none
     and ``[""]`` when the file does not settle the one they name."""
-    args = call_arguments(content, content.index("(", start))
+    args = call_arguments(content, content.index("(", start)) or []
     return _option_methods(content, start, args[1:2], ("method",))
 
 
 def _option_methods(
     content: str, start: int, args: list[str], keys: tuple[str, ...]
 ) -> list[str | None]:
-    options = [TS_CAST_RE.sub("", a) for a in args]
+    options = [TS_CAST_RE.sub("", a).strip() for a in args]
+    if options and options[0].isidentifier():  # `const init = { method: 'POST' }`
+        options = [TS_CAST_RE.sub("", js_local_value(content, options[0], start) or options[0])]
     value = next(iter(select_argument(options, Arg(keys=keys))), None)
     if value is None:
         entries = split_top_level(options[0].strip()[1:-1], ",") if options else []
         value = next((e.strip() for e in entries if e.strip() in keys), None)  # the shorthand
         if value is None:
-            return [None]
+            written = not options or options[0].startswith("{")
+            # `on ? { method: 'POST' } : undefined`
+            return [None] if written or METHOD_ENTRY_RE.search(options[0]) is None else [""]
     value = TS_CAST_RE.sub("", _BLOCK_COMMENT_RE.sub("", value)).strip()
     if value.isidentifier():
         value = js_local_value(content, value, start) or value

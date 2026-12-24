@@ -252,6 +252,7 @@ def _move(rel: str, to: str) -> Callable[[Path], object]:
         # A wrapper other files call: its method, its path, its own base.
         _swap("web/send.ts", "'PUT'", "'PATCH'"),
         _swap("web/send.ts", "${API}${path}", "${API}/shop${path}"),
+        _swap("web/send.ts", "{ method: 'PUT', ...options }", "build(path)"),
         _swap("web/send.ts", "@/config", "../other/config"),
         _drop("web/send.ts"),
         # A base two files away, and what the import of it leads to.

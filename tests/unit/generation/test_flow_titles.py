@@ -83,3 +83,70 @@ def test_a_title_keeps_its_stars_and_underscores_in_markdown() -> None:
     )
     assert in_markdown("How run in a/__main__.py works") == "How run in `a/__main__.py` works"
     assert in_markdown("Send it (send_mail)") == "Send it (send_mail)"
+
+
+@pytest.mark.parametrize(
+    ("doc", "shown"),
+    [
+        ("Send it with :meth:`__call__` of :class:`.AppContext`.", "Send it with `__call__` of `AppContext`"),
+        ("Load the app\n@param name the name", "Load the app"),
+        ("Load the app\n:param environ: the environment", "Load the app"),
+        ("Checks {@link UserStore#find} and {@code null}.", "Checks `UserStore.find` and `null`"),
+        ("See {@link Store the store}. More.", "See the store"),
+        ("Calls {@link Map#get(Object, int)} first.", "Calls `Map.get` first"),
+        ("See {@link #add(int, int) the sum}.", "See the sum"),
+        ("Use {@code if (a) { b(); }} here.", "Use `if (a) { b(); }` here"),
+        ("Reads :file:`.env` once.", "Reads `.env` once"),
+        ("Calls :meth:`app.url_for <flask.Flask.url_for>`.", "Calls `app.url_for`"),
+        ("@internal\nLoads it.", "Loads it"),
+        ("@remarks The thing does X.", "The thing does X"),
+        ("\\brief Opens it.\n\\param x a file", "Opens it"),
+        ("Do it\n@inheritDoc", "Do it"),
+        ("GetUser godoc\n@Summary Get a user\n@Router /users [get]", "GetUser godoc"),
+        ("One line.<p>Another one.", "One line"),
+        ("Writes `<br>` into it.", "Writes `<br>` into it"),
+        ("Use {@code <p>} to split.", "Use `<p>` to split"),
+        ("<p>Returns the `id`</p>", "Returns the `id`"),
+        ("@public-api clients call this.", "@public-api clients call this"),
+        ("Save it\nArgs:\n    key: The key.", "Save it"),
+        ("@property-read string $name", ""),
+        ("{@inheritdoc}", ""),
+        ("swagger:operation GET /cb oidc cb\n\nHandle the callback. More.", "Handle the callback"),
+        ("Runs the task: go:generate is not used.", "Runs the task: go:generate is not used"),
+        ("@property methods are read, not called.", "@property methods are read, not called"),
+        ("@deprecated Use Store.save instead. It locks.", "Deprecated: Use Store.save instead"),
+        ("@deprecated\n@param x a file", ""),
+        ("Saves it.\n@deprecated Use Store.save instead.", "Saves it"),
+        ("@returns {Promise<(Date|null)>} Expiry date", "Returns: Expiry date"),
+        ("@return array<string, int> plays by song", "Returns: plays by song"),
+        ("@return list<string> those where a > b", "Returns: those where a > b"),
+        ("@deprecated List<A> is slow, use Set<A> now", "Deprecated: List<A> is slow, use Set<A> now"),
+        ("@return null|array<array-key, Event>|list<int>", ""),
+        ("@return array{\nid: string,\n}", ""),
+        ("@return string", ""),
+        ("@return array{id: int, tags: array{a: int}} the row, see {@link Store}", "Returns: the row, see `Store`"),
+        ("@return null|array{token: string, id: int}", ""),
+        ("@deprecated obsolete.", "Deprecated: obsolete"),
+        ("@throws BusyError if the slot is taken", "Throws: BusyError if the slot is taken"),
+    ],
+)
+def test_the_first_sentence_reads_as_prose(doc: str, shown: str) -> None:
+    from repowise.core.generation.page_generator.file_facts import first_sentence
+
+    assert first_sentence(doc).rstrip(".") == shown
+
+
+def test_a_long_first_sentence_is_cut_at_a_word() -> None:
+    from repowise.core.generation.page_generator.file_facts import first_sentence
+
+    assert first_sentence("Runs the postprocessing functions", 22) == "Runs the…"
+    assert first_sentence("Runs the postprocessing functions", 25) == "Runs the postprocessing…"
+    assert first_sentence("Runs, the postprocessing", 9) == "Runs…"
+    assert first_sentence("postprocessing", 6) == "postp…"
+
+
+@pytest.mark.parametrize("doc", ["@deprecated Use Store.save instead.", "@returns the path to go to."])
+def test_the_message_of_a_tag_is_no_title(doc: str) -> None:
+    from repowise.core.generation.flow_titles import doc_line
+
+    assert doc_line({"name": "save", "docstring": doc}) == ""
