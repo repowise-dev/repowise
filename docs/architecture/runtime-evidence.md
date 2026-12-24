@@ -2221,7 +2221,8 @@ for an existing row before it inserts or updates.
 
 A bare `getRepository(User)`, a type
 alias or subclass of `Repository<User>` and a manager handed to a transaction
-count too.
+count too, when the parameter has the type `EntityManager` or a name that ends
+in `manager`.
 
 The reader follows an inline `createQueryBuilder` through simple `where` and
 `andWhere` predicates to a terminal read. Any other repository, manager or

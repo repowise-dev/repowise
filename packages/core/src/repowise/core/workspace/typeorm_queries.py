@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any
 
 from repowise.core.evidence.statement_join import Clauses, Columns, StatementSite
@@ -349,18 +350,23 @@ def _held(value: Any, depth: int = 0) -> tuple[str, str] | None:
     if value.type == "member_expression" and value.text.endswith(b".manager"):
         return "manager", ""
     if value.type in {"binary_expression", "ternary_expression"}:
-        if depth == _MAX_CHOICES:
-            return None
-        # ``given ?? this.manager``: the branch that is read says what the other is.
-        sides = [
-            _held(side, depth + 1)
-            for name in ("left", "right", "consequence", "alternative")
-            if (side := value.child_by_field_name(name)) is not None
-        ]
-        known = {side for side in sides if side is not None}
-        return known.pop() if len(known) == 1 else None
+        return _chosen(value, depth) if depth < _MAX_CHOICES else None
     entity = _made(value)
     return ("row", entity) if entity else None
+
+
+def _chosen(value: Any, depth: int) -> tuple[str, str] | None:
+    """What every branch of a choice is, None when they differ or one may be another entity."""
+    names = ("left", "right", "consequence", "alternative")
+    if (operator := value.child_by_field_name("operator")) is not None and operator.type == "&&":
+        names = ("right",)  # the left side is what the choice is when it is falsy
+    sides = [side for name in names if (side := value.child_by_field_name(name)) is not None]
+    held = {_held(side, depth + 1) for side in sides if side.type not in {"null", "undefined"}}
+    if ("manager", "") in held:
+        held.discard(None)  # ``given ?? this.manager``: a manager is not of one entity
+    elif any(side.type == "this" for side in sides):
+        held.discard(None)  # in a repository class, whose entity the other branch names
+    return held.pop() if len(held) == 1 else None
 
 
 def _made(value: Any) -> str | None:
@@ -649,28 +655,48 @@ def _child(node: Any, field_name: str) -> Any:
     return node.child_by_field_name(field_name) if node is not None else None
 
 
-def _links(call: Any) -> tuple[list[tuple[str, list[Any] | None]], Any]:
-    """The methods called on *call*'s result, in order, and the outermost call."""
-    links = []
-    while call.parent is not None and call.parent.type == "member_expression":
-        outer = call.parent.parent
-        receiver, op = _method(outer)
-        if receiver != call:
-            break
-        links.append((op, _arg_values(outer)))
-        call = outer
-    return links, call
+#: A method of a chain and its arguments, None when they are not all read.
+_Link = tuple[str, "list[Any] | None"]
 
 
 @dataclass
 class _Calls:
     """What the names of one file hold, and the calls made on each."""
 
+    file: _File
     bindings: dict[tuple[Any, str], tuple[str, str] | None]
     _made: dict[Any, dict[bytes, list[Any]]] = field(default_factory=dict)
+    _on: dict[tuple[Any, bytes], list[_Link]] = field(default_factory=dict)
 
-    def on(self, scope: Any, name: Any) -> list[Any]:
-        """The calls on the variable *name* of *scope*, in order."""
+    @cached_property
+    def _next(self) -> dict[int, Any]:
+        """The call made on each call's result, by id: asking for a parent walks the tree."""
+        chained = {}
+        for node in self.file.walk():
+            receiver = _method(node)[0]
+            if receiver is not None and receiver.type == "call_expression":
+                chained[receiver.id] = node
+        return chained
+
+    def links(self, call: Any) -> tuple[list[_Link], Any]:
+        """The methods called on *call*'s result, in order, and the outermost call."""
+        links = []
+        while (outer := self._next.get(call.id)) is not None:
+            links.append((_method(outer)[1], _arg_values(outer)))
+            call = outer
+        return links, call
+
+    def on(self, scope: Any, name: Any) -> list[_Link]:
+        """The methods called on the variable *name* of *scope*, in order."""
+        key = (scope, name.text)
+        if key not in self._on:
+            links = self._on[key] = []
+            for node in self._calls_on(scope, name):
+                links.append((_method(node)[1], _arg_values(node)))
+                links.extend(self.links(node)[0])
+        return self._on[key]
+
+    def _calls_on(self, scope: Any, name: Any) -> list[Any]:
         if scope not in self._made:
             made = self._made[scope] = {}
             pending = [scope]
@@ -688,9 +714,9 @@ class _Calls:
         return next((s for s in _scopes(call) if (s, key) in self.bindings), None)
 
 
-def _builder_links(call: Any, calls: _Calls) -> list[tuple[str, list[Any] | None]]:
+def _builder_links(call: Any, calls: _Calls) -> list[_Link]:
     """Every method the builder made at *call* gets, also through the variable holding it."""
-    links, outermost = _links(call)
+    links, outermost = calls.links(call)
     if any(op in _SENDS for op, _ in links):
         return links  # a variable holds the rows, not the builder
     holder = outermost.parent
@@ -699,13 +725,10 @@ def _builder_links(call: Any, calls: _Calls) -> list[tuple[str, list[Any] | None
     name = _child(holder, "name") if holder.type == "variable_declarator" else None
     if name is None or name.type != "identifier":
         return links
-    for node in calls.on(next(_scopes(holder), None), name):
-        links.append((_method(node)[1], _arg_values(node)))
-        links.extend(_links(node)[0])
-    return links
+    return links + calls.on(next(_scopes(holder), None), name)
 
 
-def _builder_target(links: list[tuple[str, list[Any] | None]], models: Mapping[str, Any]) -> str:
+def _builder_target(links: list[_Link], models: Mapping[str, Any]) -> str:
     """The entity a builder's links point it at: ``into(X)``, ``from(X)``, ``update(X)``.
     ``""`` when none does, ``"?"`` when the entity is not read."""
     for op, params in links:
@@ -720,7 +743,7 @@ def _builder_target(links: list[tuple[str, list[Any] | None]], models: Mapping[s
 
 
 def _builder_reads(
-    entity: _Entity, links: list[tuple[str, list[Any] | None]], args: list[Any] | None
+    entity: _Entity, links: list[_Link], args: list[Any] | None
 ) -> tuple[str | None, list[_Load] | None]:
     """A builder's verb (None when nothing seen sends it) and the entities it joins,
     None when one of its joins is not read."""
@@ -754,7 +777,12 @@ def _asked(entity: _Entity, options: Any) -> list[_Load] | None:
     if where is None:
         return None if entity.relations else []
     # A relation a filter names is joined, and one that ``relations`` names is loaded.
-    props = dict.fromkeys(where.keys() & entity.relations.keys(), False)
+    # An operator (``author: IsNull()``) compares the key the entity has itself.
+    props = {
+        prop: False
+        for prop, value in where.items()
+        if prop in entity.relations and value.type != "call_expression"
+    }
     if (relations := opts.get("relations")) is not None:
         if relations.type == "array":
             names = [_string(item) for item in relations.named_children]
@@ -784,7 +812,7 @@ def _related(entity: _Entity, op: str, args: list[Any] | None) -> list[_Load] | 
     asked = _asked(entity, args[0]) if args and op in _OPTION_READS else []
     if asked is None:
         return None
-    if not op.startswith("find"):
+    if not op.startswith("find") or op == "findByIds":  # which loads none in 0.3
         return [_Load(load.entity, eager=False) for load in asked]
     return [*asked, *(_Load(r.target) for r in entity.relations.values() if r.eager)]
 
@@ -807,7 +835,7 @@ def _sites(
     file: _File, models: dict[str, _Entity | None], types: Mapping[str, str]
 ) -> Iterator[StatementSite]:
     bindings = _bindings(file, types)
-    calls = _Calls(bindings)
+    calls = _Calls(file, bindings)
     for call in file.walk():
         receiver, op = _method(call)
         if op not in _METHODS:
@@ -844,7 +872,7 @@ def _entity_sites(
     args: list[Any] | None,
     name: str,
     models: dict[str, _Entity | None],
-    links: list[tuple[str, list[Any] | None]],
+    links: list[_Link],
 ) -> Iterator[StatementSite]:
     """The sites of the repository method *op* on the entity *name*, a known one."""
     entity = models[name]
@@ -860,7 +888,7 @@ def _entity_sites(
 def _unread(
     entity: _Entity,
     op: str,
-    links: list[tuple[str, list[Any] | None]],
+    links: list[_Link],
     args: list[Any] | None,
 ) -> tuple[tuple[str, ...], list[_Load] | None]:
     """The verbs of a call whose shape is not read, and the other entities it reads."""

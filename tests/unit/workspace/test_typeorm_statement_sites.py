@@ -241,6 +241,8 @@ def _named(code: str) -> tuple[set[tuple[str | None, str | None]], bool]:
         ("findAndCount({relations: ['notes']})", {*POSTS_AND_AUTHOR, ("note", "select")}, False),
         ("find({relations: {notes: true}})", {*POSTS_AND_AUTHOR, ("note", "select")}, False),
         ("count({where: {author: {id}}})", POSTS_AND_AUTHOR, False),
+        ("count({where: {author: Not(IsNull())}})", {("post", "select")}, False),
+        ("findByIds(ids)", {("post", "select")}, False),
         ("find({relations: ['notes.post']})", {("post", "select")}, True),
         ("find(options)", {("post", "select")}, True),
         ("exists({where: {id}})", {("post", "select")}, False),
@@ -411,6 +413,12 @@ def test_new_methods_are_not_read_on_a_receiver_nothing_settles() -> None:
         ("const u = new User(); function g(u?: Post) { this.manager.remove(u); }", set()),
         ("const u = new User(); try { a(); } catch (u) { this.manager.remove(u); }", set()),
         ("tx(manager => manager.clear(User));", {("users", "delete")}),
+        ("const r = a ? this.posts : ds.getRepository(User); r.delete(id);", set()),
+        ("const r = a || ds.getRepository(User); r.delete(id);", set()),
+        ("const r = ds.getRepository(User) && this.posts; r.delete(id);", set()),
+        ("const r = a && ds.getRepository(User); r.delete(id);", {("users", "delete")}),
+        ("const r = a ? ds.getRepository(User) : null; r.delete(id);", {("users", "delete")}),
+        ("const u = a ? post : new User(); this.manager.remove(u);", set()),
         ("const users = await this.manager.find(User); users.find(isOpen);", {("users", "select")}),
     ],
 )
@@ -443,6 +451,15 @@ def test_the_entity_of_another_orm_names_no_table() -> None:
         "import {Entity} from '@mikro-orm/core'; @Entity() class User { @Column() name: string; }",
     ):
         assert not [s for s in read_sites({"m.ts": entity, "q.ts": call}) if s.name]
+
+
+def test_a_long_chain_and_a_builder_declared_again_are_read_in_time() -> None:
+    chain = "getRepository(User).createQueryBuilder('u')" + ".andWhere('a')" * 7000 + ".getMany();"
+    again = "var q = getRepository(User).createQueryBuilder(); q.getMany();\n" * 1000
+    started = time.process_time()
+    assert any(s.name == "users" for s in read_sites({"models.ts": MODELS, "q.ts": chain}))
+    assert read_sites({"models.ts": MODELS, "q.ts": again})
+    assert time.process_time() - started < 10
 
 
 def test_long_expressions_and_many_builders_are_read_in_time() -> None:
