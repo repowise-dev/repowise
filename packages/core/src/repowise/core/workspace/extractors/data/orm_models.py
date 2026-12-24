@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from repowise.core.workspace.origins import ContractOrigin
 
+from ....pyparse import parse_python
 from ..base import ScanContext, line_at
 from ..langs import CSHARP, JAVA, KOTLIN, PYTHON, RUBY
 from ..strings import call_arguments
@@ -87,7 +88,7 @@ class SqlAlchemyDjangoDialect:
 
     def _declared_tables(self, content: str) -> list[_Found]:
         try:
-            tree = ast.parse(content)
+            tree = parse_python(content)
         except (SyntaxError, ValueError, RecursionError):
             return []
 
