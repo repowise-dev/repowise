@@ -194,7 +194,7 @@ def _store_as_older(repo: Path) -> dict:
         db.execute("DELETE FROM external_call_sites")
     state_path = repo / ".repowise" / "state.json"
     state = json.loads(state_path.read_text(encoding="utf-8"))
-    del state["graph_built_by"]
+    del state["graph_update"]["built_by"]
     state_path.write_text(json.dumps(state), encoding="utf-8")
     return _graph_rows(repo)
 
@@ -466,6 +466,21 @@ class TestUpdateWorkspace:
         assert member.update().updated is True
         assert _graph_rows(member.repo)["fingerprint"] == [("older",)]
         assert member.update().skipped_reason == "up_to_date"
+
+        # The file parses again, and the next commit brings the graph and every score up to date.
+        monkeypatch.setattr(graph, "_add_parsed_files", add)
+        member.commit("d.py", "D = 1\n")
+        assert member.update().health_rescored is True
+        assert _graph_rows(member.repo)["fingerprint"] != [("older",)]
+        assert member.update().skipped_reason == "up_to_date"
+
+    def test_a_graph_an_older_release_rebuilt_later_is_rebuilt(self, tmp_path: Path) -> None:
+        """An older release replaces the whole ``graph_update`` record and keeps other keys."""
+        member = _QuietMember(tmp_path)
+        state_path = member.repo / ".repowise" / "state.json"
+        assert "built_by" in json.loads(state_path.read_text(encoding="utf-8"))["graph_update"]
+        _store_as_older(member.repo)
+        assert member.update().health_rescored is True
 
     def test_a_failed_rescore_after_a_rebuild_is_retried(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

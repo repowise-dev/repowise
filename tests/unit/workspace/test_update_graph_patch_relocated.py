@@ -102,11 +102,12 @@ def test_write_repo_state_stamps_the_graph_decision_and_keeps_it_otherwise(
     decision = {"enabled": True, "mode": "full", "reason": "r", "files": []}
 
     _write_repo_state(repo, "repo", "a" * 40, False, RepoUpdateResult("repo", True, graph_update=decision))
-    assert _state(repo)["graph_update"] == decision
+    recorded = _state(repo)["graph_update"]
+    assert recorded == {**decision, "built_by": recorded["built_by"]}
 
     # A run that rebuilt nothing leaves the record alone.
     _write_repo_state(repo, "repo", "b" * 40, False, RepoUpdateResult("repo", True))
-    assert _state(repo)["graph_update"] == decision
+    assert _state(repo)["graph_update"] == recorded
 
 
 def test_update_patches_the_graph_after_the_index_moves(tmp_path: Path) -> None:

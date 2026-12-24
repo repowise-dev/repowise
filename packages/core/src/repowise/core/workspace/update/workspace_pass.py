@@ -338,7 +338,9 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                 update_started = time.monotonic()
                 repo_state = read_repo_state(path)
                 # A graph other code built is rebuilt, and moves every score.
-                rescore = health_analyzer_changed(repo_state) or graph_outdated(path)
+                rescore = health_analyzer_changed(repo_state) or graph_outdated(
+                    path, tried_counts=False
+                )
                 result = await update_single_repo_index(
                     path,
                     commit_depth=update_pass.commit_depth,

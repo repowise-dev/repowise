@@ -7,7 +7,6 @@ from collections.abc import Mapping
 from typing import Any
 
 _INCREMENTAL_GRAPH_ENV = "REPOWISE_INCREMENTAL_GRAPH"
-_BUILT_BY_KEY = "graph_built_by"
 
 
 def incremental_graph_enabled() -> bool:
@@ -26,8 +25,9 @@ def stamp_graph_update(state: dict[str, Any], decision: dict[str, Any] | None = 
     *decision* is an update's patch-or-rebuild summary
     (``graph_builder.incremental_graph_decision``); ``None`` means a full
     index, which records whether it primed the patch caches. The next update
-    reads the seed snapshot only when the record says ``enabled``. Which code
-    built it is recorded beside it, for :func:`graph_rebuild_tried`.
+    reads the seed snapshot only when the record says ``enabled``. ``built_by``
+    names the code that built it, for :func:`graph_rebuild_tried`; an older
+    release writes the record without it.
     """
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
@@ -43,16 +43,21 @@ def stamp_graph_update(state: dict[str, Any], decision: dict[str, Any] | None = 
             ),
             "files": [],
         }
-    state["graph_update"] = decision
-    state[_BUILT_BY_KEY] = graph_fingerprint()
+    state["graph_update"] = {**decision, "built_by": graph_fingerprint()}
 
 
 def graph_rebuild_tried(state: Mapping[str, Any]) -> bool:
     """Whether this code already built and wrote the graph of the repo *state* describes.
 
-    The store's own stamp stays old while a file fails to parse, since the rows
-    of the other files were kept. Trying again without a change gives the same.
+    The store's own stamp stays old when a file did not parse, since the other
+    files' rows were kept. The next commit rebuilds it again; without this, a
+    file that never parses would cost a rebuild on every update.
     """
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
-    return not state.get("pending_repair") and state.get(_BUILT_BY_KEY) == graph_fingerprint()
+    record = state.get("graph_update")
+    return (
+        isinstance(record, dict)
+        and record.get("built_by") == graph_fingerprint()
+        and not state.get("pending_repair")
+    )
