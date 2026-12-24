@@ -70,7 +70,7 @@ async def test_many_test_callers_become_a_count_beside_production_ones(setup_mcp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sources", [_tests(12), [*_tests(5), VIEW]])
+@pytest.mark.parametrize("sources", [_tests(12), [*_tests(10), VIEW]])
 async def test_tests_alone_or_a_few_of_them_are_all_listed(setup_mcp, session, sources):
     reply = await _callers(session, sources)
 

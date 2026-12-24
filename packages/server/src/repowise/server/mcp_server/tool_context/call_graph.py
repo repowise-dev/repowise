@@ -68,6 +68,10 @@ _INTERFACE_ROW_CAP = 10
 #: rarely decide an edit, and a well-tested class has dozens.
 _TEST_ROW_CAP = 5
 
+#: Up to this many are all listed: the counts and the note that say rows were left out
+#: are as long as a few rows.
+_ALL_TEST_ROWS = 10
+
 #: Rows carried per relation kind, far below the call cap: the kind and the
 #: honest total answer "what else reaches this, and how".
 _RELATION_ROW_CAP = 5
@@ -525,11 +529,11 @@ async def _few_tests(
 ) -> list[dict[str, Any]]:
     """*emitted* with at most ``_TEST_ROW_CAP`` test callers, last, where production code
     calls the symbol too. ``callers_in_tests`` then counts every one in *rows*."""
-    if len(emitted) <= _TEST_ROW_CAP + 1:
+    if len(emitted) <= _ALL_TEST_ROWS + 1:
         return emitted
     origins = await _row_origins(run, rows)
     tests = [r for r in emitted if origins[r.get("file") or ""] == "test"]
-    if len(tests) <= _TEST_ROW_CAP or "production" not in {
+    if len(tests) <= _ALL_TEST_ROWS or "production" not in {
         origins[r.get("file") or ""] for r in emitted
     }:
         return emitted
