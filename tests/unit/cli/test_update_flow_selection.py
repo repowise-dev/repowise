@@ -212,6 +212,39 @@ def test_one_update_renders_the_new_entry_and_retires_the_dropped_one(repo: Path
     assert left == {_flow_id(pkg) for pkg in ("alpha", "bravo", "echo")}
 
 
+_HOW = "onboarding:onboarding/how_it_works"
+
+
+def test_how_it_works_after_an_update_reads_as_a_full_run_writes_it(repo: Path) -> None:
+    from repowise.cli.commands.update_cmd.stale_targets import stale_flow_pages
+
+    before = _index(repo)
+    degraded: list[str] = []
+    first = _render(repo, before, {_HOW}, degraded)
+    asyncio.run(_store(repo, before, first))
+
+    def queued(index, path: str) -> set[str]:
+        run = _run(repo, index)
+        run.file_diffs = [SimpleNamespace(path=path, old_path=None)]
+        stale_flow_pages(run)
+        assert run.degraded == []
+        return run.stale_deterministic_ids & {_HOW}
+
+    # A file changed, and nothing the page says did.
+    assert queued(before, "delta/part0.py") == set()
+
+    after = _shift_ranking(repo)
+    assert queued(after, "echo/entry.py") == {_HOW}
+    (page,) = _render(repo, after, {_HOW}, degraded)
+    assert degraded == []
+    assert "run_echo" in page.content and "run_charlie" not in page.content
+    assert page.content != first[0].content
+
+    # A page a model wrote is marked and waits for its next generation.
+    asyncio.run(_edit_page(repo, _HOW, provider_name="mock", freshness_status="fresh"))
+    assert queued(after, "echo/entry.py") == set()
+
+
 def test_an_update_that_renders_nothing_still_retires_the_dropped_page(repo: Path) -> None:
     index = _shift_ranking(repo)
     left = asyncio.run(_store(repo, index, []))

@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ...ingestion.barrels import BARREL_FILENAMES
@@ -239,7 +239,9 @@ def run_journeys(run: Any) -> list[Journey]:
             stored = None  # a keyless stub lists steps; it tells no journey
         content = written.get(plan.page_id) or getattr(stored, "content", "")
         if content:
-            out.append(journey(plan.title, content))
+            # The page's title, not its own first heading: a reused page keeps the
+            # heading of an older title, and a name nothing has links nowhere.
+            out.append(replace(journey(plan.title, content), title=plan.title))
     return out[:_MAX_JOURNEYS]
 
 

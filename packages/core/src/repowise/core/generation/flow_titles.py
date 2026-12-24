@@ -1,0 +1,81 @@
+"""What a walkthrough is called: the thing a person types, or what the code says it does."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from pathlib import PurePosixPath
+from typing import Any
+
+from repowise.core.entries.model import API, CLI, ROUTE, TOOL, Entry
+
+from .flow_trace import FlowStep
+
+# A longer sentence is a description, not a name to list and link by.
+_TITLE_CHARS = 72
+# Markup, a tag or a signature: text that does not read as a title.
+_NOT_PROSE = re.compile(r"[*\[\]<>{}|@=]|^\W")
+
+
+def public_title(entry: Entry) -> str | None:
+    """The title a declared entry reads by: what the user types or calls."""
+    if entry.kind == TOOL:
+        return f"How the {entry.public} tool answers a call"
+    if entry.kind == ROUTE:
+        return f"How a request to {entry.public} is handled"
+    if entry.kind in (CLI, API):
+        return f"How {entry.public} works"
+    return None
+
+
+def doc_line(attrs: Mapping[str, Any]) -> str:
+    """The first sentence of a function's docstring as plain text, "" without one.
+
+    Go comments open with the function's own name, which the reader has already.
+    """
+    from .page_generator.file_facts import first_sentence
+
+    text = first_sentence(attrs.get("docstring")).replace("`", "").rstrip(".")
+    name = str(attrs.get("name") or "")
+    head, _, rest = text.partition(" ")
+    if name and head == name and rest:
+        text = rest
+    return text[:1].upper() + text[1:]
+
+
+def _does(attrs: Mapping[str, Any]) -> str:
+    """:func:`doc_line` when it can stand as a title."""
+    line = doc_line(attrs)
+    if len(line) > _TITLE_CHARS or " " not in line or _NOT_PROSE.search(line):
+        return ""
+    return line
+
+
+def _code_title(head: FlowStep, attrs: Mapping[str, Any], *, with_path: bool = False) -> str:
+    """The title of an operation no framework declares: what it does, and where."""
+    # A method is known by its class; a plain function by its file.
+    where = f" in {head.path}" if with_path else ""
+    if does := _does(attrs):
+        return f"{does} ({head.name}{where})"
+    if not where and "." not in head.name:
+        where = f" in {PurePosixPath(head.path).name}"
+    return f"How {head.name}{where} works"
+
+
+def _with_place(public: str | None, head: FlowStep, attrs: Mapping[str, Any]) -> str:
+    if public:
+        return f"{public} ({head.name} in {head.path})"
+    return _code_title(head, attrs, with_path=True)
+
+
+def flow_titles(entries: Sequence[Entry], heads: Sequence[FlowStep], graph: Any) -> list[str]:
+    """One title per flow, naming the full path wherever two would read the same."""
+    rows = [
+        (public_title(entry), head, graph.nodes.get(head.symbol_id) or {})
+        for entry, head in zip(entries, heads, strict=True)
+    ]
+    plain = [public or _code_title(head, attrs) for public, head, attrs in rows]
+    return [
+        title if plain.count(title) == 1 else _with_place(public, head, attrs)
+        for title, (public, head, attrs) in zip(plain, rows, strict=True)
+    ]

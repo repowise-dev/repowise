@@ -155,7 +155,8 @@ def stale_flow_pages(run: UpdateRun) -> int:
     files it was written from. A page still in its keyless rendering is
     re-rendered in this run from the full graph, which costs nothing; one a
     model wrote is only marked stale, and rewriting it is ``repowise generate
-    --stale``, the same opt-in every model-written page takes. Returns how many
+    --stale``, the same opt-in every model-written page takes. How It Works
+    lists the same operations and takes the same two paths. Returns how many
     were touched.
     """
     changed = {fd.path for fd in run.file_diffs} | {
@@ -166,7 +167,7 @@ def stale_flow_pages(run: UpdateRun) -> int:
     from repowise.cli.helpers import run_async
 
     try:
-        touched, stubs = run_async(_decay_flow_pages(run.repo_path, changed))
+        touched, stubs = run_async(_decay_flow_pages(run, changed))
     except Exception as exc:
         run.degraded.append(f"Flow page staleness: {exc}")
         return 0
@@ -174,34 +175,71 @@ def stale_flow_pages(run: UpdateRun) -> int:
     return touched
 
 
-async def _decay_flow_pages(repo_path: object, changed: set[str]) -> tuple[int, set[str]]:
-    """Mark the flow pages walking through *changed* stale; return (count, keyless ids)."""
+def _walkthrough_digest(run: UpdateRun) -> str:
+    """What How It Works would say about this graph's operations."""
+    from repowise.core.generation.flow_pages import plans_for_index
+    from repowise.core.generation.onboarding.subkinds.how_it_works import (
+        walkthrough_digest,
+        walkthroughs,
+    )
+
+    plans = plans_for_index(run.graph_builder, run.parsed_files or [])
+    return walkthrough_digest(walkthroughs(plans, run.graph_builder.graph()))
+
+
+def _lists_other_operations(run: UpdateRun, provider: str, metadata: dict) -> bool:
+    """Whether a stored How It Works no longer matches the operations of the graph.
+
+    A page from before the digest was kept cannot say. The free rendering is
+    redone once; a page a model wrote is left to its next generation.
+    """
+    from repowise.core.generation.onboarding.subkinds.how_it_works import WALKTHROUGH_DIGEST_KEY
+
+    stored = metadata.get(WALKTHROUGH_DIGEST_KEY)
+    if stored is None:
+        return provider == "template"
+    return stored != _walkthrough_digest(run)
+
+
+async def _decay_flow_pages(run: UpdateRun, changed: set[str]) -> tuple[int, set[str]]:
+    """Mark the pages telling operations that walk through *changed* stale.
+
+    Returns how many, and the ids of the keyless ones.
+    """
     import json
 
-    from sqlalchemy import select
+    from sqlalchemy import or_, select
 
     from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.generation.models import compute_page_id
+    from repowise.core.generation.onboarding import SLOT_HOW_IT_WORKS, target_path
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.models import Page
     from repowise.core.pipeline.persist import mark_page_ids_stale
 
-    engine = create_engine(get_db_url_for_repo(repo_path))
+    how_it_works = compute_page_id("onboarding", target_path(SLOT_HOW_IT_WORKS))
+    engine = create_engine(get_db_url_for_repo(run.repo_path))
     try:
         async with get_session(create_session_factory(engine)) as session:
-            repo = await get_repository_by_path(session, str(repo_path))
+            repo = await get_repository_by_path(session, str(run.repo_path))
             if repo is None:
                 return 0, set()
             rows = await session.execute(
                 select(Page.id, Page.provider_name, Page.metadata_json).where(
-                    Page.repository_id == repo.id, Page.page_type == "flow_page"
+                    Page.repository_id == repo.id,
+                    or_(Page.page_type == "flow_page", Page.id == how_it_works),
                 )
             )
-            touched = {
-                (page_id, provider)
-                for page_id, provider, meta in rows
-                if changed.intersection(json.loads(meta or "{}").get("file_paths") or ())
-            }
+            touched = set()
+            for page_id, provider, meta in rows:
+                metadata = json.loads(meta or "{}")
+                if (
+                    _lists_other_operations(run, provider, metadata)
+                    if page_id == how_it_works
+                    else changed.intersection(metadata.get("file_paths") or ())
+                ):
+                    touched.add((page_id, provider))
             await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})
             return len(touched), {pid for pid, provider in touched if provider == "template"}
     finally:

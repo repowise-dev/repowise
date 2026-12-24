@@ -692,6 +692,8 @@ class PerTypeGenerationMixin:
         if ctx is _BUILD_CONTEXT:
             ctx = spec.build_context(signals)
         page = await self._onboarding_page(spec, signals, ctx)
+        if page is not None and hasattr(ctx, "page_metadata"):
+            page.metadata.update(ctx.page_metadata())
         if page is not None and (next_title or "\nNext: **" in page.content):
             page.content = _onboarding.with_next_link(page.content, next_title)
         return page
@@ -755,13 +757,14 @@ class PerTypeGenerationMixin:
         # volatile input (they are what the page narrates), and they are
         # stable across runs when unchanged — the one part of the prompt that
         # must not silently age out (issue #1089). The slot's own name rides
-        # along so two slots sharing a file still get distinct keys.
+        # along so two slots sharing a file still get distinct keys, and so
+        # does what a subkind is told from besides files.
         evidence_files = files_digest(
             (item.path for item in evidence.included), signals.source_map
         )
         reuse_key = model_reuse_key(
             self,
-            spec.slot + "|" + evidence_files,
+            spec.slot + "|" + evidence_files + (ctx.subject() if hasattr(ctx, "subject") else ""),
             "onboarding",
             template_name,
         )
