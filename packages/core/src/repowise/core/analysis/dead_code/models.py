@@ -15,6 +15,7 @@ class DeadCodeKind(StrEnum):
     UNUSED_EXPORT = "unused_export"
     UNUSED_INTERNAL = "unused_internal"
     ZOMBIE_PACKAGE = "zombie_package"
+    UNUSED_METHOD = "unused_method"
 
 
 @dataclass
@@ -54,7 +55,8 @@ class DeadCodeFindingData:
     def is_spanned_symbol(self) -> bool:
         """A named symbol finding whose declaration lines are known."""
         return (
-            self.kind in (DeadCodeKind.UNUSED_EXPORT, DeadCodeKind.UNUSED_INTERNAL)
+            self.kind
+            in (DeadCodeKind.UNUSED_EXPORT, DeadCodeKind.UNUSED_INTERNAL, DeadCodeKind.UNUSED_METHOD)
             and bool(self.symbol_name)
             and self.start_line is not None
             and self.end_line is not None

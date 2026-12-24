@@ -40,7 +40,7 @@ from repowise.core.workspace.service_names import (
 )
 
 from .base_paths import DECLARED_PATH, put_base_path
-from .common import find_matching_keys, internal, prefer_target_repo, spans_repos
+from .common import find_matching_keys, internal, own_repo_first, prefer_target_repo, spans_repos
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -608,9 +608,7 @@ def gateway_pass(state: MatchState) -> None:
         if upstream is None or split is None:
             continue
         if reaches_own_origin(consumer) and any(
-            internal(p, consumer)
-            for k in find_matching_keys(consumer.contract_id, state.provider_index)
-            for p in state.provider_index[k]
+            internal(p, consumer) for p in state.providers_of(consumer)
         ):
             state.mark_served(consumer)
             continue
@@ -671,11 +669,9 @@ def base_resolved_pass(state: MatchState) -> None:
     for consumer in state.unmatched("http"):
         if not consumer.meta.get("base_stripped") or "route_path" in consumer.meta:
             continue
-        matching_keys = find_matching_keys(consumer.contract_id, state.provider_index)
         providers = [
             p
-            for k in matching_keys
-            for p in state.provider_index[k]
+            for p in state.providers_of(consumer)
             if not internal(p, consumer) and accepts(p, consumer)
         ]
         if not providers:
@@ -683,6 +679,7 @@ def base_resolved_pass(state: MatchState) -> None:
         # A config target only resolves the link when it actually narrows to a
         # provider; a stale/typo'd target falls back to all providers and must
         # not be treated as resolved (else an ambiguous link emits as exact).
+        providers = own_repo_first(providers, consumer)
         target = consumer.meta.get("target_repo")
         narrowed = [p for p in providers if p.repo == target] if target else []
         if narrowed:
@@ -741,6 +738,7 @@ def candidate_pass(state: MatchState) -> None:
             for p in prefer_target_repo(candidate_index.get(core, []), consumer)
             if not internal(p, consumer) and accepts(p, consumer) and _method_fits(method, p)
         ]
+        servers = own_repo_first(servers, consumer)
         if spans_repos(servers):
             state.refuse(consumer)
             continue
@@ -805,16 +803,18 @@ def _link_param_candidates(
     fits: list[tuple[int, Contract]],
 ) -> None:
     """Link the most-literal candidates or refuse an ambiguous cross-repo match."""
-    if not fits:
-        return
-
-    fewest = min(hits for hits, _ in fits)
-    candidates = [p for hits, p in fits if hits == fewest]
-    servers = [
-        p
-        for p in prefer_target_repo(candidates, consumer)
-        if not internal(p, consumer) and accepts(p, consumer)
-    ]
+    servers: list[Contract] = []
+    own = [fit for fit in fits if fit[1].repo == consumer.repo]
+    for group in (fits,) if consumer.meta.get("target_repo") else (own, fits):
+        fewest = min((hits for hits, _ in group), default=0)
+        servers = [
+            p
+            for p in prefer_target_repo([p for hits, p in group if hits == fewest], consumer)
+            if not internal(p, consumer) and accepts(p, consumer)
+        ]
+        servers = own_repo_first(servers, consumer)
+        if servers:
+            break
 
     if spans_repos(servers):
         state.refuse(consumer)

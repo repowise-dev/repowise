@@ -178,9 +178,14 @@ links are appended after it.
    resolved target. A target the map placed does not fall back to another repo that
    serves the same path (`common.prefer_target_repo`). An HTTP or gRPC call whose id
    two or more repos serve, with nothing placing it in one, links to none of them
-   (`MatchState.refuse`, `meta['ambiguous_provider']`); the HTTP passes keep that rule.
+   (`MatchState.refuse`, `meta['ambiguous_provider']`), unless one of them is the
+   caller's own repo: its other services take the call (`common.own_repo_first`). The
+   HTTP passes keep both rules.
    A package-less gRPC stub id (`grpc::CurrencyService/*`) meets the package-qualified
-   proto id (`grpc::shop.CurrencyService/Convert`) on the service's last segment. A proto
+   proto id (`grpc::shop.CurrencyService/Convert`) on the service's last segment. When the
+   protos of a repo give that service one package, its stubs are matched under it
+   (`common.match_id`), so two repos with a `CartService` each stay apart. A server
+   registered in code goes before a proto (`common.registered_first`). A proto
    declared in 2+ repos is served only by the repo that registers the service in code
    (`common.shared_idl`); the other copies are vendored IDL, never linked or listed as
    orphans. A .NET project's `<Protobuf GrpcServices="Client">` proto provides nothing.
