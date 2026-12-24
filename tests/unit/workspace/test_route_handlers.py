@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser
+from repowise.core.ingestion.js_exports import js_exports
 from repowise.core.workspace.contracts import Contract, bind_symbol_ids
 from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
@@ -117,6 +119,102 @@ def test_a_node_handler_is_followed_through_its_import(
     assert _handlers(tmp_path, files) == {"/x": handler}
 
 
+_USE_LIST = "import { list } from './u';\napp.get('/x', list);\n"
+_USE_MEMBER = "import users from './u';\napp.get('/x', users.list);\n"
+_PRIVATE = "function real(req, res) {}\nfunction list(req, res) {}\n"
+
+
+@pytest.mark.parametrize(
+    ("app", "module", "handler"),
+    [
+        # What the module exports under the name, not what it calls so itself.
+        (_USE_MEMBER, _PRIVATE + "module.exports = { list: real };\n", "u.js::real"),
+        (_USE_MEMBER, _PRIVATE + "exports.list = real;\n", "u.js::real"),
+        (_USE_LIST, _PRIVATE + "export { real as list };\n", "u.js::real"),
+        (_USE_LIST, _PRIVATE + "export { list } from './v';\n", "v.js::list"),
+        (_USE_LIST, "export * from './v';\n", "v.js::list"),
+        (_USE_LIST, _PRIVATE + "export { real };\n", None),
+        (_USE_MEMBER, _PRIVATE + "module.exports = create();\n", None),
+        (_USE_MEMBER, _PRIVATE + "exports.list = real;\nexports.list = list;\n", None),
+        # Another module's function, and a class the export does not mention.
+        (
+            _USE_MEMBER,
+            "const v = require('./v');\nclass Cache { list() {} }\nmodule.exports = { list: v.list };\n",
+            "v.js::list",
+        ),
+        (
+            _USE_MEMBER,
+            "const base = {};\nclass Repo { list() {} }\nexport default { ...base };\n",
+            None,
+        ),
+        # A function of the module exported through a wrapper is still that function...
+        (_USE_MEMBER, _PRIVATE + "export default { list: wrap(real) };\n", "u.js::real"),
+        # ...but the wrapper around a whole module is not its handler.
+        (
+            "import h from './u';\napp.get('/x', h);\n",
+            "function wrap(fn) { return fn; }\nfunction list() {}\nmodule.exports = wrap(list);\n",
+            None,
+        ),
+        (
+            "const h = require('./u');\napp.get('/x', h);\n",
+            "module.exports = list;\nfunction list(req, res) {}\n",
+            "u.js::list",
+        ),
+        # A function's parameter or local hides the import.
+        (
+            "import { list } from './v';\nfunction mount(app) {\n  const list = wrap(1);\n"
+            "  app.get('/x', list);\n}\n",
+            "",
+            None,
+        ),
+        (
+            "import users from './v';\nfunction mount(app, users) {\n  app.get('/x', users.list);\n}\n",
+            "",
+            None,
+        ),
+        (
+            "function list() {}\nconst mount = (app, { list }) => {\n  app.get('/x', list);\n};\n",
+            "",
+            None,
+        ),
+        # One a function requires itself is read.
+        (
+            "function mount(app) {\n  const users = require('./v');\n  app.get('/x', users.list);\n}\n",
+            "",
+            "v.js::list",
+        ),
+    ],
+)
+def test_a_node_handler_is_what_its_module_exports(
+    tmp_path: Path, app: str, module: str, handler: str | None
+) -> None:
+    files = {"app.js": _APP + app, "u.js": module, "v.js": "export function list(req, res) {}\n"}
+    assert _handlers(tmp_path, files) == {"/x": handler}
+
+
+def test_a_barrel_with_no_function_of_its_own_is_followed(tmp_path: Path) -> None:
+    files = {
+        "app.js": _APP + "import all, { users, list } from './c';\n"
+        "app.get('/a', all.users.list);\napp.get('/b', users.list);\napp.get('/c', list);\n",
+        "c/index.js": "import users from './u';\nexport default { users };\n"
+        "export * as users from './u';\nexport { list } from './u';\n",
+        "c/u.js": "export function list(req, res) {}\n",
+    }
+    # `/a` and `/b` name `users` said twice, by the object and by the re-export.
+    found = _handlers(tmp_path, files)
+    assert found["/c"] == "c/u.js::list"
+    files["c/index.js"] = "import users from './u';\nexport default { users };\nexport { users };\n"
+    found = _handlers(tmp_path, files)
+    assert (found["/a"], found["/b"]) == ("c/u.js::list", "c/u.js::list")
+
+
+def test_a_long_minified_module_is_read_in_linear_time(tmp_path: Path) -> None:
+    started = time.process_time()
+    exports = js_exports("export default {" + "e:x," * 60000 + "}")
+    assert set(exports.names) == {"e"}
+    assert time.process_time() - started < 5
+
+
 def test_a_node_handler_is_followed_through_a_barrel(tmp_path: Path) -> None:
     files = {
         "app.js": "const app = require('express')();\nconst controllers = require('./controllers');\n"
@@ -202,6 +300,16 @@ def test_a_go_handler_is_the_method_of_the_type_its_value_has(
         "other/api.go": _GO_OTHER,
     }
     assert _handlers(tmp_path, files) == {"/x": handler}
+
+
+def test_a_go_handler_is_not_a_function_of_a_test_file(tmp_path: Path) -> None:
+    files = {
+        "go.mod": "module x\n",
+        "a.go": 'package main\n\nimport "github.com/gin-gonic/gin"\n\nfunc main() {\n'
+        '\tr := gin.Default()\n\tr.GET("/x", list)\n}\n',
+        "a_test.go": "package main\n\nfunc list(c *gin.Context) {}\n",
+    }
+    assert _handlers(tmp_path, files) == {"/x": None}
 
 
 def test_a_route_no_handler_is_found_for_says_who_registers_it(tmp_path: Path) -> None:

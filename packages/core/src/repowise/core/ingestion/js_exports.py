@@ -1,0 +1,233 @@
+"""What a JavaScript or TypeScript module exports under each name, and which names a
+function hides, read from its text.
+
+ES exports and CommonJS read alike: ``export { a as b }``, ``exports.b = a``,
+``module.exports = { b: a }`` and ``const users = module.exports; users.b = a`` all
+say that ``b`` is ``a``. A default export's own members count as the module's.
+"""
+
+from __future__ import annotations
+
+import re
+from bisect import bisect_right
+from dataclasses import dataclass, field
+
+from .framework_routes_js import call_arg_spans
+from .source_mask import mask_source
+
+#: The exported name of a default export and of a whole CommonJS module.
+DEFAULT = "default"
+
+
+@dataclass(frozen=True)
+class Ref:
+    """What an exported name stands for: a dotted *name* of the module, or of the module
+    *spec* imports (all of it when *name* is empty), or what is written on *line*."""
+
+    name: tuple[str, ...] = ()
+    spec: str | None = None
+    line: int | None = None
+
+
+@dataclass
+class JsExports:
+    #: exported name -> each thing it is said to be; more than one is not settled.
+    names: dict[str, set[Ref]] = field(default_factory=dict)
+    #: modules every export of which this one passes on (``export * from``)
+    stars: list[str] = field(default_factory=list)
+
+    def add(self, name: str, ref: Ref) -> None:
+        self.names.setdefault(name, set()).add(ref)
+
+
+_IDENT = r"[A-Za-z_$][\w$]*"
+_DECLARED_RE = re.compile(
+    rf"\bexport\s+(?P<default>default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
+    rf"(?:function\b\s*\*?|class\b|const\b|let\b|var\b)\s*(?P<name>{_IDENT})"
+)
+_LIST_RE = re.compile(r"\bexport\s*\{([^{}]*)\}(?:\s*from\s*['\"]([^'\"\n]+)['\"])?")
+_STAR_RE = re.compile(rf"\bexport\s*\*\s*(?:as\s+({_IDENT})\s+)?from\s*['\"]([^'\"\n]+)['\"]")
+_ENTRY_RE = re.compile(rf"^(?:type\s+)?({_IDENT})(?:\s+as\s+({_IDENT}))?$")
+_WHOLE_RE = re.compile(r"(?:\bmodule\s*\.\s*exports\s*=(?!=)|\bexport\s+default\b)[ \t]*")
+_ALIAS_RE = re.compile(
+    rf"\b({_IDENT})\s*=\s*(?:module\s*\.\s*exports|exports)\b(?!\s*[.=\[(])"
+)
+_KEY_RE = re.compile(
+    rf"(?:async\s+)?(?:\*\s*)?['\"]?({_IDENT})['\"]?\s*(?P<after>[:(]|$)"
+)
+_NAME_RE = re.compile(rf"{_IDENT}(?:\s*\.\s*{_IDENT})*")
+_NEW_RE = re.compile(rf"new\s+({_IDENT})\s*(?:\(|$)")
+_REQUIRE_RE = re.compile(rf"require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)(?:\s*\.\s*({_IDENT}))?")
+#: ``wrap(list)``, ``wrap(auth(list))``: a function of the module passed through another.
+_WRAPPED_RE = re.compile(rf"(?:{_IDENT}(?:\.{_IDENT})*\s*\(\s*)+({_IDENT})[\s,)]*\)")
+_CAST_RE = re.compile(r"\s+(?:as|satisfies)\s+[\w$.<>\[\], ]+$")
+#: How far an exported value is read for its shape; a longer one is a function's body.
+_VALUE_CHARS = 300
+
+
+def js_exports(source: str) -> JsExports:
+    """The exports of *source*, a module's text with its comments blanked."""
+    out = JsExports()
+    if "export" not in source:
+        return out
+    lines = _Lines(source)
+    for m in _DECLARED_RE.finditer(source):
+        out.add(DEFAULT if m["default"] else m["name"], Ref((m["name"],)))
+    for m in _LIST_RE.finditer(source):
+        for part in m[1].split(","):
+            if entry := _ENTRY_RE.match(part.strip()):
+                name = () if m[2] and entry[1] == DEFAULT else (entry[1],)
+                out.add(entry[2] or entry[1], Ref(name, m[2]))
+    for m in _STAR_RE.finditer(source):
+        if m[1]:
+            out.add(m[1], Ref(spec=m[2]))
+        else:
+            out.stars.append(m[2])
+    # The names the exported object goes by: `module.exports`, and each variable holding it.
+    objects = {m[1] for m in _ALIAS_RE.finditer(source)} - {"exports"}
+    for m in _WHOLE_RE.finditer(source):
+        value = _value_at(source, m.end())
+        if value.startswith("{"):
+            _read_object(source, m.end(), lines, out)
+        elif not re.match(r"(?:async\s+)?(?:function|class)\b|(?:abstract|exports)\b", value):
+            ref = _ref(value, lines.at(m.start()), wrapped=False)
+            out.add(DEFAULT, ref)
+            if len(ref.name) == 1 and ref.spec is None:
+                objects.add(ref.name[0])
+        elif named := re.match(rf"(?:async\s+)?(?:function\s*\*?|class)\s*({_IDENT})", value):
+            out.add(DEFAULT, Ref((named[1],)))
+        else:
+            out.add(DEFAULT, Ref(line=lines.at(m.start())))
+    for name in objects:
+        found = re.search(
+            rf"\b(?:const|let|var)\s+{re.escape(name)}\s*(?::[^=;\n]{{1,200}})?=\s*(?=\{{)", source
+        )
+        if found:
+            _read_object(source, found.end(), lines, out)
+    holders = "|".join([r"module\s*\.\s*exports", "exports", *map(re.escape, sorted(objects))])
+    for m in re.finditer(
+        rf"(?<![\w$.])(?:{holders})\s*\.\s*({_IDENT})\s*=(?![=>])\s*", source
+    ):
+        out.add(m[1], _ref(_value_at(source, m.end()), lines.at(m.start())))
+    return out
+
+
+def _read_object(source: str, brace: int, lines: _Lines, out: JsExports) -> None:
+    """Add each entry of the object literal opened at *brace*."""
+    for begin, end in call_arg_spans(source, brace) or ():
+        part = source[begin:end]
+        text = part.strip()
+        start = begin + len(part) - len(part.lstrip())
+        key = _KEY_RE.match(text)
+        if key is None:
+            continue  # a spread or a computed key
+        if key["after"] == ":":
+            out.add(key[1], _ref(text[key.end() :].strip(), lines.at(start)))
+        elif key["after"] == "(":
+            out.add(key[1], Ref(line=lines.at(start)))
+        else:
+            out.add(key[1], Ref((key[1],)))
+
+
+def _value_at(source: str, start: int) -> str:
+    """The start of the expression at *start*: up to its ``;`` or the end of the line it closes on."""
+    text = source[start : start + _VALUE_CHARS]
+    depth = 0
+    for i, c in enumerate(text):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth <= 0 and (c == ";" or (c == "\n" and text[:i].strip())):
+            return text[:i].strip()
+    return text.strip()
+
+
+def _ref(value: str, line: int, *, wrapped: bool = True) -> Ref:
+    """What the expression *value*, written on *line*, stands for."""
+    value = _CAST_RE.sub("", value)
+    if _NAME_RE.fullmatch(value):
+        return Ref(tuple(p.strip() for p in value.split(".")))
+    if m := _NEW_RE.match(value):
+        return Ref((m[1],))
+    if m := _REQUIRE_RE.fullmatch(value):
+        return Ref((m[2],) if m[2] else (), m[1])
+    inner = _WRAPPED_RE.fullmatch(value) if wrapped else None
+    return Ref((inner[1],) if inner else (), line=line)
+
+
+class _Lines:
+    """Line numbers of a text's offsets."""
+
+    def __init__(self, text: str) -> None:
+        self._starts = [0, *(m.end() for m in re.finditer("\n", text))]
+
+    def at(self, offset: int) -> int:
+        return bisect_right(self._starts, offset)
+
+    def start(self, line: int) -> int:
+        return self._starts[min(line, len(self._starts)) - 1]
+
+
+class JsScopes:
+    """The blocks of one module, for asking which names a function hides."""
+
+    def __init__(self, text: str) -> None:
+        self._code = mask_source(text, ".js", strings=True)
+        self._lines = _Lines(self._code)
+        self._blocks: list[tuple[int, int]] = []
+        opened: list[int] = []
+        for m in re.finditer(r"[{}]", self._code):
+            if m[0] == "{":
+                opened.append(m.start())
+            elif opened:
+                self._blocks.append((opened.pop(), m.start()))
+
+    def is_parameter(self, line: int, name: str) -> bool:
+        """Whether a function around the use of *name* on *line* takes it as a parameter."""
+        used = re.compile(rf"(?<![\w$.]){re.escape(name)}\s*(?=[,)=:?}}\]]|=>)")
+        return any(used.search(self._parameters(b[0])) for b in self._around(line, name))
+
+    def is_local(self, line: int, name: str) -> bool:
+        """Whether a block around the use of *name* on *line* declares it, other than
+        by a ``require``, which :func:`js_bindings` reads wherever it stands."""
+        around = self._around(line, name)
+        if not around:
+            return False
+        word = re.escape(name)
+        declared = re.compile(
+            rf"\b(?:const|let|var|function|class)\s+(?:{word}\b|[{{\[][^={{}}]*(?<![\w$.]){word}\s*[,}}\]])"
+            r"(?![^=;\n]*=\s*(?:await\s+)?(?:require|import)\b)"
+        )
+        return any(
+            max((b for b in self._blocks if b[0] < m.start() < b[1]), default=None) in around
+            for m in declared.finditer(self._code)
+        )
+
+    def _around(self, line: int, name: str) -> list[tuple[int, int]]:
+        """The blocks around the use of *name* as an argument on or below *line*."""
+        start = self._lines.start(line)
+        used = re.compile(rf"[(,]\s*{re.escape(name)}\b").search(self._code, start)
+        at = used.end() if used else start
+        return [b for b in self._blocks if b[0] < at <= b[1]]
+
+    def _parameters(self, brace: int) -> str:
+        """The parameter list of the function whose body opens at *brace*, else empty."""
+        head = self._code[max(0, brace - 2000) : brace].rstrip()
+        arrow = head.endswith("=>")
+        head = head.removesuffix("=>").rstrip()
+        if arrow and (lone := re.search(rf"{_IDENT}$", head)):
+            return lone[0] + ")"
+        if not head.endswith(")"):
+            typed = re.search(r"\)\s*:[^(){};]*$", head)
+            if typed is None:
+                return ""
+            head = head[: typed.start() + 1]
+        depth = 0
+        for i in range(len(head) - 1, -1, -1):
+            depth += {")": 1, "(": -1}.get(head[i], 0)
+            if depth == 0:
+                before = re.search(rf"({_IDENT})\s*$", head[:i])
+                control = before and before[1] in ("if", "for", "while", "switch", "with")
+                return "" if control else head[i:]
+        return ""

@@ -18,7 +18,7 @@ from .framework_routes import match_paren, scan_code
 
 #: Extensions a relative import may omit, longest first so `.d.ts` style
 #: suffixes never shadow a shorter one.
-_JS_EXTS = (".tsx", ".jsx", ".mjs", ".cjs", ".ts", ".js")
+JS_EXTS = (".tsx", ".jsx", ".mjs", ".cjs", ".ts", ".js")
 
 # A key opening an object entry: `method:`, `'method':`, `"url":`.
 _KEY_RE = re.compile(r"""\s*(?:(?P<q>['"])(?P<qkey>[\w$]+)(?P=q)|(?P<key>[\w$]+))\s*:(?!:)""")
@@ -35,7 +35,7 @@ _REF_RE = re.compile(
 _CALL_REF_RE = re.compile(r"\s*(?P<name>[\w$]+)\s*\(")
 
 _IMPORT_RE = re.compile(
-    r"""\bimport\s+(?:type\s+)?(?P<clause>[\w$\s,{}]+?)\s+from\s+['"](?P<spec>[^'"]+)['"]"""
+    r"""\bimport\s+(?:type\s+)?(?P<clause>[\w${][\w$\s,{}]*?(?<=[\w$}]))\s+from\s+['"](?P<spec>[^'"]+)['"]"""
 )
 _NAMESPACE_IMPORT_RE = re.compile(r"""\bimport\s+\*\s+as\s+([\w$]+)\s+from\s+['"]([^'"]+)['"]""")
 _REQUIRE_RE = re.compile(
@@ -235,7 +235,7 @@ def _module_name(stem: str) -> str:
 
 
 def _strip_ext(path: str) -> str:
-    for ext in _JS_EXTS:
+    for ext in JS_EXTS:
         if path.endswith(ext):
             return path[: -len(ext)]
     return path
