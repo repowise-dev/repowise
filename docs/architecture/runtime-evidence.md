@@ -2246,7 +2246,10 @@ own, `WHERE target.key IN (...)`, through the join table for a many-to-many,
 and so adds a site on that table in the same function. A write carries the
 columns its `data` names plus the ones Prisma fills, and with
 `relationMode = "prisma"` the reads and writes Prisma sends on the rows that
-reference it. Arguments held in a parameter (`findWebsite(criteria)`) and a
+reference it. In that mode an `update`, `updateMany` or `upsert` also reads the
+keys of the related rows. A `create` or `createMany` reads none, though a
+nested `connect` still reads the row it connects and `include` or `select`
+still reads what it loads. Arguments held in a parameter (`findWebsite(criteria)`) and a
 model held in one (`client[model].findMany`) are read at each caller of the
 function, through its imports, up to three calls up. What the index cannot
 read whole leaves open sites on every table the call may reach (any select
