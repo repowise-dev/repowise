@@ -26,7 +26,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections import defaultdict
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import TYPE_CHECKING, NamedTuple
 
 from ..calls import FileStrings
@@ -284,23 +284,36 @@ def _read_identifier(node: Node, module: _Module) -> None:
 
 def _opened(node: Node) -> _Open | None:
     """What the use of an object at *node* leaves open, None for a plain read."""
+    reached = _reach(node)
+    if reached is None or (parent := reached.node.parent) is None:
+        return None
+    path, named = reached.path, reached.named
+    if _is_assigned(reached.node, parent) and (path or not named or parent.type not in _PATTERNS):
+        return _Open(path, -1 if named else 0)
+    if _only_reads(reached.node, parent):
+        return None
+    listed = parent.type == "arguments" and _LISTING_CALL_RE.fullmatch(_callee(parent))
+    return _Open(path, 0 if named and not listed else 1)
+
+
+class _Reach(NamedTuple):
+    node: Node  # the whole of `K.a.b`, with its casts
+    path: str  # `.a.b`, up to the first computed step
+    named: bool  # no step is computed
+
+
+def _reach(node: Node) -> _Reach | None:
+    """The member expression that starts at *node*, None when *node* is an index in one."""
     path, named = "", True
     while (parent := node.parent) is not None and parent.type in _REACHES:
         if parent.type != "type_assertion" and parent.named_children[0] != node:
-            return None  # an index, `other[NAME]`
+            return None
         if parent.type in ("member_expression", "subscript_expression"):
             step = _step(parent)
             named = named and bool(step)
             path += f".{step}" if named else ""
         node = parent
-    if parent is None:
-        return None
-    if _is_assigned(node, parent) and (path or not named or parent.type not in _PATTERNS):
-        return _Open(path, -1 if named else 0)
-    if _only_reads(node, parent):
-        return None
-    listed = parent.type == "arguments" and _LISTING_CALL_RE.fullmatch(_callee(parent))
-    return _Open(path, 0 if named and not listed else 1)
+    return _Reach(node, path, named)
 
 
 def _step(reach: Node) -> str | None:
@@ -560,16 +573,7 @@ def _members(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, st
         return {}
     out: dict[str, str] = {_ENUM: ""} if node.type == "enum_declaration" else {}
     taken: set[str] = set()
-    own = _text(node.child_by_field_name("name"))
-
-    def inside(name: str) -> dict[str, str]:
-        """*name* where a member's value stands: the class or enum itself, its members so far."""
-        if own and name == own:
-            return out
-        if node.type == "enum_declaration" and "." + name in taken:
-            return {"": out["." + name]} if "." + name in out else {}
-        return named(name)
-
+    beside = partial(_beside, node, out, taken, named)
     for entry in body.named_children:
         key = _member_key(entry)
         if entry.type == "spread_element" or (key and key.type == "computed_property_name"):
@@ -580,11 +584,29 @@ def _members(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, st
         member = "." + name
         value = entry.child_by_field_name("value")
         if member in taken:
-            out = {k: v for k, v in out.items() if not f"{k}.".startswith(f"{member}.")}
+            for k in [k for k in out if f"{k}.".startswith(f"{member}.")]:
+                del out[k]
         elif value is not None:
-            out |= _under(member, _value(value, inside))
+            out |= _under(member, _value(value, beside))
         taken.add(member)
     return out
+
+
+def _beside(
+    node: Node,
+    out: dict[str, str],
+    taken: set[str],
+    named: Callable[[str], dict[str, str]],
+    name: str,
+) -> dict[str, str]:
+    """*name* where a member's value stands: *node*'s class or enum itself, with its
+    members so far, an enum's member, or what the module binds."""
+    if name == _text(node.child_by_field_name("name")):
+        return out
+    member = "." + name
+    if node.type == "enum_declaration" and member in taken:
+        return {"": out[member]} if member in out else {}
+    return named(name)
 
 
 def _member_key(entry: Node) -> Node | None:
