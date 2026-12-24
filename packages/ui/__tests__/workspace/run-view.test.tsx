@@ -29,7 +29,7 @@ describe("the prompt of one part", () => {
     expect(impactOf("orders", "none")).toBe("- **audit**, directly");
     // A change to a topic is felt by whoever sends to it as well, though not by what sends to them.
     expect(impactOf("audit", "none")).toBe("- **orders** (`shop::src/orders`), directly");
-    expect(impactOf("mailer", "none")).toMatch(/^No link on this map leads to it\. What else may depend on it was not checked/);
+    expect(impactOf("mailer", "none")).toMatch(/^No link followed here leads to it\. What else may depend on it was not checked/);
   });
 });
 
@@ -147,7 +147,7 @@ describe("system page over a run view", () => {
   it("says once which calls of a service matched nothing, on the program that answers calls", () => {
     const job = { ...RUN_VIEW.nodes.find((n) => n.id === "orders")!, id: "migrate", name: "a-migrate", kind: "job" as const };
     const call = (contract_id: string, reason = "no_provider", contract_type = "http") => ({ repo: "shop", file_path: "src/orders/api.py", contract_id, reason, contract_type });
-    const diagnostics = { unmatched_consumers: [call("http::GET::/a"), call("http::GET::/a"), call("data::t", "unlinked", "data"), call("http::GET::x.example/b", "external_host"), call("http::GET::/own", "internal_only")] } as unknown as ExtractionDiagnostics;
+    const diagnostics = { unmatched_consumers: [call("http::GET::/a"), call("http::GET::/a"), call("data::t", "unlinked", "data"), call("topic::t", "no_provider", "topic"), call("http::GET::x.example/b", "external_host"), call("http::GET::/own", "internal_only")] } as unknown as ExtractionDiagnostics;
     const show = (part: string) =>
       render(<SystemPage graph={RUN_GRAPH} diagnostics={diagnostics} runView={{ ...RUN_VIEW, nodes: [job, ...RUN_VIEW.nodes] }} state={{ ...WHOLE_SYSTEM, part }} onStateChange={() => {}} />);
     const { unmount } = show("orders");

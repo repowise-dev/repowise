@@ -105,13 +105,14 @@ export interface PartsTableProps {
 /** Every part, most used first; those with no link are folded at the end. Outside systems are named by the parts that call them. */
 export function PartsTable({ title, parts, view, selected, onShow, copy }: PartsTableProps) {
   const near = useMemo(() => partNeighbours(view), [view]);
+  const linked = useMemo(() => new Set([...view.links, ...view.others].flatMap((l) => [l.user, l.provider])), [view]);
   const rows = useMemo(
     () =>
       parts
         .filter((part) => !isOutside(part) || part.id === selected)
         .map((part) => ({ part, near: near.get(part.id) }))
-        .sort((a, b) => Number(Boolean(b.near)) - Number(Boolean(a.near)) || used(b.near) - used(a.near) || total(b.near) - total(a.near)),
-    [parts, near, selected],
+        .sort((a, b) => Number(linked.has(b.part.id)) - Number(linked.has(a.part.id)) || used(b.near) - used(a.near) || total(b.near) - total(a.near)),
+    [parts, near, linked, selected],
   );
   const repos = useMemo(() => countRepos(view.parts), [view]);
   const names = (ids: Set<string> | undefined) => (ids?.size ? nameList([...ids], view, copy, CELL_NAMES) : null);
@@ -119,7 +120,7 @@ export function PartsTable({ title, parts, view, selected, onShow, copy }: Parts
     <FactTable
       title={title}
       copy={copy}
-      bare={rows.filter((r) => !r.near).length}
+      bare={rows.filter((r) => !linked.has(r.part.id)).length}
       columns={[copy.colPart, copy.colCalledBy, copy.colCalls, copy.colData].map((label) => ({ label }))}
       rows={rows.map(({ part, near: n }) => ({
         id: part.id,

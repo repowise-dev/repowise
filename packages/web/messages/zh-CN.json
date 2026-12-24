@@ -3546,7 +3546,7 @@
     "impactLoading": "正在检查哪些内容依赖它",
     "impactFailed": "无法检查哪些内容依赖它。",
     "impactUnknown": "无法判断。没有找到与此服务相关的连接，因此看不到哪些内容依赖它。",
-    "impactMapOnly": "此图上没有指向它的连接。是否还有其他内容依赖它，未作检查。",
+    "impactMapOnly": "在此跟踪的连接中，没有一条指向它。是否还有其他内容依赖它，未作检查。",
     "impactNone": "未找到依赖它的内容。未被读取的调用方不会显示在这里。",
     "impactCount": "可能影响 {n, number} 个部分。",
     "impactDirect": "直接",

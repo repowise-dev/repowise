@@ -198,16 +198,26 @@ function ranksOf(parts: readonly SystemPart[], lines: readonly Connection[]): Ma
 
 function programBands(parts: readonly SystemPart[], lines: readonly Connection[], view: SystemView, copy: SystemPageCopy, unread: Unread): Band[] {
   const rank = ranksOf(parts, lines);
-  const called = new Set(view.links.filter((l) => l.role === "calls").map((l) => l.provider));
+  const callee = (links: readonly SystemLink[]) => new Set(links.filter((l) => l.role === "calls").map((l) => l.provider));
+  const called = callee(view.links);
+  const drawn = callee(lines.flatMap((l) => l.links));
   const rows: SystemPart[][] = [];
   for (const p of parts) (rows[rank.get(p.id)!] ??= []).push(p);
-  return rows.map((row, i) => {
-    const code = row.some((p) => nodeKind(p.kind).place === "code");
+  const plain = (row: SystemPart[]) => (row.some((p) => nodeKind(p.kind).place === "code") ? copy.bandServicesAndCode : copy.bandServices);
+  const firstTitle = (row: SystemPart[]): string | null => {
+    if (row.some((p) => nodeKind(p.kind).front)) return copy.bandFront;
+    // A filter hides what calls one of them, so the calls do not start here.
+    if (row.some((p) => called.has(p.id) && !drawn.has(p.id))) return null;
     // Files that were not read may hold what reaches a part, so nothing is claimed for one beside them.
-    const unsure = row.some((p) => called.has(p.id) || (p.repo && unread?.has(p.repo)));
-    const first = row.some((p) => nodeKind(p.kind).front) ? copy.bandFront : unsure ? copy.bandFirst : copy.bandNoCaller;
-    return { key: `rank${i}`, title: i === 0 ? first : i === 1 ? (code ? copy.bandServicesAndCode : copy.bandServices) : null, parts: row.map((p) => p.id), folds: false };
-  });
+    return row.some((p) => called.has(p.id) || (p.repo && unread?.has(p.repo))) ? copy.bandFirst : copy.bandNoCaller;
+  };
+  const first = rows[0] ? firstTitle(rows[0]) : null;
+  return rows.map((row, i) => ({
+    key: `rank${i}`,
+    title: i === 0 ? (first ?? plain(row)) : i === 1 && first ? plain(row) : null,
+    parts: row.map((p) => p.id),
+    folds: false,
+  }));
 }
 
 /** One line from each part to the row its outside systems are folded into. */

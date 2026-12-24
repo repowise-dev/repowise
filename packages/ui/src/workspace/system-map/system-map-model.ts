@@ -29,6 +29,8 @@ export function serviceResolver(graph: { nodes: readonly Pick<SystemNode, "repo"
   };
 }
 
+const CALLS = new Set(["http", "grpc", "socket"]);
+
 /** Calls and table reads of one service with no provider here, and its calls to outside hosts, which were never meant to have one. */
 export interface UnmatchedOfService {
   calls: number;
@@ -44,7 +46,9 @@ export function unmatchedOf(diagnostics: ExtractionDiagnostics | null | undefine
     const key = [u.repo, u.file_path, u.contract_id, u.reason].join("\u0000");
     if (u.reason === "internal_only" || seen.has(key) || resolve(u.repo, u.file_path) !== service) continue;
     seen.add(key);
-    out[u.reason === "external_host" ? "outsideHosts" : u.contract_type === "data" ? "tableReads" : "calls"] += 1;
+    if (u.reason === "external_host") out.outsideHosts += 1;
+    else if (u.contract_type === "data") out.tableReads += 1;
+    else if (CALLS.has(u.contract_type)) out.calls += 1;
   }
   return out;
 }

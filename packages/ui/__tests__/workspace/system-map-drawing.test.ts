@@ -154,6 +154,10 @@ describe("bands and filters", () => {
   it("does not claim that a part another one calls has no caller", () => {
     const loop = viewOf([node("a"), node("b")], [edge("a", "b"), edge("b", "a")]);
     expect(draw(loop).bands[0]!.title).toBe("Calls start here");
+    // With the caller hidden by a filter, the called part does not become a start.
+    const pair = viewOf([node("shop::cli", { kind: "cli" }), node("shop::a"), node("shop::b")], [edge("shop::cli", "shop::a"), edge("shop::a", "shop::b")]);
+    const filter = { ...startingFilter(pair), hidden: new Set([copy.kind("cli")]) };
+    expect(draw(pair, 1000, filter).bands.map((b) => b.title)).toEqual(["Services", null]);
     // A loop starts at the part people come in through, and only that makes it the front.
     const shop = viewOf([node("api"), node("mid"), node("web", { kind: "frontend" })], [edge("api", "mid"), edge("mid", "web"), edge("web", "api")]);
     expect(titles(draw(shop))).toEqual([["Front", ["web"]], ["Services", ["api"]], [null, ["mid"]]]);
