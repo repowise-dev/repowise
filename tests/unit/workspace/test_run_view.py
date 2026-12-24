@@ -272,6 +272,15 @@ def test_workloads_with_an_unreadable_image_are_counted_and_not_listed(tmp_path:
     assert visible_run_view({**view, "repos": ["shop", "x"]}, ["shop"])["notes"] == []
 
 
+def test_deploy_files_that_fail_are_counted(tmp_path: Path) -> None:
+    deep = "services:\n  odd:\n    image: org/odd\n    x: " + "[" * 5000 + "]" * 5000
+    files = {**CODE, "shop/compose.yml": COMPOSE, "shop/deploy/compose.yml": deep}
+    view = _view(tmp_path, files, SHOP)
+    assert "orders" in _nodes(view)
+    text = "1 deploy or settings file could not be read"
+    assert view["notes"] == [{"repo": None, "code": "unread_files", "text": text}]
+
+
 def test_two_programs_on_one_store_are_connected(tmp_path: Path) -> None:
     files = {
         **CODE,
@@ -712,7 +721,7 @@ def test_a_view_is_stored_and_a_failed_build_removes_the_old_one(
     def fail(*_: object) -> None:
         raise RuntimeError
 
-    monkeypatch.setattr("repowise.core.workspace.run_view.build_run_view", fail)
+    monkeypatch.setattr("repowise.core.workspace.run_view.member.build_run_view", fail)
     assert asyncio.run(write_run_view(ContractStore(), services, repos, tmp_path)) is None
     assert load_run_view(tmp_path) is None
 
@@ -890,7 +899,7 @@ def test_an_up_to_date_workspace_without_the_view_is_given_one(
     if left == "a failed build":
         update()
         with monkeypatch.context() as broken:
-            broken.setattr("repowise.core.workspace.run_view.build_run_view", None)
+            broken.setattr("repowise.core.workspace.run_view.member.build_run_view", None)
             update()
         assert not stored.exists()
     elif left == "an older version":

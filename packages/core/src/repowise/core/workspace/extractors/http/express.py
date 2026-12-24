@@ -36,7 +36,7 @@ from repowise.core.ingestion.framework_routes import (
 )
 from repowise.core.ingestion.framework_routes_js import (
     chain_head,
-    js_imports,
+    js_bindings,
     module_key,
     resolve_module,
 )
@@ -97,7 +97,6 @@ _CHAINED_USE_RE = re.compile(r"\s*\.\s*use\s*\(")
 _ANONYMOUS_DEFAULT = "<default>"
 _REQUIRE_SPEC_RE = re.compile(r"""require\s*\(\s*['"]([^'"]+)['"]""")
 _BARE_NAME_RE = re.compile(r"[\w$]+")
-_NAMESPACE_IMPORT_RE = re.compile(r"""\bimport\s+\*\s+as\s+([\w$]+)\s+from\s+['"]([^'"]+)['"]""")
 # What a module exports as its default: `module.exports = x`, `export default x`
 # or `export { x as default }`.
 _DEFAULT_EXPORT_RE = re.compile(
@@ -150,7 +149,7 @@ class _File:
     @property
     def imports(self) -> dict[str, tuple[str, str]]:
         if self._imports is None:
-            self._imports = _module_bindings(self.content)
+            self._imports = js_bindings(self.content)
         return self._imports
 
     def _read_mounts(self, ctx: ScanContext) -> None:
@@ -295,14 +294,6 @@ def _chain_is_whole_value(content: str, start: int) -> bool:
 
 def _key(module: str, exported: str) -> str:
     return f"{module}:{exported}"
-
-
-def _module_bindings(content: str) -> dict[str, tuple[str, str]]:
-    """``local name -> (spec, exported name)``, a namespace import
-    (``import * as users``) read like a whole-module ``require``."""
-    out = {m.group(1): (m.group(2), "default") for m in _NAMESPACE_IMPORT_RE.finditer(content)}
-    out.update(js_imports(content))
-    return out
 
 
 def _imported_router(target: str, imports: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
