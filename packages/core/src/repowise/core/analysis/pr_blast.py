@@ -244,11 +244,12 @@ async def _code_file_tests(
     covered = await covered_source_files(session, repo_id, set(candidates))
     # The answer the Tests page gives. Degrades to "cannot tell" and never
     # raises: a failed walk must not turn into a false accusation.
+    walked = True
     try:
         found = await any_tests_reaching(session, repo_id, candidates)
-        unknown = {p for p, row in found.items() if row.state == "cannot_tell"}
     except Exception:
-        found, unknown = {}, set(candidates)
+        found, walked = {}, False
+    unknown = {p for p, row in found.items() if row.state == "cannot_tell"}
     reached = {
         p: row.reached.tests if row.reached else row.mocked_by
         for p, row in found.items()
@@ -262,6 +263,9 @@ async def _code_file_tests(
         indexed_files=indexed_files,
         unknown=unknown,
     )
+    if not walked:
+        silent = FileTests("cannot_tell")
+        rows = {p: silent if row.state == "untested" else row for p, row in rows.items()}
     gaps = [p for p, row in rows.items() if row.state in ("untested", "cannot_tell")]
     if gaps:
         root = (

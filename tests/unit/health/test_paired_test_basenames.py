@@ -186,7 +186,9 @@ def test_the_tests_named_for_a_file_do_not_depend_on_what_else_is_asked():
     assert {p: row.tests for p, row in together.items()} == {
         p: row.tests for p, row in alone.items() if row
     }
-    assert together["a/get_config.py"].tests == ["a/test_config.py"]
+    assert {p: row.tests for p, row in together.items()} == {
+        "a/get_config.py": ["a/test_config.py"]
+    }
 
 
 def test_unnamed_tests_rank_by_the_directories_they_share_with_the_target():

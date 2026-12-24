@@ -639,7 +639,13 @@ function CoverageGap({
             map.files_total > 0 ? (
               <EmptyState
                 tone="positive"
-                title={allReached ? "Every file is reached" : "No gap found"}
+                title={
+                  allReached
+                    ? "Every file is reached"
+                    : map.files_not_reached > 0
+                      ? "No gap in this list"
+                      : "No gap found"
+                }
                 description={
                   allReached
                     ? "The graph found a test that reaches every file the coverage report didn't name."

@@ -271,7 +271,11 @@ async def test_a_failed_walk_is_an_open_question_not_a_missing_test(async_sessio
     from repowise.core.analysis.pr_blast import file_tests
 
     repo = await insert_repo(async_session)
-    for path, is_test in {"src/app.py": False, "tests/test_foo.py": True}.items():
+    for path, is_test in {
+        "src/app.py": False,
+        "src/foo.py": False,
+        "tests/test_foo.py": True,
+    }.items():
         async_session.add(
             GraphNode(
                 repository_id=repo.id, node_id=path, node_type="file", language="python", is_test=is_test
@@ -283,5 +287,7 @@ async def test_a_failed_walk_is_an_open_question_not_a_missing_test(async_sessio
         raise RuntimeError("no graph")
 
     monkeypatch.setattr(test_reachability, "any_tests_reaching", fail)
-    rows = await file_tests(async_session, repo.id, ["src/app.py"])
+    rows = await file_tests(async_session, repo.id, ["src/app.py", "src/foo.py"])
     assert rows["src/app.py"].state == "cannot_tell"
+    # A test named for the file is still evidence.
+    assert (rows["src/foo.py"].state, rows["src/foo.py"].named_by) == ("tested", ("tests/test_foo.py",))

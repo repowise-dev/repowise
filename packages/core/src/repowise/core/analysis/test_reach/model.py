@@ -396,17 +396,17 @@ def tests_named_for(
 ) -> dict[str, ReachedBy]:
     """:func:`tests_matching_by_name`, each path also tried without its dispatch-role prefix.
 
-    The stripped names are matched apart from the real ones, against those of the
-    whole index, so the answer for a path never depends on what else was asked.
+    The stripped names of the whole index compete for a test, not only those of
+    *paths*, so the answer for a path never depends on what else was asked.
     """
     subjects = {p: _subject_names(p) for p in paths}
-    named = tests_matching_by_name(sorted(subjects), test_files, indexed_files)
-    if stripped := {n for names in subjects.values() for n in names[1:]}:
-        everywhere = {n for p in indexed_files for n in _subject_names(p)}
-        aliased = tests_matching_by_name(sorted(stripped), test_files, everywhere)
+    everywhere = {n for p in indexed_files for n in _subject_names(p)}
+    named = tests_matching_by_name(
+        sorted({n for names in subjects.values() for n in names}), test_files, everywhere
+    )
     out: dict[str, ReachedBy] = {}
     for path, names in subjects.items():
-        hits = [named.get(path), *(aliased.get(n) for n in names[1:])]
+        hits = [named.get(n) for n in names]
         tests = tuple(dict.fromkeys(t for hit in hits if hit for t in hit.all_tests or hit.tests))
         if tests:
             out[path] = ReachedBy(
