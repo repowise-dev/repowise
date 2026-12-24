@@ -115,7 +115,7 @@ Which units exist is decided per manifest:
 |---|---|---|---|
 | .NET | `DotNetProjectIndex` (`ingestion/resolvers/dotnet`) | One unit per project, with its compiled files listed | `<ProjectReference>` |
 | Cargo | `CargoWorkspaceIndex` (`ingestion/resolvers/rust_workspace.py`), plus the package-root scan for crates outside the workspace | One unit per crate, in or out of the root workspace | `path` dependencies, `{ workspace = true }` resolved through the root's `[workspace.dependencies]` |
-| Gradle | `JvmGradleIndex` (`ingestion/resolvers/jvm_gradle.py`) | One unit per project, the root project included when it has a build script, also in a multi-project build; files listed from source sets | `project(":x")` arguments of configuration calls in the build script, string-named configurations included |
+| Gradle | `JvmGradleIndex` (`ingestion/resolvers/jvm_gradle.py`) | One unit per project, the root project included when it has a build script, also in a multi-project build; files listed from source sets | `project(":x")` arguments of configuration calls in the build script, string-named configurations included. A reference to a name the settings script gives a project (`it.name = "acme-${it.name}"`) is the project it renames |
 | npm, yarn, pnpm | The TypeScript resolver's workspace reader (`ingestion/resolvers/ts_workspace`) | One unit per workspace member; non-member `package.json` files are ruled out | Member names in `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies` |
 | Go | `GoPackageIndex` (`ingestion/resolvers/go_workspace.py`) and `scan_go_mod` | One unit per module (`go.mod`), not per package | `require` entries naming another module of the repo |
 | Maven | `load_maven_reactor` (`ingestion/external_systems/maven_model.py`) | One unit per module of the root `pom.xml` reactor, followed recursively, with coordinates inherited from local parents | `<dependencies>` naming another module's `groupId:artifactId`, inherited and at every scope |
@@ -140,6 +140,11 @@ answer:
   mode that declares it. Type-safe accessors (`projects.core`) and
   dependencies added by convention plugins are not read; reading Gradle's own
   model export is the upgrade path.
+- **Gradle renames are matched, not evaluated.** Every new name the settings
+  script declares from literals, the root project's name and the project's own
+  is tried on every project, and a reference counts only when one project
+  fits. A name built from any other variable is not read. Units keep the path
+  settings includes them under.
 - **Maven needs resolved coordinates.** A POM whose coordinates keep an
   unresolved `${...}`, a POM that does not parse, and any repo without a root
   `pom.xml` fall back to `manifest:` units.

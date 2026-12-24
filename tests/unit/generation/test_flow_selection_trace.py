@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import networkx as nx
 
-from repowise.core.generation.flow_entries import CLI, TOOL, DocSection, Entry, doc_mentions
+from repowise.core.entries.model import CLI, TOOL, Entry
+from repowise.core.generation.flow_entries import DocSection, doc_mentions
 from repowise.core.generation.flow_pages import select_flow_plans
 from repowise.core.generation.flow_trace import call_context
 from repowise.core.generation.page_generator.flow import flow_context, ground_flow_citations
@@ -256,7 +257,8 @@ def test_a_narrow_citation_inside_a_step_is_kept_and_a_wrong_one_is_grounded():
 
 
 def test_a_package_reexport_in_parentheses_is_public_api():
-    from repowise.core.generation.flow_entries import API, declared_entries
+    from repowise.core.entries.declared import declared_entries
+    from repowise.core.entries.model import API
 
     g = nx.DiGraph()
     _add(g, "pkg/app.py::serve", 1, 5)
