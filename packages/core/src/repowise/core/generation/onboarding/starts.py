@@ -158,7 +158,7 @@ def _start(entry: Entry, area: str = "", size: int = 1) -> Start:
 
 
 def _shown(entries: list[Entry], count: int) -> list[Start]:
-    """All of a short list, else its largest areas, and at least one of each program."""
+    """All of a short list, else its largest areas, at least one of each program while there is room."""
     if count <= _LISTED:
         # Two that read the same are one row: a file can register a route twice.
         alike = Counter((e.program, e.name, e.file) for e in entries)
