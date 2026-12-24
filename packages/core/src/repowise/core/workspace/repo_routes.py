@@ -134,9 +134,12 @@ def _route_config() -> Any:
     )
 
 
-def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) -> str:
+def routes_fingerprint(
+    repo_path: Path, services: RepoServices = NO_SERVICES, graph: str | None = None
+) -> str:
     """What the stored rows were read with: extractor versions, the analyzer's for its code
-    origins, the repo's excludes and services."""
+    origins, the repo's excludes and services, and the code that built the *graph* their
+    handlers were found in (``graph_fingerprint()`` of it)."""
     from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
 
     from .contracts import CONTRACTS_VERSION
@@ -149,6 +152,7 @@ def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) ->
             HEALTH_ANALYZER_VERSION,
             _repo_exclude_patterns(repo_path),
             services.fingerprint(),
+            graph,
         ]
     ).encode()
     return hashlib.sha256(raw).hexdigest()[:16]
@@ -291,6 +295,7 @@ async def refresh_route_table(
     changed_paths: Iterable[str] | None = None,
     held: Mapping[str, bytes | None] | None = None,
     read: HeldRoutes | None = None,
+    graph: str | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s routes into ``http_routes``; returns the rows written.
 
@@ -304,18 +309,24 @@ async def refresh_route_table(
     :func:`read_routes`'s. *read* is what this run already read, from the files and
     symbols it stores: its rows are written with no second read, unless the services,
     excludes, symbols or edges they were read with are not the stored ones.
+    *graph* names the code that built the graph, for a run that just stored one. A
+    caller without one leaves it out: the store then says, so that rows read while a
+    rebuild is still owed are read again after it.
     """
     from repowise.core.persistence.crud.http_routes import (
         replace_http_routes,
         stamp_routes_fingerprint,
     )
+    from repowise.core.pipeline.persist.graph import graph_code_in_store
 
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
     try:
         services = await _stored_services(session, repo_id)
-        fingerprint = routes_fingerprint(repo_path, services)
+        fingerprint = routes_fingerprint(
+            repo_path, services, graph or await graph_code_in_store(session, repo_id, repo_path)
+        )
         index = None
         if read is not None:
             index = await _load_index(session, repo_id, repo_path)
