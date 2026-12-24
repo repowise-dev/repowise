@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import itertools
 import re
 import sys
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -42,6 +44,9 @@ log = structlog.get_logger(__name__)
 # new seed, so a cut-off can never drop a test.
 _IMPORT_CLOSURE_DEPTH = sys.maxsize
 
+# Threads reading the test files whose names do not decide.
+_READERS = 8
+
 
 @dataclass(frozen=True)
 class Checkout:
@@ -49,7 +54,8 @@ class Checkout:
 
     *read* returns a tracked file's text (``None`` when unreadable) and
     *exists* whether a path is present; :func:`read_checkout` answers both from
-    disk, a server may answer them from what it stores. *holding*, when given,
+    disk, a server may answer them from what it stores; *read* is called from
+    several threads. *holding*, when given,
     answers which tracked files hold any of some names without reading each
     file here (``None`` when it cannot); without it every source is read.
     """
@@ -73,6 +79,7 @@ class Checkout:
 
         tests: list[str] = []
         unreadable: list[str] = []
+        unsaid: list[str] = []
         for path in self.tracked:
             if is_runnable_test(path, self.roots):
                 tests.append(path)
@@ -82,9 +89,13 @@ class Checkout:
                     unreadable.append(path)
                 elif _tcltest_language(Path(path), text.encode("utf-8")) == "tcl":
                     tests.append(path)
-            # One that cannot be read stays a helper, as its name says.
-            elif content_decides(path, self.roots) and holds_test_case(path, self.read(path) or ""):
-                tests.append(path)
+            elif content_decides(path, self.roots):
+                unsaid.append(path)
+        # Opening each file is most of the cost on a cold disk, so several at once.
+        # One that cannot be read stays a helper, as its name says.
+        with ThreadPoolExecutor(_READERS) as pool:
+            held = pool.map(lambda p: holds_test_case(p, self.read(p) or ""), unsaid)
+            tests += itertools.compress(unsaid, held)
         return sorted(tests), sorted(unreadable)
 
 
