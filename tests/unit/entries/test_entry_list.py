@@ -152,12 +152,43 @@ def test_a_sub_command_counts_in_a_scripts_folder_a_manifest_names(tmp_path: Pat
     source = (
         "import argparse\n\n\ndef cli():\n    subs = argparse.ArgumentParser().add_subparsers()\n"
         "    subs.add_parser('publish')\n    # subs.add_parser('retired')\n"
+        '    """Once:\n    subs.add_parser(\'older\')\n    """\n'
     )
     files = {"scripts/__init__.py": "", "scripts/release.py": source}
     assert _listed(tmp_path / "a", files) == {}
     declared = {**files, "pyproject.toml": PYPROJECT.format("scripts.release")}
     listed = _listed(tmp_path / "b", declared)
     assert [name for kind, name in listed if kind == "command"] == ["tool publish"]
+
+
+def test_a_commander_command_in_a_comment_is_none(tmp_path: Path) -> None:
+    source = (
+        "const { program } = require('commander');\n"
+        "const quote = (s) => s.replace(/\"/g, '');\n/*\nprogram.command('retired');\n*/\n"
+        "program.command('sync');\nprogram.parse(quote);\n"
+    )
+    listed = _listed(tmp_path, {"package.json": '{"name": "kit"}', "src/cli.js": source})
+    assert [name for kind, name in listed if kind == "command"] == ["sync"]
+
+
+@pytest.mark.parametrize("front", ["page", "server"])
+def test_a_program_whose_config_another_program_loads_is_still_one(
+    tmp_path: Path, front: str
+) -> None:
+    """Both in a circle with it: a page loads one, the other runs the server."""
+    runs = "createApp(port);" if front == "page" else "app.listen(port);"
+    files = {
+        "package.json": '{"name": "shop"}',
+        "src/main.ts": f"import {{ port }} from './config';\nexport const app = {{}} as any;\n{runs}\n",
+        "src/config.ts": "import { app } from './main';\nexport const port = app ? 1 : 2;\n",
+        "src/worker.ts": "import { port } from './config';\nconsole.log(port);\n",
+    }
+    if front == "page":
+        files["index.html"] = (
+            '<html><body><script type="module" src="/src/main.ts"></script></body></html>\n'
+        )
+    listed = _listed(tmp_path, files)
+    assert "src/main.ts" in {n for (kind, _), n in listed.items() if kind == "program"}
 
 
 def test_a_file_another_program_loads_is_not_a_program(tmp_path: Path) -> None:
