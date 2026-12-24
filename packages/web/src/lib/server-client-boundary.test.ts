@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { changeLabel } from "./changes";
 
@@ -21,6 +22,75 @@ function resolveAlias(spec: string): string | null {
     if (existsSync(candidate)) return candidate;
   }
   return null;
+}
+
+const OPTIONS: ts.CompilerOptions = {
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  module: ts.ModuleKind.ESNext,
+  jsx: ts.JsxEmit.Preserve,
+  paths: { "@/*": [`${SRC.replace(/\\/g, "/")}/*`] },
+};
+
+function resolveOwn(spec: string, from: string): string | null {
+  const file = ts.resolveModuleName(spec, from, OPTIONS, ts.sys).resolvedModule?.resolvedFileName;
+  return file && !file.includes("node_modules") && !file.endsWith(".d.ts") ? file : null;
+}
+
+const parse = (file: string) =>
+  ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+
+/** The file that declares `name`, followed through barrel re-exports. */
+function declaringFile(name: string, file: string): string | null {
+  for (const s of parse(file).statements) {
+    if (ts.isExportDeclaration(s) && s.moduleSpecifier) {
+      const named = s.exportClause && ts.isNamedExports(s.exportClause)
+        ? s.exportClause.elements.find((e) => e.name.text === name)
+        : undefined;
+      if (s.exportClause && !named) continue;
+      const target = resolveOwn((s.moduleSpecifier as ts.StringLiteral).text, file);
+      const found = target && declaringFile((named?.propertyName ?? named?.name)?.text ?? name, target);
+      if (found) return found;
+    } else if (ts.isVariableStatement(s)) {
+      if (s.declarationList.declarations.some((d) => d.name.getText() === name)) return file;
+    } else if ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) && s.name?.text === name) {
+      return file;
+    }
+  }
+  return null;
+}
+
+/** Local component name to the file that declares it, for one module's named imports. */
+function importedComponents(source: ts.SourceFile): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const s of source.statements) {
+    if (!ts.isImportDeclaration(s) || s.importClause?.isTypeOnly) continue;
+    const bindings = s.importClause?.namedBindings;
+    const target = resolveOwn((s.moduleSpecifier as ts.StringLiteral).text, source.fileName);
+    if (!target || !bindings || !ts.isNamedImports(bindings)) continue;
+    for (const e of bindings.elements) {
+      const file = declaringFile((e.propertyName ?? e.name).text, target);
+      if (file) out.set(e.name.text, file);
+    }
+  }
+  return out;
+}
+
+/** Props of client components that are written as a function in a server module. */
+function inlineFunctionProps(source: ts.SourceFile, imports: Map<string, string>): string[] {
+  const found: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxAttribute(node) && node.initializer && ts.isJsxExpression(node.initializer)) {
+      const tag = node.parent.parent.tagName.getText();
+      const file = imports.get(tag);
+      const value = node.initializer.expression;
+      if (file && value && ts.isArrowFunction(value) && isClient(readFileSync(file, "utf8"))) {
+        found.push(`${path.basename(source.fileName)}: <${tag} ${node.name.getText()}>`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
 }
 
 /**
@@ -49,6 +119,25 @@ describe("server/client module boundary", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  it("no server module hands a client component a function", () => {
+    const queue = walk(path.join(SRC, "app"));
+    const seen = new Set<string>();
+    const offenders: string[] = [];
+    for (let file = queue.pop(); file; file = queue.pop()) {
+      const key = path.normalize(file);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const source = parse(file);
+      if (isClient(source.text)) continue;
+      const imports = importedComponents(source);
+      queue.push(...imports.values());
+      offenders.push(...inlineFunctionProps(source, imports));
+    }
+    // The walk has to reach the shared UI package, where most pages live.
+    expect([...seen].some((f) => f.endsWith(path.join("symbols", "symbol-page.tsx")))).toBe(true);
+    expect(offenders).toEqual([]);
+  }, 60_000);
 
   it("keeps the change helpers in a module a server component can call", () => {
     expect(isClient(readFileSync(path.join(SRC, "lib/changes.ts"), "utf8"))).toBe(false);
