@@ -72,6 +72,9 @@ def test_a_page_that_is_not_there_is_not_named() -> None:
         "## Where to read next\n\n- **Rendering** draws.\n- **Saving** saves.\n  And more.\n"
         "- **Storage:** stores.\n- **`src/x.py`** is a file.\n"
     )
+    page += "- **Rendering** again.\n"
+    in_code = "- **`lens close`** closes.\n"
+    assert _check(page + in_code, ("storage",)) == _check(page, ("storage",))
     assert _check(page, ("storage",)) == page.replace(
         " Full walkthrough: **How `lens close` ends**.", ""
     ).replace("- **Saving** saves.\n  And more.\n", "")
@@ -137,12 +140,17 @@ def test_a_stored_page_this_run_removes_is_no_page_to_read() -> None:
         "flow_page:cli-open": ("How `lens open` works", "fresh"),
         "flow_page:cli-close": ("How `lens close` works", "fresh"),
         "module_page:src": ("Source", "fresh"),
+        "flow_page:cli-find": ("How `lens find` works", "fresh"),
         "module_page:old": ("Old", "fresh"),
         "onboarding:onboarding/active_landscape": ("Project activity", "fresh"),
         "file_page:gone.py": ("Gone", "tombstone"),
     }
     prior = {
-        page_id: SimpleNamespace(title=title, freshness_status=status)
+        page_id: SimpleNamespace(
+            title=title,
+            freshness_status=status,
+            provider_name="template" if page_id == "flow_page:cli-close" else "openai",
+        )
         for page_id, (title, status) in stored.items()
     }
     run = SimpleNamespace(
@@ -153,6 +161,6 @@ def test_a_stored_page_this_run_removes_is_no_page_to_read() -> None:
     )
     kept = {"How `lens open` works", "Source", "Project activity"}
     assert set(_GenerationRun.kept_titles(run)) == kept
-    # A run that writes some pages only removes no module page.
+    # A run over some pages removes no page a model wrote.
     run.only_page_ids = {"repo_overview:r"}
-    assert set(_GenerationRun.kept_titles(run)) == kept | {"Old"}
+    assert set(_GenerationRun.kept_titles(run)) == kept | {"Old", "How `lens find` works"}

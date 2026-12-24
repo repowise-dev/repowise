@@ -263,21 +263,27 @@ class _GenerationRun:
     def kept_titles(self) -> list[str]:
         """Titles of the stored pages that are still there once this run is stored.
 
-        A walkthrough or module page this run no longer plans is removed after
-        it, too late for a page that names it now.
+        A walkthrough or module page a full run no longer plans is removed after
+        it, too late for a page that names it now. A run over some pages removes
+        only the walkthroughs no model wrote.
         """
+        from repowise.core.providers.llm.template import TEMPLATE_PROVIDER_NAME
+
         from ..interlinking import stored_titles
 
-        planned = {"flow_page": {plan.page_id for plan in self.flow_plans()}}
-        if self.only_page_ids is None:
-            planned["module_page"] = {
-                compute_page_id("module_page", group.key) for group in self.sel_module_groups
-            }
-        return [
-            title
-            for page_id, title in stored_titles(self.gen._prior_pages).items()
-            if page_id in planned.get(page_id.partition(":")[0], {page_id})
-        ]
+        prior = self.gen._prior_pages
+        planned = {plan.page_id for plan in self.flow_plans()}
+        planned |= {compute_page_id("module_page", g.key) for g in self.sel_module_groups}
+
+        def goes(page_id: str) -> bool:
+            kind = page_id.partition(":")[0]
+            if page_id in planned or kind not in ("flow_page", "module_page"):
+                return False
+            return self.only_page_ids is None or (
+                kind == "flow_page" and prior[page_id].provider_name == TEMPLATE_PROVIDER_NAME
+            )
+
+        return [title for page_id, title in stored_titles(prior).items() if not goes(page_id)]
 
     def _flow_page_count(self) -> int:
         """Flow pages this run will emit; none on a file-pages-only update."""

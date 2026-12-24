@@ -181,9 +181,13 @@ def _drop_dead_names(
     def named(match: re.Match[str]) -> bool:
         return plain(match[1]) in live
 
+    def file(match: re.Match[str]) -> bool:
+        name = match[1].strip()
+        return bool(_CODE_ONLY.fullmatch(name)) and _looks_like_path(name.strip("`"))
+
     def keep(match: re.Match[str]) -> str:
         # A file in the list is no page name; its path is checked as every other.
-        if named(match) or _CODE_ONLY.fullmatch(match[1].strip()) or not outside(match):
+        if named(match) or file(match) or not outside(match):
             return match[0]
         dropped["names"] += 1
         return ""
@@ -200,7 +204,7 @@ def _drop_dead_names(
     items = [
         m
         for m in _NAMED_ITEM.finditer(last)
-        if outside(m) and not _CODE_ONLY.fullmatch(m[1].strip())
+        if outside(m) and not file(m)
     ]
     if sum(map(named, items)) * 2 <= len(items):
         return content
