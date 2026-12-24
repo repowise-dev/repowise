@@ -612,12 +612,12 @@ async def collect(
 
 def _pick_changed_tests(change, known_tests: Collection[str], out: dict) -> None:
     """Each changed test is its own pick, one the index has not seen included."""
-    mine = [p for p in change.files if p in known_tests]
+    mine = dict.fromkeys(p for p in change.files if p in known_tests)
     picked = {r["source_file"] for r in out["inferred"] if r["test_file"] == r["source_file"]}
     out["inferred"] += [
         {"source_file": p, "test_file": p, "via": "changed-test"} for p in mine if p not in picked
     ]
-    out["unknown"] = [p for p in out["unknown"] if p not in set(mine)]
+    out["unknown"] = [p for p in out["unknown"] if p not in mine]
 
 
 async def _module_scoped(

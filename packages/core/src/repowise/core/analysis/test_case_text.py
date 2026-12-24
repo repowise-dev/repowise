@@ -140,7 +140,9 @@ def _python_cases(text: str, *, functions: bool) -> Iterator[int]:
             continue
         if m["case"] and functions:
             yield m.start("case")
-        in_tests = m["tests"] is not None
+        # ``unittest`` runs a class for its base, pytest one for its name.
+        line = text[m.start() : m.start() + 400].partition(":")[0]
+        in_tests = m["tests"] is not None and (functions or "(" in line)
 
 
 #: Cases looked at before the comments and strings of the whole file are blanked.
@@ -155,6 +157,7 @@ def _plainly_code(text: str, at: int) -> bool:
     line = text[text.rfind("\n", 0, at) + 1 : at]
     return (
         "//" not in line
+        and "'" not in line
         and text.rfind("/*", 0, at) <= text.rfind("*/", 0, at)
         and all(text.count(quote, 0, at) % 2 == 0 for quote in ('"', "`", "'''"))
     )

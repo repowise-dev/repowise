@@ -43,6 +43,7 @@ _HELPERS = {
     "test/notes.js": "// it('used to listen', () => {})\nmodule.exports = 1\n",
     "test/notes2.js": "/*\n it('used to listen', () => {})\n*/\nmodule.exports = 1 // done; it('was here')\n",
     "test/template.js": "module.exports = `\n  it('in a string', run)\n`\n",
+    "test/text.js": "const sample = '; it(\"example\", run)'\nmodule.exports = sample\n",
     "src/Shop.Tests/Source.cs": 'class Source {\n  string Code = @"\n  [Fact]\n";\n}\n',
     "tests/config.py": "class TestingConfig:\n    def test_x(self): pass\n",
     "tests/after.py": "class CartTests: pass\n\nclass Shop:\n    def test_drive(self): pass\n",
@@ -115,6 +116,11 @@ def test_a_bare_test_function_needs_a_config_that_collects_its_file() -> None:
     assert holds_test_case(
         "tests/utils.py", "class CartTests(TestCase):\n    def test_a(self): ...\n", unconfigured
     )
+    assert holds_test_case(
+        "tests/utils.py", "class TestCart(TestCase):\n    def test_a(self): ...\n", unconfigured
+    )
+    mixin = "class CartTests:\n    def test_client(self): ...\n"
+    assert not holds_test_case("tests/base.py", mixin, unconfigured)
     collected = read_pytest_roots([("pytest.ini", "[pytest]\npython_files = *.py\n")])
     assert holds_test_case("tests/utils.py", helper, collected)
 

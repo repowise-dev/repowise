@@ -251,8 +251,8 @@ Selection names a file as a test when its name says so (`test_a.py`, `a.spec.ts`
 (`analysis/test_case_text.py`): `test/app.js` with an `it('...')`, `tests/build.rs` with a
 `#[test]` or `CartTester.cs` with a `[Fact]` is a test, and a file with no case is a helper,
 whose importers run instead. A test found by its text runs and is treated as a helper too,
-since other tests may build on it: when no test imports it, a change reaching it still runs
-everything. This covers Python (outside a pytest config, or with a name its
+since other tests may build on it: when no test is known to use it, a change reaching it
+still runs everything. This covers Python (outside a pytest config, or with a name its
 `python_files` takes), JavaScript and TypeScript, Java and Kotlin, C# and F#, C++ and Rust.
 Go, Ruby, PHP and Perl runners go by the file name, and so does selection.
 
