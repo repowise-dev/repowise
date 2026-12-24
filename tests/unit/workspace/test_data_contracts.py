@@ -1400,3 +1400,34 @@ class TestQualifiedTableConsumers:
         contracts = DataExtractor().extract(api, "api") + DataExtractor().extract(worker, "worker")
         links = match_contracts(contracts)
         assert [(k.provider_repo, k.consumer_repo) for k in links] == [("api", "worker")]
+
+    def test_insert_or_conflict_and_ignore_clauses_extracted_while_prose_ignored(
+        self, tmp_path: Path
+    ) -> None:
+        _write(
+            tmp_path,
+            "store.py",
+            """
+def save(db, k, v):
+    db.execute("INSERT OR IGNORE INTO settings (k, v) VALUES (?, ?)", (k, v))
+
+def replace(db, k, v):
+    db.execute("INSERT OR REPLACE INTO cache (k, v) VALUES (?, ?)", (k, v))
+
+def mysql_ins(db, k, v):
+    db.execute("INSERT IGNORE INTO audit_log (k, v) VALUES (?, ?)", (k, v))
+
+def templated(db, val):
+    db.execute(f"INSERT OR IGNORE INTO queue (v) VALUES ({val})")
+
+def prose():
+    return "insert or update into the list"
+""",
+        )
+        contracts = DataExtractor().extract(tmp_path, "demo")
+        assert [(c.role, c.contract_id) for c in contracts] == [
+            ("consumer", "data::settings"),
+            ("consumer", "data::cache"),
+            ("consumer", "data::audit_log"),
+            ("consumer", "data::queue"),
+        ]
