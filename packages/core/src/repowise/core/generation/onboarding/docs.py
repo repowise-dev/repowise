@@ -24,6 +24,7 @@ from pathlib import Path
 
 from ..flow_entries import DocSection, doc_files, split_sections
 from ..languages import SUPPORTED_LANGUAGES
+from ..prose import rest_document
 
 #: A file larger than this is not a page of prose (a generated reference dump).
 _MAX_DOC_BYTES = 200_000
@@ -177,8 +178,16 @@ def doc_sections(source_map: Mapping[str, bytes]) -> list[DocSection]:
     for path in sorted(wanted - _translations(wanted)):
         if source_map[path]:
             text = source_map[path].decode("utf-8", errors="replace")
-            out.extend(split_sections(path, text.splitlines()))
+            sections = split_sections(path, text.splitlines())
+            out.extend(map(_shown, sections) if path.lower().endswith(".rst") else sections)
     return out
+
+
+def _shown(section: DocSection) -> DocSection:
+    """A ``.rst`` *section* as a page quotes it."""
+    return replace(
+        section, heading=rest_document(section.heading), text=rest_document(section.text)
+    )
 
 
 def clip(section: DocSection, max_chars: int) -> DocSection:
