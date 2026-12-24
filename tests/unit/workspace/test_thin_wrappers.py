@@ -451,6 +451,33 @@ def test_a_local_the_wrapper_makes_of_the_callers_options(
     assert _verbs(tmp_path, wrapper, call) == verbs
 
 
+_BODY = "async function apiFetch<T>(path: string, options: Opts = {}): Promise<T> {\n  %s\n}\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "left_out"),
+    [
+        ("const { method = 'GET', body, ...rest } = options;\n  return fetch(path, { method, body, ...rest });", ""),
+        ("const { method, body } = options;\n  return fetch(path, { method, body });", ""),
+        ("let method = options.method || 'GET';\n  return fetch(path, { ...options, method });", ""),
+        ("const method = options.method?.toUpperCase() ?? 'GET';\n  return fetch(path, { method });", ""),
+        ("const init: Opts = { ...options };\n  init.method = options.method ?? 'GET';\n  return fetch(path, init);", ""),
+        ("return fetch(path, Object.assign({ method: 'GET' }, options));", ""),
+        ("log({ method: options.method });\n  log('method:', path);\n  return fetch(path, withAuth(options));", ""),
+        # What a call that writes no method sends hangs on more than the options' method.
+        ("return fetch(path, { method: options.method || (options.body ? 'POST' : 'GET') });", "GET"),
+        ("let method = options.method;\n  if (x) method = 'PUT';\n  return fetch(path, { method });", "GET"),
+        ("await fetch('/token', { method: 'POST' });\n  return fetch(path, withAuth(options));", "GET"),
+    ],
+)
+def test_the_method_a_caller_writes_wins(tmp_path: Path, body: str, left_out: str) -> None:
+    calls = "apiFetch('/orders');\n" + "".join(
+        f"apiFetch<A>('/orders', {{ method: '{verb}' }});\n" for verb in ("DELETE", "POST")
+    )
+    want = [verb for verb in ("DELETE", "GET", "POST") if verb != left_out]
+    assert _verbs(tmp_path, _BODY % body, calls) == want
+
+
 _HANDS_ON = "const %s = (url, options) => fetch(`/v1${url}`, withAuth(options));\n"
 _BUILDS = "const %s = (url, data) => fetch(`/v1${url}`, build('DELETE', data));\n"
 
@@ -464,6 +491,8 @@ _BUILDS = "const %s = (url, data) => fetch(`/v1${url}`, build('DELETE', data));\
         (_HANDS_ON, "request", ", json(b)", []),
         (_HANDS_ON, "requestApi.request", ", init", ["POST"]),
         (_HANDS_ON, "apiPost", ", { cache }", ["POST"]),
+        (_HANDS_ON, "apiPost", ", { method: 'PUT' }", ["PUT"]),
+        (_BUILDS, "request", ", { method: 'PUT' }", ["PUT"]),
         (_BUILDS, "apiDelete", ", b", ["DELETE"]),
         (_BUILDS, "request", ", b", []),
     ],
@@ -513,12 +542,15 @@ def test_a_declared_function_takes_no_body_from_the_next_one(tmp_path: Path) -> 
     assert _verbs(tmp_path, text, "track('/orders')\n") == []
 
 
+@pytest.mark.parametrize("name", ["init", "init: RequestInit"])
 @pytest.mark.parametrize(
     ("options", "verbs"),
     [("{ method: 'POST', body }", ["POST"]), ("{ body } as RequestInit", ["GET"]), ("x ? { method: 'PUT' } : a", [])],
 )
-def test_a_fetch_whose_options_are_a_local(tmp_path: Path, options: str, verbs: list[str]) -> None:
-    text = f"async function save() {{\n  const init = {options};\n"
+def test_a_fetch_whose_options_are_a_local(
+    tmp_path: Path, options: str, verbs: list[str], name: str
+) -> None:
+    text = f"async function save() {{\n  const {name} = {options};\n"
     assert _verbs(tmp_path, text, "  await fetch('/orders', init);\n}\n") == verbs
 
 

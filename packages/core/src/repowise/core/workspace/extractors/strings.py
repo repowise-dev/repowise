@@ -1106,7 +1106,7 @@ _JS_LOCAL_WINDOW = 2_000
 
 @cache
 def _js_declaration_re(name: str) -> re.Pattern[str]:
-    return re.compile(rf"(?:var|let|const)\s+{re.escape(name)}\s*=(?![=>])")
+    return re.compile(rf"(?:var|let|const)\s+{re.escape(name)}\s*(?::[^=;\n]{{1,200}})?=(?![=>])")
 
 
 @cache
