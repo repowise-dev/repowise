@@ -8,8 +8,12 @@ every imported name as a submodule file and fans the edge out.
 
 from __future__ import annotations
 
-import networkx as nx
+from pathlib import Path
 
+import networkx as nx
+import pytest
+
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.models import Import, NamedBinding
 from repowise.core.ingestion.resolvers.context import ResolverContext
 from repowise.core.ingestion.resolvers.python import resolve_python_import_all
@@ -222,3 +226,38 @@ def test_package_init_importing_its_own_submodule_fans_out() -> None:
     assert targets == ("app/pkg/views.py",)
     imp = _imp("pkg", ["some_function"])
     assert resolve_python_import_all(imp, "app/pkg/__init__.py", _ctx(paths)) == ()
+
+
+@pytest.mark.parametrize(
+    ("statement", "module_path", "target"),
+    [
+        ("from . operators import run", ".operators", "pkg/operators.py"),
+        ("from .  operators import run", ".operators", "pkg/operators.py"),
+        ("from . \\\n    operators import run", ".operators", "pkg/operators.py"),
+        ("from . import operators", ".operators", "pkg/operators.py"),
+        ("from . . import tools", "..tools", "tools.py"),
+        ("from pkg . operators import run", "pkg.operators", "pkg/operators.py"),
+        ("import pkg . operators as ops", "pkg.operators", "pkg/operators.py"),
+    ],
+)
+def test_whitespace_around_the_dots_of_a_module_is_ignored(
+    tmp_path: Path, statement: str, module_path: str, target: str
+) -> None:
+    files = {
+        "tools.py": "",
+        "pkg/__init__.py": "",
+        "pkg/operators.py": "def run():\n    return 1\n",
+        "pkg/app.py": f"{statement}\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    builder, parser = GraphBuilder(tmp_path), ASTParser()
+    parsed = {}
+    for info in FileTraverser(tmp_path).traverse():
+        parsed[info.path] = parser.parse_file(info, Path(info.abs_path).read_bytes())
+        builder.add_file(parsed[info.path])
+
+    assert [i.module_path for i in parsed["pkg/app.py"].imports] == [module_path]
+    edges = builder.build().out_edges("pkg/app.py", data=True)
+    assert [b for _, b, d in edges if d.get("edge_type") == "imports"] == [target]

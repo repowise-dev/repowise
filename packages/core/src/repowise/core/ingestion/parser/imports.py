@@ -6,6 +6,8 @@ What each statement yields is the language's ``LanguageConfig.import_extractor``
 
 from __future__ import annotations
 
+import re
+
 from tree_sitter import Node
 
 from ..extractors import node_text
@@ -94,6 +96,10 @@ def _extract_imports(
         module_text = node_text(module_nodes[0], src).strip().strip("\"'` ")
         if language == "tcl" and module_nodes[0].type == "braced_word":
             module_text = unwrap_word(module_text)
+        if language == "python":
+            # ``from . a import b`` is ``from .a import b``, and a backslash may
+            # break the line between the two.
+            module_text = re.sub(r"[\s\\]+", "", module_text)
         if not module_text:
             continue
 
