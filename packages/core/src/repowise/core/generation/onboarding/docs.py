@@ -132,6 +132,11 @@ _AFTER_INTRO = re.compile(
     r"|change ?log|requirements|prerequisites)\b",
     re.IGNORECASE,
 )
+#: Sections before the introduction that say nothing of the project.
+_ASIDE = re.compile(
+    r"\W*(?:(?:table of )?contents|sponsors?|backers|supporters|news|announcements?)\b",
+    re.IGNORECASE,
+)
 _HTML = r"a|b|br|center|div|em|h[1-6]|hr|i|img|p|picture|source|span|strong|sub|sup|table|tbody|td|tr"
 _TAG = re.compile(rf"</?(?:{_HTML})\b[^<>]*>", re.IGNORECASE)
 _TARGET = r"(?:\([^()]*\)|\[[^\[\]]*\])"
@@ -142,8 +147,10 @@ _MARKUP = re.compile(rf"\[{_IMAGE}\]{_TARGET}|{_IMAGE}|{_TAG.pattern}", re.IGNOR
 _HTML_MENU = re.compile(
     r"^[ \t]*<(a|h[1-6])\b[^<>]*>(.*?)</\1>", re.DOTALL | re.IGNORECASE | re.MULTILINE
 )
-_PLAIN_WORD = re.compile(r"(?<![\w:/.])[A-Za-z][a-z'-]+(?![\w:/])")
+#: A word, or two letters of a script that may put no space between words.
+_PLAIN_WORD = re.compile(r"(?<![\w:/.])[A-Za-z][a-z'-]+(?![\w:/])|[^\W\d_A-Za-z]{2}")
 _NOT_PROSE = re.compile(r"[>|]|[-*+] |\d+[.)] |\.\. |\[[^\]]+\]:")
+_SENTENCE_END = re.compile(r"[.!?](?=\s)|。")
 _LIST = re.compile(r"[-*+] |\d+[.)] ")
 _MENU = re.compile(r" [|·•] ")
 #: What a first paragraph has at least, and one that follows it.
@@ -168,20 +175,33 @@ def introduction(docs: Mapping[str, bytes]) -> DocSection | None:
     if lines and lines[0].strip() == "---" and "---" in lines[1:]:
         matter = lines.index("---", 1) + 1
         lines[:matter] = [""] * matter
-    text = _without_comments("\n".join(lines))
+    text = _without("\n".join(lines), "<!--", "-->")
+    text = _without(text, "<details", "</details>")
+    # A tag over several lines goes on its last one, for the line by line reading below.
+    text = _TAG.sub(lambda m: _blank(m) + m[0].replace("\n", " "), text)
+    rst = path.lower().endswith(".rst")
     said: list[str] = []
     start = end = 0
     headings = 0
-    for first, block in _paragraphs(text.splitlines()):
-        if heading := _heading_of(block):
-            # The document's title is the project's name, whatever word it is.
-            named = not headings and not block[0].startswith("##")
+    aside = False
+    for first, block in _paragraphs(text.splitlines(), rst=rst):
+        if heading := _heading_of(block, rst=rst):
+            # The document's title is the project's name, whatever word it starts with.
+            named = (
+                not headings
+                and not block[0].startswith("##")
+                and not _AFTER_INTRO.fullmatch(heading)
+            )
+            aside = _ASIDE.match(heading) is not None
             headings += 1
             if said or headings > _INTRO_BY_HEADING or (not named and _AFTER_INTRO.match(heading)):
                 break
             continue
         if not said and first > _INTRO_BY_LINE:
             break
+        # In reStructuredText an indented block belongs to the directive above it.
+        if aside or (rst and not said and block[0][:1].isspace()):
+            continue
         kept = _plain(block)
         if not kept:
             continue
@@ -191,8 +211,14 @@ def introduction(docs: Mapping[str, bytes]) -> DocSection | None:
             if said:
                 break
             continue
-        if said and sum(map(len, said)) + len(plain) > _INTRO_CHARS:
-            break
+        if sum(map(len, said)) + len(plain) > _INTRO_CHARS:
+            if said:
+                break
+            ends = [m.end() for m in _SENTENCE_END.finditer(plain, 0, _INTRO_CHARS)]
+            if not ends:
+                return None
+            plain = plain[: ends[-1]]
+            kept = kept[: plain.count("\n") + 1]
         start, end = start or first + kept[0][0], first + kept[-1][0]
         said.append(plain)
     if not said:
@@ -200,13 +226,13 @@ def introduction(docs: Mapping[str, bytes]) -> DocSection | None:
     return DocSection(path, "", start, end, unwrap_markdown_links("\n\n".join(said)), ())
 
 
-def _without_comments(text: str) -> str:
-    """*text* less its HTML comments, line numbers kept; one that never closes takes the rest."""
-    first, *parts = text.split("<!--")
+def _without(text: str, opens: str, closes: str) -> str:
+    """*text* less what stands between two marks, line numbers kept; one never closed takes the rest."""
+    first, *parts = text.split(opens)
     kept = [first]
     for part in parts:
-        comment, _, after = part.partition("-->")
-        kept.append("\n" * comment.count("\n") + after)
+        inside, _, after = part.partition(closes)
+        kept.append("\n" * inside.count("\n") + after)
     return "".join(kept)
 
 
@@ -236,7 +262,7 @@ def _plain(block: list[str]) -> list[tuple[int, str]]:
     return [(place, line) for place, line in lines if re.search(r"\w", line)]
 
 
-def _paragraphs(lines: list[str]) -> Iterator[tuple[int, list[str]]]:
+def _paragraphs(lines: list[str], *, rst: bool) -> Iterator[tuple[int, list[str]]]:
     """``(first line, lines)`` of each block between blank lines; a fence or heading is its own."""
     block: list[str] = []
     fenced = False
@@ -250,15 +276,18 @@ def _paragraphs(lines: list[str]) -> Iterator[tuple[int, list[str]]]:
             block.append(line)
         if fence:
             fenced = not fenced
-        if block and not fenced and (fence or _heading_of(block)):
+        if block and not fenced and (fence or _heading_of(block, rst=rst)):
             yield number - len(block) + 1, block
             block = []
 
 
-def _heading_of(block: list[str]) -> str:
+def _heading_of(block: list[str], *, rst: bool) -> str:
     if block[0].startswith("#"):
         return block[0].lstrip("# ")
-    return block[0].strip() if len(block) == 2 and _RST_UNDERLINE.fullmatch(block[1].rstrip()) else ""
+    if len(block) != 2 or not _RST_UNDERLINE.fullmatch(block[1].rstrip()):
+        return ""
+    # In Markdown a line of `***` is a rule.
+    return block[0].strip() if rst or block[1][0] in "=-" else ""
 
 
 def clip(section: DocSection, max_chars: int) -> DocSection:

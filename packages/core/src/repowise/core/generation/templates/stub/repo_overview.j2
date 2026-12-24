@@ -12,15 +12,12 @@
 
 **Files:** {{ ctx.total_files }} | **Lines:** about {{ '{:,}'.format(ctx.total_loc) }} across all files, estimated from size{% if ctx.is_monorepo %} | **Monorepo:** {{ ctx.packages | length }} packages{% endif %}{% if ctx.circular_dependency_count > 0 %} | **Static import cycles:** {{ ctx.circular_dependency_count }}{% endif %}
 
-{% if introduction is defined and introduction %}
-## What it is
-
-From the README (`{{ introduction.cite }}`):
-
-> {{ introduction.text | replace("\n", "\n> ") }}
-
-{% endif %}
 ## Project Summary
+{% if introduction is defined and introduction %}
+> {{ introduction.text | replace("\n", "\n> ") }}
+>
+> From the README, `{{ introduction.cite }}`
+{% endif %}
 
 {# Sort by share, do not take the first key: language_distribution is an
    unordered dict, and taking item 0 called a 59%-Python repo a "dockerfile

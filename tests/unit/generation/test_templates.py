@@ -19,6 +19,7 @@ from repowise.core.generation.context_assembler import (
     SymbolSpotlightContext,
     _TopFile,
 )
+from repowise.core.generation.page_generator.helpers import _extract_summary
 from repowise.core.generation.page_generator.structural import register_filters
 from repowise.core.generation.structural_labels import resolve_structural_labels
 from repowise.core.ingestion.models import PackageInfo
@@ -297,11 +298,13 @@ def test_stub_overview_quotes_the_readme_and_claims_no_complexity(jinja_env, rep
     git = {"hotspot_count": 2, "stable_count": 3, "top_churn_files": [], "oldest_file": ""}
     said = DocSection("README.md", "", 3, 5, "It views images.\n\n## Fast", ())
     page = template.render(ctx=ctx, repo_git_summary=git, introduction=said)
-    assert "From the README (`README.md:3-5`):\n\n> It views images.\n> \n> ## Fast\n" in page
-    assert page.index("## What it is") < page.index("## Project Summary")
+    quoted = "> It views images.\n> \n> ## Fast\n>\n> From the README, `README.md:3-5`\n"
+    assert f"## Project Summary\n\n{quoted}" in page
+    # The list of pages and search show this repository's own sentence, not the quote's source.
+    assert _extract_summary(page, skip_metadata=True).startswith("`")
     assert "- **core**: 4 files\n" in page
     assert "cohesion" not in page and "complexity" not in page
-    assert "## What it is" not in template.render(ctx=ctx, repo_git_summary=git)
+    assert "From the README" not in template.render(ctx=ctx, repo_git_summary=git)
 
 
 def test_repo_overview_has_heading(jinja_env, repo_overview_ctx):

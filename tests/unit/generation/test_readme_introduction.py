@@ -31,6 +31,18 @@ _GENERIC = "Lens gives you a `Vec<T>` of images, documented at <https://lens.dev
         (f"Home page · User guide · Community chat · Release notes\n\n{_SAYS}\n", _SAYS, (3, 3)),
         (f"# Lens\n\n## Developer tooling\n\n{_SAYS}\n", _SAYS, (5, 5)),
         (f"# Lens\n\nEnglish | [Deutsch](README.de.md)\n\n## Intro\n{_SAYS}\n", _SAYS, (6, 6)),
+        (f"<p>\n<img\n  src='a.png'\n  alt='The Lens window that shows an image'>\n</p>\n\n{_SAYS}\n", _SAYS, (7, 7)),
+        (
+            f"<details>\n<summary>Contents of this very long document</summary>\n\n{_GENERIC}\n"
+            f"</details>\n\n{_SAYS}\n",
+            _SAYS,
+            (7, 7),
+        ),
+        (f"# Lens\n\n## Sponsors\n\n{_GENERIC}\n\n## About\n\n{_SAYS}\n", _SAYS, (9, 9)),
+        (f"# Lens\n\n{_SAYS}\n***\n", _SAYS, (3, 3)),
+        ("# Lens\n\nLens 是一个用于浏览本地图片的工具。\n", "Lens 是一个用于浏览本地图片的工具。", (3, 3)),
+        # A paragraph past the limit ends with its last whole sentence.
+        (f"{_SAYS}\n" * 30, "\n".join([_SAYS] * 13), (1, 13)),
         (f"# Build tools\n\n{_SAYS}\n\n```sh\nlens a.png\n```\n\nMore.\n", _SAYS, (3, 3)),
     ],
 )
@@ -51,10 +63,18 @@ def test_the_introduction_is_the_first_prose(readme: str, text: str, span: tuple
         "# Lens\n" + "\n" * 60 + _SAYS + "\n",
         "# Lens\n\n- opens images from the terminal, a folder or the network\n",
         "# Lens\n\n```\n" + _SAYS + "\n```\n",
+        "Installation\n============\n\nRun the installer and wait until it has finished.\n",
+        "# Lens\n\n" + "word " * 2000,
     ],
 )
 def test_a_readme_that_does_not_introduce_gives_nothing(readme: str) -> None:
     assert introduction({"README.md": readme.encode()}) is None
+
+
+def test_the_body_of_a_directive_is_no_introduction() -> None:
+    readme = f"Lens\n====\n\n.. code-block:: sh\n\n   {_GENERIC}\n\n{_SAYS}\n"
+    found = introduction({"README.rst": readme.encode()})
+    assert found is not None and found.text == _SAYS
 
 
 def test_no_readme_gives_nothing() -> None:
