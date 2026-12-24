@@ -43,7 +43,7 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -59,6 +59,7 @@ from ..strings import (
     FALLBACK_OP_RE,
     JS_SYNTAX,
     Arg,
+    base_with_path,
     call_arguments,
     fallback_operands,
     js_bound_names,
@@ -69,9 +70,9 @@ from ..strings import (
     split_top_level,
 )
 from .client_calls import TS_CAST_RE, is_rooted_url, method_from_argument
-from .dialect import build_consumer_contract
+from .dialect import build_consumer_contract, method_from_callee
 from .express import _exported_locals
-from .paths import LOCALHOST_HOSTS, absolute_host, extract_path_from_url
+from .paths import LOCALHOST_HOSTS, absolute_host, candidate_http_path, extract_path_from_url
 from .wrappers import GENERIC_ARGS
 
 if TYPE_CHECKING:
@@ -101,6 +102,11 @@ _WORD_RE = re.compile(r"[A-Za-z_$][\w$]*")
 _METHOD_HOLE_RE = re.compile(
     r"\$\{(?P<param>[A-Za-z_$][\w$]*)(?:\.(?P<key>[A-Za-z_$][\w$]*))?(?:(?P<whole>\?)|\|\|(?P<default>[A-Z]+))?\}"
 )
+# `(options.method ?? "GET").toUpperCase()`: the caller's method, or the wrapper's own.
+_METHOD_CHOICE_RE = re.compile(
+    r"\(?\s*(?P<param>[A-Za-z_$][\w$]*)\s*\??\.\s*(?P<key>[A-Za-z_$][\w$]*)\s*(?:\?\?|\|\|)\s*"
+    r"""(['"])(?P<default>[A-Za-z]+)\3\s*\)?(?:\s*\.\s*toUpperCase\s*\(\s*\))?"""
+)
 _TRAILING_COMMENT_RE = re.compile(r"(?://[^\n]*|/\*(?:(?!\*/).)*\*/)\s*$", re.DOTALL)
 # An argument that passes nothing.
 _NOT_PASSED = ("", "undefined", "null")
@@ -125,7 +131,7 @@ _FUNCTION_RE = re.compile(
 # `const name = (` / `const name = async (` / `const name = function (`, or one bare parameter.
 _ARROW_RE = re.compile(
     r"\b(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*"
-    r"(?:async\s+)?(?:function\b\s*\*?\s*[\w$]*\s*)?(?:(?P<paren>\()|(?P<bare>[A-Za-z_$][\w$]*)\s*=>)"
+    r"(?:async\s+)?(?:function\b\s*\*?\s*[\w$]*\s*)?(?:" + GENERIC_ARGS + r"(?P<paren>\()|(?P<bare>[A-Za-z_$][\w$]*)\s*=>)"
 )
 _OBJECT_RE = re.compile(
     r"\b(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*\{"
@@ -134,14 +140,24 @@ _OBJECT_RE = re.compile(
 # `key: function (`, `key(`, `async key(`.
 _MEMBER_RE = re.compile(
     r"\s*(?:async\s+)?(?P<key>[A-Za-z_$][\w$]*)\s*(?:"
-    r":\s*(?:async\s+)?(?:function\b\s*\*?\s*[\w$]*\s*)?(?:(?P<paren>\()|(?P<bare>[A-Za-z_$][\w$]*)\s*=>)"
+    r":\s*(?:async\s+)?(?:function\b\s*\*?\s*[\w$]*\s*)?(?:" + GENERIC_ARGS + r"(?P<paren>\()|(?P<bare>[A-Za-z_$][\w$]*)\s*=>)"
     r"|" + GENERIC_ARGS + r"(?P<method>\())"
 )
-_BODY_RE = re.compile(r"\s*(?::[^{};=`]*?)?\s*(?:=>\s*)?(?P<open>\{)?")
+# A return type goes on past its line only after a mark that leaves it open, or before one that
+# continues it: an overload with no `;` has no body, and the next function's is not its own.
+_BODY_RE = re.compile(
+    r"\s*(?::(?:[<(\[,|&:]\s*|[^{};=`\n]|\n\s*(?=[>)\],|&?:{=])|\{[^{}]*\}(?=\s*(?:[>\[|&{]|=>))){0,2000})?"
+    r"(?:=>\s*)?(?P<open>\{)?"
+)
 
 
-#: ``(method, url, lead)`` of a request.
-_Request = tuple[str, str, "str | None"]
+# A method the wrapper's request does not show: the one a call writes in its argument ``a`` or
+# ``b`` (``?a,b``), else the verb of the wrapper's name (``?a||POST``), else the one a call that
+# passes none makes (``?a??GET``), where the options it passes can be read.
+_ASSUMED_RE = re.compile(r"\?(?P<params>[\w$,]*)(?:(?P<how>\|\||\?\?)(?P<verb>[A-Z]+))?")
+
+#: ``(method, url, lead)`` of a request, the method None when it is there and unread.
+_Request = tuple["str | None", str, "str | None"]
 #: The source text a local name holds, ``None`` for one it does not know.
 Local = Callable[[str], "str | None"]
 
@@ -152,7 +168,8 @@ class Wrapper:
 
     ``method`` is a verb, ``${param}`` or ``${param.key}`` when a caller passes
     it (``${param.key||POST}`` when the wrapper has one of its own), or ``""``
-    for the GET a request with no method makes.
+    for the GET a request with no method makes. One the request does not show is
+    :data:`_ASSUMED_RE`.
     """
 
     params: tuple[str, ...]
@@ -220,10 +237,17 @@ def _close(code: str, opening: int) -> int:
     return -1
 
 
+# What may end an expression: punctuation, or a line that starts a statement.
+_EXPRESSION_MARK_RE = re.compile(
+    r"[()\[\]{},;]|\n[ \t]*(?:(?:function|async\s+function|return|if|for|while|switch|throw)\b(?!\s*:)"
+    r"|(?:const|let|var|class|try|export|import)\b(?!\s*[:(]))"
+)
+
+
 def _expression_end(code: str, start: int) -> int:
-    """The end of an arrow's expression body: the first `,` `;` or closer at depth 0."""
+    """The end of an arrow's expression body: the first `,` `;`, closer or new statement at depth 0."""
     depth = 0
-    for m in _PUNCT_RE.finditer(code, start):
+    for m in _EXPRESSION_MARK_RE.finditer(code, start):
         ch = m.group()
         if ch in "([{":
             depth += 1
@@ -331,6 +355,8 @@ def _verb(value: str, scope: tuple[str, ...], strings: FileStrings) -> str | Non
     """The method *value* names: a verb, a hole of *scope*, ``""`` for none, ``None`` unread."""
     if value in _NOT_PASSED:
         return ""
+    if (choice := _METHOD_CHOICE_RE.fullmatch(value)) and choice.group("param") in scope:
+        return f"${{{choice.group('param')}.{choice.group('key')}||{choice.group('default').upper()}}}"
     if _MEMBER_NAME_RE.fullmatch(value) and value.split(".")[0].strip() in scope:
         return "${" + re.sub(r"\s+", "", value) + "}"
     verb = method_from_argument(value) or method_from_argument(f"'{strings.text(value)}'")
@@ -363,7 +389,11 @@ def _method(
     if options in scope:
         return f"${{{options}.{key}?}}"  # a config object the caller passes
     if not options.startswith("{"):
-        return None
+        # `cond ? { next } : { cache }`: what both name, or neither
+        objects = _written_out(options) or []
+        each = {_method(o, scope, strings, local, key, hops - 1) for o in objects}
+        each |= {""} if len(objects) == 1 else set()
+        return each.pop() if len(each) == 1 else None
     found: str | None = ""
     for entry in split_top_level(options[1:-1], ","):
         entry = COMMENTS_RE.sub("", entry, count=1).strip()
@@ -375,7 +405,8 @@ def _method(
                 found = None  # Ceiling: any other spread (shared defaults) is taken to name none.
         elif (named := _ENTRY_RE.fullmatch(entry)) is not None and named.group("key") == key:
             value = TS_CAST_RE.sub("", named.group("value") or key).strip()
-            found = _verb(value, scope, strings)
+            held = local(value) if _WORD_RE.fullmatch(value) and value not in scope else None
+            found = _verb(held or value, scope, strings)
     return found
 
 
@@ -512,8 +543,8 @@ def substitute(
     *lead* is the text the caller's path argument gave. A parameter of *scope*
     (the function holding the call) stays a hole, so a wrapper built on
     another reads as one. *local* gives the value of a local name. ``None`` when
-    the argument the path starts with, or the one the method comes from, is not
-    readable.
+    the argument the path starts with is not readable; the method alone is ``None``
+    when the argument it comes from is not.
     """
     def arg_text(param: str, key: str | None) -> str | None:
         index = wrapper.params.index(param)
@@ -538,14 +569,15 @@ def substitute(
     if first is None or lead is None:
         return None
     url = wrapper.template[: first.start()] + lead + _HOLE_RE.sub(fill, wrapper.template[first.end() :])
-    method = _passed_method(wrapper, args, scope, strings, local)
-    return (method, url, lead) if method is not None else None
+    return _passed_method(wrapper, args, scope, strings, local), url, lead
 
 
 def _passed_method(
     wrapper: Wrapper, args: list[str], scope: tuple[str, ...], strings: FileStrings, local: Local
 ) -> str | None:
     """The method *wrapper* requests with when called with *args*, ``None`` when unread."""
+    if (assumed := _ASSUMED_RE.fullmatch(wrapper.method)) is not None:
+        return _assumed_for(assumed, wrapper, args, scope, strings, local)
     hole = _METHOD_HOLE_RE.fullmatch(wrapper.method)
     if hole is None or hole.group("param") not in wrapper.params:
         return wrapper.method
@@ -554,6 +586,53 @@ def _passed_method(
     key = hole.group("key")
     passed = _method(arg, scope, strings, local, key) if key else _verb(arg, scope, strings)
     return _overridden(hole.group("default") or "", passed)
+
+
+def _is_whole_hole(method: str) -> bool:
+    """Whether *method* is what a parameter passed on whole may hold, or not."""
+    hole = _METHOD_HOLE_RE.fullmatch(method)
+    return hole is not None and hole.group("whole") is not None
+
+
+def _all_read(passed: list[str], read: list[str | None]) -> bool:
+    """Whether the options *passed* show all the methods they hold, as *read* from them."""
+    if None in read:
+        return False
+    # `{ init: { method: 'POST' } }` may still reach the request
+    return not any(not m and METHOD_ENTRY_RE.search(a) for a, m in zip(passed, read, strict=True))
+
+
+def _own_method(holes: list[str], how: str, verb: str) -> str | None:
+    """The method of a call that hands on options naming *holes*.
+
+    The enclosing function's own options are for its callers to say: any of several.
+    """
+    own = [_METHOD_HOLE_RE.fullmatch(m) for m in holes]
+    if all(m is not None and m.group("whole") for m in own):
+        return f"?{','.join(m.group('param') for m in own if m)}{how}{verb}"
+    return holes[0] if len(holes) == 1 else None
+
+
+def _assumed_for(
+    assumed: re.Match[str],
+    wrapper: Wrapper,
+    args: list[str],
+    scope: tuple[str, ...],
+    strings: FileStrings,
+    local: Local,
+) -> str | None:
+    """The method a call passing *args* makes through a *wrapper* whose method is *assumed*."""
+    names, verb = assumed.group("params").split(","), assumed.group("verb") or ""
+    passed = [arg for param, arg in zip(wrapper.params, args, strict=False) if param in names]
+    read = [_method(arg, scope, strings, local) for arg in passed]
+    # Options are merged in order, so the last to name a method says it.
+    if said := next((m for m in reversed(read) if m and not _is_whole_hole(m)), None):
+        return said
+    settled = _all_read(passed, read)
+    named = assumed.group("how") == "||"
+    if (settled or named) and (holes := [m for m in read if m and verb]):
+        return _own_method(holes, assumed.group("how"), verb)
+    return verb or None if settled or named else None
 
 
 def _hole_name(hole: re.Match[str]) -> str:
@@ -582,6 +661,8 @@ class _File:
     wrappers: dict[str, Wrapper]
     #: Each function body's calls, read once across the layering rounds.
     body_calls: dict[int, list[tuple[int, str, list[str]]]] = field(default_factory=dict)
+    #: Where a function requests the path its own caller passed: no call of a route.
+    passed_on: set[int] = field(default_factory=set)
 
 
 _CALL_RE = re.compile(
@@ -611,14 +692,34 @@ def _requests(file: _File, fn: _Function) -> list[_Request]:
         file.body_calls[fn.body_start] = _calls(file, fn.body_start, fn.body_end)
     local = _locals(file, fn)
     out: list[_Request] = []
-    for _offset, callee, args in file.body_calls[fn.body_start]:
+    for offset, callee, args in file.body_calls[fn.body_start]:
         if callee in file.wrappers and callee != _qualified(fn):
             request = _layered_request(file, fn, callee, args, local)
         else:
             request = _sink_request(file, fn, callee, args, local)
         if request is not None:
             out.append(request)
+            if _is_callers_path(request):
+                file.passed_on.add(offset)
     return out
+
+
+def _is_callers_path(request: _Request) -> bool:
+    """Whether *request*'s path is its caller's (``/api/v1${path}``, ``${resource}/${id}``).
+
+    With a segment of its own beside the one passed it is a route:
+    ``${base}/users``, ``/api/users/${id}``.
+    """
+    _method, url, lead = request
+    if lead is None:
+        return False
+    before, hole, after = url.partition("${" + lead + "}")
+    if not hole:
+        return False
+    own = _BASE_ONLY_RE.sub("", before, count=1)
+    if _HOLE_RE.sub("", after.partition("?")[0]).partition("/")[2]:
+        return bool(own) and not own.endswith("/")
+    return not own.endswith("/") or candidate_http_path(own) == "/"
 
 
 def _layered_request(
@@ -633,23 +734,17 @@ def _sink_request(
     file: _File, fn: _Function, callee: str, args: list[str], local: dict[str, str]
 ) -> _Request | None:
     """The request a ``fetch`` or client-verb call makes, else ``None``."""
-    method = _sink_method(file, fn, callee, args, local) if args else None
-    url = _value(args[0], fn.params, file.strings) if method is not None else None
-    if method is None or url is None:
-        return None
-    return method, url, _written_lead(args[0], fn.params)
-
-
-def _sink_method(
-    file: _File, fn: _Function, callee: str, args: list[str], local: dict[str, str]
-) -> str | None:
-    """The method of a ``fetch`` or client-verb call, ``None`` when *callee* is neither."""
-    if callee == "fetch":
-        return _method(args[1] if len(args) > 1 else "", fn.params, file.strings, local.get)
     receiver, _, verb = callee.rpartition(".")
-    if receiver in file.clients and verb in _VERBS:
-        return "DELETE" if verb == "del" else verb.upper()
-    return None
+    if not args or not (callee == "fetch" or (receiver in file.clients and verb in _VERBS)):
+        return None
+    url = _value(args[0], fn.params, file.strings)
+    if url is None:
+        return None
+    if callee == "fetch":
+        method = _method(args[1] if len(args) > 1 else "", fn.params, file.strings, local.get)
+    else:
+        method = "DELETE" if verb == "del" else verb.upper()
+    return method, url, _written_lead(args[0], fn.params)
 
 
 def _written_lead(arg: str, params: tuple[str, ...]) -> str | None:
@@ -664,6 +759,9 @@ _REST_RE = re.compile(
     r"\s*(?::[^=;\n]{1,200})?=\s*(?P<source>[A-Za-z_$][\w$]*)"
 )
 _LOCAL_OBJECT_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]{1,200})?=\s*\{")
+_LOCAL_CHOICE_RE = re.compile(
+    r"\bconst\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]{1,200})?=\s*(?=\(?\s*[A-Za-z_$][\w$]*\s*\??\.)"
+)
 # `init = `, `init.method = `, `init["method"] = ` and `Object.assign(init, `.
 _CHANGED_RE = re.compile(
     r"(?<![\w$.])(?:([A-Za-z_$][\w$]*)\s*(?:\.\s*method\s*|\[[^\[\]\n]{0,200}\]\s*)?=(?![=>])"
@@ -672,8 +770,9 @@ _CHANGED_RE = re.compile(
 
 
 def _locals(file: _File, fn: _Function) -> dict[str, str]:
-    """``{name: object literal}`` for each `const name = {...}` in *fn*'s body, and what a
-    destructuring leaves over (``const { auth, ...rest } = options``) as the name it is taken from.
+    """``{name: object literal}`` for each `const name = {...}` in *fn*'s body, a method chosen
+    there (``const method = options.method ?? 'GET'``) as written, and what a destructuring
+    leaves over (``const { auth, ...rest } = options``) as the name it is taken from.
     One that is set again, or may be given a method, holds no object to read."""
     out: dict[str, str] = {}
     declared: set[int] = set()
@@ -683,6 +782,11 @@ def _locals(file: _File, fn: _Function) -> dict[str, str]:
         close = match_paren(file.content, brace, closer="}")
         if close > 0:
             out[m.group(1)] = file.content[brace : close + 1]
+    for m in _LOCAL_CHOICE_RE.finditer(file.code, fn.body_start, fn.body_end):
+        value = file.content[m.end() : _expression_end(file.code, m.end())].strip()
+        if _METHOD_CHOICE_RE.fullmatch(value):
+            declared.add(m.start(1))
+            out[m.group(1)] = value
     for m in _REST_RE.finditer(file.code, fn.body_start, fn.body_end):
         declared.add(m.start("rest"))
         names = (_WORD_RE.match(entry.strip()) for entry in split_top_level(m.group("taken"), ","))
@@ -714,7 +818,7 @@ def _qualified(fn: _Function) -> str:
     return f"{fn.owner}.{fn.name}" if fn.owner else fn.name
 
 
-def _derive_wrappers(file: _File) -> None:
+def _derive_wrappers(ctx: ScanContext, file: _File) -> None:
     """Add each function whose one request starts its path with a parameter, layer by layer."""
     for _ in range(3):  # a layer per round: fetch, then `request`, then `ApiService.post`
         added = False
@@ -723,12 +827,130 @@ def _derive_wrappers(file: _File) -> None:
             if name in file.wrappers:
                 continue
             found = {(m, url, lead) for m, url, lead in _requests(file, fn) if lead is not None}
-            if len(found) == 1:
-                method, url, lead = found.pop()
+            method, url, lead = found.pop() if len(found) == 1 else (None, "", None)
+            if lead is not None:
+                method = _assumed_method(file, fn) if method is None else method
+                named = method_from_callee(fn.name, default="")
+                if named and method.startswith("?"):  # `apiGet = (url, o) => request(url, o)`
+                    method = method.replace("??GET", f"||{named}")
                 file.wrappers[name] = Wrapper(fn.params, method, url, lead)
                 added = True
         if not added:
             return
+
+
+_OPTIONS_NAME_RE = re.compile(r"(?:[\w$]*(?:options|init|config)|opts|params|o)$", re.IGNORECASE)
+METHOD_ENTRY_RE = re.compile(
+    r"""\bmethod['"]?\s*:\s*['"`](?:get|post|put|patch|delete|head)\b""", re.IGNORECASE
+)
+# `{ method: x }`, `{ method }`, `init.method = x`, `init['method'] = x`.
+_METHOD_SET_RE = re.compile(
+    r"""(?<![\w$.])(['"]?)method\1\s*:|[{,]\s*(?P<short>method)\s*(?=[,}])"""
+    r"""|(?P<into>[\w$]+)\s*(?:\.\s*method|\[\s*(['"])method\4\s*\])\s*=(?!=)"""
+)
+# `const method = options.method ?? 'GET'`, `const { method = 'GET', body } = options`.
+_LOCAL_METHOD_RE = re.compile(
+    r"\b(?:const|let|var)\s+(?:method\s*(?::[^=;\n]{1,200})?=(?P<value>[^;\n]+)"
+    r"|\{(?:[^{}]*,)?\s*method\s*(?:=(?P<default>[^,{}]+))?(?:,[^{}]*)?\}\s*(?::[^=;\n]{1,200})?=\s*(?P<source>[\w$]+))"
+)
+_SET_AGAIN_RE = re.compile(r"(?<![\w$.])method\s*=(?![=>])")
+_VERB_LITERAL_RE = re.compile(r"""(['"`])(get|post|put|patch|delete|head)\1""", re.IGNORECASE)
+_METHOD_NOISE_RE = re.compile(r"\.\s*to(?:Upper|Lower)Case\s*\(\s*\)|\|\||\?\?|[()\s!]")
+
+
+def _named_method(text: str, body: str, into: str = "") -> tuple[str, set[str]] | None:
+    """``(source, verbs)`` of the method expression *text*: the name it takes a ``.method`` of,
+    ``""`` for none, and the verbs written beside it. ``None`` for any other expression, a
+    condition included. *into* is the object it is set on, whose own method is no source."""
+    verbs = {m.group(2).upper() for m in _VERB_LITERAL_RE.finditer(text)}
+    rest = _VERB_LITERAL_RE.sub("", TS_CAST_RE.sub("", text)).replace("?.", ".")
+    rest = _METHOD_NOISE_RE.sub("", rest).rstrip(",;")
+    if rest == "method":
+        found = list(_LOCAL_METHOD_RE.finditer(body))
+        local = found[0] if len(found) == 1 else None
+        if local is None or _SET_AGAIN_RE.search(body.replace(local.group(), "")):
+            return None
+        if local.group("source"):
+            text, rest = local.group("default") or "", f"{local.group('source')}.method"
+            verbs |= {m.group(2).upper() for m in _VERB_LITERAL_RE.finditer(text)}
+        else:
+            deeper = _named_method(local.group("value"), body.replace(local.group(), ""))
+            return (deeper[0], deeper[1] | verbs) if deeper is not None else None
+    source, _, key = rest.partition(".")
+    if rest and (key != "method" or not _WORD_RE.fullmatch(source)):
+        return None
+    return ("" if source == into else source), verbs
+
+
+def _is_outright(code: str, fn: _Function, at: int) -> bool:
+    """Whether the statement at *at* runs whenever *fn* does: in no block, after no ``if (..)``."""
+    before = code[fn.body_start : at]
+    return before.count("{") == before.count("}") and not re.split(r"[;{}\n]", before)[-1].strip()
+
+
+def _methods_set(file: _File, fn: _Function) -> Iterator[tuple[re.Match[str], str]]:
+    """Each place the body of *fn* gives a ``method``, with the value it gives."""
+    for m in _METHOD_SET_RE.finditer(file.content, fn.body_start, fn.body_end):
+        if not m.group(1) and m.group(4) is None and "method" not in file.code[m.start() : m.end()]:
+            continue  # the text of a log line
+        if m.group("short"):
+            yield m, "method"
+            continue
+        value = file.content[m.end() : _expression_end(file.code, m.end())].strip()
+        value = value.split("\n")[0] if m.group("into") else value
+        if value != "string":  # a type
+            yield m, value
+
+
+_URL_TEXT_RE = re.compile(r"\$\{[^{}]*\}|URLSearchParams\([^()]*\)")
+
+
+def _options_among(params: list[str], body: str) -> list[str]:
+    """Those of *params* that may carry a method: an options name the *body* hands on whole."""
+    named = [p for p in params if _OPTIONS_NAME_RE.match(p)]
+    rest = _URL_TEXT_RE.sub("", body)  # `${qs(params)}` is the query
+    # `config.timeout` is a field of its own, `config.init` may hold the method.
+    field = r"(?![\w$])(?!\??\.(?!method\b|\w*(?i:options|init|config)\b)\w)"
+    handed = [p for p in named if re.search(rf"(?<![\w$]){re.escape(p)}{field}", rest)] or named
+    # `params` beside a real `options` is the query too.
+    return [p for p in handed if p not in ("params", "o")] or handed
+
+
+def _assumption(options: list[str], defaults: set[str], named: str) -> str:
+    """What to assume of a body that takes its method from *options*, empty for nothing."""
+    if len(defaults) > 1:
+        return ""
+    if not options:
+        return named
+    default = next(iter(defaults), named) or "GET"
+    return f"?{','.join(dict.fromkeys(options))}{'||' if default == named else '??'}{default}"
+
+
+def _assumed_method(file: _File, fn: _Function) -> str:
+    """The method of a wrapper whose request does not show it, read from the rest of its body.
+
+    The caller's, where the body takes it from the options (``const { method = 'GET' } = options``)
+    or only hands them on (``withAuth(options)``), over the verb the wrapper's name holds
+    (``apiPost``). No default where the body sets one of its own that does not agree, and no parameter
+    either where it sets a verb whatever the caller passes. Written as :data:`_ASSUMED_RE` reads it.
+    """
+    named = method_from_callee(fn.name, default="")
+    body = file.content[fn.body_start : fn.body_end]
+    used = [p for p in fn.params if re.search(rf"(?:(?<![\w$.])|(?<=\.{{3}})){re.escape(p)}(?![\w$])", body)]
+    unread = "?" + ",".join(used)
+    options = _options_among(used, body)
+    defaults: set[str] = set()
+    for m, value in _methods_set(file, fn):
+        read = _named_method(value, body, m.group("into") or "")
+        if read is None:
+            return unread
+        source, verbs = read
+        if source in fn.params:
+            options.append(source)
+            defaults |= verbs
+        elif verbs if source else not verbs <= {"GET", named}:
+            return "?" if m.group("into") and _is_outright(file.code, fn, m.start()) else unread
+    return _assumption(options, defaults, named) or unread
 
 
 def _module_path(rel_path: str) -> str:
@@ -763,7 +985,12 @@ def _imported_constant(mounts: Mapping[str, str], key: str) -> str | None:
     return None
 
 
-def _imported_constants(ctx: ScanContext) -> dict[str, str]:
+def imported_constants(ctx: ScanContext) -> dict[str, str]:
+    """``local name -> text`` of each URL constant or setting *ctx* imports from the repo.
+
+    A setting is kept, as the base of the calls built on it; :mod:`.js_constants` refuses
+    one, since a prefix read wrongly would move every route of an app.
+    """
     if _ANY not in ctx.mounts:
         return {}
     found = {n: t for n, key in _import_keys(ctx) if (t := _imported_constant(ctx.mounts, key))}
@@ -776,7 +1003,7 @@ def _imported(ctx: ScanContext, strings: FileStrings) -> dict[str, Wrapper]:
     """Wrappers this file imports, keyed as it calls them; imported constants settled into *strings*."""
     if _ANY not in ctx.mounts:
         return {}
-    strings.settled.update(_imported_constants(ctx))
+    strings.settled.update(imported_constants(ctx))
     out: dict[str, Wrapper] = {}
     for local, key in _import_keys(ctx):
         value = ctx.mounts.get(_WRAPPER_KEY + key)
@@ -820,10 +1047,39 @@ def _read(ctx: ScanContext, sinks: bool, code: str | None = None) -> _File:
     wrappers = _imported(ctx, strings)
     code = code if code is not None else mask_source(ctx.content, ctx.suffix, strings=True)
     clients = file_client_names(ctx) if sinks else frozenset()
-    file = _File(ctx.content, code, strings, clients, _functions(code), wrappers)
+    file = _File(ctx.uncommented, code, strings, clients, _functions(code), wrappers)
     if sinks or wrappers:
-        _derive_wrappers(file)
+        imported = set(wrappers)
+        _derive_wrappers(ctx, file)
+        for name in wrappers.keys() - imported:
+            wrappers[name] = _on_own_base(ctx, strings, wrappers[name])
     return file
+
+
+def _on_own_base(ctx: ScanContext, strings: FileStrings, wrapper: Wrapper) -> Wrapper:
+    """*wrapper* with the path of the constant its template starts with
+    (``const API = `${HOST}/api/v1` ``) written out.
+
+    The constant's name stays the base, as :func:`..strings.url_on_base` keeps it, unless
+    the host is imported: then its own name does, for :func:`_settled_bases` to read. One
+    the file computes (``configured.replace(...)``) is dropped: its name says nothing of
+    where the call goes, and would read as another host's.
+    """
+    first = _HOLE_RE.match(wrapper.template)
+    if first is None or first.group(2) or first.group(1) in wrapper.params:
+        return wrapper
+    if first.group(1) not in strings.constants and re.search(
+        rf"^(?:export\s+)?(?:const|let|var)\s+{re.escape(first.group(1))}\b",
+        ctx.content,
+        re.MULTILINE,
+    ):
+        return replace(wrapper, template=wrapper.template[first.end() :])
+    held = base_with_path(first.group(1), JS_SYNTAX, strings.constants, ctx.content)
+    if held is None:
+        return wrapper
+    imported = any(held["host"] == "${" + local + "}" for local, _ in _import_keys(ctx))
+    base = held["host"] if imported else held["literal"] or first.group()
+    return replace(wrapper, template=base + held["path"] + wrapper.template[first.end() :])
 
 
 _FETCH_CALL_RE = re.compile(r"(?<![\w$.])fetch\s*\(")
@@ -966,54 +1222,88 @@ def _wrapper_mounts(ctx: ScanContext, module: str, code: str) -> dict[str, str]:
     }
 
 
-def thin_wrapper_calls(ctx: ScanContext) -> list[Contract]:
-    """Consumer contracts at the calls to the thin wrappers this file defines or imports."""
+@dataclass
+class ThinCalls:
+    """What this reader makes of a file: the contracts, and the calls it answers for.
+
+    ``answered`` holds where each such call starts and where its last name does
+    (``api.get(``), a call that names no route or whose method is unread
+    included, so no other reader guesses at it. ``requests`` holds the method
+    and URL of each that made a contract, and ``unread`` those whose method is
+    unread, both by where the call starts.
+    """
+
+    contracts: list[Contract] = field(default_factory=list)
+    answered: set[int] = field(default_factory=set)
+    requests: dict[int, tuple[str, str]] = field(default_factory=dict)
+    unread: set[int] = field(default_factory=set)
+
+
+def thin_wrapper_calls(ctx: ScanContext) -> ThinCalls:
+    """The calls to the thin wrappers this file defines or imports, and the wrappers' own."""
+    out = ThinCalls()
     sinks = _has_sink(ctx)
     if not sinks and not _imports_wrapper(ctx):
-        return []
+        return out
     file = _read(ctx, sinks)
+    out.answered |= file.passed_on
     if not file.wrappers:
-        return []
+        return out
     heads = {fn.head for fn in file.functions}
-    out: list[Contract] = []
     for offset, callee, args in _calls(file, 0, len(file.code)):
-        if callee in file.wrappers and offset not in heads and not ctx.in_comment(offset):
-            contract = _call_contract(ctx, file, offset, callee, args)
-            if contract is not None:
-                out.append(contract)
+        if offset in heads or ctx.in_comment(offset):
+            continue
+        if callee in file.wrappers:
+            _read_call(ctx, file, offset, callee, args, out)
     return out
 
 
-def _call_contract(
-    ctx: ScanContext, file: _File, offset: int, callee: str, args: list[str]
-) -> Contract | None:
-    """The consumer contract of one call to a wrapper, ``None`` for a layer passing its path on."""
+def _settled_method(method: str, url: str, lead: str | None, scope: tuple[str, ...]) -> str | None:
+    """The verb of a call making this request, or None for a layer passing its own parameters on."""
+    if (assumed := _ASSUMED_RE.fullmatch(method)) is not None:
+        method = assumed.group("verb") or ""  # what the enclosing function's callers may change
+    hole = _METHOD_HOLE_RE.fullmatch(method)
+    if hole and not (hole.group("whole") or hole.group("default")):
+        return None
+    if _is_callers_path((method, url, _scope_lead(lead, scope))):
+        return None  # its callers are the calls
+    if hole:  # a route of its own, whose caller may pass more options
+        method = hole.group("default") or ""
+    return method or "GET"
+
+
+def _read_call(
+    ctx: ScanContext, file: _File, offset: int, callee: str, args: list[str], out: ThinCalls
+) -> None:
+    """Add one call to a wrapper to *out*; a layer passing its path on makes no contract."""
     scope = _enclosing_params(file, offset)
     if callee.split(".")[0] in scope:
-        return None  # a parameter of the same name, not the wrapper
+        return  # a parameter of the same name, not the wrapper
     local = partial(js_local_value, ctx.content, pos=offset)
     request = substitute(file.wrappers[callee], args, scope, file.strings, local)
     if request is None:
-        return None
+        return
+    owner, _, name = callee.rpartition(".")
+    out.answered |= {offset, file.code.index(name, offset + len(owner))}
     method, url, lead = request
-    hole = _METHOD_HOLE_RE.fullmatch(method)
-    if (hole and not (hole.group("whole") or hole.group("default"))) or (
-        _scope_lead(lead, scope) is not None
-    ):
-        return None  # a layer passing its own parameters on: its callers are the calls
-    if hole:  # a route of its own, whose caller may pass more options
-        method = hole.group("default") or ""
-    if not is_rooted_url(url):
-        return None  # a relative path on a base this file does not show
-    return build_consumer_contract(
+    if method is None:
+        out.unread.add(offset)
+        return
+    method = _settled_method(method, url, lead, scope)
+    if method is None or not is_rooted_url(url):
+        return  # a layer, or a relative path on a base this file does not show
+    contract = build_consumer_contract(
         ctx,
-        method=method or "GET",
+        method=method,
         url=url,
         client=callee,
         line=line_at(ctx.content, offset),
         origin=ContractOrigin.TYPED_CLIENT,
         offset=offset,
     )
+    if contract is not None:
+        out.contracts.append(contract)
+        out.requests[offset] = method, url
 
 
 def _enclosing_params(file: _File, offset: int) -> tuple[str, ...]:
@@ -1023,4 +1313,4 @@ def _enclosing_params(file: _File, offset: int) -> tuple[str, ...]:
     )
 
 
-__all__ = ["Wrapper", "substitute", "thin_wrapper_calls", "thin_wrapper_mounts"]
+__all__ = ["ThinCalls", "Wrapper", "imported_constants", "substitute", "thin_wrapper_calls", "thin_wrapper_mounts"]

@@ -21,7 +21,7 @@ from repowise.core import code_origin
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.persistence.crud import http_routes
 from repowise.core.pipeline import held_routes
-from repowise.core.workspace import repo_routes
+from repowise.core.workspace import repo_routes, statement_sites
 from repowise.core.workspace.contracts import CONTRACTS_VERSION
 from repowise.core.workspace.update import update_single_repo_index
 
@@ -133,7 +133,8 @@ def _update_as_a_workspace_member(repo: Path) -> None:
 
 @pytest.fixture
 def reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """What each route read was judged against: the run's own graph or the stored index."""
+    """Each route read, by what it was judged against (the run's own graph or the stored
+    index), and each read of the statement sites."""
     seen: list[str] = []
     real = repo_routes.read_routes
 
@@ -141,7 +142,14 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         seen.append("run" if index.graph is not None else "stored")
         return await real(root, index, *args)
 
+    read_sites = statement_sites.read_statement_sites
+
+    async def counted_sites(*args: Any) -> Any:
+        seen.append("sites")
+        return await read_sites(*args)
+
     monkeypatch.setattr(repo_routes, "read_routes", counted)
+    monkeypatch.setattr(statement_sites, "read_statement_sites", counted_sites)
     return seen
 
 
@@ -170,7 +178,42 @@ def test_an_update_leaves_no_rows_read_under_the_old_rule(
     assert updated["routes"] == [("GET", "/shop/items", "web/app.py")]
     assert {path for path, *_ in updated["sites"]} == {"web/app.py"}
     assert all(updated["read_with"])
-    assert reads == ["run", "stored"]  # by the re-score, after the run's own
+    assert reads == ["run", "sites"]  # Each once, by the new origins.
+    _run("init", repo)
+    assert updated == _stored(repo)
+
+
+@pytest.mark.parametrize(
+    "update",
+    [lambda repo: _run("update", repo), _update_as_a_workspace_member],
+    ids=["repo", "member"],
+)
+def test_a_rebuilt_graph_and_a_moved_origin_read_the_rows_once(
+    repo: Path, reads: list[str], update: Callable[[Path], None]
+) -> None:
+    """An upgrade that moves both, with no new commit."""
+    _index_under_the_old_rule(repo)
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db, db:
+        db.execute("UPDATE repositories SET graph_edges_parser_fingerprint = 'older'")
+        db.execute("UPDATE http_routes SET handler_symbol_id = 'gone'")
+        db.execute("UPDATE http_routes_stamp SET fingerprint = 'older'")
+        db.execute("UPDATE statement_sites_stamp SET fingerprint = 'older'")
+    state_path = repo / ".repowise" / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    (state.get("graph_update") or {}).pop("built_by", None)
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    reads.clear()
+
+    update(repo)
+    updated = _stored(repo)
+
+    assert updated["routes"] == [("GET", "/shop/items", "web/app.py")]
+    assert {path for path, *_ in updated["sites"]} == {"web/app.py"}
+    assert reads == ["run", "sites"]
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
+        assert db.execute("SELECT handler_symbol_id FROM http_routes").fetchall() == [
+            ("web/app.py::items",)
+        ]
     _run("init", repo)
     assert updated == _stored(repo)
 
@@ -214,7 +257,8 @@ def test_a_file_that_comes_or_goes_is_not_a_moved_origin(
 
     _update_as_a_workspace_member(repo)
 
-    assert reads == ["run"]
+    # No site was read from the example that went.
+    assert reads == (["run", "sites"] if change == "added" else ["run"])
     updated = _stored(repo)
     _run("init", repo)
     assert updated == _stored(repo)
@@ -237,7 +281,7 @@ def test_a_new_file_its_path_does_not_place_is_read_again(repo: Path, reads: lis
 
     updated = _stored(repo)
     assert updated["origins"][copied] == "vendored"
-    assert reads == ["run", "stored"]
+    assert reads == ["run", "sites"]
     assert {path for path, *_ in updated["sites"]} == {"web/app.py"}
     assert {path for *_, path in updated["routes"]} == {"web/app.py"}
 

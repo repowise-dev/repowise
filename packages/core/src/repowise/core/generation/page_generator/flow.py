@@ -29,10 +29,8 @@ from ..flow_pages import FLOW_PAGE_TYPE, FlowPlan, FlowStep
 from ..flow_trace import MAX_STEPS, Implementation, reached_by_calls
 from ..models import GENERATION_LEVELS, compute_source_hash
 from ..page_sources import (
-    _SPAN_CITE_RE,
     Span,
-    _unique_file,
-    ground_span_citations,
+    ground_flow_citations,
     source_entry,
 )
 from .file_facts import first_sentence
@@ -223,28 +221,6 @@ def _citable_spans(plan: FlowPlan, material: FlowMaterial) -> dict[str, list[Spa
     for path, start, end, label in material.extra_spans:
         spans.setdefault(path, []).append((start, end, label))
     return spans
-
-
-def ground_flow_citations(content: str, spans_by_file: Mapping[str, list[Span]]) -> str:
-    """Keep a citation that sits inside a step or doc span as written; ground the rest.
-
-    The excerpts number the lines a step calls from, so a narrow citation
-    (``command.py:532-564``) points at the lines that carry a paragraph's
-    claim. Snapping it out to the whole function, as the shared grounding
-    does for spans it cannot place, would make every paragraph on a long
-    step cite the same range.
-    """
-
-    def ground(match: re.Match[str]) -> str:
-        path = _unique_file(match.group(1).removeprefix("./"), spans_by_file)
-        start = int(match.group(2))
-        end = int(match.group(3) or start)
-        spans = spans_by_file.get(path or "", ())
-        if any(a <= start <= end <= b for a, b, _ in spans):
-            return f"`{path}:{start}-{end}`"
-        return ground_span_citations(match.group(0), spans_by_file)[0]
-
-    return _SPAN_CITE_RE.sub(ground, content)
 
 
 def _step_sources(plan: FlowPlan) -> list[dict[str, object]]:

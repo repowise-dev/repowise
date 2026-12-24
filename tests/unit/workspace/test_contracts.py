@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.contracts import (
     CONTRACTS_FILENAME,
     Contract,
@@ -672,6 +674,22 @@ async def me(): ...
         providers = [c for c in contracts if c.role == "provider"]
         assert len(providers) == 1
         assert providers[0].contract_id == "http::GET::/systems/nearby"
+
+    @pytest.mark.parametrize(
+        ("source", "framework"),
+        [
+            ('use actix_web::get;\n#[get("/x")]', "actix"),
+            ('use rocket::State;\n#[get("/x")]', "rocket"),
+            ('#[rocket::get("/x", data = "<form>")]', "rocket"),
+            ('// not rocket\n#[get("/x")]', "rust-attr"),
+        ],
+    )
+    def test_a_rust_route_macro_is_named_by_its_crate(
+        self, tmp_path: Path, source: str, framework: str
+    ) -> None:
+        self._write_file(tmp_path, "src/handlers.rs", source + "\nasync fn x() {}\n")
+        (route,) = HttpExtractor().extract(tmp_path, "rust-svc")
+        assert (route.contract_id, route.meta["framework"]) == ("http::GET::/x", framework)
 
     def test_rust_reqwest_literal_consumer(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "src/client.rs", """

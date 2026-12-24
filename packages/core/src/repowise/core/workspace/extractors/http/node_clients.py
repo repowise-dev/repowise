@@ -17,9 +17,8 @@ A base resolves through the strings layer. One it cannot read
 builder records as the call's base token, exactly as for a hand-written
 ``${API_URL}/users``. ``ofetch(url)`` itself is the ``fetch`` reader's.
 
-Ceilings: a ``fetch`` call keeps the name of an imported setting (``${API}/users``)
-as its token. A call on an imported constant whose environment read has a default
-(``process.env.API ?? "/x"``) takes the default and no token, as a thin wrapper does;
+Ceilings: a call on an imported constant whose environment read has a default
+(``process.env.API ?? "/x"``) takes the default and no token, as in any reader here;
 a default on a public host gives the variable and the default's path.
 
 Angular's ``HttpClient`` is a type, not a callable: its clients are the
@@ -61,15 +60,15 @@ from .dialect import build_consumer_contract, js_first_parameter_scope
 from .thin_wrappers import (
     _import_keys,
     _imported_constant,
-    _imported_constants,
     _imported_module,
     _module_path,
+    imported_constants,
 )
 from .url_builders import settle_url_builders
 from .wrappers import GENERIC_ARGS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from repowise.core.workspace.contracts import Contract
 
@@ -724,8 +723,13 @@ def _extract_client_call_contract(
     )
 
 
-def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
-    """Consumer contracts for the library and instance calls in *ctx*, and the names read."""
+def client_calls(
+    ctx: ScanContext, answered: Collection[int] = ()
+) -> tuple[list[Contract], frozenset[str]]:
+    """Consumer contracts for the library and instance calls in *ctx*, and the names read.
+
+    A call that starts at one of *answered* is another reader's.
+    """
     content = ctx.content
     if not _should_scan_clients(ctx):
         return [], frozenset()
@@ -733,7 +737,7 @@ def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
     if strings is None:
         return [], frozenset()
     imports = _imports(content)
-    strings.settled.update(_imported_constants(ctx))
+    strings.settled.update(imported_constants(ctx))
     strings.settled.update(imported_environment(ctx, imports))
     strings.settled.update(imported_exports(ctx, imports))
     settle_url_builders(ctx, imports, strings)
@@ -747,7 +751,7 @@ def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
     for _call, args, m, _strings in call_sites(ctx, _calls_for(names), strings):
         if any("this." in a for a in args[:3]):
             fields.enter(m.start())  # read only for a call whose URL may name a field
-        if not receiver_at(content, m.start(), _QUALIFIER_RE):
+        if m.start() in answered or not receiver_at(content, m.start(), _QUALIFIER_RE):
             continue
         c = _extract_client_call_contract(
             ctx, clients[m.group("recv")], m.group("verb"), args, m.start(), strings

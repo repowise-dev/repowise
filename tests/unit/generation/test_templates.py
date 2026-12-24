@@ -19,6 +19,7 @@ from repowise.core.generation.context_assembler import (
     SymbolSpotlightContext,
     _TopFile,
 )
+from repowise.core.generation.page_generator.helpers import _extract_summary
 from repowise.core.generation.page_generator.structural import register_filters
 from repowise.core.generation.structural_labels import resolve_structural_labels
 from repowise.core.ingestion.models import PackageInfo
@@ -283,6 +284,27 @@ def test_stub_overview_says_its_line_figure_is_an_estimate(jinja_env, repo_overv
     template = jinja_env.get_template("stub/repo_overview.j2")
     result = template.render(ctx=replace(repo_overview_ctx, total_loc=12345), repo_git_summary=None)
     assert "**Lines:** about 12,345 across all files, estimated from size" in result
+
+
+def test_stub_overview_quotes_the_readme_and_claims_no_complexity(jinja_env, repo_overview_ctx):
+    from dataclasses import replace
+
+    from repowise.core.generation.flow_entries import DocSection
+
+    template = jinja_env.get_template("stub/repo_overview.j2")
+    ctx = replace(
+        repo_overview_ctx, communities=[{"id": 1, "label": "core", "size": 4, "cohesion": 0.3}]
+    )
+    git = {"hotspot_count": 2, "stable_count": 3, "top_churn_files": [], "oldest_file": ""}
+    said = DocSection("README.md", "", 3, 5, "It views images.\n\n## Fast", ())
+    page = template.render(ctx=ctx, repo_git_summary=git, introduction=said)
+    quoted = "> It views images.\n> \n> ## Fast\n>\n> From the README, `README.md:3-5`\n"
+    assert f"## Project Summary\n\n{quoted}" in page
+    # The list of pages and search show this repository's own sentence, not the quote's source.
+    assert _extract_summary(page, skip_metadata=True).startswith("`")
+    assert "- **core**: 4 files\n" in page
+    assert "cohesion" not in page and "complexity" not in page
+    assert "From the README" not in template.render(ctx=ctx, repo_git_summary=git)
 
 
 def test_repo_overview_has_heading(jinja_env, repo_overview_ctx):
