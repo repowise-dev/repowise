@@ -23,8 +23,6 @@ from repowise.core.analysis.health.scoring import hotspot_health
 from repowise.core.analysis.health.trends import latest_per_day
 from repowise.core.entries.model import KINDS, PROGRAM, EntryList
 from repowise.core.entries.store import load_entries
-from repowise.core.generation.models import compute_page_id
-from repowise.core.generation.onboarding.slots import SLOT_HOW_IT_WORKS, target_path
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.crud.analysis.health.snapshots import HEALTH_SNAPSHOT_RETENTION
@@ -386,6 +384,10 @@ async def how_it_works(session: AsyncSession, repo_id: str) -> dict | None:
     ``starts`` is None when this index holds no entry list, or an empty one:
     neither says that nothing starts the code.
     """
+    # Importing the page generator is slow; the web app starts without it.
+    from repowise.core.generation.models import compute_page_id
+    from repowise.core.generation.onboarding.slots import SLOT_HOW_IT_WORKS, target_path
+
     page_id = compute_page_id("onboarding", target_path(SLOT_HOW_IT_WORKS))
     found = await session.scalar(
         select(Page.id).where(Page.repository_id == repo_id, Page.id == page_id, live_page())
