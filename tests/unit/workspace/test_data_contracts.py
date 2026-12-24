@@ -384,8 +384,10 @@ class TestOrmProviders:
     def test_efcore_rename_to_an_unread_name_declares_neither(self, tmp_path: Path) -> None:
         found = self._efcore(
             tmp_path,
-            M__1='b.CreateTable(name: "Users");\nb.CreateTable(name: "Plans");',
+            M__1='b.CreateTable(name: "Users");\nb.CreateTable(name: "Plans");\n'
+            'b.CreateTable(name: "Jobs");',
             M__2='b.RenameTable(name: "Users", newName: Names.Accounts);\n'
+            'b.RenameTable(name: "Jobs", newName: Names.Tasks, newSchema: "ops");\n'
             'b.RenameTable(name: "Plans", schema: null, newSchema: "billing");',
         )
         assert found == [("M/2.cs", "data::billing.plans")]

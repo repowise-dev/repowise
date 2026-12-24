@@ -36,7 +36,7 @@ _STEP_RE = re.compile(
     r"|\.\s*(?P<op>CreateTable|DropTable|RenameTable)\s*\("
     r'(?P<args>(?:\s*\w+:\s*(?:"[^"\n]*"|[\w.]+),?)+)'
 )
-_ARG_RE = re.compile(r'(\w+):\s*"([^"\n]*)"')
+_ARG_RE = re.compile(r'(\w+):\s*(?:"([^"\n]*)"|(?!null\b)[\w.]+)')
 
 # The provider an annotation is for: `.Annotation("Sqlite:Autoincrement", true)`. One set
 # of migrations may serve several.
@@ -53,6 +53,10 @@ class _Step:
 
 
 def _table(args: dict[str, str], name: str, schema: str) -> str | None:
+    """The table *args* name, falling back to the old one where a rename keeps a part.
+
+    An argument that is not a string literal reads as ``""``: no table, or no schema.
+    """
     table = args.get(name, args.get("name", ""))
     qualifier = args.get(schema, args.get("schema"))
     return normalize_table_name(f"{qualifier}.{table}" if qualifier else table)
