@@ -450,6 +450,7 @@ def test_system_graph_json_shape_is_locked():
         "topic_names_unresolved",
         "unrecognised_message_files",
         "unrecognised_message_file_count",
+        "http_routes_unresolved",
     }
 
 

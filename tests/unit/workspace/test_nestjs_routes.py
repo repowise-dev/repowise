@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.extractors.http import HttpExtractor
 
 _COMMON = "import { Controller, Get, Post, Delete, Version } from '@nestjs/common';\n"
@@ -293,6 +295,84 @@ class TestReviewedEdges:
             },
         )
         assert _routes(repo) == {("POST", "/b/cats")}
+
+
+def _left_out(repo: Path) -> int:
+    stats: dict[str, int] = {}
+    HttpExtractor().extract(repo, "api", stats=stats)
+    return stats.get("http_provider_unresolved", 0)
+
+
+_GET = _controller("  @Get()\n  a() {}\n  @Get('b')\n  b() {}\n")
+
+
+class TestImportedConstants:
+    """What the bootstrap or a decorator names in another module."""
+
+    @pytest.mark.parametrize(
+        ("main", "module"),
+        [
+            ("import { PREFIX } from './k';\napp.setGlobalPrefix(PREFIX);\n", "export const PREFIX = 'api';\n"),
+            ("import { PREFIX as P } from './k.js';\napp.setGlobalPrefix(`${P}`);\n", "const PREFIX = 'api';\nexport { PREFIX };\n"),
+            ("import { K } from './k';\napp.setGlobalPrefix(K.app.prefix);\n", "export const K = { app: { prefix: 'api' } } as const;\n"),
+            ("import { K } from 'src/k';\napp.setGlobalPrefix(K.P);\n", "export enum K { P = 'api' }\n"),
+            ("import { K } from './k';\nconst p = `${K.A}i`;\napp.setGlobalPrefix(p);\n", "export class K { static readonly A = 'ap'; }\n"),
+            ("import K from './k';\napp.setGlobalPrefix(K.P);\n", "const Keys = { P: 'api' };\nexport default Keys;\n"),
+        ],
+    )
+    def test_a_settled_one_is_read(self, tmp_path: Path, main: str, module: str) -> None:
+        repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
+        assert _routes(repo) == {("GET", "/api/cats"), ("GET", "/api/cats/b")}
+        assert _left_out(repo) == 0
+
+    @pytest.mark.parametrize(
+        "module",
+        [
+            "export const PREFIX = process.env.PREFIX || 'api';\n",
+            "export const PREFIX = getContextPath('api');\n",
+            "export let PREFIX = 'api';\n",
+            "const PREFIX = 'api';\n",  # not exported
+            "export * from './x';\nexport * from './y';\n",  # two declare it
+            "export { PREFIX } from '@org/config';\n",
+        ],
+    )
+    def test_one_the_source_does_not_settle_is_counted(self, tmp_path: Path, module: str) -> None:
+        main = "import { PREFIX } from './k';\napp.enableVersioning({ prefix: `${PREFIX}v`, defaultVersion: '1' });\n"
+        repo = _write(
+            tmp_path,
+            {
+                "src/main.ts": main,
+                "src/k.ts": module,
+                "src/x.ts": "export const PREFIX = 'x';\n",
+                "src/y.ts": "export const PREFIX = 'y';\n",
+                "src/c.controller.ts": _GET,
+                "test/c.controller.ts": _GET,  # no part of what the app serves
+            },
+        )
+        assert _routes(repo) == set()
+        assert _left_out(repo) == 2
+
+    def test_an_object_changed_after_its_literal_is_not_read(self, tmp_path: Path) -> None:
+        main = "import { K } from './k';\napp.setGlobalPrefix(K.prefix);\n"
+        module = "export const K = { prefix: 'api' };\nK.prefix = process.env.PREFIX;\n"
+        repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
+        assert _routes(repo) == set()
+        assert _left_out(repo) == 2
+
+    def test_a_barrel_a_controller_reads_its_path_and_version_through(self, tmp_path: Path) -> None:
+        head = "import { V, ROUTES } from '../common';\n@Controller({ path: ROUTES.CATS, version: V.TWO })"
+        repo = _write(
+            tmp_path,
+            {
+                "src/main.ts": "app.enableVersioning();\n",
+                "src/common/index.ts": "export * from './other';\nexport { V } from './v';\nexport * from './routes';\n",
+                "src/common/other.ts": "export const OTHER = 1;\n",
+                "src/common/v.ts": "export enum V { ONE = '1', TWO = '2' }\n",
+                "src/common/routes.ts": "export const ROUTES = { CATS: 'cats' };\n",
+                "src/cats/c.controller.ts": _controller("  @Get()\n  a() {}\n", head),
+            },
+        )
+        assert _routes(repo) == {("GET", "/v2/cats")}
 
 
 def test_a_declared_mount_two_files_disagree_on_reads_as_ambiguous() -> None:

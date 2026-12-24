@@ -161,6 +161,9 @@ TOPIC_ROUTING_KEY_UNRESOLVED = "routing_key_unresolved"
 #: ``extraction_stats`` key: broker calls located whose destination name the
 #: file does not settle (an env var, a constant in another file), so no contract.
 TOPIC_NAMES_UNRESOLVED_STAT = "topic_names_unresolved"
+#: ``extraction_stats`` key: routes located whose full path the source does not
+#: settle (an app prefix read from the environment), so left out, not guessed.
+ROUTES_UNRESOLVED_STAT = "http_provider_unresolved"
 #: ``meta`` key of a consumer subscribed by pattern (``orders.*``); its value
 #: names the pattern syntax.
 TOPIC_PATTERN = "pattern"
