@@ -89,8 +89,17 @@ _ITEM_WORDS_RE = re.compile(
 )
 #: A select item that is no English: ``*``, ``u.name``, ``count(*)``.
 _COLUMN_RE = re.compile(r"\*|\w+\.(?:\w+|\*)|\w+\s*\(\s*\*\s*\)[^,]*")
+#: What only a statement goes on with, after ``FROM t``: English has "where", "join" and
+#: "for update" too, so each counts only with what SQL puts after it.
+_COMPARES_RE = re.compile(
+    rf"[=<>]|\bI?LIKE\s+(?:'|{_VALUE})|\b(?:IN|EXISTS)\s*\(|\bIS\s+(?:NOT\s+)?NULL\b"
+    rf"|\bBETWEEN\s+(?:\d|'|{_VALUE})",
+    re.IGNORECASE,
+)
 _GOES_ON_RE = re.compile(
-    r"\b(?:(?:ORDER|GROUP)\s+BY|JOIN|FOR\s+UPDATE)\b|\bLIMIT\s+[\d:?$%]", re.IGNORECASE
+    r"\b(?:ORDER|GROUP)\s+BY\b|\bJOIN\s+[\w.]+(?:\s+\w+)?\s+(?:ON\s+\w+\.|USING\s*\()"
+    r"|\bFOR\s+UPDATE(?=\s*(?:[;)]|\Z|(?:NOWAIT|SKIP|OF)\b))|\bLIMIT\s+[\d:?$%]",
+    re.IGNORECASE,
 )
 _DELETE_WORDS_RE = re.compile(r"(?:TOP|LOW_PRIORITY|QUICK|IGNORE)\b", re.IGNORECASE)
 _QUANTIFIER_RE = re.compile(
@@ -157,7 +166,7 @@ def _select(rest: str, loud: bool, label: bool) -> bool:
     if not loud and any(_is_sentence(item) for item in listed):
         # ``id uid`` is a column and its name when the statement goes on as SQL does.
         where = _WHERE_RE.search(rest, source.end())
-        compares = where is not None and _COMPARISON_RE.search(rest, where.end())
+        compares = where is not None and _COMPARES_RE.search(rest, where.end())
         if not compares and not _GOES_ON_RE.search(rest, source.end()):
             return False
     # A sentence has no ``*`` and no ``u.name``, so its FROM may be cut short anywhere.

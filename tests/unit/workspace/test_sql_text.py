@@ -50,6 +50,8 @@ select name username from users order by name
 select id uid from users where email like ?
 select amount total from payments where deleted_at is null
 select balance current from accounts for update
+select balance current from accounts a join users u on a.id = u.account
+select id uid from users where id in (?)
 SELECT id FROM dbo..Orders WHERE id = 1
 UPDATE carts c JOIN users u ON u.id = c.user_id SET c.n = 1
 UPDATE carts WITH (ROWLOCK) SET n = 1
@@ -113,7 +115,13 @@ Insert into
 Insert into the table
 Insert into the database (optional)
 select a plan from pricing where available
-Select the first item from cart; then pay""".splitlines()
+Select the first item from cart; then pay
+select a plan from the menu where you want it?
+select a user from the list where {name} appears
+select a value from the dropdown where it exists
+select a room from the lobby where friends are like you
+select a channel from the sidebar, then join
+select a date from the calendar for update reminders""".splitlines()
 
 
 @pytest.mark.parametrize("text", [*_SQL, *_CUT])
