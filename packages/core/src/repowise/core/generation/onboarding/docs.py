@@ -23,13 +23,33 @@ from dataclasses import replace
 from pathlib import Path
 
 from ..flow_entries import DocSection, doc_files, split_sections
+from ..languages import SUPPORTED_LANGUAGES
+from ..prose import rest_document
 
 #: A file larger than this is not a page of prose (a generated reference dump).
 _MAX_DOC_BYTES = 200_000
 
-#: Directories whose documents are written for people using the project.
+#: Directories whose documents are written for people using the project, with
+#: ``_`` read as ``-``.
 USER_DOC_DIRS = frozenset(
-    {"start", "getting-started", "getting_started", "guide", "guides", "reference", "usage"}
+    {"start", "getting-started", "get-started", "quickstart", "quick-start", "intro",
+     "introduction", "install", "installation", "guide", "guides", "user-guide", "user-guides",
+     "users-guide", "userguide", "user", "users", "user-docs", "manual", "usage", "using",
+     "tutorial", "tutorials", "how-to", "how-tos", "howto"}
+)
+#: What the name of such a document starts with.
+_USER_DOC_NAMES = (
+    "quickstart", "quick-start", "getting", "get-started", "install", "setup.", "setup-", "tutorial",
+    "usage", "using-", "user-guide", "users-guide", "userguide", "manual", "first-steps",
+    "intro.", "intro-", "introduction",
+)
+_MORE_LANGUAGES = ["bn", "ca", "cs", "da", "el", "fa", "fi", "he", "hu", "id", "nb", "no", "ro", "sk", "sr", "sv", "th", "uk", "ur", "vi"]
+_DEV_DOC_DIRS = frozenset({"dev", "contributor", "contributors", "internals"})
+#: A language tag, ``de``, ``zh-CN`` or ``pt_BR``, of a language documentation is
+#: often translated to. Not any two letters: ``ci``, ``ts`` and ``db`` name topics.
+_LOCALE = re.compile(
+    rf"(?:{'|'.join(sorted({*SUPPORTED_LANGUAGES, *_MORE_LANGUAGES} - {'en'}))})(?:[-_][a-z]{{2,4}})?",
+    re.IGNORECASE,
 )
 _DOC_ROOTS = frozenset({"docs", "doc", "documentation"})
 _SKIP_SEGMENTS = frozenset({"node_modules", "tests", "test", "fixtures", "vendor"})
@@ -44,6 +64,10 @@ _WORD = re.compile(r"[a-z_][a-z0-9_]{3,}")
 _STOP = frozenset(
     ["the", "and", "for", "with", "that", "this", "from", "into", "when", "then", "than", "each", "which", "what", "where", "while", "are", "was", "were", "will", "can", "has", "have", "its", "not", "but", "all", "any", "one", "two", "use", "uses", "used", "using", "also", "only", "more", "most", "their", "there", "these", "those", "they", "them", "does", "done", "page", "pages", "walkthrough", "stage", "stages", "step", "steps", "user", "users"]
 )
+
+
+#: After a hyphen two letters are often a word (`add-on`), so a region or a language no word is.
+_LOCALE_SUFFIX = re.compile(r"(.+)[-_](zh|ja|ko|de|fr|es|pt|ru|pl|tr|vi|[a-z]{2}[-_][A-Z]{2})")
 
 
 def is_readme(path: str) -> bool:
@@ -63,22 +87,55 @@ def is_doc_path(path: str) -> bool:
 
 def is_user_doc(path: str) -> bool:
     """A document written for someone using the project, not developing it."""
-    parts = path.lower().split("/")
-    name = parts[-1]
+    *folders, name = path.lower().replace("_", "-").split("/")
     return (
         is_readme(path)
-        or bool(set(parts[:-1]) & (USER_DOC_DIRS - {"reference"}))
-        or name.startswith(("quickstart", "quick-start", "quick_start", "getting", "install", "tutorial"))
+        or not USER_DOC_DIRS.isdisjoint(folders)
+        or name.startswith(_USER_DOC_NAMES)
     )
 
 
 def is_dev_doc(path: str) -> bool:
     """A document about working on the repository itself."""
     low = path.lower()
-    return any(k in low for k in ("contributing", "develop", "hacking", "local_dev"))
+    return any(k in low for k in ("contributing", "develop", "hacking", "local_dev")) or (
+        not _DEV_DOC_DIRS.isdisjoint(low.split("/")[:-1])
+    )
 
 
-def _wanted(path: str) -> bool:
+def _translations(paths: Iterable[str]) -> set[str]:
+    """The *paths* that repeat an English document in another language.
+
+    ``guide.de.md`` beside ``guide.md``, and ``docs/zh/guide.md`` beside
+    ``docs/en/guide.md`` or ``docs/guide.md``. Repeating one install section in four languages would fill a page's
+    material with one section's worth of facts.
+    """
+    every = set(paths)
+    out = set()
+    for path in every:
+        folder, _, name = path.rpartition("/")
+        at = f"{folder}/" if folder else ""
+        stem, _, ext = name.rpartition(".")
+        base, _, tag = stem.rpartition(".")
+        if marked := _LOCALE_SUFFIX.fullmatch(stem):
+            base, tag = marked.groups()
+        if base and _LOCALE.fullmatch(tag) and (
+            f"{at}{base}.{ext}" in every or f"{at}{base}.en.{ext}" in every
+        ):
+            out.add(path)
+            continue
+        parts = path.split("/")
+        for i, part in enumerate(parts[:-1]):
+            if _LOCALE.fullmatch(part) and any(
+                "/".join([*parts[:i], *english, *parts[i + 1 :]]) in every
+                for english in ((), ("en",), ("en-US",), ("en_US",))
+            ):
+                out.add(path)
+    return out
+
+
+def is_source_doc(path: str) -> bool:
+    """Whether :func:`doc_sources` reads the file at *path*."""
     low = path.lower()
     if not low.endswith((".md", ".rst")) or not is_doc_path(path):
         return False
@@ -96,11 +153,11 @@ def doc_sources(repo_path: Path | None, source_map: Mapping[str, bytes]) -> dict
     alone. The files on disk are the ones :func:`flow_entries.doc_files` finds,
     the same set the walkthrough pages quote.
     """
-    docs = {p: b for p, b in source_map.items() if _wanted(p)}
+    docs = {p: b for p, b in source_map.items() if is_source_doc(p)}
     if repo_path is None or not repo_path.is_dir():
         return docs
     for rel in doc_files(repo_path):
-        if rel not in docs and _wanted(rel):
+        if rel not in docs and is_source_doc(rel):
             data = _read_small(repo_path / rel)
             if data is not None:
                 docs[rel] = data
@@ -117,11 +174,20 @@ def _read_small(file: Path) -> bytes | None:
 def doc_sections(source_map: Mapping[str, bytes]) -> list[DocSection]:
     """Every documentation section in *source_map*, in path order."""
     out: list[DocSection] = []
-    for path in sorted(source_map):
-        if _wanted(path):
+    wanted = {path for path in source_map if is_source_doc(path)}
+    for path in sorted(wanted - _translations(wanted)):
+        if source_map[path]:
             text = source_map[path].decode("utf-8", errors="replace")
-            out.extend(split_sections(path, text.splitlines()))
+            sections = split_sections(path, text.splitlines())
+            out.extend(map(_shown, sections) if path.lower().endswith(".rst") else sections)
     return out
+
+
+def _shown(section: DocSection) -> DocSection:
+    """A ``.rst`` *section* as a page quotes it."""
+    return replace(
+        section, heading=rest_document(section.heading), text=rest_document(section.text)
+    )
 
 
 def clip(section: DocSection, max_chars: int) -> DocSection:

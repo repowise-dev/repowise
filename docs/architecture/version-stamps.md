@@ -42,9 +42,13 @@ of the same code agree.
 - `graph_fingerprint()` in `core/ingestion/graph_fingerprint.py` covers the
   parser and every module that decides how files resolve to each other. It is
   stored on the repository row and in the graph snapshot. When it moves, the
-  next `update` rebuilds the graph in full once and rewrites its edges. Parses
-  stay cached. A module that ingestion starts to import must be added to
-  `GRAPH_SOURCES`, and `tests/unit/test_code_digest.py` fails until it is.
+  next `update` rebuilds the graph in full once and rewrites its edges, in a
+  workspace also for a member with no new commit. `stored_graph_outdated()` in
+  `core/pipeline/persist/graph.py` is the one check for it. Parses stay cached.
+  The routes and statement sites, whose rows name the graph's functions, carry
+  the fingerprint of the graph they were read against and are read again after it.
+  A module that ingestion starts to import must be added to `GRAPH_SOURCES`, and
+  `tests/unit/test_code_digest.py` fails until it is.
 - The dead-code token cache and the doc-drift extraction cache name the few
   modules their results depend on.
 
@@ -99,6 +103,7 @@ instead and need no bump; the row says when they do not.
 | `_VERSION` | `core/pipeline/incremental/resolution_cache.py` | `resolved_imports.pkl` is discarded and imports are resolved again. Also keyed on the parser fingerprint | The cached resolution payload changes shape |
 | `_VERSION` | `core/ingestion/content_baseline.py` | `content_baseline.json` reads as missing, so `update` on a folder with no git commit asks for one `repowise init` | The baseline file changes shape |
 | `_CACHE_VERSION` | `core/ingestion/parse_cache.py` | `parse_cache.pkl` is discarded | The pickle's shape changes. Extraction changes bump `PARSER_SCHEMA_VERSION` instead |
+| `ENTRY_LIST_VERSION` | `core/entries/store.py` | A stored entry list with another version reads as not computed, never as empty. The next `update` that indexes a change writes it again | The stored list's keys change, or what an entry's fields mean |
 | `MEMBER_STATS_VERSION` | `core/workspace/repo_stats.py` | The member figures stored in `.repowise-workspace/workspace.db` read as absent (the workspace page reads each member's `wiki.db`) until the next workspace refresh rewrites them | A figure `member_stats` returns changes what it counts |
 | `_CACHE_VERSION` | `core/analysis/health/walk_cache.py` | `health_walk_cache.pkl` is discarded and the health walk runs cold | The payload changes shape. Walker changes key on the fingerprint |
 | `_CACHE_VERSION` | `core/analysis/health/duplication/token_cache.py` | `duplication_cache.pkl` is discarded and files are re-tokenized | The payload changes shape. Tokenizer changes key on the fingerprint |

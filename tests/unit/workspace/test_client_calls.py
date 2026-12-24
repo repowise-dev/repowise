@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from repowise.core.workspace.extractors.base import ScanContext
+from repowise.core.workspace.extractors.base import ScanContext, iter_source_files
 from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.extractors.http.client_calls import (
     ClientCallMatch,
@@ -29,6 +29,7 @@ from repowise.core.workspace.extractors.http.paths import (
     flatten_interpolations,
     host_prefix,
 )
+from repowise.core.workspace.extractors.socket import SocketExtractor
 from repowise.core.workspace.extractors.strings import (
     CSHARP_SYNTAX,
     GO_SYNTAX,
@@ -346,9 +347,12 @@ class TestOptionsMethod:
             ("{ method: 'PATCH' as unknown as Method }", "PATCH"),
             ("{ method: 'POST' } satisfies RequestInit", "POST"),
             ("{ ...opts, method: 'PUT' }", "PUT"),
-            # A body passed as the second argument, with a field of its own.
-            ("{ method: 'card', amount: 10 }", None),
-            ("{ method }", None),
+            ("{ headers }", None),
+            ("{ body: { method } }", None),
+            # A method that is there and not read is not the GET of a call without one.
+            ("{ method: 'card', amount: 10 }", ""),
+            ("{ method }", ""),
+            ("{ method: verb ?? 'POST' }", ""),
         ],
     )
     def test_the_options_method_reads_through_casts_and_spreads(self, options, method):
@@ -356,6 +360,18 @@ class TestOptionsMethod:
 
         (row,) = fetch_calls(f"fetch('/api/a', {options});")
         assert row.method == method
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "fetch('/api/a', { method: id ? 'PUT' : 'POST' });",
+            "const method = id ? 'PUT' : 'POST';\nfetch('/api/a', { method });",
+        ],
+    )
+    def test_a_choice_of_two_methods_is_two_calls(self, source):
+        from repowise.core.workspace.extractors.http.js_clients import fetch_calls
+
+        assert [r.method for r in fetch_calls(source)] == ["PUT", "POST"]
 
     def test_one_url_fetched_twice_gives_a_row_per_call(self):
         from repowise.core.workspace.extractors.http.js_clients import fetch_calls
@@ -825,3 +841,149 @@ def test_a_base_on_an_unknown_host_keeps_its_own_name(tmp_path: Path) -> None:
     (tmp_path / "a.js").write_text(source, encoding="utf-8")
     [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
     assert (call.contract_id, call.meta["base_token"]) == ("http::GET::/api/x", "USERS_URL")
+
+
+@pytest.mark.parametrize(
+    ("source", "found"),
+    [
+        ("$.ajax({ url: '/orders', type: 'DELETE', data });", ["DELETE::/orders"]),
+        ("$.ajax({ url: '/orders/' + id, method: 'PUT' });", ["PUT::/orders/{param}"]),
+        ("jQuery.ajax('/orders', { method: 'POST' });", ["POST::/orders"]),
+        ("$.ajax({ url: `/orders/${id}` });", ["GET::/orders/{param}"]),
+        ("$.ajax({ url: '/orders', type: id ? 'PUT' : 'POST' });", ["POST::/orders", "PUT::/orders"]),
+        ("$.get('/orders', done);", ["GET::/orders"]),
+        ("$.getJSON('/orders');", ["GET::/orders"]),
+        ("$.post('/orders', body);", ["POST::/orders"]),
+        ("$.ajax({ url: '/orders', type: verb });", []),
+        ("$.ajax('/orders', { method: verb });", []),
+        ("$.ajax(options);", []),
+        ("$.ajax({ url: '/orders', type: 'GET', method: 'POST' });", ["POST::/orders"]),
+        ("$.ajax({ url: '/orders', type: 'GET', method: verb });", []),
+        ("$.ajax({ url: '/orders',\n // send it\n type: 'POST' });", ["POST::/orders"]),
+        ("$.ajax('/orders', $.extend({ type: 'POST' }, o));", []),
+        ("var o = { type: 'POST' };\n$.ajax('/orders', o);", ["POST::/orders"]),
+        ("var o = { type: 'POST' }; o.data = d;\n$.ajax('/orders', o);", []),
+        ("$.ajax('/orders', o);", []),
+        ("$.ajax({ url: '/orders', ...o });", []),
+        ("$.ajax({ ...o, url: '/orders', type: 'PUT' });", ["PUT::/orders"]),
+        ("$.ajaxSetup({ type: 'POST' });\n$.ajax({ url: '/orders' });", []),
+        ("$.ajaxSetup(defaults);\n$.ajax({ url: '/orders' });", []),
+        ("$.ajaxSetup({ headers: { type: 'x' } });\n$.ajax({ url: '/orders' });", ["GET::/orders"]),
+        ("$.post('/orders', { method: 'DELETE' });", ["POST::/orders"]),
+        ("$.ajax({ url: url(), type: 'GET' });", []),
+        ("$.getJSON('orders/open', show);", ["GET::/orders/open"]),
+        ("jQuery.post('orders/open', body);", ["POST::/orders/open"]),
+        ("const url = '/orders';\n$.ajax({ url, type: 'PUT' });", ["PUT::/orders"]),
+        ("const url = '/orders/' + id;\n$.get(url);", ["GET::/orders/{param}"]),
+        ("const API = '/api';\n$.get(API + '/orders');", ["GET::/api/orders"]),
+        ("const url = `/${x}`;\nfunction f(url) { $.ajax({ url, type: 'PUT' }); }", []),
+        ("$cache.get('/orders');", []),
+    ],
+)
+def test_jquery_calls(tmp_path: Path, source: str, found: list[str]) -> None:
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    calls = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert sorted(calls) == [f"http::{f}" for f in found]
+
+
+@pytest.mark.parametrize(
+    ("source", "found"),
+    [
+        ("fetch('/orders/' + id);", ["GET::/orders/{param}"]),
+        ("fetch('/orders/' + id, { method: 'DELETE' });", ["DELETE::/orders/{param}"]),
+        ("fetch('/orders/' +\n  id + '/lines', init);", ["GET::/orders/{param}/lines"]),
+        ("fetch('/orders/' + encodeURIComponent(order.id));", ["GET::/orders/{param}"]),
+        ("fetch(`/shops/${shop}/orders/` + id);", ["GET::/shops/{param}/orders/{param}"]),
+        ("apiFetch('/orders/' + id, { method: 'PUT' });", ["PUT::/orders/{param}"]),
+        ("axios.get('/orders/' + encodeURIComponent(id));", ["GET::/orders/{param}"]),
+        ("fetch('/orders?q=' + query());", ["GET::/orders"]),
+        ("fetch('/orders?' + $.param(extra), { method: 'POST' });", ["POST::/orders"]),
+        ("fetch('/orders/' + pick(id));", []),
+        ("fetch('/orders/' + (all ? 'all' : id));", []),
+        ("fetch('/orders').then(r => r.status + 1);", ["GET::/orders"]),
+        ("const S = '/lines';\nfetch('/orders/' + id + S);", ["GET::/orders/{param}/lines"]),
+        ("const V = 'v2';\napiFetch('/api/' + V + '/orders');", ["GET::/api/v2/orders"]),
+        ("fetch('/orders/' + id + '?q=' + text(q));", ["GET::/orders/{param}"]),
+        ("fetch('/orders' + '?' + new URLSearchParams(p));", ["GET::/orders"]),
+        ("fetch(`/orders/${f({ a: 1 })?.id}` + '/lines');", ["GET::/orders/{param}/lines"]),
+        ("apiFetch('/orders/' /* one */ + id // the order\n);", ["GET::/orders/{param}"]),
+        ("fetch('/orders/' + id", []),
+        ('apiFetch(`/orders/${m["k"]}/` + id /* c */);', ["GET::/orders/{param}/{param}"]),
+    ],
+)
+def test_a_url_joined_from_parts_is_read_whole(
+    tmp_path: Path, source: str, found: list[str]
+) -> None:
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    calls = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert calls == [f"http::{f}" for f in found]
+
+
+def test_an_imported_part_of_a_joined_url_is_read(tmp_path: Path) -> None:
+    (tmp_path / "paths.ts").write_text("export const LINES = '/lines';\n", encoding="utf-8")
+    (tmp_path / "a.ts").write_text(
+        "import { LINES } from './paths';\nfetch('/orders/' + id + LINES);\n", encoding="utf-8"
+    )
+    calls = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert calls == ["http::GET::/orders/{param}/lines"]
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        (
+            "a.vue",
+            "<template>\n  <p>é fetch('/text')</p>\n</template>\n"
+            "<script setup lang=\"ts\">\nawait fetch('/orders', { method: 'PUT' });\n</script>\n"
+            "<style>/* fetch('/style') */</style>\n",
+        ),
+        (
+            "a.svelte",
+            "<p>é fetch('/text')</p>\n{#if open}<b>x</b>{/if}\n\n<script>\n"
+            "  fetch('/orders', { method: 'PUT' });\n</script>\n",
+        ),
+    ],
+)
+def test_the_script_of_a_component_is_read(tmp_path: Path, name: str, source: str) -> None:
+    (tmp_path / name).write_text(source, encoding="utf-8")
+    calls = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert [(c.contract_id, c.line) for c in calls] == [("http::PUT::/orders", 5)]
+
+
+def test_only_the_http_reader_is_handed_a_component(tmp_path: Path) -> None:
+    text = "<script>\nio().emit('join');\nfetch('/orders');\n</script>\n"
+    (tmp_path / "a.vue").write_text(text, encoding="utf-8")
+    http, socket = HttpExtractor(), SocketExtractor()
+    files = list(
+        iter_source_files(tmp_path, http.source_extensions() | socket.source_extensions())
+    )
+    assert [c.contract_id for c in http.extract(tmp_path, "", None, files)] == ["http::GET::/orders"]
+    assert socket.extract(tmp_path, "", None, files) == []
+
+
+def test_a_component_calls_a_wrapper_it_imports(tmp_path: Path) -> None:
+    (tmp_path / "api.ts").write_text(
+        "export const send = (p, o) => fetch(`/api${p}`, { ...o });\n", encoding="utf-8"
+    )
+    (tmp_path / "a.vue").write_text(
+        "<script>\nimport { send } from './api';\nsend('/orders', { method: 'POST' });\n</script>\n",
+        encoding="utf-8",
+    )
+    calls = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert [(c.file_path, c.contract_id) for c in calls] == [("a.vue", "http::POST::/api/orders")]
+
+
+@pytest.mark.parametrize(
+    ("options", "found"),
+    [
+        ("init", ["http::GET::/api/orders"]),  # handed on whole, naming no method
+        ("on ? { method: 'POST' } : undefined", []),
+    ],
+)
+def test_a_fetch_whose_options_name_no_method_is_a_get(
+    tmp_path: Path, options: str, found: list[str]
+) -> None:
+    source = f"export const send = (on, init) => fetch('/api/orders', {options});\n"
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    calls = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert [c.contract_id for c in calls] == found

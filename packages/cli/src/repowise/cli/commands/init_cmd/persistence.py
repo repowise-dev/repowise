@@ -335,6 +335,7 @@ async def persist_result(
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt, record_cleanup_debt
     from repowise.core.pipeline.persist import (
         persist_document_sections,
+        persist_entries,
         persist_routes,
         persist_statement_sites,
         persist_symbol_analysis,
@@ -421,6 +422,10 @@ async def persist_result(
         with substep(progress, "persist.sites"):
             with timed(timings, "persist.routes"):
                 await persist_routes(result, session, persisted_repo_id)
+            with timed(timings, "persist.entries"):
+                await persist_entries(
+                    session, persisted_repo_id, result.graph_builder, result.parsed_files
+                )
             with timed(timings, "persist.statement_sites"):
                 await persist_statement_sites(result, session, persisted_repo_id)
         # The decision records persist_analysis deleted are noted on this

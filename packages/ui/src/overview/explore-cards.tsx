@@ -55,7 +55,7 @@ export function ExploreCards({
                   →
                 </span>
               </span>
-              <span className="text-sm text-[var(--color-text-primary)] [text-wrap:pretty]">
+              <span className="break-words text-sm text-[var(--color-text-primary)] [text-wrap:pretty]">
                 {c.value && (
                   <>
                     <b className="font-mono font-medium tabular-nums">{c.value}</b>{" "}

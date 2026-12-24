@@ -85,6 +85,7 @@ def _name_facts(parsed: Any) -> set[tuple]:
     facts.update(("export", name) for name in parsed.exports)
     facts.update(("alias", key, value) for key, value in parsed.export_aliases.items())
     facts.update(("registrar", name) for name in parsed.registrars)
+    facts.update(("celery", *fact) for fact in parsed.celery_names)
     facts.update(("heritage", rel.child_name, rel.parent_name) for rel in parsed.heritage)
     facts.update(("module", parsed.module_name) for _ in (0,) if parsed.module_name)
     for imp in parsed.imports:

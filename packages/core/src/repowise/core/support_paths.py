@@ -34,6 +34,7 @@ __all__ = [
     "is_example_project_path",
     "is_support_path",
     "is_test_or_example_path",
+    "without_jvm_package",
 ]
 
 
@@ -137,7 +138,7 @@ SOURCE_ROOT = "src"
 _JVM_LANGUAGE_DIRS = frozenset({"java", "kotlin", "scala", "groovy"})
 
 
-def _without_jvm_package(path: str) -> str:
+def without_jvm_package(path: str) -> str:
     """*path* less its package folders: ``src/main/java/com/acme/A.java`` -> ``src/main/java/A.java``."""
     parts = PurePosixPath(path).parts
     for i in range(len(parts) - 3):
@@ -157,7 +158,7 @@ def is_example_project_path(path: str) -> bool:
     Only that layout is read so. A plain ``src/`` proves nothing: .NET and
     TypeScript repos keep real samples in ``src/examples/``.
     """
-    return is_example_path(_without_jvm_package(path)) or _has_dir_token(path, BENCHMARK_DIR_TOKENS)
+    return is_example_path(without_jvm_package(path)) or _has_dir_token(path, BENCHMARK_DIR_TOKENS)
 
 
 def is_test_or_example_path(path: str) -> bool:
@@ -240,6 +241,8 @@ def is_support_path(path: str) -> bool:
 
     Support files never seed or anchor a tour and never surface as entry
     points: a reader orienting in the repo must land in the system itself,
-    not in its documentation or sample harnesses.
+    not in its documentation or sample harnesses. A JVM package named
+    ``samples`` is the system itself; one named ``docs`` holds the snippets of a
+    manual (``spring-boot-docs/src/main/java/org/springframework/boot/docs/``).
     """
-    return is_example_path(path) or _has_dir_token(path, DOC_DIR_TOKENS)
+    return is_example_project_path(path) or _has_dir_token(path, DOC_DIR_TOKENS)

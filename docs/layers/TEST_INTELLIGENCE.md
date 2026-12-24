@@ -295,7 +295,7 @@ files, 159 production files), puts `tests_to_run` at 97.5% precision.
   there are three, leaving partial ingests out.
 
 Method: [architecture/test-intelligence.md](../architecture/test-intelligence.md) and,
-across layers, [BENCHMARKS.md](../BENCHMARKS.md).
+across layers, [How we measured](../BENCHMARKS_METHODS.md).
 
 ## Where it shows up
 

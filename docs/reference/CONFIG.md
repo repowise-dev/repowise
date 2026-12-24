@@ -1571,6 +1571,21 @@ and carries on.
 `REPOWISE_PARSE_WORKERS` defaults to the CPU count, at most 8. Each worker
 holds about 50 MB, and more than 8 is not measurably faster.
 
+#### Grammars offline
+
+The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars come from the
+`repowise-grammars` wheel that installs with repowise. Wheels cover Linux
+(x86_64 and aarch64, glibc), macOS 15 or newer (x86_64 and arm64) and Windows
+(x86_64 and arm64). On any other platform these grammars download on first use.
+
+To use them there offline, run `repowise grammars fetch <dir>` on a machine with
+network access, copy `<dir>` across and set `REPOWISE_GRAMMAR_DIR` to it.
+`repowise offline bundle <dir>` stages them together with the embedding model
+and the web UI ([OFFLINE.md](../start/OFFLINE.md)). With `REPOWISE_OFFLINE` set,
+a grammar that is neither in the wheel nor staged is never downloaded, and the
+run reports it with the fix. `repowise doctor` reports where each grammar loads
+from.
+
 ### MCP server and get_answer
 
 <!-- BEGIN GENERATED settings:env-mcp (python scripts/gen_config_docs.py) -->
