@@ -34,7 +34,8 @@ class LibrarySite(NamedTuple):
 
 
 #: Symbol id -> the symbols at the other end of its calls, with the lines of the calls.
-_Calls = dict[str, list[tuple[str, frozenset[int]]]]
+#: None for a function that is named without a call, as one handed to a thread is.
+_Calls = dict[str, list[tuple[str, frozenset[int] | None]]]
 
 
 @dataclass
@@ -82,7 +83,7 @@ async def load_stored_calls(index: RepoIndex, packages: Collection[str]) -> Stor
                 edge.source_node_id, edge.target_node_id, edge.edge_type, edge.call_lines_json
             ).where(
                 edge.repository_id == index.repo_id,
-                edge.edge_type.in_(("calls", "extends")),
+                edge.edge_type.in_(("calls", "extends", "references")),
                 edge.target_node_id.like("%.py::%"),
             )
         )
@@ -92,12 +93,12 @@ async def load_stored_calls(index: RepoIndex, packages: Collection[str]) -> Stor
         if kind == "extends":
             stored.heirs[target.partition("::")[0]].add(source.partition("::")[0])
             continue
-        at = frozenset(json.loads(lines or "[]"))
+        at = None if kind == "references" else frozenset(json.loads(lines or "[]"))
         stored.callees[source].append((target, at))
         stored.callers[target].append((source, at))
     # Rows come in the order they were written, which an update changes.
     for ends in (*stored.callees.values(), *stored.callers.values()):
-        ends.sort(key=lambda end: (end[0], sorted(end[1])))
+        ends.sort(key=lambda end: (end[0], sorted(end[1] or ())))
     return stored
 
 
@@ -112,7 +113,9 @@ def _read(path: str, source: str) -> Module | None:
         return None
 
 
-def _on(call: Call, lines: Collection[int]) -> bool:
+def _on(call: Call, lines: Collection[int] | None) -> bool:
+    if lines is None:
+        return call.handed
     return any(call.lines[0] <= line <= call.lines[1] for line in lines)
 
 

@@ -13,7 +13,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from itertools import islice, product
 
-from ..http.python_libraries import PYTHON_HTTP_LIBRARIES
+from ..http.python_libraries import PYTHON_HTTP_LIBRARIES, PYTHON_VERB_MODULES
 from .choices import go_together
 from .expressions import (
     Assigned,
@@ -104,7 +104,14 @@ class Container:
     frame: Frame
 
 
-Value = Template | Library | Client | Instance | Container | Class | Module
+@dataclass(frozen=True)
+class Sender:
+    """A library function picked by its verb: ``getattr(requests, method)``."""
+
+    verb: Template
+
+
+Value = Template | Sender | Library | Client | Instance | Container | Class | Module
 
 
 @dataclass(frozen=True, eq=False)
@@ -148,6 +155,14 @@ def _has_affix(template: Template, affix: str, *, at_start: bool) -> bool | None
     return end.startswith(affix) if at_start else end.endswith(affix)
 
 
+def in_any_case(expr: Expr) -> Expr:
+    """*expr* without a change of its case, which a verb is read without."""
+    match expr:
+        case Call(callee=Member(of=of, name="lower" | "upper"), args=()):
+            return of
+    return expr
+
+
 def _whole(template: Template) -> str | None:
     """The text *template* is when all of it is written."""
     written = [p for p in template if isinstance(p, str)]
@@ -179,6 +194,19 @@ class Values:
 
     def texts(self, expr: Expr, frame: Frame) -> list[Template]:
         return list(dict.fromkeys(text_of(v) for v in self.read(expr, frame)))
+
+    def senders(self, expr: Expr, frame: Frame) -> list[Template]:
+        """The verbs of the library functions *expr* can be, and a parameter that may hold one."""
+        out: list[Template] = []
+        for value in self.read(expr, frame):
+            match value:
+                case Sender(verb=verb):
+                    out.append(verb)
+                case Library(dotted=dotted) if dotted.rpartition(".")[0] in PYTHON_VERB_MODULES:
+                    out.append((dotted.rpartition(".")[2],))
+                case (Param() as piece,):
+                    out.append((replace(piece, called=True),))
+        return out
 
     def _of(self, expr: Expr, frame: Frame, depth: int) -> list[Value]:
         self._steps += 1
@@ -644,6 +672,11 @@ class Values:
                 safe = "/" if call.name == "quote" else ""
             texts = self._templates(call.args[0], frame, depth)
             return [quoted(t, safe) if safe is not None else (Hole("quoted"),) for t in texts]
+        if call.name == "getattr" and len(call.args) > 1:
+            of = self._of(call.args[0], frame, depth)
+            if any(isinstance(v, Library) and v.dotted in PYTHON_VERB_MODULES for v in of):
+                name = in_any_case(call.args[1])
+                return [Sender(t) for t in self._templates(name, frame, depth)]
         if call.name == "urljoin" and len(call.args) == 2:
             bases, paths = (self._templates(a, frame, depth) for a in call.args)
             pairs = self.together([(a, frame) for a in call.args], [bases, paths])

@@ -799,6 +799,52 @@ class Ordered:
 def urljoin(*parts):
     return "/".join(part.strip("/") for part in parts)
 """,
+    "app/held.py": """
+import asyncio
+
+import requests
+from asgiref.sync import async_to_sync
+
+from app.config import API
+
+
+def _retry(send, url, **kwargs):
+    for _ in range(3):
+        return send(url, **kwargs)
+
+
+def handed():
+    _retry(requests.post, API + "/jobs")  # -> POST /v2/jobs
+    _retry(getattr(requests, "delete"), API + "/jobs/1")  # -> DELETE /v2/jobs/1
+    _retry(print, API + "/printed")  # -> ?
+
+
+class Api:
+    def request(self, method, path):
+        send = getattr(requests, method.lower())
+        return send(API + path)
+
+    def run(self):
+        self.request("PUT", "/runs")  # -> PUT /v2/runs
+
+
+def by_table(kind):
+    {"a": requests.get, "b": requests.put}[kind](API + "/tables")  # -> * /v2/tables
+
+
+def never_called(send):
+    return send(API + "/never")  # -> ?
+
+
+async def _load(verb, url):
+    return requests.request(verb.upper(), url)
+
+
+async def elsewhere(pool):
+    await asyncio.to_thread(requests.get, API + "/threads")  # -> GET /v2/threads
+    async_to_sync(_load)("get", API + "/sync")  # -> GET /v2/sync
+    pool.submit(_load, "post", url=API + "/pool")  # -> POST /v2/pool
+""",
 }
 
 

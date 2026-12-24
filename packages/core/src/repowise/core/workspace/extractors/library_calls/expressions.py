@@ -97,12 +97,16 @@ class Unread:
 
 @dataclass(frozen=True, eq=False, slots=True)
 class Call:
-    """A call; *lines* are the first and last it is written on."""
+    """A call; *lines* are the first and last it is written on.
+
+    *handed*: the callee is given to something that calls it, ``to_thread(callee, *args)``.
+    """
 
     callee: Expr
     args: tuple[Expr, ...]
     keywords: dict[str, Expr]
     lines: tuple[int, int]
+    handed: bool = False
 
     @property
     def name(self) -> str:
