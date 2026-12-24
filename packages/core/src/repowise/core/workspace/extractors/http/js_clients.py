@@ -283,9 +283,9 @@ def fetch_methods(content: str, start: int) -> list[str | None]:
     value = TS_CAST_RE.sub("", _BLOCK_COMMENT_RE.sub("", value)).strip()
     if value.isidentifier():
         value = js_local_value(content, value, start) or value
-    both = _TWO_WAY_RE.fullmatch(value)
     if "${" not in value:
         value = value.replace("`", "'")
+    both = _TWO_WAY_RE.fullmatch(value)
     verbs = [method_from_argument(v) for v in (both.groups() if both else (value,))]
     return [*dict.fromkeys(verbs)] if all(verbs) else [""]
 
@@ -482,7 +482,7 @@ def with_bases(ctx: ScanContext, matches: list[ClientCallMatch]) -> list[ClientC
     """
     content = ctx.content
     callees = {m.callee for m in matches if m.client == "wrapper"}
-    imported = imported_constants(ctx) if any("${" in m.url for m in matches) else {}
+    imported = imported_constants(ctx) if callees or any("${" in m.url for m in matches) else {}
     if not callees and not imported and not any("this." in m.url for m in matches):
         return matches
     strings = FileStrings(content, JS_SYNTAX, settled=dict(imported))

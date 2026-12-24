@@ -518,6 +518,22 @@ def test_an_id_after_a_path_of_its_own_is_a_route(
     assert [c.contract_id for c in found] == [f"http::GET::{p}" for p in paths]
 
 
+def test_a_wrapper_that_hands_its_options_on_keeps_its_imported_base(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "config.ts": "export const API = '/api/v1';\n",
+            "a.ts": (
+                "import { API } from './config';\nfunction apiFetch(path, options = {}) {\n"
+                "  const init = buildInit(options);\n  return fetch(`${API}${path}`, init);\n}\n"
+                "apiFetch('/orders');\n"
+            ),
+        },
+    )
+    found = HttpExtractor().extract(tmp_path, "web")
+    assert [c.contract_id for c in found] == ["http::GET::/api/v1/orders"]
+
+
 def test_a_member_named_like_a_statement_ends_no_expression(tmp_path: Path) -> None:
     wrapper = (
         "const http = {\n  get: (url) => fetch(url),\n  export: () => fetch('/export'),\n"

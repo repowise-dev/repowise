@@ -189,6 +189,8 @@ def extract_consumers(
     endpoint calls this layer cannot name; reporting the number is what keeps
     the recall figure honest rather than flattering.
     """
+    is_python = ctx.suffix in PYTHON
+    thin = ThinCalls() if is_python else ctx.once(thin_wrapper_calls)
     # No sink anywhere in the raw text means no wrapper can be confirmed and no
     # receiverless sink call can exist, so the two O(n) masking passes below
     # would run to find nothing. Masking only removes matches, so a miss here is
@@ -197,7 +199,7 @@ def extract_consumers(
         any(p.search(ctx.content) for p in sink_patterns(ctx.suffix))
         or imports_client_library(ctx.content, ctx.suffix)
     ):
-        return [], 0
+        return [], len(thin.unread)
 
     confirmed = confirm_wrappers(symbols, ctx.content, ctx.suffix, budget)
     sinks = sink_call_names(ctx.suffix)
@@ -213,17 +215,15 @@ def extract_consumers(
     # their bytes. Everything Python-side is found through it, because a log
     # line reading ``"call foo.get('/api/x') to see"`` is prose, not a call, and
     # reading it off ``content`` would mint a contract for an unmade request.
-    is_python = ctx.suffix in PYTHON
     code = mask_source(ctx.content, ctx.suffix, strings=True) if is_python else ""
     clients = bound_clients(code, ctx.suffix, symbols, source=content)
     if not confirmed and not sinks and not clients:
-        return [], 0 if is_python else len(ctx.once(thin_wrapper_calls).unread)
+        return [], len(thin.unread)
 
     if is_python:
-        strings, thin = FileStrings(content, PYTHON_SYNTAX, code or None), ThinCalls()
+        strings = FileStrings(content, PYTHON_SYNTAX, code or None)
     else:
         strings = FileStrings(content, JS_SYNTAX, settled=imported_constants(ctx))
-        thin = ctx.once(thin_wrapper_calls)
     declarations = _declaration_sites(symbols)
     fields = None if is_python else FieldScope(strings)
     prefixes = wrapper_prefixes(content, confirmed, strings, fields) if fields else {}

@@ -230,8 +230,8 @@ def _close(code: str, opening: int) -> int:
 
 # What may end an expression: punctuation, or a line that starts a statement.
 _EXPRESSION_MARK_RE = re.compile(
-    r"[()\[\]{},;]|\n[ \t]*(?:const|let|var|function|async\s+function|class|export|import|return|if|for|while"
-    r"|switch|try|throw)\b(?!\s*:)"
+    r"[()\[\]{},;]|\n[ \t]*(?:const|let|var|function|async\s+function|class|return|if|for|while|switch|try"
+    r"|throw)\b(?!\s*:)|\n[ \t]*(?:export|import)\b(?!\s*[:(])"
 )
 
 
@@ -788,7 +788,7 @@ def _options_handed_on(file: _File, fn: _Function) -> int | None:
     """Which parameter of *fn* holds the request options, where its body names no method
     itself (``fetch(path, withAuth(options))``): the method is then the caller's."""
     kept = [m.span() for m in _DEFAULT_GET_RE.finditer(file.content, fn.body_start, fn.body_end)]
-    for m in _METHOD_WORD_RE.finditer(file.code, fn.body_start, fn.body_end):
+    for m in _METHOD_WORD_RE.finditer(file.content, fn.body_start, fn.body_end):
         if not any(start <= m.start() < end for start, end in kept):
             return None
     return next((i for i, p in enumerate(fn.params) if _OPTIONS_NAME_RE.match(p)), None)
@@ -827,7 +827,11 @@ def _imported_constant(mounts: Mapping[str, str], key: str) -> str | None:
 
 
 def imported_constants(ctx: ScanContext) -> dict[str, str]:
-    """``local name -> text`` of each URL constant or setting *ctx* imports from the repo."""
+    """``local name -> text`` of each URL constant or setting *ctx* imports from the repo.
+
+    A setting is kept, as the base of the calls built on it; :mod:`.js_constants` refuses
+    one, since a prefix read wrongly would move every route of an app.
+    """
     if _ANY not in ctx.mounts:
         return {}
     found = {n: t for n, key in _import_keys(ctx) if (t := _imported_constant(ctx.mounts, key))}
@@ -1092,7 +1096,11 @@ def thin_wrapper_calls(ctx: ScanContext) -> ThinCalls:
             continue
         if callee in file.wrappers:
             _read_call(ctx, file, offset, callee, args, out)
-        elif callee in file.unread and not _states_method(ctx, file, offset, callee, args):
+        elif (
+            callee in file.unread
+            and callee.split(".")[0] not in _enclosing_params(file, offset)
+            and not _states_method(ctx, file, offset, callee, args)
+        ):
             out.answered |= {offset, file.code.index(callee.rpartition(".")[2], offset)}
             out.unread.add(offset)
     return out
