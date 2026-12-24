@@ -20,6 +20,7 @@ from .dialect import repo_embedded_engine
 from .drizzle import DrizzleDialect
 from .efcore_migrations import EfCoreMigrationDialect
 from .efcore_models import EfCoreDialect
+from .eloquent_calls import EloquentCallsDialect
 from .knex import KnexDialect
 from .laravel import EloquentDialect, LaravelMigrationDialect, LaravelQueryDialect
 from .mybatis import MyBatisDialect
@@ -64,6 +65,7 @@ PROVIDER_DIALECTS: tuple[ContractDialect, ...] = (
 CONSUMER_DIALECTS: tuple[ContractDialect, ...] = (
     SqlStringsDialect(),
     LaravelQueryDialect(),
+    EloquentCallsDialect(),
     KnexDialect(),
     MyBatisDialect(),
 )
