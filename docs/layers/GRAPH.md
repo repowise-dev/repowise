@@ -181,7 +181,7 @@ with one of six reasons:
 | `cycle` | Every successor was already on this trace: recursion or mutual calls |
 | `depth_limit` | The hop budget ran out. Nothing is known beyond it |
 | `confidence_filtered` | Every successor sat below the confidence floor |
-| `excluded_target` | Every successor was a test, demo or fixture node |
+| `excluded_target` | Every successor was in a file a flow leaves out: a test, test double, example, tooling or build file |
 | `callees_truncated` | Rows were cut before the walk saw them |
 
 `no_callees` is not called a leaf: a symbol whose calls were not resolved looks
