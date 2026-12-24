@@ -937,6 +937,131 @@ async def elsewhere(pool):
     async_to_sync(_load)("get", API + "/sync")  # -> GET /v2/sync
     pool.submit(_load, "post", url=API + "/pool")  # -> POST /v2/pool
 """,
+    "app/held_twice.py": """
+import httpx
+import requests
+
+from app.config import API
+
+
+def load(path):
+    return requests.get(API + path)
+
+
+def called_and_handed(pool):
+    load("/called")  # -> GET /v2/called
+    pool.submit(load, "/handed")  # -> GET /v2/handed
+    return [load("/one"), pool.submit(load, "/two")]  # -> GET /v2/one|/v2/two
+
+
+def of_another_object(pool, cache):
+    # `cache` has a `load` of its own.
+    pool.submit(load, "/in-order")
+    pool.submit(cache.load, "/unknown")
+
+
+class First:
+    def fetch(self, path):
+        return requests.get(API + path)
+
+
+class Second:
+    def fetch(self, path):
+        return requests.delete(API + path)  # -> ?
+
+
+def one_called_one_handed(pool):
+    first, second = First(), Second()
+    first.fetch("/first")  # -> GET /v2/first
+    pool.submit(second.fetch, "/second")
+
+
+def _send(send, url):
+    return send(url)
+
+
+def _pass_on(send, url):
+    return _send(send, url)
+
+
+def with_either_library():
+    _send(httpx.post, API + "/either")  # -> POST /v2/either
+    _send(requests.get, API + "/r")  # -> GET /v2/r
+    _pass_on(httpx.put, API + "/deep")  # -> PUT /v2/deep
+
+
+def _by_name(name, url):
+    return getattr(requests, name)(url)
+
+
+def with_a_name():
+    _by_name("Session", API + "/session")  # -> ?
+    _by_name("post", API + "/named")  # -> POST /v2/named
+
+
+class Link:
+    def __init__(self, row):
+        self.url = row["url"] + "/x"
+        requests.get(row["url"] + "/first")  # -> ?
+
+    def copy(self):
+        return Link({"url": self.url})
+
+
+class LinkReadFirst:
+    def again(self):
+        requests.get(self.url + "/second")  # -> ?
+
+    def __init__(self, row):
+        self.url = row["url"] + "/x"
+        requests.get(row["url"] + "/first")  # -> ?
+
+    def copy(self):
+        return LinkReadFirst({"url": self.url})
+
+
+HOSTS = {"a": {"url": "http://a:80"}, "b": {"url": "http://b:80"}}
+
+
+def of_a_kind(kind):
+    host = HOSTS[kind]
+    requests.get(f"{host['url']}/kind")  # -> GET /kind
+
+
+def with_a_kind():
+    of_a_kind("a")
+
+
+class Local:
+    TEMPLATE = "http://{host}"
+
+    def plain(self):
+        return {"url": "http://localhost:1"}
+
+    def deep(self):
+        return {"url": "http://localhost:1"}
+
+    def made(self):
+        return {"url": self.TEMPLATE.format(host="h")}
+
+    def go(self):
+        requests.get(self.plain()["url"] + "/plain")  # -> GET /plain
+        requests.get(self.deep()["url"] + "/deep")  # -> ?
+        self.ask(self.made())
+
+    def ask(self, row):
+        requests.get(f"{row['url']}/made")  # -> ?
+
+
+class Remote(Local):
+    TEMPLATE = "http://{host}/api/v1"
+
+    def plain(self):
+        return {"url": "http://localhost:2"}
+
+    def deep(self):
+        return {"url": "http://localhost:2/api"}
+""",
 }
 
 
@@ -1002,6 +1127,15 @@ async def test_a_setting_keeps_its_name_beside_its_default(resolved: list[Resolv
     assert "base_token" not in by_path["/edited"]
     assert by_path["/rooted/{param}"]["base_host_only"] is True
     assert [by_path["/v7/pay"].get(k) for k in keys] == ["BILLING_URL", "/v7", "localhost"]
+
+
+async def test_a_held_function_keeps_its_own_library(resolved: list[ResolvedCall]) -> None:
+    by_path = {c.contract.meta["path"]: c for c in resolved if c.contract}
+    assert [by_path[p].library_symbol for p in ("/v2/either", "/v2/r", "/v2/deep")] == [
+        "httpx.request",
+        "requests.request",
+        "httpx.request",
+    ]
 
 
 async def test_the_workspace_store_holds_the_resolved_calls(repo: Path) -> None:

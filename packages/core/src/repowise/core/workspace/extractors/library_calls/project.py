@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
 
-from .expressions import Call, Expr, Function, Module
+from .expressions import Call, Expr, Function, Member, Module, Name
 from .python_reader import read_python
 
 if TYPE_CHECKING:
@@ -114,9 +114,7 @@ def _read(path: str, source: str) -> Module | None:
 
 
 def _on(call: Call, lines: Collection[int] | None) -> bool:
-    if lines is None:
-        return call.handed
-    return any(call.lines[0] <= line <= call.lines[1] for line in lines)
+    return any(call.lines[0] <= line <= call.lines[1] for line in lines or ())
 
 
 class Project:
@@ -160,11 +158,26 @@ class Project:
         """The repo functions *call*, written in *fn*, reaches."""
         if call not in self._callees:
             ends = self.stored.callees.get(self._ids.get(fn, ""), ())
-            found = [self._function(target) for target, lines in ends if _on(call, lines)]
-            reached = [g for g in found if g is not None and g.name == call.name]
-            # A name has no line in the index: of two `load` handed over, which is meant is not known.
-            self._callees[call] = reached if not call.handed or len(reached) == 1 else []
+            found = [self._function(t) for t, lines in ends if call.handed or _on(call, lines)]
+            reached = [g for g in dict.fromkeys(found) if g is not None and g.name == call.name]
+            if call.handed and not self._is_the_only(reached, fn, call):
+                reached = []
+            self._callees[call] = reached
         return self._callees[call]
+
+    def _is_the_only(self, reached: list[Function], fn: Function, call: Call) -> bool:
+        """Whether *call*, a name that *fn* hands over, can mean nothing but the one in *reached*.
+
+        The index has no line for such a name, so another ``x.load`` in *fn* leaves it open.
+        """
+        if len(reached) != 1 or any(
+            c.callee != call.callee for c in fn.calls if c.name == call.name
+        ):
+            return False
+        if reached[0].owner is None and isinstance(call.callee, Member):  # `module.load`
+            of = call.callee.of
+            return isinstance(of, Name) and self.taken(fn, of.name) is not None
+        return True
 
     def callers(self, fn: Function) -> Iterator[tuple[Function, Call]]:
         """Each call that reaches *fn*, with the function it is written in."""
@@ -176,9 +189,9 @@ class Project:
         for source, lines in [end for t in targets for end in self.stored.callers.get(t, ())]:
             caller = self._function(source)
             for call in caller.calls if caller is not None and caller is not fn else ():
-                if call.name not in names or call in seen or not _on(call, lines):
+                if call.name not in names or call in seen:
                     continue
-                if not call.handed or fn in self.callees(caller, call):
+                if fn in self.callees(caller, call) if call.handed else _on(call, lines):
                     seen.add(call)
                     yield caller, call
 

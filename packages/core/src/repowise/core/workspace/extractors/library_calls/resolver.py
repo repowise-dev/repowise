@@ -41,6 +41,7 @@ from .templates import (
     Param,
     Template,
     filled,
+    merged,
     starts_with,
     trimmed,
     url_joined,
@@ -176,7 +177,7 @@ class _Sink(NamedTuple):
     base: Template = ()
     #: Where the base is written.
     base_at: tuple[Expr, Frame] | None = None
-    #: What the verb can be, where it is not written in the call.
+    #: The library functions it can be, where it is held in a variable: ``requests.get``.
     verbs: tuple[Template, ...] = ()
 
 
@@ -225,8 +226,6 @@ class _Resolver:
         self._values = Values(project)
         #: Calls of a library function that is held in a variable, with their URL and verbs.
         self._handled: dict[Call, tuple[Expr, tuple[Template, ...]]] = {}
-        #: The library of each, as far as the repo says.
-        self._library: dict[Call, str] = {}
         self._holders: set[str] = set()
 
     def resolve(self) -> Iterator[ResolvedCall]:
@@ -310,12 +309,10 @@ class _Resolver:
 
     def _read_held_at(self, fn: Function, call: Call) -> None:
         self._read_held(fn, call)
-        for param, taker, library in self._takers(fn, call):
+        for param, taker in self._takers(fn, call):
             for inner in taker.calls:
                 if inner.callee == Name(param):
                     self._read_held(taker, inner)
-                    if library:
-                        self._library.setdefault(inner, library)
 
     def _read_held(self, fn: Function, call: Call) -> None:
         """Record *call*, written in *fn*, when its callee is a variable with library functions."""
@@ -324,25 +321,22 @@ class _Resolver:
             return
         senders = self._values.senders(call.callee, Frame(fn, call.lines[0]))
         if isinstance(call.callee, Member):  # `submit(self.load, ...)` hands over a method
-            senders = [s for s in senders if s.library]
+            senders = [s for s in senders if starts_with(s)]
         url = call.keywords.get("url") or (call.args[0] if call.args else None)
         if senders and url is not None:
             self._holders.add(fn.path)
-            self._handled[call] = url, tuple(dict.fromkeys(s.verb for s in senders))
-            for library in [s.library for s in senders if s.library][:1]:
-                self._library[call] = library
+            self._handled[call] = url, tuple(senders)
 
-    def _takers(self, fn: Function, call: Call) -> Iterator[tuple[str, Function, str]]:
-        """The parameters *call* gives a library function, with whose they are and its library."""
+    def _takers(self, fn: Function, call: Call) -> Iterator[tuple[str, Function]]:
+        """The parameters *call* gives a library function, with whose they are."""
         given = [*call.args, *call.keywords.values()]
         if not any(isinstance(x, (Member, Call)) for x in given):
             return
         frame = Frame(fn, call.lines[0])
         for taker in self._project.callees(fn, call):
             for name, value in taker.bind(call).items():
-                if isinstance(value, (Member, Call)):
-                    for sender in self._values.senders(value, frame)[:1]:
-                        yield name, taker, sender.library
+                if isinstance(value, (Member, Call)) and self._values.senders(value, frame):
+                    yield name, taker
 
     # -- Which calls -------------------------------------------------------
 
@@ -350,8 +344,7 @@ class _Resolver:
         """*call* as a request, once for each client and base its receiver can have."""
         if call in self._handled:
             url, verbs = self._handled[call]
-            symbol = f"{self._library.get(call, 'requests')}.request"
-            yield _Sink(symbol, Text("*"), url, verbs=verbs)
+            yield _Sink("", Text("*"), url, verbs=verbs)
             return
         verb, url = _verb_and_url(call, self._called(fn, call))
         if verb is None or url is None:
@@ -411,7 +404,7 @@ class _Resolver:
                     joins = sink.symbol.startswith("aiohttp.")
                     start = _Request(verb, sink.base, url, fn, call, fn.owner, joins)
                     for request in self._climb(start):
-                        yield sink, request
+                        yield _named(sink, request) if sink.verbs else (sink, request)
 
     def _climb(self, start: _Request) -> Iterator[_Request]:
         """*start* where its path is written: at its call, or in the callers that pass it.
@@ -467,7 +460,7 @@ class _Resolver:
             if given is None:
                 given, frame = param.fn.params.get(param.name), Frame(param.fn)
             senders = self._values.senders(given, frame) if given is not None else []
-            return list(dict.fromkeys(s.verb for s in senders)) or [(UNSETTLED,)]
+            return senders or [(UNSETTLED,)]
         if given is None:
             return self._default(param)
         texts = self._values.texts(given, frame)
@@ -626,8 +619,18 @@ def _adds_an_unknown(url: str) -> bool:
     return not all(_QUERY_NAME_RE.search(name) for name in names)
 
 
+def _named(sink: _Sink, request: _Request) -> tuple[_Sink, _Request]:
+    """*sink* and *request* with the library and the verb of the function that is held."""
+    library, _, verb = starts_with(request.verb).partition(".")
+    left = merged((verb, *request.verb[1 if library else 0 :]))
+    return sink._replace(symbol=f"{library or 'requests'}.request"), request._replace(verb=left)
+
+
 def _is_no_verb(held: Template) -> bool:
-    """Whether *held* is a function that no caller names, or none of the library's."""
+    """Whether *held* is a function that no caller names, or none that sends a request."""
+    match held:
+        case (str() as verb,):
+            return verb.lower() not in VERBS
     return UNSETTLED in held or any(isinstance(p, Param) and p.called for p in held)
 
 
