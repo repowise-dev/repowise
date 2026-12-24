@@ -6977,6 +6977,16 @@ export interface WorkspaceLinksBetweenResponse {
   totals: WorkspaceServiceLinksTotal[];
 }
 
+/** What is known of an HTTP call that surely has no route in the repo that should serve it. */
+export interface WorkspaceMissingRoute {
+  repo: string;
+  commit?: string | null;
+  line?: number | null;
+  function?: string | null;
+  usage?: string;
+  used_in?: string[];
+}
+
 export interface WorkspaceNodeArchitectureRole {
   id: string;
   repo?: string;
@@ -7315,6 +7325,7 @@ export interface WorkspaceUnmatchedConsumer {
   contract_type: string;
   reason: string;
   sites?: number;
+  missing_route?: WorkspaceMissingRoute | null;
 }
 
 /** Consumers that matched no provider; calls to outside hosts are counted apart. */

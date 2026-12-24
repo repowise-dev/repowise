@@ -56,6 +56,7 @@ link names how it was made, from a closed vocabulary with one confidence per val
 | `graph_evidence.py` | `measured` / `partial` / `insufficient` for one graph |
 | `network_probe.py` | Counts files that call out but yielded no consumer contract |
 | `diagnostics.py` | Per-repo counts, unmatched reasons, coverage |
+| `missing_routes.py`, `missing_route_evidence.py` | Which unmatched HTTP calls surely have no route: the first picks them from stored facts, the second reads the checkout and the index to confirm each |
 | `cycles.py`, `conformance.py`, `architecture_metrics.py`, `blast_radius.py`, `breaking_change.py`, `test_impact.py` | The views over the graph and the links |
 | `reads.py` | Read projections shared by REST and MCP |
 | `store.py` | `workspace.db`, a derived lookup store rebuilt from each repo's `wiki.db` |
@@ -837,6 +838,10 @@ Groups form only past 40 services (`grouping.MIN_SERVICES_TO_GROUP`) and when at
 ### Diagnostics coverage
 
 HTTP coverage is calls resolved over calls located, plus one per file making a network call no dialect read (counted once per file). Files classed as tooling or build (`scripts/`, `.github/`, migrations, build configs) are left out of the probe, and a call from one that linked nothing is left out of every count. `http_link_coverage` uses the same denominator. Unmatched table reads collapse to one line per repo, and an orphan table declared in a model and a migration lists the second file under `other_files`.
+
+### Calls with no route
+
+`system_graph.py::run_system_graph_build` runs `mark_missing_routes` over the whole workspace on every update, after the diagnostics. It is not scoped to the repos that changed, because a route added in one repo clears a claim about a call in another. The stored facts leave few calls to ask about, and only those cost a `git grep`. When git or an index cannot answer, nothing is said.
 
 ## Limits
 
