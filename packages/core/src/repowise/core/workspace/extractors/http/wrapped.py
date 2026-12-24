@@ -20,7 +20,8 @@ _BIND = ".bind"
 
 
 def wrapped_names(code: str) -> tuple[str, ...]:
-    """Every name passed to the call *code* or to a call inside it.
+    """Every name passed to the call *code* or to a call inside it; a call given no
+    name stands for itself.
 
     *code* has its comments and strings blanked. Empty when it is not one call, or when
     a function written in it does the work.
@@ -38,12 +39,12 @@ def wrapped_names(code: str) -> tuple[str, ...]:
         if called.endswith(_BIND):
             names.append(called.removesuffix(_BIND))
             continue
-        for argument in split_top_level(code[call.end() : -1], ","):
-            argument = argument.strip()
-            if _CALL_RE.match(argument):
-                calls.append(argument)
-            elif _NAME_RE.fullmatch(argument) and argument not in _LITERALS:
-                names.append(_plain(argument))
+        arguments = [a.strip() for a in split_top_level(code[call.end() : -1], ",")]
+        inner = [a for a in arguments if _CALL_RE.match(a)]
+        passed = [_plain(a) for a in arguments if _NAME_RE.fullmatch(a) and a not in _LITERALS]
+        calls += inner
+        # ``login()`` and ``serve("admin.css")`` are given nothing: they make the handler.
+        names += passed if passed or inner else [called]
     return tuple(dict.fromkeys(names))
 
 

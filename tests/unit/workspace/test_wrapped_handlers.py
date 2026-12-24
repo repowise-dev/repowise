@@ -20,7 +20,8 @@ from .test_route_handlers import _routes
         ("wrap<Req>(list)", ("list",)),
         ("this.list.bind(this)", ("this.list",)),
         ("wrap({ schema }, list)", ("list",)),
-        ("login()", ()),
+        ("login()", ("login",)),
+        ("log(serve('admin.css'))", ("serve",)),
         ("wrap((req, res) => list(req))", ()),
         ("wrap(func(c echo.Context) error { return nil }, list)", ()),
         # What answers is the last call, which this does not read.
@@ -41,16 +42,24 @@ def test_the_names_a_wrapper_is_given(code: str, names: tuple[str, ...]) -> None
         ("compose(users.auth, users.list)", None),
         # A name from a package may be the handler.
         ("compose(users.auth, pkg.list)", None),
-        ("users.list()", None),
+        # Given a model, a call makes the handler: neither is what the other form wraps.
+        ("factory.getAll(Tour)", None),
+        ("factory.getAll(users.Tour)", None),
+        # Given nothing, the function that makes the handler holds its code.
+        ("users.make()", ("users.make", "users.js::make")),
+        ("express.static('public')", None),
     ],
 )
 def test_a_wrapped_node_handler(
     tmp_path: Path, handler: str, found: tuple[str, str] | None
 ) -> None:
     app = "import express from 'express';\nimport pkg from 'pkg';\nimport * as users from './users';\n"
+    app += "import * as factory from './factory';\nconst Tour = users.model('x');\n"
     files = {
         "app.js": f"{app}const app = express();\napp.get('/x', {handler});\n",
-        "users.js": "export function list(req, res) {}\nexport function auth(req, res, next) {}\n",
+        "users.js": "export function list(req, res) {}\nexport function auth(req, res, next) {}\n"
+        "export function make() { return (req, res) => {}; }\nexport class Tour {}\n",
+        "factory.js": "export const getAll = (Model) => (req, res) => {};\n",
     }
     route = _routes(tmp_path, files)["/x"]
     if found is None:
