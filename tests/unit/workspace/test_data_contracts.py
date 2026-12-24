@@ -387,10 +387,13 @@ class TestOrmProviders:
         found = self._efcore(
             tmp_path,
             M__1='b.CreateTable(name: "Users");\nb.CreateTable(name: "Plans");\n'
-            'b.CreateTable(name: "Jobs");\nb.CreateTable(name: "Buyers", schema: Schemas.Sales);',
+            'b.CreateTable(name: "Jobs");\nb.CreateTable(name: "Buyers", schema: Schemas.Sales);\n'
+            'b.CreateTable(name: "app_" + Suffix, columns: t => new { });\n'
+            'b.CreateTable(name: "Files");',
             M__2='b.RenameTable(name: "Users", newName: Names.Accounts);\n'
             'b.RenameTable(name: "Jobs", newName: Names.Tasks, newSchema: "ops");\n'
-            'b.RenameTable(name: "Plans", schema: null, newSchema: "billing");',
+            'b.RenameTable(name: "Plans", schema: null, newSchema: "billing");\n'
+            'b.RenameTable(name: "Files", newName: "old_" + Suffix, newSchema: "ops");',
         )
         assert found == [("M/2.cs", "data::billing.plans")]
 

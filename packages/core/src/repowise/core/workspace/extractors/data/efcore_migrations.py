@@ -30,11 +30,12 @@ if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
 # A method's start, or a step with its leading named arguments, strings and plain names:
-# `CreateTable(name: "Orders", schema: "sales"`.
+# `CreateTable(name: "Orders", schema: "sales"`. An operator after the last one makes it
+# an expression, of which its text is only a part: `name: "app_" + suffix`.
 _STEP_RE = re.compile(
     r"\bvoid\s+(?P<method>Up|Down)\s*\("
     r"|\.\s*(?P<op>CreateTable|DropTable|RenameTable)\s*\("
-    r'(?P<args>(?:\s*\w+:\s*(?:"[^"\n]*"|[\w.]+),?)+)'
+    r'(?P<args>(?:\s*\w+:\s*(?:"[^"\n]*"|[\w.]+),?)+)(?P<partial>\s*[+.])?'
 )
 _ARG_RE = re.compile(r'(\w+):\s*(?:"([^"\n]*)"|(?!null\b)[\w.]+)')
 
@@ -85,7 +86,10 @@ def _steps(ctx: ScanContext) -> list[_Step]:
             undoing = m["method"] == "Down"
         elif not undoing:
             line = line_at(ctx.content, m.start("op"))
-            out.append(_step(m["op"], dict(_ARG_RE.findall(m["args"])), line))
+            args = _ARG_RE.findall(m["args"])
+            if m["partial"] and args:
+                args[-1] = (args[-1][0], "")
+            out.append(_step(m["op"], dict(args), line))
     return out
 
 
