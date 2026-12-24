@@ -322,6 +322,8 @@ _COMMON_JS = re.compile(r"\bmodule\.exports\b|\bexports\.\w+\s*=|\bexport\s*=")
 _LOADS = re.compile(
     r"""(?<![\w$])(?<![^.]\.)(?:require|import)\s*\(\s*(?:["'](?P<path>[^"']+)["']|[^"'\s)])"""
 )
+#: Every module a file names in an import or export of any form.
+_ANY_MODULE = re.compile(r"""\b(?:from|import)\s*["']([^"']+)["']""")
 #: A string or a comment; the comment goes, the string (``"http://x"``) stays.
 _JS_COMMENT = re.compile(
     r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|(?P<comment>//[^\n]*|/\*.*?\*/)""", re.DOTALL
@@ -348,6 +350,8 @@ _NODE_MODULES = frozenset((
     "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib",
 ))  # fmt: skip
 
+_DECLARATIONS = (".d.ts", ".d.mts", ".d.cts")
+
 #: ``{exports key: the source files it loads}``; ``None`` when not all are known.
 Entries = dict[str, set[str]] | None
 
@@ -370,19 +374,23 @@ def npm_entry_files(package_dir: str, manifest: Mapping[str, Any], files: set[st
     renamed = isinstance(published, dict) and not published.keys().isdisjoint(
         ("exports", *_MAIN_KEYS)
     )
-    if not manifest or renamed or "typesVersions" in manifest:
+    if not manifest or renamed:
         return None
     keys = _build_exports_map(dict(manifest))
     if not keys and isinstance(manifest.get("exports"), dict):  # conditions only
         keys = _build_exports_map({"exports": {".": manifest["exports"]}})
     main = [t for k in _MAIN_KEYS for t in _targets(manifest.get(k))]
-    if not keys and (not main or any(_plain_script(package_dir, t, files) for t in main)):
-        if main or _plain_script(package_dir, "index", files):
-            return None
-        if not any(manifest.get(k) for k in _PUBLISH_KEYS):
-            found = _index_files(package_dir, files)
-            return {".": found} if found else {}
+    # ``"./*": "./*"`` offers the package's own paths, as no ``exports`` does.
+    own_paths = keys.pop("./*", ()) if set(keys.get("./*", ())) == {"./*"} else ()
+    first = [*main, *keys.get(".", ())] or ["index"]
+    if (own_paths or not keys) and any(_plain_script(package_dir, t, files) for t in first):
+        return None
+    if not (keys or main or any(manifest.get(k) for k in _PUBLISH_KEYS)):
+        found = _index_files(package_dir, files)
+        return {".": found} if found else {}
     keys["."] = (*keys.get(".", ()), *main)
+    for key, targets in _typed_paths(manifest.get("typesVersions")):
+        keys[key] = (*keys.get(key, ()), *targets)
     out: dict[str, set[str]] = {}
     for key, targets in keys.items():
         code = [t for t in targets if not _ASSET.search(t)]
@@ -391,13 +399,25 @@ def npm_entry_files(package_dir: str, manifest: Mapping[str, Any], files: set[st
         if any("*" in t or t.endswith("/") for t in (key, *code)):
             return None
         found = {hit for t in code for hit in _source_files(package_dir, t, files)}
-        if not found and key == ".":
-            found = _index_files(package_dir, files)
         # A declaration file alone says nothing of the script it describes.
-        if all(f.endswith((".d.ts", ".d.mts", ".d.cts")) for f in found):
+        if all(f.endswith(_DECLARATIONS) for f in found):
+            found |= _index_files(package_dir, files) if key == "." else set()
+        if all(f.endswith(_DECLARATIONS) for f in found):
             return None
         out[key] = found
     return out
+
+
+def _typed_paths(versions: Any) -> Iterable[tuple[str, list[str]]]:
+    """``(exports key, targets)`` of ``typesVersions``, which names a package's
+    declarations again for older compilers, and may name its subpaths there only."""
+    for paths in versions.values() if isinstance(versions, dict) else ():
+        for path, targets in paths.items() if isinstance(paths, dict) else ():
+            listed = [t for t in targets if isinstance(t, str)]
+            if path == ".":
+                yield ".", listed
+            elif "*" not in path:  # with one it only renames paths inside the build
+                yield f"./{path.removeprefix('./')}", listed
 
 
 def _targets(value: Any) -> list[str]:
@@ -423,12 +443,13 @@ def _tracked(package_dir: str, target: str, files: set[str]) -> str | None:
 
 def _source_files(package_dir: str, target: str, files: set[str]) -> set[str]:
     """The files of the repository that *target* is, or was built from."""
-    name = _BUILD_VARIANT.sub("", posixpath.basename(_CODE_SUFFIX.sub("", target)))
-    hit = (
-        _built_from(package_dir, target, files)
-        or _tracked(package_dir, target, files)
-        or _tracked(package_dir, f"src/{name}", files)
-    )
+    hit = _built_from(package_dir, target, files) or _tracked(package_dir, target, files)
+    if (
+        hit is None
+    ):  # ``esm/react/shallow.mjs`` and ``react/shallow.js`` of ``src/react/shallow.ts``
+        name = _BUILD_VARIANT.sub("", _CODE_SUFFIX.sub("", target)).removeprefix("./").split("/")
+        tried = (f"src/{'/'.join(name[i:])}" for i in range(len(name)))
+        hit = next((found for t in tried if (found := _tracked(package_dir, t, files))), None)
     return {hit} if hit else set()
 
 
@@ -517,7 +538,7 @@ def _package(
         entries = _with_folders(source, sha, package_dir, entries, tree)
     if entries is None:
         return None
-    return _ScriptFiles(source, sha, tree, manifest), entries
+    return _ScriptFiles(source, sha, tree, manifest, entries), entries
 
 
 def _with_folders(
@@ -563,10 +584,22 @@ def _offered(files: _ScriptFiles, entries: Iterable[str]) -> set[str]:
 class _ScriptFiles(_Files):
     """A package's JavaScript and TypeScript files at one commit."""
 
-    def __init__(self, source: Any, sha: str, tree: set[str], manifest: Mapping[str, Any]) -> None:
+    def __init__(
+        self,
+        source: Any,
+        sha: str,
+        tree: set[str],
+        manifest: Mapping[str, Any],
+        entries: Mapping[str, set[str]],
+    ) -> None:
         self.source, self.sha, self.tree = source, sha, tree
         self.scope = SimpleNamespace(path_set=tree, has_sfc_files=False)
-        #: Packages from outside this one. Its own name is not among them.
+        #: ``{an import of the package by its own name: its file}``.
+        self.own = {
+            f"{manifest.get('name')}{key.removeprefix('.')}": min(found)
+            for key, found in entries.items()
+        }
+        #: Packages from outside this one.
         self.external = {n for k in _DEPENDENCY_KEYS for n in manifest.get(k) or ()}
         self.external.discard(manifest.get("name"))
         #: ``{file: what it exports of other files, or of its own under another name}``.
@@ -584,7 +617,7 @@ class _ScriptFiles(_Files):
         raw = self.source.read(self.sha, new) if new else {}
         parsed = {pf.file_info.path: pf for pf in parse_files(raw)}
         for path in new:
-            if path not in parsed or parsed[path].parse_errors:
+            if path not in parsed:
                 raise _UnreadError(path)
             self._read(path, parsed[path], raw[path].decode("utf-8", "replace"))
 
@@ -607,8 +640,14 @@ class _ScriptFiles(_Files):
 
         if _ASSET.search(module):
             return None
+        if module in self.own:
+            return self.own[module]
         if module.startswith("."):
-            return _resolve_relative(module, importer, self.scope) or UNREAD
+            stem = posixpath.join(posixpath.dirname(importer), _CODE_SUFFIX.sub("", module))
+            stem = posixpath.normpath(stem)
+            typed = (f"{s}{d}" for s in (stem, f"{stem}/index") for d in _DECLARATIONS)
+            hit = _resolve_relative(module, importer, self.scope)
+            return hit or next((t for t in typed if t in self.tree), UNREAD)
         parts = module.removeprefix("node:").split("/")
         name = "/".join(parts[:2]) if module.startswith("@") else parts[0]
         types = f"@types/{name.removeprefix('@').replace('/', '__')}"
@@ -643,6 +682,9 @@ class _ScriptFiles(_Files):
                 if not passes_on:
                     imported[here].append((target, there))
                 passed += [(target, there, n) for n in ([here] if passes_on else shown(here))]
+        if parsed.parse_errors:  # an import may be missing: all of each module it names
+            targets = (self._target(m, path) for m in _ANY_MODULE.findall(code))
+            passed += [(t, ALL, ANY) for t in targets if t is not None]
         for m in _LOADS.finditer(code):
             target = self._target(m["path"], path) if m["path"] else UNREAD
             passed += [] if target is None else [(target, ALL, ANY)]

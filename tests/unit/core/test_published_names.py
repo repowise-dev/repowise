@@ -119,6 +119,23 @@ def test_an_entry_is_found_the_way_node_finds_it_or_leaves_the_package_open(
     assert npm(files, path=path, manifest={"name": "p", **manifest}) in (None, "open")
 
 
+def test_an_entry_is_read_through_its_build_folder_and_the_packages_own_name(npm):
+    manifest = {
+        "name": "p",
+        "exports": {
+            ".": {"types": "./esm/index.d.mts", "import": "./esm/index.mjs"},
+            "./react/x": "./react/x.js",
+            "./*": "./*",
+        },
+        "typesVersions": {"<4.0": {"*": ["ts3.4/*"]}},
+    }
+    files = {
+        "src/index.ts": 'export * from "p/react/x";\n',
+        "src/react/x.ts": 'export { foo } from "../a";\n',
+    }
+    assert npm({**files}, manifest=manifest) == {"foo"}
+
+
 def test_a_published_class_publishes_its_bases_and_the_types_it_names(npm):
     files = {
         "src/index.ts": 'export { Client } from "./client";\n',
@@ -142,8 +159,9 @@ def test_a_published_class_publishes_its_bases_and_the_types_it_names(npm):
 
 
 def test_a_tree_or_a_barrel_that_cannot_be_read_leaves_the_package_open(npm, monkeypatch):
-    files = {"src/index.ts": 'export * from "./b";\n', "src/b.ts": "export const = {{{\n"}
-    assert npm(files) == "open"
+    # A file that parses only in part publishes all of each module it names.
+    broken = 'export const = {{{\nexport { keep } from "./a";\n'
+    assert npm({"src/index.ts": 'export * from "./b";\n', "src/b.ts": broken}) is None
     monkeypatch.setattr(names, "MAX_READ", 1)
     assert npm({"src/index.ts": 'export * from "./b";\n', "src/b.ts": ""}) == "open"
     monkeypatch.setattr(names, "_tree", lambda *_args: None)
