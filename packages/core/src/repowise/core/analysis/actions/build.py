@@ -60,8 +60,8 @@ Row shapes (the field names are the SQL columns):
 ``test_map``
     One mapping of path to ``total`` (test files that reach it in the code
     graph) and ``via`` (the walk, or ``mocked-only`` with a total of 0 when
-    only tests replacing the file reach it), or ``None`` when the graph cannot
-    tell, for :func:`reach_paths`; see
+    only tests replacing the file reach it, ``cannot-tell`` with a total of
+    ``None`` when the graph has no answer), for :func:`reach_paths`; see
     ``repowise.core.analysis.test_reachability.any_tests_reaching``.
 """
 
@@ -262,18 +262,16 @@ def with_test_reach(
 ) -> dict[str, FileFacts]:
     """``files`` with each :func:`reach_paths` file's reaching test files.
 
-    ``reaching`` maps a path to a row with ``total`` and ``via``, or to
-    ``None`` when the graph cannot tell; a looked-up path it does not name has
-    no tests.
+    ``reaching`` maps a path to a row with ``total`` (``None`` when the graph
+    cannot tell) and ``via``; a looked-up path it does not name has no tests.
     """
     out = dict(files)
     for path in reach_paths(files):
         row = reaching.get(path, _NO_TESTS)
-        if row is None:
-            continue
+        total = field(row, "total")
         out[path] = replace(
             out[path],
-            tests_reaching=int(field(row, "total") or 0),
+            tests_reaching=None if total is None else int(total),
             tests_reaching_via=field(row, "via"),
         )
     return out

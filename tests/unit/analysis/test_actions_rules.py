@@ -1063,6 +1063,14 @@ def test_fragile_reached_by_tests_says_simplify_not_add_tests() -> None:
     assert a.target_symbol == "runEmbeddedAttempt"
 
 
+def test_fragile_file_the_graph_cannot_answer_for_keeps_its_step() -> None:
+    f = _file("src/a.py", lead=_LEAD, tests_reaching=None, tests_reaching_via="cannot-tell")
+    (a,) = _run(code.fragile_file, _facts([f])).actions
+    assert a.title.startswith("Simplify `runEmbeddedAttempt` in `src/a.py`: a test may reach it")
+    reach = next(w for w in a.why if w.label == "tests that reach it")
+    assert reach.value == "The code graph cannot tell"
+
+
 def test_fragile_reached_by_tests_without_a_lead_is_silent() -> None:
     out = _run(code.fragile_file, _facts([_file("src/a.py", tests_reaching=2)]))
     assert out.actions == ()

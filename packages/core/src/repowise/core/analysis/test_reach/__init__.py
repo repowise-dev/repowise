@@ -205,6 +205,7 @@ from .db import (
     tests_reaching_by_tier,
     tests_reaching_through_helpers,
     unscanned_test_files,
+    warm_test_reach,
     write_test_masks_snapshot,
 )
 from .forward import (
@@ -299,5 +300,6 @@ __all__ = [
     "tests_to_update",
     "type_only_files",
     "unscanned_test_files",
+    "warm_test_reach",
     "write_test_masks_snapshot",
 ]

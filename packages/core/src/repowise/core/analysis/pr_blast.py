@@ -261,7 +261,7 @@ async def _code_file_tests(
         indexed_files=indexed_files,
         unknown=unknown,
     )
-    gaps = [p for p, row in rows.items() if row.state == "untested"]
+    gaps = [p for p, row in rows.items() if row.state in ("untested", "cannot_tell")]
     if gaps:
         root = (
             await session.execute(select(Repository.local_path).where(Repository.id == repo_id))

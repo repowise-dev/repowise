@@ -49,7 +49,7 @@ ReachedVia = Literal["call-graph", "import-graph", "name-match", "changed-test",
 # ``reached``    some test reaches it (the row says which, and how);
 # ``cannot_tell`` only a longer chain of imports leads from a test to it, in a
 #                language where that is no evidence either way
-#                (:func:`chain_says_nothing`); the row names those tests;
+#                (:func:`chain_says_nothing`);
 # ``unreached``  every walk misses it, so "no test reaches this" is a claim;
 # ``new``        the index has never seen the file;
 # ``no_signal``  the index holds no tests, so silence proves nothing;
@@ -117,7 +117,7 @@ class ReachedBy:
 
 @dataclass(frozen=True)
 class ReachRow:
-    """One file's :data:`ReachState`, with the evidence for ``reached``, ``cannot_tell`` and ``mocked_only``."""
+    """One file's :data:`ReachState`, with the evidence when it is ``reached`` or ``mocked_only``."""
 
     state: ReachState
     reached: ReachedBy | None = None
@@ -402,7 +402,7 @@ def tests_named_for(
     )
     out: dict[str, ReachedBy] = {}
     for path, names in subjects.items():
-        tests = tuple(dict.fromkeys(t for n in names if n in named for t in named[n].tests))
+        tests = tuple(dict.fromkeys(t for n in names if n in named for t in (named[n].all_tests or named[n].tests)))
         if tests:
             out[path] = ReachedBy(
                 list(tests[:MAX_TESTS_PER_TARGET]), "name-match", len(tests), tests

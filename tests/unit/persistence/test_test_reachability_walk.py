@@ -804,6 +804,27 @@ async def test_a_chain_of_imports_alone_never_reads_as_tested(async_session):
     assert states == {py: "cannot_tell", java: "untested"}
 
 
+async def test_a_types_only_file_at_the_end_of_a_chain_needs_no_test(tmp_path, async_session):
+    from repowise.core.analysis.pr_blast import file_tests
+    from repowise.core.analysis.test_reachability import clear_test_map_cache
+
+    chain = ["tests/test_behaviour.py", "src/top/a.py", "src/mid/b.py", "src/ty/shapes.py"]
+    (tmp_path / "src/ty").mkdir(parents=True)
+    (tmp_path / chain[-1]).write_text("from typing import TypedDict\n\nclass P(TypedDict):\n    x: int\n")
+    repo = await insert_repo(async_session)
+    repo.local_path = str(tmp_path)
+    await _seed(
+        async_session,
+        repo.id,
+        nodes={p: p.startswith("tests/") for p in (*chain, "src/app.py")},
+        edges=[(a, b, "imports") for a, b in pairwise(chain)]
+        + [("src/app.py", p, "imports") for p in chain[1:3]],
+    )
+    clear_test_map_cache()
+    rows = await file_tests(async_session, repo.id, chain[2:])
+    assert [rows[p].state for p in chain[2:]] == ["cannot_tell", "type_only"]
+
+
 _SWAPPED = {
     "app/__init__.py": "",
     "app/core.py": "from app import util\n\ndef run():\n    return util.helper()\n",

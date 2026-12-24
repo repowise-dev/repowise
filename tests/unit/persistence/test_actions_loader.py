@@ -554,7 +554,7 @@ async def test_a_file_the_graph_cannot_answer_for_is_unknown_not_zero(
 
     monkeypatch.setattr(loader, "any_tests_reaching", unsure)
     core = (await loader.load_repo_facts(async_session, rid)).files["src/core.py"]
-    assert (core.tests_reaching, core.tests_reaching_via) == (None, None)
+    assert (core.tests_reaching, core.tests_reaching_via) == (None, "cannot-tell")
 
 
 async def test_a_failed_test_map_walk_is_unknown_not_zero(async_session, monkeypatch) -> None:

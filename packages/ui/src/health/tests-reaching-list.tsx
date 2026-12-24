@@ -171,7 +171,7 @@ function viaSentence(via: ReachedVia | null): string {
     return "reach this file only to replace it with a double, so none of them runs its code.";
   }
   if (via === "name-match") {
-    return "named for this file. The graph finds no call or import from there to here.";
+    return "named for this file. The graph finds no call or direct import from there to here.";
   }
   if (via === "indirect-import") {
     return "import a file that imports this one: a test helper or a package entry file. None imports or calls it directly, so they load it without necessarily running any of it.";

@@ -218,7 +218,8 @@ export function InferredTestsView({
               A file is reached when a test calls into it, imports it directly or
               through a test helper or its own package, or is named for it. A longer chain
               of imports loads a file without showing that a test runs it, so those files
-              read as &ldquo;cannot tell&rdquo;. Your {formatNumber(map.test_file_count)} test
+              read as &ldquo;cannot tell&rdquo;, except in Java and C#, which load a class
+              only when something uses it. Your {formatNumber(map.test_file_count)} test
               files reach {formatNumber(map.files_reached)} files, and the graph finds no
               test for {formatNumber(map.files_not_reached)}. Generated,
               vendored, build, tooling, example and migration code owes no test, so it is

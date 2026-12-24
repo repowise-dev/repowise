@@ -589,6 +589,7 @@ function CoverageGap({
   const measured = map.measured_file_count ?? 0;
   const unreached = map.files.filter(isGap);
   const unknown = map.files_cannot_tell ?? 0;
+  const allReached = map.files_reached === map.files_total;
   const paths = data.summary.report_paths;
   const missed = paths ? paths.unmatched + paths.ambiguous : 0;
 
@@ -638,11 +639,11 @@ function CoverageGap({
             map.files_total > 0 ? (
               <EmptyState
                 tone="positive"
-                title={unknown > 0 ? "No gap found" : "Every file is reached"}
+                title={allReached ? "Every file is reached" : "No gap found"}
                 description={
-                  unknown > 0
-                    ? "The graph found no file it can say has no test."
-                    : "The graph found a test that reaches every file the coverage report didn't name."
+                  allReached
+                    ? "The graph found a test that reaches every file the coverage report didn't name."
+                    : "The graph found no file it can say has no test."
                 }
               />
             ) : (

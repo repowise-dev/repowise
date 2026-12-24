@@ -191,6 +191,17 @@ async def test_files_lists_every_file_with_its_tests(setup_mcp):
 
 
 @pytest.mark.asyncio
+async def test_two_directories_at_once_read_the_tests_from_a_cold_start(setup_mcp):
+    """Both cards ask on one session at the same time."""
+    from repowise.core.analysis.test_reachability import clear_test_map_cache
+    from repowise.server.mcp_server import get_context
+
+    clear_test_map_cache()
+    targets = (await get_context(["src/auth/", "src/db/"], include=["files"]))["targets"]
+    assert [targets[t]["files"]["total"] for t in ("src/auth/", "src/db/")] == [2, 1]
+
+
+@pytest.mark.asyncio
 async def test_files_is_opt_in_and_directory_only(setup_mcp):
     from repowise.server.mcp_server import get_context
 

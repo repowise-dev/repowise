@@ -87,6 +87,8 @@ async def _answer(
         return await _edges_into(
             session, repo_id, keys, sorted(FILE_DEPENDENCY_EDGE_TYPES), frozenset()
         )
+    if need.kind == "chained":
+        return (await _cached_chained_files(session, repo_id)).intersection(keys)
     return await _known_files(session, repo_id, keys)
 
 
@@ -169,6 +171,25 @@ async def cached_file_paths(session: AsyncSession, repo_id: str) -> frozenset[st
         )
     )
     return _cache.remember(key, frozenset(row[0] for row in res.all()))
+
+
+async def _cached_chained_files(session: AsyncSession, repo_id: str) -> frozenset[str]:
+    """Every file a chain of imports leads to from a test, read once per index state."""
+    key = await _cache.key(session, repo_id, "chained_files")
+    if key in _cache:
+        return _cache.get(key)
+    graph, _wide = await cached_import_graphs(session, repo_id)
+    return _cache.remember(key, graph.loaded_by(await cached_test_files(session, repo_id)))
+
+
+async def warm_test_reach(session: AsyncSession, repo_id: str) -> None:
+    """Read what every :func:`any_tests_reaching` shares, before several run on *session* at once.
+
+    The first read of the masks opens a savepoint, which a second task using
+    the same session at that moment breaks.
+    """
+    await cached_test_masks(session, repo_id)
+    await _cached_chained_files(session, repo_id)
 
 
 async def cached_hub_files(session: AsyncSession, repo_id: str) -> frozenset[str]:
@@ -353,7 +374,11 @@ async def any_tests_reaching(
         return _cache.get(key)
     test_files = set(await cached_test_files(session, repo_id))
     masks = await cached_test_masks(session, repo_id)
-    named = tests_named_for(seeds, test_files, await cached_file_paths(session, repo_id))
+    files = await cached_file_paths(session, repo_id)
+
+    def named(left: list[str]) -> dict[str, ReachedBy]:
+        return tests_named_for(left, test_files, files)
+
     rows = await drive(
         states_walk(list(seeds), test_files, masks=masks, rank=rank, named=named), session, repo_id
     )
@@ -452,6 +477,7 @@ async def reach_states_from_db(
     ``not_applicable``.
     """
     test_files = set(await cached_test_files(session, repo_id))
+    files = await cached_file_paths(session, repo_id)
     walk = states_walk(
         list(paths),
         test_files,
@@ -459,7 +485,7 @@ async def reach_states_from_db(
         contents=contents,
         masks=masks,
         origins=await stored_origins(session, repo_id, list(paths)),
-        named=tests_named_for(paths, test_files, await cached_file_paths(session, repo_id)),
+        named=lambda left: tests_named_for(left, test_files, files),
     )
     return await drive(walk, session, repo_id)
 
