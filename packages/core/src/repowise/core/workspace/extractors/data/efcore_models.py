@@ -69,7 +69,7 @@ _PARAMETER_RE = re.compile(
     r"\s*(?:[\w.]+\s*)?[(,]\s*(?:\w+:\s*)?(?:static\s+)?\(?\s*(\w+)\s*\)?\s*=>"
     r"|\??\s*(\w+)\s*(?:[,);]|=(?!>))"
 )
-_FIRST_WORD_RE = re.compile(r"\s*(\w+)\s*\.")
+_FIRST_WORD_RE = re.compile(r"\s*(?:this\.)?(\w+)\s*\.")
 
 _FLUENT_TOKENS = ("EntityTypeBuilder", "ModelBuilder", "Entity<")
 
@@ -143,15 +143,13 @@ def _read_attributes(ctx: ScanContext, out: _File) -> None:
             attribute = None
 
 
-def _holder(ctx: ScanContext, configured: re.Match[str]) -> str | None:
-    """The variable or parameter that *configured*'s builder goes by, if any."""
+def _holders(ctx: ScanContext, configured: re.Match[str]) -> list[str]:
+    """The variable and the parameter that *configured*'s builder goes by."""
     content = ctx.uncommented
     start, end = configured.span()
     assigned = _ASSIGNED_RE.search(content, max(0, start - 120), start)
     parameter = _PARAMETER_RE.match(content, end)
-    if assigned:
-        return assigned[1]
-    return (parameter[1] or parameter[2]) if parameter else None
+    return [name for m in (assigned, parameter) if m for name in m.groups() if name]
 
 
 def _statement_start(ctx: ScanContext, at: int) -> int:
@@ -183,11 +181,11 @@ def _read_fluent(ctx: ScanContext, out: _File) -> None:
             entity, entity_at = _last(configured) if configured else None, m.start()
             if entity:  # also after a part whose end was not found
                 part_end = 0
-            holder = _holder(ctx, m)
-            if holder and entity:
-                variables[holder] = entity
-            elif holder:
-                variables.pop(holder, None)
+            for holder in _holders(ctx, m):
+                if entity:
+                    variables[holder] = entity
+                else:
+                    variables.pop(holder, None)
 
 
 def _read_sets(ctx: ScanContext, out: _File) -> None:

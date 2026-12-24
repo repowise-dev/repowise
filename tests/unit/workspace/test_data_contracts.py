@@ -479,6 +479,8 @@ class TestOrmProviders:
             'void M() { mb.Entity<A>(static e => { e.ToTable("t"); }); }',
             'void M() { mb.Entity<A>((e) => { e.ToTable("t"); }); }',
             'void M() { mb.Entity<A>(buildAction: e => { e.ToTable("t"); }); }',
+            'void M() { _ = mb.Entity<A>(e => { e.HasKey(a => a.Id); e.ToTable("t"); }); }',
+            'EntityTypeBuilder<A> _e; void M() { this._e.ToTable("t"); }',
             'void M(EntityTypeBuilder<A>? e) { e.ToTable("t"); }',
             'EntityTypeBuilder<A> _e; void M() { _e.ToTable("t"); }',
             'void M() { mb.Entity<A>(e => { e.ToTable("t"); }); '
