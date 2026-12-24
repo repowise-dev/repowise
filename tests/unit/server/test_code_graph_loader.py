@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import networkx as nx
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import event, update
@@ -325,25 +326,19 @@ async def test_a_guessed_way_back_says_so(client: AsyncClient, app, tmp_path: Pa
     assert guess in context["suggestion"]
 
 
-@pytest.mark.asyncio
-async def test_an_equally_short_known_path_wins_over_a_guess(
-    client: AsyncClient, app, tmp_path: Path
-) -> None:
-    repo = await _repo(client, app, tmp_path, exclude=None)
-    async with get_session(app.state.session_factory) as session:
-        for middle in ("src/0.py", "src/z.py"):  # before and after the known route's _B
-            session.add(
-                GraphNode(
-                    repository_id=repo["id"], node_id=middle, node_type="file", language="python"
-                )
-            )
-            session.add(_call(repo["id"], _A, middle, "receiver_global"))
-            session.add(_call(repo["id"], middle, _C, "same_file"))
+def test_an_equally_short_known_path_wins_over_a_guess() -> None:
+    rows = [
+        _call("r", _A, _D, "receiver_global"),
+        _call("r", _D, _C, "same_file"),
+        _call("r", _A, _B, "same_file"),
+        _call("r", _B, _C, "same_file"),
+    ]
+    graph = graph_views.link_graph([_A, _B, _C, _D], rows)
+    assert nx.shortest_path(graph, _A, _C) == [_A, _D, _C]
 
-    body = await _path(client, repo, _A, _C)
+    found = graph_views.shortest_dependency_path(graph, _A, _C)
 
-    assert body["path"] == [_A, _B, _C]
-    assert "guessed_hops" not in body
+    assert (found.nodes, found.guessed_hops) == ([_A, _B, _C], [])
 
 
 @pytest.mark.parametrize("guess_last", [True, False])
