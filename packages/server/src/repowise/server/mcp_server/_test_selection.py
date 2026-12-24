@@ -16,7 +16,7 @@ import hashlib
 import subprocess
 import threading
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import astuple, dataclass
 from functools import partial
 from pathlib import Path
@@ -382,7 +382,7 @@ def apart_sentence(broadcast: int, closure: int, keys: tuple[str, str]) -> str:
     return "".join(f" {p}" for p in parts)
 
 
-#: The counts of selected tests kept out of ``tests_to_run`` (they still run).
+#: The counts of selected tests kept out of ``total`` (they still run).
 APART_KEYS = ("broadcast_total", "import_closure_total")
 
 
@@ -404,7 +404,7 @@ def selection_block(
     index predates files outside the change and the selection holds over half
     the suite: the list stands and ``summary`` says why. The tail of a list
     holding most of the suite is not stored when every test is to run anyway.
-    ``total`` and ``tests_to_run`` leave out the tests counted apart
+    ``total`` leaves out the tests counted apart, and so does the run list
     (:func:`split_apart`), counted in ``broadcast_total`` and
     ``import_closure_total`` when there are any and stored for recovery.
     *detail* adds ``why`` and ``basis_by_file``.
@@ -412,12 +412,15 @@ def selection_block(
     With *direct* (an agent's block, see :func:`agent_head`) the listed head
     leads with the tests the change edits and those that call a changed
     function, never lists a test that runs with every subset, and ``summary``
-    leaves the run-all reason to ``reasons``. Without it the head is the run
-    list itself, which the Review page and ``repowise risk`` turn into the
-    command to run.
+    leaves the run-all reason to ``reasons``. The places that head leaves name,
+    outside its character budget, the reached tests it left out and then tests
+    counted apart, the import-closure ones first. Without it the head is
+    the run list itself, which the Review page and ``repowise risk`` turn into
+    the command to run.
     """
     # In run order (``test_ranking``).
     run_list, broadcast, closure = split_apart(selection)
+    filled: list[str] = []
     for key, tests in zip(APART_KEYS, (broadcast, closure), strict=True):
         if tests:
             collector.add(f"{label}.{key.removesuffix('_total')}_tests ({len(tests)})", tests)
@@ -426,6 +429,11 @@ def selection_block(
         rest = run_list[limit:]
     else:
         shown, rest = agent_head(selection, run_list, direct, limit)
+        # Reached tests the head left out for their length come before any other.
+        room = limit - len(shown)
+        reached = [t for t in rest if of_the_change(selection, t)][:room]
+        shown, rest = [*shown, *reached], [t for t in rest if t not in reached]
+        filled = _apart_head(shown, (*closure, *broadcast), limit)
     held, suite = suite_share(selection)
     broad = covers_most_of_suite(selection)
     degraded = broad and not selection.run_all and bool(result.get("index_gap"))
@@ -456,11 +464,14 @@ def selection_block(
             "run the whole suite, or `repowise update` to narrow it."
         )
     elif run_all and direct is not None:
-        summary = _agent_run_all_summary(len(shown))
+        summary = _agent_run_all_summary(len(shown) + len(filled))
     else:
         summary = _summary(
             selection, len(run_list), always, len(shown), len(broadcast), len(closure), share, order
         )
+        if filled:
+            summary += f" The list ends with {len(filled)} of the tests that must still run."
+    shown = [*shown, *filled]
     block: dict[str, Any] = {
         "status": status,
         "run_all": run_all,
@@ -539,8 +550,7 @@ def agent_head(
     listed: nothing links it to this change, so listing it would read as a test
     of the changed code (``always_run_total`` counts them). After its first
     entry the head takes no more characters than the first *limit* reached tests
-    would, so the response does not grow: a selector that does not fit is listed
-    as its file.
+    would: a selector that does not fit is listed as its file.
     """
     reached = [t for t in run_list if of_the_change(selection, t)]
     edited = [t for t in reached if t.split("::", 1)[0] in selection.basis]
@@ -571,8 +581,18 @@ def agent_head(
         head.append(test)
         files.add(path)
     listed = set(head)
-    rest = [t for t in run_list if t not in listed and t not in files]
+    # A test whose file is listed whole is listed with it.
+    rest = [
+        t for t in run_list if t not in files and listed.isdisjoint((t, t.split("::", 1)[0]))
+    ]
     return head, rest
+
+
+def _apart_head(shown: Sequence[str], apart: Iterable[str], limit: int) -> list[str]:
+    """The files of the *apart* tests that fill the places *shown* leaves empty."""
+    listed = {t.split("::", 1)[0] for t in shown}
+    files = dict.fromkeys(t.split("::", 1)[0] for t in apart)
+    return [f for f in files if f not in listed][: max(0, limit - len(shown))]
 
 
 #: After the tests listed under run-all.

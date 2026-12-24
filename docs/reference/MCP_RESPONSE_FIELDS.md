@@ -479,8 +479,8 @@ The `repowise impacted-tests` selection over every touched path.
 |-------|---------|
 | `status` | `selected`, `run_all`, `degraded`, or a nothing-selected reason |
 | `run_all`, `reasons`, `reasons_total` | No subset can be vouched for, or the selection covers most of the suite. Up to 3 reasons |
-| `tests_to_run`, `total`, `truncated` | Max 10: tests the change edits first (at most five ahead of the next group), then tests that call an edited function directly, then the rest in [run order](CLI_REFERENCE.md#repowise-impacted-tests-revspec). Tests that run with every subset are counted in `total` and `always_run_total`, never listed |
-| `broadcast_total`, `import_closure_total` | Left out of the list and `total`, still run |
+| `tests_to_run`, `total`, `truncated` | Max 10: tests the change edits first (at most five ahead of the next group), then tests that call an edited function directly, then the rest in [run order](CLI_REFERENCE.md#repowise-impacted-tests-revspec). Tests that run with every subset are counted in `total` and `always_run_total`, never listed. When every other test the change reaches is listed, the places left name tests counted apart, below: those of an import chain, then those of a conftest. The list can then be longer than `total`, and `truncated` does not count them |
+| `broadcast_total`, `import_closure_total` | Tests a conftest or a chain of imports keeps, left out of `total`, still run |
 | `tests_to_run_kind` | `test_id` when a coverage node id is listed, else `test_file` |
 | `basis` | `measured`, `inferred` or `none` |
 | `why`, `basis_by_file` | `include=["tests"]`: per-file reason and evidence (`coverage`, `changed-test`, `call-graph`, `import-graph`, `conftest`, `full-run`, `no-tests-needed`, ...) |

@@ -783,6 +783,62 @@ def test_the_broadcast_and_import_closure_are_counted_apart_from_the_headline(tm
     assert "import_closure_total" not in full
 
 
+def test_an_agents_list_ends_with_tests_counted_apart_where_it_has_room(tmp_path) -> None:
+    from repowise.core.analysis.test_selection import Selection
+    from repowise.server.mcp_server._budget import OmissionCollector
+    from repowise.server.mcp_server._test_selection import selection_block
+
+    collector = OmissionCollector("get_change_risk", store_path=tmp_path / "omissions.db")
+    suite = tuple(f"tests/test_{i:02}.py" for i in range(20))
+
+    def block(held=5, reached=1, *, limit=10, direct=(), gap=False):
+        """*held* tests of the suite: the *reached* ones, two of a conftest's, the rest by imports."""
+        tests = suite[:held]
+        chain = tests[reached + 2 :]
+        selection = Selection(
+            run_all=False,
+            reasons=(),
+            tests=tests,
+            test_files=tests,
+            known_tests=suite,
+            why=dict.fromkeys(tests, "src/a.py changed (import-graph)"),
+            broadcast=dict.fromkeys(tests[reached : reached + 2], "tests/conftest.py"),
+            import_closure=dict.fromkeys(chain, 3),
+        )
+        result = {"index_gap": ["src/b.py"]} if gap else {}
+        return selection_block(
+            result, selection, collector, limit=limit, label="impacted_tests", direct=direct
+        )
+
+    got = block()
+    # The reached test, those of the import chain, then the conftest's.
+    assert got["tests_to_run"] == [suite[i] for i in (0, 3, 4, 1, 2)]
+    assert got["total"] == 1 and got["truncated"] is False
+    assert got["broadcast_total"] == 2 and got["import_closure_total"] == 2
+    assert got["summary"].endswith(" The list ends with 4 of the tests that must still run.")
+    assert "showing" not in got["summary"]
+    none_reached = block(4, 0)
+    assert none_reached["tests_to_run"] == [suite[i] for i in (2, 3, 0, 1)]
+    assert none_reached["summary"].startswith("No test the change reaches directly.")
+    assert "The list ends" not in block(limit=1)["summary"]
+
+    # A reached test the head left out for its length comes before any of them.
+    long = [f"{suite[0]}::test_{name * 40}" for name in "xy"]
+    cut = block(8, 4, direct=long)
+    assert cut["tests_to_run"][-7:] == [suite[i] for i in (1, 2, 3, 6, 7, 4, 5)]
+    assert cut["truncated"] is False and "showing" not in cut["summary"]
+    full = block(9, 6, direct=long, limit=4)
+    assert not {*full["tests_to_run"]} & {*suite[6:9]} and full["truncated"] is True
+
+    # Most of the suite: the count of what to run first is the list's own.
+    share = block(12)
+    assert share["run_all"] is True and len(set(share["tests_to_run"])) == 10
+    assert share["summary"].startswith("Run these 10 first")
+    stale = block(12, gap=True)
+    assert stale["status"] == "degraded" and len(set(stale["tests_to_run"])) == 10
+    assert "run the whole suite" in stale["summary"]
+
+
 def test_get_risk_counts_the_broadcast_and_import_closure_apart(tmp_path) -> None:
     from repowise.server.mcp_server._budget import OmissionCollector
     from repowise.server.mcp_server.tool_risk.directives import ChangeTests, _tests_to_run
@@ -938,9 +994,9 @@ def test_a_direct_selector_stands_for_its_file(tmp_path) -> None:
         direct=["tests/test_a.py::t"],
     )
 
-    # The id stands for its file, which is not listed again; test_b.py would
-    # take the head past the characters the two files take, so it waits.
-    assert block["tests_to_run"] == ["tests/test_a.py::t"]
+    # The id stands for its file, which is not listed again; test_b.py takes
+    # one of the places left.
+    assert block["tests_to_run"] == ["tests/test_a.py::t", "tests/test_b.py"]
     assert block["truncated"] is True
     assert block["summary"].startswith("3 test(s) to run for this change")
 
@@ -959,9 +1015,8 @@ def test_direct_test_links_lead_the_listed_tests(tmp_path) -> None:
         direct=["tests/test_b.py::test_edit"],
     )
 
-    # The test id leads; the head never takes more characters than the file
-    # list it replaces ("tests/test_a.py" + "tests/test_b.py"), so it stops there.
-    assert block["tests_to_run"] == ["tests/test_b.py::test_edit"]
+    # The test id leads, and the other reached test takes the place left.
+    assert block["tests_to_run"] == ["tests/test_b.py::test_edit", "tests/test_a.py"]
     assert block["tests_to_run_kind"] == "test_id"
     assert block["total"] == 3 and block["truncated"] is True
 
@@ -1008,6 +1063,25 @@ def test_a_selector_too_long_for_the_head_is_listed_as_its_file() -> None:
     )
     direct = ["tests/test_login.py::test_login_rejects_a_wrong_password"]
     assert agent_head(selection, list(suite), direct, 10) == (list(suite), [])
+
+
+def test_a_file_listed_whole_stands_for_its_tests() -> None:
+    from repowise.core.analysis.test_selection import Selection
+    from repowise.server.mcp_server._test_selection import agent_head
+
+    suite = ("tests/test_b.py::t1", "tests/test_a.py::t2", "tests/test_a.py::t3", "tests/test_b.py::t4")
+    selection = Selection(
+        run_all=False,
+        reasons=(),
+        tests=suite,
+        test_files=("tests/test_a.py", "tests/test_b.py"),
+        basis={"src/a.py": "coverage"},
+        why=dict.fromkeys(("tests/test_a.py", "tests/test_b.py"), "src/a.py changed (coverage)"),
+    )
+    direct = ["tests/test_b.py::t1", f"tests/test_a.py::test_{'long_' * 30}"]
+    head, rest = agent_head(selection, list(suite), direct, 2)
+    assert head == ["tests/test_b.py::t1", "tests/test_a.py"]
+    assert rest == ["tests/test_b.py::t4"]
 
 
 def test_edited_tests_leave_room_for_a_direct_test_with_a_long_path() -> None:
