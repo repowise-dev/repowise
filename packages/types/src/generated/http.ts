@@ -6820,6 +6820,7 @@ export interface WorkspaceExtractionDiagnostics {
   topic_names_unresolved?: number;
   unrecognised_message_files?: Record<string, number> | null;
   unrecognised_message_file_count?: number | null;
+  http_routes_unresolved?: Record<string, number>;
   symbol_identity?: Record<string, WorkspaceSymbolIdentity>;
   schema_coverage?: WorkspaceSchemaCoverage;
   code_api?: WorkspaceCodeApiCoverage;

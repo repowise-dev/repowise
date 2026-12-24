@@ -1,11 +1,12 @@
-"""Contracts inside one repository: ``.repowise/contracts.json``, opt-in.
+"""Contracts inside one repository: ``.repowise/contracts.json``.
 
 The workspace run (:func:`.contracts.run_contract_extraction`) matches callers
 in one repo to routes in another. A monorepo holds both sides in one checkout,
 split into services by its build units, and the
 matcher already links across services within a repo. This runs the same
 extractors, the same matching and the same store format over that one repo,
-when ``contracts.in_repo`` is on, at the end of ``init`` and ``update``.
+at the end of ``init`` and ``update``, where
+:func:`.config.in_repo_contracts_on` says the repo keeps its own.
 
 Data and package-surface contracts stay off: a table two packages of one
 program share is not an API contract, and a package surface needs another repo
@@ -78,6 +79,18 @@ class RepoContractsResult:
     current: ContractStore | None = None
     #: Host-only edges to another repo whose route is unread (``service_links``).
     service_links: int = 0
+
+
+def drop_repo_contracts(repo_path: Path) -> None:
+    """Remove what :func:`run_repo_contract_extraction` stored, for a repo that keeps none now."""
+    from .extractors.http.file_reads import CALL_READS_FILENAME, ROUTE_READS_FILENAME
+    from .network_probe import PROBE_HITS_FILENAME
+    from .run_view import RUN_VIEW_FILENAME
+
+    stored = repo_contracts_path(repo_path)
+    for name in (RUN_VIEW_FILENAME, ROUTE_READS_FILENAME, CALL_READS_FILENAME, PROBE_HITS_FILENAME):
+        stored.with_name(name).unlink(missing_ok=True)
+    stored.unlink(missing_ok=True)
 
 
 async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
