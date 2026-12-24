@@ -435,6 +435,21 @@ class TestConsumerUrlShapes:
         ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
         assert build_consumer_contract(ctx, method="GET", url=url, client="fetch") is None
 
+    @pytest.mark.parametrize(
+        "url",
+        ["website:${id}", "data:image/png;base64,AA/B=", "blob:https://x.io/1", "mailto:a@b.c"],
+    )
+    def test_a_url_with_no_server_path_is_refused(self, url):
+        ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
+        assert build_consumer_contract(ctx, method="GET", url=url, client="fetch") is None
+
+    @pytest.mark.parametrize(
+        "url", ["localhost:8080/users", "localhost:${PORT}/users", "api:80/users", "api:${PORT}/users", "data:8080/users"]
+    )
+    def test_a_host_with_a_port_and_no_scheme_is_a_url(self, url):
+        ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
+        assert build_consumer_contract(ctx, method="GET", url=url, client="fetch") is not None
+
     def test_nonlocal_ipv6_root_keeps_its_host(self):
         ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
         contract = build_consumer_contract(

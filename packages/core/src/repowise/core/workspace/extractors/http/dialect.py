@@ -22,6 +22,7 @@ from .paths import (
     consumer_meta,
     extract_path_from_url,
     flatten_interpolations,
+    is_opaque_url,
     is_unusable_consumer_path,
     names_a_target,
     normalize_http_path,
@@ -140,7 +141,8 @@ def build_consumer_contract(
 
     Returns ``None`` for URLs that can never be a meaningful match key — a
     truncated template literal or a path with no concrete segment (see
-    :func:`is_unusable_consumer_path`).
+    :func:`is_unusable_consumer_path`), and a URL that names no server path
+    (:func:`.paths.is_opaque_url`).
 
     The one exception is the service root: ``POST /`` is a real route, and a
     call to it is kept when its host, or a base placeholder one of
@@ -155,6 +157,8 @@ def build_consumer_contract(
     a function whose first parameter is a query string glued on the same way
     (``list(qs)`` requesting `` `/items${qs}` ``) reads as a wrapper too.
     """
+    if is_opaque_url(url):
+        return None
     host = absolute_host(url)
     path = extract_path_from_url(url)
     path, base_token = strip_leading_base_expr(path)
