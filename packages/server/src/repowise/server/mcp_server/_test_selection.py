@@ -747,6 +747,8 @@ async def change_tests_block(
         return degraded_block(exc), None
     direct = None
     if agent:
+        from repowise.core.analysis.test_collection import indexed_lines
+
         lines = await asyncio.to_thread(
             indexed_lines, change, result.get("indexed_commit"), repo_path
         )
@@ -757,26 +759,6 @@ async def change_tests_block(
     return block, (result, change)
 
 
-def indexed_lines(change: Any, indexed_commit: str | None, repo_path: Any) -> dict[str, set[int]]:
-    """The lines *change* touches per file, numbered as in the indexed commit.
-
-    A file whose lines cannot be moved back there (edited since the index in the
-    same place, an index on another branch) keeps its new-side numbers. Never raises.
-    """
-    from repowise.core.analysis.test_collection import query_lines
-
-    try:
-        moved = query_lines(change, indexed_commit, repo_path, both_sides=False)
-    except Exception as exc:  # the selection stands without the move
-        _log.debug("indexed_lines_failed", error=f"{type(exc).__name__}: {exc}")
-        moved = {}
-    lines = {
-        path: diff.new_lines if moved.get(path) is None else moved[path]
-        for path, diff in change.files.items()
-    }
-    return {path: touched for path, touched in lines.items() if touched}
-
-
 async def direct_test_selectors(
     session_factory: Any,
     lines: dict[str, set[int]],
@@ -784,7 +766,7 @@ async def direct_test_selectors(
     repo: str | None = None,
 ) -> list[str]:
     """Runnable selectors of the tests that call a function holding one of *lines*
-    (:func:`indexed_lines`), one call away: the first per test file, then the rest,
+    (``indexed_lines``), one call away: the first per test file, then the rest,
     each in changed-file and line order. Never raises: an empty list only means no
     such link is stored.
 

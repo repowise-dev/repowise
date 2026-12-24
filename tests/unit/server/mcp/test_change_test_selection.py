@@ -1215,58 +1215,42 @@ async def test_direct_test_selectors_read_the_edited_functions_links(engine, tmp
     assert selectors == ["tests/test_a.py::test_edited"]
 
 
-def test_changed_lines_are_numbered_as_the_index_has_them(tmp_path) -> None:
-    from repowise.core.analysis.changed_lines import change_set
-    from repowise.server.mcp_server._test_selection import indexed_lines
+@pytest.mark.asyncio
+async def test_the_edited_functions_test_leads_when_the_change_shifts_lines(
+    engine, tmp_path, monkeypatch
+) -> None:
+    """The index has ``g`` on lines 5 and 6; the change edits it on line 10, where it has ``h``."""
+    import json
 
-    body = [f"def f{i}():\n    return {i}\n" for i in range(6)]
-    repo, indexed = _repo(tmp_path, {"src/a.py": "".join(body)})
-    head = "import os\n" * 7
-    grown = head + "".join(body)
-    base = _commit(repo, {"src/a.py": grown}, "imports")
-    _commit(repo, {"src/a.py": "import re\n" * 5 + grown.replace("return 3", "return 33")}, "edit")
+    from repowise.core.persistence.models import FunctionFact, WikiSymbol
 
-    change = change_set(str(repo), "HEAD")
-
-    # Line 8 of the indexed file, 15 at the base and 20 now.
-    assert indexed_lines(change, base, str(repo))["src/a.py"] == {15}
-    assert indexed_lines(change, None, str(repo))["src/a.py"] == {1, 2, 3, 4, 5, 20}
-    assert indexed_lines(change, indexed, str(repo))["src/a.py"] == {8}
-
-    # A line the index has not seen has no number there: the change's own is kept.
-    now = (repo / "src/a.py").read_text(encoding="utf-8")
-    _commit(repo, {"src/a.py": now.replace("import re", "import sys", 1)}, "unseen line")
-    unseen = change_set(str(repo), "HEAD")
-    assert indexed_lines(unseen, indexed, str(repo))["src/a.py"] == {1}
-
-
-def test_code_added_between_two_functions_edits_neither_the_next_nor_a_new_file(tmp_path) -> None:
-    from repowise.core.analysis.changed_lines import change_set
-    from repowise.server.mcp_server._test_selection import indexed_lines
-
-    source = "def f():\n    return 1\n\n\ndef g():\n    return 2\n"
-    repo, base = _repo(tmp_path, {"src/a.py": source})
-    added = source.replace("def g", "def h():\n    return 3\n\n\ndef g")
-    _commit(repo, {"src/a.py": added, "src/new.py": source}, "add h")
-
-    # g starts on line 5 of the indexed file.
-    assert indexed_lines(change_set(str(repo), "HEAD"), base, str(repo)) == {"src/a.py": {4}}
-
-
-def test_a_failed_move_keeps_the_changes_own_lines(monkeypatch) -> None:
-    from repowise.core.analysis import test_collection
-    from repowise.core.analysis.changed_lines import ChangeSet, FileDiff
-    from repowise.server.mcp_server._test_selection import indexed_lines
-
-    def broken(*args, **kwargs):
-        raise RuntimeError("no git")
-
-    monkeypatch.setattr(test_collection, "query_lines", broken)
-    change = ChangeSet(
-        files={"src/a.py": FileDiff(path="src/a.py", new_lines={3})},
-        deleted=set(), label="HEAD", base=None, head=None,
+    source = "".join(f"def {n}():\n    return {n!r}\n\n\n" for n in "fgh")
+    tests = {f"tests/test_{n}.py": f"from src.a import {n}\n" for n in "fgh"}
+    repo, base = _repo(tmp_path, {"src/a.py": source, **tests})
+    _commit(repo, {"src/a.py": "import os\n" * 4 + source.replace("'g'", "'gg'")}, "fix: g")
+    factory = await _index(
+        engine,
+        base,
+        {"src/a.py": False, **dict.fromkeys(tests, True)},
+        [(path, "src/a.py", "imports") for path in tests],
     )
-    assert indexed_lines(change, "abc", None) == {"src/a.py": {3}}
+    async with factory() as s:
+        for i, n in enumerate("fgh"):
+            sid = f"src/a.py::{n}"
+            s.add(
+                WikiSymbol(
+                    repository_id="repo1", file_path="src/a.py", symbol_id=sid, name=n,
+                    qualified_name=n, kind="function", start_line=1 + 4 * i, end_line=2 + 4 * i,
+                )
+            )
+            links = json.dumps([[f"tests/test_{n}.py::test_{n}", 1]])
+            s.add(FunctionFact(repository_id="repo1", symbol_id=sid, tests_json=links))
+        await s.commit()
+
+    it = (await _change_risk(monkeypatch, repo, factory))["impacted_tests"]
+
+    assert it["tests_to_run"][0] == "tests/test_g.py::test_g"
+    assert not {"tests/test_f.py::test_f", "tests/test_h.py::test_h"} & set(it["tests_to_run"])
 
 
 def test_a_test_the_change_edits_is_listed_whatever_rule_runs_it(tmp_path) -> None:

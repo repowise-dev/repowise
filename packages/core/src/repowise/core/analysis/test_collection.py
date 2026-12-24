@@ -949,6 +949,31 @@ def query_lines(
     return lines
 
 
+def indexed_lines(change, indexed_commit: str | None, repo_path=None) -> dict[str, set[int]]:
+    """The lines *change* edits per file, numbered as the symbol index has them.
+
+    Code added right after a line counts as that line, so a function added
+    straight below another still names the one above. A file keeps its new-side
+    numbers when the index read it from the working tree, or when its lines
+    cannot be moved back (edited since the index in the same place, an index on
+    another branch). Never raises.
+    """
+    from ..workspace.state import read_repo_state
+
+    try:
+        moved = query_lines(change, indexed_commit, repo_path, both_sides=False)
+        state = read_repo_state(Path(repo_path)) if repo_path else {}
+        uncommitted = {*change.added, *(state.get("working_tree_paths") or ())}
+    except Exception as exc:  # what reads the lines stands without the move
+        log.debug("indexed_lines_failed", error=f"{type(exc).__name__}: {exc}")
+        moved, uncommitted = {}, set()
+    lines = {
+        path: diff.new_lines if path in uncommitted or moved.get(path) is None else moved[path]
+        for path, diff in change.files.items()
+    }
+    return {path: touched for path, touched in lines.items() if touched}
+
+
 def _diffs_since(repo_path, change, measured: str | None) -> dict | None:
     """The changed files' diffs from *measured* to the change's base, when it is an ancestor.
 

@@ -1902,7 +1902,7 @@ async def measured_in_change(
     narrower callable. Lines are the change's new side, read against the
     indexed spans: a change far ahead of the index can miss a function that
     moved (the upgrade is moving the lines to the indexed commit's numbers
-    with ``query_lines``, as ``direct_test_selectors`` does). Functions outside
+    with ``indexed_lines``). Functions outside
     production code (``code_origin``) are never measured. Empty when the
     index holds no evidence, after two one-row reads.
     """
