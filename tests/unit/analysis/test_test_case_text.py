@@ -189,7 +189,8 @@ def test_a_suite_only_its_text_shows_still_runs_everything() -> None:
 
 def test_a_changed_test_runs_though_the_map_measured_it_before() -> None:
     """A new case in it has no row yet, so the map cannot rule the file out."""
-    checkout = _checkout({"tests/cart_tests.py": _CASES["app/tests/cart_tests.py"], "tests/test_b.py": ""})
+    case = _CASES["app/tests/cart_tests.py"]
+    checkout = _checkout({"tests/cart_tests.py": case, "tests/test_b.py": ""})
     change = _change("tests/cart_tests.py")
     result = _result(checkout, change, {"tests/cart_tests.py": list(checkout.tracked)})
     result["measured_test_files"] = ["tests/cart_tests.py", "tests/test_b.py"]
