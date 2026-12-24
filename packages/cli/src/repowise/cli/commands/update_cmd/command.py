@@ -1201,7 +1201,7 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     run.scanner_changed = security_scanner_changed(state)
     if run.scanner_changed:
         console.print(
-            "[yellow]Security scanner changed since this index was scanned; " "rescanning.[/yellow]"
+            "[yellow]Security scanner changed since this index was scanned; rescanning.[/yellow]"
         )
     # Pages stale for reasons no commit explains; read only when git is current.
     if run.git_is_current:
@@ -1764,6 +1764,7 @@ def _no_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     # No git phase here, so backfill commit offsets directly.
     if not opts.dry_run:
         heal_commit_offsets(repo_path)
+        run_async(_reread_versioned_tables(repo_path))
     _finish_outcome(repo_path, opts.agents_md, write=not opts.dry_run)
     consume_update_pending(repo_path, head)
     return _emit_done(run, UpdateOutcome.NOOP)
@@ -1827,6 +1828,7 @@ def _config_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         save_state(repo_path, updated_state)
     _advance_content_baseline(run)
     stamp_head_commit(repo_path, head)
+    run_async(_reread_versioned_tables(repo_path))
     _finish_outcome(repo_path, opts.agents_md)
     consume_update_pending(repo_path, head)
     return _emit_done(run, UpdateOutcome.REGENERATED)
@@ -1913,11 +1915,7 @@ def _working_tree_only(run: UpdateRun) -> bool:
         run.working_tree_diffs
         and run.head
         and run.head == run.base_ref
-        and not (
-            run.config.health_changed
-            or run.full_generation
-            or rework_pending(run)
-        )
+        and not (run.config.health_changed or run.full_generation or rework_pending(run))
     )
 
 

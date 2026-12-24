@@ -275,7 +275,9 @@ _VERB_TABLE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
     # ``ON DUPLICATE KEY UPDATE c = ...`` and ``DO UPDATE SET`` name no table.
     (
         "update",
-        re.compile(r"(?<!KEY )\bUPDATE\s+(?!SET\b)" + _TABLE_TOKEN, re.IGNORECASE),
+        re.compile(
+            r"\bKEY(?:\s|\\[nrt])+UPDATE\b|\bUPDATE\s+(?!SET\b)" + _TABLE_TOKEN, re.IGNORECASE
+        ),
     ),
     ("delete", re.compile(r"\bDELETE\s+FROM\s+" + _TABLE_TOKEN, re.IGNORECASE)),
 )
@@ -835,7 +837,7 @@ class SqlStringsDialect:
         for verb, pattern in _VERB_TABLE_RES:
             for m in pattern.finditer(literal):
                 name = m.group(1)
-                if _is_cut(literal, m.end(1)):
+                if name is None or _is_cut(literal, m.end(1)):
                     continue
                 schema, table = split_qualified(name)
                 # The target of a write is a table, though a WITH binds its name. Only an

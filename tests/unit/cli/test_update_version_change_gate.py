@@ -8,6 +8,8 @@ on that return itself, since the rescan does its own full parse.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from repowise.cli.commands.update_cmd import command as upd_cmd
@@ -52,9 +54,7 @@ def test_current_versions_stay_up_to_date(tmp_path, monkeypatch: pytest.MonkeyPa
 
 def test_stale_analyzer_version_rescores_an_unchanged_checkout(tmp_path) -> None:
     repo, c2 = _indexed_repo(tmp_path)
-    save_state(
-        repo, {**load_state(repo), "health_analyzer_version": HEALTH_ANALYZER_VERSION - 1}
-    )
+    save_state(repo, {**load_state(repo), "health_analyzer_version": HEALTH_ANALYZER_VERSION - 1})
 
     out = _invoke_update(repo)
 
@@ -281,6 +281,30 @@ def test_stale_scanner_rescans_when_the_config_fingerprint_also_moved(
     assert rescanned == [1]
     assert load_state(repo)["security_scanner_version"] == SECURITY_SCANNER_VERSION
     _assert_config_recorded(repo)
+
+
+def test_a_config_only_update_rereads_the_versioned_tables(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first update after an upgrade records the config and reads routes and sites anew."""
+    repo, _ = _indexed_repo(tmp_path)
+    _upgraded_state(
+        repo,
+        health_analyzer_version=HEALTH_ANALYZER_VERSION,
+        security_scanner_version=SECURITY_SCANNER_VERSION,
+    )
+    monkeypatch.setattr(upd_cmd, "parser_changed", lambda _p: False)
+    reread: list[Path] = []
+
+    async def _record(repo_path: Path) -> None:
+        reread.append(repo_path)
+
+    monkeypatch.setattr(upd_cmd, "_reread_versioned_tables", _record)
+
+    out = _invoke_update(repo)
+
+    assert UP_TO_DATE not in out
+    assert reread == [repo]
 
 
 def _config_edit_run(**flags):

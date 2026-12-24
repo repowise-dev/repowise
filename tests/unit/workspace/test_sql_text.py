@@ -14,6 +14,11 @@ update users u set name = ? where id = ?
 UPDATE a JOIN b ON a.x = b.x SET a.y = 1
 UPDATE repowise_hole SET x = 1
 UPDATE users repowise_hole WHERE id = 1
+SELECT x FROM orders {where}
+SELECT * FROM {$wpdb->prefix}posts p WHERE p.ID = %d
+select 'active' status from users where id = 1
+select id uid from users where id = 1
+delete u from users u where u.id = 1
 UPDATE "user" SET "x" = $1
 delete from users
 Delete from users where id = 3
@@ -44,7 +49,8 @@ INSERT INTO \\"Config\\" (\\"Key\\") VALUES (?)
 insert into %s values (?)""".splitlines()
 
 _CUT = [
-    "UPDATE users ",
+    "select * from users u ",
+    "select u.id from users u ",
     "SELECT id FROM users u",
     "DELETE FROM users u ",
     "UPDATE users SET ",
@@ -65,6 +71,11 @@ delete from the list
 DELETE FROM THE LIST
 Delete from cart
 Delete an API by ID
+UPDATE failed
+delete from users: %w
+insert into users: %v
+delete rows from table where id = %s
+Insert into slot (optional) failed
 Select an item from the menu
 select an item from the menu
 Select an item from the menu (or type one)
@@ -89,9 +100,11 @@ def test_a_sentence_that_opens_with_a_sql_verb_does_not(text: str) -> None:
     assert not reads_as_sql(text)
 
 
-@pytest.mark.parametrize("piece", ["x y, ", '"', "(", "from ", "where ", "a b ", "%[1]"])
+@pytest.mark.parametrize(
+    "piece", ["x y, ", '"', "(", "from ", "where ", "a b ", "%[1]", " ", "/* ", "{$a}", "a:"]
+)
 def test_a_long_text_is_judged_in_linear_time(piece: str) -> None:
     began = time.perf_counter()
-    for opener in ("select ", "DELETE FROM ", "UPDATE ", "INSERT INTO "):
+    for opener in ("select ", "select top", "DELETE FROM ", "UPDATE ", "INSERT INTO "):
         reads_as_sql(opener + piece * 10_000)
     assert time.perf_counter() - began < 5

@@ -271,6 +271,7 @@ def _spy_calls(monkeypatch) -> list[str]:
     spy(command, "save_state", "save_state")
     spy(persistence, "save_state", "save_state")
     spy(command, "stamp_head_commit", "stamp_head_commit")
+    spy(command, "_reread_versioned_tables", "reread_versioned_tables")
     spy(command, "_finish_outcome", "finish_outcome")
     spy(command, "consume_update_pending", "consume_update_pending")
     spy(command, "_record_update_outcome", "record_update_outcome")
@@ -298,9 +299,7 @@ class TestRunUpdateSequence:
                     {"last_sync_commit": "deadbeef", "docs_mode": "none", **CURRENT_GIT_HISTORY},
                     f,
                 )
-            result = runner.invoke(
-                cli, ["update", td, "--since", "deadbeef", "--progress", "json"]
-            )
+            result = runner.invoke(cli, ["update", td, "--since", "deadbeef", "--progress", "json"])
 
         assert result.exit_code == 0, result.output
         assert [e["event"] for e in _events(result)] == ["start", "stage", "done"]
@@ -308,6 +307,7 @@ class TestRunUpdateSequence:
         assert calls == [
             "save_state",
             "stamp_head_commit",
+            "reread_versioned_tables",
             "finish_outcome",
             "consume_update_pending",
         ]

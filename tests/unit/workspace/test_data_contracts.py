@@ -607,7 +607,9 @@ class TestSqlStringConsumers:
             'const b = "Select an item from the menu (or type one)";\n'
             'const c = "Delete from the list; this cannot be undone";\n'
             'const d = "delete from login_attempts";\n'
-            'const e = "INSERT INTO hits (id, n) VALUES (?, 1) ON DUPLICATE KEY UPDATE n = n + 1";\n',
+            'const e = "INSERT INTO hits (id, n) VALUES (?, 1) ON DUPLICATE KEY UPDATE n = n + 1";\n'
+            'const f = "INSERT INTO hits (id, n) VALUES (?, 1) ON DUPLICATE KEY\\n UPDATE cnt = 1";\n'
+            'const g = "delete from users: %w";\n',
         )
         contracts = DataExtractor().extract(tmp_path, "web")
         assert {(c.contract_id, c.meta["verb"]) for c in contracts if c.role == "consumer"} == {

@@ -19,12 +19,19 @@ from __future__ import annotations
 
 import re
 
-#: A value the code puts into the text: this package's hole, ``${x}``, ``{x}``,
-#: ``#{x}``, ``%s``, ``%[1]s``, ``$1``, ``$name``, ``:name``, ``@name``, ``?``.
-_VALUE = r"(?:repowise_hole|[$#]?\{[^{}]*\}?|%\(?\w+\)?s?|%\[\d+\]\w|[$:@]\w+|\?)"
-_WORD = r'(?:[$#]?\{\{?[^{}]*\}\}?|""[^"]+""|\\"[^"\\]+\\"|"[^"]+"|%\[\d+\]\w|`[^`]+`|\[[^\]]+\]|[^\s(),;."`\[\]]+)'
+#: ``${x}``, ``{x}``, ``#{x}`` and ``{{ x }}``, read as this package's hole.
+_TEMPLATE_RE = re.compile(r"[$#]?\{\{?[^{}]*\}\}?")
+#: A value the code puts into the text: a hole, ``%s``, ``%[1]s``, ``$1``, ``$name``,
+#: ``:name``, ``@name``, ``?``.
+_VALUE = r"(?:repowise_hole\b|%\(?\w+\)?s?|%\[\d+\]\w|[$:@]\w+|\?)"
+#: A name: quoted (also with an escape, ``\"t\"`` or ``""t""``), or bare characters
+#: with any placeholder in them (``%s_log``). ``users:`` is a word before a colon.
+_WORD = (
+    r'(?:""[^"]+""|\\"[^"\\]+\\"|"[^"]+"|`[^`]+`|\[[^\]]+\]'
+    r'|(?:%\[\d+\]\w|:(?=\w)|[^\s(),;:."`\[\]])+)'
+)
 _TABLE = rf"(?:{_WORD}(?:\.{_WORD})*)"
-_COMMENTS_RE = re.compile(r"--[^\n]*(?:\n|$)|/\*.*?\*/", re.DOTALL)
+_COMMENTS_RE = re.compile(r"--[^\n]*(?:\n|$)|/\*.*?(?:\*/|\Z)", re.DOTALL)
 _VERB_RE = re.compile(r"[\s(]*(SELECT|INSERT|UPDATE|DELETE)\b\s*", re.IGNORECASE)
 
 #: What may follow a table in a FROM list. A keyword English uses too (``for``,
@@ -32,12 +39,12 @@ _VERB_RE = re.compile(r"[\s(]*(SELECT|INSERT|UPDATE|DELETE)\b\s*", re.IGNORECASE
 _CLAUSE = (
     r"(?:[;)]|\Z|" + _VALUE + r"|WHERE\b|PREWHERE\b|HAVING\b|LIMIT\b|OFFSET\b|FETCH\s+(?:FIRST|NEXT)\b"
     r"|UNION\b|INTERSECT\b|EXCEPT\b|MINUS\b|RETURNING\b|OUTPUT\b|FINAL\b|QUALIFY\b|WINDOW\s"
-    r"|(?:GROUP|ORDER|CLUSTER|DISTRIBUTE|SORT|CONNECT|PARTITION)\s+BY\b|PARTITION\s*\("
+    r"|(?:GROUP|ORDER(?:\s+SIBLINGS)?|CLUSTER|DISTRIBUTE|SORT|CONNECT|PARTITION)\s+BY\b|PARTITION\s*\("
     r"|(?:(?:NATURAL|INNER|LEFT|RIGHT|FULL|CROSS|OUTER|SEMI|ANTI|ANY|ALL|ASOF|GLOBAL)\s+)*(?:JOIN|APPLY)\b"
     r"|STRAIGHT_JOIN\b|LATERAL\b|ARRAY\s+JOIN\b|USING\s+" + _TABLE + r"|WITH\s*\(|\(?NOLOCK\)?"
     r"|FOR\s+(?:UPDATE|SHARE|KEY|NO\s+KEY|SYSTEM_TIME|JSON|XML|BROWSE)\b"
     r"|(?:USE|FORCE|IGNORE)\s+(?:INDEX|KEY)\b|INDEXED\s+BY\b|START\s+WITH\b|OPTION\s*\("
-    r"|(?:TABLE)?SAMPLE\b|(?:UN)?PIVOT\b|SETTINGS\b|FORMAT\s+\w+\s*;?\s*\Z|LOCK\s+IN\b|INTO\s)"
+    r"|(?:TABLE)?SAMPLE\b|(?:UN)?PIVOT\b|SETTINGS\b|FORMAT\s+\w+\s*;?\s*\Z|LOCK\s+IN\b|INTO\s|ALLOW\s+FILTERING\b)"
 )  # fmt: skip
 _CLAUSE_RE = re.compile(_CLAUSE, re.IGNORECASE)
 _FROM_RE = re.compile(r"\bFROM\b\s*", re.IGNORECASE)
@@ -48,7 +55,7 @@ _WHERE_RE = re.compile(r"\bWHERE\b\s*", re.IGNORECASE)
 #: All of a ``WHERE``: nothing yet, or one boolean column.
 _FLAG_RE = re.compile(rf"\Z|(?:NOT\s+)?{_TABLE}\s*(?:\Z|[;)])", re.IGNORECASE)
 _COMPARISON_RE = re.compile(
-    rf"[=<>!~]|{_VALUE}|\b(?:LIKE|ILIKE|BETWEEN|EXISTS|MATCH|REGEXP|RLIKE)\b"
+    rf"[=<>!~]|{_VALUE}|\b(?:LIKE|ILIKE|BETWEEN|EXISTS|MATCH|REGEXP|RLIKE|GLOB|SIMILAR)\b"
     r"|\bIN\s*(?:\(|\Z)|\bIS\s+(?:NOT\s+)?(?:NULL|TRUE|FALSE|DISTINCT)\b",
     re.IGNORECASE,
 )
@@ -59,15 +66,21 @@ _INTO_RE = re.compile(
     r"|OVERRIDING|EXEC(?:UTE)?|PARTITION|FORMAT|SETTINGS|ON\s+(?:CONFLICT|DUPLICATE))\b)",
     re.IGNORECASE,
 )  # fmt: skip
+_ROWS_RE = re.compile(rf"VALUES?\b|SELECT\b|WITH\b|DEFAULT\b|OUTPUT\b|{_VALUE}", re.IGNORECASE)
 #: A select item no statement writes: bare words in a row, with no ``AS``. An item
 #: may go on after three of them ("the operating system / protocol").
-_SENTENCE_RE = re.compile(r"[A-Za-z']+\s+[A-Za-z']+(?:\s+[A-Za-z']+(?:\s[\s\S]*)?)?")
+_SENTENCE_RE = re.compile(
+    r"[A-Za-z][A-Za-z']*\s+[A-Za-z][A-Za-z']*(?:\s+[A-Za-z][A-Za-z']*(?:\s[\s\S]*)?)?"
+)
 _ITEM_WORDS_RE = re.compile(
     r"\b(?:AS|CASE|NOT|IS|NULL|OVER|INTERVAL|INTO|DIV|MOD|COLLATE|LIKE|BETWEEN|AT\s+TIME)\b",
     re.IGNORECASE,
 )
+_COLUMN_RE = re.compile(r"\w+\.\w+")
+_DELETE_WORDS_RE = re.compile(r"(?:TOP|LOW_PRIORITY|QUICK|IGNORE)\b", re.IGNORECASE)
 _QUANTIFIER_RE = re.compile(
-    r"\s*(?:(?:DISTINCT|ALL|TOP\s*\(?\s*\S+?\s*\)?|SQL_\w+|STRAIGHT_JOIN)\s+)+", re.IGNORECASE
+    r"\s*(?:(?:DISTINCT|ALL|TOP\b\s*(?:\(\s*)?[^\s()]+(?:\s*\))?|SQL_\w+|STRAIGHT_JOIN)\s+)+",
+    re.IGNORECASE,
 )
 
 
@@ -78,7 +91,7 @@ def opens_statement(text: str) -> bool:
 
 def reads_as_sql(text: str) -> bool:
     """Whether *text*, which opens with a statement verb, has that statement's form."""
-    text = _COMMENTS_RE.sub(" ", text)
+    text = _TEMPLATE_RE.sub("repowise_hole", _COMMENTS_RE.sub(" ", text))
     verb = _VERB_RE.match(text)
     if verb is None:
         return False
@@ -91,8 +104,8 @@ def _update(rest: str, loud: bool, label: bool) -> bool:
     assigns = _SET_RE.search(rest)
     if assigns is not None:
         return not label or "=" in assigns.group()
-    # Cut before its SET: glued to what follows, which a title never is.
-    return loud and re.fullmatch(rf"{_TABLE}(?:\s+|\s*{_VALUE}[\s\S]*)", rest) is not None
+    # Its SET may be in a run-time value; a sentence is hardly ever in upper case.
+    return loud and re.match(rf"{_TABLE}\s*{_VALUE}", rest) is not None
 
 
 def _insert(rest: str, loud: bool, label: bool) -> bool:
@@ -102,12 +115,20 @@ def _insert(rest: str, loud: bool, label: bool) -> bool:
     if into.group("then") != "(":
         return not label or into.group("then") not in ("", ";")
     after = rest[into.end() :].partition(")")[2].strip()
-    return not label or bool(after)
+    return not label or _ROWS_RE.match(after) is not None
 
 
 def _delete(rest: str, loud: bool, label: bool) -> bool:
     source = _FROM_RE.search(rest)
-    return source is not None and _source(rest, source, loud, label)
+    if source is None:
+        return False
+    before = rest[: source.start()].strip()
+    if before and not loud and not _DELETE_WORDS_RE.match(before):
+        # ``DELETE u FROM users u`` names a table it goes on to use; "delete rows from" does not.
+        first = re.split(r"[\s,.]", before)[0]
+        if not re.search(rf"\b{re.escape(first)}\b", rest[source.end() :], re.IGNORECASE):
+            return False
+    return _source(rest, source, loud and _shouts(source), label)
 
 
 def _select(rest: str, loud: bool, label: bool) -> bool:
@@ -115,14 +136,30 @@ def _select(rest: str, loud: bool, label: bool) -> bool:
     if source is None:
         return not label  # a call (``SELECT now()``), or a text cut before its FROM
     items = rest[: source.start()]
-    if not loud and any(_is_sentence(item) for item in _items(items)):
-        return False
-    return _source(rest, source, loud, label and not re.search(r"[*,.(=]", items))
+    listed = _items(items)
+    if not loud and any(_is_sentence(item) for item in listed):
+        # ``id uid`` is a column and its name when the statement goes on to compare.
+        where = _WHERE_RE.search(rest, source.end())
+        if where is None or not re.search(r"[=<>]", rest[where.end() :]):
+            return False
+    # A sentence has no ``*`` and no ``u.name``, so its FROM may be cut short anywhere.
+    marked = "*" in items or any(_COLUMN_RE.fullmatch(item) for item in listed)
+    return _source(
+        rest,
+        source,
+        marked or (loud and _shouts(source)),
+        label and not re.search(r"[*,.(=]", items),
+    )
 
 
-def _source(whole: str, source: re.Match[str], loud: bool, label: bool) -> bool:
+def _shouts(source: re.Match[str]) -> bool:
+    return source.group().strip().isupper()
+
+
+def _source(whole: str, source: re.Match[str], sure: bool, label: bool) -> bool:
     """Whether what follows the ``FROM`` at *source* is a table list and then a clause.
 
+    *sure*: what comes before it is SQL, so only an upper-case word after the table is prose.
     *label*: nothing before it is a mark of SQL, so a clause must be one."""
     after = whole[source.end() :]
     if after.startswith("(") or not after.strip():
@@ -145,9 +182,9 @@ def _source(whole: str, source: re.Match[str], loud: bool, label: bool) -> bool:
         return bool(_FLAG_RE.match(condition) or _COMPARISON_RE.search(condition))
     ends = clause.group() in ("", ";", ")")
     if ends and name and not table.group(3) and not _uses_alias(whole, name):
-        # "from the list": an alias nothing uses is a second word, unless only the
-        # keywords are upper case (``FROM users u``, its WHERE in the next string).
-        return loud and source.group().strip().isupper() and not name.isupper()
+        # "from the list": an alias nothing uses is a second word, but in SQL its
+        # WHERE is in the next string (``FROM users u``).
+        return sure and not name.isupper()
     return not (ends and label)
 
 
