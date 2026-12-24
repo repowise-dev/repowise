@@ -21,6 +21,10 @@ from repowise.core.analysis.health.aggregation import (
 from repowise.core.analysis.health.grading import headline_band
 from repowise.core.analysis.health.scoring import hotspot_health
 from repowise.core.analysis.health.trends import latest_per_day
+from repowise.core.entries.model import KINDS, EntryList
+from repowise.core.entries.store import load_entries
+from repowise.core.generation.models import compute_page_id
+from repowise.core.generation.onboarding.slots import SLOT_HOW_IT_WORKS, target_path
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.crud.analysis.health.snapshots import HEALTH_SNAPSHOT_RETENTION
@@ -374,6 +378,30 @@ def decision_slim(d: Any) -> dict:
         "created_at": d.created_at.isoformat() if d.created_at else None,
         "staleness_score": round(float(d.staleness_score or 0.0), 3),
     }
+
+
+async def how_it_works(session: AsyncSession, repo_id: str) -> dict | None:
+    """The How It Works page and what starts the code; None without that page.
+
+    ``starts`` is None when this index holds no entry list, or an empty one:
+    neither says that nothing starts the code.
+    """
+    page_id = compute_page_id("onboarding", target_path(SLOT_HOW_IT_WORKS))
+    found = await session.scalar(
+        select(Page.id).where(Page.repository_id == repo_id, Page.id == page_id, live_page())
+    )
+    if found is None:
+        return None
+    return {"page_id": page_id, "starts": first_starts(await load_entries(session, repo_id))}
+
+
+def first_starts(listed: EntryList | None) -> dict | None:
+    """The first kind of entry the repository has: how many, and three names."""
+    kind = next((k for k in KINDS if listed and listed.counts.get(k)), None)
+    if listed is None or kind is None:
+        return None
+    names = dict.fromkeys(e.name for e in listed.entries if e.kind == kind)
+    return {"kind": kind, "names": list(names)[:3], "count": listed.counts[kind]}
 
 
 async def recent_decisions(session: AsyncSession, repo_id: str) -> list[dict]:

@@ -73,6 +73,7 @@ export {
   buildRibbon,
   COVERAGE_ADD_COMMAND,
   docPageCount,
+  listStarts,
   previousSnapshotAt,
   resolveOverviewRoutes,
 } from "./overview-model";

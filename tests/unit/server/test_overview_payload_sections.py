@@ -5,9 +5,15 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+from repowise.core.entries.model import CLI, PROGRAM, ROUTE, Entry, EntryList
+from repowise.core.entries.store import save_entries
+from repowise.core.persistence import upsert_repository
+from repowise.core.persistence.models import Page
 from repowise.server.services.overview_payload import (
     count_silos,
     defect_accuracy,
+    first_starts,
+    how_it_works,
     snapshot_history,
     sync_times,
 )
@@ -143,3 +149,55 @@ def test_snapshot_history_counts_days_not_runs() -> None:
 
     assert len(history) == HEALTH_HISTORY_POINTS
     assert history[-1]["taken_at"].startswith("2026-10-31T19")
+
+
+def test_first_starts_is_the_first_kind_with_its_full_count() -> None:
+    routes = [Entry(f"a.py::r{i}", ROUTE, f"GET /{i}") for i in range(5)]
+    commands = (Entry("c.py::go", CLI, "app go"),)
+    # The stored list is cut, the counts are not.
+    listed = EntryList((*routes, *commands), {ROUTE: 6000, CLI: 1})
+    names = ["GET /0", "GET /1", "GET /2"]
+    assert first_starts(listed) == {"kind": ROUTE, "names": names, "count": 6000}
+
+
+def test_first_starts_claims_nothing_without_entries() -> None:
+    assert first_starts(None) is None
+    assert first_starts(EntryList()) is None
+
+
+async def test_how_it_works_needs_the_page_and_tells_unknown_from_known(
+    session,
+) -> None:
+    repo = await upsert_repository(session, name="r", local_path="/tmp/r")
+    assert await how_it_works(session, repo.id) is None
+
+    page_id = "onboarding:onboarding/how_it_works"
+    page = Page(
+        id=page_id,
+        repository_id=repo.id,
+        page_type="onboarding",
+        title="How It Works",
+        content="",
+        target_path="onboarding/how_it_works",
+        source_hash="h",
+        model_name="template",
+        provider_name="template",
+        generation_level=0,
+        confidence=1.0,
+        freshness_status="fresh",
+        created_at=_T0,
+        updated_at=_T0,
+    )
+    session.add(page)
+    await session.commit()
+    # An index from before the list was kept.
+    assert await how_it_works(session, repo.id) == {"page_id": page_id, "starts": None}
+
+    api = Entry("api.py", PROGRAM, "api", file="api.py")
+    await save_entries(session, repo.id, EntryList((api,), {PROGRAM: 1}))
+    found = await how_it_works(session, repo.id)
+    assert found["starts"] == {"kind": PROGRAM, "names": ["api"], "count": 1}
+
+    page.freshness_status = "tombstone"
+    await session.commit()
+    assert await how_it_works(session, repo.id) is None
