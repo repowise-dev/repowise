@@ -4,9 +4,12 @@ By convention that is the name of the ``DbSet`` property holding the entity. ``[
 the entity class or ``ToTable`` in its configuration replaces it, and both usually sit in
 another file, so the names are settled once the repo is read.
 
-Ceiling: an entity is known by its class name alone. When several contexts hold a class of
-one name, a replaced name counts for the context nearest to it in the directory tree, and
-for none when two directories are as near. Tests and samples name only their own contexts.
+Tests and samples name only their own contexts.
+
+Ceiling: an entity is known by its class name alone. A replaced name counts for the one
+context that holds a class of that name, or for the nearest of several in the directory
+tree, and for none when two directories are as near. A set of a type parameter is not
+read, and ``ToTable`` inside ``UsingEntity<Join>`` does not rename the ``Join`` class.
 """
 
 from __future__ import annotations
@@ -38,25 +41,28 @@ _TYPE_RE = re.compile(r"\b(class|record|struct|interface)\s+(?!where\b)\w+")
 # EF's own record of the model at one migration, with the names of that day.
 _SNAPSHOT_RE = re.compile(r":\s*ModelSnapshot\b|\bBuildTargetModel\s*\(")
 
+# A whole argument: `"app_" + suffix` names no table that can be read.
+_TABLE = r"(?P<table>\"[^\"\n]+\"|nameof\([\w.\s]+\))(?=\s*[,)])"
+
 # `[Table]` and the class it is on, in the order they are written.
 _ATTRIBUTE_RE = re.compile(
-    r"\[Table\(\s*(?:name:\s*)?(?P<table>\"[^\"\n]+\"|nameof\([\w.\s]+\))"
+    r"\[Table\(\s*(?:name:\s*)?" + _TABLE + r"(?:\s*,\s*Schema\s*=\s*\"(?P<schema>[^\"\n]+)\")?"
     r"|\b(?:class|struct|record(?:\s+(?:class|struct))?)\s+(?!where\b)(?P<declared>\w+)"
 )
 # `ToTable`, and what says which entity it is for, in the order they are written.
 _FLUENT_RE = re.compile(
-    r"\.ToTable\(\s*(?:name:\s*)?(?P<table>\"[^\"\n]+\"|nameof\([\w.\s]+\))"
-    r"(?:\s*,\s*(?:schema:\s*)?\"(?P<schema>[^\"\n]+)\")?"
+    r"\.ToTable\(\s*(?:name:\s*)?" + _TABLE + r"(?:\s*,\s*(?:schema:\s*)?\"(?P<schema>[^\"\n]+)\")?"
     r"|\b(?:IEntityTypeConfiguration|EntityTypeBuilder|Entity)<\s*(?P<configured>[\w.]+)\s*>"
     r"|\.Entity\(\s*(?:typeof\(\s*(?P<typed>[\w.]+)\s*\)|\"(?P<quoted>[^\"\n]+)\")?"
     # The table of a join or of an owned part, not the entity's own.
     r"|\b(?P<other>UsingEntity|OwnsOne|OwnsMany)\b"
 )
 
-# A configuration kept in a variable, `var order = builder.Entity<Order>();`, and what a
-# `.ToTable(` is called on.
-_VARIABLE_RE = re.compile(r"\b(\w+)\s*=\s*\w+\.Entity<\s*([\w.]+)\s*>")
-_RECEIVER_RE = re.compile(r"(\w+)\s*$")
+# The variable or parameter that holds a configuration: `var order = b.Entity<Order>()`,
+# `Entity<Order>(order => ` or `EntityTypeBuilder<Order> order`.
+_ASSIGNED_RE = re.compile(r"(\w+)\s*=\s*\w+\s*\.?\s*$")
+_PARAMETER_RE = re.compile(r"\s*(?:[(,]\s*(\w+)\s*=>|(\w+)\s*[,)])")
+_FIRST_WORD_RE = re.compile(r"\s*(\w+)\s*\.")
 
 _FLUENT_TOKENS = ("EntityTypeBuilder", "ModelBuilder", "Entity<")
 
@@ -78,8 +84,8 @@ class _File:
 
     ctx: ScanContext
     named: list[_Found] = field(default_factory=list)
-    #: The entities those names are for.
-    entities: set[str] = field(default_factory=set)
+    #: The entities those names are for, each with its names.
+    entities: dict[str, list[_Found]] = field(default_factory=lambda: defaultdict(list))
     #: Each ``DbSet`` property, by the entity it holds.
     sets: list[tuple[str, _Found]] = field(default_factory=list)
 
@@ -112,41 +118,66 @@ def _read(ctx: ScanContext) -> _File:
     return out
 
 
-def _named(ctx: ScanContext, m: re.Match[str], schema: str | None = None) -> _Found:
-    table = _literal(m["table"])
+def _named(ctx: ScanContext, m: re.Match[str]) -> _Found:
+    table, schema = _literal(m["table"]), m["schema"]
     line = line_at(ctx.content, m.start("table"))
     return f"{schema}.{table}" if schema else table, ContractOrigin.EXPLICIT_TABLE, line
 
 
 def _read_attributes(ctx: ScanContext, out: _File) -> None:
     """The tables ``[Table]`` names, and the classes it is on."""
-    attributed = False
+    attribute: _Found | None = None
     for m in code_matches(ctx, _ATTRIBUTE_RE):
         if m["table"]:
-            out.named.append(_named(ctx, m))
-        elif attributed:
-            out.entities.add(m["declared"])
-        attributed = bool(m["table"])
+            attribute = _named(ctx, m)
+            out.named.append(attribute)
+        elif attribute:
+            out.entities[m["declared"]].append(attribute)
+            attribute = None
+
+
+def _holder(ctx: ScanContext, configured: re.Match[str]) -> str | None:
+    """The variable or parameter that *configured*'s builder goes by, if any."""
+    content = ctx.uncommented
+    start, end = configured.span()
+    assigned = _ASSIGNED_RE.search(content, max(0, start - 120), start)
+    parameter = _PARAMETER_RE.match(content, end)
+    if assigned:
+        return assigned[1]
+    return (parameter[1] or parameter[2]) if parameter else None
+
+
+def _statement_word(ctx: ScanContext, at: int) -> str | None:
+    """The first word of the statement *at* is in: what a chain of calls starts from."""
+    content = ctx.uncommented
+    start = max(content.rfind(c, 0, at) for c in ";{}") + 1
+    first = _FIRST_WORD_RE.match(content, start, at + 1)
+    return first[1] if first else None
 
 
 def _read_fluent(ctx: ScanContext, out: _File) -> None:
     """The tables ``ToTable`` names, and the entities they are for."""
-    variables = {name: _last(entity) for name, entity in _VARIABLE_RE.findall(ctx.content)}
+    variables: dict[str, str] = {}
     entity = None
     part_end = 0
     for m in code_matches(ctx, _FLUENT_RE):
         if m["other"]:
             part_end = max(part_end, _part_end(ctx, m))
         elif m["table"]:
-            out.named.append(_named(ctx, m, m["schema"]))
-            receiver = _RECEIVER_RE.search(ctx.content, max(0, m.start() - 80), m.start())
-            named = variables.get(receiver[1], entity) if receiver else entity
+            found = _named(ctx, m)
+            out.named.append(found)
+            named = variables.get(_statement_word(ctx, m.start()) or "", entity)
             if named and m.start() >= part_end:
-                out.entities.add(named)
+                out.entities[named].append(found)
         else:
             # `Entity(name)` with a variable says no name, and ends the entity before it.
             configured = m["configured"] or m["typed"] or m["quoted"]
             entity = _last(configured) if configured else None
+            holder = _holder(ctx, m)
+            if holder and entity:
+                variables[holder] = entity
+            elif holder:
+                variables.pop(holder, None)
 
 
 def _read_sets(ctx: ScanContext, out: _File) -> None:
@@ -197,12 +228,12 @@ class _ModelPass:
         if not _SNAPSHOT_RE.search(ctx.content):
             self._files.append(_read(ctx))
 
-    def _renamed(self) -> set[tuple[str, str]]:
-        """Each context file and entity whose property name is not the table's."""
+    def _renamed(self) -> dict[tuple[str, str], list[_Found]]:
+        """The tables of each context file and entity that go by more than the property."""
         sides: dict[bool, list[_File]] = defaultdict(list)
         for file in self._files:
             sides[_is_production(file.ctx.rel_path)].append(file)
-        out: set[tuple[str, str]] = set()
+        out: dict[tuple[str, str], list[_Found]] = defaultdict(list)
         for files in sides.values():
             holders: dict[str, set[str]] = defaultdict(set)
             for file in files:
@@ -210,15 +241,19 @@ class _ModelPass:
                     holders[entity].add(file.ctx.rel_path)
             for file in files:
                 for entity in file.entities & holders.keys():
-                    near = _nearest(holders[entity], file.ctx.rel_path)
-                    out.update((holder, entity) for holder in near)
+                    for holder in _nearest(holders[entity], file.ctx.rel_path):
+                        out[holder, entity] += file.entities[entity]
         return out
 
     def finish(self) -> list[Contract]:
         renamed = self._renamed()
         out: list[Contract] = []
         for file in self._files:
-            held = [f for entity, f in file.sets if (file.ctx.rel_path, entity) not in renamed]
+            held = []
+            for entity, (name, origin, line) in file.sets:
+                tables = renamed.get((file.ctx.rel_path, entity))
+                # The context's service has the table, whichever project names it.
+                held += [(t, o, line) for t, o, _ in tables] if tables else [(name, origin, line)]
             out += dedup_emit(file.ctx, "efcore", file.named + held)
         return out
 

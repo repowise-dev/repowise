@@ -360,6 +360,12 @@ class TestOrmProviders:
                 '  b.Entity("Domain.IssueCategories", e => { e.ToTable("Issue"); }); }',
                 "issue",
             ),
+            ('[Table("Issue", Schema = "ops")] class IssueCategories {}', "ops.issue"),
+            (
+                "b.Entity<Other>(); var i = b.Entity<IssueCategories>(); b.Entity<Last>();\n"
+                'i.HasComment("c").ToTable("Issue");',
+                "issue",
+            ),
             ('[Table(name: "Issue")] public record struct IssueCategories(int Id);', "issue"),
             (
                 "void Configure(EntityTypeBuilder<IssueCategories> b) {\n"
@@ -377,11 +383,13 @@ class TestOrmProviders:
             "variable",
             "typeof",
             "entity by string",
+            "attribute with schema",
+            "chain on a variable",
             "record struct",
             "after an owned part",
         ],
     )
-    def test_efcore_entity_named_elsewhere_drops_the_property_name(
+    def test_efcore_entity_named_elsewhere_goes_by_that_name(
         self, tmp_path: Path, naming: str, table: str
     ) -> None:
         found = self._efcore_models(
@@ -392,7 +400,7 @@ class TestOrmProviders:
             "  public DbSet<Request> Requests => Set<Request>();\n}",
             Naming=naming,
         )
-        assert found == {("Context.cs", "requests"), ("Naming.cs", table)}
+        assert found == {("Context.cs", "requests"), ("Context.cs", table), ("Naming.cs", table)}
 
     def test_efcore_table_of_a_part_or_a_join_does_not_rename_the_entity(
         self, tmp_path: Path
@@ -412,6 +420,28 @@ class TestOrmProviders:
             for t in ("posts", "posttags", "postmeta", "postlikes", "postbody", "any")
         }
 
+    def test_efcore_variable_name_used_again_is_the_latest_entity(self, tmp_path: Path) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext { public DbSet<A> As { get; set; }\n"
+            "public DbSet<B> Bs { get; set; } public DbSet<C> Cs { get; set; }\n"
+            "public DbSet<D> Ds { get; set; }\n"
+            'void X() { var entity = m.Entity<A>(); entity.ToTable("tbl_a"); }\n'
+            'void Y() { var entity = m.Entity<B>(); entity.ToTable("tbl_b"); }\n'
+            'void Z() { m.Entity<C>(entity => { entity.ToTable("tbl_c"); }); }\n'
+            'void W(EntityTypeBuilder<D> entity) { entity.ToTable("tbl_d"); } }',
+        )
+        assert found == {("Context.cs", f"tbl_{x}") for x in "abcd"}
+
+    def test_efcore_name_built_from_parts_keeps_the_property_name(self, tmp_path: Path) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext { public DbSet<A> As { get; set; }\n"
+            "public DbSet<B> Bs { get; set; }\n"
+            'void M() { m.Entity<A>().ToTable("app_" + x); m.Entity<B>().ToTable(nameof(B) + "s"); } }',
+        )
+        assert found == {("Context.cs", "as"), ("Context.cs", "bs")}
+
     def test_efcore_name_counts_for_the_nearest_context(self, tmp_path: Path) -> None:
         context = "class Db : DbContext { public DbSet<User> Users { get; set; } }"
         found = self._efcore_models(
@@ -420,7 +450,11 @@ class TestOrmProviders:
             blog__Db=context,
             shop__User='[Table("Customer")] public class User {}',
         )
-        assert found == {("blog/Db.cs", "users"), ("shop/User.cs", "customer")}
+        assert found == {
+            ("blog/Db.cs", "users"),
+            ("shop/Db.cs", "customer"),
+            ("shop/User.cs", "customer"),
+        }
 
     def test_efcore_name_as_near_to_two_contexts_renames_neither(self, tmp_path: Path) -> None:
         context = "class Db : DbContext { public DbSet<User> Users { get; set; } }"
