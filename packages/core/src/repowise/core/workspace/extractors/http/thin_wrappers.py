@@ -31,9 +31,8 @@ Ceilings: a path built conditionally (``slug ? `${r}/${slug}` : r``) is no
 template, so that wrapper is not read. A class method is left to the readers of
 ``this.http`` clients. An import is followed to the file the graph build resolves it to.
 ``export default X``, ``export *`` and a CommonJS export carry no setting, and an ``export let``
-or ``export var`` that the file sets again carries nothing. ``import type { E }`` settles ``E`` as a value import does. An imported constant is
-read with no scope: ``${API}`` in a template is the import also where a parameter or a local ``API`` holds,
-so a wrapper whose own parameter has that name (``API => fetch(`${API}/x`)``) is not read.
+or ``export var`` that the file sets again carries nothing. ``import type { E }`` settles ``E`` as a value import does. An imported constant whose
+name the file also gives to a parameter or a local is not read anywhere in it.
 A call that passes its options in a name the function does not set once is not read, as
 the method may be among them.
 """
@@ -42,6 +41,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
@@ -63,6 +63,7 @@ from ..strings import (
     fallback_operands,
     js_local_value,
     match_paren,
+    rebound_names,
     select_argument,
     setting_text,
     split_top_level,
@@ -389,20 +390,40 @@ def _without(name: str, local: Local) -> Local:
     return lambda other: None if other == name else local(other)
 
 
-# ``cond && {`` and ``cond ? {``. A condition with a choice of its own is not read.
-_CONDITION_RE = re.compile(r"""(?:[^{}?|'"`()]|\([^(){}'"`]*\)|\?\.|'[^'{}]*'|"[^"{}]*")+?(?P<op>&&|\?(?!\.))\s*(?=\{)""")
+_CONDITION_MARK_RE = re.compile(
+    r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|\|\||&&|\?\?|\?\.|[?:`()\[\]{}]"""
+)
+
+
+def _conditional_object(spread: str) -> tuple[str, int] | None:
+    """The operator and brace of ``cond && {`` or ``cond ? {``, for a condition with no choice of its own."""
+    depth, operator = 0, ""
+    for m in _CONDITION_MARK_RE.finditer(spread):
+        mark = m.group()
+        if mark == "`" or (depth == 0 and (mark in ("||", "??", ":") or (mark == "?" and operator == "?"))):
+            return None
+        if depth == 0 and mark == "{":
+            return (operator, m.start()) if operator else None
+        if mark in "([{":
+            depth += 1
+        elif mark in ")]}":
+            depth -= 1
+        elif depth == 0 and mark in ("&&", "?"):
+            operator = mark
+    return None
 
 
 def _written_out(spread: str) -> list[str] | None:
     """The objects ``cond && { .. }`` or ``cond ? { .. } : { .. }`` may spread, else ``None``."""
-    head = _CONDITION_RE.match(spread)
+    head = _conditional_object(spread)
     if head is None:
         return None
-    end = _close(spread, head.end())
+    operator, brace = head
+    end = _close(spread, brace)
     rest = spread[end + 1 :].strip()
-    if end < 0 or (head["op"] == "&&") != (not rest):
+    if end < 0 or (operator == "&&") != (not rest):
         return None
-    objects = [spread[head.end() : end + 1]]
+    objects = [spread[brace : end + 1]]
     if rest:
         other = rest.removeprefix(":").strip()
         if other not in ("undefined", "null"):
@@ -642,28 +663,38 @@ def _written_lead(arg: str, params: tuple[str, ...]) -> str | None:
 
 
 _REST_RE = re.compile(
-    r"\b(?:const|let|var)\s*\{(?P<taken>(?:[^{}]|\{[^{}]*\})*)\.\.\.\s*(?P<rest>[A-Za-z_$][\w$]*)\s*\}"
-    r"\s*(?::[^=;\n]+)?=\s*(?P<source>[A-Za-z_$][\w$]*)"
+    r"\b(?:const|let|var)\s*\{(?P<taken>(?:[^{}]|\{[^{}]*\}){0,2000}?)\.\.\.\s*(?P<rest>[A-Za-z_$][\w$]*)\s*\}"
+    r"\s*(?::[^=;\n]{1,200})?=\s*(?P<source>[A-Za-z_$][\w$]*)"
 )
-_LOCAL_OBJECT_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*\{")
-_SET_METHOD_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\.method\s*=(?!=)")
+_LOCAL_OBJECT_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]{1,200})?=\s*\{")
+# `init = `, `init.method = `, `init["method"] = ` and `Object.assign(init, `.
+_CHANGED_RE = re.compile(
+    r"(?<![\w$.])(?:([A-Za-z_$][\w$]*)\s*(?:\.\s*method\s*|\[[^\[\]\n]{0,200}\]\s*)?=(?![=>])"
+    r"|Object\s*\.\s*assign\s*\(\s*([A-Za-z_$][\w$]*)\s*,)"
+)
 
 
 def _locals(file: _File, fn: _Function) -> dict[str, str]:
     """``{name: object literal}`` for each `const name = {...}` in *fn*'s body, and what a
     destructuring leaves over (``const { auth, ...rest } = options``) as the name it is taken from.
-    One whose method is set afterwards holds no object to read."""
+    One that is set again, or may be given a method, holds no object to read."""
     out: dict[str, str] = {}
+    declared: set[int] = set()
     for m in _LOCAL_OBJECT_RE.finditer(file.code, fn.body_start, fn.body_end):
+        declared.add(m.start(1))
         brace = m.end() - 1
         close = match_paren(file.content, brace, closer="}")
         if close > 0:
             out[m.group(1)] = file.content[brace : close + 1]
     for m in _REST_RE.finditer(file.code, fn.body_start, fn.body_end):
-        taken = "method" in _WORD_RE.findall(m.group("taken"))
+        declared.add(m.start("rest"))
+        names = (_WORD_RE.match(entry.strip()) for entry in split_top_level(m.group("taken"), ","))
+        taken = any(name is not None and name.group() == "method" for name in names)
         out[m.group("rest")] = "{}" if taken else m.group("source")
-    for m in _SET_METHOD_RE.finditer(file.code, fn.body_start, fn.body_end):
-        out[m.group(1)] = "?"
+    for m in _CHANGED_RE.finditer(file.code, fn.body_start, fn.body_end):
+        name = m.group(1) or m.group(2)
+        if name in out and m.start(1) not in declared:
+            out[name] = "?"
     return out
 
 
@@ -726,7 +757,10 @@ def imported_constants(ctx: ScanContext) -> dict[str, str]:
     """``local name -> text`` of each URL constant or setting *ctx* imports from the repo."""
     if _ANY not in ctx.mounts:
         return {}
-    return {n: t for n, key in _import_keys(ctx) if (t := _imported_constant(ctx.mounts, key))}
+    found = {n: t for n, key in _import_keys(ctx) if (t := _imported_constant(ctx.mounts, key))}
+    # A name the file also gives to a parameter or a local may mean that one.
+    bound = rebound_names(ctx.content, once=0) if found else ()
+    return {n: t for n, t in found.items() if n not in bound}
 
 
 def _imported(ctx: ScanContext, strings: FileStrings) -> dict[str, Wrapper]:
@@ -842,22 +876,31 @@ def thin_wrapper_mounts(ctx: ScanContext) -> dict[str, str]:
     return out
 
 
-def _set_again(code: str, name: str, declared: int) -> bool:
-    """Whether the masked *code* assigns *name* anywhere but where it is *declared*."""
-    assigned = re.compile(rf"(?<![\w$.]){re.escape(name)}\s*(?:[-+*/]|\|\||&&|\?\?)?=(?![=>])")
-    return any(
-        m.end() > declared or code[m.end() : declared].strip() for m in assigned.finditer(code)
-    )
+_ASSIGNED_RE = re.compile(
+    r"(?<![\w$.])(?:([A-Za-z_$][\w$]*)\s*(?:[-+*/]|\|\||&&|\?\?)?|\[([^\[\]\n]{1,200})\]\s*)=(?![=>])"
+)
+
+
+def _assigned_at(code: str) -> defaultdict[str, list[int]]:
+    """Where the masked *code* gives each name a value, one written ``[a, b] = ..`` included."""
+    out: defaultdict[str, list[int]] = defaultdict(list)
+    for m in _ASSIGNED_RE.finditer(code):
+        for name in [m.group(1)] if m.group(1) else _WORD_RE.findall(m.group(2)):
+            out[name].append(m.start())
+    return out
 
 
 def _constant_mounts(ctx: ScanContext, module: str, code: str) -> dict[str, str]:
     """Exported URL constants, settings (``${process.env.API}``) and re-exports as mount entries."""
     strings = FileStrings(ctx.content, JS_SYNTAX)
+    assigned: defaultdict[str, list[int]] | None = None  # read for the first `let` or `var`
     out: dict[str, str] = {}
     for m in _EXPORT_CONST_RE.finditer(ctx.content):
         expr = ctx.content[m.end() : _expression_end(code, m.end())]
-        if not re.search(r"\bconst\b", m.group(0)) and _set_again(code, m.group("name"), m.end()):
-            continue
+        if not re.search(r"\bconst\b", m.group(0)):
+            assigned = _assigned_at(code) if assigned is None else assigned
+            if any(at != m.start("name") for at in assigned[m.group("name")]):
+                continue
         text = _exported_constant(expr, strings) or setting_text(expr)
         if text is not None and is_rooted_url(text):
             out[f"{_CONSTANT_KEY}{module}:{m.group('name')}"] = text
