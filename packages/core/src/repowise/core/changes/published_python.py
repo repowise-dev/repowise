@@ -12,9 +12,9 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from .published_names import (
-    ALL,
     ANY,
     MAX_READ,
+    WHOLE,
     Edge,
     NameFiles,
     Published,
@@ -155,10 +155,10 @@ class _PythonFiles(NameFiles):
         for m in _IMPORT.finditer(code):
             for name, here in _items(m["modules"]):
                 for file in self._within(_dotted(name)):
-                    yield file, ALL, here if here != name else ANY
+                    yield file, WHOLE, here if here != name else ANY
         for name in _QUOTED_MODULE.findall(code) if _LAZY.search(code) else ():
             for file in self.targets.get(_dotted(name), ()):
-                yield file, ALL, ANY
+                yield file, WHOLE, ANY
 
     def _taken(self, importer: str, written: str, name: str, here: str) -> Iterable[Edge]:
         """What ``from written import name as here`` brings *importer*."""
@@ -168,7 +168,7 @@ class _PythonFiles(NameFiles):
                 yield file, name, here
         # ``from ._internal import models``: the module itself, so all of it.
         for file in self.targets.get((*module, name), ()):
-            yield file, ALL, here
+            yield file, WHOLE, here
 
     def _around(self, importer: str, dots: str) -> list[str]:
         """The private package ``from . import a`` names in *importer*, one more

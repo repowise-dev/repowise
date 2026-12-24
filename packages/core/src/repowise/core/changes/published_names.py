@@ -16,7 +16,7 @@ cannot be read leaves every name published. Read at one commit, from git.
 Ceilings: what a function returns without naming a type is not followed, a
 module Python imports by a name put together while it runs is not seen, and a
 package that lists no ``exports`` can also be imported by a path into its build,
-which counts only where the build is the source itself.
+which counts only where the build is the source itself; so does ``"./*": "./*"``.
 """
 
 from __future__ import annotations
@@ -32,6 +32,9 @@ MAX_READ = 3000
 #: Every name of a file.
 ALL = "*"
 
+#: A module object, which has every name whatever its star import takes.
+WHOLE = "**"
+
 #: The name here of something handed on in a way not read: any name may be it.
 ANY = ""
 
@@ -39,7 +42,8 @@ ANY = ""
 UNREAD = ""
 
 #: ``(file imported from, the name there, the name here)``; :data:`ALL` for a
-#: star import, or for the module object itself.
+#: star import, :data:`WHOLE` (or :data:`ALL`, where a star import takes all
+#: there is) for the module object itself.
 Edge = tuple[str, str, str]
 
 #: ``{path: the names published from it}``; ``None`` is every name.
@@ -82,7 +86,7 @@ def follow(starts: Iterable[Edge], files: NameFiles) -> dict[str, set[str] | Non
             had = out.setdefault(file, set())
             if had is None:
                 continue
-            if name == ALL:
+            if name in (ALL, WHOLE):
                 out[file] = None
                 todo += files.edges(file)
                 continue

@@ -220,6 +220,19 @@ def test_a_manifest_of_odd_values_is_read_all_the_same(npm, odd):
     assert npm(index, manifest={**_MAIN, **odd}) in ({"foo"}, "open")
 
 
+def test_barrels_that_meet_again_are_read_once(offered):
+    pairs = {
+        f"src/{side}{i}.ts": f'export * from "./a{i + 1}";\nexport * from "./b{i + 1}";\n'
+        for i in range(40)
+        for side in "ab"
+    }
+    last = {"src/a40.ts": "", "src/b40.ts": 'export * from "./a";\n'}
+    tree = {"src/index.ts": 'export * from "./a0";\n', **pairs, **last}
+    tree["src/a.ts"] = "export function foo() {}\n"
+    after = {**tree, "src/a.ts": 'export * from "./c";\n', "src/c.ts": tree["src/a.ts"]}
+    assert offered(tree, after, {"name": "p", "main": "src/index.ts"}) == {("src/a.ts", "foo")}
+
+
 def test_a_long_barrel_is_read_a_round_at_a_time(npm, monkeypatch):
     reads = []
     read = _Source.read
@@ -257,6 +270,18 @@ def test_a_name_counts_as_kept_only_where_each_entry_still_exports_it(offered):
     dangling = {**before, "src/index.ts": 'export { foo } from "./a";\n'}
     assert offered(dangling, {**dangling, "src/a.ts": "export const y = 1;\n"}, two) == set()
     assert offered(dangling, moved, two) == {("src/a.ts", "foo")}
+    # Its second name was given two files up, and is gone.
+    chain = {
+        "src/index.ts": 'export * from "./b";\n',
+        "src/b.ts": 'export { foo, foo as bar } from "./mid";\n',
+        "src/mid.ts": 'export { foo } from "./a";\n',
+        "src/a.ts": foo,
+    }
+    after = {**chain, "src/b.ts": 'export { foo } from "./mid";\n'}
+    after |= {"src/a.ts": 'export { foo } from "./new";\n', "src/new.ts": foo}
+    one = {"name": "p", "main": "src/index.ts"}
+    assert offered(chain, after, one) == set()
+    assert offered({**chain, "src/b.ts": after["src/b.ts"]}, after, one) == {("src/a.ts", "foo")}
     # The other entry's ``foo`` is another one.
     other = {**before, "src/a.ts": "export const y = 1;\n", "src/b.ts": foo}
     assert offered(before, other, two) == set()
@@ -369,3 +394,13 @@ def test_a_private_import_over_several_lines_is_found_in_git(tmp_path):
     source = GitRevisionSource(str(tmp_path), hunks=False)
     private = ["pkg/_a.py", "pkg/_b.py"]
     assert python.read_python_published(source, "HEAD", private) == dict.fromkeys(private)
+
+
+def test_a_module_handed_on_itself_has_more_than_it_lists():
+    module = '__all__ = ["keep"]\n' + _FOO
+    for face, names in (
+        ("from . import _a as api\n", None),
+        ("from ._a import *\n", {"keep", "__all__"}),
+    ):
+        sources = {"pkg/__init__.py": face, "pkg/_a.py": module}
+        assert python.python_published(sources, ["pkg/_a.py"]) == {"pkg/_a.py": names}

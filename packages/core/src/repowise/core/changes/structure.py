@@ -498,7 +498,7 @@ def _npm_packages(
     for rel, raw in (source.read(sha, sorted(folders)) if folders and sha else {}).items():
         try:
             data = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             data = None
         if isinstance(data, dict) and not (data.get("name") or data.get("private")):
             continue

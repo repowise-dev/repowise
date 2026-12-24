@@ -140,13 +140,14 @@ callers. Only production files count, by their `code_origin`.
   a name in a private Python module (`pkg/_client.py`) that no public module imports. In a
   published npm package only what its entry files export counts (`main`, `module`, `types`,
   `exports`, followed through re-exports), with the base classes and types those declarations
-  name. An app, whose manifest names no entry and has no `index`, exports nothing. A changed
+  name. An app, whose manifest names no entry and has no `index`, exports nothing, unless it lists
+  `peerDependencies`, `workspaces` or another mark of a library or a workspace. A changed
   signature in a private package with production callers outside the change still shows.
 - All names count when a package cannot be read to the end: an entry or import that leads to no
-  file, `./*` in `exports`, or no `exports` at all beside a `main` that is a plain script. A main
+  file, another `*` key in `exports`, or no `exports` at all beside a `main` that is a plain script. A main
   bundle named after no source file is read as the package's `index`. Two breaks are missed: in a
   type a function returns without naming it, and for a consumer that imports a path inside a
-  package's build.
+  package's build, or one that `"./*": "./*"` offers beside a built entry.
 - `certainty` is `measured`, or `uncertain` for a symbol that moved to another file (only the
   old import path breaks), a signature whose effect is unknown, a framework-registered handler
   (a route or a CLI command, whose contract is the route, not the Python signature) and an

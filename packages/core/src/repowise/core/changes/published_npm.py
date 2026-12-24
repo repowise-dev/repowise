@@ -322,7 +322,7 @@ def _with_folders(
     for path, raw in (source.read(sha, sorted(inner)) if inner else {}).items():
         try:
             data = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(data, dict) or data.get("name"):
             continue
@@ -342,8 +342,8 @@ def _offers(files: _ScriptFiles, entries: Iterable[str], name: str) -> bool:
     todo = [(entry, name) for entry in entries]
     while todo:
         files.load({file for file, _name in todo})
-        batch, todo = [at for at in todo if at not in seen], []
-        seen |= set(batch)
+        batch, todo = set(todo) - seen, []
+        seen |= batch
         for file, wanted in batch:
             passed = files.passed[file]
             by_name = [(t, there) for t, there, here in passed if here == wanted]
@@ -398,13 +398,21 @@ class _ScriptFiles(NameFiles):
         return self.known[path]
 
     def renamed(self, path: str, name: str) -> bool:
-        """Whether a file read so far hands on *name* of *path* under another
-        one, or inside an object that may hold it."""
-        return any(
-            target == path and there in (name, ALL) and here not in (name, ALL)
-            for passed in self.passed.values()
-            for target, there, here in passed
-        )
+        """Whether a file read so far hands on *name* of *path*, itself or
+        through other files, under another one or inside an object that may hold it."""
+        at, todo = {path}, [path]
+        while todo:
+            source = todo.pop()
+            for file, passed in self.passed.items():
+                for target, there, here in passed:
+                    if target != source or there not in (name, ALL):
+                        continue
+                    if here not in (name, ALL):
+                        return True
+                    if file not in at:
+                        at.add(file)
+                        todo.append(file)
+        return False
 
     def _target(self, module: str, importer: str) -> str | None:
         """The file *module* names, :data:`UNREAD` when it may be one of this
