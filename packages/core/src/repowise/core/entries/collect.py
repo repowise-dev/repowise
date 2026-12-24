@@ -27,6 +27,7 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices, servic
 from repowise.core.code_origin import UNMAINTAINED_ORIGINS
 from repowise.core.entry_candidacy import GLUE_STEMS, has_python_main_guard
 from repowise.core.git_refs import project_name
+from repowise.core.ingestion.framework_facts import ANGULAR
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.models import TS_JS_LANGUAGES
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
@@ -218,7 +219,8 @@ def _manifest_folders(services: RepoServices) -> list[str]:
 
 def _starts_a_program(graph: Any, info: Any, read: LineReader) -> bool:
     """A code file ingestion flagged as a start, and not a library's front or a
-    file a web framework loads (its server is the program, not the file)."""
+    file a web framework loads (its server is the program, not the file). What the
+    Angular build is pointed at is the browser application's own ``main``."""
     node = graph.nodes.get(info.path, {}) if info.path in graph else {}
     if not (info.is_entry_point and node.get("is_entry_point")) or _excluded(graph, info.path):
         return False
@@ -230,7 +232,8 @@ def _starts_a_program(graph: Any, info: Any, read: LineReader) -> bool:
     ):
         return False
     return info.language not in _MODULE_LANGUAGES or not any(
-        source.startswith("framework:") for source in graph.predecessors(info.path)
+        source.startswith("framework:") and source != ANGULAR.anchor
+        for source in graph.predecessors(info.path)
     )
 
 
