@@ -72,10 +72,12 @@ def visible_run_view(view: Row, allowed_repos: Collection[str]) -> Row:
     What was read from one place (a program, a store, an image) needs every repo
     it was read from. A topic or an outside system is a name that several repos
     write, and needs one of them. A topic needs one that names it itself
-    (``named_by``): the name can be found in another repo, and a view that does
-    not say is taken as such. ``says_own`` and ``provides_own`` stand in for what
-    was told with the help of another repo. A row read from a file at the workspace root
-    (``root_file``) can name any repo, so only a reader of every repo sees it.
+    (``named_by``): the name can be found in another repo. ``says_own`` and
+    ``provides_own`` stand in for what was told with the help of another repo. A
+    view stored without these marks may name one, so its topics are left out and
+    its evidence is a file and a line without words. A row read from a file at the
+    workspace root (``root_file``) can name any repo, so only a reader of every
+    repo sees it.
     """
     allowed = frozenset(allowed_repos)
     if allowed.issuperset(view["repos"]):
@@ -139,8 +141,8 @@ def _visible_edge(edge: Row, allowed: frozenset[str]) -> Row | None:
 
 
 def _own_words(evidence: Row) -> Row:
-    rest = {k: v for k, v in evidence.items() if k != "says_own"}
-    return {**rest, "says": evidence.get("says_own", evidence["says"])}
+    says = (evidence["says_own"] or evidence["says"]) if "says_own" in evidence else ""
+    return {**evidence, "says": says, "says_own": None}
 
 
 def _with_visible_evidence(row: Row, allowed: frozenset[str]) -> Row | None:

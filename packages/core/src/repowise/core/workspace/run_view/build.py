@@ -34,7 +34,7 @@ from ..service_names.images import BROKER, IMAGE_KINDS, STORE
 from ..system_graph import names_whole_services, node_id, provided_id
 from .access import MIN_ROUTED, services_first
 
-RUN_VIEW_VERSION = 2
+RUN_VIEW_VERSION = 1
 #: Evidence rows kept on a node or an edge for each repo: a cap over all repos
 #: would tell a reader of one how many rows the others have.
 MAX_EVIDENCE = 20
@@ -88,9 +88,9 @@ class _Evidence:
         keys = ("repo", "file", "line", "says")
         return {
             "evidence": [
-                {**dict(zip(keys, row, strict=True)), **({"says_own": own} if own else {})}
+                # The key is on every row: one without it was stored before there was one.
+                {**dict(zip(keys, row, strict=True)), "says_own": self.rows[row]}
                 for row in shown
-                for own in (self.rows[row],)
             ],
             "evidence_total": len(self.rows),
             "root_file": self.root_file,

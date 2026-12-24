@@ -147,6 +147,7 @@ def test_deploy_files_give_programs_stores_and_outside_systems(tmp_path: Path) -
         "file": "compose.yml",
         "line": None,
         "says": "orders builds orders",
+        "says_own": None,
     }
     # An address in a CORS list is one that may call in, so orders calls no web.
     edges = _edges(view)
@@ -186,8 +187,11 @@ def test_a_matched_contract_says_more_than_the_configuration(tmp_path: Path) -> 
     assert (call["basis"], call["protocol"], call["count"]) == ("contract", "http", 1)
     assert call["level"] == "unmeasured"  # the best of its links
     assert call["evidence"] == [
-        {"repo": "shop", "file": "web/main.go", "line": 7, "says": "calls GET /orders"},
-        {"repo": "shop", "file": "orders/main.go", "line": 7, "says": "serves GET /orders"},
+        {"repo": "shop", "file": file, "line": 7, "says": says, "says_own": None}
+        for file, says in (
+            ("web/main.go", "calls GET /orders"),
+            ("orders/main.go", "serves GET /orders"),
+        )
     ]
 
 
@@ -679,14 +683,32 @@ def test_a_type_a_visible_repo_names_is_shown(tmp_path: Path) -> None:
     assert set(_nodes(visible_run_view(view, ["c"]))) == {"c", "Zz.My:OrderPlaced"}
 
 
-def test_a_stored_topic_that_does_not_say_who_names_it_is_left_out(tmp_path: Path) -> None:
-    view = _view_of_events(
-        tmp_path, [_event("a", "provider", named=True), _event("c", "consumer", named=True)]
+def test_a_view_stored_without_the_marks_names_nothing_of_a_hidden_repo(tmp_path: Path) -> None:
+    call = _contract(
+        "a", None, "http::GET::/ledger/x", "consumer", method="GET", declared_path="/x"
     )
-    assert "Zz.My:OrderPlaced" in _nodes(visible_run_view(view, ["a"]))
-    for node in view["nodes"]:
-        node.pop("named_by", None)
-    assert "Zz.My:OrderPlaced" not in _nodes(visible_run_view(view, ["a"]))
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=False), _event("c", "consumer", named=True), call]
+    )
+    for row in (*view["nodes"], *view["edges"]):
+        for key in ("named_by", "provides_own"):
+            row.pop(key, None)
+        for evidence in row["evidence"]:
+            del evidence["says_own"]
+    assert "Zz.My:OrderPlaced" in _nodes(visible_run_view(view, ["a", "b", "c"]))
+    seen = visible_run_view(view, ["a"])
+    assert set(_nodes(seen)) == {"a", "api.stripe.com"}
+    assert {e["says"] for e in _nodes(seen)["a"]["evidence"]} == {""}
+    assert not any(word in repr(seen).lower() for word in ("orderplaced", "ledger"))
+
+
+def test_a_view_that_was_cut_down_can_be_cut_down_again(tmp_path: Path) -> None:
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=False), _event("c", "consumer", named=True)]
+    )
+    assert visible_run_view(visible_run_view(view, ["a", "c"]), ["a"]) == visible_run_view(
+        view, ["a"]
+    )
 
 
 def test_the_base_path_of_a_hidden_server_is_not_told(tmp_path: Path) -> None:
