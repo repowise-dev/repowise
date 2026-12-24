@@ -1,4 +1,4 @@
-# The connections between the services of each system, labelled by hand from source,
+# The connections between the services of each system, labelled from source,
 # deploy files and docs, without seeing what a tool finds in them.
 #
 #   service | system | name | repo:path, repo:path
