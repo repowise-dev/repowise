@@ -45,6 +45,7 @@ class SchemaScripts:
         # Migrations included, by repo: they often sit outside the service that models the table.
         self._migrated: dict[str, set[str]] = defaultdict(set)
         self._modelled: dict[tuple[str, str | None], set[str]] = defaultdict(set)
+        self._builds: dict[tuple[str, str | None], bool] = {}
         for c in rows:
             if c.contract_type != "data" or in_test(c):
                 continue
@@ -65,8 +66,12 @@ class SchemaScripts:
         beside the many it reads. Ceiling: one that adds more than it reads is
         taken to have its own database, and needs a manual link.
         """
-        modelled = self._modelled.get((repo, service), set())
-        return 2 * len(modelled & self._migrated.get(repo, set())) > len(modelled)
+        key = (repo, service)
+        if key not in self._builds:  # asked for every row of the service
+            modelled = self._modelled.get(key, set())
+            created = modelled & self._migrated.get(repo, set())
+            self._builds[key] = 2 * len(created) > len(modelled)
+        return self._builds[key]
 
     def of_own_database(self, providers: list[Contract], reader: Contract) -> list[Contract]:
         """*providers* without those of a database *reader*'s service does not use.

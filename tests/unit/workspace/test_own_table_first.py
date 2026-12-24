@@ -180,11 +180,16 @@ def test_the_tables_of_an_example_do_not_make_a_database(folder: str) -> None:
 
 def test_a_repo_that_creates_few_of_its_tables_shares_anothers() -> None:
     shop = [_row("shop", "provider", "migrations/1.sql", table=t, schema="create") for t in "abc"]
+
+    def shared(rows: list[Contract]) -> list[tuple[str, str, str]]:
+        links = match_contracts([*shop, *rows])
+        return sorted((lk.consumer_repo, lk.contract_id, lk.provider_repo) for lk in links)
+
     wiki = _owner("wiki", "pages", models=("pages", "a", "b", "c"))
-    assert _links(*shop, *wiki) == {("wiki/models.py", "shop/migrations/1.sql")}
+    assert shared(wiki) == [("wiki", f"data::{t}", "shop") for t in "abc"]
     # Half is not most of them.
     half = _owner("wiki", "pages", "links", models=("pages", "links", "a", "b"))
-    assert _links(*shop, *half) == {("wiki/models.py", "shop/migrations/1.sql")}
+    assert shared(half) == [("wiki", f"data::{t}", "shop") for t in "ab"]
 
 
 def test_a_table_only_another_repo_declares_is_still_read_there() -> None:
