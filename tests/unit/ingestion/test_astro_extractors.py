@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from datetime import datetime
 
@@ -10,6 +11,7 @@ import pytest
 from repowise.core.ingestion.models import EXTENSION_TO_LANGUAGE, FileInfo
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.sfc_source import _cached_scan, prepare_source, scan
+from tests.unit import _timing
 from tests.unit._timing import assert_linear_growth
 
 _PAGE = b"""---
@@ -290,9 +292,11 @@ def test_the_start_tag_guard_still_fails_a_quadratic_scan() -> None:
         assert_linear_growth(quadratic, b"x" * 1_000, b"x" * 16_000, factor=16)
 
 
-def test_a_run_without_cpu_on_this_thread_fails_instead_of_hanging() -> None:
+def test_a_growth_check_rejects_a_run_that_waits_and_takes_a_cheap_one(monkeypatch) -> None:
+    assert_linear_growth(lambda _: None, 1, 4)
+    monkeypatch.setattr(_timing, "_MAX_WALL_SECONDS", 0.2)
     with pytest.raises(AssertionError, match="on this thread"):
-        assert_linear_growth(lambda _: None, 1, 4)
+        assert_linear_growth(lambda _: time.sleep(0.01), 1, 4)
 
 
 @pytest.mark.parametrize(
