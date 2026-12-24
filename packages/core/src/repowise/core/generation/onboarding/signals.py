@@ -51,6 +51,8 @@ class OnboardingSignals:
     # The walkthrough pages written for the run's main operations, in plan
     # order. How It Works is told from them. Empty when none are written yet.
     journeys: tuple[Any, ...] = ()
+    # The operations the walkthrough pages follow (``flow_pages.FlowPlan``), best first.
+    flow_plans: tuple[Any, ...] = ()
     # Top-level parts with their own page's description. Empty unless an
     # emitted subkind declared it needs them (a store read on a scoped run).
     parts: tuple[Any, ...] = ()

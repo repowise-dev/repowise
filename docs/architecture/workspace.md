@@ -106,12 +106,7 @@ it is handed every gated file, then names its contracts once.
 After the dialects, `code_api.py` adds published-package contracts,
 `merge_openapi_providers` folds an OpenAPI operation into the code route it
 describes, `bind_symbol_ids` binds each contract to a symbol in the repo's index
-(a Go, Express, Hono, Koa or Elysia route whose handler is not found stays unbound: a
-Go handler's name must settle on one symbol of the repo, and a handler of the four
-Node routers must be a function of the registering file, so an imported or inline one
-is not bound. `meta.registered_in` then names the symbol around the registering call,
-when there is one, and `meta.handler_lines` holds the lines of a handler written
-inside a Node router call),
+(an HTTP route to the function that serves it, see [Route handlers](#route-handlers)),
 and `network_probe.count_unrecognised_call_files` counts the files that call out
 with no consumer contract read from them. It runs again over `MESSAGE_PROBE_ROWS`
 for files on a messaging SDK with no topic contract, kept apart from the HTTP
@@ -119,6 +114,39 @@ figure. A topic dialect that locates a call but cannot settle its name records i
 with `ScanContext.note_unresolved`, summed into `topic_names_unresolved`. A route
 dialect does the same for a route whose served path it cannot settle: the route is
 left out, and the per-repo count is `http_routes_unresolved`.
+
+#### Route handlers
+
+`route_handlers.py::RouteHandlers` is the one rule for which function serves a route.
+`bind_symbol_ids` asks it for the contracts, and the `http_routes` table
+(`repo_routes.py`) stores what the contract was bound to.
+
+- A decorator, annotation or exported verb sits on its handler, so the symbol at the
+  route's line is it. No other framework binds by line: there that symbol is the
+  function registering the route.
+- A name in a Node router call is a function of the file, or what a relative import
+  brings in, by what the other module exports under that name
+  (`ingestion/js_exports.py`: re-exports, `module.exports`, a member of an object or
+  class instance). A module exporting `list: wrap(list)` exports `list`; with another
+  name inside (`list: allow(isAdmin)`) the call made the handler, so nothing is bound.
+  A parameter or local that hides the import is not followed, nor is an
+  aliased import (`@/users`).
+- A name in a Go route is a function of the file's package or of an imported one, or
+  a method of the type its value has: a receiver's field, a parameter, a package
+  variable, or a local a constructor returned.
+- Any other name must settle on one symbol of the file, then of the repo.
+
+When the source does not settle it, the route stays unbound: an inline handler, a
+call that returns one (`wrap(list)`), an interface, a Node call holding both a
+written function and a named last argument, or one function that ends the Node
+routes of five files or more (`readUsers, respond`), which only sends what the step
+before it found. `meta.registered_in` then names the symbol around the registration,
+when there is one, and `meta.handler_lines` holds the lines of a handler written
+inside a Node router call.
+
+An imported name is read in files other than the route's own, so binding runs over the
+whole repo on every read and is never part of the rows `extractors/http/file_reads.py`
+keeps.
 
 An OpenAPI operation that no code route declares (a controller implementing a
 generated `OwnersApi` interface carries no route annotations) names its
