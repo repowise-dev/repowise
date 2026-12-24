@@ -25,9 +25,10 @@ import asyncio
 import hashlib
 import json
 import logging
+from collections import ChainMap
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.build_units.services import NO_SERVICES, RepoServices, load_repo_services
@@ -67,6 +68,25 @@ class Route:
     @property
     def key(self) -> tuple[str, str, str, int]:
         return (self.method, self.path, self.file_path, self.line)
+
+
+@dataclass(frozen=True)
+class HeldRoutes:
+    """The routes of one index run, read before they are stored."""
+
+    routes: tuple[Route, ...]
+    #: :func:`routes_fingerprint` of the read.
+    fingerprint: str
+    #: What the read leaves for the repo's contracts, saved with the rows.
+    reads: RouteReads | None = None
+    #: False when an update found nothing that can move a route, and these are the stored rows.
+    fresh: bool = True
+    #: :meth:`RepoIndex.fingerprint` of the index a run read against.
+    index_fingerprint: str = ""
+    #: ``code_origin`` by path as that index judged it, for a second read to judge alike.
+    origins: Mapping[str, str] | None = None
+    #: False when the run's graph lacks edges the store keeps, which the Go mount check reads.
+    graph_whole: bool = True
 
 
 def routes_from_contracts(contracts: Iterable[Contract]) -> list[Route]:
@@ -115,7 +135,10 @@ def _route_config() -> Any:
 
 
 def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) -> str:
-    """What the stored rows were read with: extractor versions, the repo's excludes and services."""
+    """What the stored rows were read with: extractor versions, the analyzer's for its code
+    origins, the repo's excludes and services."""
+    from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+
     from .contracts import CONTRACTS_VERSION
     from .repo_contracts import _repo_exclude_patterns
 
@@ -123,6 +146,7 @@ def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) ->
         [
             ROUTE_TABLE_VERSION,
             CONTRACTS_VERSION,
+            HEALTH_ANALYZER_VERSION,
             _repo_exclude_patterns(repo_path),
             services.fingerprint(),
         ]
@@ -131,11 +155,14 @@ def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) ->
 
 
 def routes_relevant(paths: Iterable[str]) -> bool:
-    """Whether any of *paths* can change the route table (a false yes costs one read)."""
+    """Whether any of *paths* can change the route table (a false yes costs one read).
+
+    ``.gitattributes`` can: it marks folders vendored or generated.
+    """
     from .repo_contracts import _relevance
 
     relevant = _relevance(_route_config())
-    return any(relevant(p) for p in paths)
+    return any(PurePosixPath(p).name == ".gitattributes" or relevant(p) for p in paths)
 
 
 async def read_routes(
@@ -196,6 +223,66 @@ def _reads_for_contracts(repo_path: Path, *, reuse: bool) -> RouteReads | None:
     )
 
 
+async def update_skips(
+    session: Any, repo_id: str, fingerprint: str, changed_paths: Iterable[str]
+) -> bool:
+    """Whether the stored rows stand after an update of *changed_paths*."""
+    from repowise.core.persistence.crud.http_routes import stored_routes_fingerprint
+
+    stored = await stored_routes_fingerprint(session, repo_id)
+    return stored == fingerprint and not routes_relevant(changed_paths)
+
+
+async def _stored_services(session: Any, repo_id: str) -> RepoServices:
+    """The stored index's services; its routes' own for one written before units were stored."""
+    from repowise.core.persistence.crud.http_routes import list_http_routes
+
+    services = await load_repo_services(session, repo_id)
+    if services is None:
+        stored_routes = await list_http_routes(session, repo_id)
+        services = RepoServices.from_paths({r.service for r in stored_routes if r.service})
+    return services
+
+
+async def _load_index(session: Any, repo_id: str, repo_path: Path) -> RepoIndex:
+    from .repo_index import RepoIndex
+
+    index = RepoIndex(repo_path.name, repo_path.resolve(), session, None, repo_id=repo_id)
+    await index._load(repo_id)
+    return index
+
+
+async def _judge_like(index: RepoIndex, origins: Mapping[str, str]) -> None:
+    """Give the stored *index* the run's *origins*, newer than its own, and its own for a
+    file the run did not parse."""
+    from repowise.core.evidence.ingest import load_origins
+
+    stored = await load_origins(index.session, index.repo_id, index.files())
+    index._origins = ChainMap(origins, stored)  # type: ignore[arg-type]
+
+
+async def _read_stored_index(
+    session: Any,
+    repo_id: str,
+    repo_path: Path,
+    services: RepoServices,
+    fingerprint: str,
+    changed_paths: Iterable[str] | None,
+    held: Mapping[str, bytes | None] | None,
+    index: RepoIndex | None = None,
+) -> HeldRoutes | None:
+    """Read the routes against the stored index (*index*, or loaded here); None when
+    the update can skip it."""
+    if changed_paths is not None and await update_skips(
+        session, repo_id, fingerprint, changed_paths
+    ):
+        return None
+    index = index or await _load_index(session, repo_id, repo_path)
+    reads = _reads_for_contracts(repo_path, reuse=changed_paths is not None)
+    routes = await read_routes(repo_path, index, held, services, reads)
+    return HeldRoutes(tuple(routes), fingerprint, reads)
+
+
 async def refresh_route_table(
     session: Any,
     repo_id: str,
@@ -203,6 +290,7 @@ async def refresh_route_table(
     *,
     changed_paths: Iterable[str] | None = None,
     held: Mapping[str, bytes | None] | None = None,
+    read: HeldRoutes | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s routes into ``http_routes``; returns the rows written.
 
@@ -213,36 +301,39 @@ async def refresh_route_table(
     failed read is logged, keeps the stored rows and clears the stamp so the
     next update reads again (None too). The write is one savepoint: a database
     error leaves the rows as they were and is the caller's. *held* is
-    :func:`read_routes`'s.
+    :func:`read_routes`'s. *read* is what this run already read, from the files and
+    symbols it stores: its rows are written with no second read, unless the services,
+    excludes, symbols or edges they were read with are not the stored ones.
     """
     from repowise.core.persistence.crud.http_routes import (
-        list_http_routes,
         replace_http_routes,
         stamp_routes_fingerprint,
-        stored_routes_fingerprint,
     )
-
-    from .repo_index import RepoIndex
 
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
     try:
-        services = await load_repo_services(session, repo_id)
-        if services is None:
-            stored_routes = await list_http_routes(session, repo_id)
-            services = RepoServices.from_paths({r.service for r in stored_routes if r.service})
+        services = await _stored_services(session, repo_id)
         fingerprint = routes_fingerprint(repo_path, services)
-        if changed_paths is not None:
-            stored = await stored_routes_fingerprint(session, repo_id)
-            if stored == fingerprint and not routes_relevant(changed_paths):
-                return None
-        index = RepoIndex(repo_path.name, repo_path.resolve(), session, None, repo_id=repo_id)
-        await index._load(repo_id)
-        reads = _reads_for_contracts(repo_path, reuse=changed_paths is not None)
-        routes = await read_routes(repo_path, index, held, services, reads)
-        if reads is not None:
-            await asyncio.to_thread(reads.save)
+        index = None
+        if read is not None:
+            index = await _load_index(session, repo_id, repo_path)
+        if (
+            read is None
+            or read.fingerprint != fingerprint
+            or not read.graph_whole
+            or read.index_fingerprint != index.fingerprint()
+        ):
+            if read is not None and read.origins is not None:
+                await _judge_like(index, read.origins)
+            read = await _read_stored_index(
+                session, repo_id, repo_path, services, fingerprint, changed_paths, held, index
+            )
+        if read is None:
+            return None
+        if read.reads is not None:
+            await asyncio.to_thread(read.reads.save)
     except Exception as exc:
         _log.warning("route table not refreshed: %r", exc)
         async with session.begin_nested():
@@ -250,22 +341,24 @@ async def refresh_route_table(
         return None
     try:
         async with session.begin_nested():
-            await replace_http_routes(session, repo_id, routes, fingerprint)
+            await replace_http_routes(session, repo_id, read.routes, read.fingerprint)
     except Exception:
         # The savepoint put the old rows and their stamp back; clear the stamp
         # so the next update reads again rather than trusting them.
         async with session.begin_nested():
             await stamp_routes_fingerprint(session, repo_id, None)
         raise
-    return len(routes)
+    return len(read.routes)
 
 
 __all__ = [
     "ROUTE_TABLE_VERSION",
+    "HeldRoutes",
     "Route",
     "read_routes",
     "refresh_route_table",
     "routes_fingerprint",
     "routes_from_contracts",
     "routes_relevant",
+    "update_skips",
 ]
