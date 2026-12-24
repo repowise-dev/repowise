@@ -22,7 +22,7 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -47,6 +47,8 @@ MATERIAL_LINKS = 60
 #: Pieces of work the text may list.
 MAX_ITEMS = 8
 _LINE_CHARS = 220
+#: Of what a repository is, for the model and for readers.
+_PURPOSE_CHARS = 400
 
 #: What a link of each kind says, for the model.
 _LINK_WORDS = {
@@ -217,6 +219,7 @@ def build_briefing(
 ) -> WorkspaceBriefing:
     """The briefing over *repos*; *window* and *unread* (repositories whose
     index could not be read) are passed on to the reader as given."""
+    repos = [replace(r, purpose=_cut(r.purpose, _PURPOSE_CHARS)) for r in repos]
     listed = _listed(repos)
     refs = {
         f"{alias}/{c.id}": {"repo": alias, "id": c.id, "ref": c.ref, "title": c.title}
@@ -276,9 +279,9 @@ def _listed(repos: Sequence[RepoChanges]) -> dict[str, list[WorkspaceChange]]:
     return out
 
 
-def _cut(text: str) -> str:
+def _cut(text: str, chars: int = _LINE_CHARS) -> str:
     text = " ".join(text.split())
-    return text if len(text) <= _LINE_CHARS else text[: _LINE_CHARS - 1].rstrip() + "…"
+    return text if len(text) <= chars else text[: chars - 1].rstrip() + "…"
 
 
 def _material(
@@ -340,9 +343,14 @@ def read_reply(
     if want_changed:
         if not isinstance(data.get("changed"), list):
             return None
-        items = [_item(row, built.refs) for row in data["changed"] if isinstance(row, dict)]
-        changed = [i for i in items if i][:MAX_ITEMS]
+        changed = held_work(data["changed"], built.refs)
     return WorkspaceText(overview, changed)
+
+
+def held_work(rows: Iterable[Any], refs: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The pieces of work among *rows* that are whole and cite listed changes."""
+    items = [_item(row, refs) for row in rows if isinstance(row, dict)]
+    return [i for i in items if i][:MAX_ITEMS]
 
 
 def _words(value: Any) -> bool:
@@ -413,6 +421,6 @@ def parse_cursor(cursor: str) -> dict[str, str]:
         data = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
         for value in data.values():
             parse_repo_cursor(value)
-    except (ValueError, AttributeError, TypeError) as exc:
+    except (ValueError, AttributeError, TypeError, RecursionError) as exc:
         raise ValueError(f"not a workspace briefing cursor: {cursor!r}") from exc
     return data

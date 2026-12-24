@@ -8,6 +8,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from repowise.core.workspace import briefing, briefing_local
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.server.routers import workspace
 
@@ -49,6 +50,7 @@ async def test_it_serves_the_facts_of_a_workspace_never_indexed(tmp_path):
         {"window": "since", "since": "x"},
         {"since": "2026-01-02T12:00:00Z"},
         {"window": "since", "since": "2026-01-02T12:00:00Z", "after": "x"},
+        {"window": "since", "since": "0001-01-01T00:00:00+05:00"},
     ],
 )
 async def test_it_refuses_a_window_it_cannot_read(tmp_path, params):
@@ -60,3 +62,35 @@ async def test_it_refuses_a_window_it_cannot_read(tmp_path, params):
 async def test_it_is_not_found_outside_a_workspace():
     async with _client(None) as client:
         assert (await client.get("/api/workspace/briefing")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_repositories_links_and_work_come_through_the_schema_whole(tmp_path, monkeypatch):
+    change = briefing.WorkspaceChange("pr-1", "Pay by card", "a" * 40, ref="#1")
+    repos = [
+        briefing.RepoChanges(
+            "web", "The site.", [change], history_from="2026-06-01T00:00:00+00:00"
+        ),
+        briefing.RepoChanges("api", "", [change]),
+    ]
+    window = {
+        "kind": "7d",
+        "since": "2026-06-01T00:00:00+00:00",
+        "until": "2026-06-08T00:00:00+00:00",
+        "cursor": "c",
+        "history_reset": True,
+    }
+    built = briefing.build_briefing(
+        repos, [briefing.RepoLink("web", "api", "http", 2)], window, ["old"]
+    )
+    work = {"title": "Card payments", "detail": "Both.", "changes": ["web/pr-1", "api/pr-1"]}
+    served = briefing.served(built, briefing.WorkspaceText("A shop.", [work]), "ready")
+
+    async def stored(*_args) -> dict:
+        return served
+
+    monkeypatch.setattr(briefing_local, "workspace_briefing", stored)
+    async with _client(tmp_path) as client:
+        got = await client.get("/api/workspace/briefing")
+    assert got.status_code == 200 and got.json() == served
+    assert got.json()["changed"][0]["changes"][1]["repo"] == "api"

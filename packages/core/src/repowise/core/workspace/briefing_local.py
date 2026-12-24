@@ -5,16 +5,19 @@ What the briefing says is :mod:`.briefing`; this reads each member's own
 text in ``.repowise-workspace/briefings.json``. That text was paid for, so it is
 not in ``workspace.db``, which is derived and rebuilt.
 
-A read never writes to a member's index or migrates it: a member that cannot be
-read as it stands is named in ``unread``. A request waits on no model unless its
-caller does; missing text is written by a background task, one per workspace at
-a time.
+Nothing is stored in a member's index and none is migrated (opening one may
+switch it to SQLite's WAL mode, as every reader here does): a member that cannot
+be read as it stands is named in ``unread``. A request waits on no model unless
+its caller does; missing text is written by a background task, one per workspace
+at a time.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -33,7 +36,7 @@ from repowise.core.changes.briefing import (
     resolve_window,
     window_rows,
 )
-from repowise.core.single_flight import SingleFlight
+from repowise.core.single_flight import RETRY_SECONDS, SingleFlight
 from repowise.core.utc import as_utc
 
 from .briefing import (
@@ -44,6 +47,7 @@ from .briefing import (
     WorkspaceText,
     build_briefing,
     format_cursor,
+    held_work,
     linked_files,
     parse_cursor,
     prose_from,
@@ -58,7 +62,7 @@ logger = structlog.get_logger(__name__)
 T = TypeVar("T")
 
 BRIEFINGS_FILENAME = "briefings.json"
-#: Texts kept of each part; the oldest goes first.
+#: Texts kept of each part (:data:`_PARTS`); the oldest goes first.
 KEPT = 20
 #: Built briefings held in this process, for pages that poll while text is written.
 BUILT = 16
@@ -84,6 +88,7 @@ class Request:
             if self.window != SINCE:
                 raise ValueError("a cursor needs a since window")
             parse_cursor(self.after)
+        as_utc(self.since)  # refuses a time UTC cannot hold
 
 
 # -- reading the members ------------------------------------------------------------
@@ -102,33 +107,35 @@ class _Member:
     window: Window | None
 
 
-async def _or_none(read: Awaitable[T]) -> T | None:
-    """*read*, or ``None`` when the index could not be read as it stands. An
-    older schema is found out by reading: most lack a table no briefing needs."""
-    from sqlalchemy.exc import SQLAlchemyError
+#: When each member whose index is there but cannot be read was first found so.
+_UNREAD: dict[Path, float] = {}
 
+
+async def _or_none(alias: str, root: Path, read: Awaitable[T]) -> T | None:
+    """*read*, or ``None`` when *alias*'s index could not be read as it stands:
+    locked, damaged, of an older schema, or holding a value that does not parse.
+    Any error is that member's own, never the workspace's."""
     try:
         return await read
-    except (SQLAlchemyError, OSError) as exc:
-        logger.debug("workspace_briefing_member_unread", error=f"{type(exc).__name__}: {exc}")
+    except Exception as exc:
+        log = logger.debug if root in _UNREAD else logger.warning
+        log("workspace_briefing_member_unread", repo=alias, error=f"{type(exc).__name__}: {exc}")
         return None
 
 
-async def _open(alias: str, root: Path, req: Request, after: str | None) -> _Member | None:
+async def _open(alias: str, root: Path, req: Request, after: str | None) -> _Member:
     from repowise.core.generation.editor_files.fetcher import overview_lead
     from repowise.core.persistence.crud import list_pages
 
-    from .registry import open_repo_db, repo_db_path
+    from .registry import open_repo_db
     from .repo_index import checkout_repository
 
-    if not repo_db_path(root).is_file():
-        return None
     engine, sessions = await open_repo_db(root, init=False)
     member = None
     try:
         async with sessions() as session:
             if (repo := await checkout_repository(session, root)) is None:
-                return None
+                raise LookupError("no repository in the index")
             pages = await list_pages(session, repo.id, page_type="repo_overview", limit=1)
             member = _Member(
                 alias=alias,
@@ -207,19 +214,29 @@ def _artifacts(root: Path, roots: Mapping[str, Path]) -> tuple[list[RepoLink], d
     return links, linked_files(load_contract_store(root))
 
 
+def _indexed(roots: Mapping[str, Path]) -> dict[str, Path]:
+    from .registry import repo_db_path
+
+    return {alias: path for alias, path in roots.items() if repo_db_path(path).is_file()}
+
+
 async def _read(root: Path, roots: Mapping[str, Path], req: Request) -> WorkspaceBriefing:
     seen = {a: c for a, c in parse_cursor(req.after).items() if a in roots} if req.after else {}
+    indexed = _indexed(roots)
     (links, linked), opened = await asyncio.gather(
         asyncio.to_thread(_artifacts, root, roots),
         asyncio.gather(
-            *(_or_none(_open(alias, path, req, seen.get(alias))) for alias, path in roots.items())
+            *(_or_none(a, p, _open(a, p, req, seen.get(a))) for a, p in indexed.items())
         ),
     )
     members = [m for m in opened if m]
     try:
         _from_common_start(members, req)
         read = await asyncio.gather(
-            *(_or_none(_changes(m, linked.get(m.alias, set()))) for m in members)
+            *(
+                _or_none(m.alias, roots[m.alias], _changes(m, linked.get(m.alias, set())))
+                for m in members
+            )
         )
     finally:
         await asyncio.gather(*(m.engine.dispose() for m in members))
@@ -254,62 +271,115 @@ async def _built(root: Path, roots: Mapping[str, Path], req: Request) -> Workspa
     if hit is None or hit[0] != stamp:
         # Stamped before the read: a write that lands during it is read next time.
         hit = (stamp, await _read(root, roots, req))
+        if _note_unread(roots, hit[1].facts["unread"]):
+            return hit[1]  # a lock may pass without moving the stamp: read again next time
     _BUILT[(root, req)] = hit
     while len(_BUILT) > BUILT:
         del _BUILT[next(iter(_BUILT))]
     return hit[1]
 
 
+def _note_unread(roots: Mapping[str, Path], unread: Sequence[str]) -> bool:
+    """Record which indexed members could not be read; whether there are any."""
+    failed = {path for alias, path in _indexed(roots).items() if alias in unread}
+    for path in roots.values():
+        if path in failed:
+            _UNREAD.setdefault(path, time.monotonic())
+        else:
+            _UNREAD.pop(path, None)
+    return bool(failed)
+
+
+def _may_come_back(roots: Mapping[str, Path]) -> bool:
+    """Whether a member became unreadable within :data:`RETRY_SECONDS`. Text
+    written now would leave it out, and be paid for again once it reads; after
+    that it is taken as gone, so one damaged index does not hold the text for ever."""
+    now = time.monotonic()
+    return any(now - _UNREAD.get(path, -RETRY_SECONDS) < RETRY_SECONDS for path in roots.values())
+
+
 # -- the kept text ------------------------------------------------------------------
+
+#: Windows are kept by kind, so one reader's many ``since`` windows never push
+#: out the standing ones.
+_WINDOWS = (*WINDOW_DAYS, SINCE)
+_PARTS = ("overviews", *_WINDOWS)
+_Texts = dict[str, dict[str, Any]]
+#: Text paid for that the file did not take, served from here and written with
+#: the next text that it does.
+_UNWRITTEN: dict[Path, _Texts] = {}
 
 
 def _briefings_path(root: Path) -> Path:
     return root / WORKSPACE_DATA_DIR / BRIEFINGS_FILENAME
 
 
-def _load(root: Path) -> dict[str, dict[str, Any]]:
-    """``{"overviews": {key: text}, "windows": {key: items}}``, newest last; empty
-    for a file that is missing, corrupt or of another prompt."""
+def _load(root: Path) -> _Texts:
+    """The file's ``{part: {key: text}}``, newest last; empty when it is missing,
+    corrupt or of another prompt. ``OSError`` when it is there and cannot be
+    read: what it holds is unknown, not nothing."""
+    path = _briefings_path(root)
+    if not path.is_file():
+        return {part: {} for part in _PARTS}
     try:
-        data = json.loads(_briefings_path(root).read_text(encoding="utf-8"))
-        if data["version"] != PROMPT_VERSION:
-            raise ValueError("another prompt version")
-        return {
-            "overviews": {k: v for k, v in data["overviews"].items() if isinstance(v, str)},
-            "windows": {k: v for k, v in data["windows"].items() if isinstance(v, list)},
-        }
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {"overviews": {}, "windows": {}}
+        data = json.loads(path.read_bytes())
+        if data["version"] == PROMPT_VERSION:
+            return {part: dict(data[part]) for part in _PARTS}
+    except (ValueError, KeyError, TypeError, RecursionError):
+        logger.debug("workspace_briefing_file_corrupt")
+    return {part: {} for part in _PARTS}
+
+
+def _with(texts: _Texts, newer: Mapping[str, Mapping[str, Any]]) -> _Texts:
+    out = {}
+    for part in _PARTS:
+        new = newer.get(part, {})
+        old = {k: v for k, v in texts.get(part, {}).items() if k not in new}
+        out[part] = dict(list({**old, **new}.items())[-KEPT:])
+    return out
 
 
 def _kept(root: Path, built: WorkspaceBriefing) -> WorkspaceText:
-    data = _load(root)
-    return WorkspaceText(data["overviews"].get(built.overview_key), data["windows"].get(built.key))
+    texts = _with(_load(root), _UNWRITTEN.get(root, {}))
+    overview = texts["overviews"].get(built.overview_key)
+    rows = next((texts[w][built.key] for w in _WINDOWS if built.key in texts[w]), None)
+    changed = held_work(rows, built.refs) if isinstance(rows, list) else None
+    if rows and not changed:  # nothing usable is left of it, which is not "nothing spanned"
+        changed = None
+    return WorkspaceText(overview if isinstance(overview, str) else None, changed)
 
 
 def _keep(root: Path, built: WorkspaceBriefing, text: WorkspaceText) -> None:
     from repowise.core.fsutils import atomic_write_text
 
-    data = _load(root)
-    for part, key, value in (
-        ("overviews", built.overview_key, text.overview),
-        ("windows", built.key, text.changed),
-    ):
-        if value is not None:
-            data[part].pop(key, None)
-            data[part][key] = value
-            data[part] = dict(list(data[part].items())[-KEPT:])
-    path = _briefings_path(root)
-    path.parent.mkdir(exist_ok=True)
-    atomic_write_text(path, json.dumps({"version": PROMPT_VERSION, **data}, ensure_ascii=False))
+    new: _Texts = {}
+    if text.overview is not None:
+        new["overviews"] = {built.overview_key: text.overview}
+    if text.changed is not None:
+        new[built.facts["window"]["kind"]] = {built.key: text.changed}
+    new = _with(_UNWRITTEN.get(root, {}), new)
+    try:
+        texts = {"version": PROMPT_VERSION, **_with(_load(root), new)}
+        _briefings_path(root).parent.mkdir(exist_ok=True)
+        atomic_write_text(_briefings_path(root), json.dumps(texts, ensure_ascii=False))
+        _UNWRITTEN.pop(root, None)
+    except OSError as exc:
+        _UNWRITTEN[root] = new
+        logger.warning("workspace_briefing_not_written", error=f"{type(exc).__name__}: {exc}")
 
 
 # -- one request --------------------------------------------------------------------
 
 _RUNS: SingleFlight[WorkspaceText] = SingleFlight("workspace_briefing_task_failed")
-#: One write per workspace at a time: a second window waits, and finds the
-#: overview the first one paid for.
-_WRITING: dict[Path, asyncio.Lock] = {}
+_WRITING: dict[tuple[Path, asyncio.AbstractEventLoop], asyncio.Lock] = {}
+
+
+def _turn(root: Path) -> asyncio.Lock:
+    """One write per workspace at a time: a second window waits, and finds the
+    overview the first one paid for. A lock belongs to the loop it is used in."""
+    for key in [k for k in _WRITING if k[1].is_closed()]:
+        del _WRITING[key]
+    return _WRITING.setdefault((root, asyncio.get_running_loop()), asyncio.Lock())
 
 
 def _run_key(root: Path, built: WorkspaceBriefing) -> tuple[str, ...]:
@@ -318,7 +388,8 @@ def _run_key(root: Path, built: WorkspaceBriefing) -> tuple[str, ...]:
 
 async def _write(root: Path, primary: Path, built: WorkspaceBriefing) -> WorkspaceText | None:
     """The kept text completed by one model call, and kept."""
-    async with _WRITING.setdefault(root, asyncio.Lock()):
+    async with _turn(root):
+        # Unreadable raises: what is missing is unknown, so nothing is paid for.
         kept = await asyncio.to_thread(_kept, root, built)
         try:
             text = await _ask(primary, built, kept)
@@ -356,6 +427,18 @@ async def _ask(
         await engine.dispose()
 
 
+def _held(root: Path, roots: Mapping[str, Path]) -> bool:
+    """Whether what the text is about may be moving: a member or the workspace is
+    being updated, or a member's index may yet be read again."""
+    from repowise.core.update_lock import read_workspace_update_lock
+
+    return (
+        read_workspace_update_lock(root) is not None
+        or _any(prose_held, roots)
+        or _may_come_back(roots)
+    )
+
+
 def _any(check: Callable[[Path], bool], roots: Mapping[str, Path]) -> bool:
     return any(check(path) for path in roots.values())
 
@@ -379,7 +462,10 @@ async def workspace_briefing(
     root = Path(root).resolve()
     roots = {r.alias: (root / r.path).resolve() for r in ws_config.repos}
     built = await _built(root, roots, req)
-    text = await asyncio.to_thread(_kept, root, built) if prose else WorkspaceText()
+    text = WorkspaceText()
+    if prose:
+        with contextlib.suppress(OSError):  # the write below reads it again, and pays for nothing
+            text = await asyncio.to_thread(_kept, root, built)
     status = "none" if not built.linked else "ready" if prose else "off"
     if any(built.missing(text)) and prose:
         text, status = await _complete(root, ws_config, roots, built, text, wait)
@@ -400,12 +486,13 @@ async def _complete(
 ) -> tuple[WorkspaceText, str]:
     """``(text, status)`` of a briefing with text missing, its writing started when it may be."""
     entry = ws_config.get_primary()
-    # An index that cannot be read has nowhere to record the spend.
-    primary = roots[entry.alias] if entry and entry.alias not in built.facts["unread"] else None
-    if primary is None or not await asyncio.to_thread(prose_wanted, primary):
+    if entry is None or not await asyncio.to_thread(prose_wanted, roots[entry.alias]):
         return kept, "off"
-    if await asyncio.to_thread(_any, prose_held, roots):
+    if await asyncio.to_thread(_held, root, roots):
         return kept, "writing"
+    if entry.alias in built.facts["unread"]:  # nowhere to record the spend
+        return kept, "off"
+    primary = roots[entry.alias]
     key = _run_key(root, built)
     if _RUNS.cooling(key):
         return kept, "failed"

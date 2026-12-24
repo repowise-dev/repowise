@@ -4,19 +4,26 @@ the text over them, and the text kept until what it is about changes."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from structlog.testing import capture_logs
 
 from repowise.core import single_flight
 from repowise.core.persistence.crud import upsert_changes
 from repowise.core.persistence.models import Page, Repository
-from repowise.core.update_lock import init_in_progress
+from repowise.core.update_lock import (
+    init_in_progress,
+    release_workspace_lock,
+    update_workspace_lock,
+)
 from repowise.core.workspace import briefing as wb
 from repowise.core.workspace import briefing_local as local
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig, ensure_workspace_data_dir
@@ -146,6 +153,13 @@ def test_a_busy_repository_leaves_the_quiet_ones_their_share():
     assert built.material.count("\n- [") == wb.MATERIAL_CHANGES
 
 
+def test_a_long_purpose_is_cut_once_for_the_model_and_the_reader():
+    built = _built(purpose="word " * 5000)
+    shown = built.facts["repos"][0]["purpose"]
+    assert len(shown) <= 400 and shown.endswith("…")
+    assert f"- web: {shown}" in built.material
+
+
 def test_a_table_name_match_is_not_told_as_a_data_exchange():
     line = next(
         ln
@@ -160,7 +174,9 @@ def test_a_cursor_reads_back_and_anything_else_is_refused():
     cursors = {"web": f"{NOW.isoformat()}~{'a' * 40}", "api": f"{NOW.isoformat()}~{'b' * 40}"}
     assert wb.parse_cursor(wb.format_cursor(cursors)) == cursors
     assert wb.format_cursor({}) is None
-    for bad in ("x", "é", "bnVsbA", "WzFd", "eyJ3ZWIiOiJ4In0", "eyJ3ZWIiOjF9"):
+    deep = base64.urlsafe_b64encode(b"[" * 5000).decode()
+    early = wb.format_cursor({"web": f"0001-01-01T00:00:00+05:00~{'a' * 40}"})
+    for bad in ("x", "é", "bnVsbA", "WzFd", "eyJ3ZWIiOiJ4In0", "eyJ3ZWIiOjF9", deep, early):
         with pytest.raises(ValueError):
             wb.parse_cursor(bad)
 
@@ -173,6 +189,7 @@ def test_a_cursor_reads_back_and_anything_else_is_refused():
         {"since": NOW},
         {"after": "x"},
         {"window": "since", "since": NOW, "after": "x"},
+        {"window": "since", "since": datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=5)))},
     ],
 )
 def test_a_request_that_does_not_fit_together_is_refused(bad):
@@ -230,6 +247,12 @@ async def _store(repo: Path, rows: list[dict], *, new: bool = False) -> None:
         await upsert_changes(session, repo.name, rows)
         await session.commit()
     await engine.dispose()
+
+
+def _execute(repo: Path, sql: str) -> None:
+    with contextlib.closing(sqlite3.connect(repo_db_path(repo))) as db:
+        db.execute(sql)
+        db.commit()
 
 
 def _link(root: Path, *kinds: str) -> None:
@@ -316,14 +339,9 @@ async def test_a_member_never_indexed_is_named_and_given_no_index(ws):
 
 
 async def test_an_older_index_is_read_as_far_as_the_briefing_needs(ws):
-    def drop(table: str) -> None:
-        with contextlib.closing(sqlite3.connect(repo_db_path(ws.root / "api"))) as db:
-            db.execute(f"DROP TABLE {table}")
-            db.commit()
-
-    drop("health_findings")
+    _execute(ws.root / "api", "DROP TABLE health_findings")
     assert (await ws.read(prose=False))["unread"] == []
-    drop("changes")
+    _execute(ws.root / "api", "DROP TABLE changes")
     assert (await ws.read(prose=False))["unread"] == ["api"]
 
 
@@ -388,9 +406,7 @@ async def test_a_failed_call_waits_before_it_is_tried_again(ws, monkeypatch, rep
     assert (await ws.read())["prose_status"] == "ready"
 
 
-@pytest.mark.parametrize(
-    "content", ["{", "[]", '{"version": 0}', '{"version": 1, "overviews": [], "windows": 3}']
-)
+@pytest.mark.parametrize("content", ["{", "[]", '{"version": 0}', '{"version": 1, "overviews": 3}'])
 async def test_a_corrupt_text_file_reads_as_empty_and_is_written_again(ws, monkeypatch, content):
     provider = _use(monkeypatch, _reply(overview="Ein Geschäft."))
     path = ws.root / ".repowise-workspace" / local.BRIEFINGS_FILENAME
@@ -398,3 +414,137 @@ async def test_a_corrupt_text_file_reads_as_empty_and_is_written_again(ws, monke
     assert (await ws.read())["overview"] == "Ein Geschäft."
     assert "Geschäft" in path.read_text(encoding="utf-8")
     assert (await ws.read())["prose_status"] == "ready" and len(provider.systems) == 1
+
+
+async def test_one_members_bad_value_is_that_members_alone(ws):
+    _execute(ws.root / "api", "UPDATE changes SET merged_at = 'garbage'")
+    with capture_logs() as logs:
+        got = await ws.read(prose=False)
+    assert got["unread"] == ["api"] and [r["alias"] for r in got["repos"]] == ["web"]
+    assert [(e["log_level"], e["repo"]) for e in logs] == [("warning", "api")]
+
+
+async def test_a_member_unread_for_a_moment_does_not_cost_a_second_overview(ws, monkeypatch):
+    provider = _use(monkeypatch, _reply())
+    await ws.read()
+    real, down = local._changes, True
+
+    async def flaky(member, linked):
+        if down and member.alias == "api":
+            raise OSError("locked")
+        return await real(member, linked)
+
+    monkeypatch.setattr(local, "_changes", flaky)
+    local._BUILT.clear()
+    got = await ws.read()
+    assert got["unread"] == ["api"] and got["prose_status"] == "writing"
+    down = False  # nothing on disk moved, and the member is back all the same
+    got = await ws.read()
+    assert got["unread"] == [] and got["prose_status"] == "ready"
+    assert len(provider.systems) == 1
+
+
+async def test_a_member_unread_for_good_does_not_hold_the_text_for_ever(ws, monkeypatch):
+    provider = _use(monkeypatch, _reply())
+    repo_db_path(ws.root / "api").write_bytes(b"damaged" * 500)
+    assert (await ws.read())["prose_status"] == "writing" and provider.systems == []
+    monkeypatch.setattr(local, "RETRY_SECONDS", 0.0)
+    got = await ws.read()
+    assert got["prose_status"] == "ready" and got["unread"] == ["api"]
+    assert (await ws.read())["prose_status"] == "ready" and len(provider.systems) == 1
+
+
+async def test_a_workspace_update_holds_the_text_back(ws, monkeypatch):
+    provider = _use(monkeypatch, _reply())
+    assert update_workspace_lock(ws.root) is None
+    try:
+        assert (await ws.read())["prose_status"] == "writing" and provider.systems == []
+    finally:
+        release_workspace_lock(ws.root)
+    assert (await ws.read())["prose_status"] == "ready"
+
+
+async def test_text_the_file_does_not_take_is_served_and_written_later(ws, monkeypatch):
+    provider = _use(monkeypatch, _reply())
+    path = ws.root / ".repowise-workspace" / local.BRIEFINGS_FILENAME
+    path.mkdir()
+    for _ in range(2):
+        assert (await ws.read())["prose_status"] == "ready"
+        local._RUNS.failures.clear()  # as after the wait
+    assert len(provider.systems) == 1
+    path.rmdir()
+    await ws.read("since", since=NOW - timedelta(days=500))  # the next text written takes it along
+    local._UNWRITTEN.clear()
+    assert (await ws.read())["overview"] == "A shop."
+    assert sum('"overview"' in s for s in provider.systems) == 1
+
+
+async def test_a_file_that_cannot_be_read_for_a_moment_loses_and_costs_nothing(ws, monkeypatch):
+    provider = _use(monkeypatch, _reply())
+    await ws.read()
+    path = ws.root / ".repowise-workspace" / local.BRIEFINGS_FILENAME
+    before, read_bytes, refusals = path.read_bytes(), Path.read_bytes, 0
+
+    def refused(self: Path) -> bytes:
+        nonlocal refusals
+        if self == path:
+            refusals += 1
+            raise PermissionError(13, "in use")
+        return read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", refused)
+    assert (await ws.read())["prose_status"] == "failed"
+    built = next(iter(local._BUILT.values()))[1]
+    local._keep(ws.root, built, wb.WorkspaceText("Another.", None))
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert refusals == 3 and path.read_bytes() == before
+    local._UNWRITTEN.clear()
+    assert (await ws.read())["prose_status"] == "ready" and len(provider.systems) == 1
+
+
+async def test_a_malformed_item_is_dropped_and_not_served(ws, monkeypatch):
+    provider = _use(monkeypatch, _reply(_item("web/pr-1", "api/pr-1")))
+    year = {"since": NOW - timedelta(days=500)}
+    await ws.read("since", **year)
+    path = ws.root / ".repowise-workspace" / local.BRIEFINGS_FILENAME
+    data = json.loads(path.read_text(encoding="utf-8"))
+    ((key, items),) = data["since"].items()
+    data["since"][key] = [{"title": "No changes"}, 3, *items]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    got = await ws.read("since", **year)
+    assert [i["title"] for i in got["changed"]] == ["Checkout works"]
+    # With nothing usable left the text is missing, not "nothing spanned".
+    data["since"][key] = [{"title": "No changes"}]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert [i["title"] for i in (await ws.read("since", **year))["changed"]] == ["Checkout works"]
+    assert len(provider.systems) == 2
+
+
+async def test_many_since_windows_leave_the_standing_text_in_place(ws, monkeypatch):
+    provider = _use(monkeypatch, _reply())
+    await _store(ws.root / "api", [_row(3, NOW)])
+    await ws.read()
+    built = next(iter(local._BUILT.values()))[1]
+    for n in range(local.KEPT + 5):
+        facts = {**built.facts, "window": {**built.facts["window"], "kind": "since"}}
+        local._keep(
+            ws.root, replace(built, key=f"k{n}", facts=facts), wb.WorkspaceText("A shop.", [])
+        )
+    assert (await ws.read())["prose_status"] == "ready" and len(provider.systems) == 1
+
+
+def test_two_windows_at_once_work_in_a_second_event_loop(ws, monkeypatch):
+    _use(monkeypatch, _reply())
+
+    async def both() -> list[str]:
+        local._BUILT.clear()
+        path = ws.root / ".repowise-workspace" / local.BRIEFINGS_FILENAME
+        path.unlink(missing_ok=True)
+        got = await asyncio.gather(
+            ws.read("since", since=NOW - timedelta(days=500)), ws.read("30d")
+        )
+        return [g["prose_status"] for g in got]
+
+    for _ in range(3):
+        assert asyncio.run(both()) == ["ready", "ready"]
+    assert len([root for root, _ in local._WRITING if root == ws.root.resolve()]) == 1
