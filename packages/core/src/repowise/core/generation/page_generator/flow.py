@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
+from repowise.core.entries.model import KIND_LABELS
 from repowise.core.entries.source import line_reader
 
 from ..architecture_mermaid import _clean
@@ -140,7 +141,7 @@ def flow_context(
             rows[0]["cite"] = material.root_cite
     return {
         "title": plan.title,
-        "kind": plan.kind,
+        "kind": KIND_LABELS[plan.kind],
         "public": plan.public or (rows[0]["name"] if rows else ""),
         "steps": rows,
         "at_step_limit": len(rows) >= MAX_STEPS,

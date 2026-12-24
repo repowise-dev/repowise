@@ -168,6 +168,29 @@ async def persist_routes(result: Any, session: Any, repo_id: str) -> None:
         logger.warning("route_table_not_written", error=repr(exc))
 
 
+async def persist_entries(
+    session: Any, repo_id: str, graph_builder: Any, parsed_files: Any
+) -> None:
+    """Store where the code is started from (:mod:`repowise.core.entries`).
+
+    After the routes: the list joins the stored ones, which a run that held none
+    has only now. Best-effort, like the route table.
+    """
+    if graph_builder is None or not (parsed_files or getattr(graph_builder, "_parsed_files", None)):
+        return
+    from repowise.core.entries.collect import entries_of_build
+    from repowise.core.entries.store import save_entries
+    from repowise.core.persistence.crud.http_routes import list_http_routes
+
+    try:
+        held = getattr(graph_builder, "held_routes", None)
+        routes = held.routes if held else await list_http_routes(session, repo_id)
+        async with session.begin_nested():
+            await save_entries(session, repo_id, entries_of_build(graph_builder, parsed_files or (), routes))
+    except Exception as exc:  # a derived list never fails an index
+        logger.warning("entry_list_not_written", error=repr(exc))
+
+
 async def persist_statement_sites(result: Any, session: Any, repo_id: str) -> None:
     """Store the repo's statement sites (``statement_sites``) from its working tree.
 
@@ -332,6 +355,7 @@ async def persist_pipeline_result(
         await persist_git(result, session, repo_id)
     await persist_analysis(result, session, repo_id)
     await persist_routes(result, session, repo_id)
+    await persist_entries(session, repo_id, result.graph_builder, result.parsed_files)
     await persist_statement_sites(result, session, repo_id)
     await persist_generation(result, session, repo_id)
 

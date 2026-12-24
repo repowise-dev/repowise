@@ -68,10 +68,10 @@ def _ranked(
     """Unique by public name, the ones the documentation shows in use most first."""
     unique: dict[str, Entry] = {}
     for entry in entries:
-        unique.setdefault(entry.public, entry)
-    counts = {e.public: doc_mentions(e, sections) for e in unique.values()}
-    ranked = sorted(unique.values(), key=lambda e: (-counts[e.public], e.node))
-    return [Surface(e.public, _first_doc_line(graph, e.node), entry_cite(graph, e)) for e in ranked[:limit]]
+        unique.setdefault(entry.name, entry)
+    counts = {e.name: doc_mentions(e, sections) for e in unique.values()}
+    ranked = sorted(unique.values(), key=lambda e: (-counts[e.name], e.node))
+    return [Surface(e.name, _first_doc_line(graph, e.node), entry_cite(graph, e)) for e in ranked[:limit]]
 
 
 def surfaces(

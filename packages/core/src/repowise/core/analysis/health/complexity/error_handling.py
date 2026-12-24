@@ -14,16 +14,14 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from repowise.core.test_paths import rust_attribute_is_test
+
 from . import rust_unwrap
 from .languages import LanguageNodeMap
 from .models import ErrorHandlingHit
 
 if TYPE_CHECKING:
     from tree_sitter import Node
-
-# A bare ``test`` cfg predicate token: preceded by ``(`` / ``,`` / start and
-# followed by ``)`` / ``,`` / end, so ``feature = "test"`` (a string) does not match.
-_RUST_TEST_CFG_TOKEN = re.compile(r"(?:^|[(,])test(?:[),]|$)")
 
 # Block-like body node types of a catch/except clause.
 _EH_BLOCK_KINDS = frozenset({"block", "statement_block", "compound_statement"})
@@ -435,28 +433,6 @@ def _eh_broad_is_handled(clause: Node, block: Node | None) -> bool:
     return _eh_logs(block) or _eh_documented_fallback(clause, block)
 
 
-def _eh_rust_attr_is_test(attr_text: str) -> bool:
-    """True when a Rust attribute marks test-only code.
-
-    Recognizes test-runner attributes (``#[test]``, ``#[tokio::test]``,
-    ``#[rstest]`` …) whose name path ends in ``test``, and ``cfg`` test gates
-    (``#[cfg(test)]``, ``#[cfg(all(test, feature = "x"))]``). Deliberately does
-    NOT match ``#[cfg(not(test))]`` — that gates non-test builds, where an
-    ``.unwrap()`` is still a real smell.
-    """
-    t = attr_text.replace(" ", "")
-    if t.startswith("#[") and t.endswith("]"):
-        t = t[2:-1]
-    name = t.split("(", 1)[0]
-    if name == "cfg":
-        args = t[len("cfg") :]
-        if "not(test)" in args:
-            return False
-        return bool(_RUST_TEST_CFG_TOKEN.search(args))
-    # ``test`` / ``tokio::test`` / ``async_std::test`` / ``rstest`` …
-    return name.endswith("test")
-
-
 def _eh_rust_in_test(node: Node) -> bool:
     """True when *node* sits inside a Rust test item.
 
@@ -474,7 +450,7 @@ def _eh_rust_in_test(node: Node) -> bool:
                 "line_comment",
                 "block_comment",
             ):
-                if sib.type == "attribute_item" and _eh_rust_attr_is_test(_eh_text(sib)):
+                if sib.type == "attribute_item" and rust_attribute_is_test(_eh_text(sib)):
                     return True
                 sib = sib.prev_sibling
         cur = cur.parent

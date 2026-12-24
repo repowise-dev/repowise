@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import configparser
 import json
+import posixpath
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -98,24 +100,65 @@ def python_scripts(repo_root: Path | str | None) -> dict[str, str]:
 
 def _python_script(root: Path) -> str:
     """The script named after the project, else the first by name."""
-    scripts = sorted(_pyproject(root).get("scripts") or console_scripts(root))
+    scripts = sorted(console_scripts(root))
     project = str(_pyproject(root).get("name") or "")
     return project if project in scripts else (scripts[0] if scripts else "")
 
 
-def _npm_bin(root: Path) -> str:
+def _npm_bins(root: Path) -> dict[str, str]:
+    """``command -> file`` from ``bin`` in ``package.json``, names a shell accepts only."""
     try:
         data = json.loads(_read_text(root / "package.json") or "{}")
     except ValueError:
-        return ""
+        return {}
     binaries = data.get("bin") if isinstance(data, dict) else None
-    names: list[str] = []
-    if isinstance(binaries, dict):
-        names = sorted(str(k) for k in binaries)
-    elif isinstance(binaries, str) and data.get("name"):
-        names = [str(data["name"]).split("/")[-1]]
+    if isinstance(binaries, str) and data.get("name"):
+        binaries = {str(data["name"]).split("/")[-1]: binaries}
+    if not isinstance(binaries, dict):
+        return {}
     # Manifest keys are untrusted text that reaches prompts: names only.
-    return next((n for n in names if _PROGRAM.fullmatch(n)), "")
+    return {
+        str(k): str(binaries[k]) for k in sorted(binaries, key=str) if _PROGRAM.fullmatch(str(k))
+    }
+
+
+@dataclass(frozen=True)
+class ManifestProgram:
+    """A command a manifest installs: its name, the file it runs and the function, if named."""
+
+    name: str
+    path: str
+    function: str | None
+    manifest: str
+
+
+def manifest_programs(
+    repo_root: Path | str, folders: Iterable[str], paths: Collection[str]
+) -> list[ManifestProgram]:
+    """The commands installed by the manifests in *folders* whose file is one of *paths*.
+
+    Ceiling: a ``bin`` naming a build output (``dist/cli.js``) has no file here.
+    """
+    out: list[ManifestProgram] = []
+    for folder in folders:
+        root = Path(repo_root) / folder
+        for name, (module, function) in console_scripts(root).items():
+            tail = module.replace(".", "/")
+            for path in (
+                f"{src}{tail}{end}" for src in ("", "src/") for end in (".py", "/__init__.py")
+            ):
+                if (path := posixpath.join(folder, path)) in paths:
+                    manifest = "pyproject.toml" if _pyproject(root).get("scripts") else "setup.cfg"
+                    out.append(
+                        ManifestProgram(name, path, function, posixpath.join(folder, manifest))
+                    )
+                    break
+        for name, target in _npm_bins(root).items():
+            if (path := posixpath.normpath(posixpath.join(folder, target))) in paths:
+                out.append(
+                    ManifestProgram(name, path, None, posixpath.join(folder, "package.json"))
+                )
+    return out
 
 
 def _go_program(root: Path, graph: Any) -> str:
@@ -137,4 +180,4 @@ def program_name(repo_root: Path | str | None, graph: Any) -> str:
     if not repo_root:
         return ""
     root = Path(repo_root)
-    return _python_script(root) or _npm_bin(root) or _go_program(root, graph)
+    return _python_script(root) or next(iter(_npm_bins(root)), "") or _go_program(root, graph)

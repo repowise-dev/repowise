@@ -1,13 +1,14 @@
-"""The commands, tools, routes and public API a repository declares in code.
+"""The commands, tools and public API a repository declares in code.
 
 They are declared, not inferred, so they are read from what declares them:
 
 * Python: the decorators the parser keeps on each symbol (``@x.command("init")``,
-  ``@mcp.tool()``, ``@app.route("/x")``), and the names a top-level package
-  re-exports from its ``__init__.py``.
-* Go: ``cobra.Command{Use: "x", RunE: fn}`` literals, a ``Name() string``
-  method returning a literal on a type that has ``Run`` (simplecobra), and
-  ``Handle("/x", fn)`` routes.
+  ``@mcp.tool()``), and the names a top-level package re-exports from its
+  ``__init__.py``.
+* Go: ``cobra.Command{Use: "x", RunE: fn}`` literals, and a ``Name() string``
+  method returning a literal on a type that has ``Run`` (simplecobra).
+
+Routes come from the route reader (:mod:`repowise.core.workspace.repo_routes`).
 
 argparse sub-parsers and JS/TS commander commands name no handler where they are
 declared, so :func:`text_commands` lists them apart.
@@ -19,27 +20,24 @@ yargs, Java/C# attributes.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
+from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
-from repowise.core.support_paths import is_support_path
-from repowise.core.test_paths import is_test_path
 
-from .model import API, CLI, ROUTE, TOOL, Entry
+from .model import API, CLI, TOOL, Entry
 from .programs import script_for
 from .source import LineReader, file_paths
 
-_CLI_DECO = re.compile(r"^@(?:\w+\.)*(?:command|group)\s*\(\s*(?:name\s*=\s*)?(?:[\"']([\w-]+)[\"'])?")
-_TOOL_DECO = re.compile(r"^@(?:\w+\.)*tool\b")
-_ROUTE_DECO = re.compile(
-    r"^@\w+(?:\.\w+)*\.(?:route|get|post|put|delete|patch|websocket|api_route)\(\s*[\"']([^\"']+)"
+_CLI_DECO = re.compile(
+    r"^@(?:\w+\.)*(?:command|group)\s*\(\s*(?:name\s*=\s*)?(?:[\"']([\w-]+)[\"'])?"
 )
+_TOOL_DECO = re.compile(r"^@(?:\w+\.)*tool\b")
 _GO_NAME = re.compile(r"^func \(\w+ \*?(\w+)\) Name\(\) string \{")
 _GO_RETURN = re.compile(r'\s*return "([\w-]+)"')
 _GO_USE = re.compile(r"\bUse:\s*\"([\w-]+)")
 _GO_RUN = re.compile(r"\bRunE?:\s*(?:\w+\.)?(\w+)\s*[,}]?\s*$")
-_GO_HANDLE = re.compile(r"\bHandle(?:Func)?\(\s*\"([^\"]+)\"\s*,\s*(?:\w+\.)?(\w+)\s*\)")
 # ``from .mod import a, b`` or the parenthesised multi-line form.
 _REEXPORT = re.compile(r"^from \.([\w.]*) import (?:\(([^)]*)\)|([^\n(]+))$", re.M)
 _re_comment = re.compile(r"#[^\n]*")
@@ -53,17 +51,17 @@ _COMMANDER = re.compile(r"\.command\(\s*['\"]([\w-]+)")
 def text_commands(paths: Iterable[str], read: LineReader, program: str = "") -> list[Entry]:
     """CLI commands declared by a call rather than a decorator, one per declaration.
 
-    The node is ``path:line``: these are listed for readers, not walked, since
-    the handler a sub-parser dispatches to is not named at the declaration.
+    The node is the file: the handler a sub-parser dispatches to is not named
+    at the declaration, so these are listed for readers and not walked.
     """
     out: list[Entry] = []
-    for path in sorted(p for p in paths if _production(p)):
+    for path in sorted(p for p in paths if not is_excluded_execution_path(p)):
         rx = _ARGPARSE if path.endswith(".py") else _COMMANDER
         if not path.endswith((".py", ".js", ".mjs", ".ts")):
             continue
         for i, line in enumerate(read(path)):
             if m := rx.search(line):
-                out.append(Entry(f"{path}:{i + 1}", CLI, _cli_public(program, m.group(1))))
+                out.append(Entry(path, CLI, _cli_name(program, m.group(1)), f"{path}:{i + 1}"))
     return out
 
 
@@ -71,11 +69,17 @@ def entry_cite(graph: Any, entry: Entry) -> str:
     """``path:line`` where *entry* is declared: its symbol's first line, or its own node."""
     attrs = graph.nodes.get(entry.node, {}) if entry.node in graph else {}
     path, line = attrs.get("file_path"), attrs.get("start_line")
-    return f"{path}:{line}" if path and line else file_of_symbol(entry.node)
+    return f"{path}:{line}" if path and line else entry.source or file_of_symbol(entry.node)
 
 
-def _cli_public(program: str, command: str) -> str:
+def _cli_name(program: str, command: str) -> str:
     return command if not program or command == program else f"{program} {command}"
+
+
+def _span(node: str, attrs: Mapping[str, Any]) -> str:
+    """``path:line`` of a symbol, or its path when the line is not known."""
+    path, line = attrs.get("file_path") or file_of_symbol(node), attrs.get("start_line")
+    return f"{path}:{line}" if line else path
 
 
 def _decorator_entry(node: str, attrs: Mapping[str, Any], program: str) -> Entry | None:
@@ -86,11 +90,9 @@ def _decorator_entry(node: str, attrs: Mapping[str, Any], program: str) -> Entry
             if not m.group(1) and re.search(r"\bgroup\s*\(", text):
                 continue  # an unnamed top-level group is the program, not a command
             command = m.group(1) or re.sub(r"_(command|cmd)$", "", name).replace("_", "-")
-            return Entry(node, CLI, _cli_public(program, command))
+            return Entry(node, CLI, _cli_name(program, command), _span(node, attrs))
         if _TOOL_DECO.match(text):
-            return Entry(node, TOOL, name)
-        if m := _ROUTE_DECO.match(text):
-            return Entry(node, ROUTE, m.group(1))
+            return Entry(node, TOOL, name, _span(node, attrs))
     return None
 
 
@@ -111,12 +113,16 @@ def _first_named(symbols: Iterable[tuple[str, str]]) -> dict[str, str]:
     return out
 
 
-def _go_named_command(path: str, lines: list[str], i: int, graph: Any, program: str) -> Entry | None:
+def _go_named_command(
+    path: str, lines: list[str], i: int, graph: Any, program: str
+) -> Entry | None:
     """simplecobra: ``func (c *x) Name() string { return "lit" }`` on a type with ``Run``."""
     m = _GO_NAME.match(lines[i])
     lit = _GO_RETURN.match(lines[i + 1]) if m and i + 1 < len(lines) else None
     node = make_symbol_id(path, m.group(1), "Run") if m else ""
-    return Entry(node, CLI, _cli_public(program, lit.group(1))) if lit and node in graph else None
+    if not lit or node not in graph:
+        return None
+    return Entry(node, CLI, _cli_name(program, lit.group(1)), f"{path}:{i + 1}")
 
 
 def _go_line_entry(
@@ -125,13 +131,13 @@ def _go_line_entry(
     names, graph, program = ctx
     if _GO_NAME.match(lines[i]):
         return _go_named_command(path, lines, i, graph, program)
-    if m := _GO_USE.search(lines[i]):  # cobra.Command{Use: "x", RunE: fn}
-        run = next((r for r in map(_GO_RUN.search, _literal_body(lines, i)) if r), None)
-        if run and run.group(1) in names:
-            return Entry(names[run.group(1)], CLI, _cli_public(program, m.group(1)))
+    m = _GO_USE.search(lines[i])  # cobra.Command{Use: "x", RunE: fn}
+    if m is None:
         return None
-    m = _GO_HANDLE.search(lines[i])
-    return Entry(names[m.group(2)], ROUTE, m.group(1)) if m and m.group(2) in names else None
+    run = next((r for r in map(_GO_RUN.search, _literal_body(lines, i)) if r), None)
+    if run is None or run.group(1) not in names:
+        return None
+    return Entry(names[run.group(1)], CLI, _cli_name(program, m.group(1)), f"{path}:{i + 1}")
 
 
 def _literal_body(lines: list[str], i: int) -> list[str]:
@@ -163,10 +169,10 @@ def _python_public_api(
             src = f"{pkg}/{module.replace('.', '/')}.py" if module else init
             if src not in by_file:
                 src = f"{pkg}/{module.replace('.', '/')}/__init__.py"
-            yield from _reexported(src, names, by_file.get(src, []))
+            yield from _reexported(src, names, by_file.get(src, []), init)
 
 
-def _reexported(src: str, names: str, symbols: list[tuple[str, str]]) -> Iterable[Entry]:
+def _reexported(src: str, names: str, symbols: list[tuple[str, str]], init: str) -> Iterable[Entry]:
     for part in names.split(","):
         bits = [b.strip() for b in part.strip().split(" as ")]
         if not bits[0].isidentifier() or bits[-1].startswith("_"):
@@ -175,45 +181,53 @@ def _reexported(src: str, names: str, symbols: list[tuple[str, str]]) -> Iterabl
         prefix = f"{src}::{name}::"
         for method, node in symbols:
             if node == make_symbol_id(src, name):
-                yield Entry(node, API, alias)
+                yield Entry(node, API, alias, init)
             elif node.startswith(prefix) and not method.startswith("_"):
-                yield Entry(node, API, f"{alias}.{method}")
+                yield Entry(node, API, f"{alias}.{method}", init)
 
 
-def _production(path: str) -> bool:
-    return bool(path) and not (is_test_path(path) or is_support_path(path))
+def _production(graph: Any, path: str) -> bool:
+    is_test = graph.nodes.get(path, {}).get("is_test")
+    return bool(path) and not is_excluded_execution_path(path, is_test=is_test)
 
 
-def _decorated_entries(graph: Any, program: str, scripts: Mapping[str, str]) -> Iterable[Entry]:
+def _decorated_entries(
+    graph: Any, program: str, scripts: Mapping[str, str], named: Collection[str]
+) -> Iterable[Entry]:
     for node, attrs in graph.nodes(data=True):
         if attrs.get("node_type") != "symbol" or attrs.get("kind") not in _CALLABLE:
             continue
         path = attrs.get("file_path") or ""
         entry = _decorator_entry(node, attrs, script_for(path, scripts, program))
-        if entry and _production(path):
+        if entry and (path in named or _production(graph, path)):
             yield entry
 
 
 def _go_entries(
     by_file: Mapping[str, list[tuple[str, str]]], graph: Any, read: LineReader, program: str
 ) -> Iterable[Entry]:
-    for path in sorted(p for p in by_file if p.endswith(".go") and _production(p)):
+    for path in sorted(p for p in by_file if p.endswith(".go") and _production(graph, p)):
         yield from _go_file_entries(path, read(path), _first_named(by_file[path]), graph, program)
 
 
 def declared_entries(
-    graph: Any, read: LineReader, program: str = "", scripts: Mapping[str, str] | None = None
+    graph: Any,
+    read: LineReader,
+    program: str = "",
+    scripts: Mapping[str, str] | None = None,
+    named: Collection[str] = (),
 ) -> list[Entry]:
-    """Every declared command, tool and route, plus a Python library's public API.
+    """Every declared command and tool, plus a Python library's public API.
 
     *scripts* maps each console script to its entry module's package path, so a
     command is named after the script that reaches it; *program* is the fallback.
+    *named* are the files a manifest names, which count wherever they sit.
     """
     by_file = _symbols_by_file(graph)
-    inits = sorted(p for p in file_paths(graph) if _production(p))
+    inits = sorted(p for p in file_paths(graph) if _production(graph, p))
     out: dict[str, Entry] = {}
     for entry in (
-        *_decorated_entries(graph, program, scripts or {}),
+        *_decorated_entries(graph, program, scripts or {}, named),
         *_go_entries(by_file, graph, read, program),
         *_python_public_api(inits, by_file, read),
     ):

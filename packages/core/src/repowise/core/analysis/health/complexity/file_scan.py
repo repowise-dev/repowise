@@ -16,9 +16,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from repowise.core.test_paths import rust_attribute_is_test
+
 from ..perf.io_boundaries import _finish_io_names, _io_visit
 from .ast_utils import _UNIT_LAMBDA_KINDS, is_extra_function_unit
-from .error_handling import _eh_node_kinds, _eh_rust_attr_is_test, _eh_visit
+from .error_handling import _eh_node_kinds, _eh_visit
 from .languages import LanguageNodeMap
 from .markup import ARM_KINDS, CALL_KINDS, CHAIN_MEMBER_KINDS, LITERAL_KINDS
 from .models import ErrorHandlingHit
@@ -68,13 +70,13 @@ class FileScan:
 def _rust_item_is_test(node: Node) -> bool:
     """True when a Rust item's preceding attributes mark it test-only.
 
-    Uses :func:`repowise.core.analysis.health.complexity.error_handling._eh_rust_attr_is_test`,
+    Uses :func:`repowise.core.test_paths.rust_attribute_is_test`,
     shared with the error-handling pass so both recognize the identical
     attribute grammar.
     """
     sib = node.prev_sibling
     while sib is not None and sib.type in _RUST_ATTR_SIBLING_KINDS:
-        if sib.type == "attribute_item" and _eh_rust_attr_is_test(
+        if sib.type == "attribute_item" and rust_attribute_is_test(
             (sib.text or b"").decode("utf-8", errors="replace")
         ):
             return True

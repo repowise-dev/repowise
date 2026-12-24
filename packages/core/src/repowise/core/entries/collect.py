@@ -1,0 +1,286 @@
+"""One list of where a repository's code is started from, joined from facts read elsewhere.
+
+Each kind has one source: programs from the manifests and the files ingestion
+says start one, routes from the route table's rows, commands, tools and public
+API from :mod:`.declared`, jobs and consumers from the declarations
+:mod:`repowise.core.analysis.execution_roles` reads, pages from the files a
+framework's router loads. Nothing here is guessed from the call graph, so a
+repository none of them speaks for has an empty list.
+
+Not covered: engine callbacks (nothing reads them yet), and jobs and consumers
+outside Python and TypeScript/JavaScript.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from dataclasses import replace
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
+
+from repowise.core.analysis.execution_graph import is_excluded_execution_path
+from repowise.core.analysis.execution_roles import seed_roles
+from repowise.core.build_units.services import NO_SERVICES, RepoServices, services_of_build
+from repowise.core.entry_candidacy import GLUE_STEMS
+from repowise.core.git_refs import project_name
+from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
+
+from .declared import declared_entries, text_commands
+from .model import CONSUMER, JOB, KINDS, PROGRAM, ROUTE, Entry, EntryList
+from .pages import ui_pages
+from .programs import manifest_programs, program_name, python_scripts
+from .rules import is_test_symbol
+from .source import LineReader, file_paths, line_reader
+
+if TYPE_CHECKING:
+    from repowise.core.workspace.repo_routes import Route
+
+# File names that say "the program" and nothing about which one.
+_UNNAMED = frozenset({"main", "__main__", "program", "app", "index", "server"})
+_LIBRARY_STEMS = GLUE_STEMS | {"__init__"}
+_COMMAND_PARSERS = ("external:argparse", "external:commander")
+_ROLE_KINDS = {"scheduled_job": JOB, "event_consumer": CONSUMER}
+
+
+def collect_entries(
+    graph: Any,
+    *,
+    files: Iterable[Any],
+    routes: Iterable[Route],
+    read: LineReader,
+    repo_root: Path | str | None,
+    services: RepoServices = NO_SERVICES,
+) -> EntryList:
+    """Every known entry of the repository. *files* are its ``FileInfo``."""
+    programs = list(_programs(graph, list(files), repo_root, services))
+    started = {e.node for e in programs}
+    named = {e.file for e in programs if e.source != e.file}
+    program = program_name(repo_root, graph)
+    found = [
+        *programs,
+        *_routes(graph, routes),
+        *(
+            e
+            for e in declared_entries(graph, read, program, python_scripts(repo_root), named)
+            if e.node not in started
+        ),
+        *text_commands(_command_files(graph), read, program),
+        *_seeded(graph),
+        *(e for e in ui_pages(graph) if not _excluded(graph, e.node)),
+    ]
+    unique: dict[tuple[str, str, str], Entry] = {}
+    for entry in found:
+        if not is_test_symbol(graph, entry.node):
+            unique.setdefault((entry.kind, entry.name, entry.node), _placed(graph, entry, services))
+    entries = sorted(unique.values(), key=_order)
+    return EntryList(tuple(entries), dict(Counter(e.kind for e in entries)))
+
+
+def _order(entry: Entry) -> tuple[Any, ...]:
+    return (
+        KINDS.index(entry.kind),
+        entry.program or "",
+        entry.name,
+        entry.file,
+        entry.line or 0,
+        entry.node,
+    )
+
+
+def _placed(graph: Any, entry: Entry, services: RepoServices) -> Entry:
+    """*entry* with its file, line and service."""
+    attrs = graph.nodes.get(entry.node, {}) if entry.node in graph else {}
+    if attrs.get("node_type") == "symbol":
+        file, line = attrs.get("file_path") or file_of_symbol(entry.node), attrs.get("start_line")
+    else:
+        file, _, at = entry.source.rpartition(":")
+        file, line = (file, int(at)) if at.isdigit() else (entry.source or entry.node, None)
+        if entry.kind == PROGRAM:
+            file, line = entry.node, None
+    return replace(entry, file=file, line=line or None, program=services.service_of(file))
+
+
+def _excluded(graph: Any, path: str) -> bool:
+    return is_excluded_execution_path(path, is_test=graph.nodes.get(path, {}).get("is_test"))
+
+
+# -- programs ------------------------------------------------------------------
+
+
+def _programs(
+    graph: Any, files: list[Any], repo_root: Path | str | None, services: RepoServices
+) -> Iterator[Entry]:
+    """The commands the manifests install, then the other files that start a program."""
+    paths = {f.path for f in files}
+    installed: set[str] = set()
+    if repo_root:
+        for p in manifest_programs(repo_root, _manifest_folders(services), paths):
+            node = make_symbol_id(p.path, p.function) if p.function else ""
+            node = node if node in graph else _main_of(graph, p.path)
+            installed.add(p.path)
+            yield Entry(node, PROGRAM, p.name, p.manifest, file=p.path)
+    started = sorted(
+        f.path
+        for f in files
+        if f.path not in installed
+        and _starts_a_program(graph, f)
+        and not _runs_installed(graph, f.path, installed)
+    )
+    beside = Counter(services.service_of(path) for path in started)
+    for path in started:
+        alone = beside[services.service_of(path)] == 1
+        name = _program_name(path, alone, services, repo_root)
+        yield Entry(_main_of(graph, path), PROGRAM, name, path, file=path)
+
+
+def _manifest_folders(services: RepoServices) -> list[str]:
+    folders = {
+        str(PurePosixPath(m).parent) if "/" in m else "" for m in services.manifests.values() if m
+    }
+    return sorted(
+        {"", *folders, *(p for p in services.paths if not REGISTRY.is_package_manifest(p))}
+    )
+
+
+def _starts_a_program(graph: Any, info: Any) -> bool:
+    """A code file ingestion flagged as a start, and not a library's front or a
+    file a web framework loads (its server is the program, not the file)."""
+    node = graph.nodes.get(info.path, {}) if info.path in graph else {}
+    if not (info.is_entry_point and node.get("is_entry_point")) or _excluded(graph, info.path):
+        return False
+    spec = REGISTRY.get(info.language)
+    if spec is None or not spec.is_code or spec.is_infra:
+        return False
+    if PurePosixPath(info.path).stem in _LIBRARY_STEMS and not info.is_application_main:
+        return False
+    return info.language not in ("typescript", "javascript", "vue", "svelte", "astro") or not any(
+        source.startswith("framework:") for source in graph.predecessors(info.path)
+    )
+
+
+def _runs_installed(graph: Any, path: str, installed: set[str]) -> bool:
+    """Whether *path* is the ``python -m`` way into a command a manifest installs."""
+    return PurePosixPath(path).stem == "__main__" and not installed.isdisjoint(
+        graph.successors(path)
+    )
+
+
+def _main_of(graph: Any, path: str) -> str:
+    """The file's ``main`` function, or the file when its top level is the program."""
+    mains = [
+        node
+        for node in graph.successors(path)
+        if graph.nodes[node].get("node_type") == "symbol"
+        and graph.nodes[node].get("kind") in ("function", "method")
+        and (graph.nodes[node].get("name") or "").lower() == "main"
+        and file_of_symbol(node) == path
+    ]
+    return min(mains, key=lambda n: (n.count("::"), n)) if mains else path
+
+
+def _program_name(
+    path: str, alone: bool, services: RepoServices, repo_root: Path | str | None
+) -> str:
+    """What to call the program a file starts: the binary its folder names, its
+    service or project when it is the only one there, else its file."""
+    p = PurePosixPath(path)
+    parts = p.parts
+    if len(parts) >= 3 and parts[-3] in ("cmd", "bin") and p.stem == "main":
+        return parts[-2]
+    if len(parts) >= 2 and parts[-2] == "bin" and p.suffix == ".rs":
+        return p.stem
+    service = services.service_of(path)
+    if alone and p.stem.lower() in _UNNAMED:
+        if service is not None:
+            return services.name_of(service)
+        if repo_root:
+            return project_name(repo_root)
+    prefix = f"{service}/" if service and path.startswith(f"{service}/") else ""
+    return path[len(prefix) :]
+
+
+# -- routes, jobs, consumers ------------------------------------------------------
+
+
+def _routes(graph: Any, routes: Iterable[Route]) -> Iterator[Entry]:
+    for r in routes:
+        node = r.handler_symbol_id if r.handler_symbol_id in graph else r.file_path
+        if not _excluded(graph, file_of_symbol(node)):
+            # ``*`` is every method, which a caller does not type.
+            name = r.path if r.method == "*" else f"{r.method} {r.path}"
+            yield Entry(node, ROUTE, name, f"{r.file_path}:{r.line}")
+
+
+def _seeded(graph: Any) -> Iterator[Entry]:
+    """Jobs and consumers a declaration or a registration states."""
+    seeds = seed_roles(graph)
+    for role, kind in _ROLE_KINDS.items():
+        for node in sorted(seeds.by_role[role] & seeds.strong):
+            attrs = graph.nodes[node]
+            path = attrs.get("file_path") or file_of_symbol(node)
+            if not _excluded(graph, path):
+                yield Entry(node, kind, attrs.get("name") or node, path)
+
+
+def _command_files(graph: Any) -> list[str]:
+    """The files that import a parser :func:`text_commands` reads."""
+    importing = {
+        source
+        for module in _COMMAND_PARSERS
+        if module in graph
+        for source in graph.predecessors(module)
+    }
+    return sorted(importing.intersection(file_paths(graph)))
+
+
+# -- the run --------------------------------------------------------------------
+
+
+def entries_of_build(
+    graph_builder: Any, parsed_files: Collection[Any], routes: Iterable[Route]
+) -> EntryList:
+    """:func:`collect_entries` over a built index and *routes*, once per graph and routes."""
+    if not getattr(graph_builder, "_built", False):
+        return _collect(graph_builder, parsed_files, routes)
+    graph = graph_builder.graph()
+    key = (id(graph), len(graph), graph.number_of_edges(), id(routes))
+    cached = graph_builder._entry_list_cache
+    if cached is None or cached[0] != key:
+        # The routes ride along so the id in the key stays unique while cached.
+        cached = (key, routes, _collect(graph_builder, parsed_files, routes))
+        graph_builder._entry_list_cache = cached
+    return cached[2]
+
+
+def _collect(
+    graph_builder: Any, parsed_files: Collection[Any], routes: Iterable[Route]
+) -> EntryList:
+    parsed: Mapping[str, Any] | None = getattr(graph_builder, "_parsed_files", None)
+    if not parsed:
+        parsed = {p.file_info.path: p for p in parsed_files}
+    # A graph read back from the store has no decorators until they are stamped back.
+    if (restore := getattr(graph_builder, "restore_parse_only_attrs", None)) is not None:
+        restore(parsed.values())
+    root = getattr(graph_builder, "_repo_path", None)
+    graph = graph_builder.graph()
+    return collect_entries(
+        graph,
+        files=[p.file_info for p in parsed.values()],
+        routes=routes,
+        read=line_reader(root, getattr(graph_builder, "_source_map", None)),
+        repo_root=root,
+        services=services_of_build(graph_builder),
+    )
+
+
+def entries_of_run(graph_builder: Any, parsed_files: Collection[Any]) -> EntryList | None:
+    """The entries of the index run in hand, before they are stored.
+
+    None when the run holds no routes: the list would be short of them.
+    """
+    held = getattr(graph_builder, "held_routes", None)
+    if held is None:
+        return None
+    return entries_of_build(graph_builder, parsed_files, held.routes)

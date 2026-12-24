@@ -121,22 +121,6 @@ def _run_index(
     )
 
 
-def _services(graph_builder: Any) -> RepoServices:
-    """The services ``load_repo_services`` will read once the run is stored."""
-    if getattr(graph_builder, "build_units", None) is None:
-        raise ValueError("no build units were read")
-    from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
-    from repowise.core.build_units.services import services_of_index
-
-    files = (
-        node
-        for node, data in graph_builder.graph().nodes(data=True)
-        if data.get("node_type") == "file"
-        and data.get("language", "unknown") not in IMPORT_TARGET_LANGUAGES
-    )
-    return services_of_index(graph_builder.build_units, files)
-
-
 async def _read(
     repo_path: Path,
     graph_builder: Any,
@@ -194,6 +178,8 @@ async def hold_routes_of_run(run: Any) -> None:
     builder = run.graph_builder
     if run.skip_index or run.test_run:
         return _hold_none(builder, "resumed run" if run.skip_index else "test run")
+    from repowise.core.build_units.services import services_of_build
+
     from .held_files import held_by_run
 
     try:
@@ -204,7 +190,7 @@ async def hold_routes_of_run(run: Any) -> None:
             run.source_map,
             held_by_run(run),
             run.traversal_stats,
-            _services(builder),
+            services_of_build(builder),
             reuse=False,
         )
     except Exception as exc:
@@ -223,12 +209,14 @@ async def hold_routes_of_update(
     An update that can move no route holds the stored rows, and the route table
     step then skips as it would have.
     """
+    from repowise.core.build_units.services import services_of_build
+
     from .held_files import held_by_build
     from .incremental.routes import moved_paths
 
     try:
         repo_path = Path(repo_path)
-        services = _services(graph_builder)
+        services = services_of_build(graph_builder)
         stored = await _stored_if_unmoved(repo_path, services, moved_paths(file_diffs))
         graph_builder.held_routes = stored or await _read(
             repo_path,
@@ -274,6 +262,31 @@ async def _stored_if_unmoved(
             return HeldRoutes(tuple(routes), fingerprint, fresh=False)
     finally:
         await engine.dispose()
+
+
+async def hold_stored_routes(session: Any, repo_id: str, graph_builder: Any) -> None:
+    """Hold the stored routes on a builder read back from the store, so pages are
+    planned from them as the run that stored them planned.
+
+    An index that never read routes holds none.
+    """
+    from repowise.core.persistence.crud.build_units import load_build_units
+    from repowise.core.persistence.crud.http_routes import (
+        list_http_routes,
+        stored_routes_fingerprint,
+    )
+    from repowise.core.workspace.repo_routes import HeldRoutes
+
+    try:
+        fingerprint = await stored_routes_fingerprint(session, repo_id)
+        if fingerprint is None:
+            return
+        if getattr(graph_builder, "build_units", None) is None:
+            graph_builder.build_units = await load_build_units(session, repo_id)
+        routes = await list_http_routes(session, repo_id)
+    except Exception as exc:
+        return _hold_none(graph_builder, repr(exc))
+    graph_builder.held_routes = HeldRoutes(tuple(routes), fingerprint, fresh=False)
 
 
 def routes_to_store(graph_builder: Any) -> HeldRoutes | None:

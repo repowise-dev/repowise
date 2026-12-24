@@ -169,6 +169,22 @@ def services_of_index(index: BuildUnitIndex, files: Iterable[str]) -> RepoServic
     return services_from_units(index.units.values(), owned, files)
 
 
+def services_of_build(graph_builder: Any) -> RepoServices:
+    """The services :func:`load_repo_services` reads once *graph_builder*'s index is stored."""
+    from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
+
+    units = getattr(graph_builder, "build_units", None)
+    if units is None:
+        raise ValueError("no build units were read")
+    files = (
+        node
+        for node, data in graph_builder.graph().nodes(data=True)
+        if data.get("node_type") == "file"
+        and data.get("language", "unknown") not in IMPORT_TARGET_LANGUAGES
+    )
+    return services_of_index(units, files)
+
+
 def shared_root_units(units: Iterable[BuildUnit]) -> set[str]:
     """Ids of the package units that share their root with another."""
     by_root: dict[str, list[str]] = {}
