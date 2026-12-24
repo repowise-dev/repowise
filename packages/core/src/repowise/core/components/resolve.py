@@ -445,7 +445,7 @@ def _after_move(
     *twin* is the holder, None when an entry before this one stands for it."""
     if not comp.paths:
         had, folder = ((was.name, was.root or ""),), folder_names(holder.root or "")[0]
-        comp = replace(comp, renaming=Renaming(had, (folder,), kept=recorded or twin is None))
+        comp = replace(comp, renaming=Renaming(had, (folder,), "earlier" if recorded or twin is None else "current"))
     if twin is None or not (recorded or comp.paths):
         return comp, twin
     aside = _folder_name(twin, {*left, *names})

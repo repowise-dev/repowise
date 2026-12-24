@@ -562,7 +562,8 @@ def test_a_name_that_moved_keeps_what_it_meant_before(allow: bool) -> None:
 def test_a_name_that_moved_could_be_either_when_nothing_was_stored() -> None:
     graph = _moved_api(None, None)
     rules = [ConformanceRule(source="api", target="dal")]
-    assert [v.source for v in check_conformance(graph, rules)] == ["novu::libs/internal-sdk"]
+    covered = [v.source for v in check_conformance(graph, rules)]
+    assert covered == ["novu::apps/api", "novu::libs/internal-sdk"]
     [renamed] = rule_matchers(graph, rules, {"novu": []}).renamed
     assert not renamed.renaming.kept
     assert "could be either 'api-service' (apps/api)" in renamed.sentence()
@@ -584,6 +585,40 @@ def test_a_graph_keeps_the_names_of_the_ones_before_it() -> None:
     third = _graph([_novu("apps/api", "gateway"), _novu("libs/new", "new")], [])
     _keep_former_names(third, SystemGraph.from_dict(second.to_dict()), (), {})
     assert [n.former for n in third.nodes] == [["api", "api-service"], None]
+
+
+def test_a_name_nothing_stored_explains_is_read_strictly() -> None:
+    graph = _moved_api(None, None)  # as in a clean CI checkout
+    sdk = "novu::libs/internal-sdk"
+    graph.edges = [_edge("novu::apps/api", "novu::libs/dal")]
+    forbids = ConformanceRule(source="api", target="dal")
+    report = build_conformance_report(graph, [forbids], {})
+    assert [v.source for v in report.violations] == ["novu::apps/api"]
+    (said,) = report.to_dict()["renamed_matchers"]
+    assert said["covers"] == "both"
+    assert "It covers both until you write which one." in said["message"]
+    assert f"Write 'api-service' for the first, or '{sdk}' for the other." in said["message"]
+
+    # An exception that could be for either excuses neither.
+    anyone = ConformanceRule(source="*", target="dal")
+    excuses = ConformanceRule(source="api", target="dal", allow=True)
+    graph.edges.append(_edge(sdk, "novu::libs/dal"))
+    report = build_conformance_report(graph, [anyone, excuses], {})
+    assert len(report.violations) == 2
+    assert "It covers neither until" in report.to_dict()["renamed_matchers"][0]["message"]
+
+    # The full name ends it, for either service.
+    for name, covered in (("api-service", "novu::apps/api"), (sdk, sdk)):
+        rule = ConformanceRule(source=name, target="dal")
+        report = build_conformance_report(graph, [rule], {})
+        assert [v.source for v in report.violations] == [covered]
+        assert report.to_dict()["renamed_matchers"] == []
+
+    # So does a stored graph that says what the name meant.
+    known = _moved_api(["api"], ["internal-sdk"])
+    known.edges = graph.edges
+    assert [v.source for v in check_conformance(known, [forbids])] == ["novu::apps/api"]
+    assert [v.source for v in check_conformance(known, [anyone, excuses])] == [sdk]
 
 
 def test_a_pattern_says_which_services_new_names_brought_in(tmp_path: Path) -> None:

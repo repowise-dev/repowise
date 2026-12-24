@@ -313,19 +313,23 @@ def _compile(
 ) -> _CompiledRule:
     return _CompiledRule(
         rule=rule,
-        source_pred=_covering(rule.source, nodes, tags_by_repo)[0],
-        target_pred=_covering(rule.target, nodes, tags_by_repo)[0],
+        source_pred=_covering(rule.source, nodes, tags_by_repo, allow=rule.allow)[0],
+        target_pred=_covering(rule.target, nodes, tags_by_repo, allow=rule.allow)[0],
     )
 
 
 def _covering(
-    raw: str, nodes: Collection[SystemNode], tags_by_repo: dict[str, list[str]]
+    raw: str,
+    nodes: Collection[SystemNode],
+    tags_by_repo: dict[str, list[str]],
+    *,
+    allow: bool = False,
 ) -> tuple[MatcherPredicate, Renaming | None]:
     """What *raw* covers among *nodes*, and what it was written for when names have changed.
 
     A name that has moved to another service keeps its earlier meaning when a
-    stored graph recorded it (:attr:`SystemNode.former`). With no record the
-    service that has the name now is covered, or, when none has it, the folder.
+    stored graph recorded it (:attr:`SystemNode.former`). With no record it could be
+    either service, which is read strictly (:meth:`Renaming.strict`).
     """
     covers = compile_matcher(raw)
     pattern = raw.strip()
@@ -337,15 +341,18 @@ def _covering(
     was = [n for n in nodes if n.service_path and not covers(n, tags_by_repo) and had_it(n)]
     if not was:
         return covers, None
-    kept = not now or any(n.former for n in was)
-    # Of those covered now, the ones that only took the name are not meant.
-    took = [n for n in now if not kept or not (_covers_place(n, pattern) or had_it(n))]
+    # Of those covered now, the ones that only took the name.
+    took = [n for n in now if not (_covers_place(n, pattern) or had_it(n))]
     renaming = Renaming(
-        tuple((n.name, n.service_path or "") for n in was), tuple(n.id for n in took), kept
+        tuple((n.name, n.service_path or "") for n in was), tuple(n.id for n in took)
     )
-    if not kept:
-        return covers, renaming
-    ids = {n.id for n in [*was, *now]} - {n.id for n in took}
+    if took and not any(n.former for n in was):
+        renaming = renaming.strict(exempts=allow)
+    ids = {n.id for n in now} - {n.id for n in took}
+    if renaming.covers != "neither":
+        ids |= {n.id for n in was}
+    if renaming.covers == "both":
+        ids |= {n.id for n in took}
     return (lambda node, _tags: node.id in ids), renaming
 
 
@@ -437,7 +444,9 @@ def rule_matchers(
 
     def matcher(rule: ConformanceRule, side: str) -> Matcher[SystemNode]:
         text = getattr(rule, side).strip()
-        covers, renaming = _covering(getattr(rule, side), nodes, tags_by_repo)
+        covers, renaming = _covering(
+            getattr(rule, side), nodes, tags_by_repo, allow=rule.allow
+        )
         return Matcher(
             f"Rule {rule.source} {'->' if rule.allow else '!->'} {rule.target}",
             text,

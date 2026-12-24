@@ -294,9 +294,9 @@ def test_a_rule_under_an_earlier_name_still_covers_the_component():
     # Two components had it: the rule says neither.
     known[1]["former"] = ["src"]
     assert evaluate(policy, evidence)[0].message == "No component matches this rule."
-    # A component that has the name now is the one the rule means.
+    # Another has the name now and nothing says which one is meant: the rule covers both.
     known[1] = {"name": "src", "tags": []}
-    assert evaluate(policy, evidence)[0].message == "No touched component matches this rule."
+    assert evaluate(policy, evidence)[0].message != "No touched component matches this rule."
 
 
 def _moved(**stored):
@@ -336,12 +336,38 @@ def test_every_component_that_had_a_moved_name_is_listed():
     evidence["items"][1]["details"].append(also)
     [said] = component_matchers(policy, evidence).lines()
     assert "could be either 'api-service' (apps/api), 'ee-api' (enterprise/api)" in said
-    assert "It covers 'libs/internal-sdk'" in said
+    assert "It covers all of them until you write which one." in said
+
+
+@pytest.mark.parametrize("touched", ["api-service", "api"])
+def test_a_policy_reads_a_name_that_could_be_either_strictly(touched):
+    def outcome(selectors, **stored):
+        evidence = _moved(**stored)
+        known = evidence["items"][1]["details"]
+        row = next(r for r in known if r["name"] == touched)
+        evidence["items"][0]["details"][:] = [{**row, "files": ["a.ts"]}]
+        policy = parse_policy(
+            f"rules:\n- name: guard\n  {selectors}\n"
+            "  when: {attribution: unknown}\n  action: fail\n"
+        )
+        [result] = evaluate(policy, evidence)
+        lines = component_matchers(policy, evidence).lines()
+        return result.message != "No touched component matches this rule.", lines
+
+    applies, [said] = outcome("match: {components: {names: [api]}}")
+    assert applies
+    assert "It covers both until" in said
+    applies, [said] = outcome("exclude: {components: {names: [api]}}")
+    assert applies
+    assert "It covers neither until" in said
+    # A snapshot that says which one it meant settles it.
+    applies, _ = outcome("exclude: {components: {names: [api]}}", meant_by=["api"])
+    assert applies == (touched == "api")
 
 
 def test_a_rule_warns_when_a_catalog_entry_could_be_either():
     policy, evidence = _guard("api"), _moved()
-    renaming = {"was": [["api-service", "apps/api"]], "now": ["internal-sdk"], "kept": False}
+    renaming = {"was": [["api-service", "apps/api"]], "now": ["internal-sdk"], "covers": "current"}
     evidence["items"][1]["details"][-1].update(declared=True, renaming=renaming)
     [said] = component_matchers(policy, evidence).lines()
     assert "could be either 'api-service' (apps/api)" in said

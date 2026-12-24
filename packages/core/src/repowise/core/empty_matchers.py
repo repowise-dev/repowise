@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
+from dataclasses import dataclass, replace
+from typing import Any, Generic, Literal, TypeVar
 
 T = TypeVar("T")
 
+#: How a sentence says "both" and "neither" of three or more.
+_OF_SEVERAL = {"both": "all of them", "neither": "none of them", "current": ""}
 _GLOB = re.compile(r"[*?\[]")
 
 
@@ -29,15 +31,28 @@ class Renaming:
     was: tuple[tuple[str, str], ...]
     #: What has it now, written so that it can mean nothing else.
     now: tuple[str, ...] = ()
-    #: The name covers what had it before. Else it covers what has it now,
-    #: because nothing stored says which one the rule was written for.
-    kept: bool = True
+    #: ``earlier`` is what had it. The others are for when nothing stored says which one
+    #: was meant: ``current`` is what has it now.
+    covers: Literal["earlier", "current", "both", "neither"] = "earlier"
+
+    @property
+    def kept(self) -> bool:
+        return self.covers == "earlier"
+
+    def strict(self, *, exempts: bool) -> Renaming:
+        """This name in a rule, when nothing says which one it means: a rule that forbids
+        covers both, and one that *exempts* covers neither, until the full name is written.
+
+        For names from before 0.66 only: to be removed in a later release, with the
+        ``current`` reading.
+        """
+        return replace(self, covers="neither" if exempts else "both")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> Renaming | None:
         if not data:
             return None
-        return cls(tuple((n, at) for n, at in data["was"]), tuple(data["now"]), data["kept"])
+        return cls(tuple((n, at) for n, at in data["was"]), tuple(data["now"]), data["covers"])
 
     def sentence(self, where: str, text: str) -> str:
         names = listed([f"'{name}'" for name, _ in self.was])
@@ -54,9 +69,11 @@ class Renaming:
                 f"{where}: '{text}' meant {was} before the names changed, and it still "
                 f"covers that. The name now belongs to {now}. {write}"
             )
+        covers = self.covers if len(self.was) + len(self.now) == 2 else _OF_SEVERAL[self.covers]
+        covers = now if self.covers == "current" else f"{covers} until you write which one"
         return (
             f"{where}: '{text}' could be either {was}, by the name it had up to 0.65, or {now}, "
-            f"by the name it has now. It covers {now}. {write}"
+            f"by the name it has now. It covers {covers}. {write}"
         )
 
 
@@ -103,7 +120,7 @@ class RenamedMatcher:
             "where": self.where,
             "matcher": self.text,
             "suggestion": ", ".join(name for name, _ in self.renaming.was),
-            "covers": "earlier" if self.renaming.kept else "current",
+            "covers": self.renaming.covers,
             "message": self.sentence(),
         }
 
@@ -147,7 +164,8 @@ def check_matchers(
     """
     matchers = list(matchers)
     renamed = tuple(RenamedMatcher(m.where, m.text, m.renaming) for m in matchers if m.renaming)
-    empty = [m for m in matchers if not any(m.covers(item) for item in items)]
+    # What a renamed one was written for is there, whatever it covers.
+    empty = [m for m in matchers if not m.renaming and not any(m.covers(i) for i in items)]
     if not empty:
         return MatcherCheck(noun, renamed=renamed)
     if missing or not items:

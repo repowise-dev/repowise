@@ -375,50 +375,59 @@ def evaluate(
 def _with_current_names(rule: Rule, known: list[Mapping[str, Any]]) -> Rule:
     """*rule* with each name replaced by the current name of what it stands for."""
 
-    def current(selector: Selector | None) -> Selector | None:
-        if selector is None:
-            return None
-        return replace(selector, names=tuple(_stands_for(n, known)[0] for n in selector.names))
+    def current(selector: Selector | None, *, exempts: bool = False) -> Selector | None:
+        if selector is None or not selector.names:
+            return selector
+        meant = [_stands_for(n, known, exempts=exempts)[0] for n in selector.names]
+        names = tuple(name for one in meant for name in one)
+        # No names would mean any name: a selector whose names cover nothing is dropped.
+        return replace(selector, names=names) if names else None
 
-    return replace(rule, match=current(rule.match), exclude=current(rule.exclude))
+    return replace(rule, match=current(rule.match), exclude=current(rule.exclude, exempts=True))
 
 
-def _stands_for(name: str, known: list[Mapping[str, Any]]) -> tuple[str, Renaming | None]:
-    """The component *name* covers, in lower case, and what it was written for when that has moved.
+def _stands_for(
+    name: str, known: list[Mapping[str, Any]], *, exempts: bool
+) -> tuple[tuple[str, ...], Renaming | None]:
+    """The components *name* covers, in lower case, and what it was written for when that has moved.
 
     A name a derived component took from another keeps its earlier meaning when a
-    stored snapshot recorded it. A component's folder always means that component.
+    stored snapshot recorded it. With no record it could be either, which is read strictly
+    (:meth:`Renaming.strict`). A component's folder always means that component.
     """
     named = [r for r in known if r.get("name")]
     holder = next((r for r in named if str(r["name"]).lower() == name), None)
     if holder and holder.get("declared"):
         # An entry that keeps its earlier meaning is what the rule was written with.
         moved = Renaming.from_dict(holder.get("renaming"))
-        return name, moved if moved and not moved.kept else None
+        if not moved or moved.kept:
+            return (name,), None
+        return _strictly(name, moved, exempts)
     at = next((r for r in named if str(r.get("root", "")).lower() == name), None)
     if at and not holder:
-        return str(at["name"]).lower(), None
-    return _moved(name, named, holder)
+        return (str(at["name"]).lower(),), None
+    return _moved(name, named, holder, exempts)
 
 
 def _moved(
-    name: str, named: list[Mapping[str, Any]], holder: Mapping[str, Any] | None
-) -> tuple[str, Renaming | None]:
+    name: str, named: list[Mapping[str, Any]], holder: Mapping[str, Any] | None, exempts: bool
+) -> tuple[tuple[str, ...], Renaming | None]:
     """What *name* covers when components besides its *holder* had it before."""
     recorded = _with_name(name, "meant_by", named, holder)
     was = recorded or _with_name(name, "former", named, holder)
     # With several and no holder the name covers nothing, and the check says that.
     if not was or (len(was) > 1 and not holder):
-        return name, None
-    kept = bool(recorded) or not holder
-    return (str(was[0]["name"]).lower() if kept else name), _renaming(was, holder, kept=kept)
-
-
-def _renaming(
-    was: list[Mapping[str, Any]], holder: Mapping[str, Any] | None, *, kept: bool
-) -> Renaming:
+        return (name,), None
     now = (str(holder.get("root") or holder["name"]),) if holder else ()
-    return Renaming(tuple((str(r["name"]), str(r.get("root") or "")) for r in was), now, kept)
+    renaming = Renaming(tuple((str(r["name"]), str(r.get("root") or "")) for r in was), now)
+    if recorded or not holder:
+        return (str(was[0]["name"]).lower(),), renaming
+    return _strictly(name, renaming, exempts)
+
+
+def _strictly(name: str, moved: Renaming, exempts: bool) -> tuple[tuple[str, ...], Renaming]:
+    names = () if exempts else (name, *(was.lower() for was, _ in moved.was))
+    return names, moved.strict(exempts=exempts)
 
 
 def _with_name(
@@ -446,13 +455,15 @@ def component_matchers(policy: Policy, evidence: Mapping[str, Any] | None) -> Ma
         for rule in policy.rules
         for at, selector in (("match", rule.match), ("exclude", rule.exclude))
         if selector
-        for one in _selector_matchers(f"Rule {rule.name}, {at}", selector, rows)
+        for one in _selector_matchers(
+            f"Rule {rule.name}, {at}", selector, rows, exempts=at == "exclude"
+        )
     ]
     return check_matchers(matchers, rows, noun="component", missing=missing)
 
 
 def _selector_matchers(
-    where: str, selector: Selector, rows: list[Mapping[str, Any]]
+    where: str, selector: Selector, rows: list[Mapping[str, Any]], *, exempts: bool
 ) -> list[Matcher[Mapping[str, Any]]]:
     """One matcher per value of *selector*, and one for the whole when it has more than one key."""
     known = {
@@ -460,19 +471,19 @@ def _selector_matchers(
         "tags": {str(t) for r in rows for t in r.get("tags") or ()},
         "criticality": {str(r["criticality"]) for r in rows if r.get("criticality")},
     }
-    stands_for = {name: _stands_for(name, rows) for name in selector.names}
+    stands_for = {name: _stands_for(name, rows, exempts=exempts) for name in selector.names}
     out = [
         Matcher(
             f"{where}.{key}",
             value,
-            Selector(**{key: (stands_for[value][0] if key == "names" else value,)}).matches,
+            Selector(**{key: stands_for[value][0] if key == "names" else (value,)}).matches,
             known[key],
             stands_for[value][1] if key == "names" else None,
         )
         for key in _SELECTOR_KEYS
         for value in getattr(selector, key)
     ]
-    selector = replace(selector, names=tuple(stands_for[n][0] for n in selector.names))
+    selector = replace(selector, names=tuple(c for n in selector.names for c in stands_for[n][0]))
     used = [key for key in _SELECTOR_KEYS if getattr(selector, key)]
     each_covers = all(
         any(Selector(**{key: getattr(selector, key)}).matches(r) for r in rows) for key in used
