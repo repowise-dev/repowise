@@ -735,7 +735,7 @@ per flow, first match wins in this order:
 | `callees_truncated` | Callee rows were cut before the walk saw them, so the three "every successor" values below are not available |
 | `cycle` | Every walkable successor was already on this trace: recursion or a mutual call |
 | `confidence_filtered` | Every successor sat below the confidence floor; `termination_detail` carries which origins were declined |
-| `excluded_target` | Every successor was a test/demo/fixture node |
+| `excluded_target` | Every successor was in a file a flow leaves out: a test, test double, example, tooling or build file |
 | `no_callees` | No outgoing call edges recorded. **Deliberately not called a leaf**: a symbol whose calls we failed to resolve looks exactly like this, and asserting the code has no callees is the claim we cannot make |
 
 `classify_termination` is shared by both walks (the in-process one and the

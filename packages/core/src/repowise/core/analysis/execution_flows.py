@@ -244,7 +244,7 @@ def build_call_degree_maps(
 
 
 def is_excluded_node(graph: nx.DiGraph, node_id: str) -> bool:
-    """True if the node's file is a test, docs example, tooling or build file.
+    """True if the node sits in a file a flow leaves out.
 
     The file node's stored ``is_test`` decides for tests. Only symbol nodes
     carry ``file_path``: a file node's id is its path, and an unresolved call
@@ -343,7 +343,7 @@ def call_successors(
 ) -> _Successors:
     """Get outgoing call targets, sorted by out-degree descending.
 
-    Tests, examples and tooling are dropped so traces stay on production code
+    Files a flow leaves out are dropped so traces stay on production code
     even when an execution edge mis-resolves to a test fake (e.g. a fake
     ``fetchall`` in a unit test).
     """

@@ -26,7 +26,8 @@ from repowise.core.code_origin import CodeOrigin, code_origin
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES
 from repowise.core.ingestion.resolution_basis import RETIRED_GUESSES
 from repowise.core.ingestion.symbol_identity import file_of_symbol, module_symbol_id
-from repowise.core.test_paths import is_test_related_path
+from repowise.core.support_paths import is_example_path
+from repowise.core.test_paths import is_test_double_path, is_test_related_path
 
 UNRELIABLE_EXECUTION_ORIGINS = RETIRED_GUESSES | {"global_unique"}
 # Generated and vendored code stays in: a generated client is a real step on the way.
@@ -63,13 +64,19 @@ def is_walkable_execution_edge(
 
 @lru_cache(maxsize=65536)
 def is_excluded_execution_path(path: str, *, is_test: bool | None = None) -> bool:
-    """Whether a flow leaves out *path*: tests, docs examples, tooling and build files.
+    """Whether a flow leaves out *path*: tests, doubles, examples, tooling and build files.
 
     *is_test* is the flag ingestion stored for the file, when the caller has it.
     """
     # Generated or vendored test code has another origin first, and is still a test.
     test = is_test_related_path(path) if is_test is None else is_test
-    return test or code_origin(path, is_test=is_test) in _NOT_IN_FLOWS
+    # ``code_origin`` reads an example folder only at the root, this at any depth.
+    return (
+        test
+        or is_test_double_path(path)
+        or is_example_path(path)
+        or code_origin(path, is_test=is_test) in _NOT_IN_FLOWS
+    )
 
 
 def _append_unique(
