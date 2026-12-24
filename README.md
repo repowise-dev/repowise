@@ -201,7 +201,7 @@ ranked fix-first queue, refactoring plans and dead code.<br />
 <a href="docs/layers/CODE_HEALTH.md">Code health</a> · <a href="docs/layers/REFACTORING.md">Refactoring</a>
 </td>
 <td width="50%" valign="top">
-<img src=".github/assets/readme/system-map.webp" alt="Workspace system map: services across three repositories with their health and the HTTP and data contracts between them" width="100%" />
+<img src=".github/assets/readme/system-map.webp" alt="Workspace system map: the checkout service of a shop selected, with a line from the service that calls it and to the six it calls" width="100%" />
 <h3>Follow it across repos</h3>
 Services and the HTTP, gRPC and event contracts between them, with a guard for
 breaking changes and the consumer files they affect.<br />

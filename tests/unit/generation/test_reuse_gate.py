@@ -28,6 +28,7 @@ from repowise.core.generation.page_generator import PageGenerator
 from repowise.core.generation.page_generator.core import PriorPage
 from repowise.core.generation.page_generator.reuse import group_material, model_reuse_key
 from repowise.core.providers.llm.mock import MockProvider
+from tests.unit._build_units import services_at
 
 
 def _ctx(path: str = "pkg/resolvers/context.py") -> FilePageContext:
@@ -315,7 +316,7 @@ def _system_map(store: str = "core/store.py"):
         {"cli/main.py": "python", "core/engine.py": "python", store: "python"},
         [("cli/main.py", "core/engine.py", "imports"), ("core/engine.py", store, "calls")],
         repo_name="demo",
-        manifests=["cli/pyproject.toml", "core/pyproject.toml"],
+        services=services_at(["cli/pyproject.toml", "core/pyproject.toml"]),
         entry_points=["cli/main.py"],
     )
 

@@ -6,7 +6,8 @@ import re
 
 import pytest
 
-from repowise.core.generation.architecture_map import MAX_NODES, build_system_map
+from repowise.core.build_units.services import RepoServices
+from repowise.core.generation.architecture_map import MAX_NODES, _units, build_system_map
 from repowise.core.generation.architecture_mermaid import (
     HEADING,
     apply_names,
@@ -15,6 +16,7 @@ from repowise.core.generation.architecture_mermaid import (
     split_names,
     system_map_section,
 )
+from tests.unit._build_units import services_at
 
 
 def _monorepo(extra_packages: int = 0):
@@ -53,7 +55,7 @@ def _monorepo(extra_packages: int = 0):
         files,
         edges,
         repo_name="demo",
-        manifests=manifests,
+        services=services_at(manifests),
         package_names={"libs/core": "demo-core"},
         entry_points=["apps/cli/src/tool/main.py", "services/api/src/api/app.py"],
         route_files=["services/api/src/api/routes.py"],
@@ -164,7 +166,7 @@ class TestStructure:
             files,
             edges,
             repo_name="next.js",
-            manifests=manifests,
+            services=services_at(manifests),
             entry_points=["packages/create-app/index.ts"],
         )
         paths = {n.path for n in sm.nodes if n.path}
@@ -181,7 +183,7 @@ class TestStructure:
             for j in range(i + 1, 8)
         ]
         edges += [(f"p0/x{k}.py", "p1/m.py", "imports") for k in range(60)]
-        sm = build_system_map(files, edges, repo_name="demo", manifests=manifests)
+        sm = build_system_map(files, edges, repo_name="demo", services=services_at(manifests))
         assert [(e.source, e.target) for e in sm.edges if e.heavy] == [("n_p0", "n_p1")]
         dependency_edges = [e for e in sm.edges if not e.source.startswith("n_actor_")]
         assert len(dependency_edges) <= 10
@@ -199,7 +201,7 @@ class TestStructure:
             files,
             edges,
             repo_name="pkg",
-            manifests=["pyproject.toml"],
+            services=services_at(["pyproject.toml"]),
             entry_points=["src/pkg/cli.py"],
         )
         paths = {n.path for n in sm.nodes if n.path}
@@ -215,7 +217,7 @@ class TestStructure:
             ("src/demo/app.py", "src/demo/json/x.py", "imports"),
             ("src/demo/web/x.py", "src/demo/app.py", "imports"),
         ]
-        sm = build_system_map(files, edges, repo_name="demo", manifests=["pyproject.toml"])
+        sm = build_system_map(files, edges, repo_name="demo", services=services_at(["pyproject.toml"]))
         assert not any(n.path.endswith(".py") for n in sm.nodes)
         assert {n.name for n in sm.nodes if n.path == "src/demo"} == {"Main package"}
 
@@ -224,10 +226,10 @@ class TestStructure:
         files = {f"{d}/f{i}.go": "go" for d in ("cmd", "core", "store") for i in range(3)}
         files["tools/js/a.js"] = "javascript"
         edges = [("cmd/f0.go", "core/f0.go", "imports"), ("core/f0.go", "store/f0.go", "imports")]
-        sm = build_system_map(files, edges, repo_name="demo", manifests=["tools/js/package.json"])
+        sm = build_system_map(files, edges, repo_name="demo", services=services_at(["tools/js/package.json"]))
         assert {"cmd", "core", "store"} <= {n.path for n in sm.nodes}
 
-    def test_a_setup_module_in_a_package_is_not_a_box_but_a_subproject_setup_py_is(self):
+    def test_a_subproject_with_only_a_setup_py_is_a_box(self):
         files = dict.fromkeys(
             [
                 "libs/foo/setup.py",
@@ -242,11 +244,9 @@ class TestStructure:
             ],
             "python",
         )
-        # The overview passes every parsed manifest, the route module included.
         # Five roots, so no box is opened up a level.
         manifests = [
             "libs/foo/setup.py",
-            "server/routers/setup.py",
             "server/pyproject.toml",
             "apps/a/pyproject.toml",
             "apps/b/pyproject.toml",
@@ -256,7 +256,7 @@ class TestStructure:
             (src, "libs/foo/foo/core.py", "imports")
             for src in ("server/routers/repos.py", "apps/a/main.py", "apps/b/main.py")
         ]
-        sm = build_system_map(files, edges, repo_name="demo", manifests=manifests)
+        sm = build_system_map(files, edges, repo_name="demo", services=services_at(manifests))
         paths = {n.path for n in sm.nodes if n.path}
         assert {"libs/foo", "server"} <= paths
         assert "server/routers" not in paths
@@ -293,7 +293,7 @@ class TestStructure:
             files,
             edges,
             repo_name="app",
-            manifests=["app/package.json"],
+            services=services_at(["app/package.json"]),
             barrels={"app/routes/users.js", "app/routes/posts.js", "app/server.js"},
             route_files={"app/routes/users.js", "app/routes/posts.js"},
         )
@@ -309,11 +309,11 @@ class TestStructure:
         edges += [(f"{d}/main.py", "lib/m0.py", "imports") for d in "abcd"]
         manifests = [f"{d}/pyproject.toml" for d in ("lib", "cli", "a", "b", "c", "d")]
         sm = build_system_map(
-            files, edges, repo_name="demo", manifests=manifests, route_files={"lib/m7.py"}
+            files, edges, repo_name="demo", services=services_at(manifests), route_files={"lib/m7.py"}
         )
         assert _tier_of(sm)["lib"] == "engine"
         routes_only = build_system_map(
-            files, edges, repo_name="demo", manifests=manifests,
+            files, edges, repo_name="demo", services=services_at(manifests),
             route_files={f"lib/m{i}.py" for i in range(10)},
         )
         assert _tier_of(routes_only)["lib"] == "service"
@@ -325,7 +325,7 @@ class TestStructure:
         files.update({f"p0/x{k}.py": "python" for k in range(5)})
         edges.append(("p9/m.py", "external:db", "imports"))
         sm = build_system_map(
-            files, edges, repo_name="demo", manifests=manifests, stores={"external:db": "db"}
+            files, edges, repo_name="demo", services=services_at(manifests), stores={"external:db": "db"}
         )
         assert "n_store" not in {n.id for n in sm.nodes}
         assert len(sm.nodes) == MAX_NODES
@@ -350,7 +350,9 @@ class TestStructure:
             files,
             edges,
             repo_name="demo",
-            manifests=[f"{d}/package.json" for d in ("web", "desk", "ui", "kit", "cli", "core")],
+            services=services_at(
+                f"{d}/package.json" for d in ("web", "desk", "ui", "kit", "cli", "core")
+            ),
             stores={"external:db": "db"},
         )
         shared = [n for n in sm.nodes if n.tier == "shared"]
@@ -382,7 +384,7 @@ class TestStructure:
             files,
             edges,
             repo_name="demo",
-            manifests=[f"{d}/package.json" for d in ("web", "cli", "core", *libs)],
+            services=services_at([f"{d}/package.json" for d in ("web", "cli", "core", *libs)]),
             stores={"external:db": "db"},
         )
         # The one app reaching them all takes every library in.
@@ -409,8 +411,10 @@ class TestStructure:
             files,
             edges,
             repo_name="demo",
-            manifests=["web/package.json", "tool/package.json", "ui/package.json"]
-            + [f"{d}/pyproject.toml" for d in ("api", "core", "cli")],
+            services=services_at(
+                ["web/package.json", "tool/package.json", "ui/package.json"]
+                + [f"{d}/pyproject.toml" for d in ("api", "core", "cli")]
+            ),
             route_files={"api/routes.py"},
             http_links=[(f"web/{web[-1]}", "api/routes.py")],
         )
@@ -455,7 +459,7 @@ class TestStructure:
             files,
             edges,
             repo_name="pkg",
-            manifests=["pyproject.toml"],
+            services=services_at(["pyproject.toml"]),
             entry_points=["src/pkg/__main__.py", "src/pkg/app/m.py"],
             barrels={"src/pkg/__init__.py", "src/pkg/__main__.py"},
         )
@@ -594,3 +598,23 @@ class TestEmbed:
     def test_no_map_removes_a_stale_one(self):
         page = embed_system_map("## A\n\nx\n\n## B\n", system_map_section(_monorepo(), "demo"))
         assert HEADING not in embed_system_map(page, None)
+
+
+def test_two_packages_in_one_folder_are_opened_by_directory() -> None:
+    """The second is named by its manifest, which is not a directory to cut paths by."""
+    files = {
+        "client/app.ts": "typescript",
+        "shared/a.ts": "typescript",
+        "server/api.py": "python",
+        "shared/b.py": "python",
+        "manage.py": "python",
+    }
+    manifests = {"": "package.json", "pyproject.toml": "pyproject.toml"}
+    units, opened = _units(files, RepoServices(("pyproject.toml",), {}, manifests), {}, set())
+    assert opened
+    assert units == {
+        "client": ["client/app.ts"],
+        "pyproject.toml": ["manage.py"],
+        "server": ["server/api.py"],
+        "shared": ["shared/a.ts", "shared/b.py"],
+    }

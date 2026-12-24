@@ -68,6 +68,18 @@ async def test_every_lens_for_the_named_files_one_read_each(
     )
 
 
+async def test_a_dead_code_label_follows_the_kinds_it_measured(client, session, tmp_path) -> None:
+    rid = await _seeded(client, session, tmp_path)
+    for path, kind in (("src/A.cs", "unused_export"), ("src/B.cs", "unused_method")):
+        session.add(DeadCodeFinding(repository_id=rid, kind=kind, file_path=path,
+                                    symbol_name="Lost", start_line=4, confidence=0.8))
+    await session.commit()
+    resp = await client.post(_url(rid), json={"file_paths": ["src/A.cs", "src/B.cs"]})
+    export, method = (f["lenses"]["dead_code"] for f in resp.json()["files"])
+    assert export["preview"].startswith("preview, measured")
+    assert "preview" not in method
+
+
 @pytest.mark.parametrize(
     "paths",
     [[], ["a.py", "a.py"], ["/abs/a.py"], ["C:/a.py"], ["../a.py"], [""], [f"f{i}.py" for i in range(201)]],
