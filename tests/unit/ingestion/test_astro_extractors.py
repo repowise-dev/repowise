@@ -284,10 +284,15 @@ def test_the_start_tag_guard_still_fails_a_quadratic_scan() -> None:
     # A scan whose cost grows with the square of the page (about 256x over 16x)
     # must not pass. A sum stands in for the scan.
     def quadratic(src: bytes) -> None:
-        sum(range(len(src) ** 2 // 100))
+        sum(range(len(src) ** 2 // 25))
 
     with pytest.raises(AssertionError, match="16x input took"):
         assert_linear_growth(quadratic, b"x" * 1_000, b"x" * 16_000, factor=16)
+
+
+def test_a_run_without_cpu_on_this_thread_fails_instead_of_hanging() -> None:
+    with pytest.raises(AssertionError, match="on this thread"):
+        assert_linear_growth(lambda _: None, 1, 4)
 
 
 @pytest.mark.parametrize(

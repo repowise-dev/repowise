@@ -34,6 +34,8 @@ T = TypeVar("T")
 #: CPU seconds each side spends per round at least.
 _MIN_CPU_SECONDS = 0.1
 _ROUNDS = 5
+#: Most calls to spend that: a run needing more does next to nothing on this thread.
+_MAX_REPEATS = 4096
 
 
 def _cpu_seconds(run: Callable[[], object], times: int) -> float:
@@ -78,6 +80,10 @@ def assert_linear_growth(
         for side, call in enumerate(sides):
             while _cpu_seconds(call, repeats[side]) < _MIN_CPU_SECONDS:
                 repeats[side] *= 2
+                assert repeats[side] <= _MAX_REPEATS, (
+                    f"{_MAX_REPEATS} runs used under {_MIN_CPU_SECONDS} s of CPU on this thread: "
+                    "time a larger input, or work that stays on the calling thread"
+                )
         for _ in range(_ROUNDS):
             for side, call in enumerate(sides):
                 spent[side] += _cpu_seconds(call, repeats[side])
