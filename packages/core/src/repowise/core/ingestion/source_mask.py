@@ -11,7 +11,7 @@ import re
 
 __all__ = ["can_mask", "drop_jvm_comments", "mask_source"]
 
-_JS_LIKE = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs"})
+_JS_LIKE = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
 
 # A ``/`` opens a regex literal (rather than dividing) when the previous
 # significant character cannot end an expression. The standard heuristic, and
