@@ -161,7 +161,9 @@ class Project:
         if call not in self._callees:
             ends = self.stored.callees.get(self._ids.get(fn, ""), ())
             found = [self._function(target) for target, lines in ends if _on(call, lines)]
-            self._callees[call] = [g for g in found if g is not None and g.name == call.name]
+            reached = [g for g in found if g is not None and g.name == call.name]
+            # A name has no line in the index: of two `load` handed over, which is meant is not known.
+            self._callees[call] = reached if not call.handed or len(reached) == 1 else []
         return self._callees[call]
 
     def callers(self, fn: Function) -> Iterator[tuple[Function, Call]]:
@@ -174,7 +176,9 @@ class Project:
         for source, lines in [end for t in targets for end in self.stored.callers.get(t, ())]:
             caller = self._function(source)
             for call in caller.calls if caller is not None and caller is not fn else ():
-                if call.name in names and call not in seen and _on(call, lines):
+                if call.name not in names or call in seen or not _on(call, lines):
+                    continue
+                if not call.handed or fn in self.callees(caller, call):
                     seen.add(call)
                     yield caller, call
 

@@ -44,11 +44,10 @@ _RUNNERS = {
     "run_in_threadpool": 0,
     "run_sync": 0,
     "submit": 0,
-    "partial": 0,
     "run_in_executor": 1,
 }
 # Those of them that do not give back what it returns.
-_RUN_LATER = frozenset({"submit", "partial", "run_in_executor"})
+_RUN_LATER = frozenset({"submit", "run_in_executor"})
 # What a method's own object is renamed to, see `_mark`. A digit starts no Python name.
 _THIS = "0"
 # Entries of a written table above which it is data, not a choice of paths.
@@ -136,10 +135,8 @@ def _lower(node: ast.AST) -> Expr:
             default = [*args[:1], *(k.value for k in keywords if k.arg == "default")]
             return _expr(default[0]) if default else _unread("field")
         case ast.Call(func=func, args=args, keywords=keywords):
-            handed = _handed_over(node)
-            if handed is not None and _callee_name(node) not in _RUN_LATER:
-                return handed
-            return _call(_expr(func), args, keywords, node)
+            made = None if _callee_name(node) in _RUN_LATER else _handed_over(node)
+            return replace(_call(_expr(func), args, keywords, node), makes=made)
     return _unread(type(node).__name__.lower())
 
 
@@ -304,9 +301,8 @@ def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function) -> Non
             fn.returns.append(Assigned(node.lineno, _expr(value)))
         case ast.Call():
             if isinstance(call := _expr(node), Call):  # not `super()`
-                fn.calls.append(call)
-            if _callee_name(node) in _RUN_LATER and (handed := _handed_over(node)) is not None:
-                fn.calls.append(handed)
+                handed = call.makes or _handed_over(node)
+                fn.calls += [call, handed] if handed is not None else [call]
         case ast.Lambda(args=args):
             _mark(node, {a.arg: f"0{a.arg}" for a in ast.walk(args) if isinstance(a, ast.arg)})
         case _ if isinstance(node, _COMPREHENSIONS):

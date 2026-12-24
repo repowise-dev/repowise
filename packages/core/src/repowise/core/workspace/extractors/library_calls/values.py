@@ -13,6 +13,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from itertools import islice, product
 
+from ..http.client_calls import VERBS
 from ..http.python_libraries import PYTHON_HTTP_LIBRARIES, PYTHON_VERB_MODULES
 from .choices import go_together
 from .expressions import (
@@ -106,8 +107,9 @@ class Container:
 
 @dataclass(frozen=True)
 class Sender:
-    """A library function picked by its verb: ``getattr(requests, method)``."""
+    """A library function by its verb: ``getattr(requests, method)``. A parameter has no library."""
 
+    library: str
     verb: Template
 
 
@@ -163,6 +165,18 @@ def in_any_case(expr: Expr) -> Expr:
     return expr
 
 
+def _may_have_a_path(address: Template) -> bool:
+    """Whether *address* has more than a host. One unknown part alone is passed on, not written."""
+    if UNSETTLED in address:
+        return True
+    pieces = written_out(address)
+    if len(pieces) == 1 and not isinstance(pieces[0], str):
+        return False
+    text = "".join(p if isinstance(p, str) else "{}" for p in pieces)
+    rest = (text.partition("://")[2] or text).rstrip("/")
+    return "/" in rest or "{}{}" in rest
+
+
 def _whole(template: Template) -> str | None:
     """The text *template* is when all of it is written."""
     written = [p for p in template if isinstance(p, str)]
@@ -184,7 +198,9 @@ class Values:
         # Attribute values being read: `self.url += "/x"` reads the ones before it.
         self._open: set[int] = set()
         self._overridden: dict[tuple[Class, str], bool] = {}
+        # A parameter -> whether a caller gives it a record with an address that has a path.
         self._handed: dict[tuple[Function, str], bool] = {}
+        self._walking = False  # whether that is being found out
         # A file that a class of another one extends -> each of its classes -> what extends it.
         self._extended: dict[str, dict[Class, list[Class]]] = {}
 
@@ -197,17 +213,19 @@ class Values:
     def texts(self, expr: Expr, frame: Frame) -> list[Template]:
         return list(dict.fromkeys(text_of(v) for v in self.read(expr, frame)))
 
-    def senders(self, expr: Expr, frame: Frame) -> list[Template]:
-        """The verbs of the library functions *expr* can be, and a parameter that may hold one."""
-        out: list[Template] = []
+    def senders(self, expr: Expr, frame: Frame) -> list[Sender]:
+        """The library functions that send a request *expr* can be, and a parameter that may be one."""
+        out: list[Sender] = []
         for value in self.read(expr, frame):
             match value:
-                case Sender(verb=verb):
-                    out.append(verb)
-                case Library(dotted=dotted) if dotted.rpartition(".")[0] in PYTHON_VERB_MODULES:
-                    out.append((dotted.rpartition(".")[2],))
+                case Sender(verb=verb) if (_whole(verb) or "get").lower() in VERBS:
+                    out.append(value)
+                case Library(dotted=dotted):
+                    library, _, name = dotted.rpartition(".")
+                    if library in PYTHON_VERB_MODULES and name in VERBS:
+                        out.append(Sender(library, (name,)))
                 case (Param() as piece,):
-                    out.append((replace(piece, called=True),))
+                    out.append(Sender("", (replace(piece, called=True),)))
         return out
 
     def _of(self, expr: Expr, frame: Frame, depth: int) -> list[Value]:
@@ -220,6 +238,7 @@ class Values:
         unknown = [v for v in found if isinstance(v, tuple) and len(v) == 1 and type(v[0]) is Hole]
         for value in unknown[1:]:
             del found[value]
+        self._gave_up |= len(found) > _MAX_VALUES
         if len(found) > _MAX_VALUES or (UNSETTLED,) in unknown:
             return [(UNSETTLED,)]
         return list(found) or [(Hole("value"),)]
@@ -426,59 +445,62 @@ class Values:
         ]
 
     def _is_built_address(self, records: list[Value], key: str) -> bool:
-        """Whether *key* is an address that code of this repo writes into one of *records*.
+        """Whether *key* is an address with a path that code of this repo writes into *records*.
 
-        It may have a path of its own, which would be lost: ``f"{repo['url']}/forks"``. A key
-        like ``base_url`` says that it has none.
+        The path would be lost: ``f"{repo['url']}/forks"``. A key like ``base_url`` says that
+        it has none.
         """
-        if key != "url":
+        if key != "url" or self._walking:
             return False
-        if any(self._writes(record, key) for record in records):
-            return True
-        if any(self._is_handed_an_address(p, key) for p in self._params(records)):
-            return True
-        # Such as a method that a subclass has its own of. A value only too long to read says nothing.
-        return (UNSETTLED,) in records and not self._gave_up
+        self._walking, before = True, (self._steps, self._gave_up)
+        try:
+            return self._writes_a_path(records, key) or any(
+                self._is_handed_a_path(p, key) for p in self._params(records)
+            )
+        finally:
+            self._walking = False
+            self._steps, self._gave_up = before
 
     def _params(self, values: list[Value]) -> list[Param]:
         return [v[0] for v in values if self._is_param(v) and not v[0].own]
 
-    def _writes(self, record: Value, key: str) -> bool:
-        """Whether *record* is a table with more than one unknown value, passed on, for *key*."""
-        if not isinstance(record, Container):
-            return False
-        entries = self._entries(record, [key], 0)
-        texts = [t for x in entries for t in self._templates(x, record.frame, 0)]
-        return any(t == (UNSETTLED,) or not is_unknown(t) for t in texts)
+    def _writes_a_path(self, records: list[Value], key: str) -> bool:
+        # Such as a method that a subclass has its own of. A value only too long to read says nothing.
+        if (UNSETTLED,) in records and not self._gave_up:
+            return True
+        return any(
+            _may_have_a_path(text)
+            for record in records
+            if isinstance(record, Container)
+            for x in self._entries(record, [key], 0)
+            for text in self._templates(x, record.frame, 0)
+        )
 
-    def _is_handed_an_address(self, param: Param, key: str) -> bool:
-        """:meth:`_is_built_address` of what the callers give *param*, however far up."""
-        asked = (param.fn, param.name)
-        if asked not in self._handed:
-            before = self._steps, self._gave_up
-            self._handed[asked] = self._reaches_an_address(param, key)
-            self._steps, self._gave_up = before
-        return self._handed[asked]
-
-    def _reaches_an_address(self, param: Param, key: str) -> bool:
-        waiting, seen = [param], {(param.fn, param.name)}
-        for p in waiting:  # grows by the parameters its callers pass on
-            for fn in self._declared(p.fn):
-                for caller, call in self._project.callers(fn):
-                    given = fn.bind(call).get(p.name)
-                    if given is None:
-                        continue
-                    self._steps, self._gave_up = 0, False
-                    records = self._of(given, Frame(caller, call.lines[0]), 0)
-                    if (UNSETTLED,) in records and not self._gave_up:
-                        return True
-                    if any(self._writes(record, key) for record in records):
-                        return True
-                    for q in self._params(records):
-                        if (q.fn, q.name) not in seen:
-                            seen.add((q.fn, q.name))
-                            waiting.append(q)
+    def _is_handed_a_path(self, param: Param, key: str) -> bool:
+        """Whether the callers of *param*'s function, however far up, write one into *param*."""
+        waiting, seen = [param], set[tuple[Function, str]]()
+        for p in waiting:  # grows by the parameters that the callers pass on
+            at = p.fn, p.name
+            if at in seen:
+                continue
+            seen.add(at)
+            known = self._handed.get(at)
+            for records in self._given_by_callers(p) if known is None else ():
+                known = known or self._writes_a_path(records, key)
+                waiting += self._params(records)
+            if known:
+                self._handed[param.fn, param.name] = True
+                return True
+        self._handed |= dict.fromkeys(seen, False)
         return False
+
+    def _given_by_callers(self, param: Param) -> Iterator[list[Value]]:
+        for fn in self._declared(param.fn):
+            for caller, call in self._project.callers(fn):
+                given = fn.bind(call).get(param.name)
+                if given is not None:
+                    self._steps, self._gave_up = 0, False
+                    yield self._of(given, Frame(caller, call.lines[0]), 0)
 
     def _declared(self, fn: Function) -> list[Function]:
         """*fn*, and the methods of the classes above that it stands in for."""
@@ -696,6 +718,8 @@ class Values:
     # -- Calls -------------------------------------------------------------
 
     def _call(self, call: Call, frame: Frame, depth: int) -> Iterable[Value]:
+        if call.makes is not None and not self._project.callees(frame.fn, call):
+            return self._call(call.makes, frame, depth)
         receiver = call.callee.of if isinstance(call.callee, Member) else None
         if receiver is not None and call.name in FORMATS:
             return self._format(call, receiver, frame, depth)
@@ -742,10 +766,10 @@ class Values:
             texts = self._templates(call.args[0], frame, depth)
             return [quoted(t, safe) if safe is not None else (Hole("quoted"),) for t in texts]
         if call.name == "getattr" and len(call.args) > 1:
-            of = self._of(call.args[0], frame, depth)
-            if any(isinstance(v, Library) and v.dotted in PYTHON_VERB_MODULES for v in of):
-                name = in_any_case(call.args[1])
-                return [Sender(t) for t in self._templates(name, frame, depth)]
+            of = [v.dotted for v in self._of(call.args[0], frame, depth) if isinstance(v, Library)]
+            if library := next((x for x in of if x in PYTHON_VERB_MODULES), None):
+                verbs = self._templates(in_any_case(call.args[1]), frame, depth)
+                return [Sender(library, verb) for verb in verbs]
         if call.name == "urljoin" and len(call.args) == 2:
             bases, paths = (self._templates(a, frame, depth) for a in call.args)
             pairs = self.together([(a, frame) for a in call.args], [bases, paths])

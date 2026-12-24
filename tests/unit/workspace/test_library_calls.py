@@ -813,8 +813,11 @@ def _retry(send, url, **kwargs):
         return send(url, **kwargs)
 
 
-def handed():
+def handed(big):
     _retry(requests.post, API + "/jobs")  # -> POST /v2/jobs
+    _retry(requests.Session, API + "/session")  # -> ?
+    send = requests.put if big else requests.patch
+    send(API + "/sized")  # -> * /v2/sized
     _retry(getattr(requests, "delete"), API + "/jobs/1")  # -> DELETE /v2/jobs/1
     _retry(print, API + "/printed")  # -> ?
 
@@ -847,8 +850,9 @@ def of_a_record(row):
     requests.get(row["base_url"] + "/rows")  # -> GET /rows
 
 
-def of_records():
+def of_records(port):
     of_a_record({"url": load(), "base_url": load()})
+    of_a_record({"url": f"http://localhost:{port}/", "base_url": load()})
 
 
 def visit(row, left):
@@ -865,6 +869,15 @@ def begin():
     visit({"url": "https://v.example.com/api/v3"}, 3)
 
 
+def to_and_fro(row):
+    requests.get(f"{row['url']}/fro")  # -> GET /fro
+    back_again(row["url"])
+
+
+def back_again(row):
+    to_and_fro(row["url"])
+
+
 class Api:
     def request(self, method, path):
         send = getattr(requests, method.lower())
@@ -872,6 +885,38 @@ class Api:
 
     def run(self):
         self.request("PUT", "/runs")  # -> PUT /v2/runs
+
+
+class Queue:
+    def run_sync(self, path, body=None):
+        return requests.post(API + path, json=body)
+
+    def fetch(self, path):
+        return requests.get(API + path)
+
+    def fill(self, pool):
+        path = "/own"
+        self.run_sync(path, {})  # -> POST /v2/own
+        pool.submit(self.fetch, "/fetched")  # -> GET /v2/fetched
+
+
+class Other:
+    def fetch(self, path):
+        return requests.delete(API + path)  # -> ?
+
+
+def two_of_a_name(pool, queue: Queue, other: Other):
+    pool.submit(queue.fetch, "/one")  # -> ?
+    pool.submit(other.fetch, "/two")  # -> ?
+
+
+def of_a_written_verb(kind):
+    verb = {"a": "POST", "b": "DELETE"}[kind]
+    requests.request(verb, API + "/verb")  # -> * /v2/verb
+
+
+def with_a_verb():
+    of_a_written_verb("a")
 
 
 def by_table(kind):
