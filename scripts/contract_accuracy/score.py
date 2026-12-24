@@ -7,6 +7,7 @@ shown (``connections.txt``, in the setups of ``workspaces.toml``).
     python scripts/contract_accuracy/score.py                    # every repository
     python scripts/contract_accuracy/score.py flagsmith sockshop # some of them
     python scripts/contract_accuracy/score.py --dump out/after   # and write every row
+    python scripts/contract_accuracy/score.py --index sockshop   # read from a real index
 
 Exits 1 when a label or a connection reads worse than in ``baseline.json`` or
 ``connections_baseline.json``. The ``repowise`` on ``PYTHONPATH`` is the one graded,
@@ -22,6 +23,8 @@ import asyncio
 import copy
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tomllib
 from collections import Counter, defaultdict
@@ -54,22 +57,37 @@ from grading import (  # noqa: E402
 from run import fetch_repo  # noqa: E402
 
 DEFAULT_WORK_DIR = Path.home() / ".cache" / "repowise-contract-accuracy"
+#: The two ways to read a repository, named in the output.
+NO_INDEX = "no index (symbols only, no stored graph)"
+INDEXED = "real index, compared with baselines read without one"
 
 
-def read_contracts(name: str, repo: Path) -> list[Any]:
-    """The contracts of the checkout at *repo*, with its symbols parsed and no index."""
-    import structlog
+def build_index(name: str, repo: Path) -> None:
+    """Index the checkout at *repo* with the graded ``repowise``, as ``init`` does."""
+    shutil.rmtree(repo / ".repowise", ignore_errors=True)
+    command = [sys.executable, "-m", "repowise.cli.main", "init", str(repo), "--index-only", "-y"]
+    # A checkout can hold others, each indexed by its own call.
+    command += ["--no-workspace", "--no-editor-setup"]
+    env = {**os.environ, "REPOWISE_SKIP_EDITOR_SETUP": "1"}  # also skips repairs of editor hooks
+    done = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", env=env)
+    # 2: finished, with warnings.
+    if done.returncode not in (0, 2) or not (repo / ".repowise" / "wiki.db").is_file():
+        raise SystemExit(f"{name}: init failed\n{(done.stdout + done.stderr)[-2000:]}")
 
-    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
+
+async def _stored_index(name: str, repo: Path) -> tuple[Any, Any]:
+    """The index and the services that ``init`` stored for *repo*."""
+    from repowise.core.workspace.repo_index import load_services_by_repo, open_repo_index
+
+    services = await load_services_by_repo({name: repo})
+    return await open_repo_index(name, repo), services[name]
+
+
+def _parsed_index(name: str, repo: Path) -> tuple[Any, Any]:
+    """An index of *repo* with its symbols and no stored graph, and its services."""
     from repowise.core.ingestion import ASTParser, FileTraverser
-    from repowise.core.workspace import contracts
-    from repowise.core.workspace.code_api import CodeSurface
-    from repowise.core.workspace.config import ContractConfig
-    from repowise.core.workspace.extractors import build_message_type_index
-    from repowise.core.workspace.extractors.base import make_exclude_predicate
-    from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex, WorkspaceIndex
+    from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
-    repo = repo.resolve()
     parser = ASTParser()
     files = list(FileTraverser(repo).traverse())
     symbols = {
@@ -89,20 +107,49 @@ def read_contracts(name: str, repo: Path) -> list[Any]:
         for s in parser.parse_file(info, Path(info.abs_path).read_bytes()).symbols
     }
     index = RepoIndex.from_symbols(name, symbols.values(), repo_id=name)
+    return index, services_of(repo, {info.path for info in files})
+
+
+def read_contracts(name: str, repo: Path, indexed: bool = False) -> tuple[list[Any], Any]:
+    """The contracts and the services of the checkout at *repo*: from a real index when
+    *indexed*, else with its symbols parsed and no stored graph."""
+    import structlog
+
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(50))
+    repo = repo.resolve()
+    if indexed:
+        build_index(name, repo)
+    return asyncio.run(_read_contracts(name, repo, indexed))
+
+
+async def _read_contracts(name: str, repo: Path, indexed: bool) -> tuple[list[Any], Any]:
+    from repowise.core.workspace import contracts
+    from repowise.core.workspace.code_api import CodeSurface
+    from repowise.core.workspace.config import ContractConfig
+    from repowise.core.workspace.extractors import build_message_type_index
+    from repowise.core.workspace.extractors.base import make_exclude_predicate
+    from repowise.core.workspace.repo_index import WorkspaceIndex
+
+    index, services = await _stored_index(name, repo) if indexed else _parsed_index(name, repo)
+    opened = WorkspaceIndex({name: index})
     config = ContractConfig()
     exclude = make_exclude_predicate(tuple(config.exclude_globs))
-    extraction = contracts._RepoExtraction(
-        contract_config=config,
-        exclude=exclude,
-        code_surface=CodeSurface(),
-        message_types=build_message_type_index(
-            {name: repo}, exclude, config.contract_project_pattern
-        ),
-        services_by_repo={name: services_of(repo, {info.path for info in files})},
-        workspace_index=WorkspaceIndex({name: index}),
-    )
-    found, _stats = asyncio.run(contracts._extract_one_repo(extraction, name, repo))
-    return found
+    try:
+        extraction = contracts._RepoExtraction(
+            contract_config=config,
+            exclude=exclude,
+            code_surface=CodeSurface(),
+            message_types=build_message_type_index(
+                {name: repo}, exclude, config.contract_project_pattern
+            ),
+            services_by_repo={name: services},
+            workspace_index=opened,
+        )
+        found, _stats = await contracts._extract_one_repo(extraction, name, repo)
+    finally:
+        if indexed:
+            await opened.close()
+    return found, services
 
 
 def services_of(repo: Path, paths: set[str]) -> Any:
@@ -117,21 +164,28 @@ def services_of(repo: Path, paths: set[str]) -> Any:
     return services_of_index(collect_build_units(ctx), paths)
 
 
-def link_together(found: dict[str, list[Any]], repos: dict[str, Path], root: Path) -> Any:
+def link_together(
+    found: dict[str, list[Any]], repos: dict[str, Path], root: Path, services: dict[str, Any]
+) -> Any:
     """The match state of the repositories in *found* as one workspace at *root*."""
     from repowise.core.workspace.contracts import link_contracts
     from repowise.core.workspace.service_names import build_service_name_map
 
-    names = build_service_name_map({n: repos[n].resolve() for n in found}, root.resolve())
-    return link_contracts([c for rows in found.values() for c in rows], {}, names)
+    paths = {n: repos[n].resolve() for n in found}
+    services = {n: services[n] for n in found}
+    names = build_service_name_map(paths, root.resolve(), services)
+    return link_contracts([c for rows in found.values() for c in rows], {}, names, services)
 
 
-def draw_links(found: dict[str, list[Any]], repos: dict[str, Path], root: Path) -> list[Any]:
+def draw_links(
+    found: dict[str, list[Any]], repos: dict[str, Path], root: Path, services: dict[str, Any]
+) -> list[Any]:
     """The links inside each system: the repositories that share the part before ``/``."""
     systems: dict[str, dict[str, list[Any]]] = defaultdict(dict)
     for name, rows in found.items():
         systems[name.partition("/")[0]][name] = rows
-    return [link for rows in systems.values() for link in link_together(rows, repos, root).links]
+    states = [link_together(rows, repos, root, services) for rows in systems.values()]
+    return [link for state in states for link in state.links]
 
 
 def write_dump(folder: Path, found: dict[str, list[Any]], links: list[Any]) -> None:
@@ -282,7 +336,7 @@ def report_setups(
     return rows
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     ap.add_argument("names", nargs="*", help="repositories, systems or workspaces (default: all)")
     ap.add_argument("--labels", type=Path, default=HERE / "labels.txt")
@@ -295,7 +349,13 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--work-dir", type=Path, default=DEFAULT_WORK_DIR, help="holds the checkouts")
     ap.add_argument("--dump", type=Path, metavar="DIR", help="write every contract and link here")
     ap.add_argument("--jobs", type=int, default=2)
-    return ap.parse_args()
+    ap.add_argument(
+        "--index", action="store_true", help="index each repository first, as init does"
+    )
+    args = ap.parse_args(argv)
+    if args.index and args.update_baseline:
+        ap.error("--update-baseline: the baselines hold the reading without an index")
+    return args
 
 
 def connection_verdicts(results: dict[str, Result]) -> dict[str, str]:
@@ -350,32 +410,39 @@ def main() -> int:
         if "inside" in spec
     }
     with ProcessPoolExecutor(args.jobs, max_tasks_per_child=1) as pool:
-        running = {n: pool.submit(read_contracts, n, repos[n]) for n in names}
+        running = {n: pool.submit(read_contracts, n, repos[n], args.index) for n in names}
         inside = {
-            name: {repo: pool.submit(read_contracts, repo, path) for repo, path in paths.items()}
+            name: {
+                repo: pool.submit(read_contracts, repo, path, args.index)
+                for repo, path in paths.items()
+            }
             for name, paths in nested.items()
         }
-        found = {name: future.result() for name, future in running.items()}
-        found_inside = {
+        read = {name: future.result() for name, future in running.items()}
+        read_inside = {
             name: {repo: future.result() for repo, future in reads.items()}
             for name, reads in inside.items()
         }
+    found, homes = ({n: r[i] for n, r in read.items()} for i in (0, 1))
     results, workspace_links = {}, {}
     for name, spec in workspaces.items():
+        reads = read_inside.get(name) or {r: read[r] for r in spec["repos"]}
         # Linking writes on the contracts it reads, so each workspace gets its own.
-        rows = copy.deepcopy(found_inside.get(name) or {r: found[r] for r in spec["repos"]})
+        rows = {r: copy.deepcopy(contracts) for r, (contracts, _) in reads.items()}
         where = args.work_dir / "nested" / name if name in nested else root
-        state = link_together(rows, nested.get(name, repos), where)
+        folders = {r: at for r, (_, at) in reads.items()}
+        state = link_together(rows, nested.get(name, repos), where, folders)
         workspace_links[name] = [*state.links, *state.service_links]
         contracts = [c for of_repo in rows.values() for c in of_repo]
         results[name] = grade_connections(
             services, connections, contracts, workspace_links[name], spec["repos"]
         )
-    links = draw_links(found, repos, root)
+    links = draw_links(found, repos, root, homes)
     after, shown = verdicts_of(labels, found), connection_verdicts(results)
 
     if args.dump:
         write_dump(args.dump, found, links)
+    print(f"Mode: {INDEXED if args.index else NO_INDEX}\n")
     report(labels, before, after, found, links)
     if results:
         report_connections(results, workspaces)

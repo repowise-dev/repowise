@@ -46,6 +46,8 @@ class RouteMatch:
     #: it names a wrapper. The graph consumer still wants the edge to it; the
     #: contract consumer must not bind a route to its middleware.
     handler_call: bool = False
+    #: Where *handler* starts, for a reader of what that call wraps.
+    handler_offset: int | None = None
 
 
 @dataclass(frozen=True)
@@ -519,6 +521,7 @@ def go_route_matches(pattern: re.Pattern[str], content: str) -> Iterator[RouteMa
                 offset=m.start(),
                 paren_offset=m.start("paren"),
                 handler_call=m.group("after") == "(",
+                handler_offset=m.start("handler") if m.group("handler") else None,
             )
 
 

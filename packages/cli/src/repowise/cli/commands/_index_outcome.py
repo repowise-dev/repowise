@@ -184,11 +184,12 @@ def refresh_repo_contracts(repo_path: Any) -> None:
         service_links=result.service_links,
         seconds=round(time.monotonic() - start, 3),
     )
-    if not result.contracts and not (result.previous and result.previous.contracts):
+    found = result.contracts or result.links or result.service_links
+    if not found and not (result.previous and result.previous.contracts):
         return
-    # Route links inside the repo (``contract_links``) and host-only links to
-    # another repo (``service_links``) are named apart, so a 0 in one is never
-    # read as the other.
+    # Links inside the repo (calls to its routes, a gateway to its services) and
+    # links to another repo known only by its host are named apart, so a 0 in one
+    # is never read as the other.
     counts = (
         f"Contracts: {result.contracts} found, {result.links} linked in this repo, "
         f"{result.service_links} to other repos"

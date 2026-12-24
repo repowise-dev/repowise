@@ -98,6 +98,7 @@ A consumer that names its target (`http://catalogue:8080/...`, `${CATALOGUE_URL}
 | `env_file` | `.env`, `.env.*`, `*.env` | Keys whose value is an address | The host the value names |
 | `nginx` | `*.conf`, `*.conf.template`, `*.conf.tmpl` holding `proxy_pass` | Prefix `location` blocks with `proxy_pass` | A gateway route (below) |
 | `ocelot` | `ocelot*.json`, `configuration.json` holding `UpstreamPathTemplate` | Ocelot `Routes` (or `ReRoutes`) | A gateway route (below) |
+| `dotnet_launch_settings` | `Properties/launchSettings.json` | The ports of each `applicationUrl`, and `sslPort` | The project's folder, for a gateway's `localhost` target |
 | `yarp` | `appsettings*.json`, `yarp*.json` holding `ReverseProxy` | YARP `Routes` and their cluster's destination host | A gateway route (below) |
 | `yarp_forwarder` | `Program.cs`, `Startup.cs` holding `MapForwarder` | The destination host of `MapForwarder` | A gateway route (below) |
 
@@ -107,7 +108,7 @@ A call through a setting gets the path of the setting's value in front of its ow
 
 Test, example, docs, vendored, generated and build-output files are skipped. Files at the workspace root are read too. A name two files place in different repos is left unmapped rather than guessed. To override or fill a gap, add the host or base token to `service_bases`, which always wins. A call on a member of a required `module.exports = { ... }` module that reads one environment variable (`billingUrl: process.env.BILLING_URL`) has that variable as its base token: `BILLING_URL`, not `billingUrl`.
 
-A gateway source states routes: a path prefix the gateway forwards to a service, and the path it forwards. Each route is a `gateway_route` edge from the gateway's repo to the service. A call that reaches the gateway (its host names the gateway, or a relative call from the gateway's own pages) is linked to the routed service on the forwarded path, or becomes a `host_only` edge when no route there serves it.
+A gateway source states routes: a path prefix the gateway forwards to a service, and the path it forwards. Each route is a `gateway_route` edge from the gateway to the service, also when both are services of one repo. There, a name no file places is the one service whose folder or package has it (`catalog-api` is `Catalog.API`), and a call takes the route only when it reaches the gateway's own service or is made there. A YARP target on `localhost` is the one project of the gateway's repo whose `launchSettings.json` has that port. A value Maven fills in (`name: @project.artifactId@`) stays unread, and the rest of the Spring file is read. A call that reaches the gateway (its host names the gateway, or a relative call from the gateway's own pages) is linked to the routed service on the forwarded path, or becomes a `host_only` edge when no route there serves it.
 
 ## What the deploy files run
 

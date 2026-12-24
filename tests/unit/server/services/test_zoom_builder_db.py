@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 
@@ -13,11 +14,13 @@ from repowise.core.persistence import (
     link_graph_nodes_to_external_systems,
     upsert_repository,
 )
-from repowise.core.persistence.models import KnowledgeGraphProjectMeta
+from repowise.core.persistence.models import KnowledgeGraphProjectMeta, Page
 from repowise.server.services.c4_builder.containers import detect_containers
 from repowise.server.services.zoom_builder import build_zoom_map
 from repowise.server.services.zoom_builder.tree import file_id
 from tests.unit._build_units import store_units_at
+
+_NOW = datetime(2026, 9, 1, tzinfo=UTC)
 
 
 async def _seed(session, checkout):
@@ -93,6 +96,46 @@ async def test_build_zoom_map_serves_containers_externals_and_technologies(async
     assert {r.target_id for r in zoom.external_relations} == {zoom.externals[0].id}
     assert zoom.nodes[file_id("worker/store.py")].container_ids == ("pkg:worker",)
     assert "Python" in zoom.nodes[zoom.root_id].technologies
+
+
+@pytest.mark.asyncio
+async def test_an_entry_file_leads_to_its_walkthrough_while_the_page_is_there(
+    async_session, tmp_path
+):
+    repo = await _seed(async_session, tmp_path)
+
+    async def entry_files():
+        zoom = await build_zoom_map(async_session, repo.id)
+        return {e.path: e.walkthrough_page_id for e in zoom.nodes[zoom.root_id].entry_files}
+
+    cli, jobs = "src/acme/cli/main.py", "worker/tasks/run_jobs.py"
+    # A repository without docs.
+    assert await entry_files() == {cli: None, jobs: None}
+
+    page_id = f"flow_page:{cli}::main"
+    page = Page(
+        id=page_id,
+        repository_id=repo.id,
+        page_type="flow_page",
+        title="How acme works",
+        content="",
+        target_path=f"{cli}::main",
+        source_hash="h",
+        model_name="template",
+        provider_name="template",
+        generation_level=0,
+        confidence=1.0,
+        freshness_status="fresh",
+        created_at=_NOW,
+        updated_at=_NOW,
+    )
+    async_session.add(page)
+    await async_session.commit()
+    assert await entry_files() == {cli: page_id, jobs: None}
+
+    page.freshness_status = "tombstone"
+    await async_session.commit()
+    assert await entry_files() == {cli: None, jobs: None}
 
 
 async def _seed_services(session, checkout, manifests):
