@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import cached_property
+from itertools import chain
 
 from repowise.core.workspace.contracts import (
     Contract,
@@ -12,6 +14,8 @@ from repowise.core.workspace.contracts import (
     same_service,
 )
 from repowise.core.workspace.origins import LinkStrategy, link_confidence, match_type_for
+
+from .schemas import SchemaScripts
 
 #: ``meta`` key on a consumer two or more repos could serve, none of them
 #: placed by its host or base: it links to none of them (see :meth:`MatchState.refuse`).
@@ -64,6 +68,10 @@ class MatchState:
                 if not c.meta.get("external"):
                     consumers.append(c)
         return cls(provider_index, consumers)
+
+    @cached_property
+    def schema_scripts(self) -> SchemaScripts:
+        return SchemaScripts(chain(self.consumers, *self.provider_index.values()))
 
     def unmatched(self, contract_type: str) -> list[Contract]:
         """Consumers of *contract_type* no pass has linked yet."""

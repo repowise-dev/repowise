@@ -48,6 +48,9 @@ class TypeMatcher:
     one_provider_repo: bool = False
     #: Narrows the providers of a consumer's id before any is linked.
     narrow: Callable[[list[Contract], Contract], list[Contract]] | None = None
+    #: The servers of a consumer that the rest of the workspace leaves standing.
+    #: It never drops the last one.
+    settle: Callable[[MatchState, list[Contract], Contract], list[Contract]] | None = None
     #: A consumer this returns True for is served by a provider in its own
     #: service when one declares its id, and links to no other: a relative
     #: ``fetch`` reaches its own origin (a Next.js route handler in front of an API).
@@ -78,6 +81,7 @@ MATCHERS: dict[str, TypeMatcher] = {
     "data": TypeMatcher(
         accepts=data.accepts,
         narrow=data.own_schema_first,
+        settle=data.own_scripts,
         passes=(data.shared_table_pass, data.qualified_table_pass),
     ),
 }
@@ -118,6 +122,8 @@ def _exact_pass(state: MatchState) -> None:
         if rules.deferred is not None and rules.deferred(consumer):
             continue
         servers = _servers(state, consumer, rules)
+        if rules.settle is not None:
+            servers = rules.settle(state, servers, consumer)
         if rules.one_provider_repo and spans_repos(servers):
             state.refuse(consumer)
             continue
