@@ -645,6 +645,7 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     used to sit on a page of its own that described the same repository at the
     same altitude; that page retired and its id redirects here.
     """
+    from ..onboarding.introduction import introduction
     from ..overview_tables import select_capabilities
     from .system_map import build_run_system_map
 
@@ -707,6 +708,8 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
                     # and walkthroughs, the parts. Only a model writes from it,
                     # so a keyless run does not build it.
                     material=material,
+                    # The page without a model quotes the README on what it is.
+                    introduction=introduction(_doc_sources(run)),
                     # Material that failed to build is not an empty repository:
                     # the page renders structurally and stays unwritten.
                     structural_only=unavailable,
