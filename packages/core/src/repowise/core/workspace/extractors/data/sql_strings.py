@@ -32,6 +32,7 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
 from repowise.core.workspace.origins import ContractOrigin
+from repowise.core.workspace.sql_text import opens_statement, reads_as_sql
 
 from ..base import ScanContext, line_at
 from ..langs import CPP, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PYTHON, RUBY
@@ -258,9 +259,9 @@ _SQL_VERB_RE = re.compile(
     re.IGNORECASE,
 )
 
-# English prose can still satisfy the verb shape ("Select the id from users").
-# Real SQL in code is either upper-cased or carries SQL punctuation; prose is
-# neither. One of the two must hold for the literal to count.
+# A literal that opens with a statement verb is judged by :func:`reads_as_sql`.
+# For the other openers (``WITH``, ``CREATE``, ``MERGE``, a preamble) one of these
+# must hold: real SQL in code is upper-cased or carries SQL punctuation, prose is neither.
 _UPPER_VERB_RE = re.compile(r"\b(?:SELECT|INSERT|UPDATE|DELETE|MERGE)\b")
 _SQL_PUNCT_RE = re.compile(r"[*=;()]")
 
@@ -271,7 +272,13 @@ _VERB_TABLE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("select", re.compile(r"\bFROM\s+" + _TABLE_TOKEN, re.IGNORECASE)),
     ("join", re.compile(r"\bJOIN\s+" + _TABLE_TOKEN, re.IGNORECASE)),
     ("insert", re.compile(r"\bINSERT\s+INTO\s+" + _TABLE_TOKEN, re.IGNORECASE)),
-    ("update", re.compile(r"\bUPDATE\s+" + _TABLE_TOKEN, re.IGNORECASE)),
+    # ``ON DUPLICATE KEY UPDATE c = ...`` and ``DO UPDATE SET`` name no table.
+    (
+        "update",
+        re.compile(
+            r"\bKEY(?:\s|\\[nrt])+UPDATE\b|\bUPDATE\s+(?!SET\b)" + _TABLE_TOKEN, re.IGNORECASE
+        ),
+    ),
     ("delete", re.compile(r"\bDELETE\s+FROM\s+" + _TABLE_TOKEN, re.IGNORECASE)),
 )
 _WRITE_VERBS = frozenset({"insert", "update", "delete"})
@@ -737,6 +744,8 @@ def _looks_like_sql(s: str, cpp: bool) -> bool:
     """Whether literal *s* reads as a SQL statement (C/C++ also accepts a printf-built name)."""
     if len(s) < _MIN_LITERAL_LEN or not _opens_with_sql(s) or not _SQL_VERB_RE.search(s):
         return False
+    if opens_statement(s):
+        return reads_as_sql(s) or bool(cpp and _CPP_ATTACHED_PRINTF_RE.search(s))
     return bool(
         _UPPER_VERB_RE.search(s)
         or _SQL_PUNCT_RE.search(s)
@@ -828,7 +837,7 @@ class SqlStringsDialect:
         for verb, pattern in _VERB_TABLE_RES:
             for m in pattern.finditer(literal):
                 name = m.group(1)
-                if _is_cut(literal, m.end(1)):
+                if name is None or _is_cut(literal, m.end(1)):
                     continue
                 schema, table = split_qualified(name)
                 # The target of a write is a table, though a WITH binds its name. Only an
