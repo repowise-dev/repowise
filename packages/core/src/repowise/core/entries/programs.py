@@ -6,7 +6,7 @@ import configparser
 import json
 import posixpath
 import re
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,7 +38,13 @@ def _read_text(path: Path) -> str:
 
 
 def _pyproject(root: Path) -> dict[str, Any]:
-    project = read_toml(root / "pyproject.toml").get("project")
+    """``[project]``, else Poetry's own table, which has the same two keys read here."""
+    data = read_toml(root / "pyproject.toml")
+    tool = data.get("tool")
+    for project in (data.get("project"), tool.get("poetry") if isinstance(tool, dict) else None):
+        if isinstance(project, dict) and project.get("scripts"):
+            return project
+    project = data.get("project")
     return project if isinstance(project, dict) else {}
 
 
@@ -109,7 +115,7 @@ def _npm_bins(root: Path) -> dict[str, str]:
     """``command -> file`` from ``bin`` in ``package.json``, names a shell accepts only."""
     try:
         data = json.loads(_read_text(root / "package.json") or "{}")
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     binaries = data.get("bin") if isinstance(data, dict) else None
     if isinstance(binaries, str) and data.get("name"):
@@ -120,6 +126,18 @@ def _npm_bins(root: Path) -> dict[str, str]:
     return {
         str(k): str(binaries[k]) for k in sorted(binaries, key=str) if _PROGRAM.fullmatch(str(k))
     }
+
+
+def _cargo_bins(root: Path) -> Iterator[tuple[str, tuple[str, ...]]]:
+    """``(command, files it may be in)`` of each ``[[bin]]`` in ``Cargo.toml``."""
+    bins = read_toml(root / "Cargo.toml").get("bin")
+    for target in bins if isinstance(bins, list) else ():
+        name, path = (
+            (target.get(k) for k in ("name", "path")) if isinstance(target, dict) else ("", "")
+        )
+        if isinstance(name, str) and _PROGRAM.fullmatch(name):
+            usual = (f"src/bin/{name}.rs", f"src/bin/{name}/main.rs", "src/main.rs")
+            yield name, (path,) if isinstance(path, str) else usual
 
 
 @dataclass(frozen=True)
@@ -137,7 +155,7 @@ def manifest_programs(
 ) -> list[ManifestProgram]:
     """The commands installed by the manifests in *folders* whose file is one of *paths*.
 
-    Ceiling: a ``bin`` naming a build output (``dist/cli.js``) has no file here.
+    Ceiling: an npm ``bin`` naming a build output (``dist/cli.js``) has no file here.
     """
     out: list[ManifestProgram] = []
     for folder in folders:
@@ -158,6 +176,11 @@ def manifest_programs(
                 out.append(
                     ManifestProgram(name, path, None, posixpath.join(folder, "package.json"))
                 )
+        for name, targets in _cargo_bins(root):
+            files = (posixpath.normpath(posixpath.join(folder, t)) for t in targets)
+            if (path := next((f for f in files if f in paths), None)) is not None:
+                manifest = posixpath.join(folder, "Cargo.toml")
+                out.append(ManifestProgram(name, path, None, manifest))
     return out
 
 

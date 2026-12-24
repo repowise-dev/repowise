@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.analysis.execution_roles import seed_roles
 from repowise.core.build_units.services import NO_SERVICES, RepoServices, services_of_build
-from repowise.core.entry_candidacy import GLUE_STEMS
+from repowise.core.entry_candidacy import GLUE_STEMS, has_python_main_guard
 from repowise.core.git_refs import project_name
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.models import TS_JS_LANGUAGES
@@ -45,8 +45,10 @@ _UNNAMED = frozenset({"main", "__main__", "program", "app", "index", "server"})
 _MODULE_LANGUAGES = frozenset(
     {"python", "php", "typescript", "javascript", "vue", "svelte", "astro"}
 )
-_MAIN_GUARD = re.compile(r"if __name__ == ")
 _JS_EXPORT = re.compile(r"\s*export\b|.*\bexports\b")
+# ``app.listen(80)`` at the top level, or the guard Node scripts run behind.
+_JS_RUNS = re.compile(r"[^\s/*].*\.listen\(|.*\brequire\.main\s*===?\s*module\b")
+_PHP_LOADS = re.compile(r"(?!\s*(?://|\*|#)).*\b(?:require|include)(?:_once)?\b")
 # ``Startup.cs`` is loaded by the ``Program.cs`` beside it.
 _LIBRARY_STEMS = GLUE_STEMS | {"__init__", "Startup"}
 _COMMAND_PARSERS = ("external:argparse", "external:commander")
@@ -188,11 +190,14 @@ def _starts_a_program(graph: Any, info: Any, read: LineReader) -> bool:
 
 
 def _is_run_index(info: Any, read: LineReader) -> bool:
-    """Whether an ``index`` file is run: PHP's is the page a web server runs, and a
-    script's gives its importers nothing."""
+    """Whether an ``index`` file is run and not only loaded. PHP's front controller
+    loads the application; a script gives its importers nothing, or serves."""
     if info.language == "php":
-        return True
-    return info.language in TS_JS_LANGUAGES and not any(map(_JS_EXPORT.match, read(info.path)))
+        return any(map(_PHP_LOADS.match, read(info.path)))
+    if info.language not in TS_JS_LANGUAGES:
+        return False
+    lines = read(info.path)
+    return any(map(_JS_RUNS.match, lines)) or not any(map(_JS_EXPORT.match, lines))
 
 
 def _one_each(
@@ -245,29 +250,29 @@ def _is_module(
     graph: Any, path: str, language: str, starts: Collection[str], read: LineReader
 ) -> bool:
     """Whether *path* is imported as a part of something else, whatever its name says."""
-    if language not in _MODULE_LANGUAGES or not (importers := _outside_importers(graph, path)):
+    if language not in _MODULE_LANGUAGES:
         return False
-    if language != "python":
-        return True
-    # A worker may import the server's ``main.py``: only another program's own module goes.
-    return not importers.isdisjoint(starts) and not any(map(_MAIN_GUARD.match, read(path)))
-
-
-def _outside_importers(graph: Any, path: str) -> set[str]:
-    """Production files importing *path* that it does not load itself: an ``app.py``
-    its own modules import back is still the program."""
-
-    def imports(edges: Iterable[tuple[str, str, Any]], end: int) -> set[str]:
-        return {e[end] for e in edges if e[2] == "imports" and e[end] != path}
-
     importers = {
         source
-        for source in imports(graph.in_edges(path, data="edge_type"), 0)
-        if not source.startswith("external:") and not _excluded(graph, source)
+        for source, _, kind in graph.in_edges(path, data="edge_type")
+        if kind == "imports" and source != path and not _excluded(graph, source)
     }
+    # A worker may import the server's ``main.py``: only another program's own module goes.
+    if language == "python" and (
+        importers.isdisjoint(starts) or has_python_main_guard("\n".join(read(path)))
+    ):
+        return False
+    outside = _not_loaded_by(graph, path, importers)
+    return bool(outside if language != "python" else outside & set(starts))
+
+
+def _not_loaded_by(graph: Any, path: str, importers: set[str]) -> set[str]:
+    """The *importers* of *path* it does not load itself: an ``app.py`` its own
+    modules import back is still the program."""
     seen, queue = {path}, [path]
     while importers - seen and queue:
-        new = imports(graph.out_edges(queue.pop(), data="edge_type"), 1) - seen
+        edges = graph.out_edges(queue.pop(), data="edge_type")
+        new = {target for _, target, kind in edges if kind == "imports"} - seen
         seen |= new
         queue.extend(new)
     return importers - seen
@@ -277,7 +282,7 @@ def _main_of(graph: Any, path: str) -> str:
     """The file's ``main`` function, or the file when its top level is the program."""
     mains = [
         node
-        for node in graph.successors(path)
+        for node in (graph.successors(path) if path in graph else ())
         if graph.nodes[node].get("node_type") == "symbol"
         and graph.nodes[node].get("kind") in ("function", "method")
         and (graph.nodes[node].get("name") or "").lower() == "main"
@@ -293,7 +298,8 @@ def _program_name(
     is that one's program (*whole*); empty when only its file tells it apart."""
     p = PurePosixPath(path)
     parts = p.parts
-    if len(parts) >= 3 and parts[-3] in ("cmd", "bin") and p.stem == "main":
+    # Go builds one binary from the folder, whatever the file is called.
+    if len(parts) >= 3 and parts[-3] in ("cmd", "bin") and (p.stem == "main" or p.suffix == ".go"):
         return parts[-2]
     if len(parts) >= 2 and parts[-2] == "bin" and p.suffix == ".rs":
         return p.stem
@@ -348,7 +354,7 @@ def entries_of_build(
     if not getattr(graph_builder, "_built", False):
         return _collect(graph_builder, parsed_files, routes)
     graph = graph_builder.graph()
-    key = (id(graph), len(graph), graph.number_of_edges(), id(routes))
+    key = (id(graph), len(graph), graph.number_of_edges(), id(routes), len(parsed_files))
     cached = graph_builder._entry_list_cache
     if cached is None or cached[0] != key:
         # The routes ride along so the id in the key stays unique while cached.
@@ -360,9 +366,11 @@ def entries_of_build(
 def _collect(
     graph_builder: Any, parsed_files: Collection[Any], routes: Iterable[Route]
 ) -> EntryList:
-    parsed: Mapping[str, Any] | None = getattr(graph_builder, "_parsed_files", None)
-    if not parsed:
-        parsed = {p.file_info.path: p for p in parsed_files}
+    # The builder's own win: framework rules mark entry points on them.
+    parsed: Mapping[str, Any] = {
+        **{p.file_info.path: p for p in parsed_files},
+        **(getattr(graph_builder, "_parsed_files", None) or {}),
+    }
     # A graph read back from the store has no decorators until they are stamped back.
     if (restore := getattr(graph_builder, "restore_parse_only_attrs", None)) is not None:
         restore(parsed.values())

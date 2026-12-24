@@ -324,6 +324,12 @@ def _candidates(
     return out
 
 
+def _public(cand: _Candidate) -> tuple[str, str | None]:
+    """The name a user knows it by; two services may each have a program of one name."""
+    entry = cand.entry
+    return entry.name, entry.program if entry.kind == PROGRAM else None
+
+
 @dataclass
 class _Sameness:
     """Whether two candidates walk the same operation."""
@@ -343,7 +349,7 @@ class _Sameness:
             cand.node in other.reach
             or other.node in cand.reach
             or len(cand.reach & other.reach) / max(1, len(cand.reach)) > _MAX_OVERLAP
-            or (cand.entry.kind != FUNCTION and cand.entry.name == other.entry.name)
+            or (cand.entry.kind != FUNCTION and _public(cand) == _public(other))
             or self._one_core(cand, other)
         )
 

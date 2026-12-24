@@ -178,6 +178,8 @@ def _hold_none(graph_builder: Any, reason: str) -> None:
 async def hold_routes_of_run(run: Any) -> None:
     """Read the routes of a full index (:class:`~._run.state.PipelineRun`) once it is analysed."""
     builder = run.graph_builder
+    if run.skip_index and builder.held_routes is not None:
+        return  # the stored ones, read back with the graph
     if run.skip_index or run.test_run:
         return _hold_none(builder, "resumed run" if run.skip_index else "test run")
     from repowise.core.build_units.services import services_of_build

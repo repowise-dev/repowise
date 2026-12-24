@@ -24,6 +24,7 @@ from repowise.core.inventory.roots import load_stored_roots
 from repowise.core.persistence.models import Repository
 from repowise.core.pipeline.full_index import index_repo_full
 from repowise.core.update_lock import release_update_lock
+from repowise.core.workspace import repo_routes
 from repowise.core.workspace.registry import open_repo_db
 from repowise.core.workspace.repo_routes import HeldRoutes, Route
 
@@ -155,8 +156,15 @@ def test_a_file_another_program_loads_is_not_a_program(tmp_path: Path) -> None:
     assert [node for (kind, _), node in listed.items() if kind == "program"] == ["app/main.py"]
 
 
-@pytest.mark.parametrize("front", ["new Server().listen();\n", "module.exports = Server;\n"])
-def test_an_index_that_exports_nothing_is_the_program(tmp_path: Path, front: str) -> None:
+@pytest.mark.parametrize(
+    ("front", "runs"),
+    [
+        ("new Server().listen();\n", True),
+        ("module.exports = Server;\n", False),
+        ("const app = new Server();\napp.listen(3000);\nmodule.exports = app;\n", True),
+    ],
+)
+def test_an_index_file_is_a_program_when_it_is_run(tmp_path: Path, front: str, runs: bool) -> None:
     listed = _listed(
         tmp_path / "pay",
         {
@@ -166,7 +174,44 @@ def test_an_index_that_exports_nothing_is_the_program(tmp_path: Path, front: str
         },
     )
     programs = {node for (kind, _), node in listed.items() if kind == "program"}
-    assert programs == (set() if "exports" in front else {"index.js"})
+    assert programs == ({"index.js"} if runs else set())
+
+
+def test_a_php_index_is_a_program_only_when_it_loads_the_application(tmp_path: Path) -> None:
+    listed = _listed(
+        tmp_path / "shop",
+        {
+            "composer.json": '{"name": "acme/shop"}',
+            "public/index.php": "<?php\nrequire __DIR__.'/../vendor/autoload.php';\n(new App)->run();\n",
+            "admin/index.php": "<?php\n// Silence is golden, nothing to require.\n",
+        },
+    )
+    assert [n for (kind, _), n in listed.items() if kind == "program"] == ["public/index.php"]
+
+
+def test_a_program_is_named_as_its_manifest_or_folder_names_the_binary(tmp_path: Path) -> None:
+    main = 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println(1)\n}\n'
+    listed = _listed(
+        tmp_path,
+        {
+            "go/go.mod": "module example.com/kit\n\ngo 1.22\n",
+            "go/cmd/worker/run.go": main,
+            "rs/Cargo.toml": '[package]\nname = "mt"\nversion = "0.1.0"\n\n'
+            '[[bin]]\nname = "mt-admin"\npath = "src/admin.rs"\n\n[[bin]]\nname = "mtd"\n',
+            "rs/src/admin.rs": "fn main() {}\n",
+            "rs/src/main.rs": "fn main() {}\n",
+            "py/pyproject.toml": '[tool.poetry]\nname = "pkg"\n\n[tool.poetry.scripts]\npkg = "pkg.cli:run"\n',
+            "py/pkg/cli.py": "def run():\n    pass\n",
+        },
+    )
+    assert {
+        name: node.partition("::")[0] for (kind, name), node in listed.items() if kind == "program"
+    } == {
+        "worker": "go/cmd/worker/run.go",
+        "mt-admin": "rs/src/admin.rs",
+        "mtd": "rs/src/main.rs",
+        "pkg": "py/pkg/cli.py",
+    }
 
 
 def test_a_program_its_own_modules_import_back_is_one(tmp_path: Path) -> None:
@@ -323,6 +368,21 @@ mod checks {
     }
 
 
+def test_a_manifest_command_whose_file_the_graph_does_not_hold_is_listed_by_file(
+    tmp_path: Path,
+) -> None:
+    """A graph read back from the store may be older than the files parsed beside it."""
+    builder, parsed = _build(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "t"\n\n[project.scripts]\nt = "t.cli:main"\n',
+            "t/cli.py": "def main():\n    pass\n",
+        },
+    )
+    builder.graph().remove_nodes_from(["t/cli.py", "t/cli.py::main"])
+    assert [e.node for e in entries_of_run(builder, parsed).entries] == ["t/cli.py"]
+
+
 def test_a_run_without_routes_has_no_list_rather_than_a_shorter_one(tmp_path: Path) -> None:
     builder, parsed = _build(tmp_path, {"a.py": "def f():\n    pass\n"})
     assert entries_of_run(builder, parsed) == EntryList((), {})
@@ -430,3 +490,22 @@ def test_an_update_stores_the_list_a_full_index_stores(repo: Path) -> None:
     names = {(e.kind, e.name) for e in stored().entries}
     assert {("route", "POST /rows"), ("command", "kit push"), ("program", "kit")} <= names
     assert json.loads(dump_entries(stored()))["version"] == 1
+
+
+def test_an_update_that_cannot_read_the_routes_keeps_the_stored_list(
+    repo: Path, monkeypatch
+) -> None:
+    _index(repo)
+    before = _with_store(repo, load_entries)
+    assert before.counts["route"]
+
+    async def broken(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("no routes")
+
+    monkeypatch.setattr(repo_routes, "read_routes", broken)
+    _write(
+        repo,
+        {"tool/api.py": REPO["tool/api.py"] + "\n\n@app.post('/rows')\ndef add():\n    return 1\n"},
+    )
+    _update(repo, "a route added")
+    assert _with_store(repo, load_entries) == before

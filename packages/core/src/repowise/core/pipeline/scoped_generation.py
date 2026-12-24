@@ -138,13 +138,11 @@ async def rehydrate_repo(
     """
     from repowise.core.persistence import get_session
     from repowise.core.pipeline import rehydrate_graph_builder, reparse_repo
-    from repowise.core.pipeline.held_routes import hold_stored_routes
     from repowise.core.pipeline.resume.rehydrate import rehydrate_git_meta_map
 
     async with get_session(session_factory) as session:
         graph_builder = await rehydrate_graph_builder(session, repo_id, repo_path)
         git_meta_map = await rehydrate_git_meta_map(session, repo_id)
-        await hold_stored_routes(session, repo_id, graph_builder)
         records = load_page_records(await _load_page_rows(session, repo_id))
 
     if not records:
