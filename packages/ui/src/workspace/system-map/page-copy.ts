@@ -51,8 +51,18 @@ const ROLE: Record<LinkRole, string> = {
   history: "Shared history",
 };
 
-/** Kinds of link in the middle of a sentence. */
-const rolesIn = (roles: readonly string[]) => roles.join(", ").toLowerCase();
+/** The same in the middle of a sentence: "only linked by a table name". */
+const LINKED_BY: Record<LinkRole, string> = { calls: "calls", messages: "messages", data: "data", packages: "packages", tables: "a table name", history: "shared history" };
+
+/** What the map could not show, counted under it. */
+export type GapWhat = "notFound" | "packagesOnly" | "namesOrHistory" | "notPlaced";
+
+const GAP: Record<GapWhat, (n: number) => string> = {
+  notFound: (n) => `${plural(n, "part")} without a connection`,
+  packagesOnly: (n) => `${formatNumber(n)} linked only as packages`,
+  namesOrHistory: (n) => `${formatNumber(n)} linked only by a table name or shared history`,
+  notPlaced: (n) => `${plural(n, "name")} in deploy files not matched to code`,
+};
 
 const UNREAD: Record<UnreadWhat, (n: number) => string> = {
   messages: (n) => `${plural(n, "file")} with messages in a form that could not be read.`,
@@ -120,22 +130,25 @@ export const SYSTEM_PAGE_COPY = {
   showKinds: "Show",
   showLinks: "Links",
   role: (role: LinkRole) => ROLE[role],
+  linkedBy: (role: LinkRole) => LINKED_BY[role],
   allHidden: "Every part is hidden. Turn on a kind above to see it.",
   zoomIn: "Zoom in",
   zoomOut: "Zoom out",
   zoomFit: "Fit",
 
-  bandNoCaller: "Front: no caller found",
   bandFront: "Front",
+  bandNoCaller: "No caller found",
+  /** Some are called in a loop, or a caller may be in a file that was not read. */
+  bandFirst: "Where the calls found start",
   bandServices: "Services",
   bandServicesAndCode: "Services and the code they use",
   /** "Found in code": a system reached only through its own package may be missing. */
   bandOutside: (n: number) => `Outside this workspace, found in code: ${formatNumber(n)}`,
   outsideNote: "Outside systems are those whose address was found in code. One used only through its own package can be missing.",
   /** Links are named only when the filter leaves them out. */
-  bandShared: (n: number, roles: readonly string[]) => (roles.length ? `Shared code, linked by ${rolesIn(roles)} (not shown): ${formatNumber(n)}` : `Shared code: ${formatNumber(n)}`),
+  bandShared: (n: number, roles: readonly string[]) => (roles.length ? `Shared code, only linked by ${roles.join(", ")}: ${formatNumber(n)}` : `Shared code: ${formatNumber(n)}`),
   bandHidden: (n: number, roles: readonly string[]) =>
-    roles.length ? `Linked only by ${rolesIn(roles)} (not shown): ${formatNumber(n)}` : `Linked only to parts that are hidden: ${formatNumber(n)}`,
+    roles.length ? `Only linked by ${roles.join(", ")}: ${formatNumber(n)}` : `Linked only to parts that are hidden: ${formatNumber(n)}`,
   bandLoose: (n: number) => `No connection found yet: ${formatNumber(n)}`,
 
   keyLine: "Call or data use, thicker for more",
@@ -184,6 +197,7 @@ export const SYSTEM_PAGE_COPY = {
   moreNames: (n: number) => `and ${formatNumber(n)} more`,
   showAll: (n: number) => `Show all ${formatNumber(n)}`,
   showMore: (n: number) => `Show ${formatNumber(n)} more`,
+  showUnlinked: (n: number) => `Show ${formatNumber(n)} without a connection`,
   showFewer: "Show fewer",
 
   /** Bare numbers: a neighbour can be a service, a topic, a store or an outside system. */
@@ -199,6 +213,8 @@ export const SYSTEM_PAGE_COPY = {
 
   notEverything: "Not everything is found.",
   missingLine: "A missing line is a gap in what was read, not proof that two parts never talk.",
+  gap: (what: GapWhat, n: number) => GAP[what](n),
+  showMissing: "Show what is missing",
   notFound: (names: string) => `No connection found yet for ${names}.`,
   nothingRead: (repos: string) => `nothing that calls or is called was found in ${repos}`,
   packagesOnly: (names: string) => `Linked only as packages: ${names}.`,

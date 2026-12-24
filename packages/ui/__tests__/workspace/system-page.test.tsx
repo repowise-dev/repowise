@@ -63,7 +63,12 @@ describe("system page", () => {
     expect(map.getAllByRole("button").map((b) => b.getAttribute("aria-label")!.split(",")[0]).sort()).toEqual(["alone", "cart", "orders", "web"]);
     expect(map.getByRole("group", { name: "No connection found yet: 1" })).toContainElement(map.getByRole("button", { name: /^alone,/ }));
     expect(screen.getByText("No connection found yet for alone.")).toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getAllByRole("rowheader")).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "Show 1 without a connection" }));
     expect(within(screen.getByRole("table")).getAllByRole("rowheader")).toHaveLength(4);
+    // The names wait behind the count.
+    expect(screen.getByText("1 part without a connection.")).toBeInTheDocument();
+    expect(screen.getByText("No connection found yet for alone.").closest("details")).not.toHaveAttribute("open");
     expect(screen.getByText("Likely, check the evidence")).toBeInTheDocument();
   });
 
@@ -210,7 +215,7 @@ describe("system page", () => {
     fireEvent.click(links.getByRole("button", { name: /^Calls/ }));
     fireEvent.click(links.getByRole("button", { name: /^Messages/ }));
     const map = within(screen.getByRole("group", { name: "Map" }));
-    expect(map.getByRole("group", { name: "Linked only by calls, messages (not shown): 3" })).toBeInTheDocument();
+    expect(map.getByRole("group", { name: "Only linked by calls, messages: 3" })).toBeInTheDocument();
     expect(map.getByRole("group", { name: "No connection found yet: 1" })).toBeInTheDocument();
     fireEvent.click(within(screen.getByRole("group", { name: "Show" })).getByRole("button", { name: /^Service/ }));
     expect(screen.getByText(/^Every part is hidden/)).toBeInTheDocument();

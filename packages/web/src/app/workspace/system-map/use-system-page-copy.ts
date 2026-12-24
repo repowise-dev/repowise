@@ -26,8 +26,7 @@ export function useSystemPageCopy(): SystemPageCopy {
   const t = useTranslations("systemMap");
   return useMemo(() => {
     const plain = Object.fromEntries(PLAIN.map((key) => [key, t(key)])) as Pick<SystemPageCopy, PlainKey>;
-    // Lower case in the middle of a sentence; it changes nothing in Chinese.
-    const listed = (words: readonly string[]) => words.join(t("listComma")).toLowerCase();
+    const listed = (words: readonly string[]) => words.join(t("listComma"));
     const phrases: Pick<SystemPageCopy, PhraseKey> = {
       routeCallers: (consumer, others) => (others > 0 ? t("routeCallers", { consumer, others }) : t("routeCaller", { consumer })),
       routeProvider: (provider) => t("routeProvider", { provider }),
@@ -41,6 +40,9 @@ export function useSystemPageCopy(): SystemPageCopy {
       },
       kind: (kind) => t(`kind.${KINDS.has(kind) ? kind : "service"}`),
       role: (role) => t(`role.${role}`),
+      linkedBy: (role) => t(`linkedBy.${role}`),
+      gap: (what, n) => t(`gap.${what}`, { n }),
+      showUnlinked: (n) => t("showUnlinked", { n }),
       bandOutside: (n) => t("bandOutside", { n }),
       bandShared: (n, by) => (by.length ? t("bandSharedBy", { n, roles: listed(by) }) : t("bandShared", { n })),
       bandHidden: (n, by) => (by.length ? t("bandHiddenBy", { n, roles: listed(by) }) : t("bandHidden", { n })),

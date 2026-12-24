@@ -85,10 +85,10 @@ describe("text on the map", () => {
     expect(clearLeft(Array.from({ length: 40 }, (_, i) => down(i * 10)), title, 400)).toBe(0);
   });
 
-  it("does not say the name twice", () => {
+  it("starts with the kind, and leaves the folder to the panel", () => {
     const { parts } = viewOf([node(`mono::plugins/${LONG}`, { kind: "plugin" }), node("mono::core"), node("mono::apps/x", { name: "web" })], []);
     const said = Object.fromEntries(parts.map((p) => [p.id, boxDetail(p, copy)]));
-    expect(said).toEqual({ [`mono::plugins/${LONG}`]: "plugins", "mono::core": "Service", "mono::apps/x": "apps/x" });
+    expect(said).toEqual({ [`mono::plugins/${LONG}`]: "Plugin", "mono::core": "Service", "mono::apps/x": "Service" });
   });
 });
 
@@ -129,10 +129,10 @@ describe("bands and filters", () => {
 
   it("shows run-time links first, and says what else links the parts left over", () => {
     expect(titles(draw(view))).toEqual([
-      ["Front: no caller found", ["web"]],
+      ["No caller found", ["web"]],
       ["Services", ["api"]],
-      ["Shared code, linked by packages (not shown): 1", ["lib"]],
-      ["Linked only by same table name (not shown): 1", ["rep"]],
+      ["Shared code, only linked by packages: 1", ["lib"]],
+      ["Only linked by a table name: 1", ["rep"]],
       ["No connection found yet: 1", ["alone"]],
     ]);
   });
@@ -150,7 +150,10 @@ describe("bands and filters", () => {
 
   it("does not claim that a part another one calls has no caller", () => {
     const loop = viewOf([node("a"), node("b")], [edge("a", "b"), edge("b", "a")]);
-    expect(draw(loop).bands[0]!.title).toBe("Front");
+    expect(draw(loop).bands[0]!.title).toBe("Where the calls found start");
+    // A loop starts at the part people come in through, and only that makes it the front.
+    const shop = viewOf([node("api"), node("mid"), node("web", { kind: "frontend" })], [edge("api", "mid"), edge("mid", "web"), edge("web", "api")]);
+    expect(titles(draw(shop))).toEqual([["Front", ["web"]], ["Services", ["api"]], [null, ["mid"]]]);
   });
 
   it("starts with packages when nothing else links the parts, and reads well with many", () => {

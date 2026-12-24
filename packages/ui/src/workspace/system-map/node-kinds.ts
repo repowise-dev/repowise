@@ -15,10 +15,12 @@ export interface NodeKind {
   icon: LucideIcon;
   shape: ShapeName;
   place: KindPlace;
+  /** People or other systems come in through it. */
+  front?: true;
 }
 
 const SERVICE: NodeKind = { label: "Service", icon: Server, shape: "box", place: "program" };
-const WEB: NodeKind = { label: "Web app", icon: AppWindow, shape: "window", place: "program" };
+const WEB: NodeKind = { label: "Web app", icon: AppWindow, shape: "window", place: "program", front: true };
 const QUEUE: NodeKind = { label: "Queue or topic", icon: ListOrdered, shape: "pipe", place: "data" };
 const OUTSIDE: NodeKind = { label: "Outside system", icon: Globe, shape: "pill", place: "outside" };
 
@@ -29,7 +31,7 @@ export const NODE_KINDS: Readonly<Record<string, NodeKind>> = {
   frontend: WEB,
   cli: { label: "Command line", icon: SquareTerminal, shape: "box", place: "program" },
   client: { label: "Client", icon: AppWindow, shape: "box", place: "program" },
-  gateway: { label: "Gateway", icon: Split, shape: "hexagon", place: "program" },
+  gateway: { label: "Gateway", icon: Split, shape: "hexagon", place: "program", front: true },
   worker: { label: "Worker", icon: Cog, shape: "stack", place: "program" },
   job: { label: "Job", icon: Timer, shape: "stack", place: "program" },
   library: { label: "Library", icon: Package, shape: "sheet", place: "code" },

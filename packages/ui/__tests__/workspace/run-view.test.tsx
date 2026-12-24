@@ -118,6 +118,7 @@ describe("system page over a run view", () => {
   it("says which images were not placed and which unit has no deploy file", () => {
     mount();
     expect(screen.getByText("Not placed, as no code here was matched: sidecar.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Show \d+ without a connection$/ }));
     expect(screen.getByText("Service, Can run, no deploy file found")).toBeInTheDocument();
     const map = within(screen.getByRole("group", { name: "Map" }));
     expect(map.queryByRole("button", { name: /sidecar/ })).toBeNull();
@@ -137,11 +138,9 @@ describe("system page over a run view", () => {
     expect(table.queryByRole("button", { name: "sidecar" })).toBeNull();
   });
 
-  it("shows the folder of a service whose name does not say it, on its box and in the table", () => {
+  it("shows the folder of a service whose name does not say it in the table", () => {
     const nodes = RUN_VIEW.nodes.map((n) => (n.id === "orders" ? { ...n, name: "@shop/orders-api" } : n));
     render(<SystemPage runView={{ ...RUN_VIEW, nodes }} state={WHOLE_SYSTEM} onStateChange={() => {}} />);
-    const map = within(screen.getByRole("group", { name: "Map" }));
-    expect(map.getByRole("button", { name: /^@shop\/orders-api,/ })).toHaveTextContent("src/orders");
     expect(column("Services and what they use").getByText(/^Service, src\/orders/)).toBeInTheDocument();
   });
 
@@ -162,8 +161,7 @@ describe("system page over a run view", () => {
     render(<SystemPage runView={{ ...RUN_VIEW, nodes }} state={WHOLE_SYSTEM} onStateChange={() => {}} />);
     const map = within(screen.getByRole("group", { name: "Map" }));
     expect(map.getByRole("button", { name: /^orders,/ })).toHaveTextContent("3 routes");
-    // Nothing is said twice: its folder is `src/web`.
-    expect(map.getByRole("button", { name: /^web,/ })).toHaveTextContent(/^websrc$/);
+    expect(map.getByRole("button", { name: /^web,/ })).toHaveTextContent(/^webService$/);
   });
 
   it("answers for a unit with its stores, topics and outside systems, and asks impact by service", async () => {

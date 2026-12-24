@@ -395,16 +395,28 @@ function Gaps({ view, evidence, copy }: { view: SystemView; evidence: GraphEvide
     ...noteWords(view, copy),
     evidenceWords(view, evidence, covered, copy),
   ].filter(Boolean);
+  const counts = [
+    notFound.length > 0 && copy.gap("notFound", notFound.length),
+    packagesOnly.length > 0 && copy.gap("packagesOnly", packagesOnly.length),
+    namesOrHistory.length > 0 && copy.gap("namesOrHistory", namesOrHistory.length),
+    unplaced.length > 0 && copy.gap("notPlaced", unplaced.length),
+  ].filter(Boolean);
   return (
     <div className="-mt-2 flex flex-col gap-0.5 [overflow-wrap:anywhere]">
       <p className={NOTE}>
         <strong className="font-semibold text-[var(--color-text-primary)]">{copy.notEverything}</strong> {copy.missingLine}
       </p>
-      {lines.map((line) => (
-        <p key={String(line)} className={NOTE}>
-          {line}
-        </p>
-      ))}
+      {counts.length > 0 && <p className={NOTE}>{`${counts.join(", ")}.`}</p>}
+      {lines.length > 0 && (
+        <details className={NOTE}>
+          <summary className="w-fit cursor-pointer rounded-sm hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]">{copy.showMissing}</summary>
+          {lines.map((line) => (
+            <p key={String(line)} className="m-0 mt-0.5 pl-4">
+              {line}
+            </p>
+          ))}
+        </details>
+      )}
     </div>
   );
 }

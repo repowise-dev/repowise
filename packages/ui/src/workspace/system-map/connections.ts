@@ -148,7 +148,9 @@ export interface MapContent {
  * calls it, with the links that close a loop left out. A reader of a topic
  * comes after whoever sends to it.
  */
-function ranksOf(ids: readonly string[], lines: readonly Connection[]): Map<string, number> {
+function ranksOf(parts: readonly SystemPart[], lines: readonly Connection[]): Map<string, number> {
+  const ids = parts.map((p) => p.id);
+  const fronts = parts.filter((p) => nodeKind(p.kind).front).map((p) => p.id);
   const out = new Map<string, Set<string>>();
   const into = new Set<string>();
   const at = new Set(ids);
@@ -180,7 +182,8 @@ function ranksOf(ids: readonly string[], lines: readonly Connection[]): Map<stri
     }
     state.set(id, "done");
   };
-  for (const id of [...ids.filter((i) => !into.has(i)), ...ids]) if (!state.has(id)) visit(id);
+  // A loop is cut where it leads back to a front.
+  for (const id of [...ids.filter((i) => !into.has(i)), ...fronts, ...ids]) if (!state.has(id)) visit(id);
   const rank = new Map<string, number>();
   const place = (id: string): number => {
     const known = rank.get(id);
@@ -194,14 +197,15 @@ function ranksOf(ids: readonly string[], lines: readonly Connection[]): Map<stri
 }
 
 function programBands(parts: readonly SystemPart[], lines: readonly Connection[], view: SystemView, copy: SystemPageCopy, unread: Unread): Band[] {
-  const rank = ranksOf(parts.map((p) => p.id), lines);
+  const rank = ranksOf(parts, lines);
   const called = new Set(view.links.filter((l) => l.role === "calls").map((l) => l.provider));
   const rows: SystemPart[][] = [];
   for (const p of parts) (rows[rank.get(p.id)!] ??= []).push(p);
   return rows.map((row, i) => {
     const code = row.some((p) => nodeKind(p.kind).place === "code");
     // Files that were not read may hold what reaches a part, so nothing is claimed for one beside them.
-    const first = row.some((p) => called.has(p.id) || (p.repo && unread?.has(p.repo))) ? copy.bandFront : copy.bandNoCaller;
+    const unsure = row.some((p) => called.has(p.id) || (p.repo && unread?.has(p.repo)));
+    const first = row.some((p) => nodeKind(p.kind).front) ? copy.bandFront : unsure ? copy.bandFirst : copy.bandNoCaller;
     return { key: `rank${i}`, title: i === 0 ? first : i === 1 ? (code ? copy.bandServicesAndCode : copy.bandServices) : null, parts: row.map((p) => p.id), folds: false };
   });
 }
@@ -235,7 +239,7 @@ export function mapContent(view: SystemView, filter: MapFilter, copy: SystemPage
   const unseen = new Map<string, Set<LinkRole>>();
   for (const l of every) for (const id of [l.user, l.provider]) unseen.set(id, (unseen.get(id) ?? new Set()).add(l.role));
   const rolesOf = (row: readonly SystemPart[]) =>
-    LINK_ROLES.filter((r) => !filter.roles.has(r) && row.some((p) => unseen.get(p.id)?.has(r))).map((r) => copy.role(r));
+    LINK_ROLES.filter((r) => !filter.roles.has(r) && row.some((p) => unseen.get(p.id)?.has(r))).map((r) => copy.linkedBy(r));
 
   const on = parts.filter((p) => linked.has(p.id));
   const place = (p: SystemPart) => nodeKind(p.kind).place;

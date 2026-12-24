@@ -5,7 +5,7 @@
  */
 
 import { OUTSIDE, OUTSIDE_ROW, mapContent, type Connection, type MapFilter } from "./connections";
-import { folderBeside, type SystemPart, type SystemView } from "./system-view";
+import { type SystemPart, type SystemView } from "./system-view";
 import { providesWords } from "./link-words";
 import { nodeKind, type NodeKind } from "./node-kinds";
 import type { SystemPageCopy } from "./page-copy";
@@ -68,21 +68,14 @@ export interface Drawing {
   lines: ReadonlyMap<string, Connection>;
 }
 
-/** The second line of a box: what it is, or where it is, without saying its name again. */
+/** The second line of a box: its kind, then what it provides. Where it is stands in the panel, but for two parts of one name. */
 export function boxDetail(part: SystemPart, copy: SystemPageCopy): string {
   const kind = copy.kind(part.kind);
   const what = part.run?.what;
   // What a program runs is a command line, which is for the panel.
   if (what && what !== part.name && ["data", "outside"].includes(nodeKind(part.kind).place)) return `${kind}, ${what}`;
-  const folder = folderBeside(part);
-  const provides = providesWords(part, copy);
-  // Two parts of one name are told apart by the repository.
-  const repo = part.label !== part.name && part.repo ? `${part.repo}/` : "";
-  if (folder) return `${repo}${folder}`;
-  const parent = part.path?.split("/").slice(0, -1).join("/");
-  if (repo) return repo + (parent || part.path);
-  if (provides) return `${kind}, ${provides}`;
-  return parent || kind;
+  if (part.label !== part.name && part.repo) return `${kind}, ${part.label === `${part.repo} / ${part.name}` ? part.repo : [part.repo, part.path].filter(Boolean).join("/")}`;
+  return [kind, providesWords(part, copy)].filter(Boolean).join(", ");
 }
 
 /** A part's words at `width`, and the box they need. */

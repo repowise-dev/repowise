@@ -35,12 +35,16 @@ interface FactTableProps {
   /** The first names the row; `end` marks figure columns. */
   columns: { label: string; end?: boolean }[];
   rows: Row[];
+  /** Rows at the end that say nothing but a name: they start folded. */
+  bare?: number;
   copy: SystemPageCopy;
 }
 
-function FactTable({ title, columns, rows, copy }: FactTableProps) {
+function FactTable({ title, columns, rows, bare = 0, copy }: FactTableProps) {
   const [all, setAll] = useState(false);
-  const shown = all ? rows : rows.slice(0, TABLE_ROWS);
+  const told = rows.length - bare;
+  const few = Math.min(TABLE_ROWS, told || rows.length);
+  const shown = all ? rows : rows.filter((r, i) => i < few || r.on);
   const first = columns[0]!;
   // A column with nothing in any row is left out.
   const rest = columns.slice(1).flatMap((c, at) => (rows.some((r) => r.cells[at]) ? [{ ...c, at }] : []));
@@ -80,9 +84,9 @@ function FactTable({ title, columns, rows, copy }: FactTableProps) {
           ))}
         </tbody>
       </table>
-      {rows.length > TABLE_ROWS && (
+      {rows.length > few && (
         <button type="button" onClick={() => setAll(!all)} className={cn(TEXT_LINK, "self-start text-xs font-medium")}>
-          {all ? copy.showFewer : copy.showAll(rows.length)}
+          {all ? copy.showFewer : few === told ? copy.showUnlinked(bare) : copy.showAll(rows.length)}
         </button>
       )}
     </section>
@@ -98,14 +102,14 @@ export interface PartsTableProps {
   copy: SystemPageCopy;
 }
 
-/** Every part, most used first; a part with no link is a row too. */
+/** Every part, most used first; those with no link are folded at the end. */
 export function PartsTable({ title, parts, view, selected, onShow, copy }: PartsTableProps) {
   const near = useMemo(() => partNeighbours(view), [view]);
   const rows = useMemo(
     () =>
       parts
         .map((part) => ({ part, near: near.get(part.id) }))
-        .sort((a, b) => used(b.near) - used(a.near) || total(b.near) - total(a.near)),
+        .sort((a, b) => Number(Boolean(b.near)) - Number(Boolean(a.near)) || used(b.near) - used(a.near) || total(b.near) - total(a.near)),
     [parts, near],
   );
   const repos = useMemo(() => countRepos(view.parts), [view]);
@@ -114,6 +118,7 @@ export function PartsTable({ title, parts, view, selected, onShow, copy }: Parts
     <FactTable
       title={title}
       copy={copy}
+      bare={rows.filter((r) => !r.near).length}
       columns={[copy.colPart, copy.colCalledBy, copy.colCalls, copy.colData].map((label) => ({ label }))}
       rows={rows.map(({ part, near: n }) => ({
         id: part.id,

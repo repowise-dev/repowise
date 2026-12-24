@@ -316,7 +316,7 @@ const PartBox = memo(function PartBox({ drawn: { part, kind: look, name, detail,
       style={{ left: at.x, top: at.y, width, height }}
       className={cn(
         "group absolute block cursor-pointer rounded-lg text-left outline-none transition-opacity focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[9px] focus-visible:outline-[var(--color-focus-ring)]",
-        faded && "opacity-40",
+        faded && "opacity-60",
       )}
     >
       {pressed && <span aria-hidden className="absolute -inset-[5px] rounded-xl border-2 border-[var(--color-accent-secondary)]" />}
