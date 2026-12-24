@@ -130,6 +130,20 @@ def test_a_node_handler_is_followed_through_a_barrel(tmp_path: Path) -> None:
     assert _handlers(tmp_path, files) == {"/a": "controllers/users.js::users::list", "/b": None}
 
 
+def test_a_function_ending_every_route_file_is_not_the_handler(tmp_path: Path) -> None:
+    def files(n: int) -> dict[str, str]:
+        route = "import { respond } from './respond';\nfunction read(req, res, next) {}\n"
+        return {
+            "respond.js": "export function respond(req, res) {}\n",
+            "respond2.js": "export function respond(req, res) {}\n",
+            **{f"r{i}.js": f"{_APP}{route}app.get('/x{i}', read, respond);\n" for i in range(n)},
+        }
+
+    assert set(_handlers(tmp_path / "few", files(2)).values()) == {"respond.js::respond"}
+    routes = _routes(tmp_path / "many", files(5))
+    assert {c.symbol_id for c in routes.values()} == {None}
+
+
 def test_a_node_handler_on_this_is_a_method_of_the_class_around(tmp_path: Path) -> None:
     files = {
         "a.js": "export class Files {\n  router() {\n    const router = express.Router();\n"

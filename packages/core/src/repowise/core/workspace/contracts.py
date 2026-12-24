@@ -424,24 +424,26 @@ def _operation_handler(
     return found[0] if len(found) == 1 else None
 
 
-def _bind_route(
-    contract: Contract,
-    index: RepoIndex,
-    handlers: RouteHandlers,
-    importers: dict[str, set[str]],
-) -> None:
-    """Bind an HTTP provider to the function that serves it, or note the one that registers it."""
-    meta = contract.meta or {}
-    if meta.get(EXTRACTION_LAYER_KEY) == "openapi" and meta.get("handler"):
-        symbol = _operation_handler(index, meta["handler"], meta, importers)
-    else:
-        symbol = handlers.of(contract)
-    if symbol is not None:
-        contract.symbol_id = symbol.symbol_id
-    elif contract.line is not None:
-        registrar = index.symbol_at(contract.file_path, contract.line)
-        if registrar is not None:
-            contract.meta["registered_in"] = registrar.symbol_id
+def _bind_routes(routes: list[Contract], index: RepoIndex, handlers: RouteHandlers) -> None:
+    """Bind HTTP providers to the functions that serve them, or note the ones that register them."""
+    importers: dict[str, set[str]] = {}
+    bound: list[tuple[Contract, IndexedSymbol]] = []
+    for route in routes:
+        meta = route.meta or {}
+        if meta.get(EXTRACTION_LAYER_KEY) == "openapi" and meta.get("handler"):
+            symbol = _operation_handler(index, meta["handler"], meta, importers)
+        else:
+            symbol = handlers.of(route)
+        if symbol is not None:
+            route.symbol_id = symbol.symbol_id
+            bound.append((route, symbol))
+    for route in handlers.shared(bound):
+        route.symbol_id = None
+    for route in routes:
+        if route.symbol_id is None and route.line is not None:
+            registrar = index.symbol_at(route.file_path, route.line)
+            if registrar is not None:
+                route.meta["registered_in"] = registrar.symbol_id
 
 
 def bind_symbol_ids(
@@ -473,19 +475,26 @@ def bind_symbol_ids(
     bind is countable from the contracts themselves.
     """
     counts: dict[str, int] = {}
-    importers: dict[str, set[str]] = {}
-    handlers = RouteHandlers(index, root, texts) if index is not None else None
+    if index is not None:
+        routes = [
+            c
+            for c in contracts
+            if c.symbol_id is None and c.role == "provider" and c.contract_type == "http"
+        ]
+        _bind_routes(routes, index, RouteHandlers(index, root, texts))
     for contract in contracts:
-        if contract.symbol_id is None and index is not None and handlers is not None:
-            provider = contract.role == "provider"
-            if provider and contract.contract_type == "http":
-                _bind_route(contract, index, handlers, importers)
-            elif contract.line is not None:
-                declares = provider and contract.contract_type in _DECLARED_ABOVE
-                lookup = index.declared_symbol_at if declares else index.symbol_at
-                symbol = lookup(contract.file_path, contract.line)
-                if symbol is not None:
-                    contract.symbol_id = symbol.symbol_id
+        provider = contract.role == "provider"
+        if (
+            contract.symbol_id is None
+            and index is not None
+            and contract.line is not None
+            and not (provider and contract.contract_type == "http")
+        ):
+            declares = provider and contract.contract_type in _DECLARED_ABOVE
+            lookup = index.declared_symbol_at if declares else index.symbol_at
+            symbol = lookup(contract.file_path, contract.line)
+            if symbol is not None:
+                contract.symbol_id = symbol.symbol_id
         if contract.symbol_id is None and (
             index is None or not index.symbols_for_file(contract.file_path)
         ):

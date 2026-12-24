@@ -42,6 +42,11 @@ _DECLARATIVE = frozenset(
 #: opens below the route line; a symbol holding the line registers the route.
 _PYTHON_DECORATORS = frozenset({"fastapi", "flask"})
 
+#: One function that ends the Node routes of this many files is the last step of
+#: every chain (``readUsers, respond``), not what serves them. A handler belongs to
+#: one or two files, so no sampled repository comes near it otherwise.
+_SHARED_FILES = 5
+
 _QUALIFIER_RE = re.compile(r"::|\.")
 #: What a bare name can call; a class, a type or a method that shares it is not that.
 _JS_FUNCTION_KINDS = frozenset({"function", "variable", "constant"})
@@ -104,6 +109,21 @@ class RouteHandlers:
         # An annotation stack is inside the span on the JVM and .NET, so the
         # symbol holding the line is the annotated one.
         return at_line if framework in _DECLARATIVE else None
+
+    @staticmethod
+    def shared(bound: Iterable[tuple[Contract, IndexedSymbol]]) -> list[Contract]:
+        """The routes in *bound* whose function only ends them (``_SHARED_FILES``)."""
+        by_symbol: dict[str, list[Contract]] = {}
+        for route, symbol in bound:
+            meta = route.meta or {}
+            if meta.get("framework") in NODE_ROUTERS and meta.get("handler"):
+                by_symbol.setdefault(symbol.symbol_id, []).append(route)
+        return [
+            route
+            for routes in by_symbol.values()
+            if len({r.file_path for r in routes}) >= _SHARED_FILES
+            for route in routes
+        ]
 
     def _is_decorator(self, file_path: str, line: int) -> bool:
         """Whether *line* opens a decorator, not a call (``router.add_get("/x", h)``)
