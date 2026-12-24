@@ -139,7 +139,8 @@ Errors from Sentry or OpenTelemetry on the function that raised them, and <a hre
 | 53% fewer input tokens | 33% lower agent cost | 99% of call links correct, checked against compilers |
 |:---:|:---:|:---:|
 
-[How we measured](https://github.com/repowise-dev/repowise/blob/main/docs/BENCHMARKS.md)
+Token and cost figures are from 9 heavy tasks, with written docs and semantic search on. The free
+index alone gave 50% fewer input tokens and the same 33% lower cost. [How we measured](https://github.com/repowise-dev/repowise/blob/main/docs/BENCHMARKS.md)
 
 Side by side with other context tools, across 43 questions about Django, Codex wrote the
 fewest tokens with Repowise:
