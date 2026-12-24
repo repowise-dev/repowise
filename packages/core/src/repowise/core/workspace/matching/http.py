@@ -551,14 +551,14 @@ def is_relative(consumer: Contract) -> bool:
 
 
 def reaches_own_origin(consumer: Contract) -> bool:
-    """Whether *consumer* is a relative native ``fetch``, which the page's own server receives.
+    """Whether *consumer* is a relative ``fetch`` or ``$.ajax``, which the page's own server receives.
 
     A wrapper (``apiRequest('/api/x')``) is left out: it may prepend a backend
     origin the extractor did not read. Ceiling: an axios or HttpClient call
     with no configured base reaches its origin too; reading that needs the
     instance's config.
     """
-    return is_relative(consumer) and consumer.meta.get("client") == "fetch"
+    return is_relative(consumer) and consumer.meta.get("client") in ("fetch", "jquery")
 
 
 # A base that is the page's own origin (``${window.location.origin}/x``), as the
