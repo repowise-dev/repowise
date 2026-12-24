@@ -159,12 +159,13 @@ async def _visible_flow_page_ids(repo_path: object) -> set[str] | None:
 
 
 def stale_flow_pages(run: UpdateRun) -> int:
-    """Decay the flow pages whose traced steps sit in a changed file.
+    """Decay the flow pages a changed file is part of, before or after the change.
 
     A walkthrough cites its steps by line, so any edit to a step's file can move
-    what it points at. The stored page's own ``file_paths`` decide, not this
-    commit's selection: a page whose entry was renamed away still names the
-    files it was written from. A page still in its keyless rendering is
+    what it points at. The stored page's own ``file_paths`` decide first: a page
+    whose entry was renamed away still names the files it was written from.
+    This commit's selection adds the pages that now walk into a changed file,
+    such as a second implementation of an interface a step calls. A page still in its keyless rendering is
     re-rendered in this run from the full graph, which costs nothing; one a
     model wrote is only marked stale, and rewriting it is ``repowise generate
     --stale``, the same opt-in every model-written page takes. How It Works
@@ -178,13 +179,29 @@ def stale_flow_pages(run: UpdateRun) -> int:
         return 0
     from repowise.cli.helpers import run_async
 
+    now = _pages_walking_into(run, changed)
     try:
-        touched, stubs = run_async(_decay_flow_pages(run, changed))
+        touched, stubs = run_async(_decay_flow_pages(run, changed, now))
     except Exception as exc:
         run.degraded.append(f"Flow page staleness: {exc}")
         return 0
     run.stale_deterministic_ids = set(run.stale_deterministic_ids) | stubs
     return touched
+
+
+def _pages_walking_into(run: UpdateRun, changed: set[str]) -> set[str]:
+    """Ids of the flow pages this commit's selection walks into *changed*.
+
+    Its own guard: a selection that fails must not cost the stored pages theirs.
+    """
+    try:
+        from repowise.core.generation.flow_pages import flow_pages_of_files, plans_for_index
+
+        pages_of = flow_pages_of_files(plans_for_index(run.graph_builder, run.parsed_files or []))
+    except Exception as exc:
+        run.degraded.append(f"Flow pages reaching a changed file: {exc}")
+        return set()
+    return {page_id for path in changed for page_id in pages_of.get(path, ())}
 
 
 def _graph_operations(run: UpdateRun, kept: dict[str, str]) -> tuple[dict[str, str], str]:
@@ -223,8 +240,10 @@ def _tells_other_operations(
     return keyless if stored is None else stored != digest
 
 
-async def _decay_flow_pages(run: UpdateRun, changed: set[str]) -> tuple[int, set[str]]:
-    """Mark the pages telling operations that walk through *changed* stale.
+async def _decay_flow_pages(
+    run: UpdateRun, changed: set[str], now: set[str]
+) -> tuple[int, set[str]]:
+    """Mark the pages telling operations that walk through *changed*, and those in *now*, stale.
 
     Returns how many, and the ids of the keyless ones.
     """
@@ -258,7 +277,7 @@ async def _decay_flow_pages(run: UpdateRun, changed: set[str]) -> tuple[int, set
             touched = {
                 (page_id, provider)
                 for page_id, _, provider, meta in rows
-                if changed.intersection(meta.get("file_paths") or ())
+                if page_id in now or changed.intersection(meta.get("file_paths") or ())
             }
             try:
                 titles, digest = _graph_operations(

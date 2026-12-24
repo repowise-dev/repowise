@@ -29,6 +29,7 @@ from repowise.core.ingestion.resolution_basis import LinkLevel, link_level
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.persistence.batches import rows_in
 from repowise.core.workspace.extractors.data.names import normalize_table_name
+from repowise.core.workspace.extractors.socket.dialect import is_event
 
 #: ``requests`` an HTTP, gRPC or socket endpoint; ``sends`` a message or event;
 #: ``runs`` a database function, or a statement whose verb the code does not show.
@@ -125,8 +126,7 @@ def _contract_effect(contract: Mapping[str, Any]) -> EffectKind | None:
     if kind == "topic":
         return "sends" if role == "provider" else None
     if kind == "socket":
-        # An event is provided by whoever emits it, an endpoint by whoever serves it.
-        if "event" in meta:
+        if is_event(meta):
             return "sends" if role == "provider" else None
         return "requests" if role == "consumer" else None
     if kind == "data":

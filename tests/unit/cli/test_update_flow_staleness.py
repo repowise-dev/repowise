@@ -124,6 +124,29 @@ def test_a_rename_matches_on_the_old_path(run):
     assert run.stale_deterministic_ids == {"flow_page:d.py::serve"}
 
 
+def test_a_new_file_the_flow_now_reaches_decays_its_page(run, monkeypatch):
+    # The page was written before new.py held a second implementation.
+    monkeypatch.setattr(
+        "repowise.core.generation.flow_pages.plans_for_index",
+        lambda graph, parsed: [
+            SimpleNamespace(page_id="flow_page:d.py::serve", files=("d.py", "new.py")),
+            SimpleNamespace(page_id="flow_page:x.py::unstored", files=("new.py",)),
+        ],
+    )
+    run.file_diffs = [SimpleNamespace(path="new.py", old_path=None)]
+    assert stale_targets.stale_flow_pages(run) == 1
+    assert run.stale_deterministic_ids == {"flow_page:d.py::serve"}
+
+
+def test_a_failed_selection_still_decays_the_stored_pages(run, monkeypatch):
+    def broken(graph, parsed):
+        raise KeyError("no graph")
+
+    monkeypatch.setattr("repowise.core.generation.flow_pages.plans_for_index", broken)
+    assert stale_targets.stale_flow_pages(run) == 2
+    assert run.degraded == ["Flow pages reaching a changed file: 'no graph'"]
+
+
 def test_a_change_no_flow_walks_through_touches_nothing(run):
     run.file_diffs = [SimpleNamespace(path="z.py", old_path=None)]
     assert stale_targets.stale_flow_pages(run) == 0
