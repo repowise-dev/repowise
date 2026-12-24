@@ -27,6 +27,7 @@ from repowise.core.workspace.extractors.http.file_reads import (
 )
 from repowise.core.workspace.extractors.http.flask import FlaskDialect
 from repowise.core.workspace.extractors.http.python_clients import PythonClientsDialect
+from repowise.core.workspace.extractors.http.rust_axum import RustAxumDialect
 from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
 _CORE = Path(repowise.core.__file__).parent
@@ -419,11 +420,14 @@ def test_the_noted_answer_is_of_the_text_handed_over(tmp_path: Path) -> None:
     assert not World(tmp_path, None).still_says(asked, "all")
 
 
+@pytest.mark.parametrize(
+    ("dialect", "read"), [(FlaskDialect, "extract"), (RustAxumDialect, "collect_mounts")]
+)
 def test_a_file_a_dialect_failed_on_is_read_again(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Path, monkeypatch: pytest.MonkeyPatch, dialect: type, read: str
 ) -> None:
     with monkeypatch.context() as broken:
-        broken.setattr(FlaskDialect, "extract", lambda _self, _ctx: 1 / 0)
+        broken.setattr(dialect, read, lambda _self, _ctx: 1 / 0)
         _keep(repo)
         short = _read(repo, _index(repo))
     whole = _read(repo, _index(repo))

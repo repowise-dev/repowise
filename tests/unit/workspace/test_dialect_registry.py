@@ -10,11 +10,20 @@ closed vocabulary in :mod:`repowise.core.workspace.origins`.
 
 from __future__ import annotations
 
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
+from repowise.core.workspace.contracts import Contract
 from repowise.core.workspace.extractors import data, grpc, http, socket, topic
 from repowise.core.workspace.extractors.base import ScanContext
-from repowise.core.workspace.extractors.dialect import EVERY_FILE, run_dialect
+from repowise.core.workspace.extractors.dialect import (
+    EVERY_FILE,
+    DialectExtractor,
+    build_contract,
+    run_dialect,
+)
 from repowise.core.workspace.origins import ContractOrigin
 
 REGISTERED = (
@@ -117,3 +126,61 @@ def test_a_dialect_is_not_run_on_a_file_without_its_tokens() -> None:
     assert Probe.calls == 0
     run_dialect(Probe(), ScanContext("svc", "a.py", ".py", "a needle here\n"))
     assert Probe.calls == 1
+
+
+class _Pass:
+    """A repo pass that fails on one file, or at the end."""
+
+    def __init__(self, fails: str) -> None:
+        self._fails = fails
+        self._read: list[ScanContext] = []
+
+    def scan(self, ctx: ScanContext) -> None:
+        if self._fails == ctx.rel_path:
+            raise RecursionError
+        self._read.append(ctx)
+
+    def finish(self) -> list[Contract]:
+        if self._fails == "finish":
+            raise RecursionError
+        return [_row(ctx) for ctx in self._read]
+
+
+def _row(ctx: ScanContext) -> Contract:
+    return build_contract(
+        ctx,
+        contract_type="topic",
+        contract_id=f"topic::{ctx.rel_path}",
+        role="provider",
+        symbol_name="x",
+        origin=ContractOrigin.ROUTE_REGISTRATION,
+        line=1,
+        meta={},
+    )
+
+
+@pytest.mark.parametrize(
+    ("fails", "left"),
+    [("a.py", {"b.py", "plain"}), ("finish", {"plain"}), ("", {"a.py", "b.py", "plain"})],
+)
+def test_a_repo_pass_that_fails_costs_only_what_it_was_reading(
+    tmp_path: Path, fails: str, left: set[str]
+) -> None:
+    class Spanning:
+        name, extensions, requires = "spanning", frozenset({".py"}), ("import",)
+
+        def repo_pass(self) -> _Pass:
+            return _Pass(fails)
+
+    class Plain:
+        name, extensions, requires = "plain", frozenset({".py"}), ("import",)
+
+        def extract(self, ctx: ScanContext) -> list[Contract]:
+            return [replace(_row(ctx), contract_id="topic::plain")]
+
+    class Both(DialectExtractor):
+        dialects = (Spanning(), Plain())
+
+    files = [(name, ".py", "import x\n") for name in ("a.py", "b.py")]
+    found = Both().extract(tmp_path, "r", files=files)
+    assert {c.contract_id.removeprefix("topic::") for c in found} == left
