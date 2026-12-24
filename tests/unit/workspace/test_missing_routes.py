@@ -27,6 +27,7 @@ from repowise.core.workspace.extractors.http.dialect import open_route_head
 from repowise.core.workspace.extractors.http.paths import normalize_http_path
 from repowise.core.workspace.missing_route_evidence import (
     _is_declared_for_framework,
+    _mentions,
     mark_missing_routes,
 )
 from repowise.core.workspace.missing_routes import find_suspects
@@ -421,6 +422,12 @@ async def test_usage_of_the_calling_function(tmp_path: Path, web, edges, usage, 
     missing = await _marked(tmp_path, web=web, edges=edges)
     assert missing is not None
     assert (missing.usage, missing.used_in) == (usage, used_in)
+
+
+def test_a_name_in_a_file_not_added_yet_counts(tmp_path: Path):
+    root = _checkout(tmp_path, {CLIENT: CLIENT_TEXT})
+    (root / "src/new.ts").write_text("loadBadges(1);\n", encoding="utf-8")
+    assert ("src/new.ts", 1) in _mentions(root, {"loadBadges"})["loadBadges"]
 
 
 METHOD_TEXT = """class Api {

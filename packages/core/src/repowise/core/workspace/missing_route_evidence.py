@@ -340,11 +340,13 @@ async def _ask_other_repos(
 
 
 def _mentions(root: Path, names: set[str]) -> _Mentions | None:
-    """Every ``(file, line)`` of the tracked files that writes each of *names* as a word."""
+    """Every ``(file, line)`` of the checkout that writes each of *names* as a word."""
     asked = [arg for name in sorted(filter(None, names)) for arg in ("-e", name)]
     if not asked:
         return {}
-    found = _git(root, "grep", "--no-color", "-n", "-o", "-z", "-I", "-w", "-F", *asked)
+    found = _git(
+        root, "grep", "--no-color", "--untracked", "-n", "-o", "-z", "-I", "-w", "-F", *asked
+    )
     if found is None:
         return None
     places: _Mentions = defaultdict(list)
