@@ -17,7 +17,10 @@ from types import SimpleNamespace
 import pytest
 from structlog.testing import capture_logs
 
-from repowise.cli.commands.update_cmd.deterministic import regenerate_deterministic_page_ids
+from repowise.cli.commands.update_cmd.deterministic import (
+    regenerate_deterministic_page_ids,
+    regenerate_deterministic_pages,
+)
 from repowise.cli.commands.update_cmd.page_generation import (
     _load_prior_pages,
     render_stale_structure,
@@ -28,6 +31,7 @@ from repowise.core.generation.selection.selector import structure_ids_for_increm
 
 # Helper files per package: five undeclared roots, three undeclared slots.
 _SIZES = {"alpha": 9, "bravo": 8, "charlie": 7, "delta": 6, "echo": 5}
+_HOW = "onboarding:onboarding/how_it_works"
 
 
 def _flow_id(pkg: str) -> str:
@@ -58,7 +62,9 @@ def _index(repo: Path):
     return asyncio.run(run_pipeline(repo, generate_docs=False))
 
 
-def _render(repo: Path, index, page_ids: set[str], degraded: list[str]) -> list:
+def _render(
+    repo: Path, index, page_ids: set[str], degraded: list[str], prior: dict | None = None
+) -> list:
     return regenerate_deterministic_page_ids(
         repo_path=repo,
         parsed_files=index.parsed_files,
@@ -70,6 +76,7 @@ def _render(repo: Path, index, page_ids: set[str], degraded: list[str]) -> list:
         cfg={},
         concurrency=1,
         degraded=degraded,
+        prior_page_ids=prior,
     )
 
 
@@ -115,6 +122,21 @@ async def _store(
             )
             found = await session.execute(select(Page.id).where(Page.page_type == "flow_page"))
             return set(found.scalars())
+    finally:
+        await engine.dispose()
+
+
+async def _freshness(repo: Path, page_id: str) -> str:
+    from sqlalchemy import select
+
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.models import Page
+
+    engine = create_engine(f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            query = select(Page.freshness_status).where(Page.id == page_id)
+            return (await session.execute(query)).scalar_one()
     finally:
         await engine.dispose()
 
@@ -180,7 +202,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     selected = {_flow_id(pkg) for pkg in ("alpha", "bravo", "charlie")}
     assert _flow_ids(index) == selected
     degraded: list[str] = []
-    pages = _render(root, index, selected, degraded)
+    pages = _render(root, index, selected | {_HOW}, degraded)
     assert degraded == []
     assert asyncio.run(_store(root, index, pages)) == selected
     return root
@@ -210,6 +232,80 @@ def test_one_update_renders_the_new_entry_and_retires_the_dropped_one(repo: Path
     assert [page.page_id for page in pages] == [_flow_id("echo")]
     left = asyncio.run(_store(repo, index, pages, stale={_flow_id("charlie")}))
     assert left == {_flow_id(pkg) for pkg in ("alpha", "bravo", "echo")}
+
+
+def test_how_it_works_after_an_update_reads_as_a_full_run_writes_it(repo: Path) -> None:
+    from repowise.cli.commands.update_cmd.stale_targets import stale_flow_pages
+
+    before = _index(repo)
+    degraded: list[str] = []
+    first = _render(repo, before, {_HOW}, degraded)
+    asyncio.run(_store(repo, before, first))
+
+    def queued(index, path: str) -> set[str]:
+        run = _run(repo, index)
+        run.file_diffs = [SimpleNamespace(path=path, old_path=None)]
+        stale_flow_pages(run)
+        assert run.degraded == []
+        return run.stale_deterministic_ids & {_HOW}
+
+    # A file changed, and nothing the page says did.
+    assert queued(before, "delta/part0.py") == set()
+
+    after = _shift_ranking(repo)
+    assert queued(after, "echo/entry.py") == {_HOW}
+    (page,) = _render(repo, after, {_HOW}, degraded)
+    assert degraded == []
+    assert "run_echo" in page.content and "run_charlie" not in page.content
+    assert page.content != first[0].content
+
+    # A page a model wrote is marked and waits for its next generation.
+    asyncio.run(_edit_page(repo, _HOW, provider_name="mock", freshness_status="fresh"))
+    assert queued(after, "echo/entry.py") == set()
+    assert asyncio.run(_freshness(repo, _HOW)) == "stale"
+
+
+def test_how_it_works_calls_a_page_by_the_title_it_still_has(repo: Path) -> None:
+    """A page a model wrote is not renamed by an update, and links go by title."""
+    from repowise.cli.commands.update_cmd.deterministic import load_prior_page_ids
+
+    alpha = _flow_id("alpha")
+    asyncio.run(_edit_page(repo, alpha, provider_name="mock", title="Alpha, as a model told it"))
+    index = _index(repo)
+    (page,) = _render(repo, index, {_HOW}, [], load_prior_page_ids(repo))
+    assert "**Alpha, as a model told it**" in page.content
+    assert alpha in {link["target_page_id"] for link in page.metadata["wiki_links"]}
+
+
+def test_how_it_works_after_an_update_knows_the_declared_dependencies(repo: Path) -> None:
+    (repo / "requirements.txt").write_text("fastapi\n")
+    index = _index(repo)
+    (scoped,) = _render(repo, index, {_HOW}, [])
+    whole = regenerate_deterministic_pages(
+        repo_path=repo,
+        parsed_files=index.parsed_files,
+        source_map=index.source_map,
+        graph_builder=index.graph_builder,
+        repo_structure=index.repo_structure,
+        git_meta_map={},
+        regenerate_paths=[],
+        cfg={},
+        concurrency=1,
+        degraded=[],
+        full_scope=True,
+    )
+    for page in (scoped, next(p for p in whole if p.page_id == _HOW)):
+        assert "service framework(s) detected: fastapi" in page.content
+
+
+def test_the_first_walkthrough_brings_the_page_that_lists_it(repo: Path) -> None:
+    index = _index(repo)
+    assert _HOW not in structure_ids_to_render(_run(repo, index), ())
+    asyncio.run(_edit_page(repo, _HOW, freshness_status="tombstone"))
+    assert _HOW in structure_ids_to_render(_run(repo, index), ())
+
+    (repo / ".repowise" / "config.yaml").write_text("enable_onboarding: false\n")
+    assert _HOW not in structure_ids_to_render(_run(repo, index), ())
 
 
 def test_an_update_that_renders_nothing_still_retires_the_dropped_page(repo: Path) -> None:
@@ -282,7 +378,7 @@ def test_an_entry_selected_again_gets_a_page_over_its_tombstone(repo: Path) -> N
         try:
             async with get_session(create_session_factory(engine)) as session:
                 row = await get_repository_by_path(session, str(repo))
-                kept = {_flow_id("alpha"), _flow_id("bravo")}
+                kept = {_flow_id("alpha"), _flow_id("bravo"), _HOW}
                 assert await tombstone_pages_outside_generation(session, row.id, kept) == [
                     _flow_id("charlie")
                 ]

@@ -1,57 +1,29 @@
-{#- Deterministic (no-LLM) how it works.
+{#- Deterministic (no-model) how it works.
 
-    The other page where synthesis is the product. The traced flows below are
-    real (call/import paths out of each entry point), but a template can only
-    list the hops, not say what happens at each one. Framed accordingly.
+    A model tells the main operations as one story. Without one the page is the
+    index of the walkthroughs: what each operation does, where it starts and
+    what it calls first, each name a link to the page that follows it in full.
 -#}
 # How It Works
 
-Traced from the entry points outward: which files each run touches, in order. What happens at each hop is not derivable from the call graph, so this page shows the shape of execution rather than the behaviour.
+{# "module" says no kind was recognised, which is nothing to tell a reader. -#}
+{% if ctx.archetype and ctx.archetype != "module" -%}
+`{{ ctx.repo_name }}` looks like {{ "an" if ctx.archetype[0] in "aeiou" else "a" }} **{{ ctx.archetype }}**{% if ctx.archetype_evidence %} ({{ ctx.archetype_evidence | join("; ") }}){% endif %}.
+{%- endif %}
 
-## Shape
-
-{# archetype can come through empty on a repo with no recognised sources;
-    indexing it unguarded raises under StrictUndefined and loses the page. -#}
-`{{ ctx.repo_name }}` looks like {{ "an" if ctx.archetype and ctx.archetype[0] in "aeiou" else "a" }} **{{ ctx.archetype or "codebase" }}**{% if ctx.archetype_evidence %}, based on:
-{% for e in ctx.archetype_evidence %}
-- {{ e }}
-{% endfor %}
-{% else %}.
-{% endif %}
-
-{% if ctx.journeys %}
+{% if ctx.walkthroughs %}
 ## Walkthroughs
 
-{% for j in ctx.journeys %}
-- **{{ j.title }}**{% if j.opening %}: {{ j.opening | oneline(240) }}{% endif %}
+{% if ctx.walkthroughs | length == 1 %}One operation, followed{% else %}The {{ ctx.walkthroughs | length }} main operations, each followed{% endif %} through the code on its own page.
 
+{% for w in ctx.walkthroughs -%}
+- **{{ w.name }}**: {% if w.does %}{{ w.does }}{{ "" if w.does.endswith("…") else "." }} {% endif %}Starts in `{{ w.start }}` (`{{ w.path }}`){% if w.calls %} and calls {% for c in w.calls %}`{{ c }}`{% if not loop.last %}{{ " and " if loop.revindex == 2 else ", " }}{% endif %}{% endfor %}{% endif %}.
 {% endfor %}
-{% endif %}
-
+{% else %}
 {% if ctx.entry_points %}
 ## Entry points
 {% for ep in ctx.entry_points %}
 - `{{ ep }}`
-{% endfor %}
-{% endif %}
-
-{% if ctx.flows %}
-## Traced flows
-{% for f in ctx.flows %}
-{# entry_point is empty for symbol-rooted flows. Fall back to the first hop
-   rather than emitting an empty heading, and drop it from the step list
-   below so the heading is not immediately repeated as step 1. #}
-{% set root = f.entry_point or (f.hops[0] if f.hops else "") %}
-{% set steps = f.hops if f.entry_point else f.hops[1:] %}
-### From `{{ root or "an unnamed entry point" }}`
-
-{% if steps %}
-{% for h in steps %}
-{{ loop.index }}. `{{ h }}`
-{% endfor %}
-{% else %}
-_No downstream hops resolved._
-{% endif %}
 {% endfor %}
 {% endif %}
 
@@ -64,5 +36,6 @@ The guided tour walks these in sequence.
 {% for nid in s.nodeIds[:3] %}   - `{{ nid | replace("file:", "") }}`
 {% endfor %}
 {% endfor %}
+{% endif %}
 {% endif %}
 {% include "stub/_footer.j2" %}

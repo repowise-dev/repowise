@@ -71,6 +71,12 @@ The steps are traced from the call graph, so a keyed and a keyless index pick
 the same ones. A model explains each step, and a keyless run lists the steps
 with their line spans. Every step is cited as `path:start-end`.
 
+A flow page is titled by what a person types (`How app sync works`), by the
+request it answers, or else by the first sentence of the function's docstring.
+How It Works is told from the flow pages. Without a model it lists them: what
+each operation does, where it starts and what it calls first. `repowise update`
+renders that list again when an operation in it changes.
+
 The repository overview carries the system map, a tiered diagram of who uses
 the system, the ways in, the server, the engine and the data store. Structure
 picks its boxes and arrows, and a configured model only names them. The same

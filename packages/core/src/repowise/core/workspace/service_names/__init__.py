@@ -30,7 +30,7 @@ import os
 import posixpath
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +112,8 @@ _NOT_RUN: frozenset[CodeOrigin] = _NOT_DEPLOYED | {"tooling"}
 #: The container an editor opens the repo in.
 _EDITOR_FOLDER = ".devcontainer"
 _CODE_SUFFIXES = tuple(REGISTRY.all_code_extensions())
+#: Where Quarkus and other Maven projects keep a module's Dockerfiles.
+_MAVEN_DOCKER = "/src/main/docker"
 _MAX_BYTES = 512_000
 
 
@@ -219,6 +221,8 @@ class ServiceNameMap:
     #: What the deploy files start, and what the Dockerfiles build.
     workloads: tuple[DeployedWorkload, ...] = ()
     images: tuple[BuiltImage, ...] = ()
+    #: Files that could not be read, or that a source failed on: what they say is missing here.
+    unread: tuple[str, ...] = ()
 
     def lookup(self, name: str, kind: str = HOST) -> ServiceName | None:
         return self.entries.get((kind, name.lower()))
@@ -242,6 +246,38 @@ class ServiceNameMap:
             return None
         return best, (best.upstream + path[len(best.prefix) :]) or "/"
 
+    def for_repo(self, repo: str) -> ServiceNameMap:
+        """The rows about *repo*, with nothing that was read from a file outside it.
+
+        A name placed in it by such a file is kept without the file and its path:
+        that the name is *repo* is about *repo*. A name claimed for several repos
+        stays out, as the map does not hold what each of them said.
+        """
+
+        def own(file: str) -> bool:
+            return file.startswith(f"{repo}/")
+
+        def entry(e: ServiceName) -> ServiceName:
+            return e if own(e.file) else replace(e, file="", value_path=None)
+
+        def workload(w: DeployedWorkload) -> DeployedWorkload:
+            if w.code_repo in (repo, None):
+                return w
+            return replace(w, code_repo=None, folder=None, dockerfile=None)
+
+        return ServiceNameMap(
+            entries={key: entry(e) for key, e in self.entries.items() if e.repo == repo},
+            repos=frozenset({repo}),
+            base_paths=tuple(b for b in self.base_paths if b.repo == repo and own(b.file)),
+            routes=tuple(
+                r if r.repo in (repo, "") else replace(r, repo="")
+                for r in self.routes
+                if r.gateway == repo and own(r.file)
+            ),
+            workloads=tuple(workload(w) for w in self.workloads if w.repo == repo),
+            images=tuple(i for i in self.images if i.repo == repo),
+        )
+
     def to_dict(self, fingerprint: str = "") -> dict[str, Any]:
         return {
             "fingerprint": fingerprint,
@@ -251,6 +287,7 @@ class ServiceNameMap:
             "routes": [asdict(r) for r in self.routes],
             "workloads": [_given(w) for w in self.workloads],
             "images": [_given(i) for i in self.images],
+            "unread": list(self.unread),
             "ambiguous": [[*key, list(repos)] for key, repos in sorted(self.ambiguous.items())],
         }
 
@@ -268,6 +305,7 @@ class ServiceNameMap:
                 for w in data.get("workloads", [])
             ),
             images=tuple(BuiltImage(**_tuples(i)) for i in data.get("images", [])),
+            unread=tuple(data.get("unread", [])),
         )
 
 
@@ -318,6 +356,7 @@ class _Reading:
     #: ``(source, workload, file, repo of the file)``.
     workloads: list[tuple[str, Workload, str, str | None]] = field(default_factory=list)
     images: list[BuiltImage] = field(default_factory=list)
+    unread: list[str] = field(default_factory=list)
 
 
 def _read(path: Path) -> str | None:
@@ -331,17 +370,27 @@ def _read(path: Path) -> str | None:
 
 def _claims_in(
     path: Path, parent_dirs: tuple[str, ...]
-) -> list[tuple[ServiceNameSource, Claim | Workload | Image]]:
+) -> tuple[list[tuple[ServiceNameSource, Claim | Workload | Image]], bool]:
+    """What the sources read in the file, and whether it or one of them failed."""
+    failed = False
     out: list[tuple[ServiceNameSource, Claim | Workload | Image]] = []
     text: str | None = None
     for source in SOURCES:
         if not source.gates(path.name, parent_dirs):
             continue
-        if text is None and (text := _read(path)) is None:
-            return out  # read once, however many sources gate it
-        if not source.marker or source.marker in text:
-            out.extend((source, c) for c in source.read(SourceFile(path, text)))
-    return out
+        if text is None and (text := _read(path)) is None:  # once, however many sources gate it
+            _log.warning("Skipped %s: too large or not readable", path)
+            return out, True
+        if source.marker and source.marker not in text:
+            continue
+        try:
+            claims = list(source.read(SourceFile(path, text)))
+        except Exception as exc:  # one odd file must not cost the others
+            _log.warning("Skipped %s: %s failed on it (%s)", path, source.name, type(exc).__name__)
+            failed = True
+        else:
+            out.extend((source, c) for c in claims)
+    return out, failed
 
 
 def _walk(alias: str, root: Path, out: _Reading) -> None:
@@ -353,13 +402,15 @@ def _walk(alias: str, root: Path, out: _Reading) -> None:
         if any(name.endswith(_CODE_SUFFIXES) for name in filenames):
             code_folders.add(_posix(rel_dir))
         for filename in sorted(filenames):
-            claims = _claims_in(dirpath / filename, parents)
-            if not claims:
+            claims, failed = _claims_in(dirpath / filename, parents)
+            if not claims and not failed:
                 continue
             rel = (rel_dir / filename).as_posix()
             origin = code_origin(rel, repo_root=root)
             if origin in _NOT_DEPLOYED:
                 continue
+            if failed:
+                out.unread.append(f"{alias}/{rel}")
             for source, claim in claims:
                 if isinstance(claim, Claim):
                     out.names.append(_Found(source, claim, alias, f"{alias}/{rel}"))
@@ -391,8 +442,13 @@ def _code_folder(folder: str, code_folders: set[str]) -> str:
     """The folder whose code the Dockerfile in *folder* builds: itself when it holds code.
 
     Else the nearest folder above that does (``docker/`` builds the repo), but not one
-    that only groups others: ``src`` is no program for holding ``src/cart``.
+    that only groups others: ``src`` is no program for holding ``src/cart``. A Maven
+    module's ``src/main/docker`` builds the module, whatever scripts it holds.
     """
+    if f"/{folder}".endswith(_MAVEN_DOCKER):
+        module = folder[: -len(_MAVEN_DOCKER)]
+        if _holds_code(module, code_folders):
+            return module
     above = folder
     while above and not _holds_code(above, code_folders):
         above = posixpath.dirname(above)
@@ -410,7 +466,10 @@ def _workspace_root_files(workspace_root: Path, out: _Reading) -> None:
     except OSError:
         return
     for path in entries:
-        for source, claim in _claims_in(path, ()):
+        claims, failed = _claims_in(path, ())
+        if failed:
+            out.unread.append(path.name)
+        for source, claim in claims:
             if isinstance(claim, Claim):
                 out.names.append(_Found(source, claim, None, path.name))
             elif isinstance(claim, Workload):
@@ -554,6 +613,7 @@ def build_service_name_map(
         repos=frozenset(repo_paths),
         workloads=tuple(_deployed(resolver, *w) for w in reading.workloads),
         images=tuple(reading.images),
+        unread=tuple(reading.unread),
     )
     claimed: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
     own: dict[tuple[str, str], set[str]] = defaultdict(set)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from repowise.core.docs_mode import resolve_docs_mode
+from repowise.core.settings.model import flag
 
 from .options import UpdateOptions, UpdateRun
 
@@ -74,10 +75,10 @@ def structure_ids_to_render(run: UpdateRun, existing_ids: object) -> set[str]:
 
     The stale ones, plus the cycle, API-contract and infra pages the rebuilt
     graph selects that the store (*existing_ids*) lacks or whose file changed,
-    plus the selected flow pages the store has no visible row for. The flow
-    term lives here, not in the shared selector: a flow page calls the model
-    unless the template renderer writes it, and the server sync renders the
-    shared ids with a model.
+    plus the selected flow pages, and How It Works that lists them, where the
+    store has no visible row. The flow term lives here, not in the shared
+    selector: a flow page calls the model unless the template renderer writes
+    it, and the server sync renders the shared ids with a model.
     """
     from repowise.core.generation.selection.selector import structure_ids_for_incremental_run
 
@@ -91,8 +92,15 @@ def structure_ids_to_render(run: UpdateRun, existing_ids: object) -> set[str]:
     )
 
 
+def _how_it_works_id() -> str:
+    from repowise.core.generation.models import compute_page_id
+    from repowise.core.generation.onboarding import SLOT_HOW_IT_WORKS, target_path
+
+    return compute_page_id("onboarding", target_path(SLOT_HOW_IT_WORKS))
+
+
 def _unwritten_flow_ids(run: UpdateRun) -> set[str]:
-    """The selected flow pages the store has no visible row for.
+    """The selected flow pages, and the page that lists them, without a visible row.
 
     Read from the store here, not taken from the caller's page map: that map is
     empty after a failed read and, on a model wiki, leaves out the pages whose
@@ -100,12 +108,14 @@ def _unwritten_flow_ids(run: UpdateRun) -> set[str]:
     page a model wrote or over the failure marker ``doctor`` reads. A store
     that cannot be read therefore adds no page.
     """
-    from repowise.cli.helpers import run_async
+    from repowise.cli.helpers import load_config, run_async
     from repowise.core.generation.flow_pages import selected_flow_page_ids
 
     selected = selected_flow_page_ids(run.graph_builder, run.parsed_files or [])
     if not selected:
         return set()
+    if flag(load_config(run.repo_path).get("enable_onboarding"), True):
+        selected = selected | {_how_it_works_id()}
     try:
         written = run_async(_visible_flow_page_ids(run.repo_path))
     except Exception as exc:
@@ -115,12 +125,14 @@ def _unwritten_flow_ids(run: UpdateRun) -> set[str]:
 
 
 async def _visible_flow_page_ids(repo_path: object) -> set[str] | None:
-    """Ids of the flow pages a reader can open, ``None`` for an unregistered repository.
+    """Ids of the flow pages and How It Works a reader can open.
+
+    ``None`` for an unregistered repository.
 
     A tombstone is left out: it hides the page of an entry a full generation
     dropped, and an entry selected again needs a page before the row expires.
     """
-    from sqlalchemy import select
+    from sqlalchemy import or_, select
 
     from repowise.cli.helpers import get_db_url_for_repo
     from repowise.core.persistence import create_engine, create_session_factory, get_session
@@ -136,7 +148,7 @@ async def _visible_flow_page_ids(repo_path: object) -> set[str] | None:
             rows = await session.execute(
                 select(Page.id).where(
                     Page.repository_id == repo.id,
-                    Page.page_type == "flow_page",
+                    or_(Page.page_type == "flow_page", Page.id == _how_it_works_id()),
                     # shortcut: a model-written tombstone is re-rendered, restore to reuse its prose
                     Page.freshness_status != "tombstone",
                 )
@@ -155,7 +167,8 @@ def stale_flow_pages(run: UpdateRun) -> int:
     files it was written from. A page still in its keyless rendering is
     re-rendered in this run from the full graph, which costs nothing; one a
     model wrote is only marked stale, and rewriting it is ``repowise generate
-    --stale``, the same opt-in every model-written page takes. Returns how many
+    --stale``, the same opt-in every model-written page takes. How It Works
+    lists the same operations and takes the same two paths. Returns how many
     were touched.
     """
     changed = {fd.path for fd in run.file_diffs} | {
@@ -166,7 +179,7 @@ def stale_flow_pages(run: UpdateRun) -> int:
     from repowise.cli.helpers import run_async
 
     try:
-        touched, stubs = run_async(_decay_flow_pages(run.repo_path, changed))
+        touched, stubs = run_async(_decay_flow_pages(run, changed))
     except Exception as exc:
         run.degraded.append(f"Flow page staleness: {exc}")
         return 0
@@ -174,11 +187,50 @@ def stale_flow_pages(run: UpdateRun) -> int:
     return touched
 
 
-async def _decay_flow_pages(repo_path: object, changed: set[str]) -> tuple[int, set[str]]:
-    """Mark the flow pages walking through *changed* stale; return (count, keyless ids)."""
+def _graph_operations(run: UpdateRun, kept: dict[str, str]) -> tuple[dict[str, str], str]:
+    """The title of every flow page the graph selects, and what How It Works says of them.
+
+    *kept* are the titles of the pages this update does not write.
+    """
+    from repowise.core.generation.flow_pages import plans_for_index
+    from repowise.core.generation.flow_titles import titled
+    from repowise.core.generation.onboarding.subkinds.how_it_works import (
+        walkthrough_digest,
+        walkthroughs,
+    )
+
+    plans = plans_for_index(run.graph_builder, run.parsed_files or [])
+    rows = walkthroughs(titled(plans, kept), run.graph_builder.graph())
+    return {plan.page_id: plan.title for plan in plans}, walkthrough_digest(rows)
+
+
+def _tells_other_operations(
+    page_id: str, title: str, provider: str, metadata: dict, titles: dict[str, str], digest: str
+) -> bool:
+    """Whether a page tells of the graph's operations under another name or in another way.
+
+    A flow page is titled among the others, so a new operation can rename one
+    whose files did not change. Its free rendering follows; the title of a page
+    a model wrote waits for its next generation. How It Works from before the
+    digest was kept cannot say, and only its free rendering is redone once.
+    """
+    from repowise.core.generation.onboarding.subkinds.how_it_works import WALKTHROUGH_DIGEST_KEY
+
+    keyless = provider == "template"
+    if page_id.startswith("flow_page:"):
+        return keyless and titles.get(page_id, title) != title
+    stored = metadata.get(WALKTHROUGH_DIGEST_KEY)
+    return keyless if stored is None else stored != digest
+
+
+async def _decay_flow_pages(run: UpdateRun, changed: set[str]) -> tuple[int, set[str]]:
+    """Mark the pages telling operations that walk through *changed* stale.
+
+    Returns how many, and the ids of the keyless ones.
+    """
     import json
 
-    from sqlalchemy import select
+    from sqlalchemy import or_, select
 
     from repowise.cli.helpers import get_db_url_for_repo
     from repowise.core.persistence import create_engine, create_session_factory, get_session
@@ -186,22 +238,40 @@ async def _decay_flow_pages(repo_path: object, changed: set[str]) -> tuple[int, 
     from repowise.core.persistence.models import Page
     from repowise.core.pipeline.persist import mark_page_ids_stale
 
-    engine = create_engine(get_db_url_for_repo(repo_path))
+    engine = create_engine(get_db_url_for_repo(run.repo_path))
     try:
         async with get_session(create_session_factory(engine)) as session:
-            repo = await get_repository_by_path(session, str(repo_path))
+            repo = await get_repository_by_path(session, str(run.repo_path))
             if repo is None:
                 return 0, set()
-            rows = await session.execute(
-                select(Page.id, Page.provider_name, Page.metadata_json).where(
-                    Page.repository_id == repo.id, Page.page_type == "flow_page"
+            found = await session.execute(
+                select(Page.id, Page.title, Page.provider_name, Page.metadata_json).where(
+                    Page.repository_id == repo.id,
+                    or_(Page.page_type == "flow_page", Page.id == _how_it_works_id()),
+                    # Nothing links to a hidden page, so its old title counts for nothing.
+                    Page.freshness_status != "tombstone",
                 )
             )
+            rows = [(*row, json.loads(meta or "{}")) for *row, meta in found]
+            if not rows:
+                return 0, set()
             touched = {
                 (page_id, provider)
-                for page_id, provider, meta in rows
-                if changed.intersection(json.loads(meta or "{}").get("file_paths") or ())
+                for page_id, _, provider, meta in rows
+                if changed.intersection(meta.get("file_paths") or ())
             }
+            try:
+                titles, digest = _graph_operations(
+                    run, {pid: title for pid, title, provider, _ in rows if provider != "template"}
+                )
+            except Exception as exc:
+                run.degraded.append(f"Flow page titles: {exc}")
+            else:
+                touched |= {
+                    (page_id, provider)
+                    for page_id, title, provider, meta in rows
+                    if _tells_other_operations(page_id, title, provider, meta, titles, digest)
+                }
             await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})
             return len(touched), {pid for pid, provider in touched if provider == "template"}
     finally:

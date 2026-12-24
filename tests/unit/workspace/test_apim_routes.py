@@ -209,5 +209,5 @@ def test_api_without_service_url_is_stated_from_a_file_with_no_service_url(
     api = tmp_path / "apis" / "orders" / "apiInformation.json"
     api.parent.mkdir(parents=True)
     api.write_text('{"properties": {"displayName": "Orders", "path": "orders"}}')
-    claims = [(s.name, c.name, c.route) for s, c in _claims_in(api, ("apis", "orders"))]
+    claims = [(s.name, c.name, c.route) for s, c in _claims_in(api, ("apis", "orders"))[0]]
     assert claims == [("apim", "", Route("/orders", None))]

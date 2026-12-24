@@ -222,6 +222,14 @@ repowise folds contracts, package dependencies and co-changes into one **system 
 
 **Nodes are services, not repos.** A monorepo with three services shows three nodes, each carrying its repo. A service is a package its build declares in a folder of its own (`package.json`, `.csproj`, `go.mod`, `pom.xml`, `Cargo.toml` and the like), or a folder with a `Dockerfile` and code but no package. Test, example, vendored and tooling folders are not services. When two packages share a folder, such as a Python server and its npm client, each file goes to the package of its language. A repo with none of these is one node.
 
+**A service has one name.** It is the last part of its package's name, so `src/cartservice/src` with the package `cartservice` is `cartservice`, and `github.com/acme/shop/checkout` is `checkout`. The maps, the run view, reports, components and rules all use it.
+
+- With no package name, it is the folder, or the folder above when its own is only `src` or `source`.
+- Where the name does not say the folder, the map and the reports show the folder beside it.
+- When two services in one repo want the same name, the one nearest the root keeps it and the other adds its parent folder (`api-legacy`).
+- A service that is a whole repo has the repo's name.
+- The id stays `repo::path`, so renaming a package breaks no link.
+
 **Edges are typed.** Every edge carries:
 
 - a `kind`: `http`, `grpc`, `socket`, `event`, `package`, `co_change`, or `db`
@@ -249,7 +257,7 @@ The system graph is about code: which service depends on which. The **run view**
 | `outside` | A public host the code or the configuration names |
 | `unplaced` | An image a deploy file starts that is neither code of the workspace nor a known store |
 
-Programs come from compose files, Kubernetes manifests, Procfiles and [other files](../reference/WORKSPACE_CONTRACTS.md#what-the-deploy-files-run). A program is `basis: deploy_file` when one of them starts it, and `basis: runnable_code` when the code can run and no deploy file was found. Every program, link and store lists the files it was read from, so you can check it.
+A program has the name of its service. Two programs of one service keep the names their deploy file gives them. Programs come from compose files, Kubernetes manifests, Procfiles and [other files](../reference/WORKSPACE_CONTRACTS.md#what-the-deploy-files-run). A program is `basis: deploy_file` when one of them starts it, and `basis: runnable_code` when the code can run and no deploy file was found. Every program, link and store lists the files it was read from, so you can check it.
 
 Links come from matched contracts (`basis: contract`). Where the code gives none, a host in a program's configuration does (`basis: config`), such as `ORDERS_URL: http://orders:8080`. `uses` says a program is configured with a store. It does not say which way data goes, or that two programs share tables: two programs on one `store` share a server.
 
@@ -262,7 +270,7 @@ What it leaves out:
 - Programs that run once and end, such as a migration.
 - Entries of a deploy file that do not name their image, as in a Helm chart that takes it from its values, unless their own name is that of a listed program. `notes` says how many.
 
-One repository has the same view of its own services in `.repowise/run_view.json`, read with `GET /api/repos/{repo_id}/run-view`, unless [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block) is off. A workspace member has none of its own by default: the workspace's covers it.
+One repository has the same view of its own services in `.repowise/run_view.json`, read with `GET /api/repos/{repo_id}/run-view`, unless [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block) is off. A workspace member stores none of its own by default: the same request then answers from what the workspace has stored of that repository alone, and names nothing of the other members.
 
 ### Manual links
 
@@ -448,6 +456,10 @@ conformance:
 | anything else | a glob over the node id, repo alias, and display name (`frontend`, `api::*`, `*-worker`) |
 
 `allow: false` (the default) makes a **deny** rule, so a matching dependency is a violation. `allow: true` is an **exception** that permits an otherwise denied edge. Only structural edges (HTTP, gRPC, event, package, db) are checked, never co-change.
+
+Up to 0.65 a service was named by its folder. A rule written with that name still works, and `workspace check` prints the name to write now.
+
+A name can also move. When the package in `apps/api` is `api-service` and an SDK's package is `api`, a rule for `api` no longer says which one it means. The first update after the upgrade notes what every service was called, so the rule keeps covering `apps/api`. With no earlier graph, as in a clean CI checkout, the name could mean either service. Until you write which one, a rule that forbids covers both, a rule with `allow` covers neither, and the warning says so. To end the warning, write the new name, or the id (`shop::libs/internal-sdk`) for the other service. A name that is also a repo's alias always covers that repo too, so there the rule keeps its warning. A pattern (`api*`) keeps the services it covered in the same way. When it still matches all of them it can also gain one by a new name. The update that changes the names says which, once, and `workspace check` repeats it until the next update.
 
 A rule that names a repo covers each of its services, so it also applies to links between two services of that repo.
 
