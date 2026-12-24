@@ -66,7 +66,6 @@ from repowise.server.mcp_server.tool_answer.retrieval import (
 from repowise.server.mcp_server.tool_answer.symbols import (
     _read_repo_text,
     build_homonym_union_bodies,
-    is_symbol_lookup_question,
     union_defers_to_synthesis,
 )
 from repowise.server.mcp_server.tool_answer.withheld import withheld_range
@@ -220,8 +219,9 @@ def _no_answer_payload(note: str, *, repository, t0: float) -> dict:
 # the union can serve ``run`` for "run.caller", so a dotted name does not count.
 _ONE_NAME = r"(?:the )?[`'\"]?[\w$]+(?:\(\))?[`'\"]?(?: (?:class|constant|function|method|symbol|type)(?:s|es)?)?"
 _ASKS_DEFINITIONS_RE = re.compile(
-    rf"(?:where(?:'s| is| are| can i find) {_ONE_NAME}(?: (?:defined|declared|implemented|located))?"
-    r"|(?:which|what|how many|list|show)(?: (?:me|all|the|every))* (?:definition|implementation)s?"
+    rf"(?:{_ONE_NAME}"
+    rf"|where(?:'s| is| are| can i find) {_ONE_NAME}(?: (?:defined|declared|implemented|located))?"
+    r"|(?:which|what(?: are)?|how many|list|show)(?: (?:me|all|the|every))* (?:definition|implementation)s?"
     rf" of {_ONE_NAME}(?: (?:exist|are there))?"
     rf"|(?:which|what) (?:file|module|class|package)(?:s|es)? (?:define|declare|implement)s? {_ONE_NAME}"
     r")(?: in (?:this|the) (?:repo|repository|codebase|project))?\s*[.?]?",
@@ -271,9 +271,7 @@ def _union_answer_payload(
     union_truncated = any(b.get("truncated") for b in union_bodies)
     # "Pick the one for your context" answers a question about the definitions.
     # For any other question the caller still has to work it out from them.
-    asks_for_them = is_symbol_lookup_question(question, question_ids) or bool(
-        _ASKS_DEFINITIONS_RE.fullmatch(question.strip())
-    )
+    asks_for_them = _ASKS_DEFINITIONS_RE.fullmatch(question.strip()) is not None
     _union_confidence = "high" if asks_for_them and not union_truncated else "medium"
     note = (
         f"{total} definition(s) of {', '.join(names)} exist (exact-name "
