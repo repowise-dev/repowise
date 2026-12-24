@@ -11,7 +11,8 @@ each language passes a name on is read by :mod:`.published_python` and
 :mod:`.published_npm`; this module holds what they share.
 
 Only a package read to the end hides a name: one file, import or entry that
-cannot be read leaves every name published. Read at one commit, from git.
+cannot be read leaves every name published (in Python, one that can lead to the
+declaring file). Read at one commit, from git.
 
 Ceilings: what a function returns without naming a type is not followed, a
 module Python imports by a name put together while it runs is not seen, and a
