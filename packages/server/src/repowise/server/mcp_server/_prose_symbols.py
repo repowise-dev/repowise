@@ -414,18 +414,15 @@ async def symbol_backed_pages(
     only place those names are searchable, and until now it was consulted only
     when the caller happened to type one.
 
-    Never raises: a missing or slow symbol index leaves the page retrievers to
-    answer on their own, which is the behaviour that shipped before this.
+    Raises when the index cannot be read, so the caller can name the leg that
+    broke while the other retrievers answer on their own.
     """
     terms = content_terms(question, max_terms=_TERM_POOL)
     if not terms or max_files <= 0:
         return []
-    try:
-        symbols = await search_symbols_by_terms(
-            ctx, terms, symbol_limit, max_terms=_MAX_TERMS, scope=scope
-        )
-    except Exception:
-        return []
+    symbols = await search_symbols_by_terms(
+        ctx, terms, symbol_limit, max_terms=_MAX_TERMS, scope=scope
+    )
     if not symbols:
         return []
 

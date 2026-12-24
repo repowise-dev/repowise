@@ -268,3 +268,28 @@ async def test_pageless_rows_ship_no_page_id_on_any_route(pageless_mcp, kwargs):
     rows = [r for r in result["results"] if r.get("page_type") == "file"]
     assert rows
     assert all("page_id" not in r for r in rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slow", [False, True])
+@pytest.mark.parametrize("leg", ["fts", "symbol", "filename"])
+async def test_a_reply_names_the_leg_it_ran_without(pageless_mcp, monkeypatch, leg, slow):
+    from repowise.server import mcp_server
+    from repowise.server.mcp_server import _answer_pipeline, _prose_symbols, search_codebase
+
+    async def broken(*_args, **_kwargs):
+        if slow:
+            await asyncio.Event().wait()
+        raise RuntimeError("no index")
+
+    if slow:
+        monkeypatch.setattr(_answer_pipeline, "_LEG_TIMEOUT_S", 0.5)
+    if leg == "fts":
+        monkeypatch.setattr(mcp_server._fts, "search", broken)
+    elif leg == "symbol":
+        monkeypatch.setattr(_prose_symbols, "search_symbols_by_terms", broken)
+    else:
+        monkeypatch.setattr(_answer_pipeline, "filename_backed_pages", broken)
+
+    result = await search_codebase("exec command highlighting", mode="concept")
+    assert leg in result["_meta"]["retrieval_degraded"]
