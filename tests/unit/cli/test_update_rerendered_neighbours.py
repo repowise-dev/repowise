@@ -113,10 +113,14 @@ def test_a_page_that_counts_history_gets_every_row_ranked_again(tmp_path: Path) 
     _seed(tmp_path, git_rows=[*stored, row("deleted.py", 99.0, hot=True)], pages=[])
     fresh = {"f0.py": row("f0.py", 50.0, hot=False)}
 
-    rows, ids = _with_repo_wide_git(tmp_path, fresh, {"p"}, {"p"}, [])
+    # Its commits left the window since the row was stored.
+    idle = {"f6.py": {"file_path": "f6.py", "commit_count_90d": 0, "temporal_hotspot_score": 0.1}}
+
+    rows, ids = _with_repo_wide_git(tmp_path, fresh, idle, {"p"}, {"p"}, [])
 
     assert ids == {"p"}
     assert set(rows) == set(names)
+    assert rows["f6.py"]["commit_count_90d"] == 0
     assert {path for path, meta in rows.items() if meta["is_hotspot"]} == {"f0.py", "f7.py"}
     assert not fresh["f0.py"]["is_hotspot"]
 

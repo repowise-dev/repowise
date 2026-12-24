@@ -206,8 +206,7 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
 
     command = next((p.public for p in signals.flow_plans[:1] if p.kind == CLI), "")
     route = next((p.public for p in signals.flow_plans if p.kind == ROUTE), "")
-    if command.rpartition(" ")[2] in _SERVER_COMMANDS and (service_hits or serves or route):
-        command = ""  # it starts the server, which is what the program is
+    starts_server = command.rpartition(" ")[2] in _SERVER_COMMANDS
     main_operation = f"its main operation is the command `{command}`"
 
     api = (signals.surfaces or Surfaces()).api
@@ -216,7 +215,7 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
     if not called and (service_hits or serves or app_mains):
         web = bool(service_hits or serves)
         # A server beside a program whose main operation is a command comes second.
-        if command and not (web and app_mains):
+        if command and not starts_server and not (web and app_mains):
             evidence.append(main_operation)
             if serves:
                 evidence.append(f"also {serves}")
@@ -232,7 +231,7 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
             evidence.append(f"answers HTTP requests, such as `{route}`")
         # A main alone says the code runs, not that anything calls it: a mobile
         # app or a desktop program has one too.
-        return "service" if web or route else "application", evidence
+        return "service" if web or route or starts_server else "application", evidence
 
     # A top-level package whose re-exported names the user documentation
     # calls is a library first, even when it also ships a command.
@@ -242,7 +241,7 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
 
     if command:
         evidence.append(main_operation)
-        return "cli", evidence
+        return "service" if starts_server else "cli", evidence
 
     if route:
         evidence.append(f"answers HTTP requests, such as `{route}`")

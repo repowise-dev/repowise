@@ -175,6 +175,7 @@ def regenerate_deterministic_page_ids(
     repo_structure: Any,
     git_meta_map: dict,
     page_ids: set[str],
+    git_decay_map: dict[str, dict] | None = None,
     cfg: dict,
     concurrency: int,
     degraded: list[str],
@@ -194,7 +195,7 @@ def regenerate_deterministic_page_ids(
     """
     if counting := page_ids & _history_page_ids():
         git_meta_map, page_ids = _with_repo_wide_git(
-            repo_path, git_meta_map, page_ids, counting, degraded
+            repo_path, git_meta_map, git_decay_map or {}, page_ids, counting, degraded
         )
     if not page_ids:
         return []
@@ -265,6 +266,7 @@ def _history_page_ids() -> set[str]:
 def _with_repo_wide_git(
     repo_path: Path,
     git_meta_map: dict,
+    git_decay_map: dict[str, dict],
     page_ids: set[str],
     counting: set[str],
     degraded: list[str],
@@ -272,7 +274,8 @@ def _with_repo_wide_git(
     """Every file's git row, for the pages of *counting*, which count history repo-wide.
 
     An update indexes git for its changed files only. Without the stored rows the
-    page would be built from that slice. Hotspots are ranked again over all of
+    page would be built from that slice. *git_decay_map* holds what this run found
+    of the idle files, whose commits leave the 90 days unseen. Hotspots are ranked again over all of
     them, as a full index does: a fresh row has no rank yet. Unreadable: those
     pages stay stale for the next run.
     """
@@ -282,7 +285,12 @@ def _with_repo_wide_git(
     if full is not None:
         # Copies: the caller's rows are stored after this.
         rows = {
-            path: {**meta, "file_path": path, "is_hotspot": False}
+            path: {
+                **meta,
+                **git_decay_map.get(path, {}),
+                "file_path": path,
+                "is_hotspot": False,
+            }
             for path, meta in full.items()
             if path in git_meta_map or (repo_path / path).exists()
         }

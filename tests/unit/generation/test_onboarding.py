@@ -708,6 +708,9 @@ def test_a_program_whose_first_operation_is_a_command_is_a_cli_with_a_server() -
     # The same with no framework or declared operation read from the code.
     alone = spec.build_context(_signals(files=[_file("cli/build.py")], plans=(build, serve)))
     assert alone.archetype == "cli"
+    server = replace(build, public="server")
+    alone = spec.build_context(_signals(files=[_file("cmd/server.go")], plans=(server,)))
+    assert alone.archetype == "service"
 
 
 def test_how_it_works_fires_on_cli_archetype_via_entry_point() -> None:
