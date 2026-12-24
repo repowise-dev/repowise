@@ -169,6 +169,7 @@ async def _generate(
 # ---------------------------------------------------------------------------
 
 _MAX_CONTRACT_LINKS = 12
+_MAX_ENTRY_POINTS = 5
 
 
 def _curate_contract_links(links: list[dict]) -> list[dict]:
@@ -219,7 +220,7 @@ def _generate_workspace(
     to_stdout: bool,
 ) -> str | None:
     """Build and write (or render) a workspace-level CLAUDE.md."""
-    from repowise.cli.commands.status_cmd import _query_repo_counts
+    from repowise.cli.commands.status_cmd import _query_repo_counts, _query_repo_highlights
     from repowise.core.generation.editor_files import (
         WorkspaceClaudeMdGenerator,
         WorkspaceEditorFileData,
@@ -246,14 +247,12 @@ def _generate_workspace(
     # ------------------------------------------------------------------
     co_changes: list[dict] = []
     package_deps: list[dict] = []
-    overlay_summaries: dict[str, dict] = {}
     overlay = load_overlay(ws_root)  # None when absent, corrupt, or stale-versioned
     if overlay is not None:
         from dataclasses import asdict
 
         co_changes = [asdict(c) for c in overlay.co_changes]
         package_deps = [asdict(d) for d in overlay.package_deps]
-        overlay_summaries = overlay.repo_summaries
 
     # Sort co-changes by frequency descending so the top entries are most useful
     co_changes = sorted(co_changes, key=lambda c: c.get("frequency", 0), reverse=True)
@@ -276,16 +275,16 @@ def _generate_workspace(
             pass  # non-fatal
 
     # ------------------------------------------------------------------
-    # Build per-repo summaries (file/symbol counts from each repo's DB)
+    # Build per-repo summaries (every number from each repo's DB)
     # ------------------------------------------------------------------
     repo_summaries: list[WorkspaceRepoSummary] = []
     for entry in ws_config.repos:
         abs_path = (ws_root / entry.path).resolve()
+        highlights = _query_repo_highlights(abs_path, _MAX_ENTRY_POINTS)
         file_count, symbol_count = _query_repo_counts(abs_path)
-
-        repo_sum = overlay_summaries.get(entry.alias, {})
-        hotspot_count = repo_sum.get("hotspot_count", 0)
-        entry_points = repo_sum.get("entry_points", [])
+        hotspot_count, entry_points = highlights or (None, [])
+        if highlights is None:
+            file_count, symbol_count = file_count or None, symbol_count or None
 
         repo_summaries.append(
             WorkspaceRepoSummary(

@@ -243,13 +243,13 @@ class EditorFileData:
 
 @dataclass(frozen=True)
 class WorkspaceRepoSummary:
-    """Per-repo summary row within a workspace CLAUDE.md."""
+    """Per-repo summary row within a workspace CLAUDE.md. A count is None without an index."""
 
     alias: str
     is_primary: bool
-    file_count: int
-    symbol_count: int
-    hotspot_count: int
+    file_count: int | None
+    symbol_count: int | None
+    hotspot_count: int | None
     entry_points: list[str] = field(default_factory=list)
 
 

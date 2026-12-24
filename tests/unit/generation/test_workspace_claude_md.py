@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from pathlib import Path
+
 import pytest
 
+from repowise.cli.commands.claude_md_cmd import _generate_workspace
+from repowise.cli.helpers import run_async
+from repowise.core.entries.model import PROGRAM, ROUTE, Entry, EntryList
 from repowise.core.generation.editor_files.claude_md import WorkspaceClaudeMdGenerator
 from repowise.core.generation.editor_files.data import (
     WorkspaceEditorFileData,
     WorkspaceRepoSummary,
 )
+from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -397,3 +404,102 @@ def test_contracts_by_type_shown_when_present(gen):
     result = gen.render(_make_data(contract_links=links, contracts_by_type={"http": 3, "grpc": 1}))
     assert "http: 3" in result
     assert "grpc: 1" in result
+
+
+# ---------------------------------------------------------------------------
+# From the rows each repository stores
+# ---------------------------------------------------------------------------
+
+
+async def _store(repo_path: Path, hotspots: list[str], entries: list[Entry]) -> None:
+    from repowise.core.entries.store import save_entries
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        get_session,
+        init_db,
+        upsert_repository,
+    )
+    from repowise.core.persistence.models import GitMetadata, GraphNode
+
+    db_path = repo_path / ".repowise" / "wiki.db"
+    db_path.parent.mkdir(parents=True)
+    engine = create_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    try:
+        await init_db(engine)
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await upsert_repository(
+                session, name=repo_path.name, local_path=str(repo_path)
+            )
+            session.add_all(
+                GitMetadata(repository_id=repo.id, file_path=path, is_hotspot=True)
+                for path in hotspots
+            )
+            session.add(GitMetadata(repository_id=repo.id, file_path="calm.py", is_hotspot=False))
+            session.add(
+                GraphNode(
+                    repository_id=repo.id, node_id="calm.py", node_type="file", language="python"
+                )
+            )
+            counts = Counter(entry.kind for entry in entries)
+            await save_entries(session, repo.id, EntryList(tuple(entries), counts))
+    finally:
+        await engine.dispose()
+
+
+def _entry(kind: str, name: str, file: str) -> Entry:
+    return Entry(node=file, kind=kind, name=name, file=file)
+
+
+@pytest.fixture
+def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    root = tmp_path.resolve()
+    WorkspaceConfig(
+        repos=[RepoEntry(path=alias, alias=alias) for alias in ("api", "web", "new")],
+        default_repo="api",
+    ).save(root)
+    (root / "new").mkdir()
+    routes = [_entry(ROUTE, f"GET /r{i}", "api/routes.py") for i in range(6)]
+    run_async(
+        _store(
+            root / "api",
+            ["api/main.py", "api/routes.py", "tests/test_main.py"],
+            [*routes, _entry(PROGRAM, "serve", "api/main.py")],
+        )
+    )
+    run_async(_store(root / "web", [], []))
+    return root
+
+
+def test_hotspots_and_entry_points_come_from_each_repositorys_own_rows(workspace: Path) -> None:
+    content = _generate_workspace(workspace, None, to_stdout=True)
+
+    assert "| `api` | 1 | 0 | 2 | default |" in content
+    assert "| `web` | 1 | 0 | 0 |  |" in content
+    section = content.split("### Per-Repo Entry Points")[1].split("\n### ")[0]
+    assert [line for line in section.splitlines() if line.startswith(("#", "-"))] == [
+        "#### `api` (default)",
+        "- `serve (api/main.py)`",
+        "- `GET /r0 (api/routes.py)`",
+        "- `GET /r1 (api/routes.py)`",
+        "- `GET /r2 (api/routes.py)`",
+        "- `GET /r3 (api/routes.py)`",
+    ]
+
+
+def test_a_repository_without_an_index_shows_no_number(workspace: Path) -> None:
+    content = _generate_workspace(workspace, None, to_stdout=True)
+
+    assert "| `new` | - | - | - |  |" in content
+    assert "#### `new`" not in content
+
+
+def test_a_moved_workspace_keeps_its_numbers(workspace: Path) -> None:
+    moved = workspace.rename(workspace.with_name(f"{workspace.name}-moved"))
+
+    content = _generate_workspace(moved, None, to_stdout=True)
+
+    assert "| `api` | 1 | 0 | 2 | default |" in content
+    assert "- `serve (api/main.py)`" in content
