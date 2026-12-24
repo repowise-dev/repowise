@@ -151,6 +151,9 @@ class WorkspaceContractLinkEntry(BaseModel):
     #: than a display label. None when that side never bound to one.
     provider_symbol_id: str | None = None
     consumer_symbol_id: str | None = None
+    #: In place of ``consumer_symbol_id`` where Java calls make a ``code`` link:
+    #: each method or class of the consumer file that calls the export.
+    consumer_symbol_ids: list[str] = []
     #: The consumer's own contract id when it is not spelled like ``contract_id``,
     #: which names the provider's (a queue bound to that exchange, or a path
     #: matched across case, a wildcard method or a mount prefix); None otherwise.

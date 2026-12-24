@@ -75,6 +75,7 @@ def link_row(lk: dict) -> dict[str, Any]:
         "consumer_service": lk.get("consumer_service"),
         "provider_symbol_id": lk.get("provider_symbol_id"),
         "consumer_symbol_id": lk.get("consumer_symbol_id"),
+        "consumer_symbol_ids": lk.get("consumer_symbol_ids") or [],
         "consumer_contract_id": lk.get("consumer_contract_id"),
     }
 

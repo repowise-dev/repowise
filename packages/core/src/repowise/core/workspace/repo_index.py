@@ -241,16 +241,17 @@ class RepoIndex:
             )
 
     async def load_java_calls(self) -> None:
-        """Read a Java repo's stored calls into packages, and whether every one is stored."""
+        """Read a Java repo's stored calls into packages, where the index holds every one."""
         from repowise.core.persistence import crud
 
-        if any(f.endswith(".java") for f in self._by_file):
+        # Rows without the current stamp can be those of an older build.
+        if any(
+            f.endswith(".java") for f in self._by_file
+        ) and await crud.external_call_sites_complete(self._session, self.repo_id):
             self._calls = await crud.list_external_call_sites(
                 self._session, self.repo_id, kinds=CALL_KINDS
             )
-            self.calls_complete = await crud.external_call_sites_complete(
-                self._session, self.repo_id
-            )
+            self.calls_complete = True
 
     # -- Public API --------------------------------------------------------
 

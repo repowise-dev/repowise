@@ -635,6 +635,19 @@ class TestContractWireFields:
         assert link["consumer_service"] == "services/web"
         assert link["provider_symbol_id"] == "routes.py::get_users"
         assert link["consumer_symbol_id"] == "client.ts::fetchUsers"
+        assert link["consumer_symbol_ids"] == []
+
+    @pytest.mark.asyncio
+    async def test_link_lists_each_function_that_calls_an_export(self, tmp_path: Path) -> None:
+        callers = ["Shop.java::Shop::a", "Shop.java::Shop::b"]
+        enricher = _make_enricher(tmp_path)
+        [link] = enricher.contract_links
+        link.update(contract_type="code", consumer_symbol_id=None, consumer_symbol_ids=callers)
+        app = _make_workspace_app(ws_config=_make_ws_config(), enricher=enricher)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            resp = await c.get("/api/workspace/contracts")
+        assert resp.json()["links"][0]["consumer_symbol_ids"] == callers
 
 
 # ---------------------------------------------------------------------------

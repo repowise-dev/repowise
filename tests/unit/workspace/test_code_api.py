@@ -875,7 +875,8 @@ class TestJvmCalls:
     def test_the_calls_that_consume_and_the_calls_that_cannot_are_counted(self, jvm_calls):
         orders, legacy = jvm_calls.stats["orders"], jvm_calls.stats["legacy"]
         assert (orders["code_consumer_calls"], orders["code_unresolved_calls"]) == (9, 2)
-        assert (legacy["code_consumer_calls"], legacy["code_calls_unknown"]) == (1, 1)
+        assert "code_consumer_calls" not in legacy
+        assert legacy["code_calls_unknown"] == 1
 
     async def test_a_repo_whose_calls_cannot_be_read_keeps_them_unknown(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
