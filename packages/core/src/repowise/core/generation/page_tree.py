@@ -791,8 +791,9 @@ def _number(
     and only two levels deep: the reading path and the sections ("1", "4"),
     the parts of a section ("4.2") and the walkthroughs under How It Works
     ("2.1"). Without that page they are one more section after the last
-    ("12.1", "12.2"), which is how a reader-facing tree groups them. Reference pages (files, symbols, contracts, infra, cycles), project
-    activity and anything deeper carry no number.
+    ("12.1", "12.2"), which is how a reader-facing tree groups them. Reference
+    pages (files, symbols, contracts, infra, cycles), project activity and
+    anything deeper carry no number.
     """
     children: dict[str | None, list[GeneratedPage]] = {}
     for page in pages:

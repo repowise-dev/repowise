@@ -1009,7 +1009,9 @@ function TreeItem({
     const row = (
       <button
         onClick={() => {
-          toggleDir(node.path);
+          // Opening a page keeps what it already shows under it; a second click folds it.
+          const opensPage = node.page && !isSelected;
+          if (!(opensPage && isExpanded)) toggleDir(node.path);
           if (node.page) onSelectPage(node.page);
         }}
         {...(node.page && node.page.title !== node.name ? { title: node.page.title } : {})}

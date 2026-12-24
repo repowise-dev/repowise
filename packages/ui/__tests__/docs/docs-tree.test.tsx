@@ -298,6 +298,8 @@ describe("DocsTree", () => {
     renderTree([flow, how, ...OUTLINE]);
     expect(rowLabels()[indexOfRow("How It Works") + 1]).toBe("2.1How app init works");
     expect(screen.queryByText("Walkthroughs (1)")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("How It Works"));
+    expect(screen.getByText("How app init works")).toBeInTheDocument();
   });
 
   it("puts walkthroughs after the sections when no How It Works holds them", () => {
