@@ -381,6 +381,27 @@ def test_a_direct_call_wins_over_one_through_the_interface_in_any_edge_order():
     assert seen == {(4, "always", None)}
 
 
+def test_a_step_names_the_interface_only_when_its_own_caller_does():
+    g = nx.DiGraph()
+    _add(g, "app/run.py::run", 1, 9, decorators=['@cli.command("run")'])
+    for name in ("first", "second"):
+        _add(g, f"app/{name}.py::{name}", 1, 9)
+    _wide(g, "app/run.py::run", "other", n=3)
+    _call(g, "app/run.py::run", "app/first.py::first", 2)
+    _call(g, "app/run.py::run", "app/second.py::second", 3)
+    _add(g, "app/store.py::Store::save", 2, 3)
+    _add(g, "app/disk.py::disk::save", 1, 9)
+    g.add_edge("app/store.py::Store::save", "app/disk.py::disk::save", edge_type="dispatches_to", confidence=1.0)
+    # ``first`` has more callees than a page keeps and leaves the store out.
+    _wide(g, "app/first.py::first", "big")
+    _call(g, "app/first.py::first", "app/store.py::Store::save", 9)
+    _call(g, "app/second.py::second", "app/disk.py::disk::save", 4)
+    source = {**_INTERFACE, "app/second.py": ["def second(disk):", "", "", "    disk.save()"]}
+    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    step = next(s for s in plan.steps if s.path == "app/disk.py")
+    assert (plan.steps[step.parent].name, step.via) == ("second", None)
+
+
 def test_a_base_method_with_its_own_work_stays_the_step():
     g = _with_implementations("disk", base="app/base.py")
     _wide(g, "app/run.py::run", "other")
@@ -412,3 +433,6 @@ def test_an_overload_is_answered_by_the_same_overload():
     found = ["a.cs::Ai::Embed#1(Item)", "a.cs::Ai::Embed#1(string)"]
     assert _same_overload("i.cs::IAi::Embed#1(string)", found) == ("a.cs::Ai::Embed#1(string)",)
     assert _same_overload("i.cs::IAi::Embed", found) == tuple(found)
+    # Another class with a single method does not hide the one with overloads.
+    both = [*found, "b.cs::Bi::Embed"]
+    assert _same_overload("i.cs::IAi::Embed", both) == tuple(both)

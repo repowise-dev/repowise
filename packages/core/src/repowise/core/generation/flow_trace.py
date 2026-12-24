@@ -30,7 +30,7 @@ from __future__ import annotations
 import heapq
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -115,9 +115,18 @@ def _overload(node: str) -> str:
 
 
 def _same_overload(method: str, found: list[str]) -> tuple[str, ...]:
-    """The implementations of *method* itself: the graph links overloads by name."""
-    same = [c for c in found if _overload(c) == _overload(method)]
-    return tuple(same or found)
+    """The implementations of *method* itself: the graph links overloads by name.
+
+    Decided class by class. One whose overloads cannot be told apart keeps them all.
+    """
+    by_class: dict[str, list[str]] = {}
+    for node in found:
+        by_class.setdefault(node.rpartition("::")[0], []).append(node)
+    kept: list[str] = []
+    for own in by_class.values():
+        same = [c for c in own if _overload(c) == _overload(method)]
+        kept += same or own
+    return tuple(kept)
 
 
 @dataclass
@@ -130,7 +139,6 @@ class _Walk:
     kept: dict[str, list[str]] = field(default_factory=dict)
     sites: dict[str, CallSite] = field(default_factory=dict)
     one_of: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    via: dict[str, str] = field(default_factory=dict)
     factor: dict[str, float] = field(default_factory=dict)
     other_calls: dict[str, list[int]] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
@@ -190,9 +198,7 @@ class _Walk:
             site, named = min(
                 found, key=lambda c: (CONTEXTS.index(c[0].context), c[0].order, c[1])
             )
-            if named != runs:
-                self.via[runs] = named
-            fresh.append((runs, site))
+            fresh.append((runs, replace(site, named=named) if named != runs else site))
         return fresh
 
     def _skip(self, callee: str) -> None:
@@ -236,8 +242,7 @@ class _Walk:
                 continue
             fresh = self.classify(node)
             if node == root and (runs := self.answer(root)) != root:
-                self.via[runs] = root
-                fresh.append((runs, UNPLACED))
+                fresh.append((runs, replace(UNPLACED, named=root)))
             chosen = self.choose(fresh, depth)
             taken = {c for c, _ in chosen}
             self.other_calls[node] = sorted(
@@ -287,7 +292,7 @@ def trace(
                 context=site.context,
                 other_calls=tuple(walk.other_calls.get(node, ())),
                 one_of=walk.one_of.get(node, ()),
-                via=walk.via.get(node),
+                via=site.named,
             )
         )
         here = len(steps) - 1

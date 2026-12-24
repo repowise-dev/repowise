@@ -5,7 +5,8 @@ reads the source: the indentation and keyword of the blocks above the line
 (:func:`call_site`), where on the line the call ends (:func:`call_end`), and
 what a method's own body does (:func:`body_of`).
 
-Ceiling: a condition inside an expression (``ok && save()``, a ternary) reads
+Ceiling: a condition inside an expression (``ok && save()``, a ternary, Ruby's
+trailing ``if``) and the body of a callback (``on("open", () => save())``) read
 as always, and an argument after a callback (``on(() => a(), b())``) is listed
 after what the callback calls. Both need the syntax tree, which is gone when
 pages are planned.
@@ -41,7 +42,10 @@ _EXPRESSION_ARMS = re.compile(
 # ``match m { A => work(), .. }`` on one line, up to a call inside it.
 _INLINE_ARM = re.compile(r"\b(?:match|switch)\b[^{}]*\{[^}]*(?:=>|->|:)[^}]*$")
 _EXPRESSION_IF = re.compile(r"(?:=|\breturn)\s*if\b.*\{$")
-_CAUGHT = re.compile(r"\.catch\(.*(?:=>|\bfunction\b|\{$)|^(?:if\s+let\s+)?Err\(")
+# A Rust arm or block for the error: ``Err(e) => ..``, ``if let Err(e) = run() {``.
+_ERR_ARM = re.compile(r"Err\([^=]*=>|if\s+let\s+Err\([^{]*\{")
+_EACH = (".forEach(", ".for_each(", ".each(")
+_EACH_BLOCK = re.compile(r"\.each(?:_\w+)?\s*(?:\([^()]*\)\s*)?(?:do\b|\{)[^}]*$")
 _RETURN = re.compile(r"return\s")
 _GUARD_RETURN = re.compile(r"(?:if|elif|else|unless)\b[^#]*[:)]\s*\{?\s*return\s")
 _COMMENT = ("#", "//", "/*", "*")
@@ -53,6 +57,8 @@ _CLOSURE = re.compile(
 _MAX_CALL_LINES = 60
 # A quoted string on one line; not a Rust lifetime (``&'a str``).
 _STRING = re.compile(r"\"(?:\\.|[^\"\\])*\"|(?<![&<\w])'(?:\\.|[^'\\])*'")
+# ``//`` after a value is Python's division, so it needs an opening mark before it.
+_LINE_COMMENT = re.compile(r"(?:^|(?<=[(\[{,;)]))\s*//.*|(?:^|(?<=\s))#\s.*")
 _MULTILINE_QUOTES = ('\"\"\"', "'''", "`")
 # What can hold a quote mark that opens nothing: strings, comments, a regex literal.
 _TOKEN = re.compile(
@@ -69,9 +75,11 @@ class CallSite:
 
     line: int | None
     context: str = "always"
-    order: tuple[int, int, int] = (0, 0, 0)
+    order: tuple[int, ...] = (0, 0, 0)
     # The call names the base class's own method, so no override answers it.
     on_base: bool = False
+    # The interface or base method the code names, when its implementation runs.
+    named: str | None = None
 
 
 #: A callee with no recorded line comes after every call whose place is known.
@@ -82,14 +90,29 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
+def _inside(text: str, opener: str) -> bool:
+    """Whether the end of *text* is still inside the brackets the last *opener* opens."""
+    at = text.rfind(opener)
+    return at >= 0 and text.count("(", at) > text.count(")", at)
+
+
+def _taken_by(text: str) -> str | None:
+    """The block of a function handed to a call that *text* leaves open, or a Rust error arm."""
+    if _inside(text, ".catch(") or _ERR_ARM.match(text):
+        return "handler"
+    if any(_inside(text, each) for each in _EACH) or _EACH_BLOCK.search(text):
+        return "loop"
+    return None
+
+
 def _block_of(text: str) -> str | None:
     """The kind of block a line opens, when its call sits deeper than the line."""
+    if taken := _taken_by(text):
+        return taken
     head = _HEAD.match(text)
     kind = _BLOCK_OF.get(head.group(1)) if head else None
     if kind:
         return kind
-    if _CAUGHT.search(text):
-        return "handler"
     if _EXPRESSION_ARMS.search(text):
         return "arm"
     return "branch" if _EXPRESSION_IF.search(text) else None
@@ -110,7 +133,7 @@ def _enclosing(lines: list[str], line: int, def_line: int) -> list[str]:
         if stripped == "{":  # the head is above, at the brace's own indent
             limit = indent + 1
             continue
-        if stripped.startswith((")", "]")) and not _CAUGHT.search(stripped):
+        if stripped.startswith((")", "]")) and not _taken_by(stripped):
             continue
         if _SCOPE.match(stripped):
             break
@@ -124,8 +147,8 @@ def _enclosing(lines: list[str], line: int, def_line: int) -> list[str]:
 def _same_line(text: str, col: int) -> str | None:
     """The block a call at *col* of its own line sits in: ``if (x) call();``."""
     before = text[:col].lstrip().lstrip("}").lstrip()
-    if _CAUGHT.search(before):
-        return "handler"
+    if taken := _taken_by(before):
+        return taken
     if _INLINE_ARM.search(before):
         return "arm"
     head = _HEAD.match(before)
@@ -139,20 +162,30 @@ def _same_line(text: str, col: int) -> str | None:
         return kind
     if kind == "arm" and re.search(r":\s|->|=>", rest):
         return kind
-    # Past the condition: a closed bracket, a brace or a Python colon.
-    opened = rest.lstrip()
-    past = opened.startswith("(") and 0 < _signature_end(opened)
-    return kind if past or "{" in rest or re.search(r":\s", rest) else None
+    rest = rest.lstrip()
+    if rest.startswith("("):  # ``if (x) call();``, ``if (x) { call();``
+        close = _signature_end(rest)
+        after = rest[close + 1 :].lstrip()
+        if not close or not after.startswith("{"):
+            return kind if close and ";" not in after else None
+        rest = after
+    if "{" in rest:
+        return kind if rest.count("{") > rest.count("}") else None
+    return kind if re.search(r":\s", rest) else None
 
 
-def _without_strings(text: str) -> str:
-    """*text* with its quoted strings blanked, every column kept."""
-    return _STRING.sub(lambda m: " " * len(m.group()), text)
+def _code_only(text: str) -> str:
+    """*text* with its quoted strings and comments blanked, every column kept."""
+
+    def blank(found: re.Match[str]) -> str:
+        return " " * len(found.group())
+
+    return _LINE_COMMENT.sub(blank, _STRING.sub(blank, text))
 
 
 def _find_call(text: str, names: Collection[str]) -> re.Match[str] | None:
     """Where *text* calls one of *names*; a string counts only when the code does not."""
-    code = _without_strings(text)
+    code = _code_only(text)
     for name in names:
         word = rf"(?<!\w){re.escape(name)}"
         call = re.compile(rf"{word}\s*(?:(?:::)?<[^()]*>)?\s*\(")
@@ -216,7 +249,7 @@ def call_end(lines: list[str], line: int, start: re.Match[str] | None) -> tuple[
         return line, start.end()
     depth, col = 0, start.end() - 1
     for number in range(line, min(len(lines), line + _MAX_CALL_LINES) + 1):
-        text = _without_strings(lines[number - 1])
+        text = _code_only(lines[number - 1])
         if number == line and text[col] != "(":  # the call is itself inside a string
             text = lines[number - 1]
         closure = _CLOSURE.search(text, col)
@@ -253,21 +286,25 @@ def call_context(lines: list[str], line: int | None, def_line: int | None, col: 
     return "conditional" if inner else "always"
 
 
-def _is_deferred(lines: list[str], line: int, def_line: int, end: tuple[int, int]) -> bool:
-    """Whether the call that ends at *end* waits for its caller to return (``defer``).
+def _deferred_by(
+    lines: list[str], line: int, def_line: int, end: tuple[int, int]
+) -> int | None:
+    """Line of the ``defer`` that holds the call ending at *end* back until its caller returns.
 
     ``defer a().Save(b())`` holds back ``Save`` alone: Go runs the receiver and
     the arguments at once.
     """
     if re.match(r"\s*defer\s+(?!func\b|\{)", lines[line - 1]):
-        return lines[end[0] - 1][end[1] :].strip() in ("", ";")
+        rest = _code_only(lines[end[0] - 1])[end[1] :].strip()
+        return line if rest in ("", ";") else None
     limit = _indent(lines[line - 1]) + 1
-    for text in reversed(lines[max(def_line - 1, 0) : line]):
+    for number in range(line, max(def_line, 1) - 1, -1):
+        text = lines[number - 1]
         if text.strip() and _indent(text) < limit:
             if re.match(r"\s*defer\b", text):
-                return True
+                return number
             limit = _indent(text)
-    return False
+    return None
 
 
 def call_site(
@@ -283,9 +320,10 @@ def call_site(
         col = start.start() if start and at == line else 0
         context = call_context(lines, line, def_line, col)
         end = call_end(lines, at, start)
-        order = (0, *end)
-        if context == "cleanup" and _is_deferred(lines, line, def_line or 1, end):
-            order = (1, -line, 0)  # deferred calls run last, in reverse
+        order: tuple[int, ...] = (0, *end)
+        held = _deferred_by(lines, line, def_line or 1, end) if context == "cleanup" else None
+        if held:
+            order = (1, -held, *end)  # the last ``defer`` runs first, its body in order
         elif context == "cleanup" and re.match(r"\s*defer\b", lines[line - 1]):
             eager = re.sub(r"defer\s+", "", lines[line - 1], count=1)
             context = call_context([*lines[: line - 1], eager], line, def_line)
