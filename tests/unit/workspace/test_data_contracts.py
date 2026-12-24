@@ -439,6 +439,24 @@ class TestOrmProviders:
         )
         assert found == {("Blog.cs", "users"), ("Shop.cs", "customer")}
 
+    def test_efcore_tests_and_production_name_their_own_contexts(self, tmp_path: Path) -> None:
+        context = "class Db : DbContext { public DbSet<User> Users { get; set; } "
+        context += "public DbSet<Post> Posts { get; set; } }"
+        found = self._efcore_models(
+            tmp_path,
+            Shop__Db=context,
+            Model__User='[Table("Customer")] public class User {}',
+            **{
+                "Shop.Tests__Db": context,
+                "Shop.Tests__Post": '[Table("TestPost")] public class Post {}',
+                "tests__Post": '[Table("OtherPost")] public class Post {}',
+            },
+        )
+        assert {t for path, t in found if path.startswith(("Shop/", "Model/"))} == {
+            "customer",
+            "posts",
+        }
+
     def test_efcore_reads_only_dbset_properties_of_entities(self, tmp_path: Path) -> None:
         found = self._efcore_models(
             tmp_path,

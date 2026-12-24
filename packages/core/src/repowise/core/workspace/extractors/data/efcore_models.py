@@ -6,7 +6,7 @@ another file, so the names are settled once the repo is read.
 
 Ceiling: an entity is known by its class name alone. When several contexts hold a class of
 one name, a replaced name counts for the context nearest to it in the directory tree, and
-for none when two directories are as near.
+for none when two directories are as near. Tests and samples name only their own contexts.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from repowise.core.code_origin import NON_SERVING_ORIGINS, is_migration_path, path_origin
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import ScanContext, line_at
@@ -181,6 +182,11 @@ def _nearest(holders: set[str], path: str) -> set[str]:
     return near if len({PurePosixPath(h).parent for h in near}) == 1 else set()
 
 
+def _is_production(path: str) -> bool:
+    """Whether *path*'s tables are kept: a migration is, whatever its origin."""
+    return is_migration_path(path) or path_origin(path) not in NON_SERVING_ORIGINS
+
+
 class _ModelPass:
     """One repo's models, named once every file is read."""
 
@@ -193,15 +199,19 @@ class _ModelPass:
 
     def _renamed(self) -> set[tuple[str, str]]:
         """Each context file and entity whose property name is not the table's."""
-        holders: dict[str, set[str]] = defaultdict(set)
+        sides: dict[bool, list[_File]] = defaultdict(list)
         for file in self._files:
-            for entity, _found in file.sets:
-                holders[entity].add(file.ctx.rel_path)
+            sides[_is_production(file.ctx.rel_path)].append(file)
         out: set[tuple[str, str]] = set()
-        for file in self._files:
-            for entity in file.entities & holders.keys():
-                near = _nearest(holders[entity], file.ctx.rel_path)
-                out.update((holder, entity) for holder in near)
+        for files in sides.values():
+            holders: dict[str, set[str]] = defaultdict(set)
+            for file in files:
+                for entity, _found in file.sets:
+                    holders[entity].add(file.ctx.rel_path)
+            for file in files:
+                for entity in file.entities & holders.keys():
+                    near = _nearest(holders[entity], file.ctx.rel_path)
+                    out.update((holder, entity) for holder in near)
         return out
 
     def finish(self) -> list[Contract]:
