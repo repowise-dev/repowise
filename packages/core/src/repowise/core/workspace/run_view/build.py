@@ -24,6 +24,7 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices
 
 from ..contracts import Contract, ContractLink, ContractStore, normalize_contract_id
 from ..deployed import APP, DeployedUnit, Deployment, deployed_units
+from ..extractors.socket.dialect import is_event
 from ..origins import LinkStrategy, match_type_for
 from ..service_names import DeployedWorkload, ServiceNameMap
 from ..service_names.base import image_name
@@ -410,9 +411,17 @@ class _Builder:
         consumer_id = link.consumer_contract_id or contract_id
         end = ends.get((link.consumer_repo, consumer_file, consumer_id, "consumer"))
         spoken = _spoken(contract_id)
+        source, target = caller.node, server.node
         made = (link.consumer_repo, consumer_file, end.line if end else None, f"calls {spoken}")
+        if link.contract_type == "socket" and end and is_event(end.meta):
+            # A message goes from its provider, whichever end opened the socket. The system graph
+            # says who depends on whom, so there the receiver stays the source.
+            source, target = target, source
+            sent = ends.get((link.provider_repo, link.provider_file, contract_id, "provider"))
+            line = sent.line if sent else None
+            made = (link.provider_repo, link.provider_file, line, f"sends {spoken}")
         level = _LEVEL[match_type_for(link.strategy) if link.strategy else link.match_type]
-        edge = self._edge(caller.node, server.node, "calls", link.contract_type, "contract")
+        edge = self._edge(source, target, "calls", link.contract_type, "contract")
         edge.add_contract(contract_id, level if caller.sure and server.sure else "guess", made)
 
     def _outside_call(self, contract: Contract, host: str) -> None:

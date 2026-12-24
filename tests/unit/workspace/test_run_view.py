@@ -736,6 +736,38 @@ def test_a_repo_s_own_view_is_kept_beside_its_contracts(tmp_path: Path) -> None:
     assert view is not None and set(_nodes(view)) == {"orders", "web"}
 
 
+def test_a_socket_message_goes_from_its_sender_to_its_receiver(tmp_path: Path) -> None:
+    server = """import { Server } from 'socket.io';
+const io = new Server(3000);
+io.of('/orders').emit('shipped', order);
+"""
+    client = """import { io } from 'socket.io-client';
+const socket = io('https://h/orders');
+socket.on('shipped', show);
+const updates = new WebSocket(`wss://${host}/ws/updates`);
+"""
+    endpoint = '@app.websocket("/ws/updates")\nasync def updates(): ...\n'
+    names = ("api", "live", "web")
+    _write(tmp_path, {"api/s.ts": server, "live/ws.py": endpoint, "web/c.ts": client})
+    for name in names:
+        _write(tmp_path / name, {".git/HEAD": ""})
+        asyncio.run(store_units(tmp_path / name))
+    programs = "".join(f"  {n}: {{build: {n}}}\n" for n in names)
+    _write(tmp_path, {"compose.yml": f"services:\n{programs}"})
+    config = WorkspaceConfig(repos=[RepoEntry(path=n, alias=n) for n in names])
+    asyncio.run(run_cross_repo_hooks(config, tmp_path, list(names)))
+    view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
+    assert view is not None
+    edges = _edges(view)
+    # The client opens the socket at an endpoint, and is sent the message.
+    assert set(edges) == {("api", "calls", "web"), ("web", "calls", "live")}
+    [sent] = edges["api", "calls", "web"]["evidence"]
+    assert (sent["repo"], sent["file"], sent["says"]) == ("api", "s.ts", "sends /orders#shipped")
+    [opened] = edges["web", "calls", "live"]["evidence"]
+    assert (opened["repo"], opened["says"]) == ("web", "calls /ws/updates")
+    assert view["services_first"]["connections"] == 2
+
+
 def test_a_workspace_update_stores_the_view(tmp_path: Path) -> None:
     for name in ("api", "web"):
         _write(tmp_path / name, {"main.go": "package main\n", ".git/HEAD": ""})
