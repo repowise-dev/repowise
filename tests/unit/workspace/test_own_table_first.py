@@ -146,17 +146,22 @@ def test_a_repo_that_creates_most_of_its_tables_does_not_depend_on_a_same_named_
     assert _links(OTHER, *wiki, altered, query) == set()
 
 
-def test_a_service_does_not_get_its_database_from_another_of_its_repo() -> None:
+@pytest.mark.parametrize("also", [(), ("users",)], ids=["alone", "beside a service with its own"])
+def test_a_service_does_not_get_its_database_from_another_of_its_repo(also) -> None:
     api = [
         _row("wiki", "provider", path, "api", table=t, **meta)
-        for t in ("pages", "links")
-        for path, meta in (("api/1.sql", {"schema": "create"}), ("api/models.py", {}))
+        for path, meta, tables in (
+            ("api/1.sql", {"schema": "create"}, ("pages", "links")),
+            ("api/models.py", {}, ("pages", "links", *also)),
+        )
+        for t in tables
     ]
     reporter = [
         _row("wiki", "provider", "reporter/models.py", "reporter"),
         _row("wiki", "consumer", "reporter/query.py", "reporter"),
     ]
-    assert _links(OTHER, *api, *reporter) == {
+    to_shop = {lk for lk in _links(OTHER, *api, *reporter) if lk[1].startswith("shop/")}
+    assert to_shop == {
         ("wiki/reporter/models.py", "shop/migrations/1.sql"),
         ("wiki/reporter/query.py", "shop/migrations/1.sql"),
     }
