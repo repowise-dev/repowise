@@ -1,4 +1,4 @@
-"""``repowise workspace diagnostics``: explain the cross-repo link count."""
+"""``repowise workspace diagnostics``: explain the link count."""
 
 from __future__ import annotations
 
@@ -154,7 +154,7 @@ def _print_breakdown_table(ws_name: str, breakdown: list[RepoDiagnostics]) -> No
 
 def _print_link_totals(diag: ExtractionDiagnostics) -> None:
     console.print(
-        f"\n  [bold]{diag.total_links}[/bold] cross-repo link(s) matched "
+        f"\n  [bold]{diag.total_links}[/bold] link(s) matched "
         f"from {diag.total_providers} provider(s) and {diag.total_consumers} consumer(s)."
     )
     if diag.weak_link_count:

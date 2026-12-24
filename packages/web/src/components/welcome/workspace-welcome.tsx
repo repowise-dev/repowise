@@ -273,7 +273,7 @@ function WorkspaceCards({ facts, onNavigate }: { facts: WorkspaceWelcomeFacts; o
       series: 1,
       label: t("contracts.label"),
       value: format.number(facts.contractLinks),
-      unit: t("contracts.unit"),
+      unit: t("contracts.unit", { count: facts.contractLinks }),
       caption: t("contracts.caption"),
       href: "/workspace/contracts",
       open: t("contracts.open"),
