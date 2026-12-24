@@ -29,7 +29,12 @@ def _db_url(repo_path: Path) -> str:
     return f"sqlite+aiosqlite:///{repo_path / '.repowise' / 'wiki.db'}"
 
 
-async def _seed(repo_path: Path) -> None:
+async def _seed(
+    repo_path: Path,
+    stored: dict = _STORED,
+    meta: dict | None = None,
+    content: str = "body",
+) -> None:
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
@@ -39,24 +44,24 @@ async def _seed(repo_path: Path) -> None:
         upsert_repository,
     )
 
-    (repo_path / ".repowise").mkdir(parents=True)
+    (repo_path / ".repowise").mkdir(parents=True, exist_ok=True)
     engine = create_engine(_db_url(repo_path))
     await init_db(engine)
     async with get_session(create_session_factory(engine)) as session:
         repo = await upsert_repository(session, name="r", local_path=str(repo_path))
-        for page_id, (provider, files) in _STORED.items():
+        for page_id, (provider, files) in stored.items():
             await upsert_page(
                 session,
                 page_id=page_id,
                 repository_id=repo.id,
-                page_type="flow_page",
+                page_type=page_id.partition(":")[0],
                 title=page_id,
-                content="body",
+                content=content,
                 target_path=page_id.split(":", 1)[1],
                 source_hash="h",
                 model_name="m",
                 provider_name=provider,
-                metadata={"file_paths": files},
+                metadata={"file_paths": files, **(meta or {})},
             )
         await session.commit()
     await engine.dispose()
@@ -89,6 +94,7 @@ def run(tmp_path: Path, monkeypatch):
         stale_deterministic_ids=set(),
         degraded=[],
         parsed_files=[],
+        repo_structure=SimpleNamespace(entry_points=[]),
         graph_builder=SimpleNamespace(graph=nx.DiGraph, held_routes=None),
     )
 
@@ -116,6 +122,12 @@ def test_a_page_another_operation_renamed_is_rendered_again(run, monkeypatch):
     run.file_diffs = [SimpleNamespace(path="z.py", old_path=None)]
     assert stale_targets.stale_flow_pages(run) == 1
     assert run.stale_deterministic_ids == {"flow_page:d.py::serve"}
+
+
+def test_a_dry_run_plans_the_pages_and_marks_none(run):
+    assert stale_targets.stale_flow_pages(run, dry_run=True) == 2
+    assert run.stale_deterministic_ids == {"flow_page:a.py::run"}
+    assert set(asyncio.run(_freshness(run.repo_path)).values()) == {"fresh"}
 
 
 def test_a_rename_matches_on_the_old_path(run):
@@ -156,6 +168,78 @@ def test_a_change_no_flow_walks_through_touches_nothing(run):
     assert stale_targets.stale_flow_pages(run) == 0
     assert set(asyncio.run(_freshness(run.repo_path)).values()) == {"fresh"}
     assert run.stale_deterministic_ids == set()
+
+
+_FRONTS = ("repo_overview:r", "onboarding:onboarding/getting_started")
+
+
+def _front_freshness(run, *, provider="template", meta=None, **diff) -> tuple[str, str]:
+    asyncio.run(_seed(run.repo_path, {page_id: (provider, []) for page_id in _FRONTS}, meta))
+    run.file_diffs = [SimpleNamespace(**{"old_path": None, "status": "modified", **diff})]
+    stale_targets.stale_front_pages(run)
+    assert run.degraded == []
+    assert run.stale_deterministic_ids == set()
+    freshness = asyncio.run(_freshness(run.repo_path))
+    return freshness[_FRONTS[0]], freshness[_FRONTS[1]]
+
+
+@pytest.mark.parametrize(
+    ("path", "status", "overview", "started"),
+    [
+        ("src/a.py", "modified", "fresh", "fresh"),
+        ("src/a.py", "added", "stale", "fresh"),
+        ("requirements.txt", "modified", "stale", "stale"),
+        ("README.md", "modified", "stale", "stale"),
+        ("CONTRIBUTING.md", "modified", "fresh", "stale"),
+        ("Makefile", "modified", "fresh", "stale"),
+    ],
+)
+def test_a_front_page_goes_stale_when_a_file_it_quotes_changes(
+    run, path, status, overview, started
+):
+    assert _front_freshness(run, path=path, status=status) == (overview, started)
+
+
+def test_a_new_entry_point_in_an_existing_file_marks_both_front_pages(run):
+    run.repo_structure.entry_points = ["src/a.py"]
+    assert _front_freshness(run, path="src/a.py") == ("stale", "stale")
+
+
+def test_each_front_page_is_held_against_the_entry_points_it_lists(run):
+    def store(page_id: str, *entries: str) -> None:
+        names = [f"`{entry}`" for entry in entries]
+        content = (
+            f"# Getting Started\n\n## Entry points\n- {chr(10).join(names)}\n"
+            if page_id == _FRONTS[1]
+            else f"`r` is a python codebase of 2 files. Execution starts at {', '.join(names)}."
+        )
+        asyncio.run(_seed(run.repo_path, {page_id: ("template", [])}, content=content))
+
+    def update(path: str) -> tuple[str, str]:
+        run.file_diffs = [SimpleNamespace(path=path, old_path=None, status="modified")]
+        stale_targets.stale_front_pages(run)
+        freshness = asyncio.run(_freshness(run.repo_path))
+        return freshness[_FRONTS[0]], freshness[_FRONTS[1]]
+
+    for page_id in _FRONTS:
+        store(page_id, "src/main.py")
+    run.repo_structure.entry_points = ["src/main.py"]
+    assert update("src/a.py") == ("fresh", "fresh")
+    assert update("CONTRIBUTING.md") == ("fresh", "stale")
+    # Getting Started is stale already; the overview still has to follow the new list.
+    run.repo_structure.entry_points = ["src/a.py", "src/main.py"]
+    assert update("src/a.py") == ("stale", "stale")
+    # The overview rendered alone stays fresh beside the old Getting Started.
+    store(_FRONTS[0], "src/main.py", "src/a.py")
+    assert update("src/a.py") == ("fresh", "stale")
+
+
+@pytest.mark.parametrize(
+    ("provider", "meta"), [("openai", {}), ("template", {"stub_fallback_error": "401"})]
+)
+def test_a_front_page_of_a_model_is_left_alone(run, provider, meta):
+    marked = _front_freshness(run, provider=provider, meta=meta, path="README.md")
+    assert marked == ("fresh", "fresh")
 
 
 def test_a_selection_that_raises_still_decays_by_file(run):

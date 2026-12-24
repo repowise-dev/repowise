@@ -286,6 +286,25 @@ def test_stub_overview_says_its_line_figure_is_an_estimate(jinja_env, repo_overv
     assert "**Lines:** about 12,345 across all files, estimated from size" in result
 
 
+@pytest.mark.parametrize("count", [0, 1, 3, 4, 6])
+@pytest.mark.parametrize("extra", [{}, {"is_monorepo": True}, {"language_distribution": {}}])
+def test_stub_overview_tells_which_entry_points_it_names(
+    jinja_env, repo_overview_ctx, count, extra
+):
+    from dataclasses import replace
+
+    from repowise.core.generation.entry_points import overview_names
+
+    entries = [f"cmd/{n}/main.go" for n in range(count)]
+    template = jinja_env.get_template("stub/repo_overview.j2")
+    text = template.render(
+        ctx=replace(repo_overview_ctx, entry_points=entries, **extra), repo_git_summary=None
+    )
+    assert overview_names(text, reversed(entries))
+    assert not overview_names(text, [*entries, "new.go"])
+    assert not entries or not overview_names(text, [*entries[1:], "new.go"])
+
+
 def test_stub_overview_quotes_the_readme_and_claims_no_complexity(jinja_env, repo_overview_ctx):
     from dataclasses import replace
 

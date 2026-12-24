@@ -111,6 +111,7 @@ def test_rehydrated_metrics_match_original():
     assert hydrated.pagerank() == original.pagerank()
     assert hydrated.betweenness_centrality() == original.betweenness_centrality()
     assert hydrated.community_detection() == original.community_detection()
+    assert hydrated.community_info() == original.community_info()
     assert hydrated.in_degree() == original.in_degree()
     assert hydrated.out_degree() == original.out_degree()
 

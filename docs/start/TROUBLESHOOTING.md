@@ -99,6 +99,11 @@ no more than a fifth of the files. Everything else takes the full rebuild.
 files were edited and indexed, and, for an edit that reaches too many files,
 the name most of them share. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always rebuild the graph in full.
 
+**"The index at ... is damaged and cannot be read."** SQLite cannot read
+`.repowise/wiki.db`. Move `wiki.db`, `wiki.db-wal` and `wiki.db-shm` (those
+that exist) to another folder, then run `repowise init` again. Wiki pages and
+decisions stored only in that file are not carried over.
+
 **Indexing cost more than expected.** `repowise init --dry-run` shows the
 estimate without writing a wiki, `--test-run` generates for the top 10 files
 only, and `--skip-tests --skip-infra` narrows scope. Lower `--concurrency` if
