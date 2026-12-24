@@ -31,7 +31,12 @@ Ceilings, each a missing type unless it says wrong:
 - Wrong: ``new Foo()``, ``((Foo) x)`` or ``Foo.m()`` where ``Foo`` is a type outside the
   repository, a type parameter, a class local to the method, or a variable or field, and
   ``o.new Foo()`` beside a top-level ``Foo``, read as the repository's other ``Foo``.
-- Wrong: ``new Foo() { ... }.m()`` is read as the ``m`` of ``Foo`` where the body overrides it.
+- A call on ``new Foo() { ... }`` of a method name the body declares, also where it means an
+  overload that ``Foo`` has.
+- Wrong: a chain on such a call is typed by the method of ``Foo``, also where the body's method
+  returns a narrower type.
+- Wrong: a call on an object of type ``Foo`` in a method that also holds ``new Foo() { ... }`` is
+  read as a call of a method of that name in the body.
 - Wrong: a method counts as inherited by its name alone: a private one, a package-private one of
   another package, a static one of an interface, and one of an interface that ``Object``, an enum
   or a superclass outside the repository also declares.

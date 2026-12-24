@@ -124,6 +124,21 @@ def _java_written_object_type(obj: Node, src: str) -> str | None:
     return None
 
 
+def _java_calls_own_body(site_node: Node, src: str) -> bool:
+    """Is this ``new Foo() { void m() {} }.m()``, which runs the body's ``m`` and not ``Foo``'s?"""
+    obj = site_node.child_by_field_name("object")
+    if obj is None or obj.type != "object_creation_expression":
+        return False
+    called = _node_text(site_node.child_by_field_name("name"), src)
+    return any(
+        member.type == "method_declaration"
+        and _node_text(member.child_by_field_name("name"), src) == called
+        for body in obj.named_children
+        if body.type == "class_body"
+        for member in body.named_children
+    )
+
+
 def _swift_call_receiver(call: Node, src: str) -> CallReceiver | None:
     """Describe a Swift call captured as another call's receiver."""
     named = call.named_children
@@ -475,6 +490,8 @@ def _call_from_match(
 
     site_node = site_nodes[0]
     if language == "tcl" and (is_tcl_switch_arm(site_node) or is_tcl_package_operand(site_node)):
+        return None
+    if language == "java" and _java_calls_own_body(site_node, src):
         return None
     names = _call_names(
         capture_dict, site_node, target_nodes[0], config, language, src, call_builtins

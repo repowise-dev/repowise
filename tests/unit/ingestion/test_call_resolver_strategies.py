@@ -1607,6 +1607,22 @@ class TestInheritedTypedReceiver:
         source = "class Caller { void run() { ((Child) null).get(0); org.vendor.Child.get(0); } }"
         assert self._targets(tmp_path, {"Caller.java": source}) == ["Base.java::Base::get"]
 
+    @pytest.mark.parametrize(
+        ("cls", "declared", "callees"),
+        [
+            pytest.param("Child", "get", [], id="inherited"),
+            pytest.param("Base", "get", [], id="own"),
+            pytest.param("Child", "other", ["Base.java::Base::get"], id="not-in-the-body"),
+        ],
+    )
+    def test_a_call_on_an_anonymous_class_reaches_only_what_its_body_lacks(
+        self, tmp_path: Path, cls: str, declared: str, callees: list[str]
+    ) -> None:
+        body = f"{{ public Object {declared}(int i) {{ return 1; }} }}"
+        source = f"class Caller {{ void run() {{ new {cls}() {body}.get(0); }} }}"
+        targets = self._targets(tmp_path, {"Caller.java": source})
+        assert targets == [f"{cls}.java::{cls}", *callees]
+
     def test_a_member_type_written_at_the_call_keeps_its_scope(self, tmp_path: Path) -> None:
         """``Kid`` is a member of ``Caller``'s superclass, so its package is known."""
         outer = "class Outer {\n    static class Kid extends Base {}\n}\n"
