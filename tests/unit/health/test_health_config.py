@@ -324,13 +324,14 @@ class TestGitignoreGlobSemantics:
             {
                 "rules": [
                     {"path": ".godot\\", "disabled_biomarkers": ["complex_method"]},
+                    {"path": ".godot/[z-a]*", "disabled_biomarkers": ["complex_method"]},
                     {"path": "src/legacy/**", "disabled_biomarkers": ["dry_violation"]},
                 ]
             }
         )
-        assert len(config.rules) == 2
+        assert len(config.rules) == 3
         disabled = config.per_file_disabled(["src/legacy/a.py", ".godot/x.py"])
-        # The good rule still applies; the broken one matches nothing.
+        # The good rule still applies; the broken ones match nothing.
         assert disabled["src/legacy/a.py"] == {"dry_violation"}
         assert ".godot/x.py" not in disabled
 
