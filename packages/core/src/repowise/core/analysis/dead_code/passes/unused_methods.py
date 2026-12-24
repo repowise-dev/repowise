@@ -226,7 +226,7 @@ class UnusedMethodPass:
 
     def _is_published(self, data: dict, owner: dict) -> bool:
         """An open member of an open type in a project that ships as a package. The project
-        is asked, not the member's ``public_api``, which a braced namespace leaves empty."""
+        is asked as well as ``public_api``, which marks no protected member."""
         is_open = all(one.get("visibility") in ("public", "protected") for one in (data, owner))
         file = self.graph.nodes.get(data["file_path"], {})
         return is_open and bool(data.get("public_api") or file.get("package_export"))

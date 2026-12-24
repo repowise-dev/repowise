@@ -3,7 +3,7 @@
  * while links and diagnostics name files. Pure, no React.
  */
 
-import type { ExtractionDiagnostics, SystemGraph } from "@repowise-dev/types/workspace";
+import type { ExtractionDiagnostics, SystemGraph, SystemNode } from "@repowise-dev/types/workspace";
 
 /**
  * Resolves `(repo, file)` to the service that owns it. A file belongs to the
@@ -11,7 +11,7 @@ import type { ExtractionDiagnostics, SystemGraph } from "@repowise-dev/types/wor
  */
 export type ServiceResolver = (repo: string, file: string) => string;
 
-export function serviceResolver(graph: Pick<SystemGraph, "nodes">): ServiceResolver {
+export function serviceResolver(graph: { nodes: readonly Pick<SystemNode, "repo" | "service_path">[] }): ServiceResolver {
   const paths = new Map<string, string[]>();
   for (const n of graph.nodes) {
     if (!n.service_path) continue;

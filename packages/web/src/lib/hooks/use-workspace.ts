@@ -2,11 +2,14 @@
 
 import useSWR from "swr";
 import {
+  getWorkspace,
   getWorkspaceSystemGraph,
   getWorkspaceDiagnostics,
   getWorkspaceGraph,
   getWorkspaceBreakingChanges,
   getWorkspaceArchitecture,
+  getWorkspaceRunView,
+  getRepoRunView,
 } from "@/lib/api/workspace";
 import type {
   ExtractionDiagnostics,
@@ -74,4 +77,25 @@ export function useWorkspaceGraph() {
     { revalidateOnFocus: false },
   );
   return { data: data ?? null, isLoading, error };
+}
+
+/** A run view is an addition: a server without it answers with an error, which reads as nothing. */
+const RUN_VIEW_OPTS = { revalidateOnFocus: false, revalidateOnReconnect: false, shouldRetryOnError: false };
+
+/** What runs in the workspace and what it talks to. */
+export function useWorkspaceRunView() {
+  const { data, isLoading } = useSWR("workspace:run-view", () => getWorkspaceRunView(), RUN_VIEW_OPTS);
+  return { data: data ?? null, isLoading };
+}
+
+/** Whether the server has `repoId` as one repository of a workspace. */
+export function useIsWorkspaceMember(repoId: string): boolean {
+  const { data } = useSWR("workspace:info", () => getWorkspace(), { revalidateOnFocus: false });
+  return Boolean(data?.is_workspace && data.repos.some((r) => r.repo_id === repoId));
+}
+
+/** What runs in one repository. */
+export function useRepoRunView(repoId: string) {
+  const { data, isLoading } = useSWR(`run-view:${repoId}`, () => getRepoRunView(repoId), RUN_VIEW_OPTS);
+  return { data: data ?? null, isLoading };
 }

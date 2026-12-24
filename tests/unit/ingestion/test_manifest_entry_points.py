@@ -407,7 +407,7 @@ def _archetype(structure) -> str:
     from repowise.core.generation.onboarding.subkinds.how_it_works import _classify_archetype
 
     signals = SimpleNamespace(
-        external_systems=(), parsed_files=(), repo_structure=structure, surfaces=None
+        external_systems=(), parsed_files=(), repo_structure=structure, surfaces=None, flow_plans=()
     )
     return _classify_archetype(signals)[0]
 

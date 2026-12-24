@@ -14,10 +14,11 @@ the one gate and comment check every contract type shares.
 
 from __future__ import annotations
 
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from repowise.core.analysis.import_drift import import_resolver
 from repowise.core.code_origin import NON_SERVING_ORIGINS, path_origin
 from repowise.core.workspace.contracts import ROUTES_UNRESOLVED_STAT
 
@@ -226,11 +227,13 @@ class HttpExtractor:
         """
         scanned = select_files(repo_path, self.source_extensions(), exclude, files)
         root = Path(repo_path)
-        world = World(root, repo_index)
+        resolver = cache(partial(import_resolver, root.resolve(), [f[0] for f in scanned]))
+        world = World(root, repo_index, resolver)
+        context = partial(ScanContext, repo_alias, repo_root=root, imports=world.imported_file)
         route_maps: list[dict[str, str]] = []
         per_file: list[dict[str, str]] = []
         for rel_path, suffix, content in scanned:
-            ctx = ScanContext(repo_alias, rel_path, suffix, content, repo_root=root)
+            ctx = context(rel_path, suffix, content)
             found = _mounts_in(ctx, world, self.provider_dialects, route_reads)
             route_maps += found
             per_file += found
@@ -240,9 +243,7 @@ class HttpExtractor:
 
         contracts: list[Contract] = []
         for rel_path, suffix, content in scanned:
-            ctx = ScanContext(
-                repo_alias, rel_path, suffix, content, mounts, repo_index, repo_root=root
-            )
+            ctx = context(rel_path, suffix, content, mounts, repo_index)
             from_parse, declared, unplaced = (
                 self._file_routes(ctx)
                 if route_reads is None

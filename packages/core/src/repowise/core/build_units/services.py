@@ -217,16 +217,16 @@ def dockerfile_folders(files: Iterable[str]) -> set[str]:
         and (folder := posixpath.dirname(path))
         and _serves(folder)
     }
-    if not folders:
-        return set()
-    return {
-        "/".join(parts[:depth])
-        for path in paths
-        if path_language(path) in _CODE_LANGUAGES and _ships(path)
-        for parts in (path.split("/"),)
-        for depth in range(1, len(parts))
-        if "/".join(parts[:depth]) in folders
-    }
+    found: set[str] = set()
+    for path in paths:
+        if len(found) == len(folders):
+            break
+        parts = path.split("/")
+        around = {"/".join(parts[:depth]) for depth in range(1, len(parts))} & folders
+        # One file is enough for a folder, and whether it ships is the slow question.
+        if around - found and path_language(path) in _CODE_LANGUAGES and _ships(path):
+            found |= around
+    return found
 
 
 def _inside(folder: str, roots: set[str]) -> bool:
