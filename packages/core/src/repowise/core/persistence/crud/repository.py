@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from ...forges import read_remote_url, strip_credentials
 from ...git_head import read_head_commit, resolve_git_dir
@@ -511,21 +511,38 @@ async def get_repository_by_path(session: AsyncSession, local_path: str) -> Repo
 def read_repo_store(
     repo_path: Path, read: Callable[[AsyncSession, Repository], Awaitable[_T]]
 ) -> _T | None:
-    """What *read* gives for *repo_path*'s row, or None without a store or a row. For sync code."""
+    """What *read* gives for *repo_path*'s row, or None without a store or a row. For sync code.
+
+    A store an older repowise wrote can lack a column the models read; it is
+    brought up to date first, as every update does.
+    """
+    from sqlalchemy.exc import OperationalError
+
     from ..database import (
         create_engine,
         create_session_factory,
         get_session,
         has_db_store,
+        init_db,
         resolve_db_url,
+        schema_behind,
     )
+
+    async def _ask(engine: AsyncEngine) -> _T | None:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            return None if repo is None else await read(session, repo)
 
     async def _read() -> _T | None:
         engine = create_engine(resolve_db_url(repo_path))
         try:
-            async with get_session(create_session_factory(engine)) as session:
-                repo = await get_repository_by_path(session, str(repo_path))
-                return None if repo is None else await read(session, repo)
+            try:
+                return await _ask(engine)
+            except OperationalError:
+                if not await schema_behind(engine):
+                    raise
+            await init_db(engine)
+            return await _ask(engine)
         finally:
             await engine.dispose()
 

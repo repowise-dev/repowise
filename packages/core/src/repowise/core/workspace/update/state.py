@@ -229,7 +229,7 @@ def check_repo_staleness(
 
 
 def _store_owes_work(repo_path: Path) -> bool:
-    """Whether the stored graph is outdated or a page is stale, which only an update clears.
+    """Whether a page is stale or the stored graph is outdated, which only an update clears.
 
     One open of the store for both: this runs for each member on every update.
     """
@@ -237,15 +237,17 @@ def _store_owes_work(repo_path: Path) -> bool:
     from ...persistence.crud.repository import read_repo_store
     from ...pipeline.persist import stored_graph_outdated
 
+    state = read_repo_state(repo_path)
+
     async def _owes(session: Any, repo: Any) -> bool:
-        return await stored_graph_outdated(session, repo) or bool(
+        return bool(
             await get_stale_structural_file_paths(session, repo.id)
-        )
+        ) or await stored_graph_outdated(session, repo, state)
 
     try:
         return bool(read_repo_store(repo_path, _owes))
     except Exception:
-        _log.debug("store probe failed for %s", repo_path, exc_info=True)
+        _log.warning("Could not ask the index of %s what it owes", repo_path, exc_info=True)
         return False
 
 

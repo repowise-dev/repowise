@@ -337,6 +337,8 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
             try:
                 update_started = time.monotonic()
                 repo_state = read_repo_state(path)
+                # A graph other code built is rebuilt, and moves every score.
+                rescore = health_analyzer_changed(repo_state) or graph_outdated(path)
                 result = await update_single_repo_index(
                     path,
                     commit_depth=update_pass.commit_depth,
@@ -344,8 +346,7 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                     include_working_tree=update_pass.include_working_tree,
                     # Rows an older analyzer or scanner wrote are redone whole,
                     # as the single-repo update does, even with no file changed.
-                    # A graph other code built is rebuilt, and moves every score.
-                    rescore_health=health_analyzer_changed(repo_state) or graph_outdated(path),
+                    rescore_health=rescore,
                     rescan_security=security_scanner_changed(repo_state),
                 )
                 if result.updated and result.phase_timings is None:
@@ -358,7 +359,8 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
             result.first_time_indexed = first_time and result.updated
 
             if result.updated and new_head:
-                _write_repo_state(path, alias, new_head, first_time, result)
+                rescore_owed = rescore and not result.health_rescored
+                _write_repo_state(path, alias, new_head, first_time, result, rescore_owed)
                 # Keep the DB freshness stamp in lockstep with last_sync_commit.
                 # The no-relevant-changes incremental path returns updated=True
                 # without re-running DB persistence, so the row would otherwise
@@ -433,7 +435,12 @@ def _save_prune_hold(path: Path, failed_steps: list[str]) -> None:
 
 
 def _write_repo_state(
-    path: Path, alias: str, new_head: str, first_time: bool, result: RepoUpdateResult
+    path: Path,
+    alias: str,
+    new_head: str,
+    first_time: bool,
+    result: RepoUpdateResult,
+    rescore_owed: bool = False,
 ) -> None:
     """Advance ``state.json`` to *new_head* after a successful repo update."""
     state_path = path / ".repowise" / "state.json"
@@ -467,6 +474,9 @@ def _write_repo_state(
         from ...analysis.health import HEALTH_ANALYZER_VERSION
 
         state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
+    elif rescore_owed:
+        # The graph's own stamp has moved, so this one makes the next update score again.
+        state["health_analyzer_version"] = 0
     if result.security_rescanned:
         from ...analysis.security.patterns import SECURITY_SCANNER_VERSION
 

@@ -172,22 +172,65 @@ def _write_indexed_state(repo: Path, commit: str, **stamps) -> None:
 
 
 def _graph_rows(repo: Path) -> dict:
-    """The stored call edges, package calls and graph fingerprint."""
+    """The stored nodes, call edges, package calls and graph fingerprint."""
+    queries = {
+        "nodes": "SELECT node_id, start_line FROM graph_nodes",
+        "calls": "SELECT source_node_id, target_node_id FROM graph_edges WHERE edge_type = 'calls'",
+        "sites": "SELECT file_path, symbol_path FROM external_call_sites",
+        "fingerprint": "SELECT graph_edges_parser_fingerprint FROM repositories",
+    }
     with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
-        calls = "SELECT source_node_id, target_node_id FROM graph_edges WHERE edge_type = 'calls'"
-        return {
-            "calls": sorted(db.execute(calls)),
-            "sites": sorted(db.execute("SELECT file_path, symbol_path FROM external_call_sites")),
-            "fingerprint": db.execute(
-                "SELECT graph_edges_parser_fingerprint FROM repositories"
-            ).fetchone()[0],
-        }
+        return {name: sorted(db.execute(query)) for name, query in queries.items()}
 
 
-def _store_as_older(repo: Path) -> None:
+def _store_as_older(repo: Path) -> dict:
+    """Leave what an older release would: its stamp, a wrong call, no package calls."""
     with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db, db:
         db.execute("UPDATE repositories SET graph_edges_parser_fingerprint = 'older'")
+        db.execute(
+            "UPDATE graph_edges SET target_node_id = 'a.py::gamma' "
+            "WHERE edge_type = 'calls' AND target_node_id = 'a.py::alpha'"
+        )
         db.execute("DELETE FROM external_call_sites")
+    state_path = repo / ".repowise" / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    del state["graph_built_by"]
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    return _graph_rows(repo)
+
+
+class _QuietMember:
+    """A workspace of one indexed repo with calls between its files and into a package."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.root = tmp_path
+        self.repo = _make_git_repo(tmp_path, "backend")
+        (self.repo / "a.py").write_text(
+            "def alpha():\n    return 1\n\n\ndef gamma():\n    return 2\n"
+        )
+        (self.repo / "b.py").write_text(
+            "import requests\nfrom a import alpha\n\n\n"
+            "def beta():\n    requests.get('x')\n    return alpha()\n"
+        )
+        self.head = _add_commit(self.repo, "notes.txt", "add app")
+        self.config = WorkspaceConfig(
+            repos=[RepoEntry(path="backend", alias="backend")], default_repo="backend"
+        )
+        self.config.save(tmp_path)
+        assert self.update().error is None
+        # An edit, so the state holds what an update records and not only an index.
+        self.commit("c.py", "from a import gamma\n\n\ndef delta():\n    return gamma()\n")
+        assert self.update().error is None
+        assert self.update().skipped_reason == "up_to_date"
+
+    def commit(self, name: str, text: str) -> None:
+        (self.repo / name).write_text(text)
+        self.head = _add_commit(self.repo, "notes.txt", f"edit {name}")
+
+    def update(self) -> RepoUpdateResult:
+        import asyncio
+
+        return asyncio.run(update_workspace(self.root, self.config, run_hooks=False))[0]
 
 
 async def _seed_security_row(repo: Path, path: str, line: int) -> None:
@@ -383,48 +426,71 @@ class TestUpdateWorkspace:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """An upgrade with HEAD unmoved: a failed rebuild keeps the old rows and is retried."""
-        import asyncio
-
         from repowise.core.ingestion import GraphBuilder
 
-        repo = _make_git_repo(tmp_path, "backend")
-        (repo / "a.py").write_text("def alpha():\n    return 1\n")
-        (repo / "b.py").write_text(
-            "import requests\nfrom a import alpha\n\n\n"
-            "def beta():\n    requests.get('x')\n    return alpha()\n"
-        )
-        head = _add_commit(repo, "notes.txt", "add app")
-        ws_config = WorkspaceConfig(
-            repos=[RepoEntry(path="backend", alias="backend")], default_repo="backend"
-        )
-        ws_config.save(tmp_path)
-
-        def _update() -> RepoUpdateResult:
-            return asyncio.run(update_workspace(tmp_path, ws_config, run_hooks=False))[0]
-
-        assert _update().error is None
-        assert _update().skipped_reason == "up_to_date"
-        current = _graph_rows(repo)
-        assert current["calls"] and current["sites"] and current["fingerprint"]
-
-        # What an older release leaves: its fingerprint, and rows this one would add to.
-        _store_as_older(repo)
-        old = {**current, "sites": [], "fingerprint": "older"}
-        assert _graph_rows(repo) == old
-        assert check_repo_staleness(repo, head) == (True, head, 0)
+        member = _QuietMember(tmp_path)
+        current = _graph_rows(member.repo)
+        old = _store_as_older(member.repo)
+        assert old["calls"] != current["calls"]
+        assert current["sites"]
+        assert check_repo_staleness(member.repo, member.head) == (True, member.head, 0)
 
         def _fails(*_a, **_k):
             raise RuntimeError("no memory")
 
         with monkeypatch.context() as failing:
             failing.setattr(GraphBuilder, "build", _fails)
-            assert "no memory" in (_update().error or "")
-        assert _graph_rows(repo) == old
+            assert "no memory" in (member.update().error or "")
+        assert _graph_rows(member.repo) == old
 
-        retried = _update()
+        retried = member.update()
         assert (retried.error, retried.updated, retried.health_rescored) == (None, True, True)
-        assert _graph_rows(repo) == current
-        assert _update().skipped_reason == "up_to_date"
+        assert _graph_rows(member.repo) == current
+        assert member.update().skipped_reason == "up_to_date"
+
+    def test_a_graph_that_stays_short_is_rebuilt_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A file that no longer parses keeps the store's old stamp, not the member stale."""
+        from repowise.core.pipeline.incremental import graph
+
+        member = _QuietMember(tmp_path)
+        _store_as_older(member.repo)
+        add = graph._add_parsed_files
+
+        def _all_but_a(builder, files, parsed, *args):
+            kept = {i: p for i, p in parsed.items() if files[i][0].path != "a.py"}
+            return add(builder, files, kept, *args)
+
+        monkeypatch.setattr(graph, "_add_parsed_files", _all_but_a)
+        assert member.update().updated is True
+        assert _graph_rows(member.repo)["fingerprint"] == [("older",)]
+        assert member.update().skipped_reason == "up_to_date"
+
+    def test_a_failed_rescore_after_a_rebuild_is_retried(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        member = _QuietMember(tmp_path)
+        _store_as_older(member.repo)
+
+        async def _fails(*_a, **_k):
+            raise RuntimeError("no memory")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(
+                "repowise.core.pipeline.incremental.rescore.rescore_health_from_store", _fails
+            )
+            assert member.update().health_rescored is False
+        assert member.update().health_rescored is True
+        assert member.update().skipped_reason == "up_to_date"
+
+    def test_a_store_without_a_newer_column_is_asked_all_the_same(self, tmp_path: Path) -> None:
+        member = _QuietMember(tmp_path)
+        _store_as_older(member.repo)
+        with closing(sqlite3.connect(member.repo / ".repowise" / "wiki.db")) as db, db:
+            db.execute("ALTER TABLE repositories DROP COLUMN total_lines_added")
+        assert member.update().health_rescored is True
+        assert member.update().skipped_reason == "up_to_date"
 
     @pytest.mark.parametrize("new_commit", [True, False], ids=["head_moved", "head_unmoved"])
     def test_scanner_bump_rescans_unchanged_files(self, tmp_path: Path, new_commit: bool) -> None:

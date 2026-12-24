@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -590,8 +591,8 @@ async def _stored_edges_parser_fingerprint(session: Any, repo_id: str) -> str | 
     ).scalar_one_or_none()
 
 
-async def stored_graph_outdated(session: Any, repo: Any) -> bool:
-    """Whether the stored graph of *repo* (its row) was built by other code than this build's.
+async def stored_graph_outdated(session: Any, repo: Any, state: Mapping[str, Any]) -> bool:
+    """Whether the stored graph of *repo* (its row) owes a rebuild by this build's code.
 
     Compares the fingerprint ``persist_incremental_edges`` stamped on the repo
     row with the running ``graph_fingerprint()``. An unstamped row **is** a
@@ -599,7 +600,8 @@ async def stored_graph_outdated(session: Any, repo: Any) -> bool:
     before the stamp or re-indexed over older edges, and the re-parse this
     triggers is the widen that reconciles and stamps it. Reading absence as
     current let a parser-only release report "already up to date" on a quiet
-    checkout. A row with no edges to reconcile is not.
+    checkout. A row with no edges to reconcile is not, nor is a graph this code
+    already rebuilt as far as it can (*state*, the repo's ``state.json``).
 
     Also true when a test file was never checked for reaching code outside its
     imports (an index built before that check): selection would run everything until
@@ -607,7 +609,10 @@ async def stored_graph_outdated(session: Any, repo: Any) -> bool:
     """
     from repowise.core.analysis.test_reachability import unscanned_test_files
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
+    from repowise.core.pipeline.incremental.feature import graph_rebuild_tried
 
+    if graph_rebuild_tried(state):
+        return False
     stored = repo.graph_edges_parser_fingerprint
     if stored is None:
         # Unstamped with no edges is a store nothing ever indexed
@@ -622,9 +627,13 @@ async def stored_graph_outdated(session: Any, repo: Any) -> bool:
 def graph_outdated(repo_path: Path) -> bool:
     """:func:`stored_graph_outdated` for *repo_path*'s store; False for one that cannot be read."""
     from repowise.core.persistence.crud.repository import read_repo_store
+    from repowise.core.workspace.update.state import read_repo_state
 
+    state = read_repo_state(repo_path)
     try:
-        return bool(read_repo_store(repo_path, stored_graph_outdated))
+        return bool(
+            read_repo_store(repo_path, lambda db, repo: stored_graph_outdated(db, repo, state))
+        )
     except Exception as exc:
         logger.debug("graph_outdated_check_failed", error=str(exc))
         return False
