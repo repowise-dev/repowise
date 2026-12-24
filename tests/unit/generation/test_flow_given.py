@@ -250,7 +250,7 @@ def test_the_methods_of_a_class_are_not_told_as_an_order():
     assert first == ""
 
 
-@pytest.mark.parametrize(("count", "calls", "given"), [(7, 7, True), (8, 8, False), (17, 16, False)])
+@pytest.mark.parametrize(("count", "calls", "given"), [(7, 7, True), (8, 8, False), (9, 9, False), (17, 16, False)])
 def test_what_is_handed_over_never_takes_the_place_of_a_call(count, calls, given):
     lines = ["def run():", *(f"    call{i}()" for i in range(count)), "    submit(work)"]
     g = _graph()
@@ -346,3 +346,29 @@ def test_a_constant_written_over_two_lines_goes_on_to_its_function():
     out = {n: sum(1 for _ in g.successors(n)) for n in g}
     steps, _ = trace_steps(_CallIndex(g, out), "app.py::run", lambda path: lines)
     assert [s.name for s in steps] == ["run", "work", "deep"]
+
+
+def test_how_it_works_names_the_heaviest_calls_in_the_order_of_the_code():
+    rows = [FlowStep("run", "run", "app.py", 1, 9, 0, -1, None)] + [
+        FlowStep(f"c{i}", f"c{i}", "app.py", 1, 2, 1, 0, i, rank=rank)
+        for i, rank in enumerate([6, 0, 5, 1, 2, 4, 3])
+    ]
+    assert _first_calls(FlowPlan("run", "Run", tuple(rows), 1, 1.0)) == ["c1", "c3", "c4", "c5", "c6"]
+
+
+def test_a_call_the_full_list_has_no_room_for_is_still_one_of_its_callers_lines():
+    g = _graph()
+    lines = ["def run():", *(f"    call{i}()" for i in range(16))]
+    g.nodes["app.py::run"]["end_line"] = len(lines)
+    for i in range(16):
+        g.add_node(f"app.py::call{i}", node_type="symbol", name=f"call{i}", kind="function",
+                   file_path="app.py", start_line=50, end_line=90)
+        g.add_edge("app.py::run", f"app.py::call{i}", edge_type="calls", confidence=1.0, call_lines=[2 + i])
+    for i in range(6):
+        g.add_node(f"p{i}.py::leaf{i}", node_type="symbol", name=f"leaf{i}", kind="function",
+                   file_path=f"p{i}.py", start_line=1, end_line=2)
+        g.add_edge("app.py::call0", f"p{i}.py::leaf{i}", edge_type="calls", confidence=1.0, call_lines=[60 + i])
+    out = {n: sum(1 for _ in g.successors(n)) for n in g}
+    steps, _ = trace_steps(_CallIndex(g, out), "app.py::run", lambda path: lines)
+    call0 = next(s for s in steps if s.name == "call0")
+    assert len(steps) == 20 and len(call0.other_calls) == 3

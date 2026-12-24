@@ -242,13 +242,15 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
 
 
 def _first_calls(plan: FlowPlan) -> list[str]:
-    """What the entry itself calls on its main path, in the order the code calls it."""
-    names = [
-        s.name
+    """The heaviest calls of the entry's main path, in the order the code makes them."""
+    calls = [
+        s
         for s in plan.steps
         if s.parent == 0 and s.relation == "calls" and s.context not in ("early_exit", "handler")
     ]
-    return list(dict.fromkeys(names))[:_SHOWN_CALLS]
+    heaviest = dict.fromkeys(s.name for s in sorted(calls, key=lambda s: s.rank))
+    shown = set(list(heaviest)[:_SHOWN_CALLS])
+    return list(dict.fromkeys(s.name for s in calls if s.name in shown))
 
 
 def walkthroughs(plans: Sequence[FlowPlan], graph: Any) -> list[Walkthrough]:
