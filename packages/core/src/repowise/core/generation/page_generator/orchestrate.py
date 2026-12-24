@@ -233,6 +233,7 @@ class _GenerationRun:
         #: ``page id -> content`` of the walkthroughs this run wrote, read by
         #: the front page and How It Works.
         self.flow_page_contents: dict[str, str] = {}
+        self.flow_page_titles: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Setup
@@ -249,6 +250,15 @@ class _GenerationRun:
 
             self._flow_plans = plans_for_index(self.graph_builder, self.parsed_files)
         return self._flow_plans
+
+    def titled_flow_plans(self) -> list[Any]:
+        """:meth:`flow_plans` as the pages are called once this run has written its own."""
+        from ..flow_titles import titled
+        from ..interlinking import stored_titles
+
+        return titled(
+            self.flow_plans(), {**stored_titles(self.gen._prior_pages), **self.flow_page_titles}
+        )
 
     def _flow_page_count(self) -> int:
         """Flow pages this run will emit; none on a file-pages-only update."""
@@ -930,6 +940,9 @@ class _GenerationRun:
             p.page_id: p.content
             for p in walkthroughs
             if p.page_type == "flow_page" and p.provider_name != "template"
+        }
+        self.flow_page_titles = {
+            p.page_id: p.title for p in walkthroughs if p.page_type == "flow_page"
         }
         with timed(self.timings, "generation.llm.build.level6"):
             level6 = await _levels.build_level6_coros(self)

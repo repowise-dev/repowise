@@ -11,9 +11,10 @@ import pytest
 from sqlalchemy import select
 
 from repowise.core.components.catalog import Component
-from repowise.core.components.resolve import resolve_components
+from repowise.core.components.resolve import derive_from_build_units, resolve_components
 from repowise.core.components.store import load_repo_components
-from repowise.core.events.snapshot import component_definition
+from repowise.core.events.snapshot import _warn_damaged, component_definition, current_stamp
+from repowise.core.events.store import record_snapshot, run_facts
 from repowise.core.persistence.models import ComponentSnapshot, Repository, SnapshotRun
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.core.workspace.registry import open_repo_db
@@ -235,6 +236,52 @@ def test_a_snapshot_says_what_a_moved_name_meant(tmp_path: Path, was: str, renam
     assert asyncio.run(meant([("api", before), ("api", now)])) == {"api": renamed}
 
 
+@pytest.mark.parametrize("bad", ["{", "null", "[]", '{"definition": [1]}'])
+def test_the_next_update_writes_a_snapshot_past_a_row_nothing_can_read(
+    tmp_path: Path, bad: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    _warn_damaged.cache_clear()
+    repo = tmp_path / "novu"
+    for folder, module in {"apps/api": "x.io/api-service", "libs/sdk": "x.io/api"}.items():
+        (repo / folder).mkdir(parents=True)
+        (repo / folder / "go.mod").write_text(f"module {module}\n")
+        (repo / folder / "main.go").write_text("package main\n")
+    (repo / ".git").mkdir()
+    asyncio.run(store_units(repo))
+    before = json.dumps({"definition": component_definition([], "apps/api", "build-unit")})
+
+    async def update() -> tuple[dict[str, str], dict[str, dict]]:
+        engine, sessions = await open_repo_db(repo)
+        try:
+            async with sessions() as session:
+                stored = await session.scalar(select(Repository))
+                stored.local_path = str(repo)
+                for day, facts in enumerate([before, bad], start=1):
+                    run = SnapshotRun(
+                        repository_id=stored.id,
+                        taken_at=datetime(2026, 12, day, tzinfo=UTC),
+                        stamp=current_stamp(),  # so the next run is compared with it
+                        commit_sha=f"c{day}",
+                    )
+                    session.add(run)
+                    await session.flush()
+                    session.add(ComponentSnapshot(run_id=run.id, component="api", facts_json=facts))
+                await session.flush()
+                await record_snapshot(session, stored.id, now=datetime(2026, 12, 3, tzinfo=UTC))
+                newest = await session.scalar(
+                    select(SnapshotRun.id).order_by(SnapshotRun.taken_at.desc()).limit(1)
+                )
+                found = await load_repo_components(session, stored.id, repo)
+                return found.meant, await run_facts(session, newest)
+        finally:
+            await engine.dispose()
+
+    meant, written = asyncio.run(update())
+    assert meant == {"api": "api-service"}  # from the good row
+    assert {"api", "api-service"} <= set(written)
+    assert caplog.text.count("could not be read") == (0 if "definition" in bad else 1)
+
+
 @pytest.mark.parametrize("version", [2, 3])
 def test_the_workspace_graph_says_what_a_moved_name_meant(tmp_path: Path, version: int) -> None:
     """The first snapshot of a workspace can be older than its graph, and hold no such name."""
@@ -273,3 +320,36 @@ def test_a_repo_with_no_manifest_keeps_its_type_folder_components(tmp_path: Path
     (repo / ".git").mkdir()
     asyncio.run(store_units(repo))
     assert _names(repo) == {"mainframe/cards": "cards", "mainframe/loans": "loans"}
+
+
+def test_the_components_are_the_services_and_the_packages_that_are_none(tmp_path: Path) -> None:
+    repo = tmp_path / "shop"
+    for folder, manifest in {"cart": "go.mod", "tests/e2e": "go.mod", "web": "Dockerfile"}.items():
+        (repo / folder).mkdir(parents=True)
+        (repo / folder / manifest).write_text(
+            f"module x.io/{folder}\n" if manifest == "go.mod" else "FROM scratch\n"
+        )
+        (repo / folder / "main.go").write_text("package main\n")
+    (repo / ".git").mkdir()
+    asyncio.run(store_units(repo))
+    services = asyncio.run(load_services_by_repo({"shop": repo}))["shop"]
+    assert services.paths == ("cart", "web")
+    assert _names(repo) == {"cart": "cart", "tests/e2e": "e2e", "web": "web"}
+
+
+def test_a_component_that_gives_its_name_to_a_dockerfile_folder_still_answers_to_it() -> None:
+    files = ["examples/web/a.ts", "x/y/web/a.ts", "web/a.go"]
+    units = [("web", "examples/web"), ("front", "x/y/web")]
+    before = derive_from_build_units(units, files, "shop")
+    comps = {c.root: c for c in derive_from_build_units(units, files, "shop", {"web": "web"})}
+    assert (comps["web"].name, comps["web"].former) == ("web", ())
+    assert comps["examples/web"].name == "web-examples"
+    assert {c.root: c.former for c in before if c.root != "."} == {
+        root: comps[root].former for root in ("examples/web", "x/y/web")
+    }
+    assert "web" in comps["examples/web"].former
+
+
+def test_a_folder_with_a_dockerfile_alone_does_not_divide_a_repo() -> None:
+    files = ["web/Dockerfile", "web/a.go", "lib/a.go", "lib/b.go"]
+    assert derive_from_build_units([], files, "shop", {"web": "web"}) == []

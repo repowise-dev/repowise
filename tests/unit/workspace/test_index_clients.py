@@ -384,7 +384,7 @@ class TestUnresolvedPathsAreCounted:
 class TestWrappersReadWithTheirBase:
     """The index and the text readers settle one call the same way, so it makes one row."""
 
-    async def _calls(self, tmp_path, caller: str) -> tuple[list[tuple[int | None, str]], int]:
+    async def _calls(self, tmp_path, caller: str, bases: bool = False) -> tuple[list[tuple], int]:
         texts = {
             "src/config.ts": "export const API = '/api/v1';\n",
             "src/orders.ts": "import { API } from './config';\n" + caller,
@@ -405,7 +405,10 @@ class TestWrappersReadWithTheirBase:
             )
         finally:
             await index.close()
-        rows = sorted((c.line, c.contract_id) for c in got if c.role == "consumer")
+        calls = [c for c in got if c.role == "consumer"]
+        rows = sorted(
+            (c.line, c.contract_id, *([c.meta.get("base_token")] if bases else [])) for c in calls
+        )
         return rows, stats.get("http_consumer_unresolved", 0)
 
     async def test_an_imported_base_makes_one_row_per_call(self, tmp_path):
@@ -427,6 +430,25 @@ class TestWrappersReadWithTheirBase:
             "  return fetch(`${API}/pin`, { method: on ? 'POST' : 'DELETE' });\n}\n",
         )
         assert rows == [(3, "http::DELETE::/api/v1/pin"), (3, "http::POST::/api/v1/pin")]
+
+    async def test_a_base_the_file_computes_is_not_taken_for_another_host(self, tmp_path):
+        rows, _ = await self._calls(
+            tmp_path,
+            "const BASE = API.replace(/\\/v1$/, '');\n"
+            "async function request(path: string, options: RequestInit = {}) {\n"
+            "  return fetch(`${BASE}${path}`, options);\n}\n"
+            "export function all() {\n  return request('/orders');\n}\n",
+            bases=True,
+        )
+        assert rows == [(7, "http::GET::/orders", None)]
+
+    async def test_a_relative_url_beside_an_imported_base_is_kept(self, tmp_path):
+        rows, _ = await self._calls(
+            tmp_path,
+            "export const all = () => fetch(`${API}/orders`);\n"
+            "export const mine = () => fetch('api/mine', { method: `POST` });\n",
+        )
+        assert rows == [(2, "http::GET::/api/v1/orders"), (3, "http::POST::/api/mine")]
 
     async def test_a_call_whose_method_is_built_elsewhere_is_counted(self, tmp_path):
         rows, unresolved = await self._calls(

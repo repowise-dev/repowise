@@ -22,6 +22,7 @@ import secrets
 from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import timedelta
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,28 @@ FINDING_CHUNK = 1000
 #: ``--fail-on``, and the top of the health ladder.
 SECURITY_SEVERITIES = frozenset({"high", "critical"})
 HEALTH_SEVERITIES = frozenset({"high", "critical"})
+
+
+def read_facts(component: str, facts_json: str) -> dict[str, Any] | None:
+    """The facts a snapshot row stored, or None for a row that is damaged.
+
+    Every reader skips such a row: a run is kept for the whole retention, so one that
+    raised would stop each later snapshot.
+    """
+    try:
+        facts = json.loads(facts_json)
+    except ValueError:
+        facts = None
+    if isinstance(facts, dict):
+        return facts
+    _warn_damaged(component)
+    return None
+
+
+@cache
+def _warn_damaged(component: str) -> None:
+    """Once per process: one update reads the same rows several times."""
+    logger.warning("skipped a stored snapshot of %r that could not be read", component)
 
 
 def current_stamp() -> str:

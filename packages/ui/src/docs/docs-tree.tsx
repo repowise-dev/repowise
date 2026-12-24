@@ -433,10 +433,12 @@ function buildTree(allPages: DocPageSummary[], copy: DocsTreeCopy): TreeNode[] {
 //
 //   Overview                   the root, rendered first
 //   1   Getting Started        the reading path, in canonical order
+//   2   How It Works
+//   2.1   walkthroughs         the flow pages, open by default
 //   3   sections               module pages
 //   3.1   their parts          anything deeper listed flat under a part
 //   11  Supporting packages    small top-level packages, when there are many
-//   12  Walkthroughs           the flow pages
+//   12  Walkthroughs           the flow pages, when no How It Works holds them
 //       Reference              API, Files (with symbols), Infrastructure, cycles
 //       Project activity
 //
@@ -732,10 +734,12 @@ function buildStoredTree(pages: DocPageSummary[], copy: DocsTreeCopy): TreeNode[
   }
 
   const top: TreeNode[] = [];
-  // Walkthroughs and project activity are claimed before any row is built, so
-  // a chapter that parents one never nests it and each is drawn once, in its
-  // own group.
-  const flows = pagesOfType(spinePages, "flow_page");
+  // Walkthroughs sit under How It Works. The ones a wiki placed anywhere else,
+  // and project activity, are claimed before any row is built, so a chapter
+  // that parents one never nests it and each is drawn once, in its own group.
+  const flows = pagesOfType(spinePages, "flow_page").filter(
+    (p) => byId.get(p.parent_page_id ?? "")?.page_type !== "onboarding",
+  );
   const activity = spinePages.filter(isProjectActivity).sort(compareSiblings);
   for (const page of [...flows, ...activity]) reached.add(page.id);
 
@@ -769,7 +773,7 @@ function buildStoredTree(pages: DocPageSummary[], copy: DocsTreeCopy): TreeNode[
     for (const page of lead) top.push(toNode(page, undefined, 1));
   }
 
-  // Walkthroughs follow the sections, numbered as one more section.
+  // The other walkthroughs follow the sections, numbered as one more section.
   const walkthroughs = groupRow(WALKTHROUGHS_KEY, copy.walkthroughs(flows.length), flows);
   if (walkthroughs) {
     walkthroughs.children = flows.map((page) => toNode(page, root ?? undefined, 2));
@@ -1005,7 +1009,9 @@ function TreeItem({
     const row = (
       <button
         onClick={() => {
-          toggleDir(node.path);
+          // Opening a page keeps what it already shows under it; a second click folds it.
+          const opensPage = node.page && !isSelected;
+          if (!(opensPage && isExpanded)) toggleDir(node.path);
           if (node.page) onSelectPage(node.page);
         }}
         {...(node.page && node.page.title !== node.name ? { title: node.page.title } : {})}

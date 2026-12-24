@@ -56,6 +56,7 @@ def _contract(line: int | None, *, role="provider", path="app/api.py") -> Contra
         symbol_name="fastapi:GET /users",
         confidence=0.85,
         line=line,
+        meta={"framework": "fastapi"},
     )
 
 

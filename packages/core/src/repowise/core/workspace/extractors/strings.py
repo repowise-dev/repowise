@@ -664,16 +664,24 @@ def url_on_base(url: str, syntax: StringSyntax, constants: dict[str, str], conte
     So does one with a hole glued on (``${API}${path}``): a wrapper, whose path is its caller's.
     """
     m = _LEADING_NAME_RE.match(url)
-    raw = _lookup(m.group(1), constants, syntax) if m else None
-    text = resolve_string(raw, syntax, constants) if raw else None
-    base = _BASE_WITH_PATH_RE.fullmatch(text) if text else None
-    if base is None or m.group(1).lstrip("$") in _rebound_names(content):
+    base = base_with_path(m.group(1), syntax, constants, content) if m else None
+    if base is None:
         return url
     rest = url[m.end() :]
     if rest.startswith("${"):
         return url
     path = base["path"].rstrip("/") if rest.startswith("/") else base["path"]
     return (base["literal"] or m.group()) + path + rest
+
+
+def base_with_path(
+    name: str, syntax: StringSyntax, constants: dict[str, str], content: str
+) -> re.Match[str] | None:
+    """The ``host``, its ``literal`` and the ``path`` of the base *content* assigns *name*."""
+    raw = _lookup(name, constants, syntax)
+    text = resolve_string(raw, syntax, constants) if raw else None
+    base = _BASE_WITH_PATH_RE.fullmatch(text) if text else None
+    return None if base is None or name.lstrip("$") in _rebound_names(content) else base
 
 
 def string_constants(

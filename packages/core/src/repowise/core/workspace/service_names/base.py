@@ -230,7 +230,8 @@ def template_upstream(pattern: str, forwarded: str) -> str | None:
     return heads[1] if tails[0] == tails[1] else None
 
 
-_PLACEHOLDER_RE = re.compile(r"\$\{[^}]*\}|\{\{.*?\}\}")
+# One that is never closed runs to the end, so no text is scanned again from each opening.
+_PLACEHOLDER_RE = re.compile(r"\$\{[^}]*(?:\}|\Z)|\{\{.*?(?:\}\}|\Z)", re.DOTALL)
 _DEFAULT_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^${}]*)\}")
 
 
@@ -277,7 +278,9 @@ def known_image_name(image: str) -> str:
 
 def port_numbers(values: Iterable[object]) -> tuple[int, ...]:
     """The port numbers among *values*, in order, once each."""
-    found = [int(v) for v in values if str(v).isdecimal()]
+    # At most five digits: a longer number is no port, and int() refuses a very long one.
+    digits = (str(v).lstrip("0") for v in values)
+    found = [int(text) for text in digits if len(text) <= 5 and text.isdecimal()]
     return tuple(dict.fromkeys(p for p in found if 0 < p < 65536))
 
 

@@ -30,7 +30,7 @@ _NAMED_IN_SENTENCE = 3
 _LIST_IN_FULL = 3
 # One line of a symbol's docstring beside its signature.
 _SYMBOL_DOC_LIMIT = 140
-_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s")
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?])(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bvs\.)\s")
 # The opening names types first, then callables, then values: a module's
 # classes say what it is about, its type variables and constants rarely do.
 _KIND_ORDER = {

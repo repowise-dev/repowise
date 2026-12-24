@@ -207,6 +207,11 @@ class ScanContext:
         mask = self._mask(strings)
         return mask is not None and mask[offset] != content[offset]
 
+    @property
+    def uncommented(self) -> str:
+        """The content with its comments blanked at the same offsets."""
+        return self._mask() or self.content
+
     def in_comment(self, offset: int) -> bool:
         """Whether a match at *offset* (leading whitespace skipped) sits in a comment."""
         return self._masked_at(offset, strings=False)
