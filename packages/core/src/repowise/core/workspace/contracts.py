@@ -35,6 +35,7 @@ from repowise.core.workspace.origins import (
     LinkStrategy,
     legacy_strategy,
 )
+from repowise.core.workspace.route_handlers import RouteHandlers
 from repowise.core.workspace.signature_schema import attach_signature_schemas
 
 if TYPE_CHECKING:
@@ -142,7 +143,8 @@ SERVICES_FP_KEY = "services_fp"
 # reads a Go ``NewXClient(`` as gRPC only for an ``XService`` or in a file that
 # imports gRPC or a generated package, names the queue of a two-argument Spring
 # ``convertAndSend``, and refuses a topic named by a Spring ``#{...}`` expression or a
-# Functions ``%Setting%``.
+# Functions ``%Setting%``. An HTTP route is bound to the function that serves it
+# (:mod:`.route_handlers`), not to the one registering it.
 CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
@@ -392,14 +394,7 @@ class ContractStore:
 # name is a member inside its owning class — and every consumer is a call inside
 # a body, so for those the symbol containing the line is already the answer and
 # looking below it would take the first method instead.
-_DECLARED_ABOVE = frozenset({"http", "grpc", "socket", "topic"})
-
-
-#: Node routers, whose route is a call that takes the handler (``app.get('/x', h)``).
-_NODE_ROUTERS = frozenset({"express", "hono", "koa", "elysia"})
-#: Frameworks routed by such a call. The symbol around the call registers the
-#: route and is never its handler.
-_REGISTERED_BY_CALL = _NODE_ROUTERS | {"go"}
+_DECLARED_ABOVE = frozenset({"grpc", "socket", "topic"})
 
 
 _CALLABLE_KINDS = frozenset({"method", "function"})
@@ -434,43 +429,61 @@ def _operation_handler(
     return found[0] if len(found) == 1 else None
 
 
-def _named_handler(
-    index: RepoIndex,
-    handler: str,
-    file_path: str,
-    meta: dict[str, Any],
-    importers: dict[str, set[str]],
-) -> IndexedSymbol | None:
-    """The symbol a provider's *handler* names, else None."""
-    if meta.get(EXTRACTION_LAYER_KEY) == "openapi":
-        return _operation_handler(index, handler, meta, importers)
-    if meta.get("framework") in _NODE_ROUTERS:
-        # Only a function of the file itself: a name taken from another module
-        # may be anyone's in the repo, and a method is never called by its bare name.
-        found = [
-            s
-            for s in index.symbols_for_file(file_path)
-            if s.name == handler and s.kind == "function"
-        ]
-        return found[0] if len(found) == 1 else None
-    return index.symbol_named(handler)
+def _bind_routes(routes: list[Contract], index: RepoIndex, handlers: RouteHandlers) -> None:
+    """Bind HTTP providers to the functions that serve them, or note the ones that register them."""
+    importers: dict[str, set[str]] = {}
+    bound: list[tuple[Contract, IndexedSymbol]] = []
+    for route in routes:
+        meta = route.meta or {}
+        if meta.get(EXTRACTION_LAYER_KEY) == "openapi" and meta.get("handler"):
+            symbol = _operation_handler(index, meta["handler"], meta, importers)
+        else:
+            symbol = handlers.of(route)
+        if symbol is not None:
+            route.symbol_id = symbol.symbol_id
+            bound.append((route, symbol))
+    for route in handlers.shared(bound):
+        route.symbol_id = None
+    for route in routes:
+        if route.symbol_id is None and route.line is not None:
+            registrar = index.symbol_at(route.file_path, route.line)
+            if registrar is not None:
+                route.meta["registered_in"] = registrar.symbol_id
 
 
-def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[str, int]:
+def _bind_by_line(contracts: list[Contract], index: RepoIndex) -> None:
+    """Bind every contract but an HTTP route to the symbol at its line."""
+    for contract in contracts:
+        provider = contract.role == "provider"
+        if contract.line is None or (provider and contract.contract_type == "http"):
+            continue
+        declares = provider and contract.contract_type in _DECLARED_ABOVE
+        lookup = index.declared_symbol_at if declares else index.symbol_at
+        symbol = lookup(contract.file_path, contract.line)
+        if symbol is not None:
+            contract.symbol_id = symbol.symbol_id
+
+
+def bind_symbol_ids(
+    contracts: list[Contract],
+    index: RepoIndex | None,
+    *,
+    root: Path | None = None,
+    texts: Mapping[str, str] | None = None,
+) -> dict[str, int]:
     """Give each contract in *contracts* the id of the symbol it belongs to.
 
     One pass over every contract type, so identity does not depend on how the
-    dialect found the route — only on the line it reported. Dialects that
-    already know their symbol (the index-backed ones) bind at extraction and
-    are left alone here. Which of the two lookups applies is the one thing a
-    contract's own shape decides: see :data:`_DECLARED_ABOVE`.
+    dialect found the route. Dialects that already know their symbol (the
+    index-backed ones) bind at extraction and are left alone here. An HTTP route
+    binds to the function that serves it (:mod:`.route_handlers`); when that is
+    not settled it stays unbound, and ``meta["registered_in"]`` names the symbol
+    around the registration. Any other contract binds by line, and which of the
+    two lookups applies is the one thing its own shape decides: see
+    :data:`_DECLARED_ABOVE`.
 
-    A provider whose ``meta`` names a ``handler`` binds to that symbol first: an
-    ASP.NET minimal API declares the route in ``Program.cs`` and defines the
-    handler elsewhere, so the line lookup would bind it to the registration site.
-    A route in :data:`_REGISTERED_BY_CALL` has no line lookup at all: when its
-    handler is not found it stays unbound, and ``meta["registered_in"]`` names
-    the symbol that registers it.
+    *root* and *texts* are where a handler named through an import is read: the
+    checkout, and the files of it already read. Without them only the index answers.
 
     Mutates *contracts* in place and returns the one counter the artifact
     cannot recover on its own: ``identity_unindexed_<role>``, contracts whose
@@ -480,25 +493,12 @@ def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[
     bind is countable from the contracts themselves.
     """
     counts: dict[str, int] = {}
-    importers: dict[str, set[str]] = {}
+    if index is not None:
+        unbound = [c for c in contracts if c.symbol_id is None]
+        routes = [c for c in unbound if c.role == "provider" and c.contract_type == "http"]
+        _bind_routes(routes, index, RouteHandlers(index, root, texts))
+        _bind_by_line(unbound, index)
     for contract in contracts:
-        meta = contract.meta or {}
-        handler = meta.get("handler") if contract.role == "provider" else None
-        if contract.symbol_id is None and index is not None and handler:
-            # The whole expression, qualifier included: the graph consumer reads
-            # `OrderHandlers` out of it to find a file, this one needs the member.
-            symbol = _named_handler(index, handler, contract.file_path, meta, importers)
-            if symbol is not None:
-                contract.symbol_id = symbol.symbol_id
-        if contract.symbol_id is None and index is not None and contract.line is not None:
-            declares = contract.role == "provider" and contract.contract_type in _DECLARED_ABOVE
-            lookup = index.declared_symbol_at if declares else index.symbol_at
-            if declares and meta.get("framework") in _REGISTERED_BY_CALL:
-                registrar = index.symbol_at(contract.file_path, contract.line)
-                if registrar is not None:
-                    contract.meta["registered_in"] = registrar.symbol_id
-            elif (symbol := lookup(contract.file_path, contract.line)) is not None:
-                contract.symbol_id = symbol.symbol_id
         if contract.symbol_id is None and (
             index is None or not index.symbols_for_file(contract.file_path)
         ):
@@ -641,12 +641,16 @@ def write_contract_store(store: ContractStore, out_path: Path) -> Path:
     return out_path
 
 
+def contract_store_path(workspace_root: Path) -> Path:
+    return workspace_root / WORKSPACE_DATA_DIR / CONTRACTS_FILENAME
+
+
 def load_contract_store(workspace_root: Path) -> ContractStore | None:
     """Load contract store from ``.repowise-workspace/contracts.json``.
 
     Returns ``None`` if the file is missing or unparseable.
     """
-    return read_contract_store(workspace_root / WORKSPACE_DATA_DIR / CONTRACTS_FILENAME)
+    return read_contract_store(contract_store_path(workspace_root))
 
 
 def read_contract_store(path: Path) -> ContractStore | None:
@@ -911,7 +915,7 @@ def _extraction_config_fingerprint(
     payload: list[Any] = [
         contract_config.stage_dict(STAGE_EXTRACTION),
         sorted(package_names),
-        sorted(message_types.fqns),
+        sorted((fqn, sorted(repos)) for fqn, repos in message_types.repos.items()),
     ]
     dialects = sql_dialects(repo_paths or {})
     if any(dialects.values()):
@@ -1197,7 +1201,8 @@ async def _extract_one_repo(
     # code-backed identity, enriched with the spec's wire shape.
     contracts = merge_openapi_providers(contracts, stats)
 
-    stats.update(bind_symbol_ids(contracts, repo_index))
+    texts = {path: text for path, _suffix, text in files}
+    stats.update(bind_symbol_ids(contracts, repo_index, root=repo_path, texts=texts))
     stats.update(attach_signature_schemas(contracts, repo_index))
 
     # The calls no dialect read, the miss half of any coverage figure.

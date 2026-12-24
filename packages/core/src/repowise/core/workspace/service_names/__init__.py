@@ -30,7 +30,7 @@ import os
 import posixpath
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -243,6 +243,38 @@ class ServiceNameMap:
         if best.upstream is None or not best.repo:
             return None
         return best, (best.upstream + path[len(best.prefix) :]) or "/"
+
+    def for_repo(self, repo: str) -> ServiceNameMap:
+        """The rows about *repo*, with nothing that was read from a file outside it.
+
+        A name placed in it by such a file is kept without the file and its path:
+        that the name is *repo* is about *repo*. A name claimed for several repos
+        stays out, as the map does not hold what each of them said.
+        """
+
+        def own(file: str) -> bool:
+            return file.startswith(f"{repo}/")
+
+        def entry(e: ServiceName) -> ServiceName:
+            return e if own(e.file) else replace(e, file="", value_path=None)
+
+        def workload(w: DeployedWorkload) -> DeployedWorkload:
+            if w.code_repo in (repo, None):
+                return w
+            return replace(w, code_repo=None, folder=None, dockerfile=None)
+
+        return ServiceNameMap(
+            entries={key: entry(e) for key, e in self.entries.items() if e.repo == repo},
+            repos=frozenset({repo}),
+            base_paths=tuple(b for b in self.base_paths if b.repo == repo and own(b.file)),
+            routes=tuple(
+                r if r.repo in (repo, "") else replace(r, repo="")
+                for r in self.routes
+                if r.gateway == repo and own(r.file)
+            ),
+            workloads=tuple(workload(w) for w in self.workloads if w.repo == repo),
+            images=tuple(i for i in self.images if i.repo == repo),
+        )
 
     def to_dict(self, fingerprint: str = "") -> dict[str, Any]:
         return {

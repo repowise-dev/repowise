@@ -481,7 +481,6 @@ async def _detect_containers(
         session,
         repo_id,
         root_name=repo.name if repo else None,
-        local_path=repo.local_path if repo else None,
     )
 
 
