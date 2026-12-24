@@ -22,7 +22,7 @@ import re
 #: A value the code puts into the text: this package's hole, ``${x}``, ``{x}``,
 #: ``#{x}``, ``%s``, ``%[1]s``, ``$1``, ``$name``, ``:name``, ``@name``, ``?``.
 _VALUE = r"(?:repowise_hole|[$#]?\{[^{}]*\}?|%\(?\w+\)?s?|%\[\d+\]\w|[$:@]\w+|\?)"
-_WORD = r'(?:""[^"]+""|"[^"]+"|%\[\d+\]\w|`[^`]+`|\[[^\]]+\]|[^\s(),;."`\[\]]+)'
+_WORD = r'(?:""[^"]+""|\\"[^"\\]+\\"|"[^"]+"|%\[\d+\]\w|`[^`]+`|\[[^\]]+\]|[^\s(),;."`\[\]]+)'
 _TABLE = rf"(?:{_WORD}(?:\.{_WORD})*)"
 _COMMENTS_RE = re.compile(r"--[^\n]*(?:\n|$)|/\*.*?\*/", re.DOTALL)
 _VERB_RE = re.compile(r"[\s(]*(SELECT|INSERT|UPDATE|DELETE)\b\s*", re.IGNORECASE)

@@ -37,6 +37,8 @@ SELECT /* c */ id FROM users -- tail
 insert into users (a, b) values (1, 2)
 INSERT INTO accounts SELECT 1
 INSERT INTO public.""Roles""(""Id"", ""Name"") SELECT 1
+SELECT \\"Id\\" FROM \\"Profiles\\"
+INSERT INTO \\"Config\\" (\\"Key\\") VALUES (?)
 insert into %s values (?)""".splitlines()
 
 _CUT = [
