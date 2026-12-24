@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -15,14 +15,6 @@ function walk(dir: string): string[] {
 }
 
 const isClient = (source: string) => /^\s*(\/\/[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*["']use client["']/.test(source);
-
-function resolveAlias(spec: string): string | null {
-  const base = path.join(SRC, spec.slice(2));
-  for (const candidate of [`${base}.ts`, `${base}.tsx`, path.join(base, "index.ts"), path.join(base, "index.tsx")]) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
-}
 
 const OPTIONS: ts.CompilerOptions = {
   moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -75,15 +67,36 @@ function importedComponents(source: ts.SourceFile): Map<string, string> {
   return out;
 }
 
-/** Props of client components that are written as a function in a server module. */
-function inlineFunctionProps(source: ts.SourceFile, imports: Map<string, string>): string[] {
+const isFunction = (node: ts.Node | undefined) =>
+  !!node && (ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node));
+
+/** Names a module gives to its own functions. */
+function localFunctions(source: ts.SourceFile): Set<string> {
+  const names = new Set<string>();
+  const visit = (node: ts.Node) => {
+    const holder = ts.isVariableDeclaration(node) ? node.initializer : node;
+    const name = (node as ts.FunctionDeclaration | ts.VariableDeclaration).name;
+    if (isFunction(holder) && name) names.add(name.getText());
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return names;
+}
+
+/**
+ * Props of client components whose value is a function of a server module,
+ * written in place or by name. Spreads and namespace tags are not read.
+ */
+function functionProps(source: ts.SourceFile, imports: Map<string, string>): string[] {
   const found: string[] = [];
+  const local = localFunctions(source);
   const visit = (node: ts.Node) => {
     if (ts.isJsxAttribute(node) && node.initializer && ts.isJsxExpression(node.initializer)) {
       const tag = node.parent.parent.tagName.getText();
       const file = imports.get(tag);
       const value = node.initializer.expression;
-      if (file && value && ts.isArrowFunction(value) && isClient(readFileSync(file, "utf8"))) {
+      const passed = isFunction(value) || (!!value && ts.isIdentifier(value) && local.has(value.text));
+      if (file && passed && isClient(readFileSync(file, "utf8"))) {
         found.push(`${path.basename(source.fileName)}: <${tag} ${node.name.getText()}>`);
       }
     }
@@ -107,7 +120,7 @@ describe("server/client module boundary", () => {
       if (isClient(source)) continue;
       for (const m of source.matchAll(/import\s+(type\s+)?\{([^}]*)\}\s+from\s+["'](@\/[^"']+)["']/g)) {
         if (m[1]) continue;
-        const target = resolveAlias(m[3]!);
+        const target = resolveOwn(m[3]!, file);
         if (!target || !isClient(readFileSync(target, "utf8"))) continue;
         for (const raw of m[2]!.split(",")) {
           const name = raw.trim();
@@ -132,7 +145,7 @@ describe("server/client module boundary", () => {
       if (isClient(source.text)) continue;
       const imports = importedComponents(source);
       queue.push(...imports.values());
-      offenders.push(...inlineFunctionProps(source, imports));
+      offenders.push(...functionProps(source, imports));
     }
     // The walk has to reach the shared UI package, where most pages live.
     expect([...seen].some((f) => f.endsWith(path.join("symbols", "symbol-page.tsx")))).toBe(true);
