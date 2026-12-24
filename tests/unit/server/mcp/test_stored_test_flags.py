@@ -112,12 +112,13 @@ async def test_one_batch_preserves_false_support_and_missing(indexed, session, m
     execute.assert_awaited_once()
 
 
-async def test_a_file_only_an_edge_names_keeps_the_path_rule(indexed, session):
+@pytest.mark.parametrize("language", ["", "unknown"])
+async def test_a_file_only_an_edge_names_keeps_the_path_rule(indexed, session, language):
     """Its stored ``False`` is a default: ingestion never classified it."""
     for path in ("tests/helpers/data.py", "assets/data.py"):
         session.add(
             GraphNode(
-                repository_id=indexed.id, node_id=path, node_type="file", language="unknown"
+                repository_id=indexed.id, node_id=path, node_type="file", language=language
             )
         )
     await session.flush()
