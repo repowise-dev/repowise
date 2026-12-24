@@ -906,8 +906,9 @@ class Other:
 
 
 def two_of_a_name(pool, queue: Queue, other: Other):
-    pool.submit(queue.fetch, "/one")  # -> ?
-    pool.submit(other.fetch, "/two")  # -> ?
+    # Which `fetch` gets which path is not stored.
+    pool.submit(queue.fetch, "/one")
+    pool.submit(other.fetch, "/two")
 
 
 def of_a_written_verb(kind):
