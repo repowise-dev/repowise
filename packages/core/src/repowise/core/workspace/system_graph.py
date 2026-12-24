@@ -855,10 +855,10 @@ def _declared_packages(
     graph: SystemGraph,
     last: SystemGraph | None,
     repos: Collection[str],
-    services_by_repo: Mapping[str, RepoServices],
+    loaded: Mapping[str, RepoServices],
     found: Mapping[str, Mapping[tuple[str, str], BuildUnit]],
 ) -> list[PackageDeclaration]:
-    """*found* as rows; a repo of *repos* with services that is not in it keeps its *last* ones."""
+    """*found* as rows; one of *repos* that could not be read keeps its *last* ones."""
     nodes = {n.id for n in graph.nodes}
 
     def shown(service: str) -> str | None:
@@ -866,7 +866,7 @@ def _declared_packages(
 
     rows = []
     for repo, pairs in found.items():
-        services = services_by_repo[repo]
+        services = loaded[repo]
         for (source, target), unit in pairs.items():
             ids = [node_id(repo, path or None) for path in (source, target)]
             names = [services.name_of(path or None, repo) for path in (source, target)]
@@ -885,7 +885,8 @@ def _declared_packages(
                     manifest=unit.manifest,
                 )
             )
-    unread = {r for r in repos if r not in found and services_by_repo[r].paths}
+    # A repo of one service was read, and has no rows.
+    unread = {r for r in repos if r not in found and (r not in loaded or loaded[r].paths)}
     rows += [
         replace(row, source=shown(row.source_service), target=shown(row.target_service))
         for row in (last.declared_packages if last else ())
@@ -958,7 +959,7 @@ async def run_system_graph_build(
         graph,
         last,
         aliases,
-        services_by_repo,
+        loaded,
         await load_package_dependencies_by_repo(repo_paths, loaded),
     )
     out_path = save_system_graph(graph, workspace_root)

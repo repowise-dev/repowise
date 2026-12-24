@@ -117,13 +117,34 @@ def test_an_update_gives_the_rows_of_a_full_run(tmp_path: Path) -> None:
     assert updated.declared_packages == full.declared_packages
 
 
-def test_a_repo_that_cannot_be_read_keeps_its_rows(tmp_path: Path) -> None:
-    before = _workspace(tmp_path)
+@pytest.mark.parametrize("contracts", [True, False])
+def test_a_repo_that_cannot_be_read_keeps_its_rows(tmp_path: Path, contracts: bool) -> None:
+    files = {n: t for n, t in _SHOP.items() if contracts or not n.startswith("server/")}
+    _write(tmp_path / "shop", files)
+    _write(tmp_path / "site", _SITE)
+    before = _update(tmp_path, ["shop", "site"])
     (tmp_path / "shop" / ".repowise" / "wiki.db").write_bytes(b"not a database")
     asyncio.run(run_cross_repo_hooks(_CONFIG, tmp_path, ["site"]))
     after = load_system_graph(tmp_path)
     assert after is not None and before.declared_packages
     assert after.declared_packages == before.declared_packages
+
+
+def test_a_repo_that_left_or_lost_its_packages_leaves_no_rows(tmp_path: Path) -> None:
+    _workspace(tmp_path)
+    for name in _SHOP:
+        if name.endswith(("Cargo.toml", "package.json")):
+            (tmp_path / "shop" / name).unlink()
+    assert _update(tmp_path, ["shop"]).declared_packages == []
+
+    _write(tmp_path / "shop", _SHOP)
+    assert _update(tmp_path, ["shop"]).declared_packages
+    _write(tmp_path / "docs", _SITE)
+    asyncio.run(store_units(tmp_path / "docs"))
+    without = WorkspaceConfig(repos=[RepoEntry(path=n, alias=n) for n in ("docs", "site")])
+    asyncio.run(run_cross_repo_hooks(without, tmp_path, ["docs"]))
+    left = load_system_graph(tmp_path)
+    assert left is not None and left.declared_packages == []
 
 
 def test_an_older_graph_reads_as_no_rows_and_the_next_update_fills_it(
@@ -200,7 +221,9 @@ def test_an_npm_row_follows_the_rule_of_what_a_package_ships(tmp_path: Path) -> 
 
     asyncio.run(index())
     graph = _update(tmp_path, ["shop", "site"])
-    assert _pairs(graph)[-1:] == [("web", "ui")]
+    assert [
+        (d.source_folder, d.target_folder) for d in graph.declared_packages if d.repo == "site"
+    ] == [("web", "ui")]
     repos = {n: tmp_path / n for n in ("shop", "site")}
 
     async def ships() -> dict[str, dict[str, tuple[str, ...]]]:
