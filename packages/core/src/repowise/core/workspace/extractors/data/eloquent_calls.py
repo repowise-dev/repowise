@@ -7,17 +7,22 @@ a model or a query of one. The table is read from the model as Eloquent names it
 
 Ceilings: a relation (``$user->posts()->delete()``, ``with('posts')``) names no class and
 is not read, nor is a model of a package or code inside a string. A query a function only
-builds reads here. A table named by a trait's ``getTable`` is not seen.
+builds reads here. A record a call may have found or made (``firstOrNew``) is saved as an
+update, and so is a parameter. A table named by a trait's ``getTable`` is not seen.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import cache
 from typing import TYPE_CHECKING
 
+from repowise.core.ingestion.languages.php_same_namespace import php_name_qualifier
+
 from ..langs import PHP
+from .laravel_names import conventional_table, snake_studly
 from .model_calls import (
     FileReader,
     Held,
@@ -31,7 +36,6 @@ from .model_calls import (
     blanked,
     lineage,
 )
-from .names import plural_rules, pluralize
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -47,26 +51,6 @@ _PIVOT_ROOTS = frozenset(
         "Illuminate\\Database\\Eloquent\\Relations\\Pivot",
         "Illuminate\\Database\\Eloquent\\Relations\\MorphPivot",
     }
-)
-
-
-_PLURALS = plural_rules(
-    "advice|aircraft|art|audio|baggage|butter|cattle|chassis|clothes|clothing|coal|compensation|"
-    "corps|cotton|data|debris|deer|education|emoji|equipment|evidence|feedback|fish|flour|food|"
-    "furniture|gold|headquarters|homework|information|innings|jeans|knowledge|leather|love|"
-    "luggage|management|metadata|money|music|news|nexus|nutrition|offspring|oil|pants|patience|"
-    "pokemon|police|polish|proceedings|progress|rain|recommended|related|research|rice|salmon|"
-    "sand|scissors|series|sheep|silk|sms|soap|spam|species|staff|sugar|talent|traffic|travel|"
-    "trivia|trousers|weather|wheat|wood|wool|[a-z]*ware|[a-z]*media",
-    (r"((?:^|_)(?:atlas|canvas|gas|iris|lens))$", r"\1es"),
-    (r"(alumn|bacill|cact|foc|fung|nucle|radi|stimul|syllab|termin)us$", r"\1i"),
-    (r"(^|_)genus$", r"\1genera"),
-    (r"us$", "uses"),
-    (r"(buffal|her|potat|tomat|volcan|ech|domin|mott|tornad)o$", r"\1oes"),
-    (r"criterion$", "criteria"),
-    (r"(^|_)foot$", r"\1feet"),
-    (r"(^|_)tooth$", r"\1teeth"),
-    (r"((?:^|_)(?:lea|loa|thie))f$", r"\1ves"),
 )
 
 
@@ -195,7 +179,6 @@ _QUERY = frozenset(
         "onlyTrashed",
         "scopes",
         "toBase",
-        "from",
     ]
 )
 # Static methods that run a callback or change the class, with a query method's prefix.
@@ -211,10 +194,10 @@ _NOT_QUERY = frozenset(
     ]
 )
 
-# No alternative can fail once its first character matched, so nothing is read twice.
+# A comment or string that never ends runs to the end of the file, so nothing is read twice.
 _LITERAL_RE = re.compile(
     r"//[^\n]*|\#(?!\[)[^\n]*|/\*.*?(?:\*/|\Z)"
-    r"|\"(?:[^\"\\]|\\.)*+(?:\"|\Z)|'(?:[^'\\]|\\.)*+(?:'|\Z)"
+    r"|\"(?:[^\"\\]|\\.?)*+(?:\"|\Z)|'(?:[^'\\]|\\.?)*+(?:'|\Z)"
     r"|<<<[ \t]*([\"']?)(\w+)\1\n.*?(?:^[ \t]*\2\b|\Z)",
     re.DOTALL | re.MULTILINE,
 )
@@ -244,15 +227,14 @@ GRAMMAR = ModelGrammar(
         ]
     ),
     builds=frozenset({"make"}),
+    stores=frozenset({"save", "saveOrFail", "saveQuietly"}),
+    leaves=frozenset({"from", "fromSub", "fromRaw", "setTable", "setModel"}),
     literals=_LITERAL_RE,
     comments=("//", "#", "/*"),
 )
 
-_NAMESPACE_RE = re.compile(r"^[ \t]*namespace\s+([\w\\]+)\s*[;{]", re.MULTILINE)
-_USE_RE = re.compile(r"^use\s+(?!function\b|const\b)([\w\\]+)(?:\s+as\s+(\w+))?\s*;", re.MULTILINE)
-_USE_GROUP_RE = re.compile(r"^use\s+([\w\\]+)\\\{([^}]{0,4000})\}", re.MULTILINE)
 _CLASS_RE = re.compile(
-    r"^[ \t]*(?P<mods>(?:(?:final|abstract|readonly)\s+)*)(?P<kind>class|trait|interface|enum)\s+"
+    r"^[ \t]*(?P<mods>(?:(?:final|abstract|readonly)\s+){0,3})(?P<kind>class|trait|interface|enum)\s+"
     r"(?P<name>\w+)(?:\s*:\s*\w+)?(?:\s+extends\s+(?P<parent>[\w\\]+))?",
     re.MULTILINE,
 )
@@ -290,7 +272,7 @@ _EVENT_RE = re.compile(
     r"|as\s+(?P<each>(?=[$\[&])[^){;]{1,200})\)"
     r"|(?:\[|list\s*\()(?P<several>[\[\]()\s\w$,=>&]{0,300}?)[\])]\s*=(?![=>])"
     r"|(?:class|trait|interface|enum)\s+(?P<cls>\w+)(?=(?:\s*:\s*\w+)?(?:\s+extends\s+[\w\\]+)?"
-    r"(?:\s+implements\s+[\w\\,\s]+)?\s*\{)))"
+    r"(?:\s+implements\s[\w\\,\s]{1,1000})?\s*\{)))"
 )
 _PROPERTY_RE = re.compile(r"\b(?:public|protected|private|readonly)\s+\??$")
 _NAME_RE = re.compile(r"\$(\w+)")
@@ -299,33 +281,7 @@ _BODY_RE = re.compile(r"\s*(?:use\s*\((?P<use>[^)]*)\)\s*)?(?::[\w\\|&?\s]+)?(?=
 _VALUE_END_RE = re.compile(r"[,;()\[\]{}]")
 
 
-class _Names:
-    """What a class name written in one file means."""
-
-    def __init__(self, text: str) -> None:
-        found = _NAMESPACE_RE.search(text)
-        self._space = found.group(1) + "\\" if found else ""
-        self._used: dict[str, str] = {}
-        for full, alias in _USE_RE.findall(text):
-            self._used[alias or full.rsplit("\\", 1)[-1]] = full.lstrip("\\")
-        for prefix, names in _USE_GROUP_RE.findall(text):
-            for item in names.split(","):
-                full, _, alias = (part.strip() for part in item.partition(" as "))
-                if full:
-                    self._used[alias or full.rsplit("\\", 1)[-1]] = (
-                        f"{prefix.lstrip(chr(92))}\\{full}"
-                    )
-
-    def full(self, name: str) -> str:
-        if name.startswith("\\"):
-            return name[1:]
-        first, sep, rest = name.partition("\\")
-        if first in self._used:
-            return self._used[first] + sep + rest
-        return self._space + name
-
-
-def _classes(text: str, code: str, names: _Names) -> dict[str, ModelClass]:
+def _classes(text: str, code: str, full: Callable[[str], str]) -> dict[str, ModelClass]:
     """The classes of *code*. *text* has its strings, at the same offsets."""
     out: dict[str, ModelClass] = {}
     heads = list(_CLASS_RE.finditer(code))
@@ -337,8 +293,8 @@ def _classes(text: str, code: str, names: _Names) -> dict[str, ModelClass]:
         parent = head.group("parent")
         table = TABLE_ATTRIBUTE_RE.search(text, heads[i - 1].end() if i else 0, head.start())
         table = table or _TABLE_RE.search(text, head.end(), end)
-        out[names.full(head.group("name"))] = ModelClass(
-            parents=(names.full(parent),) if parent else (),
+        out[full(head.group("name"))] = ModelClass(
+            parents=(full(parent),) if parent else (),
             table=table.group(1) if table else None,
             unread_table=(table is not None and table.group(1) is None)
             or _SETS_TABLE_RE.search(body) is not None,
@@ -378,20 +334,16 @@ def table_of(name: str, classes: Mapping[str, ModelClass]) -> str | None:
     return conventional_table(cls_name) if root in _MODEL_ROOTS else _pivot_table(cls_name)
 
 
-def conventional_table(cls: str) -> str:
-    """Laravel's table of a class that names none."""
-    return pluralize(_snake(cls), _PLURALS)
-
-
 def _pivot_table(cls: str) -> str | None:
     """The table of a pivot class: singular, so a plural name is not read."""
-    snake = _snake(cls)
+    snake = snake_studly(cls)
     return snake if not snake.endswith("s") or snake.endswith("ss") else None
 
 
-def _snake(cls: str) -> str:
-    """Every capital starts a word."""
-    return re.sub(r"(.)(?=[A-Z])", r"\1_", cls).lower()
+def _qualifier(ctx: ScanContext, code: str) -> Callable[[str], str]:
+    """The full name of a class as this file writes it; the header is parsed on first use."""
+    qualify = cache(lambda: php_name_qualifier(ctx.rel_path, code))
+    return lambda name: qualify()(name)
 
 
 @dataclass
@@ -401,7 +353,8 @@ class _Reader(FileReader):
     event_re = _EVENT_RE
     statement_end = ";"
 
-    names: _Names
+    #: The full name of a class the file writes.
+    full: Callable[[str], str]
     cls: tuple[str, ...] = ()
     props: dict[str, Variable] = field(default_factory=dict)
     #: The functions around the position: where each ends, and the variables outside it.
@@ -411,7 +364,7 @@ class _Reader(FileReader):
         while self._functions and self._functions[-1][0] < m.start():
             self.uses.variables = self._functions.pop()[1]
         if m.group("cls"):
-            self.cls = (self.names.full(m.group("cls")),)
+            self.cls = (self.full(m.group("cls")),)
             self.uses.variables.clear()
             self.props.clear()
         elif m.group("function"):
@@ -457,7 +410,7 @@ class _Reader(FileReader):
         return len(code)
 
     def _typed(self, m: re.Match[str]) -> None:
-        value = Variable((self.names.full(m.group("ref")),), Held.MODEL)
+        value = Variable((self.full(m.group("ref")),), Held.MODEL)
         self.uses.variables[m.group("typed")] = value
         if _PROPERTY_RE.search(self.uses.code, max(0, m.start() - 24), m.start()):
             self.props[m.group("typed")] = value
@@ -467,7 +420,7 @@ class _Reader(FileReader):
         if cls := m.group("ref") or m.group("own"):
             value, end = self.uses.on_class(self._model(cls), at, m.end())
         elif new := m.group("new"):
-            value = Variable(self._model(new), Held.MODEL)
+            value = Variable(self._model(new), Held.NEW)
             value, end = self.uses.on_value(value, at, self._after_new(at, m.end()))
         else:
             held = self._held(m)
@@ -485,7 +438,7 @@ class _Reader(FileReader):
         return self.uses.variables.get(m.group("var"))
 
     def _model(self, ref: str) -> tuple[str, ...]:
-        return self.cls if ref in ("self", "static") else (self.names.full(ref),)
+        return self.cls if ref in ("self", "static") else (self.full(ref),)
 
     def _after_new(self, at: int, pos: int) -> int:
         """The position a chain on ``new X(...)`` starts at, past a ``(new X)``."""
@@ -500,9 +453,9 @@ class _Reader(FileReader):
 
 def _read(ctx: ScanContext) -> tuple[dict[str, ModelClass], list[ModelUse]]:
     code = blanked(ctx.content, GRAMMAR)
-    names = _Names(code)
+    full = _qualifier(ctx, code)
     text = blanked(ctx.content, GRAMMAR, strings=False)
-    return _classes(text, code, names), _Reader(Uses(code, GRAMMAR), names).read()
+    return _classes(text, code, full), _Reader(Uses(code, GRAMMAR), full).read()
 
 
 class EloquentCallsDialect:

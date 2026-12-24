@@ -32,6 +32,7 @@ class Held(Enum):
 
     QUERY = "query"  # not sent yet
     MODEL = "model"  # one record
+    NEW = "new"  # one record that is not stored yet
     MANY = "many"  # loaded records
     OTHER = "other"  # a count, a boolean, a value of another class
 
@@ -88,6 +89,10 @@ class ModelGrammar:
     record_same: frozenset[str]
     #: Class methods that build a record without storing it.
     builds: frozenset[str]
+    #: Methods that store a record: an insert when it is a new one.
+    stores: frozenset[str]
+    #: Methods after which a query or a record is on a table that is not the model's.
+    leaves: frozenset[str]
     #: The comments and the strings of the language. A match that starts with one of
     #: ``comments`` is a comment.
     literals: re.Pattern[str]
@@ -133,6 +138,8 @@ class Chain:
     #: The first method, on the class itself, and whether the library has it.
     first: str | None = None
     known: bool = True
+    #: It went on to another table.
+    left: bool = False
 
 
 def read_chain(
@@ -143,6 +150,8 @@ def read_chain(
     first, known = None, True
     while held is not Held.OTHER and (link := grammar.link.match(text, pos)):
         name = link.group("name")
+        if name in grammar.leaves and text.startswith("(", link.end()):
+            return Chain(tuple(verbs), Held.OTHER, link.end(), first, known, left=True)
         if held is None:
             first, known, held = name, _known(name, grammar), Held.QUERY
         if known or name != first:
@@ -171,14 +180,14 @@ def _known(name: str, grammar: ModelGrammar) -> bool:
 
 def _step(name: str, held: Held, grammar: ModelGrammar) -> tuple[str | None, Held]:
     """``(verb sent, what is held then)`` of the method *name* on a value that holds *held*."""
-    if held is Held.MODEL:
-        return _record_step(name, grammar)
+    if held in (Held.MODEL, Held.NEW):
+        return _record_step(name, held, grammar)
     if held is Held.MANY:
         if name == "each":
             return None, Held.MODEL
         return None, Held.MODEL if grammar.reads.get(name) is Held.MODEL else Held.OTHER
     if name in grammar.builds:
-        return None, Held.MODEL
+        return None, Held.NEW
     if name in grammar.writes:
         return grammar.writes[name]
     if name in grammar.reads:
@@ -186,13 +195,15 @@ def _step(name: str, held: Held, grammar: ModelGrammar) -> tuple[str | None, Hel
     return None, Held.QUERY
 
 
-def _record_step(name: str, grammar: ModelGrammar) -> tuple[str | None, Held]:
+def _record_step(name: str, held: Held, grammar: ModelGrammar) -> tuple[str | None, Held]:
+    if held is Held.NEW and name in grammar.stores:
+        return "insert", Held.OTHER
     if name in grammar.record_writes:
         return grammar.record_writes[name], Held.OTHER
     if name in grammar.record_reads:
         return "select", Held.MODEL
     if name in grammar.record_same:
-        return None, Held.MODEL
+        return None, held
     return None, Held.QUERY if grammar.record_query.match(name) else Held.OTHER
 
 
@@ -237,9 +248,11 @@ class Uses:
     def on_value(self, held: Variable, at: int, pos: int) -> tuple[Variable, int]:
         """Read the chain at *pos* on what *held* holds."""
         chain = read_chain(self.code, pos, held.held, self.grammar, self.closes)
-        if held.pending is not None and chain.verbs:
+        if held.pending is not None and (chain.verbs or chain.left):
             # The query is sent here, so where it was built sends nothing.
             self._found[held.pending] = None
+        if chain.left:
+            held.held = Held.OTHER
         value = Variable(held.models, chain.held, held.first, held.known, held.pending)
         self._record(value, chain, at)
         return value, chain.end

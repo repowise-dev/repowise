@@ -27,7 +27,9 @@ from .dialect import (
     dedup_emit,
     found_names,
 )
-from .eloquent_calls import TABLE_ATTRIBUTE_RE, conventional_table
+from .eloquent_calls import GRAMMAR, TABLE_ATTRIBUTE_RE
+from .laravel_names import conventional_table
+from .model_calls import blanked
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -58,7 +60,7 @@ class EloquentDialect:
     _ELOQUENT_IMPORT = ("Illuminate\\Database\\Eloquent", "Illuminate\\Foundation\\Auth")
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
-        text = ctx.uncommented
+        text = blanked(ctx.content, GRAMMAR, strings=False)
         found = found_names(self._TABLE_RE, text, ContractOrigin.EXPLICIT_TABLE)
         if not found and any(i in text for i in self._ELOQUENT_IMPORT):
             found = found_names(

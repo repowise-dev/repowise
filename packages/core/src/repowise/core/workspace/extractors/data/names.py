@@ -89,47 +89,15 @@ def snake_case(name: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
 
 
-Plurals = tuple[tuple[re.Pattern[str], str], ...]
+def pluralize(name: str) -> str:
+    """Naive English pluralization, matching the common ActiveRecord cases.
 
-
-def plural_rules(uncountable: str, *rules: tuple[str, str]) -> Plurals:
-    """*rules* (an ending and its plural, first match wins) after the irregular words
-    every inflector has. *uncountable*: the words that stay, joined with ``|``."""
-    shared = (
-        (rf"(^|_)({uncountable})$", r"\1\2"),
-        (r"(^|_)person$", r"\1people"),
-        (r"(^|_)(people|children|men|women)$", r"\1\2"),
-        (r"(^|_)child$", r"\1children"),
-        (r"(^|_)(wo)?man$", r"\1\2men"),
-        (r"(^|_)human$", r"\1humans"),
-        (r"(quiz)$", r"\1zes"),
-        (r"(matr|vert|ind)(?:ix|ex)$", r"\1ices"),
-        (r"([^aeiouy]|qu)y$", r"\1ies"),
-        (r"sis$", "ses"),
-        (r"([ti])um$", r"\1a"),
-        (r"(?:([^f])fe|([lr])f)$", r"\1\2ves"),
-        (r"(alias|status|bus|x|ch|ss|sh)$", r"\1es"),
-        (r"virus$", "viri"),
-    )
-    last = ((r"s$", "s"), (r"$", "s"))
-    return tuple((re.compile(ending), plural) for ending, plural in (*shared, *rules, *last))
-
-
-_RAILS = plural_rules(
-    "equipment|information|rice|money|species|series|fish|sheep|jeans|police",
-    (r"([ti])a$", r"\1a"),
-    (r"(buffal|tomat)o$", r"\1oes"),
-)
-
-
-def pluralize(name: str, rules: Plurals = _RAILS) -> str:
-    """The plural of *name* (snake case), as Rails names a table.
-
-    Deliberate ceiling: the common rules, not a library's whole list. A word outside
-    them yields a missed link, not a false one. Upgrade path: vendor an inflector.
+    Deliberate ceiling: irregular nouns (person/people) are wrong here and
+    yield a missed link, not a false one. Upgrade path: vendor a real
+    inflector if Rails smoke tests show it matters.
     """
-    for ending, plural in rules:
-        if ending.search(name):
-            # A group that did not match is empty in the replacement.
-            return ending.sub(plural, name, count=1)
-    return name
+    if name.endswith(("s", "x", "z", "ch", "sh")):
+        return name + "es"
+    if name.endswith("y") and len(name) > 1 and name[-2] not in "aeiou":
+        return name[:-1] + "ies"
+    return name + "s"

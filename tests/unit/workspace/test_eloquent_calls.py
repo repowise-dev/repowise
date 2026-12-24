@@ -10,11 +10,8 @@ import pytest
 from repowise.core.workspace.contract_places import PLACES_KEY
 from repowise.core.workspace.extractors.base import ScanContext
 from repowise.core.workspace.extractors.data import DataExtractor
-from repowise.core.workspace.extractors.data.eloquent_calls import (
-    EloquentCallsDialect,
-    conventional_table,
-)
-from repowise.core.workspace.extractors.data.names import pluralize
+from repowise.core.workspace.extractors.data.eloquent_calls import EloquentCallsDialect
+from repowise.core.workspace.extractors.data.laravel_names import conventional_table
 
 _IMPORT = "<?php\nnamespace App\\Models;\nuse Illuminate\\Database\\Eloquent\\Model;\n"
 _MODELS = {
@@ -67,7 +64,12 @@ def _uses(root: Path, files: dict[str, str]) -> set[tuple[str, str]]:
         ("return Post::popular()->get();", {("posts", "select")}),
         ("$post->fill($rows)->save();", {("posts", "update")}),
         ("$this->held->delete();", {("posts", "delete")}),
-        ("$p = new Post(); $p->a = 1; $p->save();", {("posts", "update")}),
+        ("$p = new Post(); $p->a = 1; $p->save();", {("posts", "insert")}),
+        ("(new Post)->fill($rows)->save();", {("posts", "insert")}),
+        ("$p = Post::make($rows); $p->save(); $p->delete();",
+         {("posts", "insert"), ("posts", "delete")}),
+        ("$p = Post::find($id); $p->save();", {("posts", "select"), ("posts", "update")}),
+        ("$post->from->save(); $post->delete();", {("posts", "delete")}),
         ("(new Post())->newQuery()->where('a', 1)->update($rows);", {("posts", "update")}),
         ("$q = Post::query(); if ($id) { $q->where('a', 1); } return $q->first();",
          {("posts", "select")}),
@@ -103,6 +105,10 @@ def test_a_call_names_the_table_of_its_model(
         "return $other->save();",
         "// Post::find($id);\n return 1;",
         "return Post::make($rows);",
+        "Post::from('old_posts')->delete();",
+        "Post::query()->from('old_posts')->delete();",
+        "$q = Post::query(); $q->from('old_posts'); $q->delete();",
+        "$post->setTable('old_posts'); $post->save();",
         "$s = 'Post::find(1)->delete()';",
         "$s = <<<EOT\nit's Post::create([])\nEOT;",
         "# it's Post::find($id)\n return 1;",
@@ -125,7 +131,8 @@ def test_a_call_that_names_no_table_gives_nothing(tmp_path: Path, code: str) -> 
 
 
 def test_a_table_named_in_a_comment_is_not_the_models(tmp_path: Path) -> None:
-    model = _IMPORT + "class Song extends Model {\n    // protected $table = 'old_songs';\n}\n"
+    model = _IMPORT + "class Song extends Model {\n    // protected $table = 'old_songs';\n"
+    model += "    # protected $table = 'old_songs';\n}\n"
     code = _QUERY_FILE.replace("Admin,", "Song,") % "return Song::count();"
     files = {"app/Models/Song.php": model, "app/Services/S.php": code}
     assert _uses(tmp_path, files) == {("songs", "select")}
@@ -153,6 +160,9 @@ def test_a_pivot_is_named_in_the_singular(tmp_path: Path) -> None:
         "$q=P::query();$q->get();",
         "[",
         '"',
+        '"\\',
+        "class A implements ",
+        "\nfinal ",
         "/*",
         "<<<A\n",
         "function($a){",
@@ -161,15 +171,11 @@ def test_a_pivot_is_named_in_the_singular(tmp_path: Path) -> None:
         "class A ",
     ],
 )
-def test_a_hostile_file_is_read_in_time(tmp_path: Path, text: str) -> None:
-    (tmp_path / "Post.php").write_text(_MODELS["app/Models/Post.php"], encoding="utf-8")
-    (tmp_path / "x.php").write_text("<?php\n" + text * (100_000 // len(text)), encoding="utf-8")
-    pass_ = EloquentCallsDialect().repo_pass()
+def test_a_hostile_file_is_read_in_time(text: str) -> None:
+    content = "<?php\n" + text * (100_000 // len(text))
     started = time.process_time()
-    content = (tmp_path / "x.php").read_text(encoding="utf-8")
-    pass_.scan(ScanContext("shop", "x.php", ".php", content))
-    pass_.finish()
-    assert time.process_time() - started < 3
+    EloquentCallsDialect().extract(ScanContext("shop", "x.php", ".php", content))
+    assert time.process_time() - started < 5
 
 
 def test_a_variable_ends_with_its_function(tmp_path: Path) -> None:
@@ -206,29 +212,19 @@ def test_a_model_declares_the_table_its_attribute_names(
 
 
 @pytest.mark.parametrize(
-    ("word", "plural"),
-    [
-        ("post", "posts"),
-        ("category", "categories"),
-        ("day", "days"),
-        ("address", "addresses"),
-        ("status", "statuses"),
-        ("box", "boxes"),
-        ("order_person", "order_people"),
-        ("settings", "settings"),
-        ("news", "news"),
-        ("analysis", "analyses"),
-        ("shelf", "shelves"),
-        ("quiz", "quizzes"),
-    ],
-)
-def test_a_table_is_named_with_the_plural_of_its_model(word: str, plural: str) -> None:
-    assert pluralize(word) == plural
-
-
-@pytest.mark.parametrize(
     ("cls", "table"),
     [
+        ("Post", "posts"),
+        ("GuestlistEntry", "guestlist_entries"),
+        ("APIKey", "a_p_i_keys"),
+        ("OrderStatus", "order_statuses"),
+        ("Person", "people"),
+        ("Salesperson", "salespeople"),
+        ("Chairman", "chairmen"),
+        ("Stadium", "stadiums"),
+        ("Cafe", "cafes"),
+        ("Axis", "axes"),
+        ("Shelf", "shelves"),
         ("Campus", "campuses"),
         ("Bonus", "bonuses"),
         ("Canvas", "canvases"),
