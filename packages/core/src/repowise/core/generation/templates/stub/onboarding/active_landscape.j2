@@ -27,7 +27,7 @@ Each row counts the files directly in that directory, not those in its subdirect
 | `{{ f.path }}` | {{ f.commit_count_90d }} | {{ "yes" if f.is_hotspot else "no" }} |
 {% endfor %}
 
-A hotspot is a file in the quarter of all code files, tests included, that changes most, with recent commits weighing more. It also has at least {{ ctx.hotspot_min_commits }} commits in the 90 days, and either {{ ctx.hotspot_high_commits }} of them or enough lines changed. It says where the changes are, not how complex the code is: read the file's history before editing it.
+A hotspot is a file in the quarter of all code files, tests included, that changes most, with recent commits weighing more. It also has at least {{ ctx.hotspot_min_commits }} commits in the 90 days, and either {{ ctx.hotspot_high_commits }} of them or enough recently changed lines. It says where the changes are, not how complex the code is: read the file's history before editing it.
 {% endif %}
 
 {% if ctx.dead_code_in_hot_files %}
