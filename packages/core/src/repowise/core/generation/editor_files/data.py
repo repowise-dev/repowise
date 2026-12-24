@@ -243,7 +243,7 @@ class EditorFileData:
 
 @dataclass(frozen=True)
 class WorkspaceRepoSummary:
-    """Per-repo summary row within a workspace CLAUDE.md. A count is None without an index."""
+    """Per-repo summary row within a workspace CLAUDE.md. A count is None when no index gave it."""
 
     alias: str
     is_primary: bool

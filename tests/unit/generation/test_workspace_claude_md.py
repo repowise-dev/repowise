@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from pathlib import Path
 
@@ -503,3 +504,16 @@ def test_a_moved_workspace_keeps_its_numbers(workspace: Path) -> None:
 
     assert "| `api` | 1 | 0 | 2 | default |" in content
     assert "- `serve (api/main.py)`" in content
+
+
+def test_an_index_that_cannot_be_read_shows_no_number_and_says_so(
+    workspace: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (workspace / "api" / ".repowise" / "wiki.db").write_bytes(b"not a database" * 100)
+    caplog.set_level(logging.WARNING, logger="repowise.cli.commands.status_cmd")
+
+    content = _generate_workspace(workspace, None, to_stdout=True)
+
+    assert "| `api` | - | - | - | default |" in content
+    assert "| `web` | 1 | 0 | 0 |  |" in content
+    assert [r.getMessage() for r in caplog.records if str(workspace / "api") in r.getMessage()]

@@ -220,7 +220,7 @@ def _generate_workspace(
     to_stdout: bool,
 ) -> str | None:
     """Build and write (or render) a workspace-level CLAUDE.md."""
-    from repowise.cli.commands.status_cmd import _query_repo_counts, _query_repo_highlights
+    from repowise.cli.commands.status_cmd import _query_repo_summary
     from repowise.core.generation.editor_files import (
         WorkspaceClaudeMdGenerator,
         WorkspaceEditorFileData,
@@ -280,11 +280,9 @@ def _generate_workspace(
     repo_summaries: list[WorkspaceRepoSummary] = []
     for entry in ws_config.repos:
         abs_path = (ws_root / entry.path).resolve()
-        highlights = _query_repo_highlights(abs_path, _MAX_ENTRY_POINTS)
-        file_count, symbol_count = _query_repo_counts(abs_path)
-        hotspot_count, entry_points = highlights or (None, [])
-        if highlights is None:
-            file_count, symbol_count = file_count or None, symbol_count or None
+        file_count, symbol_count, hotspot_count, entry_points = _query_repo_summary(
+            abs_path, _MAX_ENTRY_POINTS
+        ) or (None, None, None, [])
 
         repo_summaries.append(
             WorkspaceRepoSummary(
