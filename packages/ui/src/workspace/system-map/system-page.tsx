@@ -235,8 +235,12 @@ function Parts({ view, system, ...rest }: { view: SystemView; system: SystemGrou
 /** What was not found, in words, with how far the evidence reaches. */
 function Gaps({ view, evidence, copy }: { view: SystemView; evidence: GraphEvidence | null | undefined; copy: SystemPageCopy }) {
   const { packagesOnly, notFound } = useMemo(() => unlinkedParts(view), [view]);
-  // The parts nothing links to are named above; the notice keeps the other reasons.
-  const reasons = evidence?.reasons.filter((r) => r.code !== "isolated_services" || !notFound.length) ?? [];
+  // The parts nothing links to, or only packages do, are named above; the notice keeps the other reasons.
+  const named: Record<string, boolean> = {
+    isolated_services: notFound.length > 0,
+    services_without_runtime_edge: packagesOnly.length > 0,
+  };
+  const reasons = evidence?.reasons.filter((r) => !named[r.code]) ?? [];
   const said = (r: GraphEvidence["reasons"][number]) =>
     r.code === "repos_without_contracts" && r.subjects.length ? copy.nothingRead(nameList(r.subjects, view, copy)) : r.message;
   const names = (parts: SystemPart[]) => nameList(parts.map((p) => p.id), view, copy);

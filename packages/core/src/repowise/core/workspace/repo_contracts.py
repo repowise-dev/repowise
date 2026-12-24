@@ -81,6 +81,18 @@ class RepoContractsResult:
     service_links: int = 0
 
 
+def drop_repo_contracts(repo_path: Path) -> None:
+    """Remove what :func:`run_repo_contract_extraction` stored, for a repo that keeps none now."""
+    from .extractors.http.file_reads import CALL_READS_FILENAME, ROUTE_READS_FILENAME
+    from .network_probe import PROBE_HITS_FILENAME
+    from .run_view import RUN_VIEW_FILENAME
+
+    stored = repo_contracts_path(repo_path)
+    for name in (RUN_VIEW_FILENAME, ROUTE_READS_FILENAME, CALL_READS_FILENAME, PROBE_HITS_FILENAME):
+        stored.with_name(name).unlink(missing_ok=True)
+    stored.unlink(missing_ok=True)
+
+
 async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
     """Extract and match *repo_path*'s contracts into ``.repowise/contracts.json``.
 
@@ -91,6 +103,7 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
     from .contracts import _extraction_config_fingerprint
     from .extractors.masstransit import MessageTypeIndex
     from .repo_index import load_services_by_repo, services_or_last
+    from .run_view import write_run_view
     from .update import get_head_commit
 
     repo_path = repo_path.resolve()
@@ -126,6 +139,8 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
         and _stamp_holds(stamped, prior, head, dirty_fp, config_fp, repo_path)
     ):
         assert head is not None
+        # The rows stand, and what the build files say of the code they ship may not.
+        await write_run_view(prior, {alias: services}, {alias: repo_path}, out_path.parent)
         if stamped["head"] == head:
             return RepoContractsResult(
                 False,
@@ -162,6 +177,7 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     write_contract_store(store, out_path)
+    await write_run_view(store, {alias: services}, {alias: repo_path}, out_path.parent)
     comparable = (
         prior is not None
         and prior.version == CONTRACTS_VERSION

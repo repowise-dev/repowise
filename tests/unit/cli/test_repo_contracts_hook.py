@@ -52,6 +52,18 @@ def test_off_it_writes_and_prints_nothing(
     assert capsys.readouterr() == ("", "")
 
 
+def test_turning_it_off_removes_what_was_stored(repo: Path) -> None:
+    before = _snapshot(repo)
+    _index_outcome.refresh_repo_contracts(repo)
+    assert {"contracts.json", "run_view.json"} <= {p.name for p in (repo / ".repowise").iterdir()}
+
+    _set(repo, "false")
+    _index_outcome.refresh_repo_contracts(repo)
+    (repo / ".repowise" / "config.yaml").unlink()
+
+    assert _snapshot(repo) == before
+
+
 def test_a_broken_config_reads_as_off(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (repo / ".repowise" / "config.yaml").write_text("contracts: [unclosed\n")
     before = _snapshot(repo)

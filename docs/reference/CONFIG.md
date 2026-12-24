@@ -1009,17 +1009,20 @@ the web UI read the repo's HTTP routes and client calls, gRPC services, sockets
 and message topics into `.repowise/contracts.json` and link each caller to the
 route it reaches. The commands print the contracts found, links inside the repo
 (`contract_links`) and links to other repos known only by host
-(`service_links`); a repo with none prints nothing. `get_context` on a route or client file then shows its callers
-or the routes it calls, and `get_change_risk` names callers a change leaves
-without their route. An index made before this was the default gets its
-contracts on the next `update`, new commit or not.
+(`service_links`); a repo with none prints nothing. `get_context` on a route or
+client file then shows its callers or the routes it calls, and
+`get_change_risk` names callers a change leaves without their route.
+`.repowise/run_view.json` beside it says
+[what runs](../scale/WORKSPACES.md#what-runs) in the repo. An index made before
+this was the default gets both on the next `update`, new commit or not.
 
 A workspace member is left out: the workspace keeps its contracts, links inside
 one member included, in `.repowise-workspace/contracts.json`. A member that sets
-`in_repo: true` itself also gets its own file, refreshed when it is updated
+`in_repo: true` itself also gets its own files, refreshed when it is updated
 alone (`repowise update --no-workspace`).
 
-To turn it off (what an earlier run stored is then no longer shown):
+To turn it off (the next `update` removes what an earlier run stored, and
+nothing shows it before that):
 
 ```yaml
 contracts:
