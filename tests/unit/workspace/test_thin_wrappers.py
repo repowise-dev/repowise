@@ -412,6 +412,10 @@ _SPREADS = "const request = (url, options) => fetch(url, %s);\n"
         ("{ method: options.method }", ", { method: raw.method }", []),
         ("{ ...(options?.kind === 'json' ? { headers } : undefined) }", ", raw", ["GET"]),
         ("{ ...defaults, headers }", "", ["GET"]),
+        ("{ ...options }", ", x ? { next: 1 } : { cache: 'no-store' }", ["GET"]),
+        ("{ ...options }", ", x ? { next: 1 } : undefined", ["GET"]),
+        ("{ ...options }", ", x ? { method: 'POST' } : { next: 1 }", []),
+        ("{ ...options }", ", x ? { method: 'PUT', a } : { method: 'PUT' }", ["PUT"]),
         ("{ // the caller's\n ...options }", ", { method: 'POST' } as RequestInit", ["POST"]),
     ],
 )
@@ -483,6 +487,10 @@ def test_a_method_the_wrapper_picks_from_the_callers_options_or_its_own(
         ("return fetch(url, { ...sent(options) });", ", { method: 'PUT' }", ["PUT"]),
         ("options.method = options.method || 'GET';\n  return fetch(url, options);", "", ["GET"]),
         ("return fetch(url, { method: verbOf(url), ...sent(options) });", "", []),
+        ("return fetch(url, build({ ...options, 'method': 'POST' }));", "", []),
+        ("options['method'] = 'POST';\n  return fetch(url, sent(options));", "", []),
+        ("// the caller's method: any\n  return fetch(url, sent(options));", "", ["GET"]),
+        ("if (options.method !== 'GET') sign();\n  return fetch(url, sent(options));", "", ["GET"]),
     ],
 )
 def test_options_the_wrapper_hands_to_other_code(
@@ -532,6 +540,17 @@ def test_a_wrapper_that_hands_its_options_on_keeps_its_imported_base(tmp_path: P
     )
     found = HttpExtractor().extract(tmp_path, "web")
     assert [c.contract_id for c in found] == ["http::GET::/api/v1/orders"]
+
+
+def test_a_fetch_with_an_apostrophe_in_a_comment_of_its_options(tmp_path: Path) -> None:
+    text = (
+        "async function request(path, method = 'GET') {\n  return fetch(`/api${path}`, {\n"
+        "    method,\n    // The browser names a form's own type.\n    headers: {},\n  });\n}\n"
+        "request('/orders', 'POST');\n"
+    )
+    (tmp_path / "a.ts").write_text(text, encoding="utf-8")
+    found = HttpExtractor().extract(tmp_path, "web")
+    assert [c.contract_id for c in found] == ["http::POST::/api/orders"]
 
 
 def test_a_member_named_like_a_statement_ends_no_expression(tmp_path: Path) -> None:

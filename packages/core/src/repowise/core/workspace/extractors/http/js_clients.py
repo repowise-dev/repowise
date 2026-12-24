@@ -766,7 +766,7 @@ class JsClientsDialect:
         # A client named like `apifetch` is read with its base above, not as `fetch`.
         fetches = [
             m
-            for m in fetch_calls(content)
+            for m in fetch_calls(ctx.uncommented)
             if m.offset not in thin.answered
             and _callee(content, m.offset, m.offset + 5) not in clients
         ]

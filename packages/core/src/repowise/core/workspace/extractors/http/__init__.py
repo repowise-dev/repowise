@@ -14,6 +14,7 @@ the one gate and comment check every contract type shares.
 
 from __future__ import annotations
 
+import logging
 import os
 from functools import cache, partial
 from pathlib import Path
@@ -75,6 +76,8 @@ if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
     from ..base import SourceFile
+
+_log = logging.getLogger(__name__)
 
 # Route-declaration recognisers (one framework each).
 PROVIDER_DIALECTS: tuple[ContractDialect, ...] = (
@@ -307,7 +310,13 @@ class HttpExtractor:
         from_parse: list[Contract] = []
         unresolved = 0
         if symbols:
-            from_parse, unresolved = extract_consumers(ctx, symbols)
+            try:
+                from_parse, unresolved = extract_consumers(ctx, symbols)
+            except Exception:
+                _log.warning(
+                    "Reading the calls of %s from the index failed", ctx.rel_path, exc_info=True
+                )
+                ctx.note_failure()
         index_ids = {c.contract_id for c in from_parse}
         called: list[Contract] = []
         for dialect in self.consumer_dialects:

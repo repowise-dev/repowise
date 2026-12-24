@@ -459,6 +459,13 @@ class TestWrappersReadWithTheirBase:
         )
         assert rows == [(6, "http::GET::/api/v1/orders"), (7, "http::DELETE::/api/v1/orders")]
 
+    async def test_a_file_the_index_pass_fails_on_keeps_its_text_rows(self, tmp_path, monkeypatch):
+        from repowise.core.workspace.extractors.http import index_clients
+
+        monkeypatch.setattr(index_clients, "extract_consumers", lambda *_: 1 / 0)
+        rows, _ = await self._calls(tmp_path, "export const all = () => fetch(`${API}/orders`);\n")
+        assert rows == [(2, "http::GET::/api/v1/orders")]
+
     async def test_a_call_whose_method_is_built_elsewhere_is_counted(self, tmp_path):
         rows, unresolved = await self._calls(
             tmp_path,

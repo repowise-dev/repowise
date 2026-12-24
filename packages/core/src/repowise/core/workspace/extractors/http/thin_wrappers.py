@@ -230,8 +230,8 @@ def _close(code: str, opening: int) -> int:
 
 # What may end an expression: punctuation, or a line that starts a statement.
 _EXPRESSION_MARK_RE = re.compile(
-    r"[()\[\]{},;]|\n[ \t]*(?:const|let|var|function|async\s+function|class|return|if|for|while|switch|try"
-    r"|throw)\b(?!\s*:)|\n[ \t]*(?:export|import)\b(?!\s*[:(])"
+    r"[()\[\]{},;]|\n[ \t]*(?:(?:function|async\s+function|return|if|for|while|switch|throw)\b(?!\s*:)"
+    r"|(?:const|let|var|class|try|export|import)\b(?!\s*[:(]))"
 )
 
 
@@ -380,7 +380,11 @@ def _method(
     if options in scope:
         return f"${{{options}.{key}?}}"  # a config object the caller passes
     if not options.startswith("{"):
-        return None
+        # `cond ? { next } : { cache }`: what both name, or neither
+        objects = _written_out(options) or []
+        each = {_method(o, scope, strings, local, key, hops - 1) for o in objects}
+        each |= {""} if len(objects) == 1 else set()
+        return each.pop() if len(each) == 1 else None
     found: str | None = ""
     for entry in split_top_level(options[1:-1], ","):
         entry = COMMENTS_RE.sub("", entry, count=1).strip()
@@ -759,7 +763,7 @@ def _qualified(fn: _Function) -> str:
     return f"{fn.owner}.{fn.name}" if fn.owner else fn.name
 
 
-def _derive_wrappers(file: _File) -> None:
+def _derive_wrappers(ctx: ScanContext, file: _File) -> None:
     """Add each function whose one request starts its path with a parameter, layer by layer."""
     for _ in range(3):  # a layer per round: fetch, then `request`, then `ApiService.post`
         added = False
@@ -773,22 +777,26 @@ def _derive_wrappers(file: _File) -> None:
                 file.wrappers[name] = Wrapper(fn.params, method, url, lead)
                 added = True
             elif lead is not None:
-                file.unread[name] = _options_handed_on(file, fn)
+                file.unread[name] = _options_handed_on(ctx.uncommented, fn)
         if not added:
             return
 
 
 _OPTIONS_NAME_RE = re.compile(r"(?:\w*(?:options|init|config)|opts)$", re.IGNORECASE)
 _METHOD_WORD_RE = re.compile(r"\bmethod\b")
+# `{ method: x }`, `{ method }`, `init.method = x`, `init['method'] = x`.
+_METHOD_SET_RE = re.compile(
+    r"""(?<![\w$.])(['"]?)method\1\s*:|[{,]\s*method\s*[,}]|(?:\.\s*method|\[\s*(['"])method\2\s*\])\s*=(?!=)"""
+)
 # `init.method = init.method || 'GET'`: what an absent method means anyway.
 _DEFAULT_GET_RE = re.compile(r"""\b([\w$]+)\.method\s*=\s*\1\.method\s*(?:\|\||\?\?)\s*(['"])GET\2""")
 
 
-def _options_handed_on(file: _File, fn: _Function) -> int | None:
-    """Which parameter of *fn* holds the request options, where its body names no method
+def _options_handed_on(code: str, fn: _Function) -> int | None:
+    """Which parameter of *fn* holds the request options, where its body sets no method
     itself (``fetch(path, withAuth(options))``): the method is then the caller's."""
-    kept = [m.span() for m in _DEFAULT_GET_RE.finditer(file.content, fn.body_start, fn.body_end)]
-    for m in _METHOD_WORD_RE.finditer(file.content, fn.body_start, fn.body_end):
+    kept = [m.span() for m in _DEFAULT_GET_RE.finditer(code, fn.body_start, fn.body_end)]
+    for m in _METHOD_SET_RE.finditer(code, fn.body_start, fn.body_end):
         if not any(start <= m.start() < end for start, end in kept):
             return None
     return next((i for i, p in enumerate(fn.params) if _OPTIONS_NAME_RE.match(p)), None)
@@ -888,10 +896,10 @@ def _read(ctx: ScanContext, sinks: bool, code: str | None = None) -> _File:
     wrappers = _imported(ctx, strings)
     code = code if code is not None else mask_source(ctx.content, ctx.suffix, strings=True)
     clients = file_client_names(ctx) if sinks else frozenset()
-    file = _File(ctx.content, code, strings, clients, _functions(code), wrappers)
+    file = _File(ctx.uncommented, code, strings, clients, _functions(code), wrappers)
     if sinks or wrappers:
         imported = set(wrappers)
-        _derive_wrappers(file)
+        _derive_wrappers(ctx, file)
         for name in wrappers.keys() - imported:
             wrappers[name] = _on_own_base(ctx, strings, wrappers[name])
     return file
