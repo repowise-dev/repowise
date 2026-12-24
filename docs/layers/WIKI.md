@@ -112,6 +112,12 @@ parsed structure and signatures, what the subject imports and what imports it,
 ownership and churn signals, its significant commits, and the pages it should
 link to. The result explains *why* instead of restating *what*.
 
+What the model wrote on the overview and the onboarding pages is then held
+against that material, with no second model call. A citation of lines the prompt
+did not show, the name of a page that does not exist and an empty code block are
+taken out, and the sentence around them stays. Text reused from an earlier run
+is checked too.
+
 #### Keyless runs
 
 `repowise init` never requires a key. Without one it renders the whole wiki from
