@@ -20,6 +20,11 @@ Also measured: **94.2% to 100%** of the calls it draws are confirmed by the
 language's own compiler ([by language](#accuracy-by-language)), and **97.5%**
 correct on which tests to run for a change ([tests](#test-intelligence)).
 
+Compare it with other tools: [CodeGraph, Graphify, Serena and code-review-graph in an
+agent](#2-what-changes-in-a-real-agent-loop), [their call
+graphs](#call-graph-against-four-other-tools), [their features](#against-other-agent-context-tools)
+and [CodeScene](#against-codescene-as-a-code-health-tool).
+
 ---
 
 <a id="per-model-agent-loop"></a>
@@ -840,7 +845,7 @@ code-review-graph 2.3.7, cocoindex as of 2026-08-09, codebase-memory-mcp 0.10.8.
 
 ## See also
 
-- [What repowise replaces](layers/INTELLIGENCE_LAYERS.md): one index doing the
+- [Intelligence layers](layers/INTELLIGENCE_LAYERS.md): one index doing the
   work of a code health tool, an agent code graph, test impact, dead code, docs,
   decision records and multi-repo contracts
 - [Code health](layers/CODE_HEALTH.md)

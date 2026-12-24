@@ -767,7 +767,7 @@ an expiry. Commit the file with the change.
 
 ```bash
 repowise security dismiss c4e2a810 --reason false_positive --note "Input is a constant table."
-repowise security dismiss --paths "examples/**" --kinds sql_fstring --reason accepted_risk --note "Samples." --expires 180d
+repowise security dismiss --paths "examples/**" --kinds fstring_sql --reason accepted_risk --note "Samples." --expires 180d
 ```
 
 | Flag | What it does | Default |

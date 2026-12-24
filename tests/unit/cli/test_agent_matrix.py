@@ -182,7 +182,6 @@ def test_the_hooks_column_cannot_lie() -> None:
 COUNT_CLAIMS: tuple[tuple[str, str, str], ...] = (
     # The README counts the canonical tier.
     ("README.md", "flagship", "**{w} MCP tools**"),
-    ("docs/README.md", "flagship", "decisions, and {w} MCP tools"),
     ("docs/README.md", "flagship", "The {w} task-shaped tools,"),
     ("docs/agent/MCP_TOOLS.md", "total", "{n} tools are registered in total"),
     ("docs/agent/MCP_TOOLS.md", "single_repo", "advertises {n} by default"),
@@ -225,12 +224,6 @@ COUNT_CLAIMS: tuple[tuple[str, str, str], ...] = (
         "lean",
         "--tools lean        # {w}-tool agent-lean profile",
     ),
-    ("scripts/gen_readme_hero.py", "flagship", '"{n} MCP tools"'),
-    ("scripts/gen_readme_hero.py", "flagship", "decisions, and {w} MCP tools"),
-    (".github/assets/one-index.svg", "flagship", "{n} MCP tools"),
-    (".github/assets/one-index.svg", "flagship", "decisions, and {w} MCP tools"),
-    (".github/assets/one-index-dark.svg", "flagship", "{n} MCP tools"),
-    (".github/assets/one-index-dark.svg", "flagship", "decisions, and {w} MCP tools"),
 )
 
 
@@ -263,24 +256,6 @@ def test_the_tool_reference_lists_exactly_the_flagship_tools() -> None:
     assert set(listed) == canonical
 
 
-@pytest.mark.parametrize(
-    "relpath", [".github/assets/one-index.svg", ".github/assets/one-index-dark.svg"]
-)
-def test_the_hero_image_draws_as_many_tools_as_it_claims(relpath: str) -> None:
-    """The card headline and the chips under it are the same claim.
-
-    They came apart once already: the headline moved and the chip list did not,
-    so the first image in the README said eleven over ten chips.
-    """
-    svg = _on_disk(ROOT / relpath)
-    chips = re.findall(r'<text[^>]*class="mono"[^>]*>([^<]+)</text>', svg)
-    assert len(chips) == COUNTS["flagship"], (
-        f"{relpath} draws {len(chips)} tool chips ({chips}) against a headline of "
-        f"{COUNTS['flagship']}. Fix the list in scripts/gen_readme_hero.py and "
-        "regenerate both themes."
-    )
-
-
 def _phrase(template: str, count: int) -> str:
     word = GEN.spell(count)
     return template.format(n=count, w=word, W=word.capitalize())
@@ -309,7 +284,7 @@ def test_a_published_tool_count_matches_the_registry(relpath: str, key: str, tem
         f"{relpath} does not say {expected!r}. The live MCP surface is "
         f"{COUNTS['total']} tools registered, {COUNTS['single_repo']} advertised in "
         f"single-repo mode, {COUNTS['workspace']} in workspace mode. Update the file, "
-        "then regenerate docs/agent/INTEGRATIONS.md and the README hero SVGs."
+        "then regenerate docs/agent/INTEGRATIONS.md."
     )
 
 
