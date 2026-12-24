@@ -87,7 +87,7 @@ def js_exports(source: str) -> JsExports:
             _read_object(source, found.end(), lines, out)
     holders = "|".join([r"module\s*\.\s*exports", "exports", *map(re.escape, sorted(objects))])
     for m in re.finditer(rf"(?<![\w$.])(?:{holders})\s*\.\s*({_IDENT})\s*=(?![=>])\s*", source):
-        out.add(m[1], _ref(_value_at(source, m.end()), lines.at(m.start())))
+        out.add(m[1], _ref(_value_at(source, m.end()), lines.at(m.start()), m[1]))
     return out
 
 
@@ -116,7 +116,7 @@ def _read_whole(source: str, m: re.Match[str], lines: _Lines, out: JsExports) ->
     if named := _DECLARATION_RE.match(value):
         out.add(DEFAULT, Ref((named[1],)) if named[1] else Ref(line=lines.at(m.start())))
         return set()
-    ref = _ref(value, lines.at(m.start()), wrapped=False)
+    ref = _ref(value, lines.at(m.start()))
     out.add(DEFAULT, ref)
     return {ref.name[0]} if len(ref.name) == 1 and ref.spec is None else set()
 
@@ -131,7 +131,7 @@ def _read_object(source: str, brace: int, lines: _Lines, out: JsExports) -> None
         if key is None:
             continue  # a spread or a computed key
         if key["after"] == ":":
-            out.add(key[1], _ref(text[key.end() :].strip(), lines.at(start)))
+            out.add(key[1], _ref(text[key.end() :].strip(), lines.at(start), key[1]))
         elif key["after"] == "(":
             out.add(key[1], Ref(line=lines.at(start)))
         else:
@@ -152,8 +152,12 @@ def _value_at(source: str, start: int) -> str:
     return text.strip()
 
 
-def _ref(value: str, line: int, *, wrapped: bool = True) -> Ref:
-    """What the expression *value*, written on *line*, stands for."""
+def _ref(value: str, line: int, exported: str | None = None) -> Ref:
+    """What the expression *value*, written on *line* and exported as *exported*, stands for.
+
+    ``list: wrap(list)`` keeps the name, so it is ``list``. In ``list: allow(isAdmin)`` the
+    function given only helps to make the handler.
+    """
     value = _CAST_RE.sub("", value)
     if _NAME_RE.fullmatch(value):
         return Ref(tuple(p.strip() for p in value.split(".")))
@@ -161,8 +165,9 @@ def _ref(value: str, line: int, *, wrapped: bool = True) -> Ref:
         return Ref((m[1],))
     if m := _REQUIRE_RE.fullmatch(value):
         return Ref((m[2],) if m[2] else (), m[1])
-    inner = _WRAPPED_RE.fullmatch(value) if wrapped else None
-    return Ref(tuple(inner[1].split(".")) if inner else (), line=line)
+    inner = _WRAPPED_RE.fullmatch(value)
+    name = tuple(inner[1].split(".")) if inner else ()
+    return Ref(name if name and name[-1] == exported else (), line=line)
 
 
 class _Lines:
@@ -182,13 +187,28 @@ class _Lines:
 _BARE_ARROW_RE = re.compile(r"\(([^()]*)\)\s*(?::[^=(){};]{1,200})?=>(?!\s*\{)")
 
 
+#: What a line can end or the next one start with for an expression to go on.
+_JOINS = frozenset(".?:+-*/%&|=<>([")
+#: A declaration, and what it names: one name or a destructured list. One that requires
+#: a module is left out: :func:`js_bindings` reads it wherever it stands.
+_DECLARES_RE = re.compile(
+    rf"\b(?:const|let|var|function|class)\s+({_IDENT}|[{{\[][^={{}}]*[}}\]])"
+    r"(?![\w$])(?![^=;\n]*=\s*(?:await\s+)?(?:require|import)\b)"
+)
+_LISTED_RE = re.compile(rf"(?<![\w$.])({_IDENT})\s*[,}}\]]")
+
+
 def _stays_open(code: str) -> bool:
     """Whether the expression *code* starts is still going on at its end."""
     depth = 0
-    for c in code:
+    for i, c in enumerate(code):
         depth += (c in "([{") - (c in ")]}")
         if depth < 0 or (depth == 0 and c in ";,"):
             return False
+        if depth == 0 and c == "\n" and (before := code[:i].rstrip()):
+            after = code[i:].lstrip()
+            if before[-1] not in _JOINS and after[:1] not in _JOINS:
+                return False
     return True
 
 
@@ -199,12 +219,20 @@ class JsScopes:
         self._code = mask_source(text, ".js", strings=True)
         self._lines = _Lines(self._code)
         self._blocks: list[tuple[int, int]] = []
+        #: declared name -> where each block declaring it opens
+        self._declared: dict[str, set[int]] = {}
         opened: list[int] = []
-        for m in re.finditer(r"[{}]", self._code):
+        found = [*re.finditer(r"[{}]", self._code), *_DECLARES_RE.finditer(self._code)]
+        for m in sorted(found, key=re.Match.start):
             if m[0] == "{":
                 opened.append(m.start())
+            elif m[0] == "}":
+                if opened:
+                    self._blocks.append((opened.pop(), m.start()))
             elif opened:
-                self._blocks.append((opened.pop(), m.start()))
+                names = _LISTED_RE.findall(m[1]) if m[1][0] in "{[" else [m[1]]
+                for name in names:
+                    self._declared.setdefault(name, set()).add(opened[-1])
 
     def is_parameter(self, line: int, name: str) -> bool:
         """Whether a function around the use of *name* on *line* takes it as a parameter."""
@@ -221,18 +249,8 @@ class JsScopes:
     def is_local(self, line: int, name: str) -> bool:
         """Whether a block around the use of *name* on *line* declares it, other than
         by a ``require``, which :func:`js_bindings` reads wherever it stands."""
-        around = self._around(line, name)
-        if not around:
-            return False
-        word = re.escape(name)
-        declared = re.compile(
-            rf"\b(?:const|let|var|function|class)\s+(?:{word}\b|[{{\[][^={{}}]*(?<![\w$.]){word}\s*[,}}\]])"
-            r"(?![^=;\n]*=\s*(?:await\s+)?(?:require|import)\b)"
-        )
-        return any(
-            max((b for b in self._blocks if b[0] < m.start() < b[1]), default=None) in around
-            for m in declared.finditer(self._code)
-        )
+        declared = self._declared.get(name)
+        return bool(declared) and any(b[0] in declared for b in self._around(line, name))
 
     def _around(self, line: int, name: str) -> list[tuple[int, int]]:
         """The blocks around the use of *name* as an argument on or below *line*."""

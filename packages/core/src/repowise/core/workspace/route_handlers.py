@@ -62,12 +62,12 @@ _JS_MEMBER_KINDS = _JS_FUNCTION_KINDS | {"method"}
 _CALLABLE_KINDS = frozenset({"function", "method"})
 #: ``const users = require('./users').create(db)``: not the module, nor its member.
 _MADE_FROM_REQUIRE_RE = re.compile(
-    r"\b(?:const|let|var)\s+([\w$]+)\s*=\s*require\s*\([^()\n]*\)(?:\s*\.\s*[\w$]+)?\s*[.(]"
+    r"\b(?:const|let|var)\s+([\w$]+)\s*=\s*require\s*\([^()\n]*\)\s*(?:\(|\.\s*[\w$]+\s*[.(])"
 )
 #: ``(file, object or class in it)``; None for the module itself.
 _JsValue = tuple[str, str | None]
-#: Barrels re-export a few levels deep; a longer chain is a cycle.
-_MAX_MODULE_HOPS = 8
+#: A barrel that imports a name and exports it takes two; a longer chain is a cycle.
+_MAX_MODULE_HOPS = 12
 
 
 class RouteHandlers:
@@ -226,25 +226,29 @@ class _JsModules:
 
     def _exported_function(self, file_path: str, name: str, depth: int = 0) -> IndexedSymbol | None:
         """The function *file_path* exports as *name*."""
-        file_path, ref = self._export(file_path, name, depth) or (file_path, None)
-        if ref is None or depth > _MAX_MODULE_HOPS:
+        exported = self._export(file_path, name, depth)
+        if exported is None or depth > _MAX_MODULE_HOPS:
             return None
-        if ref.line is not None:
-            written = [
-                s
-                for s in self._index.symbols_for_file(file_path)
-                if s.name == name and s.start_line == ref.line and s.kind in _JS_MEMBER_KINDS
-            ]
-            if written:
-                return written[0] if len(written) == 1 else None
-        if not ref.name:
-            return None
+        file_path, ref = exported
+        if ref == Ref():  # `exports.list = require('./list')`
+            return self._exported_function(file_path, DEFAULT, depth + 1)
+        written = [
+            s
+            for s in self._index.symbols_for_file(file_path)
+            if s.name == name and s.start_line == ref.line and s.kind in _JS_MEMBER_KINDS
+        ]
+        if written:
+            return written[0] if len(written) == 1 else None
+        return self._stands_for(file_path, ref, depth) if ref.name else None
+
+    def _stands_for(self, file_path: str, ref: Ref, depth: int) -> IndexedSymbol | None:
+        """The function of *file_path* that *ref* names."""
         if len(ref.name) == 1:
             found = self._function(file_path, ref.name[0], depth + 1)
         else:
             value = self._value(file_path, ref.name[0], depth + 1)
             found = self._path(value, list(ref.name[1:]), depth + 1)
-        # ``exports.list = factory.list(Tour)``: a call given a model or a schema makes
+        # ``exports.Tour = factory.list(Tour)``: a call given a model or a schema makes
         # the handler. Only one given a function wraps it.
         made = ref.line is not None and found is not None
         return None if made and found.kind not in _CALLABLE_KINDS else found
@@ -320,10 +324,16 @@ class _JsModules:
         file_path, owner = value
         if owner is not None:
             return self.declared(file_path, f"{owner}::{name}", _JS_MEMBER_KINDS)
-        if self._export(file_path, name, depth) is not None:
-            return self._exported_function(file_path, name, depth)
+        if depth > _MAX_MODULE_HOPS:
+            return None
         whole = self._exported_value(file_path, DEFAULT, depth)
-        return self._method(whole, name, depth) if whole is not None and whole[1] is not None else None
+        member = None if whole in (None, value) else self._method(whole, name, depth + 1)
+        if self._export(file_path, name, depth) is None:
+            return None if name in self._exports[file_path].names else member
+        # An import of the module and one of its default read alike here, so a function
+        # exported by the name and another on the default are two candidates.
+        found = self._exported_function(file_path, name, depth)
+        return found if member is None or member == found else None
 
     def _imports(self, file_path: str) -> dict[str, tuple[str, str]]:
         if file_path not in self._bindings:

@@ -253,8 +253,28 @@ def function_bindings(text: str) -> tuple[FunctionBindings, ...]:
     )
 
 
+def _type_parameters(function: Node) -> set[str]:
+    """The type names *function* or its receiver takes: ``T`` in ``func (s *Set[T]) Add(v T)``."""
+    listed = function.child_by_field_name("type_parameters")
+    found = {
+        _text(name)
+        for declaration in (listed.named_children if listed is not None else ())
+        for name in declaration.children_by_field_name("name")
+    }
+    stack = [function.child_by_field_name("receiver")]
+    while stack:
+        node = stack.pop()
+        if node is None:
+            continue
+        if node.type == "type_arguments":
+            found.update(_text(node).strip("[]").replace(" ", "").split(","))
+        stack.extend(node.named_children)
+    return found
+
+
 def _bindings_in(function: Node) -> dict[str, list[Binding]]:
     bound: dict[str, list[Binding]] = {}
+    parameters = _type_parameters(function)
 
     def add(
         name: str, spec: VarSpec | None, node: Node, declared: VarSpec | None = None
@@ -282,6 +302,8 @@ def _bindings_in(function: Node) -> dict[str, list[Binding]]:
                 if type_node is not None and kind == "parameter_declaration"
                 else None
             )
+            if written is not None and written[0] is None and written[1] in parameters:
+                written = None
             for name_node in node.children_by_field_name("name"):
                 add(_text(name_node), None, node, VarSpec(written=written) if written else None)
         elif kind in _BINDING_LEFT and any(c.type == ":=" for c in node.children):

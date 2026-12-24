@@ -141,8 +141,9 @@ SERVICES_FP_KEY = "services_fp"
 # route decorators (#7366).
 # Version 21 keeps a ``.proto`` service whose options hold ``/*`` in a string,
 # reads a Go ``NewXClient(`` as gRPC only for an ``XService`` or in a file that
-# imports gRPC or a generated package, and names the queue of a two-argument Spring
-# ``convertAndSend``. An HTTP route is bound to the function that serves it
+# imports gRPC or a generated package, names the queue of a two-argument Spring
+# ``convertAndSend``, and refuses a topic named by a Spring ``#{...}`` expression or a
+# Functions ``%Setting%``. An HTTP route is bound to the function that serves it
 # (:mod:`.route_handlers`), not to the one registering it.
 CONTRACTS_VERSION = 21
 

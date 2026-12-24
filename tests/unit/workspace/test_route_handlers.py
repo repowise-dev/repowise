@@ -147,8 +147,11 @@ _PRIVATE = "function real(req, res) {}\nfunction list(req, res) {}\n"
             "const base = {};\nclass Repo { list() {} }\nexport default { ...base };\n",
             None,
         ),
-        # A function of the module exported through a wrapper is still that function...
-        (_USE_MEMBER, _PRIVATE + "export default { list: wrap(real) };\n", "u.js::real"),
+        # A function exported by its own name through a wrapper is still that function...
+        (_USE_MEMBER, _PRIVATE + "export default { list: wrap(list) };\n", "u.js::list"),
+        (_USE_MEMBER, _PRIVATE + "exports.list = wrap(auth(list));\n", "u.js::list"),
+        # ...by another name it may only help to make the handler...
+        (_USE_MEMBER, _PRIVATE + "exports.list = allow(real);\n", None),
         (
             _USE_MEMBER,
             "const Users = { list(req, res) {} };\nexport default { list: wrap(\n  Users.list\n) };\n",
@@ -165,6 +168,33 @@ _PRIVATE = "function real(req, res) {}\nfunction list(req, res) {}\n"
             "const h = require('./v').list(1);\nfunction mount(app) {\n"
             "  const users = require('./v').list(2);\n  app.get('/x', users);\n}\n",
             "",
+            None,
+        ),
+        # One member of a required module, and an instance of a class it is.
+        ("const h = require('./v').list;\napp.get('/x', h);\n", "", "v.js::list"),
+        (
+            "const users = require('./u').default;\napp.get('/x', users.list);\n",
+            "class Users { list(req, res) {} }\nexport default new Users();\n",
+            "u.js::Users::list",
+        ),
+        (
+            "const Users = require('./u').Users;\nconst users = new Users();\n"
+            "app.get('/x', users.list);\n",
+            "class Users { list(req, res) {} }\nexports.Users = Users;\n",
+            "u.js::Users::list",
+        ),
+        # A whole module passed on.
+        (_USE_MEMBER, "module.exports = require('./v');\n", "v.js::list"),
+        (
+            _USE_MEMBER,
+            "exports.list = require('./w');\n",
+            "w.js::real",
+        ),
+        # `users` is the default, whose `list` is not the exported one.
+        (
+            _USE_MEMBER,
+            "class Users { list(req, res) {} }\nexport function list() {}\n"
+            "export default new Users();\n",
             None,
         ),
         # The wrapper around a whole module is not its handler.
@@ -196,6 +226,24 @@ _PRIVATE = "function real(req, res) {}\nfunction list(req, res) {}\n"
             None,
         ),
         ("function list() {}\nconst mount = (app, list) => app.get('/x', list);\n", "", None),
+        (
+            "function list() {}\nconst mount = (app, list) =>\n  app.on\n"
+            "    ? app.get('/x', list)\n    : null;\n",
+            "",
+            None,
+        ),
+        # An arrow function that ended on the line above hides nothing.
+        (
+            "function list() {}\nconst count = (list) => list.length\napp.get('/x', list)\n",
+            "",
+            "app.js::list",
+        ),
+        (
+            "function mount(app) {\n  const {\n    list,\n    other,\n  } = require('./v');\n"
+            "  app.get('/x', list);\n}\n",
+            "",
+            "v.js::list",
+        ),
         # One a function requires itself is read.
         (
             "function mount(app) {\n  const users = require('./v');\n  app.get('/x', users.list);\n}\n",
@@ -207,7 +255,12 @@ _PRIVATE = "function real(req, res) {}\nfunction list(req, res) {}\n"
 def test_a_node_handler_is_what_its_module_exports(
     tmp_path: Path, app: str, module: str, handler: str | None
 ) -> None:
-    files = {"app.js": _APP + app, "u.js": module, "v.js": "export function list(req, res) {}\n"}
+    files = {
+        "app.js": _APP + app,
+        "u.js": module,
+        "v.js": "export function list(req, res) {}\n",
+        "w.js": "function real(req, res) {}\nmodule.exports = real;\n",
+    }
     assert _handlers(tmp_path, files) == {"/x": handler}
 
 
@@ -241,6 +294,18 @@ def test_modules_exporting_each_others_member_end_the_search(tmp_path: Path) -> 
         "b.js": "const a = require('./a');\nmodule.exports = { list: a.list };\n",
     }
     assert _handlers(tmp_path, files) == {"/x": None}
+
+
+def test_a_handler_is_followed_through_five_barrels(tmp_path: Path) -> None:
+    files = {
+        "app.js": _APP + "import { list } from './b0';\napp.get('/x', list);\n",
+        **{
+            f"b{i}.js": f"import {{ list }} from './b{i + 1}';\nexport {{ list }};\n"
+            for i in range(5)
+        },
+        "b5.js": _LIST,
+    }
+    assert _handlers(tmp_path, files) == {"/x": "b5.js::list"}
 
 
 def test_a_long_minified_module_is_read_in_linear_time(tmp_path: Path) -> None:
@@ -318,6 +383,17 @@ _GO_OTHER = "package other\n\ntype API struct{}\n\nfunc (a *API) List(c *gin.Con
         # The second result, and a method's result, are not typed.
         (
             'func Add(g *gin.Engine) {\n\t_, api := users.New(1)\n\tg.GET("/x", api.List)\n}\n',
+            None,
+        ),
+        # `API` is whatever the caller says, not the type of that name.
+        (
+            "type API struct{}\n\nfunc (a API) List(c *gin.Context) {}\n\n"
+            'func Add[API any](g *gin.Engine, api API) {\n\tg.GET("/x", api.List)\n}\n',
+            None,
+        ),
+        (
+            "type API struct{}\n\nfunc (a API) List(c *gin.Context) {}\n\ntype Set[T any] struct{}\n\n"
+            'func (s *Set[API]) Add(g *gin.Engine, api API) {\n\tg.GET("/x", api.List)\n}\n',
             None,
         ),
         # A local named like the package is not the package.
