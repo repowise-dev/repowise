@@ -685,6 +685,34 @@ def test_a_wrapper_that_hands_its_options_on_keeps_its_imported_base(tmp_path: P
     assert [c.contract_id for c in found] == ["http::GET::/api/v1/orders"]
 
 
+@pytest.mark.parametrize("ext", [".mts", ".cts"])
+def test_a_bracket_in_a_comment_does_not_hide_an_mts_helper(tmp_path: Path, ext: str) -> None:
+    _write(
+        tmp_path,
+        {
+            f"src/api{ext}": (
+                "export function load(path: string) {\n"
+                "  // 1) add the prefix\n"
+                "  return fetch(`/api${path}`);\n"
+                "}\n"
+            ),
+            f"src/page{ext}": (
+                f'import {{ load }} from "./api{ext}";\n'
+                "\n"
+                "export function users() {\n"
+                '  return load("/users");\n'
+                "}\n"
+            ),
+        },
+    )
+    found = [
+        (c.role, c.contract_id, c.file_path, c.line)
+        for c in HttpExtractor().extract(tmp_path, "demo")
+        if c.role == "consumer"
+    ]
+    assert found == [("consumer", "http::GET::/api/users", f"src/page{ext}", 4)]
+
+
 def test_a_fetch_with_an_apostrophe_in_a_comment_of_its_options(tmp_path: Path) -> None:
     text = (
         "async function request(path, method = 'GET') {\n  return fetch(`/api${path}`, {\n"
