@@ -515,6 +515,13 @@ How far a link can be trusted is a second question with one owner:
 by hand and were right) or `unmeasured` (everything else, a `NULL` origin included). The
 level says how a link was found; what to do with it is each reader's own policy.
 
+A statement about the code (a changed function's callers, what a benchmark measures,
+which files are neighbours) follows `supports_claim(origin, caller)` beside it. A
+guess may stand there, and a change's callers count guesses apart. One kind may not, because
+most of its links were wrong when read: `global_unique` from TypeScript, JavaScript or a component file
+(`.svelte`, `.vue`), where the name usually belongs to a library the graph does not hold.
+Dead code keeps every guess as a use, and so does the choice of what to run again.
+
 The tiers, highest evidence first:
 
 | Confidence | Origins | Evidence |

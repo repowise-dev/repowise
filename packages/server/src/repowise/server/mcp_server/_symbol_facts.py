@@ -34,12 +34,12 @@ from repowise.core.code_origin import path_origin
 from repowise.core.ingestion.models import (
     EXECUTION_EDGE_TYPES,
     EXTENSION_TO_LANGUAGE,
-    TS_JS_LANGUAGES,
 )
 from repowise.core.ingestion.resolution_basis import (
     STRONG_CALL_ORIGINS,
     STRONG_CALL_ORIGINS_BY_LANGUAGE,
     link_level,
+    supports_claim,
 )
 from repowise.core.ingestion.symbol_identity import file_of_symbol, module_symbol_id
 from repowise.core.persistence.models import FunctionFact, GraphEdge, GraphNode, HealthFileMetric
@@ -60,13 +60,8 @@ def _language(path: str) -> str | None:
 
 
 def shows_call_origin(origin: str | None, target_path: str) -> bool:
-    """Whether an edge of *origin* into a symbol in *target_path* may be shown.
-
-    A ``global_unique`` edge binds a call to the only symbol with that name; in
-    TypeScript and JavaScript that name is usually a library import the graph
-    does not hold (icons, hooks, ``dynamic``), so the edge is wrong.
-    """
-    return not (origin == "global_unique" and _language(target_path) in TS_JS_LANGUAGES)
+    """:func:`supports_claim`, for a reader that holds the target's file only."""
+    return supports_claim(origin, target_path)
 
 
 def _counts_as_caller(source: str, origin: str | None, symbol_id: str, exclude_spec: Any) -> bool:

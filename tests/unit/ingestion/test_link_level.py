@@ -11,6 +11,7 @@ from repowise.core.ingestion.resolution_basis import (
     STRONG_CALL_ORIGINS,
     STRONG_CALL_ORIGINS_BY_LANGUAGE,
     link_level,
+    supports_claim,
 )
 
 #: Written by a language rule, not shown right by a sample. A new origin fails the test
@@ -63,3 +64,21 @@ def test_a_language_may_prove_more() -> None:
 @pytest.mark.parametrize("origin", [None, "pascal_property_accessor", "a_word_from_a_newer_index"])
 def test_an_old_or_undeclared_origin_is_unmeasured(origin: str | None) -> None:
     assert link_level(origin) == "unmeasured"
+
+
+@pytest.mark.parametrize(
+    ("origin", "caller", "holds"),
+    [
+        ("global_unique", "web/app.tsx::App", False),
+        ("global_unique", "web/App.svelte::App", False),
+        ("global_unique", "web/util.JS", False),
+        ("global_unique", "lib/site.rb::Site::read", True),
+        ("global_unique", "src/redis.c::main", True),
+        # Only that one kind is mostly wrong; an unknown origin is not.
+        ("receiver_global", "web/App.svelte::App", True),
+        ("import_scoped", "web/app.tsx::App", True),
+        (None, "web/app.tsx::App", True),
+    ],
+)
+def test_a_claim_rests_on_every_link_but_the_kind_mostly_wrong(origin, caller, holds):
+    assert supports_claim(origin, caller) is holds

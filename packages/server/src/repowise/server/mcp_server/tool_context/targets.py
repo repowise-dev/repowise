@@ -25,6 +25,7 @@ from repowise.core.ingestion.models import (
     NON_DEPENDENCY_EDGE_TYPES,
     SYMBOL_USE_EDGE_TYPES,
 )
+from repowise.core.ingestion.resolution_basis import supports_claim
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
 from repowise.core.persistence.crud import get_page
 from repowise.core.persistence.crud.tombstoned_pages import TOMBSTONE, file_backed_page
@@ -49,7 +50,7 @@ from repowise.server.mcp_server._helpers import (
 )
 from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._references import path_identity, symbol_identity
-from repowise.server.mcp_server._symbol_facts import shows_call_origin, symbol_card_facts
+from repowise.server.mcp_server._symbol_facts import symbol_card_facts
 from repowise.server.mcp_server._symbol_lookup import (
     is_header_declaration,
     match_note,
@@ -688,7 +689,7 @@ async def _symbol_user_files(
     # not a user), so an empty list can say so.
     same_file_users: set[str] = set()
     for source_node_id, file_path, confidence, origin in res.all():
-        if not shows_call_origin(origin, sym.file_path):
+        if not supports_claim(origin, source_node_id):
             continue
         path = file_path or file_of_symbol(source_node_id)
         user_files.add(path)
