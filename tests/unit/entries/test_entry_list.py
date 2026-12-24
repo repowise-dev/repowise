@@ -194,6 +194,20 @@ def test_every_service_is_listed_under_its_own_name(tmp_path: Path) -> None:
     ]
 
 
+def test_a_route_belongs_to_the_service_its_row_names(tmp_path: Path) -> None:
+    """Its handler may stand in code the service shares."""
+    files = {
+        "shop/pyproject.toml": '[project]\nname = "shop"\nversion = "1"\n',
+        "shop/urls.py": "from common.views import show\n",
+        "common/pyproject.toml": '[project]\nname = "common"\nversion = "1"\n',
+        "common/views.py": "def show():\n    pass\n",
+    }
+    row = Route("GET", "/", "django", "shop/urls.py", 1, "common/views.py::show", service="shop")
+    builder, parsed = _build(tmp_path, files, [row])
+    (route,) = [e for e in entries_of_run(builder, parsed).entries if e.kind == "route"]
+    assert (route.program, route.file) == ("shop", "common/views.py")
+
+
 def test_a_dotnet_project_is_one_program(tmp_path: Path) -> None:
     project = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>'
     platform = "namespace Shop;\npublic class Program {\n    static void Main(string[] args) {\n        Run(args);\n    }\n}\n"

@@ -108,7 +108,9 @@ def _placed(graph: Any, entry: Entry, services: RepoServices) -> Entry:
         file, line = (file, int(at)) if at.isdigit() else (entry.source or entry.node, None)
         if entry.kind == PROGRAM:
             file, line = entry.node, None
-    return replace(entry, file=file, line=line or None, program=services.service_of(file))
+    # A route is its server's, also when another service's code holds the handler.
+    program = entry.program if entry.kind == ROUTE else services.service_of(file)
+    return replace(entry, file=file, line=line or None, program=program)
 
 
 def _excluded(graph: Any, path: str) -> bool:
@@ -309,7 +311,7 @@ def _routes(graph: Any, routes: Iterable[Route]) -> Iterator[Entry]:
         if not _excluded(graph, file_of_symbol(node)):
             # ``*`` is every method, which a caller does not type.
             name = r.path if r.method == "*" else f"{r.method} {r.path}"
-            yield Entry(node, ROUTE, name, f"{r.file_path}:{r.line}")
+            yield Entry(node, ROUTE, name, f"{r.file_path}:{r.line}", program=r.service)
 
 
 def _seeded(graph: Any) -> Iterator[Entry]:
