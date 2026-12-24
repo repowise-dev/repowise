@@ -248,6 +248,7 @@ def test_fixture_pkg_under_tests(tmp_path: Path) -> None:
     for hidden in ("tests/e2e/pkg/tool.js", "examples/demo/start.js"):
         assert idx.info[hidden].is_manifest_entry
         assert is_reachability_root(idx.graph.nodes[hidden])
+        assert hidden not in idx.project["entry_points"]
     assert not idx.info["tests/e2e/pkg/tool.js"].is_entry_point
     assert not idx.graph.nodes["tests/e2e/pkg/tool.js"].get("is_entry_point")
     assert idx.graph.nodes["examples/demo/start.js"]["is_entry_point"]
