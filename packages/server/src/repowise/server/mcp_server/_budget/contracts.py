@@ -482,7 +482,15 @@ _CONTRACTS: dict[str, ResponseBudgetContract] = {
         "blocks",
         ("role_breakdown",),
         expansion_argument=None,
-        protected=("summary", "architecture_type", "score", "core_members", "evidence", "error"),
+        protected=(
+            "summary",
+            "architecture_type",
+            "score",
+            "score_coverage",
+            "core_members",
+            "evidence",
+            "error",
+        ),
     ),
     "get_conformance": ResponseBudgetContract(
         "blocks",

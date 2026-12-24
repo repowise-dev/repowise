@@ -50,9 +50,11 @@ class TypeMatcher:
     keys: Callable[[Contract, dict[str, list[Contract]]], list[str]] | None = None
     #: A consumer of the type reaches one provider: when its host or base does
     #: not place it and two or more repos serve its id, it links to none of
-    #: them (:meth:`.common.MatchState.refuse`). Off for broadcasts and shared
-    #: tables, where every repo on the id is a true end.
+    #: them (:meth:`.common.MatchState.refuse`). Off for broadcasts and for
+    #: tables, which several repos may share (:func:`.data.own_schema_first`).
     one_provider_repo: bool = False
+    #: Narrows the providers of a consumer's id before any is linked.
+    narrow: Callable[[list[Contract], Contract], list[Contract]] | None = None
     #: A consumer this returns True for is served by a provider in its own
     #: service when one declares its id, and links to no other: a relative
     #: ``fetch`` reaches its own origin (a Next.js route handler in front of an API).
@@ -83,7 +85,9 @@ MATCHERS: dict[str, TypeMatcher] = {
         keys=topic.matching_keys,
     ),
     "data": TypeMatcher(
-        accepts=data.accepts, passes=(data.shared_table_pass, data.qualified_table_pass)
+        accepts=data.accepts,
+        narrow=data.own_schema_first,
+        passes=(data.shared_table_pass, data.qualified_table_pass),
     ),
 }
 
@@ -101,6 +105,8 @@ def _servers(state: MatchState, consumer: Contract, rules: TypeMatcher) -> list[
         providers = [p for k in keys for p in state.provider_index[k]]
     else:
         providers = state.providers_of(consumer)
+    if rules.narrow is not None:
+        providers = rules.narrow(providers, consumer)
     servers: list[Contract] = []
     served = False
     for provider in prefer_target_repo(providers, consumer):
