@@ -565,3 +565,36 @@ def test_held_rows_the_store_does_not_match_are_read_again(repo: Path, reads, st
     _with_store(repo, step)
     assert reads == [False]
     assert _stored(repo) == before
+
+
+def test_a_graph_read_back_from_the_store_holds_the_stored_routes(repo: Path, monkeypatch) -> None:
+    """With the build units its services come from; a failed read holds none and raises nothing."""
+    from repowise.core.build_units.services import services_of_build
+    from repowise.core.ingestion import GraphBuilder
+    from repowise.core.persistence.crud import build_units
+
+    _index(repo)
+    stored = _stored(repo)
+
+    def held() -> GraphBuilder:
+        builder = GraphBuilder(repo_path=repo)
+        assert builder.build_units is None
+
+        async def step(session: Any, repo_id: str) -> None:
+            await held_routes.hold_stored_routes(session, repo_id, builder)
+
+        _with_store(repo, step)
+        return builder
+
+    builder = held()
+    assert sorted(builder.held_routes.routes, key=lambda r: r.key) == stored
+    assert held_routes.routes_to_store(builder) is None
+    assert services_of_build(builder) is not None
+
+    async def broken(*_args: Any) -> None:
+        raise RuntimeError("no units")
+
+    monkeypatch.setattr(build_units, "load_build_units", broken)
+    builder = held()
+    assert builder.held_routes is None
+    assert "no units" in builder.routes_not_held
