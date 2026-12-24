@@ -224,17 +224,21 @@ def resolve_cpp_import(module_path: str, importer_path: str, ctx: ResolverContex
     # a quoted include, which the importer-relative join catches. The
     # stdlib filter is conservative — bare names like ``vector`` resolve
     # to None which is what we want.
+    angle_form = module_path.startswith("<") and module_path.endswith(">")
     module_path = module_path.strip("<>")
-    # Heuristic: if the raw text never collides with a repo file in
-    # ``ctx.path_set`` AND it matches a stdlib name, treat as system.
+    # Treat stdlib-named includes as system headers unless a quoted include
+    # matches a sibling file beside the includer (C/C++ `#include "threads.h"`
+    # searches the includer's directory before system paths).
     system_form = False
     if module_path:
         from .cpp_workspace import is_stdlib_include
 
-        # Only treat as system when the path looks unambiguous (bare
-        # stem like ``vector`` or canonical ``stdio.h``) — quoted-form
-        # ``"vector"`` could in theory be a repo file, but in practice
-        # repos don't ship ``./vector`` next to a C++ TU.
         if is_stdlib_include(module_path):
-            system_form = True
+            if angle_form:
+                system_form = True
+            else:
+                importer_rel, importer_dir = _normalise_importer(importer_path, ctx)
+                candidate_rel = posixpath.normpath(posixpath.join(importer_dir, module_path))
+                if candidate_rel not in ctx.path_set or candidate_rel == importer_rel:
+                    system_form = True
     return _resolve_single(module_path, importer_path, ctx, system_form=system_form)
