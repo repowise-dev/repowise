@@ -61,8 +61,8 @@ _COMMENT = ("#", "//", "/*", "*")
 _CLOSURE = re.compile(
     r"=>|\bfunction\b|\blambda\b|\bfunc\s*\(|\s->\s|->\s*\{|(?<=[(,])\s*(?:move\s*)?\|"
 )
-# Java's ``x->work(x)``; elsewhere ``->`` without spaces reads a member.
-_TIGHT_LAMBDA = re.compile(r"\(\s*(?:\w+|\([^()]*\))->")
+# Java's ``x->work(x)`` (elsewhere ``->`` without spaces reads a member), Swift's ``({ .. })``.
+_FIRST_CLOSURE = re.compile(r"\(\s*(?:(?:\w+|\([^()]*\))->|\{)")
 _CALLED = re.compile(r"\w+\s*(?:<[^()]*>)?\s*\(")
 _MAX_CALL_LINES = 60
 # A quoted string on one line; not a Rust lifetime (``&'a str``).
@@ -115,29 +115,32 @@ def _open_block(text: str) -> bool:
     return blocks > 0
 
 
-def _hands_closure(text: str, opener: str, called: bool) -> bool:
+def _hands_closure(text: str, opener: str, called: bool, below: Iterable[str] = ()) -> bool:
     """Whether *text* ends inside a function handed to the last *opener*, or right at one.
 
     ``run().catch(handler())`` calls ``handler`` itself at once, so what follows
-    *text* counts only when it is not *called*: ``each(this::save)``.
+    *text* counts only when it is not *called*: ``each(this::save)``. *below* are
+    the lines from *text* up to the call, where the function can start.
     """
     at = text.rfind(opener)
     if at < 0 or _open_brackets(text[at:]) <= 0:
         return False
-    given = text[at + len(opener) - 1 :]
-    return not called or bool(_CLOSURE.search(given) or _TIGHT_LAMBDA.match(given))
+    if not called:
+        return True
+    given = "\n".join((text[at + len(opener) - 1 :], *map(_code_only, below)))
+    return bool(_CLOSURE.search(given) or _FIRST_CLOSURE.match(given))
 
 
-def _taken_by(text: str, called: bool = False) -> str | None:
+def _taken_by(text: str, called: bool = False, below: Iterable[str] = ()) -> str | None:
     """The block of a function handed to a call that *text* leaves open, or a Rust error arm.
 
     *text* is blanked by :func:`_code_only`.
     """
     if _ERR_ARM.match(text) or (_IF_ERR.match(text) and _open_block(text)):
         return "handler"
-    if _hands_closure(text, ".catch(", called):
+    if _hands_closure(text, ".catch(", called, below):
         return "handler"
-    if any(_hands_closure(text, each, called) for each in _EACH):
+    if any(_hands_closure(text, each, called, below) for each in _EACH):
         return "loop"
     blocks = list(_EACH_BLOCK.finditer(text))
     return "loop" if blocks and not _BLOCK_END.search(text, blocks[-1].end()) else None
@@ -154,9 +157,9 @@ def _keyword(text: str) -> tuple[re.Match[str], str] | None:
     return head, kind
 
 
-def _block_of(text: str) -> str | None:
-    """The kind of block a line opens, when its call sits deeper than the line."""
-    if taken := _taken_by(_code_only(text)):
+def _block_of(text: str, called: bool, below: Iterable[str]) -> str | None:
+    """The kind of block a line opens, when its call sits deeper, after the lines *below*."""
+    if taken := _taken_by(_code_only(text), called, below):
         return taken
     if found := _keyword(text):
         return found[1]
@@ -185,6 +188,8 @@ def _enclosing(lines: list[str], line: int, def_line: int, col: int) -> list[str
     """Kinds of the blocks around the call at *line*, *col*, innermost first, up to the definition."""
     kinds: list[str] = []
     limit = _indent(lines[line - 1])
+    called = bool(_CALLED.match(lines[line - 1], col))
+    before = _code_only(lines[line - 1])[:col]
     for number in range(line - 1, max(def_line, 1) - 1, -1):
         if limit == 0:
             break
@@ -202,10 +207,9 @@ def _enclosing(lines: list[str], line: int, def_line: int, col: int) -> list[str
         if _SCOPE.match(stripped):
             break
         limit = indent
-        kind = _block_of(stripped)
-        if kind == "branch" and _in_condition(
-            stripped, [*lines[number : line - 1], _code_only(lines[line - 1])[:col]]
-        ):
+        below = [*lines[number : line - 1], before]
+        kind = _block_of(stripped, called, below)
+        if kind == "branch" and _in_condition(stripped, below):
             kind = "test" if _ELSE_IF.match(stripped) else None
         if kind:
             kinds.append(kind)
