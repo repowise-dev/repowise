@@ -44,7 +44,8 @@ One call shown is enough for the pair.
   target the source, deploy files or docs settle.
 - **Precision** counts the pairs shown that are real.
 - **Cannot be read**: the target is only known at run time. Not in the recall.
-- **Outside named**: a call to a service outside, and whether its host is read. Not in the recall.
+- **Outside named**: a call to a service outside, and whether its host is read. Not in the
+  recall, printed only: the rows are a sample and no baseline holds them.
 - **Unplaced links**: links with an end in no labelled service, such as a setup script.
 - Each miss says which end was not read, near the line its label cites.
 
@@ -61,8 +62,9 @@ in another repository, and build it there. Once a rule was built on a system, mo
 
 The labels were read from source, deploy files and docs by one reader, and 54 of the 113
 again by a second who did not see the first list. Both had the same 54 pairs. They
-differed only in pairs marked `either`, which are never counted. After the first run six
-`either` rows were added in bank-of-anthos: services that use one table a third creates.
+differed only in pairs marked `either`, which are never counted. Two corrections came
+after the first run: six `either` rows in bank-of-anthos (services that use one table a
+third creates), and the call of clinical-trials in gsrs, which goes to the gateway.
 
 ## Compare every row, not only the labels
 

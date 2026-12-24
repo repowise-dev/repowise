@@ -9,7 +9,7 @@ enough. Nothing here extracts a contract or reads a repository. The rules:
   *missed*. Pairs that need no answer are never counted as missed or wrong: ``either``
   (true, but a map may leave it out) and ``runtime`` (no source says who is called).
 - A link is *wrong* when no pair of its kind, ``real`` or ``either``, joins its
-  services. Both ends in one service, or an end no label places, is no pair.
+  services. Both ends in one service, or an end no label places, is no wrong pair.
 - An ``external`` service is *named* when a call of its caller carries its host.
 """
 
@@ -174,8 +174,6 @@ def _place(link: Any, placer: Placer, allowed: Mapping[PairId, Connection], resu
     if not sources or not targets:
         result.unplaced += 1
         return
-    if sources & targets:
-        return
     true = [
         allowed[key]
         for s in sources
@@ -183,7 +181,8 @@ def _place(link: Any, placer: Placer, allowed: Mapping[PairId, Connection], resu
         if (key := ((s.system, s.name), (t.system, t.name), kind)) in allowed
     ]
     result.found.update(c.key for c in true if c.status == REAL)
-    if not true:
+    # A library is on both sides when the caller and the server compile it.
+    if not true and not sources & targets:
         source, target = (
             min(side, key=lambda s: (s.system, s.name)) for side in (sources, targets)
         )
@@ -256,6 +255,6 @@ def connection_moves(
     for key in before.keys() | after.keys():
         old, new = before.get(key, GONE), after.get(key, GONE)
         if old != new:
-            side = better if new in ("found", GONE) else worse
+            side = better if new == "found" or (new == GONE and old != "found") else worse
             side.append(f"{key}: {old} -> {new}")
     return sorted(better), sorted(worse)

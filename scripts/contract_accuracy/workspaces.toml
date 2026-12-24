@@ -149,7 +149,7 @@ repos = [
 # Products with a frontend each and `/api/users` in most of them.
 [self-hosted-apps]
 setup = "5 unrelated systems"
-repos = ["mealie", "open-webui", "Kavita", "flagsmith", "bindery"]
+repos = ["mealie", "open-webui", "Kavita", "flagsmith", "bindery", "cbioportal"]
 
 [flagsmith-nested]
 setup = "6 repos inside a repo"

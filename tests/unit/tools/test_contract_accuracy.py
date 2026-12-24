@@ -156,10 +156,15 @@ def test_one_link_shows_a_pair_and_an_unlabelled_one_is_wrong() -> None:
     assert result.runtime == 1
 
 
+def test_a_call_in_a_library_is_a_call_of_each_service_that_compiles_it() -> None:
+    result = _grade(_link("shop:lib/c.ts", "shop:api/r.py"))
+    assert (result.found, result.wrong) == ({"shop: web -> api (http)"}, {})
+
+
 def test_links_that_are_no_pair() -> None:
     result = _grade(
         _link("shop:web/a.ts", "shop:web/b.ts"),
-        _link("shop:lib/c.ts", "shop:api/r.py"),
+        _link("shop:lib/c.ts", "shop:web/a.ts"),
         _link("shop:scripts/seed.py", "shop:api/r.py"),
     )
     assert (result.found, result.wrong, result.unplaced) == (set(), {}, 1)
@@ -202,6 +207,28 @@ def test_a_new_wrong_pair_is_worse_and_a_gone_one_better() -> None:
     )
     assert better == ["b: wrong -> not shown", "c: missed -> found"]
     assert worse == ["a: found -> missed", "d: not shown -> wrong"]
+
+
+def test_a_label_that_leaves_with_its_found_pair_is_worse() -> None:
+    assert connections.connection_moves({"a": "found"}, {}) == ([], ["a: found -> not shown"])
+
+
+def test_a_link_that_changes_when_a_system_has_company_is_a_row() -> None:
+    score = _load("score")
+    kept, lost = _link("shop:web/a.ts", "shop:api/r.py"), _link("shop:web/b.ts", "shop:api/r.py")
+    across = _link("shop:web/a.ts", "bank:l.py")
+    workspaces = {
+        name: {"setup": "any", "repos": repos}
+        for name, repos in (("shop", ["shop"]), ("again", ["shop"]), ("both", ["shop", "bank"]))
+    }
+    links = {"shop": [kept, lost], "again": [kept, lost], "both": [kept, across]}
+    results = {name: _grade(*rows) for name, rows in links.items()}
+    assert score.report_setups(results, links, workspaces) == {
+        "both | link: shop web/b.ts x shop api/r.py": "gone beside others"
+    }
+    verdicts = score.connection_verdicts(results)
+    assert verdicts["both | shop: web -> api (http)"] == "found"
+    assert verdicts["both | shop: web -> bank/ledger (http)"] == "wrong"
 
 
 def test_the_interval_holds_the_share() -> None:

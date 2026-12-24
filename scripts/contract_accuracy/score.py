@@ -9,10 +9,10 @@ shown (``connections.txt``, in the setups of ``workspaces.toml``).
     python scripts/contract_accuracy/score.py --dump out/after   # and write every row
 
 Exits 1 when a label or a connection reads worse than in ``baseline.json`` or
-``connections_baseline.json``. The ``repowise`` on
-``PYTHONPATH`` is the one graded, so another checkout can be graded with this
-script. Repositories are fetched at the commit ``repos.toml`` pins and only read:
-none of their code is run. ``README.md`` has the rest.
+``connections_baseline.json``. The ``repowise`` on ``PYTHONPATH`` is the one graded,
+so another checkout can be graded with this script. Repositories are fetched at the
+commit ``repos.toml`` pins and only read: none of their code is run. ``README.md``
+has the rest.
 """
 
 from __future__ import annotations
@@ -253,7 +253,7 @@ def report_setups(
     results: dict[str, Result], links: dict[str, list[Any]], workspaces: dict[str, Any]
 ) -> dict[str, str]:
     """Print each workspace by setup; return the links that change when a system has company."""
-    changed: dict[str, int] = {}
+    changed: dict[str, set[str]] = {}
     rows: dict[str, str] = {}
     for name in results:
         members = set(workspaces[name]["repos"])
@@ -267,16 +267,18 @@ def report_setups(
                 if x.consumer_repo in repos and x.provider_repo in repos
             }
             before = {link_id(x) for x in links[alone]}
-            changed[name] = changed.get(name, 0) + len(inside ^ before)
+            changed.setdefault(name, set())
             for link in inside ^ before:
                 verdict = "gone beside others" if link in before else "only beside others"
-                rows[f"{name} | link: {' '.join(link)}"] = verdict
-    print(
-        "\n| Setup | Workspace | Shown | Wrong | Links changed by company |\n|---|---|---|---:|---:|"
-    )
+                key = f"{name} | link: {' '.join(link)}"
+                changed[name].add(key)
+                rows[key] = verdict
+    print("\n| Setup | Workspace | Shown | Wrong | Unplaced links | Links changed by company |")
+    print("|---|---|---|---:|---:|---:|")
     for name, r in sorted(results.items(), key=lambda item: workspaces[item[0]]["setup"]):
         cells = [workspaces[name]["setup"], name, f"{len(r.found)} of {len(r.real)}", len(r.wrong)]
-        print("| " + " | ".join(map(str, [*cells, changed.get(name, "")])) + " |")
+        company = len(changed[name]) if name in changed else ""
+        print("| " + " | ".join(map(str, [*cells, r.unplaced, company])) + " |")
     return rows
 
 
