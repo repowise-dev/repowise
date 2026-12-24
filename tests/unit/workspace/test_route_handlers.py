@@ -586,7 +586,9 @@ def test_a_laravel_class_or_resource_says_its_method(tmp_path: Path) -> None:
         "Route::get('/inline', fn () => app(PingController::class));\n"
         "Route::get('/old', 'PingController@show');",
         {
-            "PingController.php": _php("", "class PingController\n{\n    function __invoke() {}\n}"),
+            "PingController.php": _php(
+                "", "class PingController\n{\n    function __invoke() {}\n}"
+            ),
             "PhotoController.php": _php("", "class PhotoController\n{\n    function Index() {}\n}"),
         },
     )
@@ -604,6 +606,15 @@ def test_a_laravel_class_or_resource_says_its_method(tmp_path: Path) -> None:
     [
         ("class UserController extends Base\n{\n}", "Base.php::Base::show"),
         ("class UserController extends Base\n{\n    use Shows;\n}", "Shows.php::Shows::show"),
+        ("class UserController extends Base { use Lists; use Shows; }", "Shows.php::Shows::show"),
+        # The trait only asks for the method; the parent has it.
+        ("class UserController extends Base\n{\n    use Asks;\n}", "Base.php::Base::show"),
+        # A trait of a class written inside a method is not the controller's.
+        (
+            "class UserController extends Base\n{\n    function a() {\n"
+            "        return new class {\n            use Shows;\n        };\n    }\n}",
+            "Base.php::Base::show",
+        ),
         # Outside the repo, and may declare the method.
         ("class UserController extends \\Vendor\\Base\n{\n}", None),
         ("class UserController extends Base\n{\n    use \\Vendor\\Shows;\n}", None),
@@ -630,6 +641,7 @@ def test_a_laravel_method_may_come_from_a_trait_or_a_parent(
             "UserController.php": _php("", child),
             "Base.php": _php("", "abstract class Base\n{\n    function show() {}\n}"),
             "Shows.php": _php("", "trait Shows\n{\n    function show() {}\n}"),
+            "Asks.php": _php("", "trait Asks\n{\n    abstract function show();\n}"),
             "AlsoShows.php": _php("", "trait AlsoShows\n{\n    function show() {}\n}"),
             "Lists.php": _php("", "trait Lists\n{\n    function index() {}\n}"),
         },
@@ -640,10 +652,18 @@ def test_a_laravel_method_may_come_from_a_trait_or_a_parent(
 def test_a_laravel_class_declared_twice_or_elsewhere_serves_nothing(tmp_path: Path) -> None:
     files = {
         **_LARAVEL,
-        "routes/web.php": "<?php\nuse App\\Http\\Controllers\\{Twice, Gone};\n"
+        "routes/web.php": "<?php\nuse App\\Http\\Controllers\\{Once, Twice, Gone};\n"
+        "Route::get('/once', [Once::class, 'show']);\n"
         "Route::get('/twice', [Twice::class, 'show']);\nRoute::get('/gone', [Gone::class, 'show']);\n",
+        f"{_CONTROLLERS}/Once.php": _php("", "class Once\n{\n    function show() {}\n}"),
         f"{_CONTROLLERS}/Twice.php": _php("", "class Twice\n{\n    function show() {}\n}"),
         "copy/Twice.php": _php("", "class Twice\n{\n    function show() {}\n}"),
-        f"{_CONTROLLERS}/Admin/Gone.php": _php("\\Admin", "class Gone\n{\n    function show() {}\n}"),
+        f"{_CONTROLLERS}/Admin/Gone.php": _php(
+            "\\Admin", "class Gone\n{\n    function show() {}\n}"
+        ),
     }
-    assert _handlers(tmp_path, files) == {"/twice": None, "/gone": None}
+    assert _handlers(tmp_path, files) == {
+        "/once": f"{_CONTROLLERS}/Once.php::Once::show",
+        "/twice": None,
+        "/gone": None,
+    }

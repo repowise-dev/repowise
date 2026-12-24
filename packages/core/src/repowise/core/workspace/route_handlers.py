@@ -16,7 +16,7 @@ import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from repowise.core.ingestion.framework_routes_js import (
     JS_EXTS,
@@ -82,8 +82,6 @@ _GO_HANDLER_RE = re.compile(
 #: The declaration a Go package name stands in, alone or in a block.
 _GO_DECLARES_RE = re.compile(r"(const|var|func|type)\b")
 _GO_LITERAL_RE = re.compile(r"\s*(?:var\s+)?\w+[^=\n]*=\s*(?:[\"`\d-]|(?:true|false)\b)")
-#: ``use Lists, Shows;`` in a class body, or ``use Lists { ... }`` with its renames.
-_PHP_TRAITS_RE = re.compile(r"^[ \t]*use\s+([\w\\\s,]+?)\s*(?:;|\{([^}]*)\})", re.M)
 _GO_RECEIVER_RE = re.compile(r"^func \([^()]*\) ")
 #: A Node handler's parameters: a request and more, or the one context Koa and Hono pass.
 #: One that takes an error first answers only for a failed request.
@@ -614,6 +612,7 @@ class _PhpClasses:
         self._context: Any = None
         self._qualifiers: dict[str, Callable[[str], str]] = {}
         self._namespaces: dict[str, str | None] = {}
+        self._shapes: dict[str, _PhpClass] = {}
 
     def handler(self, file_path: str, cls: str, method: str) -> IndexedSymbol | None:
         """The function ``cls::method`` is, as *file_path* means the class."""
@@ -633,25 +632,24 @@ class _PhpClasses:
         cls = self._class(fqn)
         path = cls.file_path
         own = f"{cls.symbol_id}::{name}".lower()  # PHP method names ignore case
-        for symbol in self._index.symbols_for_file(path):
-            if symbol.kind == "method" and symbol.symbol_id.lower() == own:
-                return symbol
-        code = self._body(cls)
-        from_traits = []
-        for used, renames in _PHP_TRAITS_RE.findall(code):
-            if re.search(rf"\b{name}\b", renames, re.I):
-                raise LookupError(name)
-            for trait in used.split(","):
-                found = self._method(self._full_name(path, trait.strip()), name, depth + 1)
-                from_traits += [found] if found is not None else []
+        found = [
+            s
+            for s in self._index.symbols_for_file(path)
+            if s.kind == "method" and s.symbol_id.lower() == own
+        ]
+        # A trait may only ask for the method (``abstract function show();``).
+        if found and (cls.kind == "class" or name.lower() not in self._shape(cls).abstract):
+            return found[0]
+        shape = self._shape(cls)
+        if re.search(rf"\b{name}\b", shape.renames, re.I):
+            raise LookupError(name)
+        used = (self._method(self._full_name(path, t), name, depth + 1) for t in shape.traits)
+        from_traits = [method for method in used if method is not None]
         if len(from_traits) > 1:
             raise LookupError(name)
-        if from_traits:
-            return from_traits[0]
-        parent = re.search(rf"\bclass\s+{cls.name}\s+extends\s+([\w\\]+)", code)
-        if parent is None:
-            return None
-        return self._method(self._full_name(path, parent[1]), name, depth + 1)
+        if from_traits or shape.parent is None:
+            return from_traits[0] if from_traits else None
+        return self._method(self._full_name(path, shape.parent), name, depth + 1)
 
     def _class(self, fqn: str) -> IndexedSymbol:
         """The one class or trait *fqn* names."""
@@ -691,12 +689,60 @@ class _PhpClasses:
             self._namespaces[file_path] = file_namespace(self._text(file_path) or "")
         return self._namespaces[file_path]
 
-    def _body(self, cls: IndexedSymbol) -> str:
-        """The lines of *cls*, comments blanked."""
-        from repowise.core.ingestion.languages.php_same_namespace import blank_php_comments
+    def _shape(self, cls: IndexedSymbol) -> _PhpClass:
+        if cls.symbol_id not in self._shapes:
+            self._shapes[cls.symbol_id] = _php_class(self._text(cls.file_path) or "", cls.name)
+        return self._shapes[cls.symbol_id]
 
-        lines = (self._text(cls.file_path) or "").split("\n")
-        return blank_php_comments("\n".join(lines[cls.start_line - 1 : cls.end_line]))
+
+class _PhpClass(NamedTuple):
+    """What a PHP class or trait takes from others, each as written."""
+
+    parent: str | None
+    traits: list[str]
+    #: The ``{ index as show; }`` of its ``use`` clauses.
+    renames: str
+    #: Its abstract methods, lower case.
+    abstract: set[str]
+
+
+def _php_class(text: str, name: str) -> _PhpClass:
+    """The class or trait *name* of a PHP file. Raises LookupError when it cannot be read."""
+    from tree_sitter import Parser
+
+    from repowise.core.ingestion.parser.grammars import _get_language
+
+    language = _get_language("php")
+    nodes = [Parser(language).parse(text.encode()).root_node] if language is not None else []
+    while nodes:
+        node = nodes.pop()
+        named = node.child_by_field_name("name")
+        if node.type not in ("class_declaration", "trait_declaration") or (
+            named is None or named.text != name.encode()
+        ):
+            nodes.extend(node.named_children)
+            continue
+        parent, traits, renames, abstract = None, [], "", set()
+        body = node.child_by_field_name("body")
+        for child in [*node.named_children, *(body.named_children if body else ())]:
+            written = [
+                c.text.decode()
+                for c in child.named_children
+                if c.type in ("name", "qualified_name")
+            ]
+            if child.type == "base_clause":
+                parent = written[0]
+            elif child.type == "use_declaration":
+                traits += written
+                renames += "".join(
+                    c.text.decode() for c in child.named_children if c.type == "use_list"
+                )
+            elif child.type == "method_declaration" and any(
+                c.type == "abstract_modifier" for c in child.named_children
+            ):
+                abstract.add(written[0].lower())
+        return _PhpClass(parent, traits, renames, abstract)
+    raise LookupError(name)
 
 
 def names(symbol: IndexedSymbol, expr: str) -> bool:
