@@ -298,7 +298,12 @@ async def refresh_statement_site_index(ctx: FullUpdatePersist) -> None:
 
     with timed(ctx.timings, "persist.statement_sites"):
         await refresh_sites(
-            ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs, graph=ctx.graph_code()
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            graph_builder=ctx.graph_builder,
+            graph=ctx.graph_code(),
         )
 
 

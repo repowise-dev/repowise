@@ -3005,10 +3005,11 @@ async def read_statement_sites(
     repo_path: Path,
     inputs: dict[str, list[str]] | None = None,
     held: Mapping[str, bytes | None] | None = None,
+    run_origins: Mapping[str, str] | None = None,
 ) -> list[StatementSite]:
     """Every statement site of the checkout at *repo_path*, functions from the stored symbols.
 
-    *held* is :func:`refresh_statement_sites`'s.
+    *held* is :func:`refresh_statement_sites`'s, *run_origins* its *origins*.
     """
     import asyncio
 
@@ -3019,6 +3020,8 @@ async def read_statement_sites(
 
     texts = await asyncio.to_thread(_repo_texts, Path(repo_path).resolve(), held)
     origins = await load_origins(session, repo_id, texts)
+    if run_origins is not None:
+        origins = {path: run_origins.get(path) or known for path, known in origins.items()}
     # A Java build file is ``build`` code; its dependencies still say which
     # libraries write SQL (:mod:`.java_queries`).
     texts = {
@@ -3083,6 +3086,7 @@ async def refresh_statement_sites(
     changed_paths: Iterable[str] | None = None,
     held: Mapping[str, bytes | None] | None = None,
     graph: str | None = None,
+    origins: Mapping[str, str] | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s statement sites into ``statement_sites``; returns the rows written.
 
@@ -3096,7 +3100,8 @@ async def refresh_statement_sites(
     update reads again. The write is one savepoint. *held* is every file an
     index just walked with its bytes, where it has them
     (:mod:`repowise.core.pipeline.held_files`); None walks the repo. *graph* is
-    ``refresh_route_table``'s.
+    ``refresh_route_table``'s. *origins* is the ``code_origin`` by path of a run that
+    has yet to store it.
     """
     from repowise.core.persistence.crud.statement_sites import (
         replace_statement_sites,
@@ -3121,7 +3126,7 @@ async def refresh_statement_sites(
                 return None
     inputs: dict[str, list[str]] = {}
     try:
-        sites = await read_statement_sites(session, repo_id, repo_path, inputs, held)
+        sites = await read_statement_sites(session, repo_id, repo_path, inputs, held, origins)
     except Exception as exc:
         _log.warning("statement sites not refreshed: %r", exc)
         async with session.begin_nested():
