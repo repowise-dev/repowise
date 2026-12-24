@@ -102,7 +102,7 @@ def _read(r: ChangeBlastRadiusResponse) -> _Reach:
 
     def is_test(path: str) -> bool:
         s = signals.get(path)
-        return bool(s and s.is_test) or path_origin(path) == "test"
+        return s.is_test if s else path_origin(path) == "test"
 
     def marks(path: str) -> _Marks:
         s = signals.get(path)

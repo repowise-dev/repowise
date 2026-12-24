@@ -131,6 +131,11 @@ describe("readReach", () => {
       expect(isTestFile(p, undefined)).toBe(true);
     for (const p of ["src/testing.py", "src/attest.ts", "contest/a.py"]) expect(isTestFile(p, undefined)).toBe(false);
   });
+
+  it("takes the server's flag over the name", () => {
+    const signal = { path: "src/spec/models.py", is_hotspot: null, health_score: null, module: null, is_test: false };
+    expect(isTestFile(signal.path, signal)).toBe(false);
+  });
 });
 
 describe("riskySpots", () => {

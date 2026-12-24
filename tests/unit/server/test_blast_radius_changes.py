@@ -204,6 +204,27 @@ async def test_counts_tests_apart_and_names_the_changed_files_owner(client, sess
     assert body["changed_owners"] == [{"email": "bo@example.com", "name": "Bo Chen", "files": 1}]
 
 
+async def test_signals_flag_a_test_by_its_code_origin(session, client, tmp_path):
+    repo = await create_test_repo(client, tmp_path)
+    rid = repo["id"]
+    session.add(
+        HealthFileMetric(
+            repository_id=rid, file_path="src/checks/verify.py", score=8.0, code_origin="test"
+        )
+    )
+    await session.commit()
+    paths = ["spec/models/user_spec.rb", "src/checks/verify.py", "src/spec/models.py"]
+
+    result = await PRBlastRadiusAnalyzer(session, rid).analyze_files(paths, with_graph=True)
+
+    signals = {s["path"]: s["is_test"] for s in result["affected_signals"]}
+    assert signals == {
+        "spec/models/user_spec.rb": True,
+        "src/checks/verify.py": True,
+        "src/spec/models.py": False,
+    }
+
+
 async def test_plain_analysis_keeps_its_shape(session, client, tmp_path):
     """The MCP risk tool reuses analyze_files; the drawing data stays opt-in."""
     repo = await create_test_repo(client, tmp_path)

@@ -602,11 +602,14 @@ class PRBlastRadiusAnalyzer:
         has none of them, and a screen says so rather than calling it untested
         or unowned. A doc or config file the graph skips still has history.
         """
+        from repowise.core.code_origin import origins_of
+
         if not paths:
             return []
         hotspot: dict[str, bool] = {}
         indexed: set[str] = set()
         health: dict[str, tuple[float | None, str | None]] = {}
+        stored: dict[str, str | None] = {}
         # Chunked: a branch can reach thousands of files and SQLite caps bound
         # parameters per statement.
         for i in range(0, len(paths), 500):
@@ -618,15 +621,19 @@ class PRBlastRadiusAnalyzer:
                 )
             ):
                 hotspot[path] = bool(is_hot)
-            for path, score, module in await self._session.execute(
+            for path, score, module, origin in await self._session.execute(
                 select(
-                    HealthFileMetric.file_path, HealthFileMetric.score, HealthFileMetric.module
+                    HealthFileMetric.file_path,
+                    HealthFileMetric.score,
+                    HealthFileMetric.module,
+                    HealthFileMetric.code_origin,
                 ).where(
                     HealthFileMetric.repository_id == self._repo_id,
                     HealthFileMetric.file_path.in_(chunk),
                 )
             ):
                 health[path] = (score, module)
+                stored[path] = origin
             indexed.update(
                 (
                     await self._session.execute(
@@ -637,13 +644,14 @@ class PRBlastRadiusAnalyzer:
                     )
                 ).scalars()
             )
+        origins = origins_of(paths, stored)
         return [
             {
                 "path": p,
                 "is_hotspot": hotspot.get(p),
                 "health_score": health.get(p, (None, None))[0],
                 "module": health.get(p, (None, None))[1],
-                "is_test": p in test_files,
+                "is_test": p in test_files or origins[p] == "test",
                 "indexed": p in indexed or p in hotspot or p in health,
             }
             for p in paths
