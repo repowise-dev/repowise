@@ -76,12 +76,16 @@ def run_starts(
         StartGroup(g["kind"], g["count"], tuple(Start(**s) for s in g["starts"]))
         for g in page_metadata.get(STARTS_KEY) or ()
     ]
+    graph = graph_builder.graph() if groups else {}
+    # Asked too when there is a stored list: it may be cut before a file the page names.
+    named = all(s.file in graph for g in groups for s in g.starts)
     stored = getattr(graph_builder, "stored_entries", None)
     if stored is None:
-        graph = graph_builder.graph() if groups else {}
-        return groups if all(s.file in graph for g in groups for s in g.starts) else []
+        return groups if named else []
     left = _still_there(stored, graph_builder, parsed_files)
-    return groups if groups and len(left.entries) == len(stored.entries) else start_groups(left)
+    if groups and named and len(left.entries) == len(stored.entries):
+        return groups
+    return start_groups(left)
 
 
 def _still_there(listed: EntryList, graph_builder: Any, parsed_files: Sequence[Any]) -> EntryList:
@@ -123,7 +127,8 @@ def start_groups(listed: EntryList) -> list[StartGroup]:
 def linked(groups: Iterable[StartGroup], plans: Sequence[FlowPlan]) -> list[StartGroup]:
     """*groups* with the walkthrough of each entry: the one told by its name.
 
-    A run without routes tells a route's walkthrough by its function alone.
+    A run without routes tells a route's walkthrough by its function alone:
+    the first entry of that function gets the link.
     """
     by_name = {(p.kind, p.public, p.steps[0].path): p.title for p in reversed(plans)}
     by_node = {p.entry_id: p.title for p in plans if p.kind == FUNCTION}
@@ -132,7 +137,7 @@ def linked(groups: Iterable[StartGroup], plans: Sequence[FlowPlan]) -> list[Star
             group,
             starts=tuple(
                 replace(
-                    s, title=by_name.get((group.kind, s.name, s.file)) or by_node.get(s.node, "")
+                    s, title=by_name.get((group.kind, s.name, s.file)) or by_node.pop(s.node, "")
                 )
                 for s in group.starts
             ),

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import replace
 from types import SimpleNamespace
 
-from repowise.core.entries.model import API, CLI, JOB, PROGRAM, ROUTE, Entry, EntryList
+from repowise.core.entries.model import API, CLI, FUNCTION, JOB, PROGRAM, ROUTE, Entry, EntryList
 from repowise.core.generation.flow_pages import FlowPlan
 from repowise.core.generation.flow_trace import FlowStep
 from repowise.core.generation.onboarding.slots import with_next_link
@@ -228,6 +229,21 @@ def test_routes_that_share_a_function_are_not_all_the_same_walkthrough() -> None
         "- **How a request to GET /u is handled**",
         "- `POST /u` in `a.py`",
     ]
+    # A run without routes knows the walkthrough by the function only.
+    plan = replace(plan, title="How h works", kind=FUNCTION, public="h")
+    assert _section(_listed(*routes), plan).splitlines()[4:] == [
+        "- `GET /u`: **How h works**",
+        "- `POST /u` in `a.py`",
+    ]
+
+
+def test_a_cut_list_does_not_vouch_for_a_file_it_lost() -> None:
+    routes = [_route("GET /a", file="a.py"), _route("GET /z", file="z.py")]
+    run = _holding("a.py")
+    run.stored_entries = _listed(routes[0], route=1)
+    metadata = {STARTS_KEY: stored_starts(start_groups(_listed(*routes)))}
+    (group,) = run_starts(run, [], metadata)
+    assert [s.name for s in group.starts] == ["GET /a"]
 
 
 def test_the_section_is_the_last_one_and_written_once() -> None:
