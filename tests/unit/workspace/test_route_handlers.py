@@ -159,7 +159,15 @@ _PRIVATE = "function real(req, res) {}\nfunction list(req, res) {}\n"
             "let Users\nexport default Users = {\n  list(req, res) {},\n};\n",
             "u.js::list",
         ),
-        # ...but the wrapper around a whole module is not its handler.
+        # ...and a call given anything else makes the handler.
+        (_USE_MEMBER, "const Tour = model('x');\nexports.list = factory.all(Tour);\n", None),
+        (
+            "const h = require('./v').list(1);\nfunction mount(app) {\n"
+            "  const users = require('./v').list(2);\n  app.get('/x', users);\n}\n",
+            "",
+            None,
+        ),
+        # The wrapper around a whole module is not its handler.
         (
             "import h from './u';\napp.get('/x', h);\n",
             "function wrap(fn) { return fn; }\nfunction list() {}\nmodule.exports = wrap(list);\n",
@@ -187,6 +195,7 @@ _PRIVATE = "function real(req, res) {}\nfunction list(req, res) {}\n"
             "",
             None,
         ),
+        ("function list() {}\nconst mount = (app, list) => app.get('/x', list);\n", "", None),
         # One a function requires itself is read.
         (
             "function mount(app) {\n  const users = require('./v');\n  app.get('/x', users.list);\n}\n",
@@ -210,12 +219,19 @@ def test_a_barrel_with_no_function_of_its_own_is_followed(tmp_path: Path) -> Non
         "export * as users from './u';\nexport { list } from './u';\n",
         "c/u.js": "export function list(req, res) {}\n",
     }
-    # `/a` and `/b` name `users` said twice, by the object and by the re-export.
-    found = _handlers(tmp_path, files)
-    assert found["/c"] == "c/u.js::list"
+    # `users` is said twice, by the object and by the re-export.
+    assert _handlers(tmp_path, files) == {"/a": None, "/b": None, "/c": "c/u.js::list"}
     files["c/index.js"] = "import users from './u';\nexport default { users };\nexport { users };\n"
     found = _handlers(tmp_path, files)
     assert (found["/a"], found["/b"]) == ("c/u.js::list", "c/u.js::list")
+
+
+def test_a_decorated_function_is_the_handler_when_its_name_is_used_twice(tmp_path: Path) -> None:
+    files = {
+        "a.py": "from flask import Flask\n\napp = Flask(__name__)\n\n\nclass Users:\n"
+        "    def index(self):\n        return 1\n\n\n@app.route('/x')\ndef index():\n    return 2\n",
+    }
+    assert _handlers(tmp_path, files) == {"/x": "a.py::index"}
 
 
 def test_modules_exporting_each_others_member_end_the_search(tmp_path: Path) -> None:

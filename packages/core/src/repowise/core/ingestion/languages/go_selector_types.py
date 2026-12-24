@@ -143,6 +143,8 @@ def go_file_facts(text: str) -> GoFileFacts:
 
 def _first_result(function: Node) -> WrittenType | None:
     """The type *function* returns, the first of several (``(*Server, error)``)."""
+    if function.child_by_field_name("type_parameters") is not None:
+        return None  # may be one of them (``func First[T any](xs []T) T``)
     result = function.child_by_field_name("result")
     if result is not None and result.type == "parameter_list":
         first = result.named_children[0] if result.named_children else None
