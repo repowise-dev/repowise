@@ -169,6 +169,8 @@ class Given:
     fn: Function | None
     line: int
     value: Expr
+    #: Its method only stores what it is given, so an object it is not called on has another.
+    setter: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,3 +328,5 @@ class Module:
     classes: dict[str, Class] = field(default_factory=dict)
     #: ``app.config["URL"] = x`` as ``URL`` -> where, and what.
     config: dict[str, list[tuple[Function, Expr]]] = field(default_factory=dict)
+    #: What importing the file gives, where that is the class it is named after and not the file.
+    main: Class | None = None

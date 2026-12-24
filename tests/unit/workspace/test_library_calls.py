@@ -1085,6 +1085,30 @@ def with_a_kind():
     of_a_kind("a")
 
 
+class Urls:
+    def __init__(self, base):
+        self.base = base
+
+    def of(self, path):
+        return self.base + path
+
+
+def of_a_typed_object(urls: Urls):
+    requests.get(urls.of("/typed"))  # -> GET /made/typed
+
+
+def with_urls():
+    of_a_typed_object(Urls(HOSTS["a"]["url"] + "/made"))
+
+
+def item(kind, number):
+    return "http://a:80/" + kind + "/items/" + number
+
+
+def of_given(**given):
+    requests.get(item(**given))  # -> GET /{param}/items/{param}
+
+
 class Local:
     TEMPLATE = "http://{host}"
 
@@ -1300,7 +1324,7 @@ async def test_a_file_or_a_call_that_fails_costs_no_other_call(
     def fail(self: values.Values, expr: Expr, frame: values.Frame) -> list[Template]:
         return texts(self, expr, frame) if frame.fn.name != "odd" else 1 / 0  # type: ignore[return-value]
 
-    monkeypatch.setattr(project, "read_python", read)
+    monkeypatch.setitem(project._READERS, ".py", read)
     monkeypatch.setattr(values.Values, "texts", fail)
     index = await open_repo_index("repo", tmp_path)
     assert index is not None

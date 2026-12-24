@@ -18,12 +18,15 @@ from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
 
 from .budget import Budget
-from .expressions import Call, Expr, Function, Member, Module, Name, Unread
+from .expressions import Call, Expr, Function, Member, Module, Name, This, Unread
+from .java_reader import read_java
 from .python_reader import read_python
 
 if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import RepoIndex
 
+#: The languages that are read, by the end of a file's name.
+_READERS = {".py": read_python, ".java": read_java}
 _log = logging.getLogger("repowise.workspace.library_calls")
 
 
@@ -41,7 +44,7 @@ _Calls = dict[str, list[tuple[str, frozenset[int] | None]]]
 
 @dataclass
 class StoredCalls:
-    """The stored rows value reading joins, Python files only."""
+    """The stored rows value reading joins, of files in :data:`_READERS`' languages."""
 
     sites: dict[str, list[LibrarySite]] = field(default_factory=lambda: defaultdict(list))
     callees: _Calls = field(default_factory=lambda: defaultdict(list))
@@ -55,7 +58,7 @@ async def load_stored_calls(index: RepoIndex, packages: Collection[str]) -> Stor
 
     None when the index holds no complete ``external_call_sites``, or no row of *packages*.
     """
-    from sqlalchemy import select
+    from sqlalchemy import or_, select
     from sqlalchemy.exc import SQLAlchemyError
 
     from repowise.core.persistence.crud.external_call_sites import external_call_sites_complete
@@ -72,26 +75,28 @@ async def load_stored_calls(index: RepoIndex, packages: Collection[str]) -> Stor
             select(row.file_path, row.line, row.module, row.symbol_path).where(
                 row.repository_id == index.repo_id,
                 row.package.in_(sorted(packages)),
-                row.file_path.like("%.py"),
+                row.symbol_path != "",
             )
         )
         for path, line, module, symbol in sites:
-            stored.sites[path].append(LibrarySite(line, f"{module}.{symbol}"))
+            if _suffix(path) in _READERS:
+                stored.sites[path].append(LibrarySite(line, f"{module}.{symbol}"))
         if not stored.sites:
             return None
+        ends = sorted({_suffix(path) for path in stored.sites})
         edges = await session.execute(
             select(
                 edge.source_node_id, edge.target_node_id, edge.edge_type, edge.call_lines_json
             ).where(
                 edge.repository_id == index.repo_id,
-                edge.edge_type.in_(("calls", "extends", "references")),
-                edge.target_node_id.like("%.py::%"),
+                edge.edge_type.in_(("calls", "extends", "implements", "references")),
+                or_(*(edge.target_node_id.like(f"%{end}::%") for end in ends)),
             )
         )
     except (SQLAlchemyError, AttributeError, TypeError):
         return None  # a stand-in session, or an index without these tables
     for source, target, kind, lines in edges:
-        if kind == "extends":
+        if kind in ("extends", "implements"):
             stored.heirs[target.partition("::")[0]].add(source.partition("::")[0])
             continue
         at = None if kind == "references" else frozenset(json.loads(lines or "[]"))
@@ -103,10 +108,14 @@ async def load_stored_calls(index: RepoIndex, packages: Collection[str]) -> Stor
     return stored
 
 
+def _suffix(path: str) -> str:
+    return posixpath.splitext(path)[1]
+
+
 def _read(path: str, source: str) -> Module | None:
     """The file at *path*, or None: one that fails costs its own calls only."""
     try:
-        return read_python(path, source)
+        return _READERS[_suffix(path)](path, source)
     except Exception:
         _log.warning(
             "Reading the library calls of %s failed; skipped that file", path, exc_info=True
@@ -122,7 +131,7 @@ class Project:
     """Lookups over *sources* (path -> text) and the *stored* rows of one repo."""
 
     def __init__(self, sources: Mapping[str, str], index: RepoIndex, stored: StoredCalls) -> None:
-        self.sources = {p: text for p, text in sources.items() if p.endswith(".py")}
+        self.sources = {p: text for p, text in sources.items() if _suffix(p) in _READERS}
         self.stored = stored
         self.budget = Budget()
         self._index = index
@@ -219,6 +228,9 @@ class Project:
             names.add(fn.owner.name)
             targets.append(targets[0].rpartition("::")[0])
         seen: set[Call] = set()
+        for g, call in self._delegating(fn) if fn.constructs else ():
+            seen.add(call)
+            yield g, call
         for source, lines in [end for t in targets for end in self.stored.callers.get(t, ())]:
             caller = self._function(source)
             self.budget.spend(len(caller.calls) // 16 if caller is not None else 0)
@@ -249,6 +261,23 @@ class Project:
         known = self._sites[path]
         return [s for n in range(lines[0], lines[1] + 1) for s in known.get(n, ())]
 
+    def _delegating(self, fn: Function) -> Iterator[tuple[Function, Call]]:
+        """The ``this(...)`` and ``super(...)`` that Java starts the constructor *fn* with.
+
+        The index stores no call for them. The class and the number of arguments say which it is.
+        """
+        if fn.owner is None or _suffix(fn.path) != ".java":
+            return
+        for path in sorted({fn.path, *self.stored.heirs.get(fn.path, ())}):
+            module = self.module(path)
+            for g in module.functions if module is not None else ():
+                first = next(iter(g.calls), None) if g.constructs and g.owner is not None else None
+                if first is None or len(first.args) != fn.positional or g is fn:
+                    continue
+                above = isinstance(first.callee, Member) and first.callee.of == This(above=True)
+                if first.name == fn.owner.name and (above or g.owner is fn.owner):
+                    yield g, first
+
     # -- Names --------------------------------------------
 
     def taken(self, fn: Function, name: str) -> tuple[str, str | None] | None:
@@ -267,7 +296,7 @@ class Project:
         """Module paths by the last part of the name they are imported as."""
         out: dict[str, list[str]] = defaultdict(list)
         for path in self.sources:
-            named = path.removesuffix("/__init__.py").removesuffix(".py")
+            named = path.removesuffix("/__init__.py").removesuffix(_suffix(path))
             out[posixpath.basename(named)].append(path)
         return out
 
@@ -276,14 +305,19 @@ class Project:
 
         The import root is a folder *importer* is under; the nearest one wins.
         """
-        tail = dotted.replace(".", "/")
-        root, found = "", None
+        tail, suffix = dotted.replace(".", "/"), _suffix(importer)
+        root, found, elsewhere = "", None, []
         for path in self._by_name.get(posixpath.basename(tail), ()):
-            end = f"{tail}/__init__.py" if path.endswith("/__init__.py") else f"{tail}.py"
+            end = f"{tail}/__init__.py" if path.endswith("/__init__.py") else f"{tail}{suffix}"
             at = path.removesuffix(end)
-            inside = at != path and (not at or at.endswith("/")) and importer.startswith(at)
+            if at == path or (at and not at.endswith("/")):
+                continue
+            elsewhere.append(path)
+            inside = importer.startswith(at)
             if inside and (found is None or len(at) > len(root)):
                 root, found = at, path
+        if found is None and suffix == ".java" and len(elsewhere) == 1:
+            found = elsewhere[0]  # another module of the build
         return self.module(found) if found is not None else None
 
     def config_values(self, key: str) -> list[tuple[Function, Expr]]:

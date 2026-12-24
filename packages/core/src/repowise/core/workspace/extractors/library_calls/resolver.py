@@ -16,6 +16,7 @@ from collections import defaultdict, deque
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, NamedTuple, TypeVar
 
 from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX, ContractOrigin
@@ -23,6 +24,7 @@ from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX, C
 from ..base import ScanContext
 from ..http.client_calls import VERBS
 from ..http.dialect import build_consumer_contract
+from ..http.java_libraries import JAVA_HTTP_CLIENTS
 from ..http.paths import (
     DEFAULT_BASE_KEY,
     HOST_ONLY_KEY,
@@ -57,7 +59,10 @@ if TYPE_CHECKING:
 _log = logging.getLogger("repowise.workspace.library_calls")
 _T = TypeVar("_T")
 
-_PACKAGES = frozenset(lib.module for lib in PYTHON_HTTP_LIBRARIES)
+_PACKAGES = frozenset(
+    {lib.module for lib in PYTHON_HTTP_LIBRARIES}
+    | {name.rpartition(".")[0] for name in JAVA_HTTP_CLIENTS}
+)
 #: Functions of a library or a client that take the verb first: ``request("GET", url)``.
 _VERB_FIRST = frozenset({"request", "stream", "build_request"})
 #: Extraction stat: the stored library references of the files that take too much work to read.
@@ -84,6 +89,8 @@ _VERB_MODULE = f"(?:{'|'.join(sorted(PYTHON_VERB_MODULES))})"
 _HELD_RE = re.compile(
     rf"\b{_VERB_MODULE}\.(?:{'|'.join(sorted(VERBS))})\b(?!\s*\()|\bgetattr\(\s*{_VERB_MODULE}\s*,"
 )
+# ``${url}&page=1``: the unknown part has a query, and a path that is not known either.
+_AMPERSAND_RE = re.compile(r"\$\{[^}]*\}&")
 # The port after a host that is a hole: ``${host}:${port}/users``, ``${host}:8080/users``.
 _HOLE_PORT_RE = re.compile(r"^((?:https?://)?\$\{\w+\}):(?:\$\{\w+\}|\d+)(?=/|\$|$)")
 
@@ -380,6 +387,9 @@ class _Resolver:
             url, verbs = self._handled[call]
             yield _Sink("", Text("*"), url, verbs=verbs)
             return
+        if fn.path.endswith(".java"):
+            yield from self._java_sinks(fn, call)
+            return
         verb, url = _verb_and_url(call, self._called(fn, call))
         if verb is None or url is None:
             return
@@ -389,6 +399,40 @@ class _Resolver:
             for client in self._values.read(call.callee.of, Frame(fn, call.lines[0])):
                 if isinstance(client, Client):
                     yield from self._client_sinks(client, f"{client.dotted}.{call.name}", verb, url)
+
+    def _java_sinks(self, fn: Function, call: Call) -> Iterator[_Sink]:
+        """*call* when the index says that it is a client's: Java types the receiver."""
+        for site in self._project.stored.sites.get(fn.path, ()):
+            owner, _, name = site.symbol.rpartition(".")
+            client = JAVA_HTTP_CLIENTS.get(owner)
+            on_line = call.lines[0] <= site.line <= call.lines[1]
+            if client is None or not on_line or name != call.name:
+                continue
+            if not self._is_the_call(fn, call, site):
+                continue
+            verb: Expr | None = None
+            if name in client.by_verb:
+                verb = call.args[1] if len(call.args) > 1 else None
+            elif name in client.methods:
+                verb = Text(client.methods[name])
+            if verb is not None and call.args:
+                # Where the client is made may give it a base for a URL without a host.
+                yield _Sink(site.symbol, verb, call.args[0], (Hole("base_url"),))
+                return
+
+    def _is_the_call(self, fn: Function, call: Call, site: LibrarySite) -> bool:
+        """Whether the row *site* is *call*'s: ``cache.put(k, v); rest.put(url, v);``.
+
+        Of several of that name around its line, the innermost; two alike are told apart by
+        nothing that is stored, unless each has a row.
+        """
+        around = [
+            c for c in fn.calls if c.name == call.name and c.lines[0] <= site.line <= c.lines[1]
+        ]
+        size = min(c.lines[1] - c.lines[0] for c in around)
+        alike = [c for c in around if c.lines[1] - c.lines[0] == size]
+        rows = sum(s == site for s in self._project.stored.sites[fn.path])
+        return call in alike and len(alike) <= rows
 
     def _client_sinks(self, client: Client, symbol: str, verb: Expr, url: Expr) -> Iterator[_Sink]:
         bases, base = self._bases(client), None
@@ -591,15 +635,15 @@ class _Resolver:
             return None
         if not _URL_RE.match(url) or re.search(r"\s", url):
             return None
-        if _GLUED_HOST_RE.match(url):
+        if _GLUED_HOST_RE.match(url) or _AMPERSAND_RE.match(url):
             return None
         if _ABSOLUTE_AFTER_BASE_RE.match(url) or _adds_an_unknown(url):
             return None
         contract = build_consumer_contract(
-            ScanContext(self._alias, path, ".py", self._project.sources[path]),
+            ScanContext(self._alias, path, PurePosixPath(path).suffix, self._project.sources[path]),
             method=method,
             url=url,
-            client=sink.symbol.partition(".")[0],
+            client=_client_name(sink.symbol),
             line=request.call.lines[0],
             origin=ContractOrigin.DATAFLOW,
         )
@@ -611,6 +655,11 @@ class _Resolver:
         if isinstance(request.url[0], Hole) and request.url[0].host_only:
             meta[HOST_ONLY_KEY] = True
         return replace(contract, meta=meta)
+
+
+def _client_name(symbol: str) -> str:
+    java = JAVA_HTTP_CLIENTS.get(symbol.rpartition(".")[0])
+    return java.client if java is not None else symbol.partition(".")[0]
 
 
 def _verb_and_url(call: Call, name: str) -> tuple[Expr | None, Expr | None]:
@@ -700,6 +749,9 @@ def _url(template: Template) -> str:
     setting, base = _default_base(template)
     if setting and not base:
         template = (Hole(setting), *template[1:])
+    elif base and len(template) > 1 and starts_with(template[1:])[:1].isalnum():
+        # `url + "users"` with a default of `http://h/v1`: the set value is one that ends in a slash.
+        template = (template[0], "/", *template[1:])
     text = "".join(p if isinstance(p, str) else f"${{{p.name}}}" for p in written_out(template))
     return _HOLE_PORT_RE.sub(r"\1", text.partition("#")[0])
 

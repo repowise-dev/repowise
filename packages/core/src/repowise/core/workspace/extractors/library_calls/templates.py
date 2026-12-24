@@ -12,7 +12,7 @@ from urllib.parse import quote, urljoin
 from .expressions import Call, Expr, Function, Item, Text, Unread
 
 _SLOT_RE = {
-    "%": re.compile(r"%%|%(?:\((\w+)\))?[-+ #0]*\d*(?:\.\d+)?[a-zA-Z]"),
+    "%": re.compile(r"%%|%(?:\((\w+)\)|(\d+)\$)?[-+ #0]*\d*(?:\.\d+)?[a-zA-Z]"),
     "format": re.compile(r"\{\{|\}\}|\{([^{}!:.\[]*)[^{}]*\}"),
 }
 #: Text operations with holes to fill: ``"/users/%s" % x`` and ``"/users/{}".format(x)``.
@@ -206,6 +206,10 @@ def slots(call: Call, text: str) -> Iterator[Expr]:
             yield Text(slot.group()[0])
             continue
         key = slot.group(1) or ""
+        if call.name == "%" and slot.group(2):  # Java's `%2$s`, the second argument
+            position = int(slot.group(2)) - 1
+            yield call.args[position] if 0 <= position < len(call.args) else Unread("value")
+            continue
         filled = call.keywords.get(key)
         if key and call.name == "%":
             filled = Item(call.args[0], Text(key)) if call.args else None
