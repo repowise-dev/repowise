@@ -264,8 +264,8 @@ class _GenerationRun:
         """Titles of the stored pages that are still there once this run is stored.
 
         A walkthrough or module page a full run no longer plans is removed after
-        it, too late for a page that names it now. A run over some pages removes
-        only the walkthroughs no model wrote.
+        it, too late for a page that names it now. A run over some pages, or the
+        update after it, removes only the walkthroughs no model wrote.
         """
         from repowise.core.providers.llm.template import TEMPLATE_PROVIDER_NAME
 
