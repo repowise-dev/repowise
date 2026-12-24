@@ -27,7 +27,7 @@ _GRAPH_EXPAND_MAX_NEW = 3
 _HUB_DEGREE_FLOOR = 50
 _HUB_DEGREE_PERCENTILE = 0.99
 
-# Expanded hits score below their parent but can pass the tail of the top 5.
+# Expanded hits score below their parent, and never above a hit search found.
 _GRAPH_EXPAND_DAMPING = 0.7
 
 
@@ -222,9 +222,10 @@ async def expand_via_graph(
 ) -> list[dict]:
     """Add up to ``_GRAPH_EXPAND_MAX_NEW`` one-hop neighbours of the top hits.
 
-    Recovers the right file when retrieval landed next to it (a consumer
-    instead of the implementation). Only neighbours with a file page that are
-    not yet candidates join, marked ``_expanded_from`` with a damped score.
+    Only neighbours with a file page that are not yet candidates join, marked
+    ``_expanded_from``. They rank below every hit search found, so they fill
+    empty slots: the neighbours of a top hit are mostly files everything
+    imports, which say little about the question.
     """
     if not hits:
         return hits
@@ -252,6 +253,7 @@ async def expand_via_graph(
     if not additions:
         return hits
 
-    combined = hits + additions
-    combined.sort(key=lambda h: h["score"], reverse=True)
-    return combined
+    lowest = min(h.get("score", 0.0) for h in hits)
+    for hit in additions:
+        hit["score"] = min(hit["score"], lowest)
+    return hits + additions

@@ -95,6 +95,26 @@ async def test_co_change_neighbour_is_still_expanded(setup_mcp, factory):
 
 
 @pytest.mark.asyncio
+async def test_an_added_neighbour_ranks_below_every_hit_search_found(setup_mcp, factory):
+    from repowise.server.mcp_server._answer_pipeline import expand_via_graph
+
+    await _seed_co_change_partner_with_a_page(factory, setup_mcp)
+
+    hits = [
+        {"target_path": _SEED, "score": 8.0, "page_type": "file_page"},
+        {"target_path": "src/weak.py", "score": 1.0, "page_type": "file_page"},
+    ]
+    expanded = await expand_via_graph(hits, SimpleNamespace(session_factory=factory), setup_mcp)
+
+    paths = [h["target_path"] for h in expanded]
+    assert paths[:2] == [_SEED, "src/weak.py"]
+    assert _PARTNER in paths[2:]
+    # Later stages sort by score, so the order must hold there too.
+    scores = [h["score"] for h in expanded]
+    assert scores == sorted(scores, reverse=True)
+
+
+@pytest.mark.asyncio
 async def test_containment_neighbours_are_excluded(setup_mcp, factory):
     """The half of the filter that IS a change.
 
