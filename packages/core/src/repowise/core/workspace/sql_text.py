@@ -54,6 +54,7 @@ _SOURCE_RE = re.compile(
     rf"(?:ONLY\s+)?({_TABLE})(\()?\s*(?:(?!{_CLAUSE})(AS\s+)?(?!{_CLAUSE})({_WORD}))?\s*",
     re.IGNORECASE,
 )
+_COMMA_RE = re.compile(r",\s*")
 _WHERE_RE = re.compile(r"\bWHERE\b\s*", re.IGNORECASE)
 #: A ``WHERE`` that compares nothing: cut there, or a boolean column or call.
 _FLAG_RE = re.compile(rf"\Z|(?:NOT\s+)?{_TABLE}\s*(?:\(|(?:AND|OR)\b|{_CLAUSE})", re.IGNORECASE)
@@ -184,6 +185,23 @@ def _shouts(source: re.Match[str]) -> bool:
     return source.group().strip().isupper()
 
 
+def _last_table(after: str) -> tuple[re.Match[str] | None, str]:
+    """The last table of the list *after* opens with, and the text behind it.
+
+    The list stops at a function's rows. None where it, or the item after a comma, is no
+    table. A text cut after a comma gives the table before it and ``","``."""
+    at = 0
+    while (table := _SOURCE_RE.match(after, at)) is not None:
+        at = table.end()
+        comma = _COMMA_RE.match(after, at)
+        if table.group(2) or comma is None:
+            return table, after[at:]
+        at = comma.end()
+        if at == len(after):
+            return table, ","
+    return None, after
+
+
 def _source(
     whole: str, source: re.Match[str], loud: bool, label: bool, marked: bool = False
 ) -> bool:
@@ -194,32 +212,37 @@ def _source(
     after = whole[source.end() :]
     if after.startswith("(") or not after.strip():
         return not label
-    while True:
-        table = _SOURCE_RE.match(after)
-        if table is None:
-            return False
-        after, name = after[table.end() :], table.group(4)
-        if table.group(2):
-            return not label  # a function's rows
-        if not after.startswith(","):
-            break
-        after = after[1:].lstrip()
-        if not after:
-            return not label  # the next table is in the next string
+    table, after = _last_table(after)
+    if table is None:
+        return False
+    if table.group(2) or after == ",":
+        return not label  # a function's rows, or the next table is in the next string
     clause = _CLAUSE_RE.match(after)
     if clause is None:
         return False
     if where := _WHERE_RE.search(after):
         condition = after[where.end() :]
         return bool(_FLAG_RE.match(condition) or _COMPARISON_RE.search(condition))
-    ends = clause.group() in ("", ";", ")")
-    if ends and name and not table.group(3) and not _uses_alias(whole, name):
-        # "from the list": an alias nothing uses is a second word, but in SQL its WHERE
-        # is in the next string (``FROM users u``). A sentence may be all upper case;
-        # it does not end in a space.
-        shouted = len(name) > 2 and (table.group(1) + name).isupper()
-        return marked or (loud and (not shouted or whole[-1].isspace()))
-    return not (ends and label)
+    if clause.group() not in ("", ";", ")"):
+        return True
+    return _may_end_at(whole, table, loud, label, marked)
+
+
+def _may_end_at(whole: str, table: re.Match[str], loud: bool, label: bool, marked: bool) -> bool:
+    """Whether a statement may end at *table*, for the flags of :func:`_source`."""
+    name = table.group(4)
+    if name and not table.group(3) and not _uses_alias(whole, name):
+        return marked or (loud and _cut_before_where(whole, table))
+    return not label
+
+
+def _cut_before_where(whole: str, table: re.Match[str]) -> bool:
+    """Whether the word behind *table*, an alias nothing uses, is one in SQL of upper case.
+
+    "FROM THE LIST" is a table and a second word too, but in ``FROM users u`` the WHERE is
+    in the next string. A sentence may be all upper case; it does not end in a space."""
+    shouted = len(table.group(4)) > 2 and (table.group(1) + table.group(4)).isupper()
+    return not shouted or whole[-1].isspace()
 
 
 def _uses_alias(text: str, name: str) -> bool:
