@@ -785,6 +785,40 @@ class TestSqlStringConsumers:
         assert by_id["data::audit_log"].meta["verb"] == "insert"
         assert by_id["data::sessions"].meta["verb"] == "delete"
 
+    def test_insert_or_and_ignore_forms(self, tmp_path: Path) -> None:
+        # SQLite ``INSERT OR IGNORE/REPLACE`` and MySQL ``INSERT IGNORE`` are
+        # plain ``INSERT INTO`` writes as far as consumers are concerned.
+        _write(
+            tmp_path,
+            "app/store.py",
+            'a = "INSERT OR IGNORE INTO settings (k, v) VALUES (?, ?)"\n'
+            'b = "INSERT OR REPLACE INTO cache (k, v) VALUES (?, ?)"\n'
+            'c = "INSERT IGNORE INTO audit_log (k, v) VALUES (?, ?)"\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        ids = {c.contract_id for c in contracts if c.role == "consumer"}
+        assert ids == {"data::settings", "data::cache", "data::audit_log"}
+
+    def test_insert_or_with_hole_falls_back_to_regex(self, tmp_path: Path) -> None:
+        # The {value} hole breaks the sqlglot parse; the verb-anchored regex
+        # fallback must still carry the ``OR REPLACE`` shape.
+        _write(
+            tmp_path,
+            "app/db.py",
+            'q = f"INSERT OR REPLACE INTO counters (k, v) VALUES ({key}, {value})"\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert [c.contract_id for c in contracts if c.role == "consumer"] == ["data::counters"]
+
+    def test_prose_insert_or_sentence_not_matched(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app/notes.py",
+            'doc = "insert or update into the list before the next sweep"\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "api")
+        assert contracts == []
+
     def test_test_files_excluded_by_default(self, tmp_path: Path) -> None:
         from repowise.core.workspace.extractors.base import make_exclude_predicate
 
