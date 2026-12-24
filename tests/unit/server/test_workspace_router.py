@@ -1732,6 +1732,17 @@ class TestMissingRouteStep:
             " probably leftovers. Code outside tests uses 1 of them, so it may fail for users."
         )
 
+    @pytest.mark.asyncio
+    async def test_a_call_two_files_make_is_named_once(self) -> None:
+        rows = [_call_with_no_route("http::GET::/teams", "unknown", "f") for _ in range(2)]
+        rows[1]["file_path"] = "src/other.ts"
+        (step,) = await self._steps(rows)
+        assert step["count"] == 2
+        assert step["impact"] == (
+            "`frontend` calls `GET /teams` in 2 files. No route in `backend` fits,"
+            " read at commit 0123456."
+        )
+
 
 # ---------------------------------------------------------------------------
 # GET /api/workspace/breaking-changes

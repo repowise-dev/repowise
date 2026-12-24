@@ -725,17 +725,22 @@ def _missing_route_action(
     if not rows:
         return None
     paths = reads.unmatched_paths(contracts)
-    asked: dict[tuple[str, str, str], list[str]] = {}
+    # A row is one file, so a call two files make counts twice and is named once.
+    asked: dict[tuple[str, str, str], Counter[str]] = {}
     for u in rows:
         missing = u["missing_route"]
         key = (u["repo"], missing["repo"], (missing.get("commit") or "")[:7])
         method, path = u["contract_id"].split("::", 2)[1:]
         path = paths.get((u["repo"], u["file_path"], u["contract_id"]), path)
-        asked.setdefault(key, []).append(f"`{method} {path}`")
+        asked.setdefault(key, Counter())[f"`{method} {path}`"] += 1
     said = []
     for (caller, target, commit), calls in asked.items():
-        more = len(calls) - MISSING_ROUTES_NAMED
-        named = [*calls[:MISSING_ROUTES_NAMED], *([f"{more} more"] if more > 0 else [])]
+        named = [
+            call if files == 1 else f"{call} in {files} files"
+            for call, files in list(calls.items())[:MISSING_ROUTES_NAMED]
+        ]
+        if more := sum(list(calls.values())[MISSING_ROUTES_NAMED:]):
+            named.append(f"{more} more")
         listed = " and ".join(filter(None, [", ".join(named[:-1]), named[-1]]))
         at = f", read at commit {commit}" if commit else ""
         said.append(f"`{caller}` calls {listed}. No route in `{target}` fits{at}.")
