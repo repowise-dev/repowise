@@ -209,6 +209,8 @@ class _Builder:
         self._by_workload: dict[tuple[str, str], _Node | None] = {}
         #: The first contract of each service, one it serves or reads if there is any.
         self._first_contract: dict[tuple[str, str | None], Contract] = {}
+        #: The ids of the socket messages. Any other socket contract is an endpoint.
+        self._messages: set[str] = set()
         self._written: set[str] = set()
         self._read: set[str] = set()
 
@@ -387,6 +389,8 @@ class _Builder:
         spoken = [c for c in store.contracts if c.contract_type in {*_CALLS, "topic"}]
         for contract in sorted(spoken, key=lambda c: not _runs(c)):
             self._first_contract.setdefault((contract.repo, contract.service), contract)
+            if _is_message(contract):
+                self._messages.add(contract.contract_id)
         for link in store.contract_links:
             if link.contract_type in _CALLS:
                 self._call(link, ends)
@@ -413,7 +417,7 @@ class _Builder:
         spoken = _spoken(contract_id)
         source, target = caller.node, server.node
         made = (link.consumer_repo, consumer_file, end.line if end else None, f"calls {spoken}")
-        if link.contract_type == "socket" and end and is_event(end.meta):
+        if contract_id in self._messages:
             # A message goes from its provider, whichever end opened the socket. The system graph
             # says who depends on whom, so there the receiver stays the source.
             source, target = target, source
@@ -532,11 +536,7 @@ class _Builder:
                 libraries=self._libraries(repo, service),
             )
         )
-        if contract.contract_type == "topic":
-            does = "reads" if runs else "sends to"
-        else:
-            does = "serves" if runs else "calls"
-        says = f"{does} {_spoken(contract.contract_id)}"
+        says = f"{_verb(contract)} {_spoken(contract.contract_id)}"
         node.evidence.add(repo, contract.file_path, contract.line, says)
         return node
 
@@ -679,6 +679,19 @@ def _likeliest(group: list[tuple[DeployedUnit, _Node]], does: str) -> _Program:
 def _runs(contract: Contract) -> bool:
     """Whether code with *contract* has to be running: it serves calls or reads a topic."""
     return contract.role == ("consumer" if contract.contract_type == "topic" else "provider")
+
+
+def _is_message(contract: Contract) -> bool:
+    return contract.contract_type == "socket" and is_event(contract.meta)
+
+
+def _verb(contract: Contract) -> str:
+    provides = contract.role == "provider"
+    if contract.contract_type == "topic":
+        return "sends to" if provides else "reads"
+    if _is_message(contract):
+        return "sends" if provides else "receives"
+    return "serves" if provides else "calls"
 
 
 def _spoken(contract_id: str) -> str:

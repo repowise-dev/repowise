@@ -767,6 +767,14 @@ const updates = new WebSocket(`wss://${host}/ws/updates`);
     assert (opened["repo"], opened["says"]) == ("web", "calls /ws/updates")
     assert view["services_first"]["connections"] == 2
 
+    # A link written by hand names no file, and the message still goes the same way.
+    config.contracts.manual_links = [
+        ManualContractLink("web", "api", "socket", "socket::/orders#shipped", "consumer")
+    ]
+    asyncio.run(run_cross_repo_hooks(config, tmp_path, list(names)))
+    view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
+    assert view is not None and set(_edges(view)) == set(edges)
+
 
 def test_a_workspace_update_stores_the_view(tmp_path: Path) -> None:
     for name in ("api", "web"):
