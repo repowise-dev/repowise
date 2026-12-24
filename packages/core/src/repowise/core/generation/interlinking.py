@@ -162,8 +162,8 @@ class LinkIndex:
         exists, so stale prior ids are harmless as targets. The name of a file
         page counts only without parsed files: with them, a name not known yet is
         of a file that is gone, and must not make a live one ambiguous. Only
-        file-backed and symbol pages are added — other page types are not
-        path-shaped.
+        file-backed, module and symbol pages are added — other page types are
+        not path-shaped.
         """
         for pid in prior_page_ids or ():
             ptype, _, tpath = str(pid).partition(":")
@@ -174,7 +174,7 @@ class LinkIndex:
                 self.by_path.setdefault(tpath, str(pid))
                 if ptype != "file_page" or not self.has_files:
                     _add_file(self.files_by_name, _file_name(tpath), tpath)
-            elif ptype == "symbol_spotlight" and "::" in tpath:
+            elif ptype == "module_page" or (ptype == "symbol_spotlight" and "::" in tpath):
                 self.by_target.setdefault(tpath, str(pid))
 
     def resolve(self, ref: str, page_path: str = "") -> str | None:

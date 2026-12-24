@@ -61,6 +61,7 @@ WALK_INPUTS: tuple[str, ...] = (
     "ingestion/cpp_macro_facts.py",
     "ingestion/sql_parse.py",
     "ingestion/external_systems/io_kind.py",
+    "rust_test_code.py",
     *PARSE_INPUTS,
 )
 

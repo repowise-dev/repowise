@@ -16,7 +16,7 @@ import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from repowise.core.ingestion.framework_routes_js import (
     JS_EXTS,
@@ -42,7 +42,7 @@ NODE_ROUTERS = frozenset({"express", "hono", "koa", "elysia"})
 _DECLARATIVE = frozenset(
     {
         "spring", "jaxrs", "micronaut", "aspnet", "azure-functions", "nestjs",
-        "apex-rest", "rust-attr", "next-app", "next-pages",
+        "apex-rest", "rocket", "rust-attr", "next-app", "next-pages",
     }
 )  # fmt: skip
 #: Python decorators sit outside the function's span, so there the handler
@@ -100,6 +100,8 @@ _RETURNS_RE = re.compile(
 _JsValue = tuple[str, str | None]
 #: A barrel that imports a name and exports it takes two; a longer chain is a cycle.
 _MAX_MODULE_HOPS = 12
+#: Likewise for the parents and traits of a PHP class.
+_MAX_PARENTS = 12
 
 
 class RouteHandlers:
@@ -117,6 +119,7 @@ class RouteHandlers:
         self._texts = texts or {}
         self._go = _GoPackages(index, root, self._text)
         self._js = _JsModules(index, self._text)
+        self._php = _PhpClasses(index, root, self._text)
 
     def of(self, route: Contract) -> IndexedSymbol | None:
         """The function serving *route*, an HTTP provider, or None rather than a guess."""
@@ -195,6 +198,10 @@ class RouteHandlers:
             framework == "aiohttp" and self._is_decorator(route.file_path, line)
         ):
             return symbol.start_line >= line
+        if framework == "actix":
+            # A macro is written on its handler, `.route("/x", web::get().to(h))` in the
+            # function that registers it.
+            return self._is_decorator(route.file_path, line)
         if framework == "next-app":
             # The route line is the handler's own `export`; a function below an
             # export list (`export { GET } from "./x"`) is not the one it exports.
@@ -219,10 +226,10 @@ class RouteHandlers:
         ]
 
     def _is_decorator(self, file_path: str, line: int) -> bool:
-        """Whether *line* opens a decorator, not a call (``router.add_get("/x", h)``)
-        that the function below has nothing to do with."""
+        """Whether *line* opens a decorator or an attribute, not a call
+        (``router.add_get("/x", h)``) that the function below has nothing to do with."""
         lines = (self._text(file_path) or "").split("\n", line)
-        return len(lines) >= line and lines[line - 1].lstrip().startswith("@")
+        return len(lines) >= line and lines[line - 1].lstrip().startswith(("@", "#["))
 
     def named(self, contract: Contract, expr: str) -> IndexedSymbol | None:
         """The one function *expr*, the handler *contract*'s registration names, stands for."""
@@ -234,6 +241,8 @@ class RouteHandlers:
             return self._go.handler(contract.file_path, contract.line, parts)
         if framework == "next-app":
             return self._js.declared(contract.file_path, expr)
+        if framework == "laravel":
+            return self._php.handler(contract.file_path, *parts) if len(parts) == 2 else None
         if len(parts) == 1:
             local = _only(self._index.symbols_for_file(contract.file_path), expr)
             if local is not None:
@@ -588,6 +597,156 @@ class _GoPackages:
             and _QUALIFIER_RE.split(sym.qualified_name)[-2:] == [type_name, method]
         ]
         return found[0] if len(found) == 1 else None
+
+
+class _PhpClasses:
+    """Laravel handlers, a method of a class the route file's ``use`` clauses name.
+
+    The class is found by its full name, as the import graph finds it, so controllers
+    that share a short name stay apart. A class the repository declares twice, or not
+    at all, settles nothing.
+    """
+
+    def __init__(
+        self, index: RepoIndex, root: Path | None, text: Callable[[str], str | None]
+    ) -> None:
+        self._index = index
+        self._root = root
+        self._text = text
+        self._context: Any = None
+        self._qualifiers: dict[str, Callable[[str], str]] = {}
+        self._namespaces: dict[str, str | None] = {}
+        self._shapes: dict[str, _PhpClass] = {}
+
+    def handler(self, file_path: str, cls: str, method: str) -> IndexedSymbol | None:
+        """The function ``cls::method`` is, as *file_path* means the class."""
+        try:
+            return self._method(self._full_name(file_path, cls), method)
+        except LookupError:
+            return None
+
+    def _method(self, fqn: str, name: str, depth: int = 0) -> IndexedSymbol | None:
+        """The method *name* of class *fqn*: its own, else a trait's, else its parent's.
+
+        Raises LookupError where the answer rests on a class that is not settled: a
+        trait or parent in ``vendor/`` may declare the method too.
+        """
+        if depth > _MAX_PARENTS:
+            raise LookupError(fqn)
+        cls = self._class(fqn)
+        path = cls.file_path
+        own = f"{cls.symbol_id}::{name}".lower()  # PHP method names ignore case
+        found = [
+            s
+            for s in self._index.symbols_for_file(path)
+            if s.kind == "method" and s.symbol_id.lower() == own
+        ]
+        # A trait may only ask for the method (``abstract function show();``).
+        if found and (cls.kind == "class" or name.lower() not in self._shape(cls).abstract):
+            return found[0]
+        shape = self._shape(cls)
+        if re.search(rf"\b{name}\b", shape.renames, re.I):
+            raise LookupError(name)
+        used = (self._method(self._full_name(path, t), name, depth + 1) for t in shape.traits)
+        from_traits = [method for method in used if method is not None]
+        if len(from_traits) > 1:
+            raise LookupError(name)
+        if from_traits or shape.parent is None:
+            return from_traits[0] if from_traits else None
+        return self._method(self._full_name(path, shape.parent), name, depth + 1)
+
+    def _class(self, fqn: str) -> IndexedSymbol:
+        """The one class or trait *fqn* names."""
+        from repowise.core.ingestion.resolvers import ResolverContext
+        from repowise.core.ingestion.resolvers.php import resolve_php_class
+
+        namespace, _, short = fqn.rpartition("\\")
+        declared = [
+            s
+            for s in self._index.symbols_named(short)
+            if s.kind in ("class", "trait")
+            and s.file_path.endswith(".php")
+            and (self._namespace(s.file_path) or "").lower() == namespace.lower()
+        ]
+        if len(declared) != 1:
+            raise LookupError(fqn)
+        if self._context is None:
+            self._context = ResolverContext(
+                path_set=set(self._index.files()), stem_map={}, graph=None, repo_path=self._root
+            )
+        if resolve_php_class(fqn, self._context) != declared[0].file_path:
+            raise LookupError(fqn)
+        return declared[0]
+
+    def _full_name(self, file_path: str, cls: str) -> str:
+        """*cls*, as written in *file_path*, with its namespace."""
+        if file_path not in self._qualifiers:
+            from repowise.core.ingestion.languages.php_same_namespace import php_name_qualifier
+
+            self._qualifiers[file_path] = php_name_qualifier(file_path, self._text(file_path) or "")
+        return self._qualifiers[file_path](cls)
+
+    def _namespace(self, file_path: str) -> str | None:
+        if file_path not in self._namespaces:
+            from repowise.core.ingestion.languages.php_same_namespace import file_namespace
+
+            self._namespaces[file_path] = file_namespace(self._text(file_path) or "")
+        return self._namespaces[file_path]
+
+    def _shape(self, cls: IndexedSymbol) -> _PhpClass:
+        if cls.symbol_id not in self._shapes:
+            self._shapes[cls.symbol_id] = _php_class(self._text(cls.file_path) or "", cls.name)
+        return self._shapes[cls.symbol_id]
+
+
+class _PhpClass(NamedTuple):
+    """What a PHP class or trait takes from others, each as written."""
+
+    parent: str | None
+    traits: list[str]
+    #: The ``{ index as show; }`` of its ``use`` clauses.
+    renames: str
+    #: Its abstract methods, lower case.
+    abstract: set[str]
+
+
+def _php_class(text: str, name: str) -> _PhpClass:
+    """The class or trait *name* of a PHP file. Raises LookupError when it cannot be read."""
+    from tree_sitter import Parser
+
+    from repowise.core.ingestion.parser.grammars import _get_language
+
+    language = _get_language("php")
+    nodes = [Parser(language).parse(text.encode()).root_node] if language is not None else []
+    while nodes:
+        node = nodes.pop()
+        named = node.child_by_field_name("name")
+        if node.type not in ("class_declaration", "trait_declaration") or (
+            named is None or named.text != name.encode()
+        ):
+            nodes.extend(node.named_children)
+            continue
+        parent, traits, renames, abstract = None, [], "", set()
+        body = node.child_by_field_name("body")
+        for child in [*node.named_children, *(body.named_children if body else ())]:
+            written = [
+                c.text.decode()
+                for c in child.named_children
+                if c.type in ("name", "qualified_name")
+            ]
+            if child.type == "base_clause":
+                parent = written[0]
+            elif child.type == "use_declaration":
+                traits += written
+                renames += "".join(
+                    c.text.decode() for c in child.named_children if c.type == "use_list"
+                )
+            elif child.type == "method_declaration" and any(
+                c.type == "abstract_modifier" for c in child.named_children
+            ):
+                abstract.add(written[0].lower())
+        return _PhpClass(parent, traits, renames, abstract)
+    raise LookupError(name)
 
 
 def names(symbol: IndexedSymbol, expr: str) -> bool:

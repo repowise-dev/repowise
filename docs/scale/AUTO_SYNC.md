@@ -1,7 +1,17 @@
 # Keeping the index fresh
 
-repowise answers from its index, so the index should follow your code. Pick the
-method that fits your setup; they can be combined.
+repowise answers from its index, so the index should follow your code. On your
+own machine there is usually nothing to do: `repowise init` installs git hooks
+that update the index after each commit. Check them with:
+
+```bash
+repowise hook status
+```
+
+To catch up by hand at any time, run `repowise update`.
+
+For uncommitted work or a shared server, pick another method. They can be
+combined.
 
 | Method | Best for | Requires server? |
 |--------|----------|-----------------|
@@ -252,22 +262,18 @@ configured, decision extraction can call the model during a sync. Set
 
 ## Concurrent updates
 
-One update runs at a time. A second update that finds the lock held records
-its commit and exits, and the running update rolls forward to it. A lock left
-by a crashed update is cleared.
+One update runs at a time. A second one records its commit and exits, and the
+running update rolls forward to it. This also holds between containers or
+machines that share the index volume.
 
-The lock also holds between containers or machines that share the index volume,
-such as a server and an indexing worker. The holder touches the lock file every
-15 seconds. A lock from another container or machine stands until the touches
-stop for two minutes. On the same machine, a crashed holder's lock is cleared at
-once.
+You never need to clear a lock by hand. A crashed update's lock is cleared at
+once on the same machine, and after two minutes without a sign of life from
+another one. The output of background updates is in `.repowise/.update.log`.
 
-| File | Purpose |
-|------|---------|
-| `.repowise/.update.lock` | Held by the running update. A workspace update uses `.repowise-workspace/.update.lock` |
-| `.repowise/.update.queued` | Written by the post-commit hook so agent hooks stop reporting a stale wiki right away |
-| `.repowise/.update.pending` | The newest commit, left for the running update to process before it exits |
-| `.repowise/.update.log` | Output of background updates, capped at 256 KB |
+The other files are `.update.lock` (held by the running update, in
+`.repowise-workspace/` for a workspace update), `.update.pending` (the newest
+commit left to process) and `.update.queued` (tells agent hooks an update is on
+its way).
 
 ---
 

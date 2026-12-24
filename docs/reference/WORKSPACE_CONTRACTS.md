@@ -1,6 +1,12 @@
 # Workspace contract matching reference
 
-Use this page to find out why a cross-repo link in a [workspace](../scale/WORKSPACES.md) did or did not form, and what to change so it does. Start from [Extraction Diagnostics](../scale/WORKSPACES.md#extraction-diagnostics), which names the reason for each unmatched consumer. The supported frameworks and libraries are in [API Contract Extraction](../scale/WORKSPACES.md#api-contract-extraction). The pipeline behind it, the detailed per-framework rules, and how to add a dialect or a service-name source are in [architecture/workspace.md](../architecture/workspace.md).
+Use this page to find out why a cross-repo link in a [workspace](../scale/WORKSPACES.md) did or did not form, and what to change so it does.
+
+1. Run `repowise workspace diagnostics`. It names the [reason](../scale/WORKSPACES.md#extraction-diagnostics) for each unmatched consumer.
+2. Find the contract type below and read what makes its two ends match.
+3. To place a call yourself, add its host or base to `contracts.service_bases`. To declare a link nothing in the code shows, add a [manual link](../scale/WORKSPACES.md#manual-links).
+
+The supported frameworks and libraries are in [API Contract Extraction](../scale/WORKSPACES.md#api-contract-extraction). The finer rules, and how to add a framework or a service-name source, are in [architecture/workspace.md](../architecture/workspace.md#per-transport-naming-and-matching-rules).
 
 ## How a contract and a link were made
 
@@ -36,7 +42,7 @@ Every contract carries an `origin` and every link a `strategy`, each with one fi
 | 1.0 | `gateway_route` | exact | A gateway's config forwards the path to the service |
 | 1.0 | `manual` | manual | Declared in the workspace config, including explicit package dependencies |
 
-Manual `contract_type` values map to system-graph edge kinds as follows: `http` → `http`, `grpc` → `grpc`, `socket` → `socket`, `topic` → `event`, `data` → `db`, and `code` or `package` → `package`. See [manual links](../scale/WORKSPACES.md#manual-links) for an example. A manual package link asserts a dependency; it is not evidence extracted from a manifest.
+Manual `contract_type` values map to system-graph edge kinds as follows: `http` → `http`, `grpc` → `grpc`, `socket` → `socket`, `topic` → `event`, `data` → `db`, and `code` or `package` → `package`. See [manual links](../scale/WORKSPACES.md#manual-links) for an example. A manual package link is your statement, so it is never shown as evidence from a manifest.
 
 A relative `fetch` (no host, no base) whose own service declares the route links only there. A browser call to a Next.js route handler is not linked past it to the API the handler forwards to.
 
@@ -56,37 +62,55 @@ Two ends link only when they can be one broker's destination. The same broker al
 
 ## Data contracts
 
-Data/DB contracts use the id scheme `data::<table>` and render as a `db` edge in the [system graph](../scale/WORKSPACES.md#system-graph). An ORM model with no explicit table name takes its library's default: the Prisma model name, the TypeORM class name in snake case, the Sequelize model name pluralized, the Eloquent class name in snake case and plural.
+A table has the id `data::<table>` and shows as a `db` edge in the [system graph](../scale/WORKSPACES.md#system-graph).
 
-A file has one consumer row per table (query builders: per table and verb), on the function that uses the table first. The other functions of the file that use it are in the row's `meta.places`, each with its `line`, `verb` and `symbol_id`. What one function reads and writes, as `get_execution_flows` shows it, counts them all.
+**The name.** An ORM model with no explicit table name takes its library's default: the Prisma model name, the TypeORM class name in snake case, the Sequelize model name pluralized, the Eloquent class name in snake case and plural. In PHP, a query through a model of the repo (`Post::where(...)->get()`, or `$post->save()` on a parameter, property or variable that holds one) uses the model's table. A relation (`$user->posts()`) is not read.
 
-A service that only models a table (an ORM class, no migration) links to the one service whose migration or DDL defines it. Two services that each migrate a table of one name are read as separate databases and not linked. A repo that creates a table reads its own: its queries and models of that table link to no other repo that declares it. A `CREATE TABLE` in a `.sql` file or in an Alembic, EF Core, Knex or Laravel migration counts, in any service of the repo. One in a test does not, and neither does an `ALTER TABLE`; a table that a test creates links to no reader in another repo. If two repos share one database and both create the table, or one keeps a copy of the other's schema, add a [manual link](../scale/WORKSPACES.md#manual-links). When one repo keeps the schema scripts of two databases and both create a table, a service links to the script that also creates its other tables, and not to a model in a service on the other database. Its other tables have to say so: it uses two or more that only that script creates, and none that only the other one creates. Otherwise it links to both. Migrations are read as steps of one database. A table on an embedded database (SQLite) links only within its own repo.
+**Who links to whom.**
 
-Workspace contract extraction reads `.sql` files up to 8 MiB, including schema dumps with data rows. It parses DDL without building data-statement syntax trees; larger files are skipped, with their path, size and reason in the traversal debug log. This limit is independent of the main index's file-size setting. A repository's `sql_dialect` is honored; absent a setting, backtick-quoted DDL is read as MySQL. If the SQL parser cannot parse a `CREATE TABLE` in a `.sql` file (a ClickHouse engine, T-SQL storage options, some MySQL indexes), the table is still named from its literal declaration header, without validating the body. EF Core migrations are replayed in order, so a table a later one drops or renames is not declared under its old name.
+- A service that only models a table (an ORM class, no migration) links to the one service whose migration or DDL defines it.
+- Two services that each migrate a table of one name are read as separate databases and not linked.
+- A repo that creates a table reads its own. Its queries and models of that table link to no other repo that declares it.
+- A table on an embedded database (SQLite) links only within its own repo.
+
+If two repos share one database and both create the table, or one keeps a copy of the other's schema, add a [manual link](../scale/WORKSPACES.md#manual-links).
+
+`.sql` files over 8 MiB are skipped. Which declarations count, how SQL dialects are read, and how one repo with two databases is split are in [Tables](../architecture/workspace.md#tables).
 
 ## HTTP routes and calls
 
-HTTP routes match on their **full** path. Router mount prefixes (FastAPI `prefix`, Flask blueprints, Express `app.use`, Go route groups, Laravel route prefixes and `routes/api.php` under `/api`, Fastify, Koa and hapi prefixes, NestJS global prefix, versioning and `@Controller`) are added to each handler path first. A prefix that cannot be read leaves those routes out rather than at a guessed path.
+**Routes match on their full path.** Router prefixes, such as FastAPI `prefix`, Express `app.use` or Laravel's `/api`, are added first. When a prefix cannot be read, its routes are left out rather than placed at a guessed path.
 
-Client calls are read with the base URL their client instance or registration sets (axios/ky/got/ofetch instances, Angular `environment.apiUrl`, C# typed, named and Refit `HttpClient` registrations). When the base is an unknown placeholder (`fetch(\`${API_BASE}/users\`)`), the call matches on its path. It is **exact** when one service serves that path (`unique_path`) and a **candidate** when several services of one repo do (`ambiguous_path`). When two or more repos serve it and nothing names one, the caller's own repo wins if another of its services serves the path. Otherwise the call links to none and is reported as `ambiguous_provider`. Map the base in `contracts.service_bases` to place it.
+**Calls use the base URL their client sets**, such as an axios instance's `baseURL` or a typed C# `HttpClient`. When the base is unknown (``fetch(`${API_BASE}/users`)``), the call matches on its path:
 
-A client wrapper may add a prefix that the call does not show (`/auth/login` for `/api/v1/auth/login`). When such a call names no host or base, and exactly one route in another service of the caller's own repo is its path behind a mount or version prefix, it links there as `prefix_stripped`, also when another repo serves the shorter path exactly. A native `fetch` writes its whole path and keeps the exact route. A call that its own service serves is not moved.
+| Who serves the path | Result |
+|---|---|
+| One service | An exact link (`unique_path`) |
+| Several services of one repo | A candidate link to each (`ambiguous_path`) |
+| Two or more repos, one of them the caller's own | The caller's own repo, when another of its services serves it |
+| Two or more other repos | No link, reported as `ambiguous_provider`. Map the base in `contracts.service_bases` |
 
-A generic operational path (`/health`, `/healthz`, `/ready`, `/metrics`, `/status`, `/version`, `/actuator/info`, the root) links only to the repo its host or base names or, with neither, to the caller's own repo. It never links to another repo by path alone.
+**Health and status paths** (`/health`, `/healthz`, `/ready`, `/metrics`, `/status`, `/version`, `/actuator/info`, the root) link only to the repo the call's host or base names. With neither, they link to the caller's own repo.
+
+The prefixes and clients read for each framework, and calls whose wrapper hides a prefix, are in [HTTP route prefixes and client bases](../architecture/workspace.md#http-route-prefixes-and-client-bases).
 
 ## Code contracts of Maven modules
 
-A Maven module that deploys publishes its public Java types and their public members as `code` contracts of the package `groupId:artifactId`, under their full Java name (`com.acme.client.Order.Builder.build`). It deploys when its pom, or one in a directory above it, declares `distributionManagement`, a release plugin or a release parent. `contracts.published_maven_modules` in the workspace file lists modules that are published although no pom says so, as patterns over the whole `groupId:artifactId`, such as `com.acme:*-client`. A listed module is published also where its poms skip deploy, unless it is a war, an ear, a `pom` parent or a Spring Boot module. A module that gets the Spring Boot plugin only from its parent counts as a library, and a pattern that matches no module is ignored. A module whose poms skip `maven-deploy-plugin` is not published unless the list names it. It stays published where a profile, an `<execution>`, a `combine` attribute, nexus-staging or central-publishing can undo the skip, unless its own pom sets `maven.deploy.skip` to true. A module that skips deploy and is uploaded by any other plugin counts as not published unless the list names it. A parent pom outside the repo and `.mvn/maven.config` are not read: a module that skips deploy only there is published, and a module whose skip is undone only there is not. With a `pom.xml` at the repo root, only the modules of its build are published, and a `<modules>` in a profile is not read. An import in another repo consumes what it names and the members below it.
+A Maven module that deploys publishes its public Java types and their public members as `code` contracts of the package `groupId:artifactId`. An import in another repo consumes what it names and the members below it. Removing a type or member that another repo imports is then reported. A changed parameter is not, nor is the removal of one of several overloads.
 
-A removal is reported. A changed parameter is not, nor the removal of one of several overloads, which share one contract.
+A module deploys when its pom, or one in a directory above it, declares `distributionManagement`, a release plugin or a release parent. `contracts.published_maven_modules` in the workspace file lists more modules that publish, as patterns over `groupId:artifactId`, such as `com.acme:*-client`. Nothing is published by a war, a Spring Boot module, a Kotlin file or a module with a `module-info.java`, and Gradle builds are not read.
 
-Nothing is published by a war, a Spring Boot module, a Kotlin file, a source directory other than `src/main/java`, a class whose path reads as a test, a protected member, a field, an enum constant, a member of a type whose name two types of its file share, or a module with a `module-info.java`. A Gradle build is not read. A class whose directory is not its package gets a wrong name, which no import matches. A builder method that Lombok's `setterPrefix` renames is published without the prefix.
-
-A class that another module of its repo also holds, or that two repos publish, gets no consumer. A name that a package of another ecosystem also has goes to that package. An import of a constant consumes its type. An import of a whole package, or in a Groovy file, consumes nothing.
+The full rules are in [Maven code contracts](../architecture/workspace.md#maven-code-contracts).
 
 ## Service names
 
-A consumer that names its target (`http://catalogue:8080/...`, `${CATALOGUE_URL}/...`) is resolved to a repo in this order: a `contracts.service_bases` entry, a repo alias (also as the leading label of `<name>.svc.cluster.local`), then the service-name map the workspace reads from its own config. A host whose end is set at run time (`http://user${domain}/cards`) is resolved the same way when `user` is exactly such a name. A host the map places links with strategy `service_mapped`. When no route in that repo serves the path, the call becomes a `host_only` service-level edge. The consumer's `meta` records `target_via` (the source) and `target_evidence` (the file).
+A consumer that names its target (`http://catalogue:8080/...`, `${CATALOGUE_URL}/...`) is resolved to a repo in this order:
+
+1. A `contracts.service_bases` entry.
+2. A repo alias, also as the leading label of `<name>.svc.cluster.local`.
+3. The service-name map the workspace reads from its own config files, listed below.
+
+A host whose end is set at run time (`http://user${domain}/cards`) is resolved the same way when `user` is exactly such a name. A host the map places links with strategy `service_mapped`. When no route in that repo serves the path, the call becomes a `host_only` service-level edge. The consumer's `meta` records `target_via` (the source) and `target_evidence` (the file).
 
 | Source | Files read | Name | Repo |
 |---|---|---|---|
@@ -104,17 +128,19 @@ A consumer that names its target (`http://catalogue:8080/...`, `${CATALOGUE_URL}
 | `yarp` | `appsettings*.json`, `yarp*.json` holding `ReverseProxy` | YARP `Routes` and their cluster's destination host | A gateway route (below) |
 | `yarp_forwarder` | `Program.cs`, `Startup.cs` holding `MapForwarder` | The destination host of `MapForwarder` | A gateway route (below) |
 
-A Spring base path prefixes every route of its module, so `@PostMapping("/users")` under `context-path: /uaa` is `POST /uaa/users`.
+The base path a setting or a Spring module carries is added before matching: `${ORDERS_URL}/orders/{id}` with `ORDERS_URL: http://orders:8080/orders-api` is `GET /orders-api/orders/{param}`.
 
-A call through a setting gets the path of the setting's value in front of its own: `${ORDERS_URL}/orders/{id}` with `ORDERS_URL: http://orders:8080/orders-api` is `GET /orders-api/orders/{param}`. A value with no path leaves the call as written. A value gives no path where it has a query, a fragment, a `.` or `..` segment or a character in its path other than a letter, a digit, `-`, `.`, `_` and `~`, and where two files give the key two paths. Where `service_bases` places the setting and no file places it at the same repo, the call takes a base path of its target only where it does not start with one already, a route of the target serves it under exactly one base path and none serves it as written, and that route names a resource after the base path (`/{id}` and `/health` do not).
+A gateway source says which path prefix goes to which service. A call that reaches the gateway links to the routed service on the forwarded path.
 
-Test, example, docs, vendored, generated and build-output files are skipped. Files at the workspace root are read too. A name two files place in different repos is left unmapped rather than guessed. To override or fill a gap, add the host or base token to `service_bases`, which always wins. A call on a member of a required `module.exports = { ... }` module that reads one environment variable (`billingUrl: process.env.BILLING_URL`) has that variable as its base token: `BILLING_URL`, not `billingUrl`.
+- Test, example, docs, vendored, generated and build-output files are skipped. Files at the workspace root are read too.
+- A name two files place in different repos is left unmapped rather than guessed.
+- To override or fill a gap, add the host or base token to `service_bases`, which always wins.
 
-A gateway source states routes: a path prefix the gateway forwards to a service, and the path it forwards. Each route is a `gateway_route` edge from the gateway to the service, also when both are services of one repo. There, a name no file places is the one service whose folder or package has it (`catalog-api` is `Catalog.API`), and a call takes the route only when it reaches the gateway's own service or is made there. A YARP target on `localhost` is the one project of the gateway's repo whose `launchSettings.json` has that port. A value Maven fills in (`name: @project.artifactId@`) stays unread, and the rest of the Spring file is read. A call that reaches the gateway (its host names the gateway, or a relative call from the gateway's own pages) is linked to the routed service on the forwarded path, or becomes a `host_only` edge when no route there serves it.
+How base paths, gateways and `localhost` targets settle is in [Service-name sources and gateways](../architecture/workspace.md#service-name-sources-and-gateways).
 
 ## What the deploy files run
 
-The same reading says which programs the workspace runs, what code each is built from and which ports it declares. It is stored with the name map in `contracts.json` (`service_names.workloads` and `service_names.images`), and `repowise.core.workspace.deployed.deployed_units` joins it into one row per program.
+The same files say which programs the workspace runs, what code each is built from and which ports it declares. The [run view](../scale/WORKSPACES.md#what-runs) shows the result.
 
 | Files read | A program is | Its code |
 |---|---|---|
@@ -125,15 +151,9 @@ The same reading says which programs the workspace runs, what code each is built
 | `Procfile` | A line. `release` runs once | The file's folder |
 | `template.yaml` or `sam.yaml` with a SAM function, `fly.toml`, `wrangler.toml`, `wrangler.jsonc`, `vercel.json`, `cdk.json` | The folder | The folder |
 
-- An image is placed by the last part of its name: the `image` a Compose service gives its own `build`, else a repo alias, then a Dockerfile's folder or a service's folder, in any repo of the workspace. A name that fits two folders is not placed.
-- Programs of one file on one folder that start different commands or images are separate rows. Several deploy files describe one system, so the file that starts the most programs on a folder says how many there are. A workload of another file joins the program with its name, or with its command and image. Where the folder has one program, it is that program. Where it has several and none fits, it is listed apart (`unmatched`). A job that ends or has a schedule is always a row of its own.
-- Known stores, brokers and tools (PostgreSQL, Kafka, Grafana) are listed apart, as are images that are no code of the workspace.
-- A workload whose image name is a variable or a template is one more start of the program or store with its own name, when exactly one has it. Otherwise it is left out and counted (`unread`).
-- A Dockerfile that no deploy file names is a program only in a repo with no deploy file.
-- A file that cannot be opened, is over 512 KB or that a reader fails on is skipped, and the other files are still read. The run view counts such files in a note (`unread_files`). A file that is no valid YAML or JSON says nothing and is not counted.
-- A port or an image name with a variable or a Helm template in it is not known, and nothing is placed by it. In a command it stays unread, a template as `$value`. The exception is what Compose fills in itself: a default (`${PORT:-8080}`), and the `.env` file beside the Compose file for `build`, `image`, `ports` and `expose`.
+An image is matched to code by the last part of its name. A name that fits two folders is not placed, and neither is a name or port with a variable or Helm template in it, except the defaults and `.env` values Compose fills in itself. Known stores, brokers and tools (PostgreSQL, Kafka, Grafana) are listed apart.
 
-Not read: ECS and Terraform task definitions, Kubernetes manifests outside the folders above, a second container of a pod, a port set only in code or in `launchSettings.json`.
+Not read: ECS and Terraform task definitions, Kubernetes manifests outside the folders above, a second container of a pod, a port set only in code or in `launchSettings.json`. How several files that name one program are joined is in [Deploy files](../architecture/workspace.md#deploy-files).
 
 ## Contracts over REST
 
@@ -141,17 +161,20 @@ Not read: ECS and Terraform task definitions, Kubernetes manifests outside the f
 
 ## Package matching
 
-npm, composer and Python dependencies match in two ways: a local path (`file:` specs, workspace globs, composer `path` repositories, Poetry path dependencies, `[tool.uv.sources]` paths) that resolves into a sibling repo, or a package name that exactly one sibling repo publishes. A name two repos publish links to neither.
+One repo depends on another in one of two ways: a local path that resolves into a sibling repo, or a package name that exactly one sibling repo publishes. A name two repos publish links to neither.
 
-- **npm**: a repo publishes its root `package.json` and its declared workspace members, so a vendored or fixture `package.json` never claims a name.
-- **composer**: every `composer.json` up to three directories deep counts, outside `vendor/`, hidden directories, tests, fixtures and examples. This covers split packages such as `src/Illuminate/Support/composer.json`.
-- **Python**: a repo publishes the distribution its root `pyproject.toml` names and those of its `[tool.uv.workspace]` members. Dependencies are read from those `pyproject.toml` files (`[project]` and optional dependencies, Poetry dependencies and groups) and the `requirements*.txt` beside them. Names compare in PEP 503 spelling (`Acme.Core` is `acme-core`). Lock files and `setup.cfg` are not read.
-- **Maven**: repowise resolves local reactor modules, parents, properties and dependency-management versions, then links an active direct compile/runtime dependency only when exactly one workspace project publishes that `groupId:artifactId`. Test, provided, system, optional, profile-only and external dependencies create no edge. When a repo has a root `pom.xml`, only that reactor can publish. Without one, a pom under test or example material, such as `src/test/resources/`, is left out.
-- **CMake** reads unconditional calls in repository-owned `CMakeLists.txt` files without running CMake. For example, `add_subdirectory(../shared shared-build)` and `FetchContent_Declare(lib SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../shared")` both produce a `cmake_path` dependency when the directory exists in a sibling workspace repo. The most specific workspace root owns a directory. Aliases tied at that root are ambiguous and produce no link.
+| Ecosystem | Local paths read | Names read |
+|---|---|---|
+| npm | `file:` specs, workspace globs | The root `package.json` and its declared workspace members |
+| composer | `path` repositories | Every `composer.json` up to three directories deep |
+| Python | Poetry path dependencies, `[tool.uv.sources]` paths | The root `pyproject.toml` and its uv workspace members, matched against `pyproject.toml` and `requirements*.txt` |
+| Maven | None | `groupId:artifactId` of local modules, for compile and runtime dependencies |
+| Cargo | `path` dependencies | None |
+| Go | `replace` directives in `go.mod` | None |
+| .NET | `<ProjectReference>` | `<PackageReference>` naming a sibling's project or assembly |
+| CMake | `add_subdirectory(../shared ...)`, `FetchContent_Declare` with a local `SOURCE_DIR` | None |
 
-Maven matching does **not** run Maven, read user settings, download artifacts, resolve plugins, transitive dependencies or imported BOMs, or infer generated sources.
-
-CMake matching treats relative `add_subdirectory` paths as relative to the declaring file. For `FetchContent_Declare`, only a local `SOURCE_DIR` anchored at `${CMAKE_CURRENT_SOURCE_DIR}` is supported. A bare relative path, a download destination or an earlier declaration of the same name in that file makes the match uncertain. The scanner skips those cases, build trees, vendored lists and paths that need other variable expansion.
+Manifests are only read. No build tool runs and nothing is downloaded. The rules per ecosystem are in [Package manifests](../architecture/workspace.md#package-manifests).
 
 ## OpenAPI comparison boundary
 

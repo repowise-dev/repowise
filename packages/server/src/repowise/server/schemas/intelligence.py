@@ -94,6 +94,7 @@ SYMBOL_RELATION_GROUPS: dict[str, frozenset[str]] = {
     "heritage": frozenset({"extends", "implements", "method_implements", "dispatches_to"}),
     "wiring": frozenset({"framework_binds"}),
     "reference": frozenset({"references"}),
+    "job": frozenset({"starts_job"}),
 }
 
 #: Reverse index, so a fetched edge can name its own group without a scan.

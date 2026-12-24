@@ -65,22 +65,41 @@ The onboarding reading order is Project Overview (the repository overview),
 Getting Started and How It Works. Active Landscape sits in the project activity
 section and is rendered from git history with no model, keyed or not.
 
-A flow page follows one operation, such as a CLI command, a route handler or
-an MCP tool, from the function that starts it through the calls that carry it.
-The steps are traced from the call graph, so a keyed and a keyless index pick
-the same ones. A model explains each step, and a keyless run lists the steps
-with their line spans. Every step is cited as `path:start-end`. A step says how
-its caller runs it, such as in a loop or under a condition, and which interface
-method the code names. When several methods can answer a call, the page lists
-them as alternatives of that one step. A function that is passed to another call,
-such as a job or a callback, is a step "handed over as a value", because whoever
-receives it decides when it runs.
+Getting Started is written from the top of the README, the user guides, the
+contributor guide and the commands the repository states: Makefile and justfile
+targets, tox environments, task tables in `pyproject.toml`, `package.json`
+scripts, and the lines a pull request's GitHub or GitLab CI runs. Each command
+is cited with the line that states it. Without a model the page lists the same
+commands and quotes the same documents.
 
-A flow page is titled by what a person types (`How app sync works`), by the
-request it answers, or else by the first sentence of the function's docstring.
-How It Works is told from the flow pages. Without a model it lists them: what
-each operation does, where it starts and what it calls first. `repowise update`
-renders that list again when an operation in it changes.
+A flow page follows one operation, such as a command, a route or an agent tool,
+from the function that starts it through the calls that carry it. Every step is
+cited as `path:start-end` and says how it runs, such as in a loop or under a
+condition. The steps come from the call graph, so they are the same with or
+without a model. A model only explains them.
+
+- Methods that could each answer a call are listed as alternatives of one step.
+- A job or callback passed to another call is a step "handed over as a value",
+  because whoever receives it decides when it runs.
+- Pages start from the repository's known entries: its programs first, then HTTP
+  routes, commands, agent tools, background jobs, message consumers and public
+  API. A route whose function is not known is listed and gets no page. A
+  repository with no known entry falls back to large functions nothing calls.
+- The title is what a person types (`How app sync works`), the request it
+  answers, or the first sentence of the function's docstring.
+
+How It Works is told from the flow pages. Without a model it lists what each
+operation does, where it starts and what it calls first, and `repowise update`
+keeps that list current.
+
+How It Works ends with "What starts this code": the entry points found in the
+code by kind (programs, HTTP routes, CLI commands, agent tools, jobs, message
+consumers, UI pages, public API), with the number of each. Up to ten are listed
+by name. More are told by their eight largest areas (a route's first segment, a
+command's group or verb, a class), each with its size and one example, those with
+a walkthrough first. A name links to its walkthrough, or to its file when it has
+none. No model writes this part. A kind with nothing found is left out, which
+does not say that the repository has none.
 
 The repository overview carries the system map, a tiered diagram of who uses
 the system, the ways in, the server, the engine and the data store. Structure
@@ -112,13 +131,21 @@ parsed structure and signatures, what the subject imports and what imports it,
 ownership and churn signals, its significant commits, and the pages it should
 link to. The result explains *why* instead of restating *what*.
 
+What the model wrote on the overview and the onboarding pages is then held
+against that material, with no second model call. A citation of lines the prompt
+did not show, the name of a page that does not exist and an empty code block are
+taken out, and the sentence around them stays. Text reused from an earlier run
+is checked too.
+
 #### Keyless runs
 
 `repowise init` never requires a key. Without one it renders the whole wiki from
 structure and exits 0. Ask for it explicitly with `--no-prose`, which is what
 free-tier, CI and [air-gapped runs](../start/OFFLINE.md) want.
 
-A keyless run builds every page from structure. A model adds the subsystem
+A keyless run builds every page from structure. What the repository does is not
+in its structure, so the overview quotes the README's introduction, with the
+lines it comes from. A model adds the subsystem
 prose, written answers from `get_answer` (keyless, it returns ranked, cited
 evidence), and decisions read from pull requests, history and comments.
 Decisions from inline markers and ADR files are mined either way. Semantic

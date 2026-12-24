@@ -85,6 +85,22 @@ def _prior_from(page) -> dict[str, PriorPage]:
     }
 
 
+async def test_a_reused_page_keeps_the_date_its_text_was_written(sample_config):
+    gen = PageGenerator(MockProvider(), ContextAssembler(sample_config), sample_config)
+    first = await _module_page(gen, structural_key="concept-resolvers", contexts=[_ctx("a.py")])
+    written = "2026-01-02T03:04:05+00:00"
+    prior = {k: replace(p, updated_at=written) for k, p in _prior_from(first).items()}
+
+    async def rerun(structural_key: str):
+        again = PageGenerator(
+            MockProvider(), ContextAssembler(sample_config), sample_config, prior_pages=prior
+        )
+        return await _module_page(again, structural_key=structural_key, contexts=[_ctx("a.py")])
+
+    assert (await rerun("concept-resolvers")).updated_at == written
+    assert (await rerun("another-group")).updated_at > written  # written again
+
+
 async def test_subject_keyed_reuse_survives_prompt_drift(sample_config):
     """The "pages are always regenerated" half of #1089.
 

@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
+from repowise.core.entries.store import parse_entries
 from repowise.core.ids import ExternalSystemId, file_path_of, render
 from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES, NON_CODE_EDGE_TYPES
 from repowise.core.persistence import (
@@ -400,7 +401,6 @@ async def _migrate_kg_file_to_db(
                     session,
                     repo_id,
                     entry_points=project["entry_points"],
-                    entry_candidates=project.get("entry_candidates", []),
                 )
             node_meta = file_node_meta_from_kg_nodes(kg.get("nodes", []))
             if node_meta:
@@ -716,18 +716,15 @@ async def _tour(session: AsyncSession, repo_id: str, kg: dict | None) -> list[Ar
 async def _entry_points(
     session: AsyncSession, repo_id: str, kg: dict | None, node_id_set: set[str]
 ) -> tuple[list[str], list[str]]:
-    """Curated entry points and candidates in the view (file KG if loaded, else DB)."""
-    entry_points: list[str] = []
-    entry_candidates: list[str] = []
+    """Curated entry points in the view (file KG if loaded, else DB), and the files
+    holding the repository's known entries."""
+    project_meta = await get_kg_project_meta(session, repo_id)
     if kg:
-        project = kg.get("project") or {}
-        entry_points = list(project.get("entry_points", []))
-        entry_candidates = list(project.get("entry_candidates", []))
+        entry_points = list((kg.get("project") or {}).get("entry_points", []))
     else:
-        project_meta = await get_kg_project_meta(session, repo_id)
-        if project_meta:
-            entry_points = json.loads(project_meta.entry_points_json or "[]")
-            entry_candidates = json.loads(project_meta.entry_candidates_json or "[]")
+        entry_points = json.loads(project_meta.entry_points_json or "[]") if project_meta else []
+    listed = parse_entries(project_meta.entry_candidates_json) if project_meta else None
+    entry_candidates = list(dict.fromkeys(e.file for e in listed.entries)) if listed else []
     entry_points = [p for p in entry_points if p in node_id_set]
     entry_candidates = [p for p in entry_candidates if p in node_id_set]
     return entry_points, entry_candidates

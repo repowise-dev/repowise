@@ -1102,10 +1102,30 @@ async def stored_origins(paths: Collection[str], repo_index: RepoIndex | None) -
     return origins or {p: path_origin(p) for p in paths}
 
 
+def _inline_test_lines(
+    paths: Collection[str], texts: Mapping[str, str]
+) -> dict[str, list[tuple[int, int]]]:
+    """The lines of test code in each of *paths* that holds its own tests."""
+    from repowise.core.rust_test_code import rust_test_line_ranges
+
+    from .extractors.langs import RUST
+
+    return {
+        p: rust_test_line_ranges(texts[p])
+        for p in paths
+        if p in texts and Path(p).suffix.lower() in RUST
+    }
+
+
 async def _production_ends(
-    contracts: list[Contract], repo_index: RepoIndex | None
+    contracts: list[Contract],
+    repo_index: RepoIndex | None,
+    texts: Mapping[str, str] | None = None,
 ) -> tuple[list[Contract], int]:
     """*contracts* without the ends in non-production code, and how many were left out.
+
+    Test code inside a production file (Rust's ``#[cfg(test)]``), read from *texts*,
+    is left out as a test file is.
 
     The origin is the stored ``code_origin`` when the repo's index has one
     (handed to :meth:`RepoIndex.from_symbols`, else read through its session),
@@ -1126,7 +1146,13 @@ async def _production_ends(
         return contracts, 0
     origins = await stored_origins(judged, repo_index)
     left_out = {p for p in judged if origins.get(p) in _NOT_CONTRACT_ORIGINS}
-    kept = [c for c in contracts if c.file_path not in left_out]
+    in_test = _inline_test_lines(judged - left_out, texts or {})
+    kept = [
+        c
+        for c in contracts
+        if c.file_path not in left_out
+        and not any(first <= (c.line or 0) <= last for first, last in in_test.get(c.file_path, ()))
+    ]
     return kept, len(contracts) - len(kept)
 
 
@@ -1200,7 +1226,8 @@ async def _extract_one_repo(
     # The probe still sees every end a dialect read: a call left out for its
     # origin was recognised, not missed.
     read = contracts
-    contracts, dropped = await _production_ends(contracts, repo_index)
+    texts = {path: text for path, _suffix, text in files}
+    contracts, dropped = await _production_ends(contracts, repo_index, texts)
     if dropped:
         stats[NON_PRODUCTION_ENDS_STAT] = dropped
     # A route only a never-mounted copy of a register function declares is not served.
@@ -1216,7 +1243,6 @@ async def _extract_one_repo(
     # code-backed identity, enriched with the spec's wire shape.
     contracts = merge_openapi_providers(contracts, stats)
 
-    texts = {path: text for path, _suffix, text in files}
     stats.update(bind_symbol_ids(contracts, repo_index, root=repo_path, texts=texts))
     stats.update(attach_signature_schemas(contracts, repo_index))
 
