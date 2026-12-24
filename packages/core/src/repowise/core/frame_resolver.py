@@ -40,13 +40,15 @@ if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import IndexedSymbol
 
 FrameLanguage = Literal[
-    "go", "python", "javascript", "rust", "java", "kotlin", "pascal", "csharp", "c", "cpp"
+    "go", "python", "javascript", "rust", "java", "kotlin", "pascal", "csharp", "c", "cpp",
+    "php",
 ]
 
 #: JVM frames: no file of their own, placed by class name (:func:`place_jvm_frames`).
 _JVM = frozenset({"java", "kotlin"})
-#: Frames that name a type and a method, not a line: a JVM frame, a .NET one (:func:`place_clr_frames`).
-_BY_NAME = frozenset({*_JVM, "csharp"})
+#: Frames that name a type and a method, not a line: a JVM frame, a .NET one
+#: (:func:`place_clr_frames`), a PHP one (:func:`place_php_frames`).
+_BY_NAME = frozenset({*_JVM, "csharp", "php"})
 #: Source files a JVM class may be compiled from, as its frames are placed on them.
 JVM_SOURCE_SUFFIXES = (".java", ".kt")
 
@@ -269,6 +271,11 @@ def resolve_frames(
     the frame's, else ``ambiguous``. A C# frame (``dotnet-trace``) has no line
     and always joins by name, the same way, its CLR parameter types read as
     C# spells them (``int32`` as ``int``, ``System.String`` as ``string``).
+    A PHP frame (XHProf) names ``Namespace\\Class::method`` and no file: it is
+    placed on the one indexed file declaring that fully qualified class
+    (:func:`place_php_frames`) and joins the one method of that name the class
+    declares, PHP names being case-insensitive; with a line (Excimer), the
+    line must lie in that method.
     Rust needs the demangled name
     (``crate::module::Type::method``, ``<Type as Trait>::method``; hash and
     generic arguments cut) to agree with the innermost function at its line,
@@ -710,6 +717,8 @@ def _by_language(
         outcome = _jvm(frame, symbols, kotlin=rel.endswith(".kt"), lines=lines)
     elif frame.language == "csharp":
         outcome = (_csharp_executing if executing else _csharp)(frame, symbols)
+    elif frame.language == "php":
+        outcome = _php(frame, symbols)
     elif frame.language == "rust":
         outcome = _rust(frame, symbols, lines)
     elif frame.language == "pascal":
@@ -2181,6 +2190,204 @@ async def load_clr_symbols(session: Any, repository_id: str) -> dict[str, list[I
     return symbols
 
 
+# -- PHP -----------------------------------------------------------------------
+
+_PHP_IDENT = r"[A-Za-z_\x80-\xff][\w\x80-\xff]*"
+_PHP_FRAME_RE = re.compile(
+    rf"\\?(?P<qualified>{_PHP_IDENT}(?:\\{_PHP_IDENT})*)"
+    rf"(?:::(?P<method>{_PHP_IDENT}))?"
+)
+_PHP_NAMESPACE_RE = re.compile(rf"^\s*namespace\s+\\?({_PHP_IDENT}(?:\\{_PHP_IDENT})*)\s*[;{{]", re.MULTILINE)
+_PHP_GLOBAL_NAMESPACE_RE = re.compile(r"^\s*namespace\s*\{", re.MULTILINE)
+_PHP_TYPE_KINDS = frozenset({"class", "interface", "trait", "enum"})
+
+
+@dataclass(frozen=True)
+class PhpFrameName:
+    """A PHP frame's name, split: ``App\\Shop`` / ``Cart`` / ``total``.
+
+    *class_name* is None for a plain function (``App\\render_cart``), whose
+    *method* is the function's own name.
+    """
+
+    namespace: str
+    class_name: str | None
+    method: str
+
+    @property
+    def owner_name(self) -> str:
+        """The fully qualified class or function the frame names, as written."""
+        leaf = self.class_name or self.method
+        return f"{self.namespace}\\{leaf}" if self.namespace else leaf
+
+
+def parse_php_frame(text: str) -> PhpFrameName | None:
+    """*text* as a PHP frame name, or None when it names no class or function.
+
+    ``main()``, a closure (``{closure:...}``, ``Cart::{closure}``) and an
+    anonymous class name nothing the index holds, so they read as None and
+    stay unplaced, counted rather than guessed.
+    """
+    m = _PHP_FRAME_RE.fullmatch(text.strip())
+    if m is None:
+        return None
+    qualified, method = m["qualified"], m["method"]
+    if method is None:
+        namespace, _, function = qualified.rpartition("\\")
+        return PhpFrameName(namespace, None, function)
+    namespace, _, class_name = qualified.rpartition("\\")
+    return PhpFrameName(namespace, class_name, method)
+
+
+def _php_file_namespace(lines: Sequence[str] | None) -> str | None:
+    """The one namespace a PHP file's *lines* declare: ``""`` for the global one.
+
+    None when the file cannot be read, declares several namespaces, or mixes
+    a global block with a named one: which block a class sits in is then not
+    knowable from the declaration alone, and guessing would misplace frames.
+    """
+    if lines is None:
+        return None
+    from repowise.core.ingestion.languages.php_same_namespace import blank_php_comments
+
+    text = blank_php_comments("".join(lines))
+    found = set(_PHP_NAMESPACE_RE.findall(text))
+    if len(found) > 1 or (found and _PHP_GLOBAL_NAMESPACE_RE.search(text)):
+        return None
+    return found.pop() if found else ""
+
+
+def place_php_frames(
+    frames: Sequence[ProfileFrame],
+    *,
+    root: str,
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+    read_lines: Callable[[str], Sequence[str] | None] | None,
+) -> tuple[ProfileFrame, ...]:
+    """*frames* with each PHP frame put on the indexed ``.php`` file declaring its class.
+
+    An XHProf frame names ``Namespace\\Class::method`` and no file, and the
+    index does not store a PHP file's namespace, so *read_lines* reads it
+    from the checkout's declaration. A frame is placed only when exactly one
+    indexed file declares that fully qualified class (or, for a plain
+    function, that fully qualified function); PHP names are case-insensitive,
+    so the match is too, and two declarations differing only in case are
+    ambiguous, not a match. Anything else keeps its path and stays outside
+    the checkout, counted.
+    """
+    by_owner = _php_owner_files(symbols_by_file, read_lines)
+    base = posixpath.normpath(root.replace("\\", "/")).rstrip("/")
+    return tuple(_php_placed(frame, by_owner, base) for frame in frames)
+
+
+def _php_declared_owners(namespace: str, symbols: Sequence[IndexedSymbol]) -> Iterator[str]:
+    """The fully qualified names one PHP file's *symbols* declare as owners."""
+    for s in symbols:
+        if s.kind in _PHP_TYPE_KINDS or (s.kind == "function" and not _id_parent(s)):
+            yield f"{namespace}\\{s.name}" if namespace else s.name
+
+
+def _php_owner_files(
+    symbols_by_file: Mapping[str, Sequence[IndexedSymbol]],
+    read_lines: Callable[[str], Sequence[str] | None] | None,
+) -> dict[str, set[str]]:
+    """Case-folded fully qualified owner name -> the indexed files declaring it."""
+    by_owner: dict[str, set[str]] = {}
+    for rel, symbols in symbols_by_file.items():
+        if not rel.endswith(".php") or path_origin(rel) in ("vendored", "generated"):
+            continue
+        namespace = _php_file_namespace(read_lines(rel) if read_lines else None)
+        if namespace is None:
+            continue
+        for fqn in _php_declared_owners(namespace, symbols):
+            by_owner.setdefault(fqn.casefold(), set()).add(rel)
+    return by_owner
+
+
+def _php_placed(
+    frame: ProfileFrame, by_owner: Mapping[str, set[str]], base: str
+) -> ProfileFrame:
+    """*frame* on the one indexed file declaring its owner, else unchanged."""
+    name = parse_php_frame(frame.function) if frame.language == "php" else None
+    if name is None or "/" in frame.path.replace("\\", "/"):
+        return frame
+    files = by_owner.get(name.owner_name.casefold(), set())
+    if len(files) != 1:
+        return frame
+    return replace(frame, path=f"{base}/{next(iter(files))}")
+
+
+async def load_php_symbols(session: Any, repository_id: str) -> dict[str, list[IndexedSymbol]]:
+    """The indexed ``.php`` files' types and callables, for :func:`place_php_frames`."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import WikiSymbol
+    from repowise.core.workspace.repo_index import IndexedSymbol
+
+    rows = await session.execute(
+        select(
+            WikiSymbol.symbol_id, WikiSymbol.name, WikiSymbol.qualified_name,
+            WikiSymbol.kind, WikiSymbol.file_path, WikiSymbol.start_line,
+            WikiSymbol.end_line,
+        ).where(
+            WikiSymbol.repository_id == repository_id,
+            WikiSymbol.file_path.like("%.php"),
+            WikiSymbol.kind.in_(sorted({*_PHP_TYPE_KINDS, *_CALLABLE_KINDS})),
+        )
+    )
+    symbols: dict[str, list[IndexedSymbol]] = {}
+    for r in rows:
+        symbols.setdefault(r.file_path, []).append(
+            IndexedSymbol(
+                symbol_id=r.symbol_id, name=r.name, qualified_name=r.qualified_name,
+                kind=r.kind, signature="", file_path=r.file_path,
+                start_line=r.start_line, end_line=r.end_line, visibility="",
+            )
+        )
+    return symbols
+
+
+def _php_candidates(
+    name: PhpFrameName, symbols: Sequence[IndexedSymbol]
+) -> list[IndexedSymbol]:
+    """The direct members of *name*'s class (or plain functions) matching it."""
+    from repowise.core.ingestion.symbol_identity import local_symbol_id
+
+    owner = (name.class_name or "").casefold()
+    return [
+        s
+        for s in symbols
+        if s.kind in _CALLABLE_KINDS
+        and s.name.casefold() == name.method.casefold()
+        and _id_parent(s).casefold() == owner
+        and local_symbol_id(s.symbol_id).count("::") <= 1
+    ]
+
+
+def _php(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
+    """A PHP frame joined by name: the one method its class declares, or its function.
+
+    PHP has no overloads and its names are case-insensitive, so the join is
+    the one direct member of the named class whose name matches in any case.
+    A method the class inherits, or a trait's method the class uses, is not a
+    direct member and never joins: the frame is skipped and counted, never
+    put on a same-named method of another class. With a line (an Excimer
+    speedscope frame), the line must lie in the method it names.
+    """
+    name = parse_php_frame(frame.function)
+    if name is None:
+        return "no_second_signal"
+    found = _php_candidates(name, symbols)
+    if not found:
+        return "no_span"
+    if frame.line >= 1:
+        inside = [s for s in found if s.start_line <= frame.line <= s.end_line]
+        if not inside:
+            return "second_signal_mismatch"
+        found = inside
+    return (found[0], False) if len(found) == 1 else "ambiguous"
+
+
 def _csharp(frame: ProfileFrame, symbols: Sequence[IndexedSymbol]) -> _Hit | SkipReason:
     """A .NET frame joined by name: it carries a type, a method and parameters, never a line.
 
@@ -3340,6 +3547,7 @@ __all__ = [
     "FrameLanguage",
     "FrameResolution",
     "JvmFrameName",
+    "PhpFrameName",
     "ProfileFrame",
     "ResolvedFrame",
     "SkipReason",
@@ -3354,11 +3562,14 @@ __all__ = [
     "load_cpp_symbols",
     "load_frame_symbols",
     "load_jvm_source_paths",
+    "load_php_symbols",
     "parse_clr_frame",
     "parse_jvm_frame",
+    "parse_php_frame",
     "place_clr_frames",
     "place_cpp_frames",
     "place_jvm_frames",
+    "place_php_frames",
     "python_runtime_path",
     "relative_frame_paths",
     "resolve_frames",

@@ -230,7 +230,7 @@ def evidence_add(
 
     FILE is a repowise-evidence-v1 document, or a profile, benchmark
     results or a test report as the tool wrote them (Speedscope JSON, Go pprof,
-    V8 .cpuprofile, collapsed stacks, Python cProfile/pstats, pytest-benchmark,
+    V8 .cpuprofile, collapsed stacks, Python cProfile/pstats, PHP XHProf, pytest-benchmark,
     hyperfine, BenchmarkDotNet or Vitest
     benchmark JSON, Criterion estimates,
     go test -bench or go test -json output, JUnit XML, a pg_stat_statements CSV from
