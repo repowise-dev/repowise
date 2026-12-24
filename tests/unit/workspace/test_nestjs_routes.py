@@ -391,6 +391,13 @@ class TestImportedConstants:
             ("", "export const K = { p: 'api' };\n[K.p] = f();\n"),
             ("", "export class K { static p = 'api'; static { this.p = process.env.P; } }\n"),
             ("", "export const K = { p: 'api' 'x' };\n"),
+            ("merge(K, load());\n", "export const K = { p: 'api' };\n"),
+            ("", "export const K = { p: 'api' };\nconst c = K as any;\nc.p = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\nconst L = { K };\nL.K.p = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\nfor (const c of [K]) c.p = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\nK[name] = process.env.P;\n"),
+            ("", "export const K = { p: 'api', init() { this.p = process.env.P; } };\n"),
+            ("", "export class K { static p = 'api'; static f() { const s = this; s.p = x; } }\n"),
             ("K.p = process.env.P;\n", "export const K = { p: 'api' };\n"),
         ],
     )
@@ -401,6 +408,34 @@ class TestImportedConstants:
         repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
         assert _routes(repo) == set()
         assert _left_out(repo) == 2
+
+    @pytest.mark.parametrize(
+        ("use", "settled"),
+        [
+            ("f(K.app)", False),  # it may write to `K.app.p`
+            ("const c = K.app; c.p = x", False),
+            ("f(K[name])", False),
+            ("Object.values(K).forEach(f)", False),
+            ("f(K.app.p, K.q)", True),
+            ("const c = K.other; c.p = x", True),
+            ("K.app.q = x", True),
+            ("log(`${K.app.p}` + K.q, typeof K)", True),
+        ],
+    )
+    def test_only_the_members_a_use_can_reach_are_in_doubt(
+        self, tmp_path: Path, use: str, settled: bool
+    ) -> None:
+        module = "export const K = { app: { p: 'api' }, 'app.p': 'other', other: { p: 'b' }, q: 'q' };\n"
+        main = f"import {{ K }} from './k';\n{use};\napp.setGlobalPrefix(K.app.p);\n"
+        repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
+        assert _left_out(repo) == (0 if settled else 2)
+        assert _routes(repo) == ({("GET", "/api/cats"), ("GET", "/api/cats/b")} if settled else set())
+
+    def test_an_instance_that_sets_its_own_fields_leaves_the_statics(self, tmp_path: Path) -> None:
+        module = "export class K { static P = 'api'; constructor(a) { this.P = a; } }\n"
+        main = "import { K } from './k';\napp.setGlobalPrefix(K.P);\n"
+        repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
+        assert _left_out(repo) == 0
 
     @pytest.mark.parametrize(
         "main",

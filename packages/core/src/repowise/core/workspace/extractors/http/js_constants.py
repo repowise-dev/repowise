@@ -11,9 +11,10 @@ strings, and nothing writes to it. A value that depends on the environment or a 
 (``process.env.X || 'api'``, ``getPrefix()``) stays unread. Modules are read from their
 syntax tree: a value read wrongly would put every route of an app at the wrong path.
 
-Ceiling: a member is checked for writes in the file that uses it and the file that
-declares it. One assigned in a third file (``config.API.prefix = process.env.X``) reads as
-declared; seeing it takes a search of the whole repository per name.
+A member counts as declared only while the file that uses it and the file that declares it
+do nothing but read the object: one assigned, aliased or passed to an unknown call is not.
+Ceiling: a write in a third file (``config.API.prefix = process.env.X``) goes unseen;
+seeing it takes a search of the whole repository per name.
 
 Ceiling: only relative specifiers and ``src/...`` (TypeScript's ``baseUrl`` at the
 package) are followed. ``@/constants`` needs the ``paths`` of a tsconfig; reading those is
@@ -32,7 +33,7 @@ from ..calls import FileStrings
 from ..strings import JS_SYNTAX
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
     from tree_sitter import Node
 
@@ -47,10 +48,9 @@ _NAMES = (
     "shorthand_property_identifier",
     "shorthand_property_identifier_pattern",
 )
-#: Calls that write to their first argument.
-_WRITING_CALL_RE = re.compile(
-    r"Object\.(?:assign|definePropert(?:y|ies))|Reflect\.(?:set|defineProperty|deleteProperty)"
-)
+#: Calls that only read the object handed to them, and those that hand on its members.
+_READING_CALL_RE = re.compile(r"Object\.(?:keys|freeze|isFrozen)|JSON\.stringify|console\.\w+")
+_LISTING_CALL_RE = re.compile(r"Object\.(?:values|entries)")
 _INDEX_FILES = ("/index.ts", "/index.tsx", "/index.js")
 _MODULE_FILES = (".ts", ".tsx", ".js", ".jsx", ".mjs", *_INDEX_FILES)
 #: The files an import that spells an extension may mean: a compiled name is its source.
@@ -96,13 +96,34 @@ _PATTERNS = (
     "rest_pattern",
 )
 _REACHES = ("member_expression", "subscript_expression", "type_assertion", *_TRANSPARENT)
-_ALIASES = {"variable_declarator": "value", "assignment_expression": "right"}
 _WRITERS = {
     "for_in_statement": "left",
     "assignment_expression": "left",
     "augmented_assignment_expression": "left",
     "update_expression": "argument",
-    "unary_expression": "argument",  # `delete K.p`
+}
+#: The parents that read a value and hand no reference to it on, or only spell its name.
+_READERS = {
+    "enum_declaration",
+    "function_expression",
+    "import_clause",
+    "import_specifier",
+    "call_expression",  # as the function: arguments sit in a node of their own
+    "class_heritage",
+    "computed_property_name",
+    "export_specifier",
+    "export_statement",
+    "expression_statement",
+    "extends_clause",
+    "if_statement",
+    "nested_identifier",
+    "nested_type_identifier",
+    "new_expression",
+    "switch_statement",
+    "template_substitution",
+    "type_query",
+    "unary_expression",
+    "while_statement",
 }
 
 
@@ -141,13 +162,29 @@ class _Binding(NamedTuple):
     imported: tuple[str, str] | None = None  # (specifier, exported name)
 
 
+class _Open(NamedTuple):
+    """Members of an object that may not hold what its declaration says.
+
+    Those more than *depth* steps below *path*: -1 is an assignment to *path* itself, 0
+    an object handed to code that may write to its members, 1 one member of it, unnamed.
+    """
+
+    path: str
+    depth: int
+
+    def covers(self, member: str) -> bool:
+        if member != self.path and not member.startswith(self.path + "."):
+            return False
+        return member.count(".") - self.path.count(".") > self.depth
+
+
 class _Module(NamedTuple):
     """What one module binds, exports and writes to."""
 
     bound: dict[str, list[_Binding]]  # every binding of a name, at any depth
     exports: dict[str, str | _Binding]  # exported name -> its local name, or what it is
     stars: list[str]  # `export * from` specifiers
-    written: set[str]  # names whose members may be assigned
+    open: dict[str, set[_Open]]  # name -> where the file may let its members change
     unread: list[Node]  # exports of a shape this does not know: a name may be one of them
 
 
@@ -185,7 +222,7 @@ def _read_module(content: str, tsx: bool) -> _Module | None:
     root = Parser(grammar).parse(content.encode("utf-8")).root_node
     if root.has_error:
         return None
-    module = _Module(defaultdict(list), {}, [], set(), [])
+    module = _Module(defaultdict(list), {}, [], defaultdict(set), [])
     for node in _walk(root):
         if node.type == "import_statement":
             _read_import(node, module)
@@ -193,10 +230,11 @@ def _read_module(content: str, tsx: bool) -> _Module | None:
             module.bound[_text(node.child_by_field_name("name"))].append(_Binding(node))
         elif node.type == "shorthand_property_identifier_pattern":
             module.bound[_text(node)].append(_Binding())
-        elif node.type == "identifier":
+        elif node.type in ("identifier", "shorthand_property_identifier"):
             _read_identifier(node, module)
-        elif node.type == "this" and _is_written(node) and (owner := _enclosing_class(node)):
-            module.written.add(owner)
+        elif node.type == "this" and _opened(node) is not None:
+            for owner in _owners(node):
+                module.open[owner].add(_Open("", 0))
     for node in root.named_children:
         if node.type == "export_statement":
             _read_export(node, module)
@@ -226,7 +264,7 @@ def _is_field(node: Node, parent: Node, field: str | None) -> bool:
 
 
 def _read_identifier(node: Node, module: _Module) -> None:
-    """Record *node* when it binds a name, or a write to a member of what it names."""
+    """Record *node* when it binds a name, or opens the members of what it names."""
     parent = node.parent
     if parent is None:
         return
@@ -235,38 +273,67 @@ def _read_identifier(node: Node, module: _Module) -> None:
     ):
         module.bound[_text(node)].append(_Binding(_constant_value(parent)))
         return
-    # `const c = K`: a write to `c.p` is one to `K.p`.
-    if _is_written(node) or _is_field(node, parent, _ALIASES.get(parent.type)):
-        module.written.add(_text(node))
+    if (opened := _opened(node)) is not None:
+        module.open[_text(node)].add(opened)
 
 
-def _is_written(node: Node) -> bool:
-    """Whether *node*, or a member reached from it, is assigned where it stands."""
-    parent, member = node.parent, False
+def _opened(node: Node) -> _Open | None:
+    """What the use of an object at *node* leaves open, None for a plain read."""
+    parent, path, named = node.parent, "", True
     while parent is not None and parent.type in _REACHES:
         if parent.type != "type_assertion" and parent.named_children[0] != node:
-            return False  # an index, `other[NAME]`
-        member = member or parent.type not in _TRANSPARENT
+            return None  # an index, `other[NAME]`
+        if parent.type not in _TRANSPARENT and parent.type != "type_assertion":
+            key = parent.child_by_field_name("property")
+            step = _text(key) or _string(parent.child_by_field_name("index"))
+            named = named and bool(step)
+            path += f".{step}" if named else ""
         node, parent = parent, parent.parent
     if parent is None:
-        return False
-    if member and parent.type in _PATTERNS:
-        return True
-    if _is_field(node, parent, _WRITERS.get(parent.type)):
-        return True
-    call = parent.parent if parent.type == "arguments" else None
-    return (
-        call is not None
-        and parent.named_children[0] == node
-        and _WRITING_CALL_RE.fullmatch(_text(call.child_by_field_name("function"))) is not None
-    )
+        return None
+    if _is_assigned(node, parent) and (path or not named or parent.type not in _PATTERNS):
+        return _Open(path, -1 if named else 0)
+    if _only_reads(node, parent):
+        return None
+    listed = parent.type == "arguments" and _LISTING_CALL_RE.fullmatch(_callee(parent))
+    return _Open(path, 0 if named and not listed else 1)
 
 
-def _enclosing_class(node: Node) -> str:
-    parent = node.parent
-    while parent is not None and parent.type not in _DECLARES_MEMBERS:
-        parent = parent.parent
-    return _text(parent.child_by_field_name("name")) if parent is not None else ""
+def _is_assigned(node: Node, parent: Node) -> bool:
+    if parent.type == "unary_expression":
+        return _text(parent.child_by_field_name("operator")) == "delete"
+    return parent.type in _PATTERNS or _is_field(node, parent, _WRITERS.get(parent.type))
+
+
+def _only_reads(node: Node, parent: Node) -> bool:
+    if parent.type == "binary_expression":  # `K || other` may be K
+        return _text(parent.child_by_field_name("operator")) not in ("||", "&&", "??")
+    if parent.type == "arguments":
+        return _READING_CALL_RE.fullmatch(_callee(parent)) is not None
+    return parent.type in _READERS
+
+
+def _callee(arguments: Node) -> str:
+    call = arguments.parent
+    return _text(call.child_by_field_name("function")) if call is not None else ""
+
+
+def _owners(this: Node) -> Iterator[str]:
+    """The names whose object *this* may be: the class of a static member, and what an
+    object literal around it is declared or exported as."""
+    node, on_instance = this.parent, False
+    while node is not None:
+        if node.type in ("method_definition", "public_field_definition"):
+            on_instance = all(child.type != "static" for child in node.children)
+        if node.type in _DECLARES_MEMBERS:
+            if not on_instance:
+                yield _text(node.child_by_field_name("name"))
+            return
+        if node.type == "variable_declarator":
+            yield _text(node.child_by_field_name("name"))
+        if node.type == "export_statement":
+            yield "default"
+        node = node.parent
 
 
 def _constant_value(declarator: Node) -> Node | None:
@@ -362,8 +429,11 @@ def _named(
     if module is None or len(module.bound.get(name, ())) != 1:
         return {}
     values = _bound(ctx, path, content, module.bound[name][0], {} if seen is None else seen)
-    # Only a member can be written to: a string bound by `const` stays what it is.
-    return {k: v for k, v in values.items() if not k} if name in module.written else values
+    return _settled(values, module.open.get(name, ()))
+
+
+def _settled(values: dict[str, str], opened: Iterable[_Open]) -> dict[str, str]:
+    return {k: v for k, v in values.items() if not any(o.covers(k) for o in opened)}
 
 
 def _bound(
@@ -410,7 +480,7 @@ def _exported(
     if isinstance(own, str):
         return _named(ctx, path, content, own, seen)
     if own is not None:
-        return _bound(ctx, path, content, own, seen)
+        return _settled(_bound(ctx, path, content, own, seen), module.open.get(name, ()))
     if module.unread:
         return {}
     declared: list[dict[str, str]] = []
@@ -488,9 +558,10 @@ def _members(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, st
         key = _member_key(entry)
         if entry.type == "spread_element" or (key and key.type == "computed_property_name"):
             return {}  # it may set any key
-        if key is None:
+        name = _string(key) or _text(key)
+        if not name or "." in name:  # `'a.b'` would read as a member of `a`
             continue
-        member = "." + (_string(key) or _text(key))
+        member = "." + name
         value = entry.child_by_field_name("value")
         if member in taken:
             out = {k: v for k, v in out.items() if not f"{k}.".startswith(f"{member}.")}
