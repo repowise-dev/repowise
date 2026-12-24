@@ -192,8 +192,9 @@ def unmatched_paths(contracts: Iterable[dict]) -> dict[tuple[str, str, str], str
         if c.get("contract_type") != "http" or c.get("role") != "consumer":
             continue
         path = c["contract_id"].split("::", 2)[2]
-        # The name is the client, the method and the URL as written.
-        written = c.get("symbol_name", "").partition(" ")[2]
+        # The name is the client, the method and the URL as written: keep its path.
+        written = re.sub(r"\$\{[^{}]*\}", "{param}", c.get("symbol_name", "").partition(" ")[2])
+        written = re.sub(r"^(?:[A-Za-z][\w+.-]*:)?//[^/]*", "", written).partition("?")[0]
         cased, at = [], 0
         for segment in path.split("/"):
             found = segment and re.compile(

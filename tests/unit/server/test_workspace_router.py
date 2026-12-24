@@ -1656,6 +1656,8 @@ def _named(contract_id: str, symbol_name: str) -> dict:
             "/api/Teams/{param}/allRoles",
         ),
         ("http::GET::/v1/oldteams", "fetch:GET ${BASE}/oldTeams", "/v1/oldTeams"),
+        ("http::GET::/teams/{param}", "fetch:GET https://Teams/teams/${id}", None),
+        ("http::GET::/v1/teams", "fetch:GET ${a ? b : c}/teams?to=/V1/Teams", None),
         ("http::GET::/teams", "fetch:GET /teams", None),
         ("http::GET::/teams", "", None),
     ],
