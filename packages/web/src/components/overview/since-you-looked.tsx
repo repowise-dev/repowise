@@ -593,6 +593,11 @@ function BriefingBody({
   );
 }
 
+/** Changes whose structure is still to read: the pending compare of the window's two ends is none. */
+function changesPending(b: Briefing): number {
+  return b.coverage.structure_pending - (b.coverage.api_pending ? 1 : 0);
+}
+
 function statusNotes(b: Briefing, t: T, stalled: boolean): string[] {
   const notes: string[] = [];
   // History rewritten (a force-push) since the visit: the window is what is stored now.
@@ -602,8 +607,7 @@ function statusNotes(b: Briefing, t: T, stalled: boolean): string[] {
   else if (w.history_reset) notes.push(t("historyReset"));
   // Indexed history starts inside the window: say what it really covers.
   if (w.history_from) notes.push(t("historyFrom", { date: formatDate(w.history_from) }));
-  // The pending compare of the window's two ends is no change, so it is not counted as one.
-  const reading = b.coverage.structure_pending - (b.coverage.api_pending ? 1 : 0);
+  const reading = changesPending(b);
   if (reading > 0) notes.push(t("structurePending", { count: reading }));
   if ((b.coverage.structure_failed ?? 0) > 0) notes.push(t("structureFailed", { count: b.coverage.structure_failed ?? 0 }));
   if (b.prose_status === "writing" && !stalled) notes.push(t("proseWriting"));
@@ -1187,7 +1191,7 @@ function shapeText(b: Briefing, t: T): string {
   const scoped = read !== undefined && read < b.window.changes;
   if (!parts.length) {
     if (scoped && read === 0) {
-      return b.coverage.structure_pending > 0 ? t("shapeReading") : t("shapeNoneRead", { total: b.window.changes });
+      return changesPending(b) > 0 ? t("shapeReading") : t("shapeNoneRead", { total: b.window.changes });
     }
     return scoped ? t("shapeNoneScoped", { read, total: b.window.changes }) : t("shapeNone");
   }
