@@ -15,8 +15,16 @@ _DAMAGED = (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
 
 
 def mark_damage(exc: BaseException, path: str) -> None:
-    """Note on driver error *exc* that the store at *path* is damaged, if it says so."""
+    """Note on driver error *exc* that the store at *path* is damaged, if it says so.
+
+    A store opened read-only is given as a ``file:`` URI.
+    """
     if getattr(exc, "sqlite_errorcode", 0) & 0xFF in _DAMAGED:
+        if path.startswith("file:"):
+            from urllib.parse import urlsplit
+            from urllib.request import url2pathname
+
+            path = url2pathname(urlsplit(path).path)
         exc.damaged_index = path  # type: ignore[attr-defined]
 
 

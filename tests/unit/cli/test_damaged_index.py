@@ -15,7 +15,12 @@ from sqlalchemy.exc import DBAPIError
 
 from repowise.cli.main import cli
 from repowise.core.damaged_index import damaged_index
-from repowise.core.persistence.database import create_engine, get_repo_db_path, init_db
+from repowise.core.persistence.database import (
+    create_engine,
+    get_repo_db_path,
+    init_db,
+    read_only_url,
+)
 
 INIT = ("init", "--index-only", "-y", "--no-workspace", "--no-editor-setup")
 
@@ -43,9 +48,9 @@ async def _store(root: Path) -> Path:
     return get_repo_db_path(root)
 
 
-async def _read(db: Path) -> DBAPIError:
+async def _read(db: Path, url: str = "") -> DBAPIError:
     """The error of a first read of *db* that gives up on a lock at once."""
-    engine = create_engine(f"sqlite:///{db.as_posix()}", busy_timeout_ms=0)
+    engine = create_engine(url or f"sqlite:///{db.as_posix()}", busy_timeout_ms=0)
     try:
         with pytest.raises(DBAPIError) as failed:
             async with engine.connect() as conn:
@@ -71,6 +76,14 @@ async def test_overwritten_pages_are_damage_and_the_message_names_the_file(repo:
     assert "wiki.db, wiki.db-wal and wiki.db-shm" in steps
     assert "repowise init" in steps
     assert "not carried over" in steps
+
+
+async def test_a_store_opened_read_only_is_named_by_its_path(tmp_path: Path) -> None:
+    db = tmp_path / "my shop" / "wiki.db"
+    db.parent.mkdir()
+    db.write_text("not a database", encoding="utf-8")
+    problem, _ = damaged_index(await _read(db, read_only_url(db))) or ("", "")
+    assert f"The index at {db.resolve()} is damaged" in problem
 
 
 async def test_a_locked_index_is_not_damaged(repo: Path) -> None:
