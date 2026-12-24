@@ -348,3 +348,24 @@ async def test_ranking_survives_a_chunked_rank_lookup(
     assert docs["used_by"][0] == "src/zz_hub.py"
     assert docs["used_by_total"] == _NOISE + 1
     assert len(docs["used_by"]) == _MAX_USED_BY
+
+
+async def test_files_only_a_guess_joins_come_last_and_are_named(
+    session, repository, many_users
+) -> None:
+    """The hub ranks first by centrality; a guess gives its place to every known user."""
+    hub = await session.get(GraphEdge, "ge-hub")
+    leaf = await session.get(GraphEdge, "ge-leaf-0")
+    hub.resolution_origin = "receiver_global"
+    await session.commit()
+    docs = (await _card(session, repository, "AuthService"))["docs"]
+    assert "src/zz_hub.py" not in docs["used_by"]
+    assert "used_by_guessed" not in docs
+
+    for i in range(_NOISE):
+        (await session.get(GraphEdge, f"ge-leaf-{i}")).resolution_origin = "receiver_global"
+    leaf.resolution_origin = "import_scoped"
+    await session.commit()
+    docs = (await _card(session, repository, "AuthService"))["docs"]
+    assert docs["used_by"][:2] == ["src/leaf/leaf000.py", "src/zz_hub.py"]
+    assert docs["used_by_guessed"] == docs["used_by"][1:]

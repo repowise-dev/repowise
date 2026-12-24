@@ -25,7 +25,7 @@ from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGE
 from repowise.core.exclusion import node_is_excluded, spec_key
 from repowise.core.ids import is_external
 from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES, NON_CODE_EDGE_TYPES
-from repowise.core.ingestion.resolution_basis import link_level, supports_claim
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess, supports_claim
 from repowise.core.persistence import crud
 from repowise.core.persistence.index_cache import IndexStampCache
 from repowise.core.persistence.models import GraphEdge, GraphNode
@@ -318,7 +318,7 @@ def link_graph(nodes: Iterable[str], edge_rows: Iterable[Any]) -> Any:
     graph.add_nodes_from(nodes)
     for e in edge_rows:
         source, target = e.source_node_id, e.target_node_id
-        guess = link_level(e.resolution_origin) == "guess"
+        guess = is_guess(e.resolution_origin, source)
         if guess and graph.has_edge(source, target) and not graph[source][target]["guess"]:
             continue
         graph.add_edge(source, target, edge_type=e.edge_type, guess=guess)
@@ -344,7 +344,7 @@ class DependencyPath:
         if not self.guessed_hops:
             return ""
         links = ", ".join(f"{self.nodes[i]} -> {self.nodes[i + 1]}" for i in self.guessed_hops)
-        return f"Guessed, matched by name with no import or scope to confirm it: {links}"
+        return f"Guessed, {GUESS_PHRASE}: {links}"
 
 
 def shortest_dependency_path(graph: Any, source: str, target: str) -> DependencyPath:

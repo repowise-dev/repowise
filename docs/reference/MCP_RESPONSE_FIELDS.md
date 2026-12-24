@@ -9,6 +9,7 @@ Use this page to read what a repowise MCP tool returned and pick your next call.
 - [Truncation and recovery](#truncation-and-recovery)
 - [Ignored arguments](#ignored-arguments)
 - [Next-call shape](#next-call-shape)
+- [Guessed calls](#guessed-calls)
 - [Workspace routing](#workspace-routing)
 - Per tool: [get_answer](#get_answer) · [get_context](#get_context) · [get_symbol](#get_symbol) · [search_codebase](#search_codebase) · [get_risk](#get_risk) · [get_change_risk](#get_change_risk) · [get_why](#get_why) · [get_overview](#get_overview) · [get_health](#get_health) · [get_dead_code](#get_dead_code) · [list_repos](#list_repos) · [workspace tools](#workspace-tools)
 
@@ -125,6 +126,21 @@ Every suggested follow-up (`get_health`'s `fix_first.lead.next_call`, the refact
 
 ---
 
+## Guessed calls
+
+Some calls are linked only because the names match: one symbol of the repo has that name, or the receiver's type was found by its name alone. Such a link is a guess, and every tool that shows one says so. Everything unmarked rests on more than a name.
+
+| Mark | Where |
+|------|-------|
+| `guess: true` | A caller, callee, neighbour, path hop or `callee_bodies` row. A row that reaches its target through a wrapper is a guess when either call is |
+| `matched by name with no import or scope to confirm it` | The same fact in a sentence, or at the end of a `call_path` or `flow_path` hop |
+| `used_by_guessed` | `get_context`: the files of `docs.used_by` whose every use is a guess. They are listed last |
+| `guessed_calls` | `get_context` callers of a file: how many of that file's `calls` and `interface_calls` are guesses |
+| `guessed_hops` | `get_execution_flows`: positions in `trace_via` that are guesses |
+| `guessed_callers` | Measured rows: how many of `callers_total` are guesses the run did not measure either |
+
+`via` keeps naming the exact strategy that made a link. The strategies and what each is worth are in [language support](../architecture/language-support.md).
+
 ## Workspace routing
 
 In workspace mode, `get_context`, `get_symbol`, `get_risk` and `get_health` serve a path (or `alias:path`) from the repo that has it when no `repo` is passed.
@@ -210,7 +226,7 @@ Top level: `targets`, `_meta`, `ignored_arguments`, `suspects` when asked, and `
 | `full_doc` | `content_md`, plus `digest_md` (questions answered, concept index, public API, git signals). Dropped first over budget |
 | `ownership` | Primary owner, bus factor, contributor count. On a directory, `owners_by_files` (top 3) and `basis` |
 | `last_change`, `community` | Newest change: `date` (the day it landed), `days_ago`, `author`. On a symbol, the newest commit that edited its lines, with `ref` when a stored change landed it and `authored` when the commit is older. `scope: "file"` when git cannot walk the lines |
-| `callers`, `callees` | Call-graph neighbours, up to 50. Where production code calls the symbol and more than ten of the callers are in tests, five of those are listed and `callers_in_tests` counts them all |
+| `callers`, `callees` | Call-graph neighbours, up to 50. Where production code calls the symbol and more than ten of the callers are in tests, five of those are listed and `callers_in_tests` counts them all. See [guessed calls](#guessed-calls) |
 | `references` | Symbol edit set. See [references](#references) |
 | `metrics` | PageRank, betweenness, percentiles |
 | `decisions` | The three decision lanes |
@@ -308,7 +324,7 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 | start and end lines, `kind` | Exact bounds of what was served. `symbol_start_line` / `symbol_end_line` give the whole symbol when a slice was served |
 | `truncated` | Body cut. Carries a continuation to pass back as `reference` |
 | `ambiguous`, `candidates` | Several matches (overloads, re-exports, conditional definitions). Every body returned, none chosen |
-| `callee_bodies` | `depth` 2 or 3: each callee's `depth`, source, `verified` |
+| `callee_bodies` | `depth` 2 or 3: each callee's `depth`, source, `verified`, and `guess: true` when only a chain with a [guessed call](#guessed-calls) reaches it |
 | `not_rendered` | Bodies past the budget, each with a `fetch_with` range read |
 | `facts`, `tests` | See [symbol facts](#symbol-facts) |
 | `outlined`, `members`, `more_members`, `members_total` | A class or other container, served as its member signatures (`name`, `signature`, `lines`, `summary`) instead of the body |
@@ -765,11 +781,11 @@ A `package_dependency` row appears only when the dependent's imports reach the f
 
 ### `get_dependency_path`
 
-The path, or else nearest common ancestors, shared neighbours, community analysis and bridge suggestions. A hop whose link was matched by name, with no import or scope to confirm it, has `guess: true`, and `explanation` names it (for a reverse path, its `note`).
+The path, or else nearest common ancestors, shared neighbours, community analysis and bridge suggestions. A hop that is a [guess](#guessed-calls) has `guess: true`, and `explanation` names it (for a reverse path, its `note`).
 
 ### `get_execution_flows`
 
-Scored entry points, each with a breadth-first call trace and whether it crosses community boundaries.
+Scored entry points, each with a breadth-first call trace and whether it crosses community boundaries. `guessed_hops` lists the positions in `trace_via` that are [guesses](#guessed-calls).
 
 With `entry_point`, the flow also has `effects`:
 

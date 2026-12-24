@@ -2886,3 +2886,17 @@ async def test_the_unscanned_check_reads_a_bounded_number_of_files(
     assert out["complete"] is False
     assert any("more unscanned files hold the name" in r for r in out["reasons"])
     assert len(bulk_reads) <= 100
+
+
+@pytest.mark.asyncio
+async def test_a_site_only_a_guess_joins_leaves_the_set_incomplete(session, repo_id, tmp_path):
+    node = await _seed(session, repo_id, tmp_path)
+    edge = await session.get(GraphEdge, "ref_edge_2")
+    edge.confidence, edge.resolution_origin = 0.75, "receiver_typed_global"
+    await session.flush()
+
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+
+    assert (_USER, 9, "call") in _sites(out)
+    assert out["complete"] is False
+    assert out["reasons"] == ["low-confidence call edges"]

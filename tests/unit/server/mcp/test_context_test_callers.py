@@ -142,3 +142,26 @@ async def test_tests_alone_or_a_few_of_them_are_all_listed(setup_mcp, session, s
 
     assert [c["symbol_id"] for c in reply["callers"]] == sources
     assert not {"callers_total", "callers_in_tests", "_callers_note"} & reply.keys()
+
+
+@pytest.mark.asyncio
+async def test_a_guessed_call_is_marked_at_both_ends_and_counted_per_file(setup_mcp, session):
+    from repowise.server.mcp_server import get_context
+
+    await _callers(session, [VIEW, "app/jobs.py::sync"])
+    edges = (
+        await session.execute(select(GraphEdge).where(GraphEdge.target_node_id == STORE))
+    ).scalars()
+    for edge in edges:
+        known = edge.source_node_id == VIEW
+        edge.resolution_origin = "import_scoped" if known else "receiver_typed_global"
+    await session.flush()
+
+    async def rows(target: str, side: str) -> list[dict]:
+        reply = await get_context([target], include=[side], compact=False)
+        return reply["targets"][target][side]
+
+    marked = {c["symbol_id"]: c.get("guess") for c in await rows(STORE, "callers")}
+    assert marked == {VIEW: None, "app/jobs.py::sync": True}
+    assert [c.get("guess") for c in await rows("app/jobs.py::sync", "callees")] == [True]
+    assert [c.get("guess") for c in await rows(VIEW, "callees")] == [None]

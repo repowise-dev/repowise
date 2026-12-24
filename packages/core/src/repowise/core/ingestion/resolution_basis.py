@@ -1,7 +1,8 @@
 """How far a call link can be trusted, and how much of a call graph rests on a guess.
 
 :func:`link_level` is the one classification of a link; each reader picks its own policy.
-:func:`supports_claim` is the policy of every reader that states a fact from a link.
+:func:`supports_claim` is the policy of every reader that states a fact from a link, and
+a link it states that :func:`is_guess` says so, in the words of :data:`GUESS_PHRASE`.
 
 Dead code reads it off the in-memory graph before calling a finding deletion-ready, the
 MCP tools attach it beside an empty callers list from the stored edges. A call without an
@@ -79,13 +80,17 @@ def link_level(origin: str | None, caller_language: str | None = None) -> LinkLe
     ``None`` (a row older than the vocabulary) and a word this version does not know
     are ``unmeasured``.
     """
-    if origin in GUESSED_ORIGINS:
-        return "guess"
     if origin in STRONG_CALL_ORIGINS or origin in STRONG_CALL_ORIGINS_BY_LANGUAGE.get(
         caller_language or "", ()
     ):
         return "proven"
-    return "unmeasured"
+    return "guess" if origin in GUESSED_ORIGINS else "unmeasured"
+
+
+def _language_of(caller: str) -> str | None:
+    """The language of the file *caller*, a path or a symbol id, is in."""
+    suffix = PurePosixPath(file_of_symbol(caller)).suffix.lower()
+    return EXTENSION_TO_LANGUAGE.get(suffix)
 
 
 def supports_claim(origin: str | None, caller: str) -> bool:
@@ -97,10 +102,18 @@ def supports_claim(origin: str | None, caller: str) -> bool:
     TypeScript or JavaScript usually means a library import the graph does not hold
     (icons, hooks, ``describe``), so the one symbol of that name is not what it calls.
     """
-    if origin != "global_unique":
-        return True
-    suffix = PurePosixPath(file_of_symbol(caller)).suffix.lower()
-    return EXTENSION_TO_LANGUAGE.get(suffix) not in TS_JS_LANGUAGES
+    return origin != "global_unique" or _language_of(caller) not in TS_JS_LANGUAGES
+
+
+#: How a sentence says that the link it states is a guess. True of every guessed origin:
+#: some know the receiver's type, but found that type by its name too.
+GUESS_PHRASE = "matched by name with no import or scope to confirm it"
+
+
+def is_guess(origin: str | None, caller: str) -> bool:
+    """Whether a reader that shows a link of *origin* made in *caller*, a file path or a
+    symbol id, must mark it as a guess."""
+    return link_level(origin, _language_of(caller)) == "guess"
 
 
 def guessed_share(origins: Mapping[str | None, int]) -> float | None:
