@@ -266,6 +266,40 @@ def test_a_route_belongs_to_the_service_its_row_names(tmp_path: Path) -> None:
     assert (route.program, route.file) == ("shop", "common/views.py")
 
 
+def test_every_route_with_no_known_function_is_listed_at_its_line(tmp_path: Path) -> None:
+    """Two nested groups may both register ``GET /list`` in one file."""
+    routes = [Route("GET", "/list", "axum", "src/routes.rs", line) for line in (3, 9)]
+    builder, parsed = _build(tmp_path, {"src/routes.rs": "fn routes() {}\n"}, routes)
+    listed = [e for e in entries_of_run(builder, parsed).entries if e.kind == "route"]
+    assert [(e.name, e.file, e.line) for e in listed] == [
+        ("GET /list", "src/routes.rs", 3),
+        ("GET /list", "src/routes.rs", 9),
+    ]
+
+
+def test_a_route_counts_where_the_server_registers_it(tmp_path: Path) -> None:
+    """In an example folder the server loads, but not in an example nothing loads."""
+    files = {
+        "shop/server.py": "from shop.example import items\nfrom docs import pages\n",
+        "shop/__init__.py": "",
+        "shop/example/__init__.py": "",
+        "shop/example/items.py": "def items():\n    return []\n",
+        "docs/__init__.py": "",
+        "docs/pages.py": "def pages():\n    return ''\n",
+        "examples/echo/app.py": "def echo():\n    return ''\n",
+    }
+    routes = [
+        Route("GET", path, "flask", file, 1, handler_symbol_id=handler)
+        for path, file, handler in (
+            ("/items", "shop/example/items.py", "shop/example/items.py::items"),
+            ("/docs", "shop/server.py", "docs/pages.py::pages"),
+            ("/echo", "examples/echo/app.py", "examples/echo/app.py::echo"),
+        )
+    ]
+    listed = _listed(tmp_path, files, routes)
+    assert {name for kind, name in listed if kind == "route"} == {"GET /items", "GET /docs"}
+
+
 def test_a_dotnet_project_is_one_program(tmp_path: Path) -> None:
     project = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>'
     platform = "namespace Shop;\npublic class Program {\n    static void Main(string[] args) {\n        Run(args);\n    }\n}\n"

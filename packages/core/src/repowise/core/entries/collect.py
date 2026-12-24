@@ -81,10 +81,12 @@ def collect_entries(
         *_seeded(graph),
         *(e for e in ui_pages(graph) if not _excluded(graph, e.node)),
     ]
-    unique: dict[tuple[str, str, str], Entry] = {}
+    unique: dict[tuple[Any, ...], Entry] = {}
     for entry in found:
         if not is_test_symbol(graph, entry.node):
-            unique.setdefault((entry.kind, entry.name, entry.node), _placed(graph, entry, services))
+            placed = _placed(graph, entry, services)
+            # With no known function two declarations share the file, not the line.
+            unique.setdefault((entry.kind, entry.name, entry.node, placed.line), placed)
     entries = sorted(unique.values(), key=_order)
     return EntryList(tuple(entries), dict(Counter(e.kind for e in entries)))
 
@@ -316,10 +318,19 @@ def _program_name(
 def _routes(graph: Any, routes: Iterable[Route]) -> Iterator[Entry]:
     for r in routes:
         node = r.handler_symbol_id if r.handler_symbol_id in graph else r.file_path
-        if not _excluded(graph, file_of_symbol(node)):
+        if _is_served(graph, r.file_path):
             # ``*`` is every method, which a caller does not type.
             name = r.path if r.method == "*" else f"{r.method} {r.path}"
             yield Entry(node, ROUTE, name, f"{r.file_path}:{r.line}", program=r.service)
+
+
+def _is_served(graph: Any, path: str) -> bool:
+    """Whether the program itself registers the routes of *path*: an ``example/``
+    folder the server loads is a part of the server, whatever it is called."""
+    return not _excluded(graph, path) or any(
+        kind == "imports" and not _excluded(graph, source)
+        for source, _, kind in (graph.in_edges(path, data="edge_type") if path in graph else ())
+    )
 
 
 def _seeded(graph: Any) -> Iterator[Entry]:
