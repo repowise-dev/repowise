@@ -237,6 +237,33 @@ async def test_change_risk_selects_tests_once_while_it_scores(
 
 
 @pytest.mark.asyncio
+async def test_a_change_that_only_deletes_lines_still_selects_its_tests(
+    engine, tmp_path, monkeypatch
+) -> None:
+    two = {**_STATUS, "src/status.py": "def status():\n    x = 1\n    return 1\n"}
+    repo, base = _repo(tmp_path, two)
+    _commit(repo, {"src/status.py": _STATUS["src/status.py"]}, "fix: drop a line")
+    nodes = {"src/status.py": False, "tests/test_status.py": True, "tests/test_walks.py": True}
+    edges = [("tests/test_status.py", "src/status.py", "imports")]
+    factory = await _index(engine, base, nodes, edges)
+    it = (await _change_risk(monkeypatch, repo, factory))["impacted_tests"]
+    assert (it["status"], it["run_all"]) == ("selected", False)
+    assert it["tests_to_run"] == ["tests/test_status.py"]
+
+
+@pytest.mark.asyncio
+async def test_a_docs_only_change_needs_no_tests(engine, tmp_path, monkeypatch) -> None:
+    repo, base = _repo(tmp_path, {**_STATUS, "README.md": "one\ntwo\n"})
+    _commit(repo, {"README.md": "one\n"}, "docs: trim")
+    nodes = {"src/status.py": False, "tests/test_status.py": True}
+    factory = await _index(
+        engine, base, nodes, [("tests/test_status.py", "src/status.py", "imports")]
+    )
+    it = (await _change_risk(monkeypatch, repo, factory))["impacted_tests"]
+    assert (it["status"], it["run_all"], it["tests_to_run"]) == ("selected", False, []), it
+
+
+@pytest.mark.asyncio
 async def test_a_change_past_the_ceiling_runs_every_test_without_selecting(
     engine, tmp_path, monkeypatch
 ) -> None:

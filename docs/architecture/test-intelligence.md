@@ -221,8 +221,8 @@ reaches stays unknown, since C++ calls resolve less often than the tests run the
 Statuses other than `selected` carry `run_all: true`: `run_all` (`reasons` says why;
 `tests_to_run` is what to run first), `no_index`, `unknown` (git or index read failed),
 `config_invalid` (`tests.*` does not parse), `timeout` (over 30 seconds;
-`repowise impacted-tests` gives the same answer), `busy` (a selection is still running),
-`no_source_line_changes`.
+`repowise impacted-tests` gives the same answer), `busy` (a selection is still running).
+A change that only deletes lines, or edits only docs, is `selected` like any other.
 
 ## Matching changed lines
 

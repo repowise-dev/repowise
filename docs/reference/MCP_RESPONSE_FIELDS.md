@@ -470,7 +470,7 @@ The `repowise impacted-tests` selection over every touched path.
 | `why`, `basis_by_file` | `include=["tests"]`: per-file reason and evidence (`coverage`, `changed-test`, `call-graph`, `import-graph`, `conftest`, `full-run`, `no-tests-needed`, ...) |
 | `map_present`, `line_coverage` | With a coverage map. `line_coverage` buckets changed lines as `untested_changes`, `stale_test_candidates`, `covered`, and counts files with no data in `no_coverage_data_total` (absent at zero). `include=["diagnostics"]` lists them as `no_coverage_data` instead |
 
-- **Nothing-selected statuses:** `no_index`, `unknown`, `config_invalid`, `timeout` (over 30 seconds), `busy`, `no_source_line_changes`. Each sets `run_all`, and `repowise impacted-tests` gives the answer.
+- **Nothing-selected statuses:** `no_index`, `unknown`, `config_invalid`, `timeout` (over 30 seconds), `busy`. Each sets `run_all`, and `repowise impacted-tests` gives the answer.
 - **`degraded`:** the index lags the change and the selection holds over half the tests. The directive asks for the listed tests first, then every other one.
 - Build a per-test map with `pytest --cov=<package> --cov-context=test` (pytest-cov) and `repowise coverage add`.
 
