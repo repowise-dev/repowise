@@ -332,6 +332,37 @@ _CSHARP_CASES = [
         [("lock_in_loop", "")],
         "a shared gate locked per element still fires",
     ),
+    (
+        "class A{async System.Threading.Tasks.Task DrainAsync("
+        "System.Threading.SemaphoreSlim done, CancellationToken token){"
+        "while(done.Wait(0)){ await System.Threading.Tasks.Task.Delay(1, token); }}}",
+        [],
+        "Wait(0) is a non-blocking poll, not a block",
+    ),
+    (
+        "class A{async System.Threading.Tasks.Task DrainAsync("
+        "System.Threading.SemaphoreSlim done){ done.Wait(0x0); done.Wait(0u); done.Wait(0L); }}",
+        [],
+        "hex and suffixed integer zero literals are still Wait(0) polls",
+    ),
+    (
+        "class A{async System.Threading.Tasks.Task M("
+        "System.Threading.SemaphoreSlim done){ done.Wait(0x1); }}",
+        [("blocking_sync_in_async", ".Wait()")],
+        "hex non-zero timeout still blocks",
+    ),
+    (
+        "class A{async System.Threading.Tasks.Task M("
+        "System.Threading.SemaphoreSlim done){ done.Wait(100); }}",
+        [("blocking_sync_in_async", ".Wait()")],
+        "Wait with a positive timeout still blocks",
+    ),
+    (
+        "class A{async System.Threading.Tasks.Task M("
+        "System.Threading.SemaphoreSlim done){ done.Wait(); }}",
+        [("blocking_sync_in_async", ".Wait()")],
+        "parameterless Wait still blocks",
+    ),
 ]
 
 
