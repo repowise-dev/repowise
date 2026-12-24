@@ -177,11 +177,13 @@ async def test_a_copy_that_does_not_ship_is_not_a_defining_file():
     from repowise.server.mcp_server.tool_search_symbols import _defining_files
 
     class _Session:
+        """The symbol rows first, then no stored test flags, so the path rules decide."""
+
         def __init__(self, rows):
-            self.rows = rows
+            self.answers = [rows]
 
         async def execute(self, _stmt):
-            rows = self.rows
+            rows = self.answers.pop() if self.answers else []
 
             class _Res:
                 def all(self):
