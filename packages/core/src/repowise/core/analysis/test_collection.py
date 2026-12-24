@@ -21,6 +21,7 @@ and the gap as inputs is the upgrade.
 from __future__ import annotations
 
 import asyncio
+import functools
 import re
 import sys
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
@@ -59,6 +60,34 @@ class Checkout:
     read: Callable[[str], str | None]
     exists: Callable[[str], bool]
     holding: Callable[[Collection[str]], Collection[str] | None] | None = None
+
+    @functools.cached_property
+    def tests(self) -> tuple[list[str], list[str]]:
+        """The tracked tests a runner collects, and the files that may be one but cannot be read.
+
+        A name decides where it can; else the text of a file in a test tree does
+        (:mod:`.test_case_text`), and a ``.test`` file is tcltest's by its content.
+        """
+        from ..ingestion.traverser import _tcltest_language
+        from .test_case_text import content_decides, holds_test_case
+        from .test_selection import is_runnable_test
+
+        tests: list[str] = []
+        unreadable: list[str] = []
+        for path in self.tracked:
+            if is_runnable_test(path, self.roots):
+                tests.append(path)
+            elif PurePosixPath(path).suffix.lower() == ".test":
+                text = self.read(path)
+                if text is None:
+                    unreadable.append(path)
+                elif _tcltest_language(Path(path), text.encode("utf-8")) == "tcl":
+                    tests.append(path)
+            # One that cannot be read stays a helper, as its name says.
+            elif content_decides(path, self.roots) and holds_test_case(path, self.read(path) or ""):
+                tests.append(path)
+        return sorted(tests), sorted(unreadable)
+
 
 def read_checkout(repo_path, head: str | None = None) -> Checkout:
     """Tracked files, their conftests and pytest configs, and pytest's collection roots.
@@ -1386,25 +1415,6 @@ async def _test_importers(
     return parents, routes
 
 
-def _checkout_tests(checkout: Checkout) -> tuple[list[str], list[str]]:
-    from ..ingestion.traverser import _tcltest_language
-    from .test_selection import is_runnable_test
-
-    tests: list[str] = []
-    unreadable: list[str] = []
-    for path in checkout.tracked:
-        if PurePosixPath(path).suffix.lower() != ".test":
-            if is_runnable_test(path, checkout.roots):
-                tests.append(path)
-            continue
-        text = checkout.read(path)
-        if text is None:
-            unreadable.append(path)
-        elif _tcltest_language(Path(path), text.encode("utf-8")) == "tcl":
-            tests.append(path)
-    return sorted(tests), sorted(unreadable)
-
-
 def select(change, result: dict, config, checkout: Checkout, plan: Plan) -> Selection:
     """The run-all-or-subset decision over *result* (from :func:`collect`)."""
     from .test_selection import (
@@ -1419,7 +1429,7 @@ def select(change, result: dict, config, checkout: Checkout, plan: Plan) -> Sele
     tracked = checkout.tracked
     go_test_dirs = {str(Path(p).parent.as_posix()) for p in tracked if p.endswith("_test.go")}
     placed = result["placed_tests"]
-    known_tests, unreadable_tests = _checkout_tests(checkout)
+    known_tests, unreadable_tests = checkout.tests
     return select_tests(
         SelectionInput(
             changed=change.files,

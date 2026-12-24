@@ -1,0 +1,121 @@
+"""A test file its name does not give away is one when its text holds a case."""
+
+from __future__ import annotations
+
+import pytest
+
+from repowise.core.analysis.test_case_text import content_decides, holds_test_case
+from repowise.core.analysis.test_collection import Checkout, empty_result, select
+from repowise.core.analysis.test_selection import TestSelectionConfig
+from repowise.core.pytest_roots import read_pytest_roots
+
+_CASES = {
+    "test/app.js": "describe('app', () => {\n  it('listens', () => {})\n})\n",
+    "test/inline.js": "describe('app', () => { it.only(`listens`, run) })\n",
+    "__tests__/base.ts": "test.each([1, 2])('adds %d', (n) => {})\n",
+    "tests/build.rs": "#[test]\nfn builds() {}\n",
+    "tests/serve.rs": '#[tokio::test(flavor = "multi_thread")]\nasync fn serves() {}\n',
+    "src/Shop.Tests/CartTester.cs": "public class CartTester {\n  [Fact]\n  public void Adds() {}\n}\n",
+    "src/Shop.Tests/OnlineCart.cs": '  [SkippableTheory, InlineData("a")]\n  public void Adds() {}\n',
+    "src/test/java/shop/CartChecks.java": "class CartChecks {\n  @Test void adds() {}\n}\n",
+    "src/test/kotlin/shop/CartChecks.kt": "class CartChecks {\n  @Test\n  fun adds() {}\n}\n",
+    "tests/cart_checks.cc": "TEST_F(Cart, Adds) {}\n",
+    "app/tests/cart_tests.py": "class CartTests(TestCase):\n    def test_adds(self): pass\n",
+}
+_HELPERS = {
+    "test/data.js": "module.exports = { test: (v) => /x/.test(v) }\n",
+    "test/matcher.js": "class Matcher {\n  test(value) {\n    return value\n  }\n}\n",
+    "test/notes.js": "// it('used to listen', () => {})\nmodule.exports = 1\n",
+    "tests/common.rs": "#[cfg(test)]\nmod inner {}\n",
+    "src/Shop.Tests/CartBuilder.cs": "/*\n  [Fact]\n*/\n[Serializable]\nclass CartBuilder {}\n",
+    "src/test/java/shop/EachCart.java": "@ParameterizedTest\n@Retention(RUNTIME)\n@interface EachCart {}\n",
+    "src/test/java/shop/Carts.java": "class Carts {\n  @Testable int size;\n}\n",
+    "tests/cart_data.py": "def build_cart(): pass\n",
+}
+
+
+@pytest.mark.parametrize("path", _CASES)
+def test_a_case_in_the_text_makes_the_file_a_test(path: str) -> None:
+    assert content_decides(path)
+    assert holds_test_case(path, _CASES[path])
+
+
+@pytest.mark.parametrize("path", _HELPERS)
+def test_a_helper_stays_a_helper(path: str) -> None:
+    assert not holds_test_case(path, _HELPERS[path])
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/app.js",  # production
+        "tests/helpers/shared.js",  # scaffolding
+        "tests/fixtures/sample.py",
+        "tests/__init__.py",
+        "pkg/tests/cart.go",  # Go, Ruby and PHP runners go by the name
+        "test/cart.rb",
+    ],
+)
+def test_the_text_is_not_asked(path: str) -> None:
+    assert not content_decides(path)
+
+
+def test_pytest_config_has_the_last_word_on_a_python_file() -> None:
+    default = read_pytest_roots([("pytest.ini", "[pytest]\naddopts = -q\n")])
+    assert not content_decides("tests/cart_tests.py", default)
+    narrow = read_pytest_roots([("pytest.ini", "[pytest]\npython_files = check_*.py\n")])
+    assert not content_decides("tests/cart_tests.py", narrow)
+    assert content_decides("tests/check_cart.py", narrow)
+    assert content_decides("test/app.js", narrow)
+
+
+def _checkout(texts: dict[str, str]) -> Checkout:
+    return Checkout(
+        tracked=sorted(texts),
+        pytest_texts=[],
+        roots=read_pytest_roots(()),
+        read=texts.get,
+        exists=texts.__contains__,
+    )
+
+
+def _change(*files: str):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(files=dict.fromkeys(files), deleted=set(), label="HEAD")
+
+
+def _select(checkout: Checkout, change, inferred: dict[str, list[str]]):
+    from types import SimpleNamespace
+
+    result = empty_result(len(change.files))
+    result.update(no_index=False, graph_error=None, index_problem=None, index_gap=[])
+    result["placed_tests"] = set(checkout.tracked)
+    result["inferred"] = [
+        {"source_file": source, "test_file": t, "via": "import-graph"}
+        for source, tests in inferred.items()
+        for t in tests
+    ]
+    plan = SimpleNamespace(namers={}, scopes={}, project_dirs=frozenset())
+    return select(change, result, TestSelectionConfig(), checkout, plan)
+
+
+def test_the_selection_runs_a_test_only_its_text_shows() -> None:
+    texts = {**_CASES, **_HELPERS, "src/app.js": "x", "tests/test_a.py": "def test_a(): pass\n"}
+    checkout = _checkout(texts)
+    assert checkout.tests == (sorted([*_CASES, "tests/test_a.py"]), [])
+    selection = _select(checkout, _change("src/app.js"), {"src/app.js": ["test/app.js"]})
+    assert selection.test_files == ("test/app.js",)
+    assert not selection.run_all
+
+
+def test_a_changed_test_the_index_lacks_is_its_own_pick() -> None:
+    selection = _select(_checkout(_CASES | {"src/app.js": "x"}), _change("test/app.js"), {})
+    assert selection.test_files == ("test/app.js",)
+    assert not selection.run_all
+
+
+def test_a_helper_still_runs_everything_when_nothing_imports_it() -> None:
+    texts = _CASES | _HELPERS | {"src/app.js": "x"}
+    selection = _select(_checkout(texts), _change("src/app.js"), {"src/app.js": ["test/data.js"]})
+    assert selection.run_all

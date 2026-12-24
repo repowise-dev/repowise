@@ -1536,6 +1536,14 @@ class _Evidence:
     def guesses(self, path: str) -> list[str]:
         return [t for t, via in self.inferred.get(path, ()) if via == "filename-pattern"]
 
+    def runnable(self, path: str) -> bool:
+        """A test of the checkout, or one named like a test the checkout no longer has."""
+        return is_runnable_test(path) or path in self.known
+
+    @functools.cached_property
+    def known(self) -> frozenset[str]:
+        return frozenset(self.known_tests)
+
     def present(self, tests: list[_TestRef]) -> list[_TestRef]:
         """*tests* the checkout still has; a test this change deletes is gone."""
         return [(t, f) for t, f in tests if f not in self.missing and f not in self.deleted]
@@ -1576,16 +1584,19 @@ def _file_tests(
     found = ev.found(path)
     covered = _covering(path, ev)
     readers = [(t, t) for t in sorted(ev.modules.get(path, ()))]
-    tests = ev.present([*covered, *found, *readers])
     basis = _basis(path, ev.covered, ev.inferred, ev.unknown)
+    if not (found or covered) and path in ev.known:
+        # A changed test the index lacks and its name does not show is still its own pick.
+        found, basis = [(path, path)], "changed-test"
+    tests = ev.present([*covered, *found, *readers])
     scopes, basis = _scope_files(path, found, basis)
     tests = _function_scoped(path, _expand_scopes(path, tests, scopes, ev), covered, ev)
-    own_helper = path not in ev.known_tests and is_test_helper(path)
+    own_helper = path not in ev.known and is_test_helper(path)
     helpers = sorted(
         {
             f
             for _, f in found
-            if f is not None and not is_runnable_test(f, is_test=True if f in ev.known_tests else None)
+            if f is not None and not ev.runnable(f)
         }
         - ev.deleted
         - scopes
@@ -1701,7 +1712,7 @@ def _read_by_tests(helpers: list[str], ev: _Evidence) -> dict[str, list[str]]:
         if ev.importers.get(h) or h not in ev.readers:
             continue
         found = list(ev.readers[h])
-        if all(is_runnable_test(r) for r in found):
+        if all(ev.runnable(r) for r in found):
             out[h] = found
     return out
 
