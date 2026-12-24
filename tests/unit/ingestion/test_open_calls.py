@@ -131,6 +131,18 @@ def test_only_a_caller_that_ignores_case_reaches_a_name_in_another_case() -> Non
     assert [call.caller for call in found] == ["Page.vb::Load"]
 
 
+@pytest.mark.parametrize("caller", ["swift", "objectivec"])
+def test_a_call_into_a_kotlin_framework_reaches_it_and_never_the_reverse(caller: str) -> None:
+    graph = nx.DiGraph()
+    for path, language in (("App", caller), ("Clock", "kotlin")):
+        graph.add_node(path, node_type="file", language=language)
+        graph.add_node(f"{path}::tick", language=language, name="tick")
+        stamp_open_calls(graph, path, [OpenCall("tick", f"{path}::run", 3, "receiver")])
+    calls = OpenCalls(graph)
+    assert [call.caller for call in calls.reaching("Clock::tick")] == ["App::run", "Clock::run"]
+    assert [call.caller for call in calls.reaching("App::tick")] == ["App::run"]
+
+
 def test_an_override_is_reached_by_a_call_that_names_its_base(tmp_path: Path) -> None:
     files = {
         "A.cs": (
