@@ -766,10 +766,26 @@ const updates = new WebSocket(`wss://${host}/ws/updates`);
     edges = _edges(view)
     # The client opens the socket at an endpoint, and is sent the message.
     assert set(edges) == {("api", "calls", "web"), ("web", "calls", "live")}
-    [sent] = edges["api", "calls", "web"]["evidence"]
+    message = edges["api", "calls", "web"]
+    sent_by, sent_to = message["source"], message["target"]
+    [sent] = message["evidence"]
     assert (sent["repo"], sent["file"], sent["says"]) == ("api", "s.ts", "sends /orders#shipped")
     [opened] = edges["web", "calls", "live"]["evidence"]
     assert (opened["repo"], opened["says"]) == ("web", "calls /ws/updates")
+    assert view["services_first"]["connections"] == 2
+
+    # A request between the same two programs is an edge of its own.
+    _write(tmp_path, {"web/r.py": '@app.get("/ping")\ndef ping(): ...\n'})
+    _write(tmp_path, {"api/r.js": "await fetch('http://web:80/ping');\n"})
+    asyncio.run(run_cross_repo_hooks(config, tmp_path, list(names)))
+    view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
+    assert view is not None
+    both = [e for e in view["edges"] if (e["source"], e["target"]) == (sent_by, sent_to)]
+    assert {e["protocol"]: e["evidence"][0]["says"] for e in both} == {
+        "http": "calls GET /ping",
+        "socket": "sends /orders#shipped",
+    }
+    assert len({e["id"] for e in both}) == 2
     assert view["services_first"]["connections"] == 2
 
     # A link written by hand names no file, and the message still goes the same way.

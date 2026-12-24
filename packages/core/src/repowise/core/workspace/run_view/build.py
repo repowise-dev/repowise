@@ -203,7 +203,7 @@ class _Builder:
         self._services = services
         self._shipped = libraries
         self.nodes: dict[str, _Node] = {}
-        self.edges: dict[tuple[str, str, str], _Edge] = {}
+        self.edges: dict[tuple[str, str, str, str], _Edge] = {}
         self._units: dict[str, list[tuple[DeployedUnit, _Node]]] = defaultdict(list)
         #: ``(file, workload name)`` to its node, None for one that is not drawn.
         self._by_workload: dict[tuple[str, str], _Node | None] = {}
@@ -553,12 +553,12 @@ class _Builder:
     def _edge(
         self, source: _Node, target: _Node, kind: str, protocol: str | None, basis: str
     ) -> _Edge:
-        key = (source.id, target.id, kind)
-        edge = self.edges.get(key)
-        if edge is None or (edge.basis == "config" and basis == "contract"):
+        ends = (source.id, target.id, kind)
+        if basis == "contract":
             # The code says more than the configuration that agrees with it.
-            edge = self.edges[key] = _Edge(source.id, target.id, kind, protocol, basis)
-        return edge
+            self.edges.pop((*ends, ""), None)
+        key = (*ends, protocol or "")
+        return self.edges.setdefault(key, _Edge(*ends, protocol, basis))
 
     def view(self, repos: list[str], generated_at: str) -> dict[str, Any]:
         used = {end for edge in self.edges.values() for end in (edge.source, edge.target)}
@@ -594,7 +594,7 @@ class _Builder:
         ends = (self.nodes[edge.source], self.nodes[edge.target])
         repos = {n.repo for n in ends if n.repo} | {row[0] for row in edge.evidence.rows if row[0]}
         return {
-            "id": _id("edge", edge.source, edge.target, edge.kind),
+            "id": _id("edge", edge.source, edge.target, edge.kind, edge.protocol),
             "source": edge.source,
             "target": edge.target,
             "kind": edge.kind,
