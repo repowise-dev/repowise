@@ -26,7 +26,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from repowise.core.entries.model import ROUTE
+from repowise.core.entries.model import CLI, ROUTE
+from repowise.core.ingestion.languages.registry import REGISTRY
 
 from ....support_paths import is_example_project_path
 from ...entry_points import orientation_entry_points
@@ -163,6 +164,21 @@ class HowItWorksContext:
         }
 
 
+def _serves(signals: OnboardingSignals) -> str:
+    """What the code says of the HTTP operations it declares, ``""`` for none.
+
+    A schema file (OpenAPI, proto, GraphQL) does not count: it describes an API
+    this repository may as well call as serve.
+    """
+    code = REGISTRY.code_languages()
+    n = sum(
+        1
+        for pf in signals.parsed_files
+        if pf.file_info.is_api_contract and pf.file_info.language in code
+    )
+    return f"answers HTTP requests, in {n} file{'' if n == 1 else 's'}" if n else ""
+
+
 def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str]]:
     """Return the most-likely archetype plus the evidence backing it.
 
@@ -175,7 +191,7 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
     cli_hits = dep_names & _CLI_FRAMEWORK_HINTS
     pipeline_hits = dep_names & _PIPELINE_HINTS
 
-    api_contract_count = sum(1 for pf in signals.parsed_files if pf.file_info.is_api_contract)
+    serves = _serves(signals)
     # Read from the code, so it holds where no dependency manifest was inventoried.
     # A sample main under examples/ demonstrates the system rather than being it.
     app_mains = [
@@ -184,15 +200,23 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
         if not is_example_project_path(p)
     ]
 
-    # Service tilt wins on framework deps, API contract files or an application main.
-    if service_hits or api_contract_count > 0 or app_mains:
+    # A server beside a program whose main operation is a command comes second.
+    command = next((p.public for p in signals.flow_plans[:1] if p.kind == CLI), "")
+    if command and (service_hits or serves) and not app_mains:
+        evidence.append(f"its main operation is the command `{command}`")
+        if serves:
+            evidence.append(f"also {serves}")
+        return "cli", evidence
+
+    # Service tilt wins on framework deps, HTTP operations or an application main.
+    if service_hits or serves or app_mains:
         if app_mains:
             more = f" and {len(app_mains) - 1} more" if len(app_mains) > 1 else ""
             evidence.append(f"application main: `{app_mains[0]}`{more}")
         if service_hits:
             evidence.append(f"service framework(s) detected: {', '.join(sorted(service_hits))}")
-        if api_contract_count:
-            evidence.append(f"{api_contract_count} API contract file(s) (OpenAPI/proto/GraphQL)")
+        if serves:
+            evidence.append(serves)
         return "service", evidence
 
     # A top-level package whose re-exported names the user documentation

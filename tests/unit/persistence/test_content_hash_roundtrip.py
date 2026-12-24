@@ -92,6 +92,7 @@ async def test_content_hash_round_trips_through_upsert_and_load(repo_dir):
         assert entry.model_name == "mock-model"
         assert entry.content == "# Resolvers\n\nprose"
         assert entry.title == "Resolvers"  # what other pages call it by
+        assert entry.updated_at  # a page that reuses the text keeps its date
     finally:
         await engine.dispose()
 

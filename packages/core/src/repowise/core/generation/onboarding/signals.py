@@ -11,6 +11,7 @@ builders must not mutate them.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from repowise.core.ingestion.models import ParsedFile, RepoStructure
@@ -56,6 +57,8 @@ class OnboardingSignals:
     # Top-level parts with their own page's description. Empty unless an
     # emitted subkind declared it needs them (a store read on a scoped run).
     parts: tuple[Any, ...] = ()
+    # The checkout, when there is one: what ``code_origin`` reads beside a file.
+    repo_path: Path | str | None = None
     # What a user types or calls (``surface.Surfaces``), read once per run.
     # ``None`` when the run did not build it; subkinds treat that as empty.
     surfaces: Any = None
