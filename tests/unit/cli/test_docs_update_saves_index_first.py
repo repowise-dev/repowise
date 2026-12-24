@@ -271,6 +271,7 @@ def test_a_config_edit_undone_after_a_stopped_run_is_undone_in_the_index(repo, m
     config = root / ".repowise" / "config.yaml"
     before = config.read_text(encoding="utf-8")
     config.write_text(before + "\nexclude_patterns:\n  - b.py\n", encoding="utf-8")
+    pages = _freshness(root)
     _stopped_update(root, monkeypatch)
     assert "beta" not in _symbols(root)
 
@@ -278,6 +279,7 @@ def test_a_config_edit_undone_after_a_stopped_run_is_undone_in_the_index(repo, m
     _finished_update(root)
 
     assert {"alpha", "beta"} <= _symbols(root)
+    assert _freshness(root) == pages
 
 
 def test_a_page_the_run_only_marks_stale_is_stale_after_a_stop(repo, monkeypatch) -> None:
@@ -359,6 +361,31 @@ def test_a_run_planned_before_another_one_stopped_writes_nothing(repo, monkeypat
     (root / "a.py").write_text(original, encoding="utf-8")
     _finished_update(root)
     assert _symbols(root) == {"alpha", "beta"}
+
+
+def test_a_run_planned_before_another_one_finished_goes_on(repo, monkeypatch) -> None:
+    root, _ = repo
+    _add_function(root)
+    middle = _commit(root, "c1")
+    _stopped_update(root, monkeypatch)
+    (root / "late.py").write_text("def late():\n    return 1\n", encoding="utf-8")
+    head = _commit(root, "c2")
+    real = command._acquire_update_lock
+    waiting = [True]
+
+    def acquire(run: Any) -> Any:
+        if waiting:
+            waiting.clear()
+            _git(root, "checkout", "-q", middle)
+            _finished_update(root)
+            _git(root, "checkout", "-q", head)
+        return real(run)
+
+    monkeypatch.setattr(command, "_acquire_update_lock", acquire)
+    _finished_update(root)
+
+    assert "late" in _symbols(root)
+    assert _state(root)["last_docs_commit"] == head
 
 
 def test_an_undone_page_setting_does_not_rewrite_the_wiki(tmp_path) -> None:

@@ -2018,13 +2018,14 @@ def _unpaged_file_paths(run: UpdateRun) -> list[str]:
 def _may_lack_file_pages(run: UpdateRun) -> bool:
     """Whether any eligible file can be without a page, so the lookup is worth its store read.
 
-    Either the stored scope counts some as omitted (or has no count yet), or
+    Either the stored scope counts some as omitted (or has no count yet), a
+    stopped docs run may have retired some with a config edit since undone, or
     this run adds a path the plan does not render. Otherwise every eligible
     file had a page at the last stamp. A file that turns eligible without a
     diff is counted by the stamp after this run and filled by the next one.
     """
     omitted = _stored_file_pages(run).get("omitted")
-    if omitted is None or omitted:
+    if omitted is None or omitted or run.index_ahead is not None:
         return True
     rendered = set(run.affected.regenerate)
     return any(
@@ -3200,9 +3201,13 @@ def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
 
 
 def _index_moved_ahead(run: UpdateRun) -> bool:
-    """Whether another docs update stopped or finished since this run read the state."""
+    """Whether another docs update stopped since this run read the state.
+
+    One that finished is no reason to wait: this run re-reads what it had left.
+    """
     docs = not (run.index_only or run.defer_docs)
-    return read_index_ahead(load_state(run.repo_path), docs=docs) != run.index_ahead
+    ahead = read_index_ahead(load_state(run.repo_path), docs=docs)
+    return ahead is not None and ahead != run.index_ahead
 
 
 def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
