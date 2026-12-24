@@ -158,6 +158,8 @@ def test_a_route_the_call_might_reach_clears_it(route: Contract):
         pytest.param("", "/backoffice/groups/{param}", id="a prefix the client's base supplies"),
         pytest.param("/svc", "/groups/{param}", id="a prefix the route leaves out"),
         pytest.param("/svc", "/{param}", id="a prefix extraction could not read"),
+        pytest.param("", "/backoffice/groups/{r:path}", id="a catch-all under a prefix"),
+        pytest.param("/svc", "/groups/{r:path}", id="a catch-all whose prefix is left out"),
     ],
 )
 def test_a_word_in_a_mounted_routes_parameter_slot_clears_it(base: str, route: str):

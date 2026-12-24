@@ -198,9 +198,14 @@ def _may_be(call: list[str], route: list[str]) -> bool:
 
 def _is_below(call: list[str], head: list[str]) -> bool:
     """Whether a route open below *head* takes *call*, a mount prefix aside."""
-    return any(
+    if any(
         len(a) >= len(b) and _overlaps(a[: len(b)], b)
         for a, b in ((call, head), (_core(call), _core(head)))
+    ):
+        return True
+    # A prefix only the call has, then one only the route has.
+    return any(_same_start(head, call[i:]) for i in range(1, len(call))) or any(
+        _same_start(head[i:], call) for i in range(1, len(head))
     )
 
 
@@ -216,9 +221,15 @@ def _tail(path: list[str], short: list[str]) -> list[str]:
 def _same_tail(short: list[str], long: list[str]) -> bool:
     """Whether *long* ends as *short* does. They must share a word there, or any
     path of parameters would do."""
-    tail = _tail(long, short)
-    return _overlaps(short, tail) and any(
-        a == b != _PARAM for a, b in zip(short, tail, strict=True)
+    return _same_start(short, _tail(long, short))
+
+
+def _same_start(short: list[str], long: list[str]) -> bool:
+    start = long[: len(short)]
+    return (
+        len(start) == len(short)
+        and _overlaps(short, start)
+        and any(a == b != _PARAM for a, b in zip(short, start, strict=True))
     )
 
 
