@@ -445,11 +445,11 @@ def test_a_file_that_stops_parsing_keeps_the_rows_its_stored_symbols_give(
     assert updated == _reread(repo)
 
 
-def test_a_file_that_stops_parsing_is_judged_as_the_store_will_judge_it(
-    repo: Path, reads, monkeypatch
-) -> None:
-    """Its health row goes with the parse, so the path decides its origin, not the old row."""
+def test_a_file_that_stops_parsing_keeps_its_stored_origin(repo: Path, reads, monkeypatch) -> None:
     _index(repo)
+    # The first update scores every file again, which later ones do only now and then.
+    _write(repo, {"README.md": "# App\n"})
+    _update(repo)
     reads.clear()
 
     async def judged_vendored(session: Any, repo_id: str) -> None:
@@ -468,7 +468,7 @@ def test_a_file_that_stops_parsing_is_judged_as_the_store_will_judge_it(
     assert refused
     assert reads == [True, False]
     updated = _stored(repo)
-    assert "/users" in _paths(updated)
+    assert "/users" not in _paths(updated)
     assert updated == _reread(repo)
 
 
