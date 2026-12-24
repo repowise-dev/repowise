@@ -80,13 +80,15 @@ index without calling a model.
 
 ## Checked again before you merge
 
-The [PR bot](https://www.repowise.dev/bot?src=oss_readme_bot) reviews each pull request against the same index:
-bugs, callers outside the diff, code health, test coverage and secrets, in one comment.
-This is a real one, on our own repo.
+The [PR bot](https://www.repowise.dev/bot?src=oss_readme_bot) reviews each pull request against the same index your agent
+uses, and says what to fix first in one comment.
 
-<a href="https://github.com/repowise-dev/repowise/pull/7219"><img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/pr-review.webp" alt="repowise-bot on pull request #7219: Bare cd lets relative paths escape repo. The chain is then rewritten with allow and runs without a prompt, reading a file the gate says it asks about. The command is cd, ls, cat .ssh/id_rsa. 6 of this file's last 17 commits were bug fixes. Confirmed fixed in 38e0e44." width="100%" /></a>
+<a href="https://www.repowise.dev/bot?src=oss_readme_bot"><picture>
+  <source media="(max-width: 640px)" srcset="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/pr-review-phone.webp" />
+  <img src="https://raw.githubusercontent.com/repowise-dev/repowise/main/.github/assets/readme/pr-review.webp" alt="What the PR bot checks, on an example pull request that adds a 20% discount. Bugs: the discount comes off after tax. Callers: the mobile app still calls the old version. Related files: the order email usually changes too, in 8 of 10 commits. Tests: no test reaches expired coupons. Code health: the checkout file got harder to change. Security: no secrets or risky calls added. Fix first: take the discount off before tax. Ask to review: Maya, checkout owner." width="100%" />
+</picture></a>
 
-The checks are free on public repos. AI review costs about 20 cents a pull request, and the
+[See a real review](https://github.com/repowise-dev/repowise/pull/7356) on our own repo. The checks are free on public repos. AI review costs about 20 cents a pull request, and the
 first 3 are free, up to 50 cents. Risk, tests, coverage and secrets also run on your machine
 and in [any CI](https://github.com/repowise-dev/repowise/blob/main/docs/start/CI.md):
 
