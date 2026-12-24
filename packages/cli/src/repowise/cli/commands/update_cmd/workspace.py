@@ -271,7 +271,13 @@ def _scan_workspace(
         if repo_alias and entry.alias != repo_alias:
             continue
         abs_path = (ws_root / entry.path).resolve()
-        repo = _repo_staleness(abs_path, entry.last_commit_at_index, include_working_tree)
+        repo = _repo_staleness(
+            abs_path,
+            entry.last_commit_at_index,
+            include_working_tree,
+            index_only=index_only,
+            docs_flag=docs_flag,
+        )
         if repo.is_stale:
             scan.stale_count += 1
             scan.outdated_graphs += repo.indexed and graph_outdated(abs_path)
@@ -289,16 +295,23 @@ def _scan_workspace(
     return scan
 
 
-def index_left_ahead(state: dict[str, Any]) -> bool:
+def index_left_ahead(
+    state: dict[str, Any], *, index_only: bool = False, docs_flag: bool | None = None
+) -> bool:
     """Whether a stopped docs update still owes this repo work in the mode it updates in."""
     from .mode import _resolve_index_only_mode
 
-    index_only = _resolve_index_only_mode(index_only=False, docs_flag=None, state=state)
-    return read_index_ahead(state, docs=not index_only) is not None
+    no_docs = _resolve_index_only_mode(index_only=index_only, docs_flag=docs_flag, state=state)
+    return read_index_ahead(state, docs=not no_docs) is not None
 
 
 def _repo_staleness(
-    abs_path: Path, stored: str | None, include_working_tree: bool
+    abs_path: Path,
+    stored: str | None,
+    include_working_tree: bool,
+    *,
+    index_only: bool = False,
+    docs_flag: bool | None = None,
 ) -> _RepoStaleness:
     """Whether one repo is behind its index, its config or its working tree."""
     from repowise.cli.helpers import load_state
@@ -317,7 +330,8 @@ def _repo_staleness(
         )
     )
     prune_held = PRUNE_REFUSED_AT in repo_state
-    is_stale = is_stale or config_stale or prune_held or index_left_ahead(repo_state)
+    unfinished = index_left_ahead(repo_state, index_only=index_only, docs_flag=docs_flag)
+    is_stale = is_stale or config_stale or prune_held or unfinished
     dirty = bool(
         indexed and not is_stale and include_working_tree and has_working_tree_changes(abs_path)
     )

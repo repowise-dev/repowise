@@ -81,6 +81,7 @@ from repowise.core.pipeline.incremental.prune import (
 )
 from repowise.core.pipeline.index_ahead import (
     clear_index_ahead,
+    follow_renames_back,
     read_index_ahead,
     record_index_ahead,
 )
@@ -113,6 +114,7 @@ from .persistence import (
     _stamp_git_history,
     _stamp_scope,
     accept_landed_decisions,
+    drop_snapshots_since,
     heal_commit_offsets,
     health_analyzer_changed,
     keep_decisions_current,
@@ -1245,7 +1247,7 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     run.scanner_changed = security_scanner_changed(state)
     if run.scanner_changed:
         console.print(
-            "[yellow]Security scanner changed since this index was scanned; " "rescanning.[/yellow]"
+            "[yellow]Security scanner changed since this index was scanned; rescanning.[/yellow]"
         )
     # Pages stale for reasons no commit explains; read only when git is current.
     if run.git_is_current:
@@ -1493,9 +1495,9 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
             _raise_git_diff_failed(run, exc)
     changed = merge_file_diffs(changed, run.working_tree_diffs)
     if run.index_ahead is not None:
-        changed = changed + run.detector.stale_working_tree_diffs(
-            run.index_ahead.paths, {diff.path for diff in changed}
-        )
+        known = {path for diff in changed for path in (diff.path, diff.old_path) if path}
+        changed = changed + run.detector.stale_working_tree_diffs(run.index_ahead.paths, known)
+        changed = follow_renames_back(changed, run.index_ahead, run.repo_path)
     run.file_diffs = run.detector.with_claim_changes(changed, run.claim_changes)
     if run.claim_changes:
         console.print(
@@ -1947,11 +1949,7 @@ def _working_tree_only(run: UpdateRun) -> bool:
         and run.head
         and run.head == run.base_ref
         and run.index_ahead is None
-        and not (
-            run.config.health_changed
-            or run.full_generation
-            or rework_pending(run)
-        )
+        and not (run.config.health_changed or run.full_generation or rework_pending(run))
     )
 
 
@@ -2147,9 +2145,7 @@ def _analyze_changes(run: UpdateRun) -> None:
     run.persisted_git_meta = {} if run.working_tree_only else run.git_meta_map
     # The pages that count history repo-wide are among those of a full render.
     run.render_git_meta = (
-        repo_wide_git_meta(
-            run.repo_path, run.git_meta_map, run.git_decay_map, run.exclude_patterns
-        )
+        repo_wide_git_meta(run.repo_path, run.git_meta_map, run.git_decay_map, run.exclude_patterns)
         if run.full_generation or run.renderer_changed
         else with_stored_git_meta(run.repo_path, run.git_meta_map, run.affected.regenerate)
     )
@@ -2794,7 +2790,9 @@ def _persist_docs(run: UpdateRun, docs: DocsPass) -> None:
         repo_name=run.repo_path.name,
         generated_pages=docs.generated_pages,
         pending_page_ids=[
-            page_id for page_id in docs.index.pending_page_ids if page_id not in docs.failed_page_ids
+            page_id
+            for page_id in docs.index.pending_page_ids
+            if page_id not in docs.failed_page_ids
         ],
         captured_shas=docs.index.captured_shas,
         # Again: only this write has the configured store, the index write no
@@ -3198,11 +3196,25 @@ def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     return _update_changed_files(opts, run)
 
 
+def _state_moved(run: UpdateRun) -> bool:
+    """Whether the stored state names other work than the one this run was planned on."""
+    stored = load_state(run.repo_path)
+    ahead = read_index_ahead(stored, docs=not (run.index_only or run.defer_docs))
+    return ahead != run.index_ahead or any(
+        stored.get(pointer) != run.state.get(pointer)
+        for pointer in ("last_sync_commit", "last_docs_commit")
+    )
+
+
 def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """Under the update lock: detect the changes, rebuild the index, write the pages."""
     deferred = _acquire_update_lock(run)
     if deferred is not None:
         return deferred
+    if _state_moved(run):
+        # Another update wrote between this run's first read and its lock.
+        release_update_lock(run.repo_path)
+        return _update_single_repo(opts, run)
     if not opts.dry_run:
         # Temp files killed cache writes left; the age guard spares one in flight.
         sweep_orphan_temps(get_repowise_dir(run.repo_path))
@@ -3245,6 +3257,9 @@ def _apply_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if opts.dry_run:
         console.print("[yellow]Dry run: no pages regenerated.[/yellow]")
         return _emit_done(run, UpdateOutcome.DRY_RUN)
+    if run.index_ahead is not None and run.index_ahead.since is not None:
+        # The stopped run's score is of files this run scores again.
+        run_async(drop_snapshots_since(run.repo_path, run.index_ahead.since))
     if run.extraction_changed:
         # Every score reads the graph; :func:`full_rescore_due` answers this stamp.
         from repowise.core.workspace.update.state import owe_rescore

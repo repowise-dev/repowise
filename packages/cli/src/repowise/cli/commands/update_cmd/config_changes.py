@@ -73,20 +73,23 @@ def classify_config_changes(
     )
     legacy_config_change = config_changed and changed_dependencies is None
     dependency_changes = changed_dependencies or set()
-    if index_ahead is not None and index_ahead.config:
-        undone = changed_config_dependencies(index_ahead.config, curr_dependency_fps) or set()
-        config_changed = config_changed or bool(undone)
-        dependency_changes = dependency_changes | undone
+    undone = index_ahead.undone(curr_dependency_fps) if index_ahead is not None else set()
+    config_changed = config_changed or bool(undone)
+    index_changes = dependency_changes | undone
     # Each area is invalidated by its own dependencies and by every area it
     # reads from: git reads the traversal, health and generation read both.
-    traversal_config_changed = legacy_config_change or bool(
-        {"traversal", "other"} & dependency_changes
+    traversal_config_changed = legacy_config_change or bool({"traversal", "other"} & index_changes)
+    git_config_changed = traversal_config_changed or "git_history" in index_changes
+    health_config_changed = git_config_changed or bool({"health", "other"} & index_changes)
+    # Pages were written with the stored settings, whatever the index was: an
+    # undone index setting rewrites the recorded files' pages, not all of them.
+    generation_config_changed = (
+        legacy_config_change
+        or bool({"traversal", "other", "git_history", "generation"} & dependency_changes)
+        or "generation" in undone
     )
-    git_config_changed = traversal_config_changed or "git_history" in dependency_changes
-    health_config_changed = git_config_changed or bool({"health", "other"} & dependency_changes)
-    generation_config_changed = git_config_changed or "generation" in dependency_changes
     config_rebuild_required = config_changed and bool(
-        legacy_config_change or dependency_changes - {"state_only"}
+        legacy_config_change or index_changes - {"state_only"}
     )
     return ConfigChanges(
         prev_fingerprint=prev_config_fp,

@@ -48,6 +48,7 @@ from .snapshots import (
     HealthSnapshotHeadline,
     HealthSnapshotScalars,
     _doc_drift_count,  # noqa: F401
+    delete_health_snapshots_since,
     get_health_snapshot_file_counts,
     get_health_snapshot_headline,
     get_latest_snapshot_analyzer_version,
@@ -69,6 +70,7 @@ __all__ = [
     "backfill_is_test",
     "backfill_module_attribution",
     "clear_unanalysed_scores",
+    "delete_health_snapshots_since",
     "gated_health_counts",
     "get_deduction_by_path",
     "get_file_language_map",

@@ -42,6 +42,7 @@ from repowise.core.index_scope import (
 )
 from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
 from repowise.core.pipeline.incremental.prune import PRUNE_REFUSED_AT, clear_prune_refusal
+from repowise.core.pipeline.index_ahead import clear_index_ahead
 from repowise.core.pipeline.index_persistence import (
     IndexWrite,
     apply_index_persistence,
@@ -857,6 +858,7 @@ def save_full_state_and_config(
     head = get_head_commit(repo_path)
     state = load_state(repo_path)
     clear_prune_refusal(state)
+    clear_index_ahead(state)
     state["last_sync_commit"] = head
     state["total_pages"] = run_async(_count_db_pages())
     state["provider"] = provider.provider_name

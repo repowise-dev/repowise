@@ -49,6 +49,16 @@ def _readable_pages(repo: Path) -> set[str]:
     return {page for page, status in _freshness(repo).items() if status != "tombstone"}
 
 
+def _required_values(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
+    """A filler for each column of *table* that takes no null and has no default."""
+    fillers = {"INTEGER": 0, "FLOAT": 0.0, "BOOLEAN": 0, "DATETIME": "2026-01-01 00:00:00.000000"}
+    return {
+        name: fillers.get(kind.split("(")[0], "")
+        for _, name, kind, required, default, _ in conn.execute(f"PRAGMA table_info({table})")
+        if required and default is None
+    }
+
+
 def _snapshots(repo: Path) -> int:
     return _rows(repo, "SELECT COUNT(*) FROM health_snapshots")[0][0]
 
@@ -291,11 +301,16 @@ def test_a_page_the_run_only_marks_stale_is_stale_after_a_stop(repo, monkeypatch
 
     _add_function(root)
     _commit(root, "c1")
-    assert _freshness(root)["file_page:b.py"] == "fresh"
-    monkeypatch.setattr(command, "_plan_pages", plan)
-    _stopped_update(root, monkeypatch)
-
-    assert _freshness(root)["file_page:b.py"] == "stale"
+    before = _freshness(root)
+    assert before["file_page:b.py"] == "fresh"
+    with monkeypatch.context() as patch:
+        patch.setattr(command, "_plan_pages", plan)
+        _stopped_update(root, patch)
+    stopped = _freshness(root)
+    assert stopped["file_page:b.py"] == "stale"
+    # As a finished run does, with the pages that summarise the file.
+    lagging = {page for page in before if stopped[page] != "fresh"}
+    assert lagging > {"file_page:a.py", "file_page:b.py"}, stopped
 
 
 def test_an_index_only_update_leaves_the_pages_to_the_next_docs_run(repo, monkeypatch) -> None:
@@ -317,6 +332,110 @@ def test_an_index_only_update_leaves_the_pages_to_the_next_docs_run(repo, monkey
     _finished_update(root)
     assert _freshness(root)["file_page:a.py"] == "fresh"
     assert "file_page:notes.md" not in _readable_pages(root)
+
+
+def test_a_retry_leaves_one_health_snapshot(repo, monkeypatch) -> None:
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    before = _snapshots(root)
+    _stopped_update(root, monkeypatch)
+    _stopped_update(root, monkeypatch)
+
+    _finished_update(root)
+
+    assert _snapshots(root) == before + 1
+
+
+def test_a_rename_undone_after_a_stopped_run_takes_its_coverage_back(repo, monkeypatch) -> None:
+    root, first = repo
+    with closing(sqlite3.connect(root / ".repowise" / "wiki.db")) as conn, conn:
+        values = _required_values(conn, "coverage_files")
+        repo_id = conn.execute("SELECT id FROM repositories").fetchone()[0]
+        values |= {"id": "cov", "repository_id": repo_id, "file_path": "b.py"}
+        marks = ", ".join("?" * len(values))
+        conn.execute(
+            f"INSERT INTO coverage_files ({', '.join(values)}) VALUES ({marks})",
+            list(values.values()),
+        )
+    _git(root, "mv", "b.py", "moved.py")
+    _commit(root, "c1")
+    _stopped_update(root, monkeypatch)
+    assert _rows(root, "SELECT file_path FROM coverage_files") == [("moved.py",)]
+
+    _git(root, "reset", "-q", "--hard", first)
+    _finished_update(root)
+
+    assert _rows(root, "SELECT file_path FROM coverage_files") == [("b.py",)]
+
+
+def test_a_retried_rename_keeps_the_redirect_of_the_old_page(repo, monkeypatch) -> None:
+    root, _first = repo
+    _git(root, "mv", "b.py", "moved.py")
+    _commit(root, "c1")
+    _stopped_update(root, monkeypatch)
+    _finished_update(root)
+
+    ((meta,),) = _rows(root, "SELECT metadata_json FROM wiki_pages WHERE id = 'file_page:b.py'")
+    assert json.loads(meta)["successor_paths"] == ["moved.py"]
+
+
+def test_a_run_planned_before_another_one_stopped_starts_over(repo, monkeypatch) -> None:
+    """Its older state would otherwise be saved over the record of what is indexed."""
+    root, _first = repo
+    original = (root / "a.py").read_text(encoding="utf-8")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "empty")
+    real, taken = command._acquire_update_lock, []
+
+    def acquire(run: Any) -> Any:
+        if not taken:
+            taken.append(True)
+            _add_function(root)
+            _stopped_update(root, monkeypatch, "--working-tree")
+            (root / "a.py").write_text(original, encoding="utf-8")
+        return real(run)
+
+    monkeypatch.setattr(command, "_acquire_update_lock", acquire)
+    _finished_update(root)
+
+    assert _symbols(root) == {"alpha", "beta"}
+
+
+def test_an_undone_page_setting_does_not_rewrite_the_wiki(tmp_path) -> None:
+    from repowise.cli.commands.update_cmd.config_changes import classify_config_changes
+    from repowise.cli.helpers import config_fingerprint
+    from repowise.core.pipeline.index_ahead import read_index_ahead, record_index_ahead
+    from repowise.core.repo_config import config_dependency_fingerprints
+
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text("{}", encoding="utf-8")
+
+    def changes(stopped_with: dict[str, Any]) -> Any:
+        state: dict[str, Any] = {
+            "config_fingerprint": config_fingerprint(tmp_path),
+            "config_dependency_fingerprints": config_dependency_fingerprints(tmp_path, config={}),
+        }
+        record_index_ahead(state, [], config_dependency_fingerprints(tmp_path, config=stopped_with))
+        return classify_config_changes(tmp_path, state, {}, read_index_ahead(state, docs=True))
+
+    language = changes({"language": "fr"})
+    assert not (language.changed or language.generation_changed)
+    scope = changes({"exclude_patterns": ["b.py"]})
+    assert scope.changed and scope.traversal_changed and scope.rebuild_required
+    assert not scope.generation_changed
+
+
+def test_init_drops_the_record(repo, monkeypatch) -> None:
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _stopped_update(root, monkeypatch)
+
+    result = CliRunner().invoke(cli, ["init", str(root), "--provider", "mock", "--yes", "--force"])
+    release_update_lock(root)
+
+    assert result.exit_code == 0, result.output
+    assert "index_ahead" not in _state(root)
 
 
 def test_a_workspace_retries_a_member_whose_docs_run_stopped(repo, monkeypatch) -> None:
@@ -343,7 +462,24 @@ def test_a_state_without_the_record_is_not_ahead() -> None:
     from repowise.core.pipeline.index_ahead import read_index_ahead
 
     assert read_index_ahead({"last_sync_commit": "abc"}, docs=True) is None
-    assert read_index_ahead({"index_ahead": "damaged"}, docs=True) is None
+
+
+@pytest.mark.parametrize(
+    "damage", ["text", {}, {"paths": None}, {"paths": [1], "config": {"a": "b"}}]
+)
+def test_a_damaged_record_re_reads_every_file(repo, monkeypatch, damage) -> None:
+    root, first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _stopped_update(root, monkeypatch)
+    _git(root, "reset", "-q", "--hard", first)
+    state = _state(root)
+    state["index_ahead"] = damage
+    (root / ".repowise" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    _finished_update(root)
+
+    assert _symbols(root) == {"alpha", "beta"}
 
 
 def test_two_stopped_runs_keep_the_files_and_settings_of_both() -> None:

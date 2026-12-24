@@ -156,38 +156,41 @@ async def backfill_related(ctx: DocsSave) -> None:
         )
 
 
-async def decay_stale_pages(ctx: DocsSave) -> None:
-    # Weakly-affected pages decay to 'stale' so coverage and get_stale_pages see them.
+async def _decayed_page_ids(ctx: DocsUpdateWrite, paths: list[str]) -> set[str]:
+    """The pages of *paths* and every page that summarises one."""
     from repowise.core.generation import GenerationConfig
     from repowise.core.generation.cascade import expand_cascade
     from repowise.core.generation.models import compute_page_id
     from repowise.core.generation.scope import build_dependencies, load_page_records
-    from repowise.core.pipeline.persist import mark_page_ids_stale
     from repowise.core.pipeline.scoped_generation import _load_page_rows, load_kg_context
     from repowise.core.repo_config import load_repo_config
+
+    records = load_page_records(await _load_page_rows(ctx.session, ctx.repo_id))
+    deps = build_dependencies(
+        parsed_files=ctx.parsed_files or [],
+        graph_builder=ctx.graph_builder,
+        config=GenerationConfig.from_repo_config(load_repo_config(ctx.repo_path)),
+        kg_ctx=load_kg_context(Path(ctx.repo_path)),
+        records=records,
+        repo_name=Path(ctx.repo_path).name,
+    )
+    seed_ids = {compute_page_id("file_page", path) for path in paths}
+    # mode="none": mark dependents stale, never regenerate them; that spend
+    # is opt-in through `generate --stale`.
+    return expand_cascade(seed_ids, "none", deps).stale_ids | seed_ids
+
+
+async def decay_stale_pages(ctx: DocsSave) -> None:
+    # Weakly-affected pages decay to 'stale' so coverage and get_stale_pages see them.
+    from repowise.core.pipeline.persist import mark_page_ids_stale
 
     with timed(ctx.timings, "persist.stale_pages"):
         if not ctx.decay_paths:
             return
-        generation_config = GenerationConfig.from_repo_config(load_repo_config(ctx.repo_path))
-        records = load_page_records(await _load_page_rows(ctx.session, ctx.repo_id))
-        deps = build_dependencies(
-            parsed_files=ctx.parsed_files or [],
-            graph_builder=ctx.graph_builder,
-            config=generation_config,
-            kg_ctx=load_kg_context(Path(ctx.repo_path)),
-            records=records,
-            repo_name=ctx.repo_name,
-        )
-        seed_ids = {compute_page_id("file_page", path) for path in ctx.decay_paths}
-        # mode="none": mark dependents stale, never regenerate them; that spend
-        # is opt-in through `generate --stale`.
-        cascade = expand_cascade(seed_ids, "none", deps)
         # A page this run refreshed is fresh; never decay it again afterwards.
         generated_ids = {page.page_id for page in ctx.generated_pages}
-        await mark_page_ids_stale(
-            ctx.session, ctx.repo_id, (cascade.stale_ids | seed_ids) - generated_ids
-        )
+        ids = await _decayed_page_ids(ctx, ctx.decay_paths)
+        await mark_page_ids_stale(ctx.session, ctx.repo_id, ids - generated_ids)
 
 
 async def repair_decisions(ctx: DocsSave) -> None:
@@ -323,12 +326,26 @@ async def mark_rewritten_pages(ctx: IndexSave) -> None:
         )
 
 
+async def mark_dependent_pages(ctx: IndexSave) -> None:
+    # Pending, not stale: the docs write decides again with the pages it has then.
+    from repowise.core.pipeline.persist import mark_pages_pending
+
+    with timed(ctx.timings, "persist.stale_pages"):
+        ids = await _decayed_page_ids(ctx, ctx.decayed_paths)
+        ctx.pending_page_ids += await mark_pages_pending(ctx.session, ctx.repo_id, sorted(ids))
+
+
 # Before each commit, so a config edit that did not reach every store is not half applied.
 CONFIG_REBUILD_CHECK = Step("Config rebuild check", check_config_rebuild, guarded=False)
 
 INDEX_SAVE_STEPS: tuple[Step, ...] = (
     *INDEX_STEPS,
     Step("Pages being rewritten", mark_rewritten_pages, guarded=False),
+    Step(
+        "Dependent page decay",
+        mark_dependent_pages,
+        when=lambda ctx: bool(ctx.decayed_paths),
+    ),
     CONFIG_REBUILD_CHECK,
     PLUGIN_RECORDS_STEP,
 )
@@ -488,9 +505,7 @@ async def save_docs(ctx: DocsSave) -> int:
         debt = load_cleanup_debt(Path(ctx.repo_path))
         ctx.fts_cleanup_ids |= set(ctx.tombstoned_page_ids) | set(ctx.swept_page_ids) | debt["fts"]
         # Decision records the purges and folds deleted leave the store with them.
-        ctx.vector_cleanup_ids |= (
-            set(ctx.tombstoned_page_ids) | debt["vectors"] | deleted_decisions
-        )
+        ctx.vector_cleanup_ids |= set(ctx.tombstoned_page_ids) | debt["vectors"] | deleted_decisions
         await run_steps(ctx, DOCS_CLEANUP)
         await start_background_work(ctx, sf)
         with timed(timings, "persist.planner_stats"):

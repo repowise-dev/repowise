@@ -13,6 +13,7 @@ import math
 import os
 import time
 from collections.abc import Collection, Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -213,9 +214,7 @@ def prune_orphan_vectors(repo_path: Path) -> int:
         log.debug("orphan_vector_prune_failed", error=str(exc))
         return 0
     if pruned:
-        console.print(
-            f"[dim]Vector store: pruned [bold]{pruned}[/bold] orphaned vector(s)[/dim]"
-        )
+        console.print(f"[dim]Vector store: pruned [bold]{pruned}[/bold] orphaned vector(s)[/dim]")
     return pruned
 
 
@@ -1140,6 +1139,26 @@ _INDEX_STAMPS = (
     "security_scanner_version",
     "working_tree_paths",
 )
+
+
+async def drop_snapshots_since(repo_path: Path, since: datetime) -> None:
+    """Delete the health snapshots a stopped docs run left, or its files count twice."""
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        get_session,
+        upsert_repository,
+    )
+    from repowise.core.persistence.crud import delete_health_snapshots_since
+
+    engine = create_engine(get_db_url_for_repo(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
+            await delete_health_snapshots_since(session, repo.id, since)
+    finally:
+        await engine.dispose()
 
 
 def save_index_state(run: Any, failed_steps: list[str]) -> None:
