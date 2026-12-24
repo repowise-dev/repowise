@@ -65,6 +65,10 @@ _STOP = frozenset(
 )
 
 
+#: After a hyphen two letters are often a word (`add-on`), so a region or a language no word is.
+_LOCALE_SUFFIX = re.compile(r"(.+)[-_](zh|ja|ko|[a-z]{2}[-_][A-Z]{2})")
+
+
 def is_readme(path: str) -> bool:
     return path.lower() in _README_NAMES
 
@@ -112,6 +116,8 @@ def _translations(paths: Iterable[str]) -> set[str]:
         at = f"{folder}/" if folder else ""
         stem, _, ext = name.rpartition(".")
         base, _, tag = stem.rpartition(".")
+        if marked := _LOCALE_SUFFIX.fullmatch(stem):
+            base, tag = marked.groups()
         if base and _LOCALE.fullmatch(tag) and (
             f"{at}{base}.{ext}" in every or f"{at}{base}.en.{ext}" in every
         ):

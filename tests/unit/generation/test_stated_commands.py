@@ -91,6 +91,7 @@ def test_ci_gives_the_lines_a_contributor_can_type(tmp_path: Path) -> None:
         "          pytest --junit=$OUT\n"
         "          cargo test --all \\\n"
         "            --locked\n"
+        "          npm test && npm publish\n"
         "          pytest tests/ &&\n"
         "          npm test\n"
         "          go test ./...\n"
@@ -101,6 +102,7 @@ def test_ci_gives_the_lines_a_contributor_can_type(tmp_path: Path) -> None:
         "          npm run build\n"
         "      - run: ./gradlew build ${{ matrix.args }}\n"
         "      - run: ./gradlew check\n"
+        '      - run: "pytest tests/\\x75nit"\n'
     )
     found = stated_commands(_write(tmp_path, {".github/workflows/ci.yml": _workflow(steps)}))
     assert [c.command for c in found] == [
@@ -156,6 +158,7 @@ def test_a_ci_command_is_cited_at_the_step_that_runs_it_from_the_root(tmp_path: 
         "on: pull_request\njobs:\n  a:\n    steps: 3\n",
         "on: pull_request\njobs: {a: {steps: [1, {run: [x]}, {run: 2024-02-30}]}}\n",
         "on: pull_request_target\njobs: {a: {steps: [{run: npm test}]}}\n",
+        'on: pull_request\njobs: {a: {steps: [{run: "pytest \\U00110000"}]}}\n',
         "script: 5\ntest: {script: {a: b}}\n",
         "\x00",
     ],
@@ -184,7 +187,7 @@ def test_a_gitlab_job_that_does_not_check_a_change_is_left_out(tmp_path: Path) -
 
 
 def test_gitlab_ci_scripts_are_read(tmp_path: Path) -> None:
-    text = "stages: [test]\ntest:\n  script:\n    - bundle install\n    - bundle exec rake test\n"
+    text = ".web:\n  script: npm test\nstages: [test]\ntest:\n  script:\n    - bundle install\n    - bundle exec rake test\n"
     assert _commands(tmp_path, {".gitlab-ci.yml": text}) == [
         "bundle install",
         "bundle exec rake test",
@@ -215,6 +218,8 @@ def test_a_translation_beside_its_english_page_is_not_read_twice() -> None:
     paths = [
         "docs/guide/install.md",
         "docs/guide/install.de.md",
+        "docs/guide/install-zh-CN.md",
+        "docs/guide/install-go.md",
         "docs/en/start.md",
         "docs/zh/start.md",
         # A two-letter folder is a language only beside an English one.
@@ -227,4 +232,8 @@ def test_a_translation_beside_its_english_page_is_not_read_twice() -> None:
         "docs/guide/install.ts.md",
     ]
     read = {s.path for s in doc_sections(dict.fromkeys(paths, body))}
-    assert read == {p for p in paths if p not in ("docs/guide/install.de.md", "docs/zh/start.md")}
+    assert set(paths) - read == {
+        "docs/guide/install.de.md",
+        "docs/guide/install-zh-CN.md",
+        "docs/zh/start.md",
+    }

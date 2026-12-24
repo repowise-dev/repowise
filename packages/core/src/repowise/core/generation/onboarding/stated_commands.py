@@ -63,14 +63,14 @@ _RECIPE = re.compile(r"^@?([A-Za-z_][\w-]*)([^:]*):(?!=)")
 #: A CI line worth retyping starts with a build tool, a test runner or a script of
 #: the repository; what is left of a shell script is plumbing.
 _CI_TOOL = re.compile(
-    r"(?:make|just|task|tox|nox|pytest|coverage|mypy|ruff|pre-commit|uv|poetry|pdm|hatch|pipenv|pip3?"
+    r"(?:make|just|task|tox|nox|pytest|coverage|mypy|ruff|flake8|pylint|black|pre-commit|uv|poetry|pdm|hatch|pipenv|pip3?"
     r"|python3?|npm|pnpm|yarn|bun|deno|eslint|composer|phpunit|cargo|go|gofmt|golangci-lint|mvn"
     r"|gradle|dotnet|bundle|rake|rspec|mix|sbt|swift|cmake|ctest|meson|ninja|bazel|flutter|dart"
     r"|melos|zig|stack|cabal|\./[\w./-]+)(?:\s|$)"
 )
 _CI_WORK = re.compile(
     r"(?<![\w.])(?:install|sync|ci|build|restore|test|tests|pytest|ctest|check|lint|clippy|vet|fmt"
-    r"|format|verify|typecheck|type-check|mypy|ruff|eslint|tox|nox)(?![\w=])",
+    r"|format|verify|typecheck|type-check|mypy|ruff|flake8|pylint|black|eslint|tox|nox)(?![\w=])",
     re.IGNORECASE,
 )
 #: Values and pipes only the CI run has, and a line that goes on below.
@@ -83,6 +83,7 @@ _NOT_ON_CHANGE = re.compile(
     r"event_name\s*==\s*['\"](?!pull_request)|event_name\s*!=\s*['\"]pull_request|github\.ref\b"
     r"|refs/(?:heads|tags)"
 )
+_JOINED = re.compile(r"&&|;")
 _LEAVES_ROOT = re.compile(r"(?:^|[;&|(])\s*(?:cd|pushd|Set-Location)\b")
 #: Makefile text kept in a variable, which only looks like rules.
 _MAKE_DEFINE = re.compile(r"^define\b.*?^endef\b", re.MULTILINE | re.DOTALL)
@@ -225,9 +226,12 @@ def _ci(root: Path) -> list[StatedCommand]:
     for file in (*files, root / ".gitlab-ci.yml"):
         path = file.relative_to(root).as_posix()
         first: dict[str, int] = {}
-        for shell in _shells(_text(file)):
+        text = _text(file)
+        written = text.splitlines()
+        for shell in _shells(text):
             for number, command in _retypable(shell):
-                first.setdefault(command, number)
+                if command in written[number - 1]:  # a quoted value can hold escapes
+                    first.setdefault(command, number)
         out += [StatedCommand(c, path, number) for c, number in first.items()][:_MAX_PER_FILE]
     return out
 
@@ -244,7 +248,7 @@ def _shells(text: str) -> Iterator[_Shell]:
     """
     try:
         config = _keys(yaml.compose(text, Loader=yaml.SafeLoader))
-    except (yaml.YAMLError, RecursionError):
+    except (yaml.YAMLError, ValueError, RecursionError):
         return
     yield from _github(config) if "jobs" in config else _gitlab(config, text)
 
@@ -264,14 +268,17 @@ def _names(node: yaml.Node | None) -> set[str]:
 
 def _gitlab(config: dict[str, yaml.Node], text: str) -> Iterator[_Shell]:
     default = _keys(config.get("default"))
-    for job in map(_keys, config.values()):
+    for name, node in config.items():
+        job = _keys(node)
+        if name.startswith("."):
+            continue  # a template: the jobs that extend it say where it runs
         limits = [job[key] for key in ("rules", "only") if key in job]
         if "environment" in job or "when" in job:
             continue  # it deploys, or waits for someone
         said = " ".join(text[n.start_mark.index : n.end_mark.index] for n in limits)
         if limits and ("merge_request" not in said or "never" in said or "!=" in said):
             continue
-        if any("merge_request" in name for name in _names(job.get("except"))):
+        if any("merge_request" in ref for ref in _names(job.get("except"))):
             continue
         if "script" not in job:
             continue
@@ -341,7 +348,11 @@ def _retypable(shell: _Shell) -> Iterator[tuple[int, str]]:
         installs = _INSTALLS.search(command)
         if installs and not _OWN_INSTALL.fullmatch(installs[1]):
             continue
-        if _CI_WORK.search(command) and not _CI_ONLY.search(command):
+        # Each command of the line is a check: `npm test && npm publish` is not.
+        each = [part.strip() for part in _JOINED.split(command)]
+        if _CI_ONLY.search(command) or not all(map(_CI_TOOL.match, each)):
+            continue
+        if all(map(_CI_WORK.search, each)):
             yield number, command
 
 
