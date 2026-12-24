@@ -3082,6 +3082,7 @@ async def refresh_statement_sites(
     *,
     changed_paths: Iterable[str] | None = None,
     held: Mapping[str, bytes | None] | None = None,
+    graph: str | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s statement sites into ``statement_sites``; returns the rows written.
 
@@ -3094,7 +3095,8 @@ async def refresh_statement_sites(
     A failed read keeps the stored rows and clears the stamp so the next
     update reads again. The write is one savepoint. *held* is every file an
     index just walked with its bytes, where it has them
-    (:mod:`repowise.core.pipeline.held_files`); None walks the repo.
+    (:mod:`repowise.core.pipeline.held_files`); None walks the repo. *graph* is
+    ``refresh_route_table``'s.
     """
     from repowise.core.persistence.crud.statement_sites import (
         replace_statement_sites,
@@ -3106,7 +3108,9 @@ async def refresh_statement_sites(
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
-    fingerprint = sites_fingerprint(repo_path, await stored_graph_fingerprint(session, repo_id))
+    fingerprint = sites_fingerprint(
+        repo_path, graph or await stored_graph_fingerprint(session, repo_id)
+    )
     if changed_paths is not None:
         stored, used = await stored_sites_stamp(session, repo_id)
         if stored == fingerprint:

@@ -199,6 +199,19 @@ def _store_as_older(repo: Path) -> dict:
     return _graph_rows(repo)
 
 
+def _leaving_out(path: str):
+    """``_add_parsed_files`` for a run in which *path* does not parse."""
+    from repowise.core.pipeline.incremental import graph
+
+    add = graph._add_parsed_files
+
+    def without(builder, files, parsed, *args):
+        kept = {i: p for i, p in parsed.items() if files[i][0].path != path}
+        return add(builder, files, kept, *args)
+
+    return without
+
+
 class _QuietMember:
     """A workspace of one indexed repo with calls between its files and into a package."""
 
@@ -448,8 +461,9 @@ class TestUpdateWorkspace:
         assert _graph_rows(member.repo) == current
         assert member.update().skipped_reason == "up_to_date"
 
+    @pytest.mark.parametrize("short", [False, True], ids=["whole", "short"])
     def test_rows_read_against_the_older_graph_are_read_again(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short: bool
     ) -> None:
         """No path changed, so only the graph's stamp says routes and sites are the older ones."""
         from repowise.core.ingestion import GraphBuilder
@@ -487,6 +501,10 @@ class TestUpdateWorkspace:
         with monkeypatch.context() as failing:
             failing.setattr(GraphBuilder, "build", _fails)
             assert member.update().error is not None
+        if short:
+            monkeypatch.setattr(
+                "repowise.core.pipeline.incremental.graph._add_parsed_files", _leaving_out("a.py")
+            )
         assert member.update().updated is True
         assert rows() == right
         assert member.update().skipped_reason == "up_to_date"
@@ -500,21 +518,21 @@ class TestUpdateWorkspace:
         member = _QuietMember(tmp_path)
         _store_as_older(member.repo)
         add = graph._add_parsed_files
-
-        def _all_but_a(builder, files, parsed, *args):
-            kept = {i: p for i, p in parsed.items() if files[i][0].path != "a.py"}
-            return add(builder, files, kept, *args)
-
-        monkeypatch.setattr(graph, "_add_parsed_files", _all_but_a)
-        assert member.update().updated is True
+        monkeypatch.setattr(graph, "_add_parsed_files", _leaving_out("a.py"))
+        assert member.update().health_rescored is True
         assert _graph_rows(member.repo)["fingerprint"] == [("older",)]
         assert member.update().skipped_reason == "up_to_date"
-
-        # The file parses again, and the next commit brings the graph and every score up to date.
-        monkeypatch.setattr(graph, "_add_parsed_files", add)
+        # A commit does not score every file again while the graph is short.
         member.commit("d.py", "D = 1\n")
-        assert member.update().health_rescored is True
+        assert member.update().health_rescored is False
+        assert member.update().skipped_reason == "up_to_date"
+
+        # The file parses again: the next commit makes the graph whole, and one re-score is due.
+        monkeypatch.setattr(graph, "_add_parsed_files", add)
+        member.commit("e.py", "E = 1\n")
+        assert member.update().error is None
         assert _graph_rows(member.repo)["fingerprint"] != [("older",)]
+        assert member.update().health_rescored is True
         assert member.update().skipped_reason == "up_to_date"
 
     def test_a_graph_an_older_release_rebuilt_later_is_rebuilt(self, tmp_path: Path) -> None:
@@ -532,6 +550,9 @@ class TestUpdateWorkspace:
         _store_as_older(member.repo)
 
         async def _fails(*_a, **_k):
+            # Already owed on disk, so a run killed here is retried as well.
+            state = json.loads((member.repo / ".repowise" / "state.json").read_text("utf-8"))
+            assert state["health_analyzer_version"] == 0
             raise RuntimeError("no memory")
 
         with monkeypatch.context() as failing:

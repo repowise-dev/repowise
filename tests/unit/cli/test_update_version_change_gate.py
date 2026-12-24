@@ -84,7 +84,7 @@ def test_parser_change_reparses_an_unchanged_checkout(
     out = _invoke_update(repo)
 
     assert UP_TO_DATE not in out
-    assert "Parser changed" in out
+    assert "Another Repowise version" in out
     assert rescored
 
 
@@ -137,7 +137,7 @@ def test_missing_parser_stamp_reparses_an_unchanged_checkout(
     out = _invoke_update(repo)
 
     assert UP_TO_DATE not in out
-    assert "Parser changed" in out
+    assert "Another Repowise version" in out
     assert not upd_cmd.parser_changed(repo)
     assert load_state(repo)["last_sync_commit"] == c2
     assert UP_TO_DATE in _invoke_update(repo)
@@ -260,7 +260,7 @@ def test_parser_change_reparses_when_the_config_fingerprint_also_moved(
 
     out = _invoke_update(repo)
 
-    assert "Parser changed" in out
+    assert "Another Repowise version" in out
     assert rescored
     _assert_config_recorded(repo)
 

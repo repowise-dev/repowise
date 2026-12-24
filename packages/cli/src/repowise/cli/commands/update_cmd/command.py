@@ -1295,7 +1295,8 @@ def _announce_rework(run: UpdateRun) -> None:
         console.print(
             "[yellow]Health analyzer changed since this index was scored; re-scoring.[/yellow]"
             if run.analyzer_changed
-            else "[yellow]Parser changed since this index was built; re-parsing.[/yellow]"
+            else "[yellow]Another Repowise version built this index's graph; "
+            "rebuilding it once.[/yellow]"
         )
     if run.renderer_changed:
         console.print(
@@ -1811,6 +1812,12 @@ def _rebuild_index(run: UpdateRun) -> None:
     run.exclude_patterns = list(run.cfg.get("exclude_patterns") or [])
 
     _stage(run, "rebuild_graph")
+    if run.extraction_changed:
+        # Every score reads the graph; :func:`full_rescore_due` answers this stamp.
+        from repowise.core.workspace.update.state import owe_rescore
+
+        owe_rescore(run.repo_path)
+        run.state["health_analyzer_version"] = 0
 
     # Idle files' decay-only rows go to git_decay_map, outside git_meta_map, so
     # partial health's repo-wide aggregates are unaffected.

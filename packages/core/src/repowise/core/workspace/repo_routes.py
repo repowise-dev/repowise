@@ -295,6 +295,7 @@ async def refresh_route_table(
     changed_paths: Iterable[str] | None = None,
     held: Mapping[str, bytes | None] | None = None,
     read: HeldRoutes | None = None,
+    graph: str | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s routes into ``http_routes``; returns the rows written.
 
@@ -308,6 +309,9 @@ async def refresh_route_table(
     :func:`read_routes`'s. *read* is what this run already read, from the files and
     symbols it stores: its rows are written with no second read, unless the services,
     excludes, symbols or edges they were read with are not the stored ones.
+    *graph* names the code that built the graph, for a run that just stored one. A
+    caller without one leaves it out: the store then says, so that rows read while a
+    rebuild is still owed are read again after it.
     """
     from repowise.core.persistence.crud.http_routes import (
         replace_http_routes,
@@ -320,10 +324,8 @@ async def refresh_route_table(
         return None
     try:
         services = await _stored_services(session, repo_id)
-        # The stored graph's code, not this build's: rows read while a rebuild is
-        # still owed are read again after it.
         fingerprint = routes_fingerprint(
-            repo_path, services, await stored_graph_fingerprint(session, repo_id)
+            repo_path, services, graph or await stored_graph_fingerprint(session, repo_id)
         )
         index = None
         if read is not None:

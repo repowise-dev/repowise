@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sqlite3
 from contextlib import closing, suppress
@@ -27,6 +28,19 @@ from ..state import (  # noqa: F401
 )
 
 _log = logging.getLogger("repowise.workspace.update")
+
+
+def owe_rescore(repo_path: Path) -> None:
+    """Make every update re-score *repo_path* until one has done it.
+
+    Written before a graph is rebuilt: the graph's own stamp moves with the
+    rebuild, so a run that stops before the scores would leave no trace of it.
+    """
+    from ...fsutils import atomic_write_text
+
+    state = read_repo_state(repo_path)
+    state["health_analyzer_version"] = 0
+    atomic_write_text(repo_path / ".repowise" / "state.json", json.dumps(state, indent=2))
 
 
 def get_head_commit(repo_path: Path) -> str | None:
