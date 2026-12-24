@@ -273,15 +273,17 @@ def _import_pairs(content: str) -> Iterator[tuple[str, tuple[str, str]]]:
                 yield named.group("rename") or named.group("name"), (spec, named.group("name"))
 
 
-def js_bindings(content: str) -> dict[str, tuple[str, str]]:
-    """:func:`js_imports`, with a namespace import (``import * as users``) read like a
-    whole-module ``require``, and without a name two functions require differently."""
-    found: dict[str, set[tuple[str, str]]] = {}
+def binding_pairs(content: str) -> Iterator[tuple[str, tuple[str, str]]]:
+    """Each pair of :func:`js_bindings`, a name bound twice given twice."""
     for m in _NAMESPACE_IMPORT_RE.finditer(content):
-        found.setdefault(m.group(1), set()).add((m.group(2), "default"))
-    for name, imported in _import_pairs(content):
-        found.setdefault(name, set()).add(imported)
-    return {name: next(iter(said)) for name, said in found.items() if len(said) == 1}
+        yield m.group(1), (m.group(2), "default")
+    yield from _import_pairs(content)
+
+
+def js_bindings(content: str) -> dict[str, tuple[str, str]]:
+    """:func:`js_imports`, with a namespace import (``import * as users``) read
+    like a whole-module ``require``."""
+    return dict(binding_pairs(content))
 
 
 def plugin_ref(

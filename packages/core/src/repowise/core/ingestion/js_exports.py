@@ -245,6 +245,10 @@ class JsScopes:
                     self._declared.setdefault(name, []).append(
                         (opened[-1], self._lines.at(m.start()))
                     )
+        # A brace that never closes stood in a regex literal, and opens no block.
+        unclosed = set(opened)
+        for name, found_in in self._declared.items():
+            self._declared[name] = [d for d in found_in if d[0] not in unclosed]
 
     def is_parameter(self, line: int, name: str) -> bool:
         """Whether a function around the use of *name* on *line* takes it as a parameter."""

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from repowise.core.ingestion.framework_routes_js import (
     JS_EXTS,
-    js_bindings,
+    binding_pairs,
     module_key,
     resolve_module,
 )
@@ -368,7 +368,11 @@ class _JsModules:
     def _imports(self, file_path: str) -> dict[str, tuple[str, str]]:
         if file_path not in self._bindings:
             source = self._source(file_path)
-            bindings = js_bindings(source)
+            said: dict[str, set[tuple[str, str]]] = {}
+            for name, imported in binding_pairs(source):
+                said.setdefault(name, set()).add(imported)
+            # Two functions may each require another module by one name.
+            bindings = {name: of.pop() for name, of in said.items() if len(of) == 1}
             for made in _MADE_FROM_REQUIRE_RE.finditer(source):
                 for name in [made[1]] if made[1] else made[2].split(","):
                     bindings.pop(name.split(":")[-1].strip(), None)

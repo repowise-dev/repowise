@@ -343,11 +343,27 @@ def test_modules_exporting_each_others_member_end_the_search(tmp_path: Path) -> 
             None,
         ),
         ("const { list } = require('./u')(db);\napp.get('/x', list);\n", None),
+        # The brace of a regex literal opens no block.
+        (
+            "function fill(tpl) {\n  return /\\{\\w+/.test(tpl);\n}\nfunction list(req, res) {}\n"
+            "app.get('/x', list);\n",
+            "app.js::list",
+        ),
     ],
 )
 def test_a_node_handler_is_the_one_in_scope(tmp_path: Path, app: str, handler: str | None) -> None:
     files = {"app.js": _APP + app, "u.js": _LIST, "v.js": _LIST}
     assert _handlers(tmp_path, files) == {"/x": handler}
+
+
+def test_a_commented_out_import_does_not_unmount_a_router(tmp_path: Path) -> None:
+    files = {
+        "app.js": _APP + "// import users from './old';\nimport users from './users';\n"
+        "app.use('/users', users);\n",
+        "users.js": "import express from 'express';\nconst router = express.Router();\n"
+        "function list(req, res) {}\nrouter.get('/x', list);\nexport default router;\n",
+    }
+    assert _handlers(tmp_path, files) == {"/users/x": "users.js::list"}
 
 
 def test_modules_passing_on_each_others_exports_are_each_read_once(tmp_path: Path) -> None:
