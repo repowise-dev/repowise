@@ -35,6 +35,13 @@ class PersistRun:
     failed_steps: list[str] | None = None
     timings: PhaseTimings | None = None
 
+    def graph_code(self) -> str | None:
+        """The ``graph_fingerprint()`` of the graph this run stored; None, for what the
+        store says, when a step that writes it may have failed."""
+        from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
+
+        return None if self.failed_steps else graph_fingerprint()
+
     def skip(self, step: str, exc: Exception, *, range_scoped: bool = False) -> None:
         self.log(f"[yellow]{step} skipped: {exc}[/yellow]")
         if self.degraded is not None:

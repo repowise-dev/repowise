@@ -1300,30 +1300,3 @@ def names_test_for(test_path: str, rel_path: str, siblings: Collection[str] = ()
         for other in siblings
         if other != rel_path
     )
-
-
-# A bare ``test`` cfg predicate token: preceded by ``(`` / ``,`` / start and
-# followed by ``)`` / ``,`` / end, so ``feature = "test"`` (a string) does not match.
-_RUST_CFG_TEST = re.compile(r"(?:^|[(,])test(?:[),]|$)")
-
-
-def rust_attribute_is_test(attr_text: str) -> bool:
-    """True when a Rust attribute marks test-only code.
-
-    Recognizes test-runner attributes (``#[test]``, ``#[tokio::test]``,
-    ``#[rstest]`` …) whose name path ends in ``test``, and ``cfg`` test gates
-    (``#[cfg(test)]``, ``#[cfg(all(test, feature = "x"))]``). Deliberately does
-    NOT match ``#[cfg(not(test))]`` — that gates non-test builds, where an
-    ``.unwrap()`` is still a real smell.
-    """
-    t = attr_text.replace(" ", "")
-    if t.startswith("#[") and t.endswith("]"):
-        t = t[2:-1]
-    name = t.split("(", 1)[0]
-    if name == "cfg":
-        args = t[len("cfg") :]
-        if "not(test)" in args:
-            return False
-        return bool(_RUST_CFG_TEST.search(args))
-    # ``test`` / ``tokio::test`` / ``async_std::test`` / ``rstest`` …
-    return name.endswith("test")

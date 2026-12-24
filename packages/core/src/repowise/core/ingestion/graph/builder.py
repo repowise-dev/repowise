@@ -219,6 +219,9 @@ class GraphBuilder(
         self.held_routes: Any | None = None
         # Why the run holds none, for its log line.
         self.routes_not_held: str | None = None
+        # The code origins this run's stored routes and statement sites were read
+        # by, by table (``incremental.routes``).
+        self.origins_read_by: dict[str, Any] = {}
         # Filtered-subgraph caches — rebuilt lazily; guarded by a lock because
         # the init pipeline computes metrics concurrently (asyncio.to_thread).
         import threading
@@ -267,6 +270,7 @@ class GraphBuilder(
         state["_entry_cache"] = {}
         # Held for the run that read them only.
         state["held_routes"] = None
+        state["origins_read_by"] = {}
         return state
 
     def __setstate__(self, state: dict) -> None:
@@ -284,6 +288,7 @@ class GraphBuilder(
         self.__dict__.setdefault("held_routes", None)
         self.__dict__.setdefault("routes_not_held", None)
         self.__dict__.setdefault("_entry_cache", {})
+        self.__dict__.setdefault("origins_read_by", {})
 
     def set_tsconfig_resolver(self, resolver: Any) -> None:
         """Attach a :class:`TsconfigResolver` for TS/JS path-alias resolution."""
@@ -308,6 +313,7 @@ class GraphBuilder(
         self._entry_cache = {}
         self.held_routes = None
         self.routes_not_held = None
+        self.origins_read_by = {}
         self._file_subgraph_cache = None
         self._symbol_subgraph_cache = None
         self._cycle_subgraph_cache = None

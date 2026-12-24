@@ -1295,7 +1295,8 @@ def _announce_rework(run: UpdateRun) -> None:
         console.print(
             "[yellow]Health analyzer changed since this index was scored; re-scoring.[/yellow]"
             if run.analyzer_changed
-            else "[yellow]Parser changed since this index was built; re-parsing.[/yellow]"
+            else "[yellow]Another Repowise version built this index's graph; "
+            "rebuilding it once.[/yellow]"
         )
     if run.renderer_changed:
         console.print(
@@ -2543,6 +2544,12 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
 
     if run.full_git_summaries:
         _stamp_git_history(run.state, run.full_git_summaries[0], docs.failed_steps)
+    if docs.failed_steps:
+        from .persistence import record_repair_marker
+
+        # With the first save below, whose ``graph_update`` record says the graph was
+        # built: what reads the state next must see that it was not all stored.
+        record_repair_marker(run.state, dict(run.state), docs.failed_steps)
     # Saved before the editor files quote it.
     _stamp_scope(repo_path, run.state, docs.failed_steps)
     stamp_file_page_scope(
@@ -2746,13 +2753,10 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
     if run.knowledge_graph_result is not None:
         _export_knowledge_graph(run)
 
-    # Before the pointer moves: the marker keeps the old one. A clean run leaves
-    # an earlier marker for the index-only update that widens to it.
+    # ``_docs_update`` recorded the marker, before the pointer moves here. A clean run
+    # leaves an earlier one for the index-only update that widens to it.
     clear_prune_refusal(state)
     if docs.failed_steps:
-        from .persistence import record_repair_marker
-
-        record_repair_marker(state, dict(state), docs.failed_steps)
         # A failed render retries at this commit.
         state.pop(STALE_PAGES_PLANNED_KEY, None)
         console.print(
@@ -3111,6 +3115,12 @@ def _apply_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if opts.dry_run:
         console.print("[yellow]Dry run: no pages regenerated.[/yellow]")
         return _emit_done(run, UpdateOutcome.DRY_RUN)
+    if run.extraction_changed:
+        # Every score reads the graph; :func:`full_rescore_due` answers this stamp.
+        from repowise.core.workspace.update.state import owe_rescore
+
+        owe_rescore(run.repo_path)
+        run.state["health_analyzer_version"] = 0
     _analyze_changes(run)
     _refresh_knowledge_graph_stage(run)
     outcome = _index_only_update(opts, run) if run.index_only else _docs_update(opts, run)

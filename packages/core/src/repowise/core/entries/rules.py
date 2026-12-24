@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from repowise.core.analysis.health.complexity.languages import get_language_map
-from repowise.core.test_paths import rust_attribute_is_test
+from repowise.core.rust_test_code import attr_is_test
 
 # Construction and protocol methods are not operations a reader asks about.
 _PROTOCOL = frozenset({"__new__", "__post_init__", "__repr__", "__str__", "__eq__", "__hash__"})
@@ -42,7 +42,7 @@ def is_test_line(graph: Any, path: str | None, line: int | None) -> bool:
     return any(
         (at := graph.nodes[held]).get("node_type") == "symbol"
         and (at.get("start_line") or 0) <= line <= (at.get("end_line") or 0)
-        and any(rust_attribute_is_test(d) for d in at.get("decorators") or ())
+        and any(attr_is_test(d) for d in at.get("decorators") or ())
         for held in graph.successors(path)
     )
 

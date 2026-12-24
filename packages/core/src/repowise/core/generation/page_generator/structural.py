@@ -918,7 +918,12 @@ class StructuralRenderMixin:
         )
 
     def _stub_repo_overview(
-        self, ctx: Any, repo_name: str, title: str, repo_git_summary: dict | None
+        self,
+        ctx: Any,
+        repo_name: str,
+        title: str,
+        repo_git_summary: dict | None,
+        introduction: Any = None,
     ) -> GeneratedPage:
         return self._stub_page(
             page_type="repo_overview",
@@ -927,6 +932,7 @@ class StructuralRenderMixin:
             template="repo_overview.j2",
             ctx=ctx,
             repo_git_summary=repo_git_summary,
+            introduction=introduction,
         )
 
     def _stub_onboarding_page(self, spec: Any, ctx: Any, target_path: str) -> GeneratedPage:

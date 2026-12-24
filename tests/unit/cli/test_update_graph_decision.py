@@ -64,4 +64,6 @@ def test_rebuild_index_records_graph_decision_in_run_state(monkeypatch, tmp_path
 
     command._rebuild_index(run)
 
-    assert run.state["graph_update"] == decision
+    recorded = run.state["graph_update"]
+    assert recorded.pop("built_by")
+    assert recorded == decision

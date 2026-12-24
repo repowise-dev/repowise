@@ -42,7 +42,7 @@ NODE_ROUTERS = frozenset({"express", "hono", "koa", "elysia"})
 _DECLARATIVE = frozenset(
     {
         "spring", "jaxrs", "micronaut", "aspnet", "azure-functions", "nestjs",
-        "apex-rest", "rust-attr", "next-app", "next-pages",
+        "apex-rest", "rocket", "rust-attr", "next-app", "next-pages",
     }
 )  # fmt: skip
 #: Python decorators sit outside the function's span, so there the handler
@@ -195,6 +195,10 @@ class RouteHandlers:
             framework == "aiohttp" and self._is_decorator(route.file_path, line)
         ):
             return symbol.start_line >= line
+        if framework == "actix":
+            # A macro is written on its handler, `.route("/x", web::get().to(h))` in the
+            # function that registers it.
+            return self._is_decorator(route.file_path, line)
         if framework == "next-app":
             # The route line is the handler's own `export`; a function below an
             # export list (`export { GET } from "./x"`) is not the one it exports.
@@ -219,10 +223,10 @@ class RouteHandlers:
         ]
 
     def _is_decorator(self, file_path: str, line: int) -> bool:
-        """Whether *line* opens a decorator, not a call (``router.add_get("/x", h)``)
-        that the function below has nothing to do with."""
+        """Whether *line* opens a decorator or an attribute, not a call
+        (``router.add_get("/x", h)``) that the function below has nothing to do with."""
         lines = (self._text(file_path) or "").split("\n", line)
-        return len(lines) >= line and lines[line - 1].lstrip().startswith("@")
+        return len(lines) >= line and lines[line - 1].lstrip().startswith(("@", "#["))
 
     def named(self, contract: Contract, expr: str) -> IndexedSymbol | None:
         """The one function *expr*, the handler *contract*'s registration names, stands for."""

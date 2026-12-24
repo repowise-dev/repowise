@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from repowise.core.test_paths import rust_attribute_is_test
+from repowise.core.rust_test_code import attr_is_test
 
 from . import rust_unwrap
 from .languages import LanguageNodeMap
@@ -450,7 +450,7 @@ def _eh_rust_in_test(node: Node) -> bool:
                 "line_comment",
                 "block_comment",
             ):
-                if sib.type == "attribute_item" and rust_attribute_is_test(_eh_text(sib)):
+                if sib.type == "attribute_item" and attr_is_test(_eh_text(sib)):
                     return True
                 sib = sib.prev_sibling
         cur = cur.parent

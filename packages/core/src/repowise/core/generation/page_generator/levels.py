@@ -655,6 +655,7 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     used to sit on a page of its own that described the same repository at the
     same altitude; that page retired and its id redirects here.
     """
+    from ..onboarding.introduction import introduction
     from ..overview_tables import select_capabilities
     from .system_map import build_run_system_map
 
@@ -711,11 +712,14 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
                     # directory the walker skipped reads as zero rather than
                     # going unmentioned.
                     parsed_files=run.parsed_files,
+                    page_titles=run.kept_titles(),
                     capabilities=capabilities,
                     # What a first-time reader needs: the README, the commands
                     # and walkthroughs, the parts. Only a model writes from it,
                     # so a keyless run does not build it.
                     material=material,
+                    # The page without a model quotes the README on what it is.
+                    introduction=introduction(_doc_sources(run)),
                     # Material that failed to build is not an empty repository:
                     # the page renders structurally and stays unwritten.
                     structural_only=unavailable,
@@ -945,4 +949,5 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
             else {}
         ),
         surfaces=_surfaces(run),
+        page_titles=tuple(run.kept_titles()),
     )
