@@ -3673,6 +3673,7 @@ export interface MeasuredRow {
   caller_shares?: Record<string, number>;
   driven_through?: Record<string, MeasuredDrivenThrough> | null;
   constructed_by?: string[] | null;
+  guessed_callers?: number | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -5354,6 +5355,7 @@ export interface RouteRow {
   caller_shares?: Record<string, number>;
   driven_through?: Record<string, MeasuredDrivenThrough> | null;
   constructed_by?: string[] | null;
+  guessed_callers?: number | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;
@@ -6074,6 +6076,7 @@ export interface StatementRow {
   caller_shares?: Record<string, number>;
   driven_through?: Record<string, MeasuredDrivenThrough> | null;
   constructed_by?: string[] | null;
+  guessed_callers?: number | null;
   owner: MeasuredOwner | null;
   last_change: MeasuredLastChange | null;
   tests: string[] | null;

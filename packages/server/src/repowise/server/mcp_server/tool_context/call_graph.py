@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.code_origin import path_origin
 from repowise.core.ingestion.models import SYMBOL_USE_EDGE_TYPES
+from repowise.core.ingestion.resolution_basis import is_guess
 from repowise.core.ingestion.symbol_identity import (
     constructs_label,
     file_of_symbol,
@@ -351,6 +353,8 @@ def _neighbor_entry(
     # Absent on an index built before origins were stamped.
     if edge.resolution_origin:
         entry["via"] = edge.resolution_origin
+    if is_guess(edge.resolution_origin, edge.source_node_id):
+        entry["guess"] = True
     return entry
 
 
@@ -705,10 +709,11 @@ async def _resolve_file_level_callers(
     file imports this one, ``inbound_calls`` counting cross-file call edges
     into any symbol defined here, and ``interface_calls`` counting calls into
     a base method that a symbol here implements. A file reached only that
-    way is marked ``via: "interface"``.
+    way is marked ``via: "interface"``. ``guessed_calls`` says how many of a
+    file's calls are guesses.
     """
     importer_files = await _file_importers(session, repo_id, node)
-    calls_by_file, interface_by_file = await _file_inbound_calls(
+    calls_by_file, interface_by_file, guessed_by_file = await _file_inbound_calls(
         session, repo_id, node, exclude_spec
     )
 
@@ -723,6 +728,8 @@ async def _resolve_file_level_callers(
             entry["interface_calls"] = interface_by_file[f]
             if f not in importer_files and not calls_by_file.get(f):
                 entry["via"] = VIA_INTERFACE
+        if guessed_by_file[f]:
+            entry["guessed_calls"] = guessed_by_file[f]
         entries.append(entry)
     entries = filter_dicts_by_key(entries, "file", exclude_spec)
     # Every direct entry, importers included, before any interface-only one:
@@ -791,8 +798,9 @@ async def _file_importers(session: AsyncSession, repo_id: str, node: GraphNode) 
 
 async def _file_inbound_calls(
     session: AsyncSession, repo_id: str, node: GraphNode, exclude_spec: Any = None
-) -> tuple[dict[str, int], dict[str, int]]:
-    """Cross-file calls per calling file: direct, and through a base method implemented here."""
+) -> tuple[dict[str, int], dict[str, int], Counter[str]]:
+    """Cross-file calls per calling file: direct, through a base method implemented here,
+    and how many of the two are guesses."""
     target_file = node.file_path or node.node_id
     sym_res = await session.execute(
         select(GraphNode.node_id).where(
@@ -803,8 +811,9 @@ async def _file_inbound_calls(
     )
     sym_ids = [row[0] for row in sym_res.all()]
     calls_by_file: dict[str, int] = {}
+    guessed_by_file: Counter[str] = Counter()
     if not sym_ids:
-        return calls_by_file, {}
+        return calls_by_file, {}, guessed_by_file
     # The shared projection rule every calls-onto-files surface uses. Its
     # same-extension guard drops genuine cross-language calls: a known ceiling.
     for link in await get_links_into(session, repo_id, sym_ids):
@@ -812,6 +821,7 @@ async def _file_inbound_calls(
         if not keep_projected_edge(src_file, target_file, "calls", link.confidence, link.origin):
             continue
         calls_by_file[src_file] = calls_by_file.get(src_file, 0) + 1
+        guessed_by_file[src_file] += is_guess(link.origin, src_file)
     interface_by_file: dict[str, int] = {}
     for edge, _base in await interface_call_edges(session, repo_id, sym_ids, exclude_spec):
         src_file = file_of_symbol(edge.source_node_id)
@@ -819,4 +829,5 @@ async def _file_inbound_calls(
             src_file, target_file, "calls", edge.confidence, edge.resolution_origin
         ):
             interface_by_file[src_file] = interface_by_file.get(src_file, 0) + 1
-    return calls_by_file, interface_by_file
+            guessed_by_file[src_file] += is_guess(edge.resolution_origin, src_file)
+    return calls_by_file, interface_by_file, guessed_by_file

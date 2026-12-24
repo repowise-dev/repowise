@@ -1753,6 +1753,8 @@ class _FunctionContext(NamedTuple):
     benchmark: dict[str, str]
     # Per constructor, the callers reaching it only by constructing its class.
     constructs: dict[str, set[str]]
+    # The callers whose every link to the function is a guess.
+    guessed: dict[str, set[str]]
 
 
 class _Costed(NamedTuple):
@@ -1795,7 +1797,7 @@ async def _function_context(
     from .health import health_exclude_spec
 
     if not symbol_ids:
-        return _FunctionContext({}, {}, {}, {}, {}, {})
+        return _FunctionContext({}, {}, {}, {}, {}, {}, {})
     # Which functions the graph knows: an unknown one has no caller count at all.
     exclude_spec = await health_exclude_spec(session, repository_id)
     degrees = await get_node_degree_counts_bulk(
@@ -1806,12 +1808,17 @@ async def _function_context(
         exclude_spec=exclude_spec,
     )
     constructs: dict[str, set[str]] = {}
-    sources = await _callers_of(session, repository_id, symbol_ids, constructs)
+    guessed: dict[str, set[str]] = {}
+    sources = await _callers_of(session, repository_id, symbol_ids, constructs, guessed)
     origins = await load_origins(
         session, repository_id, {file_of_symbol(s) for found in sources.values() for s in found}
     )
     production = {
-        sid: [s for s in found if origins.get(file_of_symbol(s)) == "production"]
+        # A guess after every known caller.
+        sid: sorted(
+            (s for s in found if origins.get(file_of_symbol(s)) == "production"),
+            key=guessed[sid].__contains__,
+        )
         for sid, found in sources.items()
     }
     # A benchmark reaches a function by its direct calls, as before constructions were listed.
@@ -1848,6 +1855,7 @@ async def _function_context(
         },
         benchmark=benchmark,
         constructs=constructs,
+        guessed=guessed,
     )
 
 
@@ -2063,6 +2071,7 @@ async def _callers_of(
     repository_id: str,
     symbol_ids: list[str],
     constructs: dict[str, set[str]] | None = None,
+    guessed: dict[str, set[str]] | None = None,
 ) -> dict[str, list[str]]:
     """Every caller of each of *symbol_ids*, once each, most confident first.
 
@@ -2071,13 +2080,18 @@ async def _callers_of(
     Given *constructs*, a Python ``__init__`` is also called by whatever
     constructs its class (``crud.construction_edges``), listed after its
     direct callers, and those reaching it only that way go into *constructs*.
+    Given *guessed*, it gets the callers whose every link to the function is a guess.
     """
     from ....ingestion.models import CALLER_EDGE_TYPES
+    from ....ingestion.resolution_basis import is_guess
     from ..graph import construction_edges, get_links_into
 
     out: dict[str, list[str]] = {}
+    known: dict[str, set[str]] = {}
     for link in await get_links_into(session, repository_id, symbol_ids, CALLER_EDGE_TYPES):
         out.setdefault(link.target, []).append(link.source)
+        if not is_guess(link.origin, link.source):
+            known.setdefault(link.target, set()).add(link.source)
     built = (
         await construction_edges(session, repository_id, symbol_ids)
         if constructs is not None
@@ -2086,9 +2100,16 @@ async def _callers_of(
     for target, edges in built.items():
         direct = set(out.get(target, ()))
         added = [e.source_node_id for e in edges if e.source_node_id not in direct]
+        known.setdefault(target, set()).update(
+            e.source_node_id
+            for e in edges
+            if not is_guess(e.resolution_origin, e.source_node_id)
+        )
         out.setdefault(target, []).extend(added)
         if added:
             constructs[target] = set(added)
+    if guessed is not None:
+        guessed.update({t: set(found) - known.get(t, set()) for t, found in out.items()})
     # One caller per function, whichever edge types link them.
     return {target: list(dict.fromkeys(found)) for target, found in out.items()}
 
@@ -2322,6 +2343,7 @@ def _measured_row(
         callers=context.callers.get(symbol_id, ()),
         callers_total=context.callers_total.get(symbol_id),
         constructors=context.constructs.get(symbol_id, ()),
+        guessed=context.guessed.get(symbol_id, ()),
         drivers_json=drivers_json,
         tests=context.tests[symbol_id],
         history=context.history.get(symbol_id),
@@ -3116,6 +3138,7 @@ def _window_row(
         callers=context.callers.get(symbol_id, ()),
         callers_total=context.callers_total.get(symbol_id),
         constructors=context.constructs.get(symbol_id, ()),
+        guessed=context.guessed.get(symbol_id, ()),
         tests=context.tests[symbol_id],
         history=context.history.get(symbol_id),
         static_causes=covered.get(symbol_id, ()),

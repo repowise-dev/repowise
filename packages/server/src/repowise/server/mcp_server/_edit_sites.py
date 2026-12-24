@@ -33,6 +33,7 @@ from repowise.core.code_origin import UNMAINTAINED_ORIGINS, path_origin
 from repowise.core.fs_walk import PRUNED_DIRS, iter_glob
 from repowise.core.ingestion.celery_jobs import START_METHODS
 from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
@@ -1339,6 +1340,7 @@ class _EdgeFacts(NamedTuple):
 
     call_lines: dict[str, set[int]]
     uncertain: bool
+    guessed: bool
     dynamic: bool
     unlined: bool
 
@@ -1366,6 +1368,7 @@ async def _edges_into(session: AsyncSession, repo_id: str, node: GraphNode) -> l
         GraphEdge.imported_names_json,
         GraphEdge.call_lines_json,
         GraphEdge.confidence,
+        GraphEdge.resolution_origin,
     )
     return (
         await session.execute(
@@ -1424,8 +1427,8 @@ async def _importer_files(
 def _edge_facts(edges: list[Any], node: GraphNode, name: str, files: set[str]) -> _EdgeFacts:
     """Call lines per file from the call edges; adds each calling file to *files*."""
     call_lines: dict[str, set[int]] = {}
-    uncertain = dynamic = unlined = False
-    for src, tgt, etype, names_json, lines_json, conf in edges:
+    uncertain = guessed = dynamic = unlined = False
+    for src, tgt, etype, names_json, lines_json, conf, origin in edges:
         if etype == "dynamic_uses":
             names = _edge_names(names_json)
             if tgt == node.node_id or not names or name in names:
@@ -1443,7 +1446,9 @@ def _edge_facts(edges: list[Any], node: GraphNode, name: str, files: set[str]) -
         call_lines.setdefault(src_file, set()).update(lines)
         if (conf or 0) < _MIN_CALL_CONFIDENCE:
             uncertain = True
-    return _EdgeFacts(call_lines, uncertain, dynamic, unlined)
+        if is_guess(origin, src):
+            guessed = True
+    return _EdgeFacts(call_lines, uncertain, guessed, dynamic, unlined)
 
 
 async def _node_language(session: AsyncSession, repo_id: str, node: GraphNode) -> str:
@@ -1716,6 +1721,8 @@ def _evidence_reasons(scan: _ScanResult, facts: _EdgeFacts) -> list[str]:
         reasons.append("call edges without line numbers")
     if facts.uncertain:
         reasons.append("low-confidence call edges")
+    if facts.guessed:
+        reasons.append(f"a call {GUESS_PHRASE}")
     if facts.dynamic:
         reasons.append("dynamic use of the symbol or its file")
     return reasons

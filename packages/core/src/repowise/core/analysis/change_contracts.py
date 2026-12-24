@@ -49,7 +49,7 @@ from typing import Any
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 from ..ingestion.models import EXTENSION_TO_LANGUAGE
-from ..ingestion.resolution_basis import link_level, supports_claim
+from ..ingestion.resolution_basis import is_guess, supports_claim
 from ..test_paths import is_unambiguous_test_path
 from .signature_effect import (
     EFFECT_COMPATIBLE,
@@ -290,7 +290,7 @@ def analyze_contract_impact(
     base = symbol_index(base_parsed, changed_set)
     head = symbol_index(head_parsed, changed_set)
     callers = caller_index(graph)
-    guessed = {(s, t) for s, t, origin in _call_links(graph) if link_level(origin) == "guess"}
+    guessed = {(s, t) for s, t, origin in _call_links(graph) if is_guess(origin, s)}
 
     changes: list[SymbolContractChange] = []
     for path in sorted(changed_set):
