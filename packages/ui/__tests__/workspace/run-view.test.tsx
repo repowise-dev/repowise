@@ -28,8 +28,8 @@ describe("the prompt of one part", () => {
   it("lists what the map traces, with the ids the tools take", () => {
     expect(impactOf("orders", "none")).toBe("- **audit**, directly");
     // A change to a topic is felt by whoever sends to it as well, though not by what sends to them.
-    expect(impactOf("audit", "none")).toBe("- **orders**, directly");
-    expect(impactOf("web", "none")).toMatch(/^Nothing found that depends on it/);
+    expect(impactOf("audit", "none")).toBe("- **orders** (`shop::src/orders`), directly");
+    expect(impactOf("mailer", "none")).toMatch(/^Nothing found that depends on it/);
   });
 });
 

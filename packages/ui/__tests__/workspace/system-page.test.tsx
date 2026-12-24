@@ -185,8 +185,10 @@ describe("system page", () => {
     const changed = mount();
     const map = screen.getByRole("group", { name: "Map" });
     const box = within(map).getByRole("button", { name: /^cart,/ });
-    fireEvent.pointerDown(box, { button: 0, clientX: 10, clientY: 10 });
-    fireEvent.pointerMove(box, { buttons: 1, clientX: 60, clientY: 10 });
+    // jsdom has no PointerEvent with a place on the page.
+    const pointer = (type: string, clientX: number) => fireEvent(box, new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, clientX, clientY: 10 }));
+    pointer("pointerdown", 10);
+    pointer("pointermove", 60);
     fireEvent.click(box);
     expect(changed).not.toHaveBeenCalled();
     fireEvent.click(box);
