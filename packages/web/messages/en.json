@@ -2399,7 +2399,7 @@
       "tip": "Restart your agent in the workspace root so it loads the workspace server.",
       "contracts": {
         "label": "Contracts",
-        "unit": "links between repos",
+        "unit": "{count, plural, one {link between repos} other {links between repos}}",
         "caption": "HTTP routes and shared schemas one repo serves and another calls.",
         "open": "Open contracts"
       },
@@ -3141,6 +3141,8 @@
     "ledeSeeSystemMap": "See the system map",
     "ledeSentence": "A change here can reach {pct}% of the system through {links} structural links between {services} services. The score weighs that reach against the size of the mutually dependent core and any cycles; it is computed from the system graph on every request, so it does not depend on the check below having run.",
     "notDetermined": "not determined",
+    "ledeCoverage": "What the score covers: {coverage}.",
+    "ledeCoveragePartial": "The score rests on partial evidence: {coverage}. A dependency that was not seen could lower the score.",
     "ledeNotDetermined": "Not determined: {reason}. A score over a graph with nothing linked would read as perfectly decoupled, so none is given.",
     "cyclesTitleUndetermined": "Dependency cycles",
     "cyclesNotDeterminedTitle": "Cycles not determined",
@@ -3243,7 +3245,8 @@
       "dangling": "Dangling calls",
       "danglingSub": "matched no provider in another service",
       "architecture": "Architecture score",
-      "architectureSub": "out of 10, a fixed formula",
+      "architectureSub": "a fixed formula",
+      "architectureCoverage": "out of 10, a fixed formula: {coverage}",
       "notDetermined": "not determined"
     },
     "section": {
@@ -3685,6 +3688,7 @@
     "unit": {
       "http": "{n, plural, one {# route} other {# routes}}",
       "grpc": "{n, plural, one {# gRPC method} other {# gRPC methods}}",
+      "grpc_service": "{n, plural, one {# gRPC service} other {# gRPC services}}",
       "socket": "{n, plural, one {# socket channel} other {# socket channels}}",
       "event": "{n, plural, one {# topic} other {# topics}}",
       "db": "{n, plural, one {# table} other {# tables}}",

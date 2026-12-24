@@ -126,7 +126,7 @@ export default async function ConformancePage() {
       <PageLede
         label={t("ledeLabel")}
         value={fixed(metrics?.score, 1)}
-        unit={t("ledeUnit")}
+        unit={metrics?.score != null ? t("ledeUnit") : undefined}
         {...(metrics?.architecture_type
           ? {
               band: {
@@ -153,6 +153,13 @@ export default async function ConformancePage() {
           </p>
         ) : (
           <p>{t("ledeNoGraph")}</p>
+        )}
+        {metrics?.score != null && metrics.evidence?.coverage && (
+          <p>
+            {t(metrics.evidence.state === "partial" ? "ledeCoveragePartial" : "ledeCoverage", {
+              coverage: metrics.evidence.coverage,
+            })}
+          </p>
         )}
         <RuleSentence state={state} report={report} />
       </PageLede>

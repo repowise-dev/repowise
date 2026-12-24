@@ -25,7 +25,7 @@ import structlog
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 from ....analysis.execution_flows import rank_by_importance
-from ....support_paths import is_example_path
+from ....support_paths import is_example_project_path
 from ...entry_points import orientation_entry_points
 from ..docs import DocSection, doc_sections, rank_by_overlap, terms
 from ..registry import SubkindSpec, register
@@ -140,7 +140,7 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
     app_mains = [
         p
         for p in getattr(signals.repo_structure, "application_mains", None) or []
-        if not is_example_path(p)
+        if not is_example_project_path(p)
     ]
 
     # Service tilt wins on framework deps, API contract files or an application main.

@@ -77,6 +77,7 @@ from repowise.server.mcp_server._query_shape import (
     query_pattern,
     required_literal,
 )
+from repowise.server.mcp_server._search_scope import scope_phrase, search_scope, searched
 from repowise.server.mcp_server._symbol_lookup import symbol_id_variants
 from repowise.server.mcp_server._verify import name_at_line
 
@@ -507,7 +508,9 @@ def _scan_quoted(root: Path, inner: str) -> tuple[list[dict[str, Any]], list[str
 
 
 def _order_and_filter_files(root: Path, files: list[str]) -> tuple[list[str], list[str]]:
-    """Order *files* source-first and drop paths matching repo ``exclude_patterns``."""
+    """Order *files* source-first and drop paths matching repo ``exclude_patterns``
+    or outside the running search's scope."""
+    files = [f for f in files if searched(f)]
     # Ordered so a scan that stops on a budget has read source before docs.
     ordered = sorted(files, key=lambda f: (_scan_rank(f), f))
     patterns = load_repo_config(root).get("exclude_patterns") or []
@@ -774,18 +777,24 @@ def scan_literal(
     return _scan(root, files, pattern, _definition_re(needle, word).search, needle.encode("utf-8"))
 
 
+#: Thai to Lao, Khmer, kana, Han and Hangul, as ranges of a character class.
+_UNSPACED = "\\u0e00-\\u0eff\\u1780-\\u17ff\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af"
+
+
 def _word_bounded(needle: str) -> str:
     """*needle* as a whole word: a bound at an end that is a name character
     or a flag's dash, none before a dot (``.pyi`` ends ``foo.pyi``). After a
     hyphenated needle a hyphen continues the name (``tree-sitter-c`` is not in ``tree-sitter-c-sharp``);
-    before one it may open a flag (``--no-distill-hook``)."""
-    tail_chars = r"\w$\-" if "-" in needle else r"\w$"
+    before one it may open a flag (``--no-distill-hook``). Prose in a script
+    that sets no space around a name does not continue an ASCII one."""
+    letter = rf"[^\W{_UNSPACED}]" if needle.isascii() else r"\w"
     if re.match(r"[\w$]", needle):
-        head = r"(?<![\w$])"
+        head = rf"(?<!{letter})(?<!\$)"
     else:
         # A flag (``-x``) is not the tail of ``foo-x`` or ``--x``.
-        head = r"(?<![\w$\-])" if needle.startswith("-") else ""
-    tail = rf"(?![{tail_chars}])" if re.search(r"[\w$]$", needle) else ""
+        head = rf"(?<!{letter})(?<![$\-])" if needle.startswith("-") else ""
+    after = r"[$\-]" if "-" in needle else r"\$"
+    tail = rf"(?!{letter}|{after})" if re.search(r"[\w$]$", needle) else ""
     return f"{head}{re.escape(needle)}{tail}"
 
 
@@ -1438,7 +1447,34 @@ async def _repo_line_rows(
     served = await _line_rows(root, nodes, sets, literal, response, ctx.alias)
     if served is not None and unindexed:
         served = await _with_unindexed_definitions(served, root, names, unindexed)
+    if served is not None and search_scope():
+        served = await _in_scope_lines(served, root, candidates)
     return None if served is None else (*served, not sets)
+
+
+async def _in_scope_lines(
+    served: tuple[list[dict[str, Any]], list[str]], root: Path, candidates: list[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """*served* cut to the running search's scope, with the scope's files read.
+
+    An edit set spans the repo, so a symbol's uses in the scope are kept
+    wherever it is defined. It leaves out prose and other symbols of the name,
+    so every line of the scope that spells one of *candidates* is added. That
+    read settles none of the edit set's doubts, as a use may have another name.
+    """
+    rows = [r for r in served[0] if searched(r["path"])]
+    reasons = [_SHARED_NAME.sub(r"\1: uses under another name are not searched", r) for r in served[1]]
+    seen = {(r["path"], r["line"]) for r in rows}
+    for name in candidates:
+        found, why = await asyncio.to_thread(_scan_listed, root, name, True)
+        rows += [r for r in found if (r["path"], r["line"]) not in seen]
+        seen.update((r["path"], r["line"]) for r in found)
+        reasons += [r for r in why if r not in reasons]
+    return rows, reasons
+
+
+#: What :func:`_ambiguous_rows` says, which is no longer so once the scope is read.
+_SHARED_NAME = re.compile(r"(\d+ symbols share this name): definitions only.*")
 
 
 async def _symbol_sources(
@@ -1609,7 +1645,7 @@ def _reconcile_symbol_miss(response: dict, *, literal_scan: bool, query: str = "
         return
     if response.get("results"):
         response["note"] = (
-            "No indexed symbol has this exact name: the results are other "
+            f"No indexed symbol{scope_phrase()} has this exact name: the results are other "
             "symbols, and `lines` are where the text occurs."
         )
     else:

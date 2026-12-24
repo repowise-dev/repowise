@@ -68,6 +68,30 @@ def test_build_references_only_are_partial():
     assert evidence.runtime_edges == 0
 
 
+def test_a_service_reached_only_by_a_package_reference_is_partial():
+    """Its calls were never seen, though another pair of services has one."""
+    graph = _graph(["web", "api", "lib"], [_edge("web", "api"), _edge("web", "lib", "package")])
+    evidence = graph_evidence(graph)
+    assert evidence.state == EVIDENCE_PARTIAL
+    assert _codes(evidence) == ["services_without_runtime_edge"]
+    assert evidence.reasons[0].subjects == ["lib"]
+    assert evidence.coverage == "calls, events or shared data link 2 of 3 services"
+
+
+def test_coverage_counts_services_with_a_runtime_edge_and_repos_without_contracts():
+    edges = [_edge("web", "api")]
+    full = graph_evidence(_graph(["web", "api"], edges))
+    assert full.coverage == "calls, events or shared data link all 2 services"
+    part = graph_evidence(_graph(["web", "api", "job"], edges, ["web", "api", "job", "docs"]))
+    assert part.coverage == (
+        "calls, events or shared data link 2 of 3 services; "
+        "nothing to link found in 1 of 4 repositories"
+    )
+    assert part.to_dict()["coverage"] == part.coverage
+    assert part.to_dict()["services_covered"] == 2
+    assert graph_evidence(_graph(["web"], [])).coverage == "too few services to score"
+
+
 def test_an_isolated_service_and_a_repo_without_contracts_are_partial():
     graph = _graph(
         ["web", "api", "batch"], [_edge("web", "api")], walked=["web", "api", "batch", "infra"]
@@ -76,7 +100,20 @@ def test_an_isolated_service_and_a_repo_without_contracts_are_partial():
     assert evidence.state == EVIDENCE_PARTIAL
     assert _codes(evidence) == ["isolated_services", "repos_without_contracts"]
     assert evidence.reasons[0].subjects == ["batch"]
+    assert evidence.reasons[0].message == (
+        "1 of 3 services has no dependency on another service in either direction: batch"
+    )
     assert evidence.reasons[1].subjects == ["infra"]
+
+
+def test_routes_left_out_are_a_reason_that_names_the_repo():
+    graph = _graph(["web", "api"], [_edge("web", "api")])
+    graph.diagnostics.http_routes_unresolved = {"api": 5}
+    evidence = graph_evidence(graph)
+    assert evidence.state == EVIDENCE_PARTIAL
+    assert _codes(evidence) == ["routes_left_out"]
+    assert evidence.reasons[0].subjects == ["api"]
+    assert evidence.reasons[0].message.startswith("5 route(s) were found but left out")
 
 
 def test_a_co_change_edge_connects_nothing():
@@ -96,10 +133,14 @@ def test_every_service_on_a_runtime_edge_is_measured():
 def test_every_rule_reports_a_closed_state():
     """A rule's reason names the state it implies, from the closed vocabulary."""
     worst = _graph(["x"], [], walked=["x", "y"])
+    left_out = _graph(["a", "b"], [_edge("a", "b")])
+    left_out.diagnostics.http_routes_unresolved = {"a": 1}
     graphs = [
         worst,
+        left_out,
         _graph(["a", "b"], []),
         _graph(["a", "b"], [_edge("a", "b", "package")]),
+        _graph(["a", "b", "c"], [_edge("a", "b"), _edge("a", "c", "package")]),
         _graph(["a", "b", "c"], [_edge("a", "b")], walked=["a", "b", "c", "d"]),
     ]
     seen = {r.code: r.state for g in graphs for r in graph_evidence(g).reasons}

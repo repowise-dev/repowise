@@ -42,7 +42,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING
@@ -394,26 +394,35 @@ def _without(name: str, local: Local) -> Local:
 
 _LONGEST_SPREAD = 10_000
 _CONDITION_MARK_RE = re.compile(
-    r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|\|\||&&|\?\?|\?\.|[?:`()\[\]{}]"""
+    r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|\|\||&&|\?\?|\?\.|[?:()\[\]{}]"""
 )
+
+
+def _outer_marks(text: str) -> Iterator[tuple[str, int]]:
+    """Each operator and opening bracket of *text* outside its brackets, with its offset."""
+    depth = 0
+    for m in _CONDITION_MARK_RE.finditer(text):
+        mark = m.group()
+        if mark in ")]}":
+            depth -= 1
+            continue
+        if depth == 0:
+            yield mark, m.start()
+        if mark in "([{":
+            depth += 1
 
 
 def _conditional_object(spread: str) -> tuple[str, int] | None:
     """The operator and brace of ``cond && {`` or ``cond ? {``, for a condition with no choice of its own."""
     if len(spread) > _LONGEST_SPREAD:
         return None
-    depth, operator = 0, ""
-    for m in _CONDITION_MARK_RE.finditer(spread):
-        mark = m.group()
-        if mark == "`" or (depth == 0 and (mark in ("||", "??", ":") or (mark == "?" and operator == "?"))):
+    operator = ""
+    for mark, at in _outer_marks(spread):
+        if mark == "{":
+            return (operator, at) if operator and "`" not in spread[:at] else None
+        if mark in ("||", "??", ":") or (mark == "?" and operator == "?"):
             return None
-        if depth == 0 and mark == "{":
-            return (operator, m.start()) if operator else None
-        if mark in "([{":
-            depth += 1
-        elif mark in ")]}":
-            depth -= 1
-        elif depth == 0 and mark in ("&&", "?"):
+        if mark in ("&&", "?"):
             operator = mark
     return None
 
@@ -867,19 +876,22 @@ def _exported_constant(expr: str, strings: FileStrings) -> str | None:
 
     A fallback on a public host is what runs where nobody sets the variable, so
     the variable stays the base and only the fallback's path is put after it.
+    A lone ``/`` says no more than that the calls go to the page's own host, so
+    it is not kept.
     """
     text = strings.text(expr)
     if text is not None:
-        return text if "${" not in text else None
+        return text if "${" not in text and text != "/" else None
     fallback = _ENV_FALLBACK_RE.match(expr.strip())
     text = strings.text(fallback.group("value")) if fallback else None
-    if text is None or "${" in text:
+    if text is None or "${" in text or text == "/":
         return None
     setting = setting_text(fallback_operands(expr)[0])
     host = absolute_host(text)
     if setting is None or host is None or host in LOCALHOST_HOSTS:
         return text
-    return setting + extract_path_from_url(text).rstrip("/")
+    path = extract_path_from_url(text)
+    return setting + path if text.endswith(path) else setting
 
 
 def thin_wrapper_mounts(ctx: ScanContext) -> dict[str, str]:
@@ -910,33 +922,45 @@ def _assigned_at(code: str) -> defaultdict[str, list[int]]:
     return out
 
 
-def _constant_mounts(ctx: ScanContext, module: str, code: str) -> dict[str, str]:
-    """Exported URL constants, settings (``${process.env.API}``) and re-exports as mount entries."""
-    strings = FileStrings(ctx.content, JS_SYNTAX)
+def _exported_declarations(content: str, code: str) -> Iterator[tuple[str, str]]:
+    """``(name, value)`` of each ``export const``, and of a ``let`` or ``var`` never set again."""
     assigned: defaultdict[str, list[int]] | None = None  # read for the first `let` or `var`
-    out: dict[str, str] = {}
-    for m in _EXPORT_CONST_RE.finditer(ctx.content):
-        expr = ctx.content[m.end() : _expression_end(code, m.end())]
+    for m in _EXPORT_CONST_RE.finditer(content):
+        name = m.group("name")
         if not re.search(r"\bconst\b", m.group(0)):
             assigned = _assigned_at(code) if assigned is None else assigned
-            if any(at != m.start("name") for at in assigned[m.group("name")]):
+            if any(at != m.start("name") for at in assigned[name]):
                 continue
-        text = _exported_constant(expr, strings) or setting_text(expr)
-        if text is not None and is_rooted_url(text):
-            out[f"{_CONSTANT_KEY}{module}:{m.group('name')}"] = text
-    if _EXPORT_CLAUSE_RE.search(ctx.content) is None:
-        return out
-    masked = mask_source(ctx.content, ctx.suffix)
-    for exported, (local, spec) in _exported_locals(masked, commonjs=False).items():
-        if spec is not None:
-            if (target := _imported_module(ctx, spec)) is not None:
-                out[f"{_REEXPORT_KEY}{module}:{exported}"] = f"{target}:{local}"
-            continue
-        expr = strings.constants.get(local)
-        text = expr and (_exported_constant(expr, strings) or setting_text(expr))
-        if text and is_rooted_url(text):
-            out[f"{_CONSTANT_KEY}{module}:{exported}"] = text
+        yield name, content[m.end() : _expression_end(code, m.end())]
+
+
+def _base_text(expr: str | None, strings: FileStrings) -> str | None:
+    """The URL constant or setting (``${process.env.API}``) *expr* holds, else ``None``."""
+    text = expr and (_exported_constant(expr, strings) or setting_text(expr))
+    return text if text and is_rooted_url(text) else None
+
+
+def _constant_mounts(ctx: ScanContext, module: str, code: str) -> dict[str, str]:
+    """Exported URL constants, settings and re-exports as mount entries."""
+    strings = FileStrings(ctx.content, JS_SYNTAX)
+    exported = dict(_exported_declarations(ctx.content, code))
+    out: dict[str, str] = {}
+    for name, (local, spec) in _clause_exports(ctx).items():
+        if spec is None:
+            exported[name] = strings.constants.get(local) or ""
+        elif (target := _imported_module(ctx, spec)) is not None:
+            out[f"{_REEXPORT_KEY}{module}:{name}"] = f"{target}:{local}"
+    for name, expr in exported.items():
+        if (text := _base_text(expr, strings)) is not None:
+            out[f"{_CONSTANT_KEY}{module}:{name}"] = text
     return out
+
+
+def _clause_exports(ctx: ScanContext) -> dict[str, tuple[str, str | None]]:
+    """What ``export { a as b } from './c'`` names: ``{b: (a, './c')}``."""
+    if _EXPORT_CLAUSE_RE.search(ctx.content) is None:
+        return {}
+    return _exported_locals(mask_source(ctx.content, ctx.suffix), commonjs=False)
 
 
 def _wrapper_mounts(ctx: ScanContext, module: str, code: str) -> dict[str, str]:
