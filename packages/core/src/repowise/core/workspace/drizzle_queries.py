@@ -240,6 +240,133 @@ def _collection_declarator(file: _File, node: Any) -> bool:
     return annotation is not None and bool(_COLLECTION_TYPE_RE.search(file.text(annotation)))
 
 
+_DRIZZLE_HANDLE_RE = re.compile(
+    r"\b(?:Drizzle\w*|(?:NodePg|PostgresJs|Neon|VercelPg|Pg|MySql2?|PlanetScale|SQLite|"
+    r"LibSQL|Turso|SingleStore)\w*Database)\b"
+)
+
+
+def _drizzle_import_names(file: _File) -> set[str]:
+    """Local names *file* imports from a Drizzle module."""
+    if file.root is None:
+        return set()
+    names: set[str] = set()
+    for stmt in file.root.named_children:
+        if stmt.type != "import_statement":
+            continue
+        spec = _import_source(stmt, file)
+        clause = _import_clause(stmt)
+        if clause is None or spec is None or "drizzle-orm" not in spec:
+            continue
+        names |= _import_local_names(file, clause)
+    return names
+
+
+def _import_local_names(file: _File, clause: Any) -> set[str]:
+    names: set[str] = set()
+    for child in clause.named_children:
+        if child.type == "identifier":
+            names.add(file.text(child))
+        elif child.type == "namespace_import":
+            names.update(file.text(n) for n in child.named_children if n.type == "identifier")
+        elif child.type == "named_imports":
+            names.update(_named_import_locals(file, child))
+    return names
+
+
+def _named_import_locals(file: _File, named: Any) -> set[str]:
+    names: set[str] = set()
+    for item in named.named_children:
+        if item.type != "import_specifier":
+            continue
+        bound = item.child_by_field_name("alias") or item.child_by_field_name("name")
+        if bound is not None:
+            names.add(file.text(bound))
+    return names
+
+
+def _is_drizzle_type(file: _File, annotation: Any, imports: set[str]) -> bool:
+    """Whether *annotation* names a Drizzle database type."""
+    if annotation is None:
+        return False
+    text = file.text(annotation)
+    if _DRIZZLE_HANDLE_RE.search(text):
+        return True
+    tokens = set(re.findall(r"[A-Za-z_$][\w$]*", text))
+    return bool(tokens & imports)
+
+
+def _is_drizzle_call(file: _File, value: Any, imports: set[str]) -> bool:
+    """Whether *value* is a ``drizzle(...)`` call or imported Drizzle factory."""
+    value = _unwrap(value)
+    if value is None or value.type != "call_expression":
+        return False
+    fn = _identifier_text(file, value.child_by_field_name("function"))
+    return fn is not None and (fn in imports or fn == "drizzle")
+
+
+def _enclosing_class(node: Any) -> Any:
+    scope = node.parent
+    while scope is not None:
+        if scope.type in {"class_declaration", "class", "abstract_class_declaration"}:
+            return scope
+        scope = scope.parent
+    return None
+
+
+def _constructor_param(file: _File, method: Any, name: str) -> Any:
+    params = method.child_by_field_name("parameters")
+    if params is None:
+        return None
+    for param in params.named_children:
+        if _is_named(file, param.child_by_field_name("pattern"), name):
+            return param
+    return None
+
+
+def _child_text(file: _File, node: Any, field: str) -> str | None:
+    child = node.child_by_field_name(field)
+    return file.text(child) if child is not None else None
+
+
+def _class_member(file: _File, node: Any, name: str) -> Any:
+    cls = _enclosing_class(node)
+    if cls is None:
+        return None
+    body = cls.child_by_field_name("body")
+    if body is None:
+        return None
+    for member in body.named_children:
+        if member.type in {"public_field_definition", "field_definition"}:
+            if _child_text(file, member, "name") == name:
+                return member
+        elif (
+            member.type == "method_definition"
+            and _child_text(file, member, "name") == "constructor"
+        ):
+            param = _constructor_param(file, member, name)
+            if param is not None:
+                return param
+    return None
+
+
+def _is_drizzle_member_handle(file: _File, node: Any, receiver: Any) -> bool:
+    """Whether ``this.<name>`` names a typed or imported Drizzle handle."""
+    if receiver is None or receiver.type != "member_expression":
+        return False
+    obj = _unwrap(receiver.child_by_field_name("object"))
+    prop = receiver.child_by_field_name("property")
+    if obj is None or obj.type != "this" or prop is None:
+        return False
+    member = _class_member(file, node, file.text(prop))
+    if member is None:
+        return False
+    imports = _drizzle_import_names(file)
+    if _is_drizzle_type(file, member.child_by_field_name("type"), imports):
+        return True
+    return _is_drizzle_call(file, member.child_by_field_name("value"), imports)
+
+
 def _without_suffix(spec: str) -> str:
     """*spec* without a script extension."""
     for suffix in SUFFIXES:
@@ -636,9 +763,10 @@ class _Reader:
 
     def _is_collection_receiver(self, path: str, node: Any, receiver: Any) -> bool:
         file = self.file(path)
-        name = _identifier_text(file, _unwrap(receiver))
+        receiver = _unwrap(receiver)
+        name = _identifier_text(file, receiver)
         if name is None:
-            return False
+            return not _is_drizzle_member_handle(file, node, receiver)
         if name in {"Array", "Object"}:
             return True
         decls, shadowed = _enclosing_declarators(file, node, name)

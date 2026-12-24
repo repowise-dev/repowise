@@ -197,3 +197,38 @@ def test_star_reexport_does_not_forward_default_export() -> None:
         ),
     }
     assert read_sites(texts) == []
+
+
+def test_member_expression_collection_receivers_give_nothing() -> None:
+    query = """import { ordersTable } from './schema';
+
+class SeenStore {
+  private seen = new Set<string>();
+  clear() { return this.seen.delete(ordersTable); }
+}
+export function cacheDelete(state) { return state.cache.delete(ordersTable); }
+export function untypedHandle(obj) { return obj.db.delete(ordersTable); }
+"""
+    texts = {"src/schema.ts": SCHEMA, "src/orders.ts": query}
+    assert read_sites(texts) == []
+
+
+def test_member_expression_drizzle_handles_are_linked() -> None:
+    query = """import { drizzle, NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { ordersTable } from './schema';
+
+class Store {
+  private seen = new Set<string>();
+  private db: NodePgDatabase;
+  constructor(private tx: NodePgDatabase) {}
+  clearSeen() { return this.seen.delete(ordersTable); }
+  remove() { return this.db.delete(ordersTable); }
+  removeTx() { return this.tx.delete(ordersTable); }
+}
+export function cacheDelete(state) { return state.cache.delete(ordersTable); }
+"""
+    texts = {"src/schema.ts": SCHEMA, "src/orders.ts": query}
+    assert _sites(texts) == [
+        ("delete", "orders", "src/orders.ts", 9, "model"),
+        ("delete", "orders", "src/orders.ts", 10, "model"),
+    ]
