@@ -23,12 +23,13 @@ import json
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from .contracts import ContractStore
-from .system_graph import SystemGraph
+if TYPE_CHECKING:
+    from .contracts import ContractStore
+    from .system_graph import SystemGraph
 
 logger = structlog.get_logger(__name__)
 
@@ -64,13 +65,13 @@ Plain words a team lead reads at a glance. No em dashes, no hype, no superlative
 The links were found by reading code and some are missed: never say a repository is unused or that nothing else is connected.
 Return one JSON object and nothing else, with these fields:"""
 
-_OVERVIEW_FIELD = """"overview": at most 80 words. What the repositories are together, what each is for, and how they depend on each other. It must stay true until the repositories or their links change: no recent work, no version numbers, no counts."""
+_OVERVIEW_FIELD = """"overview": at most 80 words. What the repositories are together, what each is for, and how they depend on each other; matching table names alone are no dependency. It must stay true until the repositories or their links change: no recent work, no version numbers, no counts."""
 
 _CHANGED_FIELD = f""""changed": a list of at most {MAX_ITEMS} pieces of work that needed changes in two or more repositories, the most useful to know first. Each is
   {{"title": the outcome for a user or the team, at most 12 words,
    "detail": one sentence saying what each repository did, at most 25 words,
    "changes": the ids of its changes exactly as the material gives them, such as "api/pr-1"}}
-  Put changes together only when their titles or summaries show they are one piece of work, never because they are near in time. Leave out work done in one repository. Return an empty list when nothing spans repositories."""
+  Put changes together only when their titles or summaries show they are one piece of work, never because they are near in time. Leave out work done in one repository. List only what is worth telling the team, never to fill the list: a few strong items are better than many, and an empty list is right when nothing spans repositories."""
 
 
 # -- what a caller passes in --------------------------------------------------------
@@ -217,9 +218,17 @@ def build_briefing(
     """The briefing over *repos*; *window* and *unread* (repositories whose
     index could not be read) are passed on to the reader as given."""
     listed = _listed(repos)
-    text = _material(repos, links, listed)
-    changes = [f"{r.alias}/{c.id}@{c.head_sha}" for r in repos for c in r.changes]
-    pairs = sorted({(ln.source, ln.target, ln.kind) for ln in links})
+    refs = {
+        f"{alias}/{c.id}": {"repo": alias, "id": c.id, "ref": c.ref, "title": c.title}
+        for alias, rows in listed.items()
+        for c in rows
+    }
+    pairs = [repr(p) for p in sorted({(ln.source, ln.target, ln.kind) for ln in links})]
+    # Every change, since the material is capped, and the ones it lists, since
+    # the kept text may cite only those.
+    changes = sorted(
+        f"{r.alias}/{c.id}@{c.head_sha} {c.headline or ''}" for r in repos for c in r.changes
+    )
     return WorkspaceBriefing(
         facts={
             "window": dict(window),
@@ -236,18 +245,14 @@ def build_briefing(
             "links": [asdict(ln) for ln in links],
             "unread": list(unread),
         },
-        material=text,
-        # The material is capped, so the full list of changes tells two windows apart.
-        key=_digest("changed", text, *sorted(changes)),
-        # Not the purposes' words or the counts: those move without the workspace changing.
+        material=_material(repos, links, listed),
+        # Neither key holds the purposes' words or the links' counts: an update
+        # moves those without the work or the workspace changing.
+        key=_digest("changed", *pairs, *changes, *sorted(refs)),
         overview_key=_digest(
-            "overview", *(f"{r.alias}:{bool(r.purpose)}" for r in repos), *map(repr, pairs)
+            "overview", *sorted(f"{r.alias}:{bool(r.purpose)}" for r in repos), *pairs
         ),
-        refs={
-            f"{alias}/{c.id}": {"repo": alias, "id": c.id, "ref": c.ref, "title": c.title}
-            for alias, rows in listed.items()
-            for c in rows
-        },
+        refs=refs,
         linked=bool(links),
         can_span=sum(bool(r.changes) for r in repos) > 1,
     )
@@ -314,7 +319,9 @@ def system_prompt(overview: bool, changed: bool) -> str:
     return "\n".join((_INTRO, *fields))
 
 
-def read_reply(content: str | None, built: WorkspaceBriefing, kept: WorkspaceText) -> WorkspaceText | None:
+def read_reply(
+    content: str | None, built: WorkspaceBriefing, kept: WorkspaceText
+) -> WorkspaceText | None:
     """*kept* with the parts it was missing, or ``None`` when the reply lacks one.
 
     Work is held to its evidence: an id the material did not list is dropped, and

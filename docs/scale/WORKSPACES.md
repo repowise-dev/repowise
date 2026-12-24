@@ -543,6 +543,7 @@ my-workspace/
     run_view.json                  # What the deploy files start and what it talks to
     breaking_changes.json          # Breaking provider changes vs the last index
     conformance.json               # Architecture rule violations + dependency cycles
+    briefings.json                 # Text a model wrote about the workspace
     workspace.db                   # Workspace store: symbol and path index, components,
                                    # recent changes, per-repo health and freshness
   .claude/
