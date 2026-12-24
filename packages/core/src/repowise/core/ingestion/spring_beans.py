@@ -13,9 +13,9 @@ Ceilings, by what the code looks like:
   ``@Inject``. ``@Resource``, setters, the parameters of ``@Bean`` and ``@Autowired`` methods, the
   constructor Lombok makes and inherited fields are not read.
 - A point that Spring does not fill may still get a bean: one of a class that is no bean of the
-  application or is abstract, of a constructor Spring does not use or of a static field, and one
-  whose bean the application leaves out (a profile, ``autowireCandidate = false``). Another
-  annotation at the point is not read, though it may be a qualifier of the repository's own.
+  application or is abstract or of a constructor Spring does not use, and one whose bean the
+  application leaves out (a profile, ``autowireCandidate = false``). Another annotation at the
+  point is not read, though it may be a qualifier of the repository's own.
 - The type arguments of a type that the repository declares are not compared, and those of another
   type are compared as written. An array of a type that the repository declares, and a field whose
   array is written after its name, are read as the element type.
@@ -41,6 +41,7 @@ Ceilings, by what the code looks like:
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Callable, Container, Mapping
 from typing import Any, NamedTuple
 
@@ -131,7 +132,8 @@ def read(text: str) -> tuple[tuple[Declaration, ...], tuple[Point, ...]]:
         found: list[tuple[str, dict[str, Any]]] = []
         if node.type == "class_declaration":
             fields = _class_fields(node, text)
-            found = [(f.type_text, f.annotations) for f in fields if f.annotations.keys() & _INJECT]
+            injected = [f for f in fields if f.annotations.keys() & _INJECT and not f.is_static]
+            found = [(f.type_text, f.annotations) for f in injected]
         elif node.type == "constructor_declaration":
             params = getattr(node.child_by_field_name("parameters"), "named_children", ())
             found = [(_type(p, text), _notes(p, text)) for p in params]
@@ -157,18 +159,18 @@ def bindings(
     of its test files, *read_file* reads a file as :func:`read` does, such as from a cache.
     """
     found = {path: read_file(path, text) for path, text in texts.items() if _GATE_RE.search(text)}
-    carriers: dict[str | None, list[tuple[str, Declaration]]] = {}
+    # By label and by whether the point is in a test file: a bean of a test file is in no context
+    # of main code.
+    carriers: dict[tuple[str | None, bool], list[tuple[str, Declaration]]] = defaultdict(list)
     for path, (declarations, _) in found.items():
         for declaration in declarations:
             for label in declaration.labels:
-                carriers.setdefault(label, []).append((path, declaration))
+                for from_test in {True, path in tests}:
+                    carriers[label, from_test].append((path, declaration))
     bound = []
     for path, (_, points) in found.items():
         for point in points:
-            # A bean of a test file is in no context of main code.
-            candidates = [
-                c for c in carriers.get(point.qualifier, ()) if path in tests or c[0] not in tests
-            ]
+            candidates = carriers.get((point.qualifier, path in tests), ())
             if len(candidates) == 1 and same_type(path, point, *candidates[0]):
                 bound.append((path, point, *candidates[0]))
     return bound

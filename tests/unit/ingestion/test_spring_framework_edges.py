@@ -402,6 +402,8 @@ class TestSpringBeanMethodEdges:
             pytest.param({"Config.java": None, "Use.java": None, "a/Config.java": "package a;\n" + _ALONE % (_CONFIG % "").removeprefix(_HEAD), "b/Use.java": "package b;\n" + _ALONE % _USE.removeprefix(_HEAD)}, id="two types that no file declares and no import gives"),
             pytest.param({"Use.java": _USE.replace("{}\n}", "{}\n  static class Client {}\n}")}, id="a type the point's class declares"),
             pytest.param({"Use.java": _FIELD.replace("@Autowired ", "")}, id="a field with no @Autowired"),
+            pytest.param({"Use.java": _FIELD.replace("Client client", "static Client client")}, id="a static field"),
+            pytest.param({"Config.java": (_CONFIG % "").replace("\n  Client ledgerClient() { return null; }", ' Client ledgerClient() { return null; } Client ledgerClient(String a) { return null; }')}, id="a bean method on one line with another method of its name"),
             pytest.param({"Config.java": _CONFIG % '  @Bean @Primary @Qualifier("a") @Named("ledger") Client first() { return null; }\n', "Use.java": _USE.replace("@Qualifier", "@Named")}, id="a bean with @Qualifier and @Named carries each"),
         ],
     )  # fmt: skip
