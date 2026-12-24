@@ -616,9 +616,10 @@ def _assumed_for(
     # `{ init: { method: 'POST' } }` may still reach the request
     nested = any(not m and METHOD_ENTRY_RE.search(arg) for arg, m in zip(passed, read, strict=True))
     settled = None not in read and not nested
-    if settled and (holes := [m for m in read if m and verb]):
+    named = assumed.group("how") == "||"
+    if (settled or named) and (holes := [m for m in read if m and verb]):
         return _own_method(holes, assumed.group("how"), verb)
-    return verb or None if settled or assumed.group("how") == "||" else None
+    return verb or None if settled or named else None
 
 
 def _hole_name(hole: re.Match[str]) -> str:
@@ -911,6 +912,8 @@ def _assumed_method(file: _File, fn: _Function) -> str:
     used = [p for p in fn.params if re.search(rf"(?:(?<![\w$.])|(?<=\.{{3}})){re.escape(p)}(?![\w$])", body)]
     unread = "?" + ",".join(used)
     options = [p for p in used if _OPTIONS_NAME_RE.match(p)]
+    # `params` beside a real `options` is the query.
+    options = [p for p in options if p not in ("params", "o")] or options
     defaults: set[str] = set()
     for m, value in _methods_set(file, fn):
         read = _named_method(value, body, m.group("into") or "")

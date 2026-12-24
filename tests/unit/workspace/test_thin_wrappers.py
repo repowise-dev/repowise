@@ -481,6 +481,10 @@ def test_the_method_a_caller_writes_wins(tmp_path: Path, body: str, left_out: st
 _HANDS_ON = "const %s = (url, options) => fetch(`/v1${url}`, withAuth(options));\n"
 _WRITES = "const %s = (url, options) => request(url, { method: 'POST', ...options });\n" + _HANDS_ON % "request"
 _TWO = "const %s = (url, params, options) => fetch(`/v1${url}`, withAuth(options, params));\n"
+_NAMED = (
+    "const %s = (url, options) => apiPost(url, defaults, options);\n"
+    "const apiPost = (url, config, options) => fetch(`/v1${url}`, withAuth(config, options));\n"
+)
 _LAYERED = "const %%s = (url, params, options) => %s(url, params, options);\n" + _TWO
 _BUILDS = "const %s = (url, data) => fetch(`/v1${url}`, build('DELETE', data));\n"
 
@@ -506,6 +510,10 @@ _BUILDS = "const %s = (url, data) => fetch(`/v1${url}`, build('DELETE', data));\
         ("const %s = (o) => request('/orders', o, { method: 'PUT' });\n" + _TWO % "request", "send", "", ["PUT"]),
         ("const %s = (o, b) => request('/orders', o, json(b));\n" + _TWO % "request", "send", "", []),
         ("const %s = (o) => request('/orders', { method: 'PUT', ...o });\n" + _HANDS_ON % "request", "send", "", ["PUT"]),
+        (_TWO, "request", ", filters", ["GET"]),
+        ("const %s = (options) => request('/orders', filters, options);\n" + _TWO % "request", "send", "", ["GET"]),
+        (_NAMED, "send", ", { method: 'PUT' }", ["PUT"]),
+        (_NAMED, "send", "", ["POST"]),
         (_WRITES, "send", "", ["POST"]),
         (_WRITES, "send", ", { headers }", ["POST"]),
         (_WRITES, "send", ", { method: 'PUT' }", ["PUT"]),
