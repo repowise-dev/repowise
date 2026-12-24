@@ -179,7 +179,7 @@ def _told(links: list[wb.RepoLink]) -> list[str]:
 
 
 NAMED = "names the same database tables (possibly in separate databases)"
-USED = "uses database tables it declares"
+USED = "uses database tables of names it declares (likely, not certainly, the same database)"
 
 
 @pytest.mark.parametrize(

@@ -57,7 +57,8 @@ _LINK_WORDS = {
     "socket": "connects to its sockets",
     "event": "exchanges messages with it",
     "package": "uses its packages",
-    "db": "uses database tables it declares",
+    # A query is joined to every repository that declares the name, so one may be wrong.
+    "db": "uses database tables of names it declares (likely, not certainly, the same database)",
 }
 #: For a link by table name alone, which is not said to share or exchange data.
 _SAME_NAME_WORDS = "names the same database tables (possibly in separate databases)"
