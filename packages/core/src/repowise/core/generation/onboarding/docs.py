@@ -101,12 +101,11 @@ def is_dev_doc(path: str) -> bool:
 def _translations(paths: Iterable[str]) -> set[str]:
     """The *paths* that repeat an English document in another language.
 
-    ``guide.de.md`` beside ``guide.md``, and ``docs/zh/guide.md`` where ``docs/en``
-    exists. Repeating one install section in four languages would fill a page's
+    ``guide.de.md`` beside ``guide.md``, and ``docs/zh/guide.md`` beside
+    ``docs/en/guide.md`` or ``docs/guide.md``. Repeating one install section in four languages would fill a page's
     material with one section's worth of facts.
     """
     every = set(paths)
-    folders = {"/".join(p.split("/")[:i]) for p in every for i in range(1, p.count("/") + 1)}
     out = set()
     for path in every:
         folder, _, name = path.rpartition("/")
@@ -118,12 +117,11 @@ def _translations(paths: Iterable[str]) -> set[str]:
         ):
             out.add(path)
             continue
-        parts = folder.split("/")
-        for i, part in enumerate(parts):
-            above = "/".join(parts[:i]) + "/" if i else ""
-            if (
-                _LOCALE.fullmatch(part)
-                and any(f"{above}{en}" in folders for en in ("en", "en-US", "en_US"))
+        parts = path.split("/")
+        for i, part in enumerate(parts[:-1]):
+            if _LOCALE.fullmatch(part) and any(
+                "/".join([*parts[:i], *english, *parts[i + 1 :]]) in every
+                for english in ((), ("en",), ("en-US",), ("en_US",))
             ):
                 out.add(path)
     return out

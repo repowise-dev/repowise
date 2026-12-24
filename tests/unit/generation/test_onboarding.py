@@ -1579,6 +1579,10 @@ def test_getting_started_always_reads_the_top_of_the_readme(tmp_path: Path) -> N
     assert "Contributor documentation (" not in prompt
     assert "None written" not in prompt
     assert "about 250 to 500 words" in prompt
+    # That is enough for a page on its own; a README that shows nothing to type is not.
+    alone = {name: _getting_started({"README.md": text}, tmp_path / "empty")[0]
+             for name, text in (("shown", plain), ("bare", b"# Lens\n\nA viewer.\n"))}
+    assert alone["shown"] is not None and alone["bare"] is None
 
 
 def test_getting_started_quotes_a_readme_section_once() -> None:

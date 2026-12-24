@@ -57,13 +57,13 @@ def test_a_task_is_cited_at_its_own_declaration(tmp_path: Path) -> None:
     files = {
         "tox.ini": "# configure [testenv]\n[testenv]\n",
         "pyproject.toml": 'deps = ["pytest", "lint"]\n[tool.poe.tasks]\ntest = "pytest"\n'
-        '[tool.poe.tasks.lint]\ncmd = "ruff"\n[tool.x]\ntest = 1\n',
+        '"test; echo" = "x"\n[tool.poe.tasks."lint"]\ncmd = "ruff"\n[tool.x]\ntest = 1\n',
     }
     found = stated_commands(_write(tmp_path, files))
     assert [(c.command, c.cite) for c in found] == [
         ("tox", "tox.ini:2"),
         ("poe test", "pyproject.toml:3"),
-        ("poe lint", "pyproject.toml:4"),
+        ("poe lint", "pyproject.toml:5"),
     ]
 
 
@@ -131,6 +131,7 @@ def test_ci_that_does_not_check_a_change_from_the_root_gives_nothing(
     [
         "      - run: mkdir build && cd build\n      - run: >\n          pytest tests\n          -x\n",
         "      - run: |\n          mkdir build && cd build\n          make check\n",
+        "      - run: make test\n        if: github.event_name == 'push'\n",
         "      - run: |\n          cat > Makefile <<EOF\n          make test\n          EOF\n",
     ],
 )
@@ -165,6 +166,9 @@ def test_a_gitlab_job_that_does_not_check_a_change_is_left_out(tmp_path: Path) -
     text = (
         "deploy: {only: [main], script: [make build]}\n"
         "ship: {environment: prod, script: [make check]}\n"
+        "web: {before_script: [cd web], script: [npm test]}\n"
+        "main: {except: [merge_requests], script: [make lint]}\n"
+        "push: {rules: [{if: $X == 'merge_request_event', when: never}], script: [make docs-build]}\n"
         "test:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'\n"
         "  script: [make test]\n"
     )
@@ -208,6 +212,8 @@ def test_a_translation_beside_its_english_page_is_not_read_twice() -> None:
         # A two-letter folder is a language only beside an English one.
         "docs/guide/go/install.md",
         "docs/guide/notes.fr.md",
+        # Written in one language only.
+        "docs/fr/installation.md",
         # Two letters that name no language.
         "docs/ci/start.md",
         "docs/guide/install.ts.md",

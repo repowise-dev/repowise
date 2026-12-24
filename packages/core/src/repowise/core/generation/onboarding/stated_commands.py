@@ -53,6 +53,8 @@ _TASK_ORDER = (
     "docs",
 )
 _TASK_RANK = {word: rank for rank, word in enumerate(_TASK_ORDER)}
+#: A name that is one word to a shell; a quoted TOML key may hold anything.
+_TASK_NAME = re.compile(r"[\w.:/-]+")
 _WORD_BREAK = re.compile(r"[-_:./]")
 
 #: A just recipe's head: its name, its parameters, a colon that is no assignment.
@@ -76,6 +78,11 @@ _CI_ONLY = re.compile(r"[$|`]|<<|>>|\\$")
 #: An install of the project's own dependencies, not of a tool the runner lacks.
 _INSTALLS = re.compile(r"\b(?:install|clean-install)\b(.*)")
 _OWN_INSTALL = re.compile(r"(?:\s+(?:-r|-e|--group|--extra|--with|-c)[ =]\S+|\s+-\S+|\s+\.\S*)*\s*")
+#: The condition of a step or job that a pull request does not meet.
+_NOT_ON_CHANGE = re.compile(
+    r"event_name\s*==\s*['\"](?!pull_request)|event_name\s*!=\s*['\"]pull_request|github\.ref\b"
+    r"|refs/(?:heads|tags)"
+)
 _LEAVES_ROOT = re.compile(r"(?:^|[;&|(])\s*(?:cd|pushd|Set-Location)\b")
 #: Makefile text kept in a variable, which only looks like rules.
 _MAKE_DEFINE = re.compile(r"^define\b.*?^endef\b", re.MULTILINE | re.DOTALL)
@@ -135,7 +142,7 @@ def _tasks(runner: str, path: str, names: Iterable[tuple[str, int]]) -> list[Sta
     by_word: dict[str, list[tuple[int, int, str]]] = {}
     for name, line in dict(names).items():
         word = _WORD_BREAK.split(name, maxsplit=1)[0].lower()
-        if word in _TASK_RANK:
+        if word in _TASK_RANK and _TASK_NAME.fullmatch(name):
             by_word.setdefault(word, []).append((len(name), line, name))
     return [
         StatedCommand(f"{runner} {name}", path, line)
@@ -256,17 +263,32 @@ def _names(node: yaml.Node | None) -> set[str]:
 
 
 def _gitlab(config: dict[str, yaml.Node], text: str) -> Iterator[_Shell]:
+    default = _keys(config.get("default"))
     for job in map(_keys, config.values()):
         limits = [job[key] for key in ("rules", "only") if key in job]
         if "environment" in job or "when" in job:
             continue  # it deploys, or waits for someone
-        if limits and not any(
-            "merge_request" in text[n.start_mark.index : n.end_mark.index] for n in limits
-        ):
+        said = " ".join(text[n.start_mark.index : n.end_mark.index] for n in limits)
+        if limits and ("merge_request" not in said or "never" in said or "!=" in said):
             continue
-        script = job.get("script")
-        items = script.value if isinstance(script, yaml.SequenceNode) else [script]
-        yield [line for item in items for line in _lines(item)]
+        if any("merge_request" in name for name in _names(job.get("except"))):
+            continue
+        if "script" not in job:
+            continue
+        # One shell runs both, so a `cd` in the first holds for the second.
+        setup = (
+            job.get("before_script") or default.get("before_script") or config.get("before_script")
+        )
+        yield [
+            line
+            for part in (setup, job["script"])
+            for item in _items(part)
+            for line in _lines(item)
+        ]
+
+
+def _items(node: yaml.Node | None) -> list[yaml.Node | None]:
+    return node.value if isinstance(node, yaml.SequenceNode) else [node]
 
 
 def _github(config: dict[str, yaml.Node]) -> Iterator[_Shell]:
@@ -274,11 +296,16 @@ def _github(config: dict[str, yaml.Node]) -> Iterator[_Shell]:
         return
     for job in map(_keys, _keys(config["jobs"]).values()):
         steps = job.get("steps")
-        if _elsewhere(job) or not isinstance(steps, yaml.SequenceNode):
+        if _elsewhere(job) or _skips_change(job) or not isinstance(steps, yaml.SequenceNode):
             continue
         for step in map(_keys, steps.value):
-            if "working-directory" not in step:
+            if "working-directory" not in step and not _skips_change(step):
                 yield _lines(step.get("run"))
+
+
+def _skips_change(scope: dict[str, yaml.Node]) -> bool:
+    condition = scope.get("if")
+    return isinstance(condition, yaml.ScalarNode) and bool(_NOT_ON_CHANGE.search(condition.value))
 
 
 def _elsewhere(scope: dict[str, yaml.Node]) -> bool:
@@ -322,8 +349,9 @@ def _header_line(text: str, header: str) -> int:
 
 def _key_line(text: str, table: str, key: str) -> int:
     """The line of *text* that declares *key* of the TOML *table*, 0 when it is not found."""
-    if own := _header_line(text, f"[{table}.{key}]"):
-        return own
+    for quote in ("", '"', "'"):
+        if own := _header_line(text, f"[{table}.{quote}{key}{quote}]"):
+            return own
     if start := _header_line(text, f"[{table}]"):
         declares = re.compile(rf"""\s*["']?{re.escape(key)}["']?\s*=""")
         for number, line in enumerate(text.splitlines()[start:], start + 1):

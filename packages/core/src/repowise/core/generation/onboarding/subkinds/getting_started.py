@@ -235,7 +235,9 @@ def _build(signals: OnboardingSignals) -> GettingStartedContext | None:
     )
     manifest_scripts = _manifest_scripts(signals.source_map)
     stated = stated_commands(signals.repo_path)
-    if not (package_managers or user_docs or dev_docs or manifest_scripts or stated):
+    # A README's opening is a setup source when it shows something to type.
+    shown = any(s.spans or _indented(s.text) for s in intro)
+    if not (package_managers or user_docs or dev_docs or manifest_scripts or stated or shown):
         return None
     documented = sum(len(s.text) for s in (*intro, *user_docs, *dev_docs))
     neighbours = [SLOT_TITLES[SLOT_HOW_IT_WORKS], *(j.title for j in signals.journeys)]
