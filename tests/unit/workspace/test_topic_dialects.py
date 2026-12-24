@@ -630,6 +630,75 @@ class TestBullMq:
         rows = _extract(tmp_path, "queues.js", src)
         assert [(c.role, c.contract_id) for c in rows] == [("provider", "topic::visit")]
 
+    def test_bull_subpath_import_emits_provider_and_consumer(self, tmp_path: Path) -> None:
+        src = (
+            "import Queue from 'bull/lib/queue';\n"
+            "const emails = new Queue('emails');\n"
+            "emails.process(handleEmail);\n"
+        )
+        rows = _extract(tmp_path, "subpath.ts", src)
+        assert {(c.role, c.contract_id, c.meta["kind"]) for c in rows} == {
+            ("provider", "topic::emails", "queue"),
+            ("consumer", "topic::emails", "queue"),
+        }
+
+    def test_index_assignment_and_ternary_call_do_not_suppress_consumer(
+        self, tmp_path: Path
+    ) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const visit = new Queue("visit");\n'
+            "handlers[visit] = fn;\n"
+            "const fallback = ok ? notify(visit) : () => 0;\n"
+            "const alt = ok ? notify(visit) : { ok: true };\n"
+            "const other = ok ? notify(visit) : x => x;\n"
+            "visit.process(handleVisit);\n"
+        )
+        rows = _extract(tmp_path, "queues.js", src)
+        assert {(c.role, c.contract_id) for c in rows} == {
+            ("provider", "topic::visit"),
+            ("consumer", "topic::visit"),
+        }
+
+    @pytest.mark.parametrize(
+        "shadow",
+        [
+            "for await (const q of queues) { q.process(fn); }",
+            "for (const { q } of items) { q.process(fn); }",
+            "for await (const [q] of pairs) { q.process(fn); }",
+            "function run({ q }) { q.process(fn); }",
+            "const run = ([q]) => q.process(fn);",
+            "const [q] = pair; q.process(fn);",
+            "[q] = pair; q.process(fn);",
+        ],
+    )
+    def test_loop_and_destructured_shadowing_emits_no_consumer(
+        self, tmp_path: Path, shadow: str
+    ) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const q = new Queue("emails");\n'
+            f"{shadow}\n"
+        )
+        rows = _extract(tmp_path, "shadow.js", src)
+        assert [c for c in rows if c.role == "consumer"] == []
+        assert any(c.role == "provider" and c.contract_id == "topic::emails" for c in rows)
+
+    def test_invalid_process_calls_and_unresolved_queue_emit_no_consumer(
+        self, tmp_path: Path
+    ) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const visit = new Queue("visit");\n'
+            "const dynamic = new Queue(queueName);\n"
+            'const s = "visit.process(fn)";\n'
+            "visit.process();\n"
+            "visit.process('a', 1, fn, extra);\n"
+            "dynamic.process(fn);\n"
+        )
+        rows = _extract(tmp_path, "edge.js", src)
+        assert [(c.role, c.contract_id) for c in rows] == [("provider", "topic::visit")]
+
 
 class TestTemporal:
     @staticmethod

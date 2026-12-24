@@ -29,9 +29,9 @@ if TYPE_CHECKING:
     from ..base import ScanContext
     from ..calls import FileStrings
 
-# The import specifiers `bullmq`, `bull`, `@nestjs/bull(mq)` and `bee-queue`.
-_BULL = ("bullmq", "'bull'", '"bull"', "/bull", "bee-queue")
-_BULL_PROCESS = ("'bull'", '"bull"', "bee-queue")
+# The import specifiers `bullmq`, `bull` (including subpaths), `@nestjs/bull(mq)` and `bee-queue`.
+_BULL = ("bullmq", "'bull'", '"bull"', "'bull/", '"bull/', "/bull", "bee-queue")
+_BULL_PROCESS = ("'bull'", '"bull"', "'bull/", '"bull/', "bee-queue")
 _NEST_BULL = ("@nestjs/bull",)
 _FIRST = Arg(pos=0)
 
@@ -42,8 +42,11 @@ _BULL_IMPORT_RE = re.compile(
 _PROCESS_CALL_RE = re.compile(r"\.\s*process\s*\(")
 _PROCESS_RECEIVER_RE = re.compile(r"(?<![\w$.])(?P<receiver>(?:this\s*\.\s*)?[A-Za-z_$][\w$]*)\s*$")
 _OPEN_PAREN_RE = re.compile(r"\(")
-_CONTROL_PAREN_RE = re.compile(r"\b(?:if|for|while|switch|with)\s*$")
-_PARAM_BODY_RE = re.compile(r"\s*(?::[^{};=`]*?)?\s*(?:=>|\{)")
+_CONTROL_PAREN_RE = re.compile(r"\b(?:if|for(?:\s+await)?|while|switch|with)\s*$")
+_ARROW_BEFORE_PAREN_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9_$.\])])\s*$|\b(?:async|return|yield|await|throw|case|else|default)\s*$"
+)
+_PARAM_BODY_RE = re.compile(r"\s*(?::\s*[^(){};=`?:\s][^(){};=`?:]*)?\s*(?P<bodykind>=>|\{)")
 _IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
 
 
@@ -70,11 +73,14 @@ def _assignment_re(receiver: str) -> re.Pattern[str]:
 def _other_binding_re(receiver: str) -> re.Pattern[str]:
     """Non-assignment bindings of *receiver*: single-param arrow, loop, destructuring."""
     r = re.escape(receiver)
+    obj_target = rf"\{{[^{{}}]*(?<![\w$.]){r}(?=\s*[,}}=])[^{{}}]*\}}"
+    arr_target = rf"\[[^\[\]]*(?<![\w$.]){r}\b[^\[\]]*\]"
     return re.compile(
         rf"(?<![\w$.]){r}\s*=>"
-        rf"|\bfor\s*\(\s*(?:(?:const|let|var)\s+)?{r}\s+(?:of|in)\b"
-        rf"|\{{[^{{}}]*(?<![\w$.]){r}(?=\s*[,}}=])[^{{}}]*\}}\s*=(?![=>])"
-        rf"|\[[^\[\]]*(?<![\w$.]){r}\b[^\[\]]*\]\s*=(?![=>])"
+        rf"|\bfor(?:\s+await)?\s*\(\s*(?:(?:const|let|var)\s+)?(?:{r}|{obj_target}|{arr_target})\s+(?:of|in)\b"
+        rf"|{obj_target}\s*=(?![=>])"
+        rf"|(?:(?:\b(?:const|let|var)\s+)|(?:^|[;\n{{(])\s*){arr_target}\s*=(?![=>])",
+        re.MULTILINE,
     )
 
 
@@ -95,12 +101,22 @@ def _param_names(parameter: str) -> set[str]:
     return {m.group(0)} if m else set()
 
 
+def _is_param_list_head(code: str, pos: int, close: int) -> bool:
+    """Whether ``code[pos : close + 1]`` heads a function, method or arrow parameter list."""
+    body = _PARAM_BODY_RE.match(code, close + 1)
+    if body is None:
+        return False
+    if body.group("bodykind") == "=>":
+        return _ARROW_BEFORE_PAREN_RE.search(code, max(0, pos - 24), pos) is not None
+    return True
+
+
 def _bound_in_param_list(code: str, ctx: ScanContext, pos: int, receiver: str) -> bool:
     """Whether the parenthesised list starting at *pos* is a parameter list binding *receiver*."""
     if ctx.in_string(pos) or _CONTROL_PAREN_RE.search(code, max(0, pos - 16), pos):
         return False
     close = match_paren(code, pos)
-    if close < 0 or not _PARAM_BODY_RE.match(code, close + 1):
+    if close < 0 or not _is_param_list_head(code, pos, close):
         return False
     inner = code[pos + 1 : close]
     if receiver not in inner:
@@ -148,7 +164,7 @@ def _queue_for_receiver(ctx: ScanContext, receiver: str, strings: FileStrings) -
 
 
 def _valid_process_args(args: list[str] | None) -> bool:
-    """Whether *args* matches one of Bull / bee-queue's 1–3 argument ``.process()`` forms."""
+    """Whether *args* matches one of Bull / bee-queue's 1-3 argument ``.process()`` forms."""
     if args is None:
         return False
     trimmed = args[:-1] if args and not args[-1] else args
