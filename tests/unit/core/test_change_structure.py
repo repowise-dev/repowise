@@ -675,8 +675,9 @@ def test_a_kotlin_function_named_like_an_interface_hides_none_of_its_members():
 
 def test_a_primary_constructor_leaves_no_empty_one():
     base = {"A.cs": "namespace N;\npublic class A { public A() {} public void F() {} }\n"}
-    head = {"A.cs": "namespace N;\npublic class A(int n) { public void F() {} }\n"}
-    assert list(_rows(base, head).values()) == ["measured"]
+    for value in ("int n", '[Description("id")] int n'):
+        head = {"A.cs": f"namespace N;\npublic class A({value}) {{ public void F() {{}} }}\n"}
+        assert list(_rows(base, head).values()) == ["measured"]
 
 
 def test_what_stands_in_another_namespace_or_for_another_system_hides_no_removal():
@@ -687,7 +688,7 @@ def test_what_stands_in_another_namespace_or_for_another_system_hides_no_removal
     go = "package p\n\nfunc F(a int) {}\n"
     linux = {"p/f_linux.go": go + "\n"}
     assert _rows({"p/f_windows.go": go, "p/f_linux.go": go}, linux) == {"F": "measured"}
-    for tag in ("//go:build", "// +build"):
+    for tag in ("//go:build", "// +build", "//go:build\t"):
         tagged = f"{tag} linux\n\n{go}"
         both = {"p/kqueue.go": f"{tag} darwin\n\n{go}", "p/epoll.go": tagged}
         assert _rows(both, {"p/epoll.go": tagged + "\n"}) == {"F": "measured"}

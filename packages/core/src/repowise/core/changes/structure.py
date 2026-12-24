@@ -1043,7 +1043,9 @@ def _takes_values(text: str, cls: str) -> bool:
     """Whether *text* declares *cls* with a primary constructor (``class A(int n)``),
     beside which the compiler writes no empty one."""
     return (
-        re.search(rf"\b(?:class|struct|record)\s+{re.escape(cls)}\s*(?:<[^>]*>)?\s*\(\s*\w", text)
+        re.search(
+            rf"\b(?:class|struct|record)\s+{re.escape(cls)}\s*(?:<[^>]*>)?\s*\(\s*[\w\[]", text
+        )
         is not None
     )
 
@@ -1055,7 +1057,7 @@ _GO_ONE_SYSTEM = re.compile(
 )
 
 
-_GO_BUILD = re.compile(r"^//(?:go:build| \+build) ", re.MULTILINE)
+_GO_BUILD = re.compile(r"^//(?:go:build|\s*\+build)\s", re.MULTILINE)
 
 
 def _one_unit(path: str, other: str, head_text: Mapping[str, str]) -> bool:

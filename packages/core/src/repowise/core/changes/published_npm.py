@@ -42,7 +42,7 @@ _ANY_MODULE = re.compile(r"""\b(?:from|import)\s*["']([^"']+)["']""")
 _JS_COMMENT = re.compile(
     r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`"""
     # A regular expression's class holding ``/*``, which opens no comment.
-    r"""|\[[^\]\n]*?/\*(?:(?!\*/)[^\]\n])*\]"""
+    r"""|\[(?:\\.|[^\]\\\n])*?/\*(?:(?!\*/)(?:\\.|[^\]\\\n]))*\]"""
     r"""|(?P<comment>//[^\n]*|(?<!\\)/\*.*?\*/)|(?<!\\)/\*.*""",
     re.DOTALL,
 )

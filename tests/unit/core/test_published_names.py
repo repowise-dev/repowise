@@ -177,7 +177,7 @@ def test_a_tree_or_a_barrel_that_cannot_be_read_leaves_the_package_open(npm, mon
         'import * as a from "./a";\nexport class C {\n  get = a.foo;\n}\n',
         'import type { foo } from "./a";\nexport interface C {\n  get: typeof foo;\n}\n',
         'import { foo } from "./a";\nconst g = /[/*]/;\nexport { foo };\n/** doc */\n',
-        'import { foo } from "./a";\nconst g = /[^/*]+/;\nexport { foo };\n/** doc */\n',
+        'import { foo } from "./a";\nconst g = /[^\\]/*]+/;\nexport { foo };\n/** doc */\n',
         'import { foo } from "./a";\nconst g = `x/*`;\nexport { foo };\n/** doc */\n',
     ],
 )
