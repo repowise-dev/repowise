@@ -28,8 +28,16 @@ from repowise.server.services.c4_builder.models import ArchitectureView
 from .calls import cached_projected_calls
 from .containers import build_containers
 from .externals import build_externals, resolve_imports
-from .metrics import rollup_health, rollup_metrics
-from .models import ZoomContainer, ZoomExternal, ZoomMap, ZoomNode, ZoomRelation, evolve
+from .metrics import name_entry_files, rollup_health, rollup_metrics
+from .models import (
+    ZoomContainer,
+    ZoomEntryFile,
+    ZoomExternal,
+    ZoomMap,
+    ZoomNode,
+    ZoomRelation,
+    evolve,
+)
 from .relations import aggregate_relations
 from .scoring import FileStat, compute_file_signals, score_tree
 from .technology import TECHNOLOGY_LIMIT, file_technologies, rollup_labels
@@ -40,6 +48,7 @@ __all__ = [
     # calls ``assemble_zoom_map`` directly rather than porting it.
     "ModuleInfo",
     "ZoomContainer",
+    "ZoomEntryFile",
     "ZoomExternal",
     "ZoomMap",
     "ZoomNode",
@@ -67,6 +76,7 @@ def assemble_zoom_map(
     modules: dict[str, ModuleInfo] | None = None,
     call_edges: list[tuple[str, str, str]] | None = None,
     services: RepoServices = NO_SERVICES,
+    walkthroughs: dict[str, str] | None = None,
 ) -> ZoomMap:
     """Pure assembly: ``ArchitectureView`` -> ``ZoomMap``. No DB.
 
@@ -84,6 +94,9 @@ def assemble_zoom_map(
     pairs by :mod:`.calls`. The view cannot carry them -- it is loaded file-only,
     so both endpoints of a symbol edge are filtered out before it arrives -- so
     they come in beside it. Optional for the same reasons as the two above.
+
+    ``walkthroughs`` maps an entry file to the page that follows what it starts.
+    Without it the entry files are named and lead to their file pages.
 
     External systems and technologies need nothing beyond the view (its
     ``external_systems``, its ``external:*`` import edges and its file paths),
@@ -163,6 +176,7 @@ def assemble_zoom_map(
 
     root_id, nodes = build_tree(view.project_name, layers, leaf_info, modules)
     nodes = rollup_metrics(root_id, nodes)
+    nodes = name_entry_files(nodes, view.entry_points, walkthroughs or {})
     nodes = rollup_health(root_id, nodes)
     nodes = score_tree(root_id, nodes, signals)
     relations = aggregate_relations(nodes, edges)
@@ -361,7 +375,27 @@ async def build_zoom_map(
         modules=modules,
         call_edges=call_edges,
         services=await load_repo_services(session, repo_id) or NO_SERVICES,
+        walkthroughs=await _load_walkthroughs(session, repo_id),
     )
+
+
+async def _load_walkthroughs(session: AsyncSession, repo_id: str) -> dict[str, str]:
+    """File -> the walkthrough page that starts in it, the first in reading order."""
+    from sqlalchemy import select
+
+    from repowise.core.ids import file_path_of
+    from repowise.core.persistence.crud.tombstoned_pages import live_page
+    from repowise.core.persistence.models import Page
+
+    rows = await session.execute(
+        select(Page.target_path, Page.id)
+        .where(Page.repository_id == repo_id, Page.page_type == "flow_page", live_page())
+        .order_by(Page.display_order, Page.id)
+    )
+    pages: dict[str, str] = {}
+    for target_path, page_id in rows:
+        pages.setdefault(file_path_of(target_path), page_id)
+    return pages
 
 
 async def _load_module_names(session: AsyncSession, repo_id: str) -> dict[str, ModuleInfo]:

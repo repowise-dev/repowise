@@ -830,11 +830,13 @@ async def run_contract_extraction(
     # Resolve each consumer's target service / third-party host, then match.
     # The name map is read from repo files, so a run that re-reads no repo (a
     # settings-only change) reuses the stored map when its fingerprint holds.
-    names_fp = service_names_fingerprint(heads, workspace_root)
+    names_fp = service_names_fingerprint(heads, workspace_root, services_by_repo)
     if not to_extract and prior.service_names.get("fingerprint") == names_fp:
         names = ServiceNameMap.from_dict(prior.service_names)
     else:
-        names = await asyncio.to_thread(build_service_name_map, repo_paths, workspace_root)
+        names = await asyncio.to_thread(
+            build_service_name_map, repo_paths, workspace_root, services_by_repo
+        )
     matched = link_contracts(
         all_contracts, contract_config.service_bases, names, services_by_repo
     )

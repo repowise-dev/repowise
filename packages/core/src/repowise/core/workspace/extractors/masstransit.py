@@ -50,6 +50,14 @@ _TIER_UNIQUE_NAME = ContractOrigin.NAME_CONVENTION
 NAMED_HERE = "named_here"
 
 
+def names_itself(contract: Contract) -> bool:
+    """Whether the repo of *contract* says itself what the contract is called.
+
+    Only a MassTransit type is looked up in the files of every repo, so all else is.
+    """
+    return contract.meta.get("broker") != "masstransit" or bool(contract.meta.get(NAMED_HERE))
+
+
 # ---------------------------------------------------------------------------
 # Message type index
 # ---------------------------------------------------------------------------

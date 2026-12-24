@@ -17,6 +17,7 @@ from repowise.core.workspace.config import (
     WorkspaceConfig,
 )
 from repowise.core.workspace.contracts import Contract, ContractLink, ContractStore
+from repowise.core.workspace.extractors.masstransit import NAMED_HERE
 from repowise.core.workspace.repo_contracts import run_repo_contract_extraction
 from repowise.core.workspace.repo_index import load_libraries_by_repo, load_services_by_repo
 from repowise.core.workspace.run_view import (
@@ -30,7 +31,11 @@ from repowise.core.workspace.run_view import (
     write_run_view,
 )
 from repowise.core.workspace.run_view.build import MAX_EVIDENCE, is_public_host
-from repowise.core.workspace.service_names import build_service_name_map
+from repowise.core.workspace.service_names import (
+    BasePath,
+    ServiceNameMap,
+    build_service_name_map,
+)
 from repowise.core.workspace.update import analysis_config_changed, run_cross_repo_hooks
 from repowise.core.workspace.update.phases import ANALYSIS_CONFIG_FILENAME
 
@@ -142,6 +147,7 @@ def test_deploy_files_give_programs_stores_and_outside_systems(tmp_path: Path) -
         "file": "compose.yml",
         "line": None,
         "says": "orders builds orders",
+        "says_own": None,
     }
     # An address in a CORS list is one that may call in, so orders calls no web.
     edges = _edges(view)
@@ -181,8 +187,11 @@ def test_a_matched_contract_says_more_than_the_configuration(tmp_path: Path) -> 
     assert (call["basis"], call["protocol"], call["count"]) == ("contract", "http", 1)
     assert call["level"] == "unmeasured"  # the best of its links
     assert call["evidence"] == [
-        {"repo": "shop", "file": "web/main.go", "line": 7, "says": "calls GET /orders"},
-        {"repo": "shop", "file": "orders/main.go", "line": 7, "says": "serves GET /orders"},
+        {"repo": "shop", "file": file, "line": 7, "says": says, "says_own": None}
+        for file, says in (
+            ("web/main.go", "calls GET /orders"),
+            ("orders/main.go", "serves GET /orders"),
+        )
     ]
 
 
@@ -625,6 +634,137 @@ def test_a_shared_topic_says_only_what_the_visible_repo_wrote(tmp_path: Path) ->
     assert _nodes(view)["quiet"]["unwritten"] is True
     assert whole["detail"] == {"broker": "kafka"}
     assert not any("unwritten" in n or n["detail"] for n in seen.values())
+
+
+def _event(repo: str, role: str, *, named: bool, name: str = "Zz.My:OrderPlaced") -> Contract:
+    """A MassTransit end; *named* when *repo* writes or declares the full type name itself."""
+    mark = {NAMED_HERE: True} if named else {}
+    cid = f"topic::{name.lower()}"
+    return _contract(repo, None, cid, role, topic=name, broker="masstransit", **mark)
+
+
+def _view_of_events(root: Path, contracts: list[Contract]) -> View:
+    repos = {c.repo for c in contracts} | {"b"}
+    code = {f"{r}/main.go": "package main\n" for r in repos}
+    # It also calls out, so ``a`` is linked to more than the topic.
+    out = _contract("a", None, "http::GET::/x", "consumer", host="api.stripe.com", external=True)
+    return _view(root, code, {r: RepoServices() for r in sorted(repos)}, [*contracts, out])
+
+
+@pytest.mark.parametrize("role", ["provider", "consumer"])
+@pytest.mark.parametrize("both_ends", [False, True])
+def test_a_type_only_a_hidden_repo_declares_is_not_named(
+    tmp_path: Path, role: str, both_ends: bool
+) -> None:
+    other = "consumer" if role == "provider" else "provider"
+    rows = [_event("a", role, named=False)]
+    if both_ends:
+        rows.append(_event("b", other, named=True))
+    view = _view_of_events(tmp_path, rows)
+    assert "Zz.My:OrderPlaced" in _nodes(view)
+    seen = visible_run_view(view, ["a"])
+    assert set(_nodes(seen)) == {"a", "api.stripe.com"}
+    assert "orderplaced" not in repr(seen).lower()
+    # Its own code is still what lists the program, and what it provides is what it names.
+    program = _nodes(seen)["a"]
+    says = "sends a message" if role == "provider" else "reads messages"
+    assert [e["says"] for e in program["evidence"]] == [says]
+    assert program["provides"] == {}
+    assert visible_run_view(view, ["a", "b"]) is view
+
+
+def test_a_type_a_visible_repo_names_is_shown(tmp_path: Path) -> None:
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=False), _event("c", "consumer", named=True)]
+    )
+    seen = visible_run_view(view, ["a", "c"])
+    assert ("a", "publishes", "Zz.My:OrderPlaced") in _edges(seen)
+    assert ("Zz.My:OrderPlaced", "delivers", "c") in _edges(seen)
+    assert set(_nodes(visible_run_view(view, ["c"]))) == {"c", "Zz.My:OrderPlaced"}
+
+
+def test_a_view_stored_without_the_marks_names_nothing_of_a_hidden_repo(tmp_path: Path) -> None:
+    call = _contract(
+        "a", None, "http::GET::/ledger/x", "consumer", method="GET", declared_path="/x"
+    )
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=False), _event("c", "consumer", named=True), call]
+    )
+    for row in (*view["nodes"], *view["edges"]):
+        for key in ("named_by", "provides_own"):
+            row.pop(key, None)
+        for evidence in row["evidence"]:
+            del evidence["says_own"]
+    assert "Zz.My:OrderPlaced" in _nodes(visible_run_view(view, ["a", "b", "c"]))
+    seen = visible_run_view(view, ["a"])
+    assert set(_nodes(seen)) == {"a", "api.stripe.com"}
+    assert {e["says"] for e in _nodes(seen)["a"]["evidence"]} == {""}
+    assert not any(word in repr(seen).lower() for word in ("orderplaced", "ledger"))
+
+
+def test_a_view_that_was_cut_down_can_be_cut_down_again(tmp_path: Path) -> None:
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=False), _event("c", "consumer", named=True)]
+    )
+    assert visible_run_view(visible_run_view(view, ["a", "c"]), ["a"]) == visible_run_view(
+        view, ["a"]
+    )
+
+
+def test_the_base_path_of_a_hidden_server_is_not_told(tmp_path: Path) -> None:
+    placed = _contract(
+        "a", None, "http::GET::/ledger/x", "consumer", method="GET", declared_path="/x"
+    )
+    view = _view_of_events(tmp_path, [placed, _event("a", "provider", named=True)])
+    assert [e["says"] for e in _nodes(view)["a"]["evidence"]] == ["calls GET /ledger/x"]
+    seen = visible_run_view(view, ["a"])
+    assert [e["says"] for e in _nodes(seen)["a"]["evidence"]] == ["calls GET /x"]
+    assert "ledger" not in repr(seen)
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_a_base_path_is_told_when_a_visible_repo_gives_it(hidden: bool) -> None:
+    file = "cfg/auth.yml" if hidden else "a/svc/application.yml"
+    names = ServiceNameMap(
+        repos=frozenset({"a", "cfg"}),
+        base_paths=(BasePath("a", "", "/ledger", "spring_base_path", file),),
+    )
+    base = {"method": "GET", "path": "/ledger/x", "declared_path": "/x"}
+    contracts = [
+        _contract("a", "svc", "http::GET::/ledger/x", "provider", **base),
+        _contract("a", "web", "http::GET::/ledger/x", "consumer", **base),
+    ]
+    link = _link("http::GET::/ledger/x", ("a", "web"), ("a", "svc"))
+    store = ContractStore(contracts=contracts, contract_links=[link], service_names=names.to_dict())
+    services = {"a": RepoServices(("svc", "web")), "cfg": RepoServices()}
+    view = build_run_view(store, services, {}, services)
+    seen = visible_run_view(view, ["a"])
+    (edge,) = seen["edges"]
+    (whole,) = view["edges"]
+    assert {e["says"] for e in whole["evidence"]} == {"calls GET /ledger/x", "serves GET /ledger/x"}
+    if hidden:
+        assert "ledger" not in repr(seen)
+        assert {e["says"] for e in edge["evidence"]} == {"calls GET /x", "serves GET /x"}
+    else:
+        assert edge["evidence"] == whole["evidence"]
+
+
+def test_the_base_path_of_a_call_placed_by_its_host_is_not_told(tmp_path: Path) -> None:
+    code = {"a/main.go": "package main\n", "b/main.go": "package main\n"}
+    cid = "http::GET::/ledger/x"
+    contracts = [
+        _contract("a", None, cid, "consumer", method="GET", declared_path="/x"),
+        _contract("b", None, "http::GET::/other", "provider", method="GET"),
+    ]
+    link = _link(cid, ("a", None), ("b", None), provider_file="", strategy="host_only")
+    services = {"a": RepoServices(), "b": RepoServices(), "cfg": RepoServices()}
+    view = _view(tmp_path, code, services, contracts, [link])
+    (whole,) = view["edges"]
+    assert [e["says"] for e in whole["evidence"]] == ["calls GET /ledger/x"]
+    seen = visible_run_view(view, ["a", "b"])
+    (edge,) = seen["edges"]
+    assert [e["says"] for e in edge["evidence"]] == ["calls GET /x"]
+    assert "ledger" not in repr(seen)
 
 
 def test_a_hidden_caller_is_not_told_by_the_code_it_calls(tmp_path: Path) -> None:
