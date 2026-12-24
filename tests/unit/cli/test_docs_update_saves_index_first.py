@@ -49,16 +49,6 @@ def _readable_pages(repo: Path) -> set[str]:
     return {page for page, status in _freshness(repo).items() if status != "tombstone"}
 
 
-def _required_values(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
-    """A filler for each column of *table* that takes no null and has no default."""
-    fillers = {"INTEGER": 0, "FLOAT": 0.0, "BOOLEAN": 0, "DATETIME": "2026-01-01 00:00:00.000000"}
-    return {
-        name: fillers.get(kind.split("(")[0], "")
-        for _, name, kind, required, default, _ in conn.execute(f"PRAGMA table_info({table})")
-        if required and default is None
-    }
-
-
 def _snapshots(repo: Path) -> int:
     return _rows(repo, "SELECT COUNT(*) FROM health_snapshots")[0][0]
 
@@ -334,41 +324,6 @@ def test_an_index_only_update_leaves_the_pages_to_the_next_docs_run(repo, monkey
     assert "file_page:notes.md" not in _readable_pages(root)
 
 
-def test_a_retry_leaves_one_health_snapshot(repo, monkeypatch) -> None:
-    root, _first = repo
-    _add_function(root)
-    _commit(root, "c1")
-    before = _snapshots(root)
-    _stopped_update(root, monkeypatch)
-    _stopped_update(root, monkeypatch)
-
-    _finished_update(root)
-
-    assert _snapshots(root) == before + 1
-
-
-def test_a_rename_undone_after_a_stopped_run_takes_its_coverage_back(repo, monkeypatch) -> None:
-    root, first = repo
-    with closing(sqlite3.connect(root / ".repowise" / "wiki.db")) as conn, conn:
-        values = _required_values(conn, "coverage_files")
-        repo_id = conn.execute("SELECT id FROM repositories").fetchone()[0]
-        values |= {"id": "cov", "repository_id": repo_id, "file_path": "b.py"}
-        marks = ", ".join("?" * len(values))
-        conn.execute(
-            f"INSERT INTO coverage_files ({', '.join(values)}) VALUES ({marks})",
-            list(values.values()),
-        )
-    _git(root, "mv", "b.py", "moved.py")
-    _commit(root, "c1")
-    _stopped_update(root, monkeypatch)
-    assert _rows(root, "SELECT file_path FROM coverage_files") == [("moved.py",)]
-
-    _git(root, "reset", "-q", "--hard", first)
-    _finished_update(root)
-
-    assert _rows(root, "SELECT file_path FROM coverage_files") == [("b.py",)]
-
-
 def test_a_retried_rename_keeps_the_redirect_of_the_old_page(repo, monkeypatch) -> None:
     root, _first = repo
     _git(root, "mv", "b.py", "moved.py")
@@ -380,7 +335,7 @@ def test_a_retried_rename_keeps_the_redirect_of_the_old_page(repo, monkeypatch) 
     assert json.loads(meta)["successor_paths"] == ["moved.py"]
 
 
-def test_a_run_planned_before_another_one_stopped_starts_over(repo, monkeypatch) -> None:
+def test_a_run_planned_before_another_one_stopped_writes_nothing(repo, monkeypatch) -> None:
     """Its older state would otherwise be saved over the record of what is indexed."""
     root, _first = repo
     original = (root / "a.py").read_text(encoding="utf-8")
@@ -392,12 +347,17 @@ def test_a_run_planned_before_another_one_stopped_starts_over(repo, monkeypatch)
             taken.append(True)
             _add_function(root)
             _stopped_update(root, monkeypatch, "--working-tree")
-            (root / "a.py").write_text(original, encoding="utf-8")
         return real(run)
 
-    monkeypatch.setattr(command, "_acquire_update_lock", acquire)
-    _finished_update(root)
+    with monkeypatch.context() as patch:
+        patch.setattr(command, "_acquire_update_lock", acquire)
+        late = _update(root, "--provider", "mock")
+    assert late.exit_code == 0, late.output
+    assert "Nothing was written" in late.output
+    assert "index_ahead" in _state(root)
 
+    (root / "a.py").write_text(original, encoding="utf-8")
+    _finished_update(root)
     assert _symbols(root) == {"alpha", "beta"}
 
 

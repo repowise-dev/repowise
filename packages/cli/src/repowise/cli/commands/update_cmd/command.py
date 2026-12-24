@@ -81,7 +81,6 @@ from repowise.core.pipeline.incremental.prune import (
 )
 from repowise.core.pipeline.index_ahead import (
     clear_index_ahead,
-    follow_renames_back,
     read_index_ahead,
     record_index_ahead,
 )
@@ -114,7 +113,6 @@ from .persistence import (
     _stamp_git_history,
     _stamp_scope,
     accept_landed_decisions,
-    drop_snapshots_since,
     heal_commit_offsets,
     health_analyzer_changed,
     keep_decisions_current,
@@ -1497,7 +1495,6 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
     if run.index_ahead is not None:
         known = {path for diff in changed for path in (diff.path, diff.old_path) if path}
         changed = changed + run.detector.stale_working_tree_diffs(run.index_ahead.paths, known)
-        changed = follow_renames_back(changed, run.index_ahead, run.repo_path)
     run.file_diffs = run.detector.with_claim_changes(changed, run.claim_changes)
     if run.claim_changes:
         console.print(
@@ -3196,14 +3193,10 @@ def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     return _update_changed_files(opts, run)
 
 
-def _state_moved(run: UpdateRun) -> bool:
-    """Whether the stored state names other work than the one this run was planned on."""
-    stored = load_state(run.repo_path)
-    ahead = read_index_ahead(stored, docs=not (run.index_only or run.defer_docs))
-    return ahead != run.index_ahead or any(
-        stored.get(pointer) != run.state.get(pointer)
-        for pointer in ("last_sync_commit", "last_docs_commit")
-    )
+def _index_moved_ahead(run: UpdateRun) -> bool:
+    """Whether another docs update stopped or finished since this run read the state."""
+    docs = not (run.index_only or run.defer_docs)
+    return read_index_ahead(load_state(run.repo_path), docs=docs) != run.index_ahead
 
 
 def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
@@ -3211,10 +3204,16 @@ def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     deferred = _acquire_update_lock(run)
     if deferred is not None:
         return deferred
-    if _state_moved(run):
-        # Another update wrote between this run's first read and its lock.
+    if _index_moved_ahead(run):
+        # Saving what this run read earlier would undo that update's record.
         release_update_lock(run.repo_path)
-        return _update_single_repo(opts, run)
+        if not opts.dry_run:
+            write_update_pending(run.repo_path, run.head)
+        console.print(
+            "[yellow]Another update changed this index while this one was starting. "
+            "Nothing was written: run `repowise update` again.[/yellow]"
+        )
+        return _emit_done(run, UpdateOutcome.DEFERRED)
     if not opts.dry_run:
         # Temp files killed cache writes left; the age guard spares one in flight.
         sweep_orphan_temps(get_repowise_dir(run.repo_path))
@@ -3257,9 +3256,6 @@ def _apply_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if opts.dry_run:
         console.print("[yellow]Dry run: no pages regenerated.[/yellow]")
         return _emit_done(run, UpdateOutcome.DRY_RUN)
-    if run.index_ahead is not None and run.index_ahead.since is not None:
-        # The stopped run's score is of files this run scores again.
-        run_async(drop_snapshots_since(run.repo_path, run.index_ahead.since))
     if run.extraction_changed:
         # Every score reads the graph; :func:`full_rescore_due` answers this stamp.
         from repowise.core.workspace.update.state import owe_rescore

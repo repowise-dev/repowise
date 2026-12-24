@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from typing import NamedTuple
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -39,7 +39,9 @@ async def _doc_drift_count(session: AsyncSession, repository_id: str) -> int | N
     from ..doc_drift import doc_drift_pass_ran
 
     count = await session.scalar(
-        select(func.count(DocDriftFinding.id)).where(DocDriftFinding.repository_id == repository_id)
+        select(func.count(DocDriftFinding.id)).where(
+            DocDriftFinding.repository_id == repository_id
+        )
     )
     if not count and not await doc_drift_pass_ran(session, repository_id):
         return None
@@ -118,17 +120,6 @@ async def save_health_snapshot(
             await session.delete(row)
         await session.flush()
     return snap
-
-
-async def delete_health_snapshots_since(
-    session: AsyncSession, repository_id: str, since: datetime
-) -> None:
-    """Delete the snapshots taken at or after *since*."""
-    await session.execute(
-        delete(HealthSnapshot).where(
-            HealthSnapshot.repository_id == repository_id, HealthSnapshot.taken_at >= since
-        )
-    )
 
 
 async def list_health_snapshots(

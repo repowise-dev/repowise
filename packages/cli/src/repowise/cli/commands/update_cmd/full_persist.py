@@ -317,12 +317,13 @@ async def check_config_rebuild(ctx: DocsUpdateWrite) -> None:
 
 async def mark_rewritten_pages(ctx: IndexSave) -> None:
     # A run stopped before its docs write leaves these saying they lag the code.
-    from repowise.core.pipeline.persist import mark_pages_pending, mark_stale_pages
+    from repowise.core.pipeline.persist import mark_pages_pending
 
     with timed(ctx.timings, "persist.stale_pages"):
-        await mark_stale_pages(ctx.session, ctx.repo_id, ctx.decayed_paths)
         ctx.pending_page_ids = await mark_pages_pending(
-            ctx.session, ctx.repo_id, [f"file_page:{path}" for path in ctx.rewritten_paths]
+            ctx.session,
+            ctx.repo_id,
+            [f"file_page:{path}" for path in (*ctx.rewritten_paths, *ctx.decayed_paths)],
         )
 
 
