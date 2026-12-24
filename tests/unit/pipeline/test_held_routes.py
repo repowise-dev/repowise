@@ -519,8 +519,8 @@ def test_an_upgrade_that_moves_origins_does_not_hold_the_stored_rows(
     _write(repo, {"README.md": "# App\n"})
     _update(repo)
     updated = _stored(repo)
-    # The run's own read, then one against the origins the re-score stored.
-    assert reads == [True, False]
+    # The run's own read judged by the origins the re-score then stored.
+    assert reads == [True]
     assert _paths(updated) == {"/base", "/tools", "/items"}
     assert updated == _reread(repo)
 
