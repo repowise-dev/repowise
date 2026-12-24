@@ -915,6 +915,9 @@ class _GenerationRun:
             self.file_page_contexts.clear()
             return self._finalize(all_pages)
 
+        # Reads manifests over the checkout: not on the loop a server answers from.
+        await asyncio.to_thread(getattr, self, "external_systems")
+
         # Level 3 (scc_page).
         with timed(self.timings, "generation.llm.build.level3"):
             level3 = _levels.build_level3_coros(self)
