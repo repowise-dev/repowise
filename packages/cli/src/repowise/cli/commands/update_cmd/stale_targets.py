@@ -158,7 +158,7 @@ async def _visible_flow_page_ids(repo_path: object) -> set[str] | None:
         await engine.dispose()
 
 
-def stale_flow_pages(run: UpdateRun) -> int:
+def stale_flow_pages(run: UpdateRun, *, dry_run: bool = False) -> int:
     """Decay the flow pages a changed file is part of, before or after the change.
 
     A walkthrough cites its steps by line, so any edit to a step's file can move
@@ -170,7 +170,7 @@ def stale_flow_pages(run: UpdateRun) -> int:
     which costs nothing; one a model wrote is only marked stale, and rewriting
     it is ``repowise generate --stale``, the same opt-in every model-written
     page takes. How It Works lists the same operations and takes the same two
-    paths. Returns how many were touched.
+    paths. A dry run plans the same pages and marks none. Returns how many were touched.
     """
     changed = {fd.path for fd in run.file_diffs} | {
         fd.old_path for fd in run.file_diffs if getattr(fd, "old_path", None)
@@ -180,12 +180,74 @@ def stale_flow_pages(run: UpdateRun) -> int:
     from repowise.cli.helpers import run_async
 
     try:
-        touched, stubs = run_async(_decay_flow_pages(run, changed))
+        touched, stubs = run_async(_decay_flow_pages(run, changed, dry_run=dry_run))
     except Exception as exc:
         run.degraded.append(f"Flow page staleness: {exc}")
         return 0
     run.stale_deterministic_ids = set(run.stale_deterministic_ids) | stubs
     return touched
+
+
+def stale_front_pages(run: UpdateRun) -> None:
+    """Mark the overview and Getting Started stale when a file they quote or count changed.
+
+    Only their keyless rendering: a model-written one waits for its next
+    generation. Not rendered here, unlike the flow pages: the overview's map
+    reads the whole repository again, too much for every commit. ``repowise
+    update --full`` renders both. Lines, churn and the like follow every
+    commit and mark nothing, or the pages would always be stale.
+    """
+    from repowise.cli.helpers import run_async
+    from repowise.core.generation.onboarding.docs import is_readme, is_source_doc
+    from repowise.core.generation.onboarding.stated_commands import may_state_commands
+    from repowise.core.ingestion.external_systems import affects_packages
+
+    paths = {p for fd in run.file_diffs for p in (fd.path, fd.old_path) if p}
+    packages = any(map(affects_packages, paths))
+    counts = any(fd.status != "modified" for fd in run.file_diffs)
+    overview = packages or counts or any(map(is_readme, paths))
+    started = packages or any(is_source_doc(p) or may_state_commands(p) for p in paths)
+    if not (overview or started):
+        return
+    try:
+        run_async(_mark_front_pages(run, overview=overview, started=started))
+    except Exception as exc:
+        run.degraded.append(f"Front page staleness: {exc}")
+
+
+async def _mark_front_pages(run: UpdateRun, *, overview: bool, started: bool) -> None:
+    from sqlalchemy import or_, select
+
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.generation.models import STUB_FALLBACK_ERROR, compute_page_id
+    from repowise.core.generation.onboarding import SLOT_GETTING_STARTED, target_path
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.models import Page
+    from repowise.core.pipeline.persist import mark_page_ids_stale
+
+    which = [Page.page_type == "repo_overview"] if overview else []
+    if started:
+        which.append(Page.id == compute_page_id("onboarding", target_path(SLOT_GETTING_STARTED)))
+    engine = create_engine(get_db_url_for_repo(run.repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(run.repo_path))
+            if repo is None:
+                return
+            found = await session.execute(
+                select(Page.id).where(
+                    Page.repository_id == repo.id,
+                    or_(*which),
+                    Page.provider_name == "template",
+                    # A stub over a failed model call is for the model to retry.
+                    ~Page.metadata_json.contains(STUB_FALLBACK_ERROR),
+                    Page.freshness_status != "tombstone",
+                )
+            )
+            await mark_page_ids_stale(session, repo.id, set(found.scalars()))
+    finally:
+        await engine.dispose()
 
 
 def _graph_operations(
@@ -229,7 +291,9 @@ def _tells_other_operations(
     return keyless if stored is None else stored != digest
 
 
-async def _decay_flow_pages(run: UpdateRun, changed: set[str]) -> tuple[int, set[str]]:
+async def _decay_flow_pages(
+    run: UpdateRun, changed: set[str], *, dry_run: bool
+) -> tuple[int, set[str]]:
     """Mark the pages telling operations that walk through *changed* stale.
 
     Returns how many, and the ids of the keyless ones.
@@ -281,7 +345,8 @@ async def _decay_flow_pages(run: UpdateRun, changed: set[str]) -> tuple[int, set
                     if page_id in reached
                     or _tells_other_operations(page_id, title, provider, meta, titles, digest)
                 }
-            await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})
+            if not dry_run:
+                await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})
             return len(touched), {pid for pid, provider in touched if provider == "template"}
     finally:
         await engine.dispose()

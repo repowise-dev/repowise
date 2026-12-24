@@ -1922,9 +1922,11 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     # Pages an older renderer wrote: the cascade only reaches changed files.
     stale_renderer_paths = _stale_renderer_paths(run.repo_path, run.parsed_files)
     run.timings.stop("plan_pages")
-    from .stale_targets import stale_flow_pages
+    from .stale_targets import stale_flow_pages, stale_front_pages
 
-    stale_flow_pages(run)
+    stale_flow_pages(run, dry_run=opts.dry_run)
+    if not opts.dry_run:
+        stale_front_pages(run)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
     _widen_for_full_render(run)
     _report_page_plan(run)
