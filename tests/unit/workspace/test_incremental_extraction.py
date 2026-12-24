@@ -207,6 +207,30 @@ async def test_moved_head_is_re_extracted_even_when_not_in_changed_repos(
     assert sorted(extracted) == ["alpha", "beta"]
 
 
+async def test_changed_rust_query_updates_like_a_full_run(
+    workspace: WorkspaceConfig, tmp_path: Path, no_save: None
+) -> None:
+    alpha = tmp_path / "alpha"
+    code = alpha / "svc" / "db.rs"
+    code.write_text(
+        'const Q: &str = "SELECT id FROM orders";\nfn a() { query(Q); }\n', encoding="utf-8"
+    )
+    _git(alpha, "add", "-A")
+    _git(alpha, "commit", "-q", "-m", "rust")
+    first = await _first_run(workspace, tmp_path)
+    code.write_text(
+        'const Q: &str = "DELETE FROM orders";\n\nfn a() { query(Q); }\n', encoding="utf-8"
+    )
+    _git(alpha, "commit", "-qam", "second")
+
+    updated = await run_contract_extraction(workspace, tmp_path, ["alpha"], None, first)
+    full = await _first_run(workspace, tmp_path)
+
+    assert [c.to_dict() for c in updated.contracts] == [c.to_dict() for c in full.contracts]
+    (row,) = [c for c in updated.contracts if c.file_path == "svc/db.rs"]
+    assert (row.contract_id, row.meta["verb"], row.line) == ("data::orders", "delete", 3)
+
+
 async def test_missing_provenance_forces_re_extraction(
     workspace: WorkspaceConfig, tmp_path: Path, no_save: None, extracted: list[str]
 ) -> None:
