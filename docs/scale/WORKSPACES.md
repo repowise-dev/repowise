@@ -115,10 +115,12 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 | Go | gin, echo, chi, fiber, gorilla/mux, net/http | net/http |
 | C# | ASP.NET (attribute routing and minimal APIs) | HttpClient (typed, named and wrapper clients), Refit, YARP `MapForwarder`, UnityWebRequest, Best.HTTP |
 | Ruby | Rails (`config/routes.rb`), Sinatra, Grape | HTTParty, RestClient, Faraday, Net::HTTP |
-| Rust | Axum, Actix, Rocket | reqwest |
+| Rust | Axum and Actix `.route(...)`, Actix and Rocket route macros (`#[get("/path")]`) | reqwest |
 | Apex | `@RestResource` classes | `HttpRequest` callouts |
 | C# (Azure Functions) | `[HttpTrigger]` routes under `/api` | |
 | Any | OpenAPI 3.x and Swagger 2.0 documents | |
+
+Routes and calls in test code are left out, in test files and in a Rust file's `#[cfg(test)]` and `#[test]` items.
 
 An OpenAPI 3 operation's route is its path under the path of the document's `servers` URL, so `/owners` under `http://localhost:9966/petclinic/api` is `/petclinic/api/owners`. Swagger 2.0 reads `basePath` the same way. When the servers list names different paths, the operations stay at the root.
 
