@@ -37,6 +37,7 @@ from .model import CONSUMER, JOB, KINDS, PROGRAM, ROUTE, Entry, EntryList
 from .pages import ui_pages
 from .programs import manifest_programs, program_name, python_scripts
 from .rules import is_test_line, is_test_symbol
+from .schedules import scheduled_jobs
 from .source import LineReader, file_paths, line_reader
 
 if TYPE_CHECKING:
@@ -87,6 +88,7 @@ def collect_entries(
     started = {e.node for e in programs}
     named = {e.file for e in programs if e.source != e.file}
     program = program_name(repo_root, graph)
+    routes = tuple(routes)
     found = [
         *programs,
         *_routes(graph, routes),
@@ -97,12 +99,14 @@ def collect_entries(
         ),
         *text_commands(_command_files(graph), read, program, named),
         *_seeded(graph),
+        *scheduled_jobs(graph, routes, read, repo_root=repo_root),
         *(e for e in ui_pages(graph, services) if not _excluded(graph, e.node)),
     ]
     unique: dict[tuple[Any, ...], Entry] = {}
     for entry in found:
-        # A route is where the server registers it, also when its function is generated.
-        declared_in = entry.source.rpartition(":")[0] if entry.kind == ROUTE else entry.node
+        # A route or scheduled job is where its server or hosting file declares it,
+        # also when its function is generated.
+        declared_in = entry.source.rpartition(":")[0] if entry.kind in (ROUTE, JOB) else entry.node
         if ours(file_of_symbol(declared_in)) and not is_test_symbol(graph, entry.node):
             placed = _placed(graph, entry, services)
             # With no known function two declarations share the file, not the line.
@@ -128,6 +132,8 @@ def _placed(graph: Any, entry: Entry, services: RepoServices) -> Entry:
     attrs = graph.nodes.get(entry.node, {}) if entry.node in graph else {}
     if attrs.get("node_type") == "symbol":
         file, line = attrs.get("file_path") or file_of_symbol(entry.node), attrs.get("start_line")
+    elif entry.kind == JOB and entry.file:
+        file, line = entry.file, entry.line
     else:
         file, _, at = entry.source.rpartition(":")
         file, line = (file, int(at)) if at.isdigit() else (entry.source or entry.node, None)

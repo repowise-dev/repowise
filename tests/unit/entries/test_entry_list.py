@@ -506,6 +506,110 @@ def test_a_route_counts_where_the_server_registers_it(tmp_path: Path) -> None:
     assert {name for kind, name in listed if kind == "route"} == {"GET /items", "GET /docs"}
 
 
+def test_a_vercel_cron_and_a_wrangler_cron_are_jobs_on_their_targets(tmp_path: Path) -> None:
+    files = {
+        "pages/api/cleanup.ts": "export default function handler(req, res) {\n  res.end('ok')\n}\n",
+        "vercel.json": (
+            '{\n  "crons": [\n    {"path": "/api/cleanup", "schedule": "0 5 * * *"}\n  ]\n}\n'
+        ),
+        "worker/index.ts": "export async function scheduled(event, env, ctx) {\n  return null\n}\n",
+        "worker/wrangler.toml": (
+            'name = "worker"\nmain = "index.ts"\n\n[triggers]\ncrons = ["0 7 * * 1"]\n'
+        ),
+    }
+    route = Route(
+        "GET",
+        "/api/cleanup",
+        "next-pages",
+        "pages/api/cleanup.ts",
+        1,
+        "pages/api/cleanup.ts::handler",
+    )
+    builder, parsed = _build(tmp_path, files, [route])
+    entries = entries_of_run(builder, parsed).entries
+    assert [(e.name, e.node, e.file, e.line, e.source) for e in entries if e.kind == "job"] == [
+        ("0 5 * * *", "pages/api/cleanup.ts::handler", "pages/api/cleanup.ts", 1, "vercel.json:3"),
+        (
+            "0 7 * * 1",
+            "worker/index.ts::scheduled",
+            "worker/index.ts",
+            1,
+            "worker/wrangler.toml:5",
+        ),
+    ]
+    assert [(e.kind, e.name) for e in entries if e.kind != "job"] == [("route", "GET /api/cleanup")]
+
+
+def test_a_vercel_cron_with_no_matching_route_is_skipped(tmp_path: Path) -> None:
+    files = {
+        "pages/api/cleanup.ts": "export default function handler() {}\n",
+        "vercel.json": '{"crons": [{"path": "/api/missing", "schedule": "0 5 * * *"}]}',
+    }
+    route = Route(
+        "GET",
+        "/api/cleanup",
+        "next-pages",
+        "pages/api/cleanup.ts",
+        1,
+        "pages/api/cleanup.ts::handler",
+    )
+    builder, parsed = _build(tmp_path, files, [route])
+    assert [e for e in entries_of_run(builder, parsed).entries if e.kind == "job"] == []
+
+
+def test_a_wrangler_worker_without_a_scheduled_handler_is_skipped(tmp_path: Path) -> None:
+    files = {
+        "worker/index.ts": "export default { fetch() { return new Response('ok') } }\n",
+        "worker/wrangler.toml": 'main = "index.ts"\n[triggers]\ncrons = ["0 7 * * 1"]\n',
+    }
+    builder, parsed = _build(tmp_path, files)
+    assert [e for e in entries_of_run(builder, parsed).entries if e.kind == "job"] == []
+
+
+def test_two_vercel_projects_with_the_same_path_join_their_own_route(tmp_path: Path) -> None:
+    files = {
+        "one/pages/api/cleanup.ts": "export default function oneHandler() {}\n",
+        "one/vercel.json": '{"crons": [{"path": "/api/cleanup", "schedule": "0 1 * * *"}]}',
+        "two/pages/api/cleanup.ts": "export default function twoHandler() {}\n",
+        "two/vercel.json": '{"crons": [{"path": "/api/cleanup", "schedule": "0 2 * * *"}]}',
+    }
+    routes = [
+        Route(
+            "GET",
+            "/api/cleanup",
+            "next-pages",
+            f"{name}/pages/api/cleanup.ts",
+            1,
+            f"{name}/pages/api/cleanup.ts::{name}Handler",
+        )
+        for name in ("one", "two")
+    ]
+    builder, parsed = _build(tmp_path, files, routes)
+    jobs = [e for e in entries_of_run(builder, parsed).entries if e.kind == "job"]
+    assert [(e.name, e.node, e.source) for e in jobs] == [
+        ("0 1 * * *", "one/pages/api/cleanup.ts::oneHandler", "one/vercel.json:1"),
+        ("0 2 * * *", "two/pages/api/cleanup.ts::twoHandler", "two/vercel.json:1"),
+    ]
+
+
+def test_a_wrangler_jsonc_cron_joins_its_scheduled_handler(tmp_path: Path) -> None:
+    files = {
+        "worker/src/index.ts": "export function scheduled() {}\n",
+        "worker/wrangler.jsonc": (
+            '{\n  // deployed worker\n  "main": "src/index.ts",\n'
+            '  "triggers": {"crons": ["*/5 * * * *"],},\n}\n'
+        ),
+    }
+    builder, parsed = _build(tmp_path, files)
+    (job,) = [e for e in entries_of_run(builder, parsed).entries if e.kind == "job"]
+    assert (job.name, job.node, job.file, job.source) == (
+        "*/5 * * * *",
+        "worker/src/index.ts::scheduled",
+        "worker/src/index.ts",
+        "worker/wrangler.jsonc:4",
+    )
+
+
 def test_a_dotnet_project_is_one_program(tmp_path: Path) -> None:
     project = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>'
     platform = "namespace Shop;\npublic class Program {\n    static void Main(string[] args) {\n        Run(args);\n    }\n}\n"
