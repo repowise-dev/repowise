@@ -352,3 +352,29 @@ def test_a_calls_base_path_is_recomputed_not_stacked() -> None:
     assert (call.contract_id, call.meta["declared_path"]) == (f"http::GET::/orders-api{_O}", _O)
     _run([route, call])  # nothing places the call any more
     assert (call.contract_id, "declared_path" in call.meta) == (f"http::GET::{_O}", False)
+
+
+@pytest.mark.parametrize(
+    ("host", "entries", "path", "external"),
+    [
+        # A deploy file sets the address: its path replaces the default's, its repo the host.
+        ("orders.example.com", _env("/v2"), f"/v2{_O}", False),
+        ("orders.example.com", _env(""), _O, False),
+        # Two files give the key two paths, or none sets it: the default's path stays.
+        ("orders.example.com", _env(None), f"/v1{_O}", False),
+        ("localhost", {}, f"/v1{_O}", False),
+        # With nothing set, a default that names an outside host is a call to that host.
+        ("orders.example.com", {}, f"/v1{_O}", True),
+    ],
+)
+def test_a_deployed_address_replaces_the_default_the_code_writes(
+    host: str, entries: dict, path: str, external: bool
+) -> None:
+    call = _call(f"/v1{_O}", host=host, base_token="ORDERS_URL", default_base="/v1")
+    for _ in range(2):  # recomputed, not stacked
+        _run([_spring("orders", _O), call], entries=entries, base_paths=())
+        assert call.contract_id == f"http::GET::{path}"
+        assert bool(call.meta.get("external")) == external
+        assert call.meta.get("target_repo") == ("orders" if entries else None)
+    _run([call], entries={})  # the deploy file is gone
+    assert call.contract_id == f"http::GET::/v1{_O}"
