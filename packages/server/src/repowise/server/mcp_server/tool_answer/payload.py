@@ -215,14 +215,15 @@ def _no_answer_payload(note: str, *, repository, t0: float) -> dict:
 
 # --- Answer-by-union ---------------------------------------------------------
 
-# A question the list of definitions answers: where a name is defined, or which
-# definitions of it exist. Not one about what they do.
+# A whole question the list of definitions answers: where one name is defined, or
+# which definitions of it exist. Not what they do, nor where something else is.
+_ONE_NAME = r"(?:the )?[^\s?]+(?: (?:class|constant|function|method|symbol|type)(?:s|es)?)?"
 _ASKS_DEFINITIONS_RE = re.compile(
-    r"\bwhere(?:'s| is| are)\b[^?]*\b(?:defined|declared|implemented|located)\b"
-    r"|\bwhere(?:'s| is| are) (?:the )?[^\s?]+"
-    r"(?: (?:class|constant|function|method|symbol|type))?\s*\??\s*$"
-    r"|\b(?:which|what|how many|list|show)(?: (?:me|all|the|every))* (?:definitions?|implementations?)\b"
-    r"|\b(?:which|what) (?:file|module|class|package)(?:s|es)? (?:define|declare|implement)s?\b",
+    rf"(?:where(?:'s| is| are| can i find) {_ONE_NAME}(?: (?:defined|declared|implemented|located))?"
+    r"|(?:which|what|how many|list|show)(?: (?:me|all|the|every))* (?:definition|implementation)s?"
+    rf" of {_ONE_NAME}(?: (?:exist|are there))?"
+    rf"|(?:which|what) (?:file|module|class|package)(?:s|es)? (?:define|declare|implement)s? {_ONE_NAME}"
+    r")\s*\??\s*",
     re.IGNORECASE,
 )
 
@@ -270,7 +271,7 @@ def _union_answer_payload(
     # "Pick the one for your context" answers a question about the definitions.
     # For any other question the caller still has to work it out from them.
     asks_for_them = is_symbol_lookup_question(question, question_ids) or bool(
-        _ASKS_DEFINITIONS_RE.search(question)
+        _ASKS_DEFINITIONS_RE.fullmatch(question.strip())
     )
     _union_confidence = "high" if asks_for_them and not union_truncated else "medium"
     note = (

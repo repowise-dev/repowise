@@ -167,6 +167,8 @@ def test_a_union_still_answers_a_question_about_its_bodies(tmp_path):
         ("What do the implementations of beginArray do?", "medium"),
         ("Is the definition of beginArray thread safe?", "medium"),
         ("Where is beginArray called?", "medium"),
+        ("Where is the caller of beginArray located?", "medium"),
+        ("What implementations of beginArray are thread safe?", "medium"),
         ("What does beginArray do?", "medium"),
         ("Where does beginArray push the array?", "medium"),
     ],
