@@ -23,6 +23,11 @@ BY_NAME = (("m", "."),)
 #: Read off an object. Whoever set it decides what it is, so it may have any name that
 #: code of the repo has.
 OFF_OBJECT = (("m", "?"),)
+#: Functions of a library that make an instance of one of its classes.
+FACTORIES = {
+    "requests.session": "requests.Session",
+    "requests.sessions.session": "requests.Session",
+}
 KINDS = (A_MODULE, BY_NAME, OFF_OBJECT)
 
 
