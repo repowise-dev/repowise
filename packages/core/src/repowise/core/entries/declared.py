@@ -24,6 +24,7 @@ from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
+from repowise.core.ingestion.source_mask import mask_source
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
 
 from .model import API, CLI, TOOL, Entry
@@ -59,12 +60,18 @@ def text_commands(
     """
     out: list[Entry] = []
     for path in sorted(p for p in paths if p in named or not is_excluded_execution_path(p)):
-        python = path.endswith(".py")
-        rx, comment = (_ARGPARSE, "#") if python else (_COMMANDER, ("//", "/*", "*"))
         if not path.endswith((".py", ".js", ".mjs", ".ts")):
             continue
-        for i, line in enumerate(read(path)):
-            if (m := rx.search(line)) and not line.lstrip().startswith(comment):
+        python = path.endswith(".py")
+        lines = read(path)
+        rx = _ARGPARSE if python else _COMMANDER
+        found = [(i, m) for i, line in enumerate(lines) for m in rx.finditer(line)]
+        if not found:
+            continue
+        # A declaration quoted in a comment or a string is none.
+        code = mask_source("\n".join(lines), ".py" if python else ".js", strings=True).split("\n")
+        for i, m in found:
+            if code[i][m.start()] == ".":
                 out.append(Entry(path, CLI, _cli_name(program, m.group(1)), f"{path}:{i + 1}"))
     return out
 

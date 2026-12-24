@@ -19,7 +19,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import networkx as nx
 
@@ -56,7 +56,7 @@ _JS_EXPORT = re.compile(r"\s*export\b|.*\bexports\b")
 # guard Node scripts run behind.
 _JS_RUNS = re.compile(
     r"(?!(?:async\s+)?function\b|.*\bexports?\b.*(?:=>|\bfunction\b).*\.listen\()"
-    r"[^\s/*].*\.listen\(|.*\brequire\.main\s*===?\s*module\b"
+    r"[^\s/*].*\.listen\(|(?!\s*[/*]).*\brequire\.main\s*===?\s*module\b"
 )
 _PHP_LOADS = re.compile(r"(?!\s*(?://|\*|#)).*\b(?:require|include)(?:_once)?\b")
 # ``Startup.cs`` is loaded by the ``Program.cs`` beside it.
@@ -169,6 +169,14 @@ def _programs(
         services,
         read,
     )
+    for path, name in _names(graph, started, services, repo_root):
+        yield Entry(_main_of(graph, path), PROGRAM, name, path, file=path)
+
+
+def _names(
+    graph: Any, started: Collection[str], services: RepoServices, repo_root: Path | str | None
+) -> Iterator[tuple[str, str]]:
+    """Each program of *started* and what tells it from the others."""
     # A script beside other code says nothing about its service; a ``main`` does.
     mains = {p for p in started if PurePosixPath(p).stem.lower() in _UNNAMED}
     speaking = {
@@ -182,8 +190,7 @@ def _programs(
             own = path.removeprefix(f"{service}/") if service else path
         at_root = path in mains and str(PurePosixPath(path).parent) == (service or ".")
         whole = at_root or (path in speaking and beside[service] == 1)
-        name = _program_name(path, whole, services, repo_root) or own
-        yield Entry(_main_of(graph, path), PROGRAM, name, path, file=path)
+        yield path, _program_name(path, whole, services, repo_root) or own
 
 
 def _manifest_folders(services: RepoServices) -> list[str]:
@@ -246,13 +253,13 @@ def _one_each(
     }
     starts -= fronts
     seconds = _seconds_of_a_dotnet_project(started, services)
-    cycles = _import_cycles(graph)
+    circles = _import_circles(graph, started)
     return sorted(
         path
         for path, language in started.items()
         if path not in installed
         and path not in fronts
-        and not _is_module(graph, path, language, starts, cycles.get(path, {path}), read)
+        and not _is_module(graph, path, language, starts, circles.get(path, _ALONE), read)
         and path not in seconds
     )
 
@@ -271,54 +278,81 @@ def _seconds_of_a_dotnet_project(started: Mapping[str, str], services: RepoServi
     return {p for paths in by_project.values() for p in sorted(paths, key=order)[1:]}
 
 
+class _Circle(NamedTuple):
+    """Files that import each other in a circle."""
+
+    files: Collection[str] = ()
+    #: Whether code outside the circle imports one of them.
+    is_loaded: bool = False
+
+
+_ALONE = _Circle()
+
+
 def _is_module(
     graph: Any,
     path: str,
     language: str,
     starts: Collection[str],
-    cycle: Collection[str],
+    circle: _Circle,
     read: LineReader,
 ) -> bool:
     """Whether *path* is imported as a part of something else, whatever its name says.
 
-    A program's own modules may import it back: only what loads the whole *cycle*
-    from outside counts. A web page that loads a script starts it.
+    A program's own modules may import it back, so only what is outside its
+    *circle* counts. A module of a circle something else loads is a part of that,
+    unless a web page loads it or it runs a server itself.
     """
     if language not in _MODULE_LANGUAGES:
         return False
+    importers = _importers(graph, path, circle.files)
     if language == "python":
         # A worker may import the server's ``main.py``: only another program's own module goes.
-        return any(p in starts for p in _importers(graph, path, cycle)) and not (
+        return any(p in starts for p in importers) and not (
             has_python_main_guard("\n".join(read(path)))
         )
-    return any(True for member in cycle for _ in _importers(graph, member, cycle))
+    if any(True for _ in importers):
+        return True
+    return circle.is_loaded and not (
+        _a_page_loads(graph, path) or any(map(_JS_RUNS.match, read(path)))
+    )
 
 
-def _importers(graph: Any, path: str, cycle: Collection[str]) -> Iterator[str]:
-    """The code files outside *cycle* that import *path*."""
+def _importers(graph: Any, path: str, circle: Collection[str]) -> Iterator[str]:
+    """The code files outside *circle* that import *path*."""
     for source, _, kind in graph.in_edges(path, data="edge_type"):
         if (
             kind == "imports"
-            and source not in cycle
+            and source != path
+            and source not in circle
             and graph.nodes[source].get("language") in _MODULE_LANGUAGES
             and not _excluded(graph, source)
         ):
             yield source
 
 
-def _import_cycles(graph: Any) -> dict[str, set[str]]:
-    """``path -> the files it imports in a circle with``, itself too, for those in one."""
+def _a_page_loads(graph: Any, path: str) -> bool:
+    return any(
+        kind == "imports"
+        and graph.nodes[source].get("language") == "html"
+        and not _excluded(graph, source)
+        for source, _, kind in graph.in_edges(path, data="edge_type")
+    )
+
+
+def _import_circles(graph: Any, paths: Collection[str]) -> dict[str, _Circle]:
+    """The import circle of each of *paths* that is in one."""
     imports = nx.DiGraph(
         (source, target)
         for source, target, kind in graph.edges(data="edge_type")
         if kind == "imports" and not target.startswith("external:")
     )
-    return {
-        path: files
-        for files in nx.strongly_connected_components(imports)
-        if len(files) > 1
-        for path in files
-    }
+    circles: dict[str, _Circle] = {}
+    for files in nx.strongly_connected_components(imports):
+        if len(files) > 1 and (inside := files.intersection(paths)):
+            loaded = any(True for path in files for _ in _importers(graph, path, files))
+            circles.update(dict.fromkeys(inside, _Circle(files, loaded)))
+    return circles
 
 
 def _main_of(graph: Any, path: str) -> str:
