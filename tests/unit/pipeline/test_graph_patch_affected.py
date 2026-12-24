@@ -366,6 +366,68 @@ def test_unreached_files_stay_out_of_the_scope(tmp_path: Path) -> None:
     _assert_equals_full(tree, patched, tmp_path)
 
 
+_TWO_LANGUAGES = {
+    "api/store.py": "class Store:\n    def save(self):\n        return 1\n",
+    "api/main.py": "from api.store import Store\n\ndef main():\n    return Store().save()\n",
+    "java/Item.java": "package a;\npublic class Item { public int run() { return 1; } }\n",
+    "java/Holder.java": "package a;\npublic class Holder { public Item item = new Item(); }\n",
+    "java/Use.java": (
+        "package b;\nimport a.Holder;\n"
+        "public class Use { int go(Holder h) { return h.item.run(); } int two(Maker m) { return m.make(); } }\n"
+    ),
+    "other/Maker.java": "package c;\npublic class Maker { public int make() { return 2; } }\n",
+    "web/Widget.ts": "export interface Widget { id: number }\n",
+    "web/show.ts": "export function show(w: Widget) { return w.id; }\n",
+    **{f"web/page{i}.ts": f"// save on default\nexport const page{i} = {i};\nshow{i}();\n" for i in range(12)},
+}
+
+
+def test_a_name_only_spelled_in_another_language_is_not_reached(tmp_path: Path) -> None:
+    """Twelve TypeScript files spell ``on`` in a comment, more than a patch may re-resolve."""
+    tree, seed = _index(tmp_path, _TWO_LANGUAGES)
+    _edit(api__store_DOT_py=_TWO_LANGUAGES["api/store.py"] + "\n    def on(self):\n        return 2\n")(tree)
+
+    patched = _patch(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert not [p for p in patched.patch_plan.scope if p.endswith(".ts")]
+    _assert_equals_full(tree, patched, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("added", "caller"),
+    [
+        pytest.param("class Maker:\n    def make(self):\n        return 1\n", "java/Use.java", id="type-and-method"),
+        pytest.param("class Maker:\n    pass\n", "java/Use.java", id="type"),
+        pytest.param("def make():\n    return 1\n", "java/Use.java", id="function"),
+        pytest.param("class Item:\n    pass\n", "java/Use.java", id="type-of-a-field"),
+    ],
+)
+def test_a_name_counted_over_the_repository_reaches_another_language(
+    tmp_path: Path, added: str, caller: str
+) -> None:
+    tree, seed = _index(tmp_path, _TWO_LANGUAGES)
+    _edit(api__extra_DOT_py=added)(tree)
+
+    patched = _patch(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert caller in patched.patch_plan.scope
+    _assert_equals_full(tree, patched, tmp_path)
+
+
+def test_a_second_file_of_a_name_unties_a_type_found_by_file_name(tmp_path: Path) -> None:
+    tree, seed = _index(tmp_path, _TWO_LANGUAGES)
+    assert ("web/show.ts", "web/Widget.ts") in {(u, v) for u, v, _ in seed["edges"]}
+    _edit(api__widget_DOT_py="SIZE = 1\n")(tree)
+
+    patched = _patch(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    assert ("web/show.ts", "web/Widget.ts") not in patched.graph().edges
+    _assert_equals_full(tree, patched, tmp_path)
+
+
 def test_chained_patches_stay_equal_to_full_builds(tmp_path: Path) -> None:
     tree, seed = _index(tmp_path, _TS)
     edits = [
