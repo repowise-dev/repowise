@@ -14,6 +14,7 @@ from repowise.core.persistence.models import GraphEdge, GraphNode, Page, WikiSym
 from repowise.server.mcp_server import _edit_sites, _line_hits, _meta, _state
 from repowise.server.mcp_server._budget import enforce_response_budget
 from repowise.server.mcp_server.tool_search import search_codebase
+from repowise.server.mcp_server.tool_search.tool import _cut_loose_symbols
 
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
 
@@ -263,6 +264,21 @@ async def test_similar_names_are_cut_only_beside_the_lines_of_an_undefined_name(
     assert len(out["results"]) == kept
     assert out.get("fuzzy_omitted", 0) == 5 - kept
     assert "candidates" not in out
+
+
+@pytest.mark.parametrize(
+    ("names", "kind", "kept"), [(set(), "match", 3), ({"run"}, "match", 5), (set(), "definition", 5)]
+)
+def test_an_indexed_or_defined_name_keeps_its_similar_names(names, kind, kept):
+    out = {
+        "results": [{"path": f"{i}.py"} for i in range(5)],
+        "lines": [{"kind": kind}],
+        "exact_match": False,
+    }
+
+    _cut_loose_symbols(out, "Run", names)
+
+    assert len(out["results"]) == kept
 
 
 @pytest.mark.asyncio
