@@ -166,16 +166,19 @@ def _read_fluent(ctx: ScanContext, out: _File) -> None:
             found = _named(ctx, m)
             out.named.append(found)
             named = entity
-            # Calls on a variable, unless the statement says its entity itself.
+            # Calls on a variable, unless the statement says its entity itself or goes on
+            # after a `}`. Another name is some other builder's.
             if entity_at < (start := _statement_start(ctx, m.start())):
                 first = _FIRST_WORD_RE.match(ctx.uncommented, start)
-                named = variables.get(first[1], entity) if first else entity
+                named = variables.get(first[1]) if first else entity
             if named and m.start() >= part_end:
                 out.entities[named].append(found)
         else:
             # An owned part, or `Entity(name)` with a variable, ends the entity before it.
             configured = m["configured"] or m["typed"] or m["quoted"]
             entity, entity_at = _last(configured) if configured else None, m.start()
+            if entity:  # also after a part whose end was not found
+                part_end = 0
             holder = _holder(ctx, m)
             if holder and entity:
                 variables[holder] = entity

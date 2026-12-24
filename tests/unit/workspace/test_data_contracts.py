@@ -443,8 +443,21 @@ class TestOrmProviders:
             'm.Entity<B>().ToTable("tbl_b"); }\nvoid Part(OwnedNavigationBuilder<B, Address> b) {\n'
             '  b.ToTable("addresses"); ',
             'm.Entity<B>(b => { b.ToTable("tbl_b"); }); m.Entity(type, b => { b.ToTable("any"); }); ',
+            'm.Entity<B>().ToTable("tbl_b"); Tables.For<Item>().ToTable("items"); ',
+            'm.Entity<B>().HasKey(b => new { b.X, b.Y }).ToTable("tbl_b"); ',
+            "m.Entity<A>().OwnsOne(a => a.Part, p => { " + "p.Ignore(x => x.Y); " * 3000 + "});\n"
+            'm.Entity<B>().ToTable("tbl_b"); ',
         ],
-        ids=["one name for two builders", "lambda", "both", "part in a method", "run-time type"],
+        ids=[
+            "one name for two builders",
+            "lambda",
+            "both",
+            "part in a method",
+            "run-time type",
+            "another builder",
+            "after a brace in the chain",
+            "after a long part",
+        ],
     )
     def test_efcore_table_counts_for_the_entity_its_statement_names(
         self, tmp_path: Path, configuration: str
