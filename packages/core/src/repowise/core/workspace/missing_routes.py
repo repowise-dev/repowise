@@ -69,31 +69,20 @@ def find_suspects(
 ) -> list[Suspect]:
     """The unmatched calls that hold the first six facts of this module."""
     calls = [c for c in contracts if c.contract_type == "http" and c.role == "consumer"]
-    first: dict[_Key, Contract] = {}
-    for c in calls:
-        if not c.meta.get("external"):
-            key = _key(c.repo, c.file_path, c.contract_id)
-            kept = first.setdefault(key, c)
-            if kept.symbol_id != c.symbol_id:  # two functions make it, so neither speaks for it
-                first[key] = replace(kept, symbol_id=None)
+    first = _by_row(calls)
     neighbours = _Neighbours(calls, links, diagnostics)
     routes = _Routes([c for c in contracts if c.contract_type == "http" and c.role == "provider"])
-
+    asked = [
+        (row, first.get(_key(row.repo, row.file_path, row.contract_id)))
+        for row in diagnostics.unmatched_consumers
+        if row.contract_type == "http" and row.reason == UnmatchedReason.NO_PROVIDER
+    ]
     suspects = []
-    for row in diagnostics.unmatched_consumers:
-        if row.contract_type != "http" or row.reason != UnmatchedReason.NO_PROVIDER:
-            continue
-        call = first.get(_key(row.repo, row.file_path, row.contract_id))
-        if call is None or call.origin == ContractOrigin.NAME_HEURISTIC:
-            continue
-        path = _segments(call.contract_id)
-        if not _fully_read(path):
-            continue
-        repo = neighbours.reached_by(call)
+    for row, call in asked:
+        repo = _repo_without_route(call, neighbours, routes) if call else None
         if repo is None or diagnostics.http_routes_unresolved.get(repo):
             continue
-        if routes.in_area(repo, path) < _MIN_AREA_ROUTES or routes.may_serve(path):
-            continue
+        path = _segments(call.contract_id)
         suspects.append(
             Suspect(
                 row=row,
@@ -107,6 +96,29 @@ def find_suspects(
             )
         )
     return suspects
+
+
+def _by_row(calls: list[Contract]) -> dict[_Key, Contract]:
+    """The call each unmatched row stands for: the first one its file makes."""
+    first: dict[_Key, Contract] = {}
+    for c in calls:
+        if not c.meta.get("external"):
+            key = _key(c.repo, c.file_path, c.contract_id)
+            kept = first.setdefault(key, c)
+            if kept.symbol_id != c.symbol_id:  # two functions make it, so neither speaks for it
+                first[key] = replace(kept, symbol_id=None)
+    return first
+
+
+def _repo_without_route(call: Contract, neighbours: _Neighbours, routes: _Routes) -> str | None:
+    """The repo that should serve *call* and has no route it might be, if one is known."""
+    path = _segments(call.contract_id)
+    if call.origin == ContractOrigin.NAME_HEURISTIC or not _fully_read(path):
+        return None
+    repo = neighbours.reached_by(call)
+    if repo is None or routes.in_area(repo, path) < _MIN_AREA_ROUTES or routes.may_serve(path):
+        return None
+    return repo
 
 
 class _Neighbours:
@@ -159,11 +171,8 @@ class _Routes:
         self._paths: set[tuple[str, ...]] = set()
         self._open: set[tuple[str, ...]] = set()
         for p in providers:
-            head = open_route_head(p)
-            if head == [] and p.meta.get("method") == "GET":
-                continue  # a page, whatever was asked
             self._paths.add(tuple(_segments(p.contract_id)))
-            if head is not None:
+            if (head := open_route_head(p)) is not None:
                 self._open.add(tuple(head))
         self._ending_in_param = [p for p in providers if _segments(p.contract_id)[-1:] == [_PARAM]]
         self._areas = Counter((p.repo, _area(_segments(p.contract_id))) for p in providers)

@@ -154,6 +154,8 @@ def test_a_call_missing_one_fact_is_not_a_suspect(call: Contract):
         pytest.param(_route("/teams/{**rest}"), id="a catch-all under a mount left out"),
         pytest.param(_route("/api/teams/", framework="go"), id="a Go subtree"),
         pytest.param(_route("/*", method="*"), id="a root catch-all"),
+        pytest.param(_route("/*"), id="a root GET that may be a proxy"),
+        pytest.param(_route("/", framework="go"), id="a root Go subtree"),
         pytest.param(_route("/api/teams/{param}/badges", "other", "PUT"), id="in another repo"),
     ],
 )
@@ -185,11 +187,6 @@ def test_a_next_catch_all_is_read_from_the_file_path():
     route = _route("/api/teams/{path}", framework="nextjs")
     route.file_path = "app/api/teams/[...path]/route.ts"
     assert _suspects(_store(routes=[route])) == []
-
-
-def test_a_page_for_every_other_path_clears_nothing():
-    """A single-page app's fallback answers a missing route with its page."""
-    assert _suspects(_store(routes=[_route("/*")]))
 
 
 def test_a_catch_all_elsewhere_clears_nothing():

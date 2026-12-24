@@ -228,11 +228,7 @@ async def _usage(
     """``(function name, usage, the files outside tests that use it)``."""
     from sqlalchemy import select
 
-    from repowise.core.evidence.ingest import load_origins
-    from repowise.core.ingestion.models import SYMBOL_USE_EDGE_TYPES
-    from repowise.core.ingestion.resolution_basis import supports_claim
-    from repowise.core.ingestion.symbol_identity import file_of_symbol
-    from repowise.core.persistence.models import GraphEdge, GraphNode
+    from repowise.core.persistence.models import GraphNode
 
     function = (
         await session.execute(
@@ -245,35 +241,58 @@ async def _usage(
     ).scalar_one_or_none()
     if function is None:
         return None, RouteCallerUsage.UNKNOWN, []
-    edges = await session.execute(
-        select(GraphEdge.source_node_id, GraphEdge.resolution_origin).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.target_node_id == function.node_id,
-            GraphEdge.source_node_id != function.node_id,
-            GraphEdge.edge_type.in_(SYMBOL_USE_EDGE_TYPES),
-        )
-    )
-    users = [(file_of_symbol(source), supports_claim(origin, source)) for source, origin in edges]
-    origins = await load_origins(session, repo_id, {f for f, _ in users}) if users else {}
-    used_in = sorted({f for f, sure in users if sure and origins[f] != "test"})
+    used_in, users, tests = await _graph_users(function.node_id, session, repo_id)
     if used_in:
         return function.name, RouteCallerUsage.USED, used_in
 
-    places = (written or {}).get(_function_name(suspect), [])
-    own = [
-        (path, line)
-        for path, line in places
-        if path == function.file_path and function.start_line <= line <= function.end_line
-    ]
-    if not own:  # the search has not seen this code
+    mentions = _files_naming(function, (written or {}).get(_function_name(suspect), []))
+    if mentions is None:
         return function.name, RouteCallerUsage.UNKNOWN, []
-    mentions = {path for path, line in places if (path, line) not in own}
-    tests = {f for f, _ in users if origins[f] == "test"}
     if tests and mentions <= tests:
         return function.name, RouteCallerUsage.TESTS_ONLY, []
     if users or mentions or await _may_be_run_by_framework(root, function, session, repo_id):
         return function.name, RouteCallerUsage.UNKNOWN, []
     return function.name, RouteCallerUsage.UNUSED, []
+
+
+async def _graph_users(
+    symbol_id: str, session: Any, repo_id: str
+) -> tuple[list[str], set[str], set[str]]:
+    """``(files outside tests that surely use the symbol, every file that may, the tests)``."""
+    from sqlalchemy import select
+
+    from repowise.core.evidence.ingest import load_origins
+    from repowise.core.ingestion.models import SYMBOL_USE_EDGE_TYPES
+    from repowise.core.ingestion.resolution_basis import supports_claim
+    from repowise.core.ingestion.symbol_identity import file_of_symbol
+    from repowise.core.persistence.models import GraphEdge
+
+    edges = await session.execute(
+        select(GraphEdge.source_node_id, GraphEdge.resolution_origin).where(
+            GraphEdge.repository_id == repo_id,
+            GraphEdge.target_node_id == symbol_id,
+            GraphEdge.source_node_id != symbol_id,
+            GraphEdge.edge_type.in_(SYMBOL_USE_EDGE_TYPES),
+        )
+    )
+    users = [(file_of_symbol(source), supports_claim(origin, source)) for source, origin in edges]
+    files = {f for f, _ in users}
+    origins = await load_origins(session, repo_id, files) if files else {}
+    tests = {f for f in files if origins[f] == "test"}
+    return sorted({f for f, sure in users if sure} - tests), files, tests
+
+
+def _files_naming(function: Any, places: list[tuple[str, int]]) -> set[str] | None:
+    """The files that write the function's name outside its own code, from *places*.
+
+    None when its own code is not among them: the search has not seen it.
+    """
+    own = {
+        (path, line)
+        for path, line in places
+        if path == function.file_path and function.start_line <= line <= function.end_line
+    }
+    return {path for path, line in places if (path, line) not in own} if own else None
 
 
 async def _ask_other_repos(
