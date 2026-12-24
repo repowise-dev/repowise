@@ -91,6 +91,8 @@ class CallSite:
     on_base: bool = False
     # The interface or base method the code names, when its implementation runs.
     named: str | None = None
+    # How the caller reaches the function: see ``flow_trace.RELATIONS``.
+    relation: str = "calls"
 
 
 #: A callee with no recorded line comes after every call whose place is known.
@@ -127,14 +129,14 @@ def _hands_closure(text: str, opener: str, called: bool, below: Iterable[str] = 
         return False
     if not called:
         return True
-    given = "\n".join((text[at + len(opener) - 1 :], *map(_code_only, below)))
+    given = "\n".join((text[at + len(opener) - 1 :], *map(code_only, below)))
     return bool(_CLOSURE.search(given) or _FIRST_CLOSURE.match(given))
 
 
 def _taken_by(text: str, called: bool = False, below: Iterable[str] = ()) -> str | None:
     """The block of a function handed to a call that *text* leaves open, or a Rust error arm.
 
-    *text* is blanked by :func:`_code_only`.
+    *text* is blanked by :func:`code_only`.
     """
     if _ERR_ARM.match(text) or (_IF_ERR.match(text) and _open_block(text)):
         return "handler"
@@ -159,7 +161,7 @@ def _keyword(text: str) -> tuple[re.Match[str], str] | None:
 
 def _block_of(text: str, called: bool, below: Iterable[str]) -> str | None:
     """The kind of block a line opens, when its call sits deeper, after the lines *below*."""
-    if taken := _taken_by(_code_only(text), called, below):
+    if taken := _taken_by(code_only(text), called, below):
         return taken
     if found := _keyword(text):
         return found[1]
@@ -171,7 +173,7 @@ def _block_of(text: str, called: bool, below: Iterable[str]) -> str | None:
 def _in_condition(head: str, until: list[str]) -> bool:
     """Whether the condition *head* opens is still open after the lines *until* the call."""
     keyword = _ELSE_IF.match(head) or _HEAD.match(head)
-    rest = _code_only(head)[keyword.end() :].lstrip() if keyword else ""
+    rest = code_only(head)[keyword.end() :].lstrip() if keyword else ""
     if rest.startswith("(") and (close := _signature_end(rest)):
         after = rest[close + 1 :].lstrip()
         if after and not _CONDITION_GOES_ON.match(after):
@@ -180,7 +182,7 @@ def _in_condition(head: str, until: list[str]) -> bool:
     for text in until:
         if depth <= 0:
             return False
-        depth += _open_brackets(_code_only(text))
+        depth += _open_brackets(code_only(text))
     return depth > 0
 
 
@@ -189,7 +191,7 @@ def _enclosing(lines: list[str], line: int, def_line: int, col: int) -> list[str
     kinds: list[str] = []
     limit = _indent(lines[line - 1])
     called = bool(_CALLED.match(lines[line - 1], col))
-    before = _code_only(lines[line - 1])[:col]
+    before = code_only(lines[line - 1])[:col]
     for number in range(line - 1, max(def_line, 1) - 1, -1):
         if limit == 0:
             break
@@ -202,7 +204,7 @@ def _enclosing(lines: list[str], line: int, def_line: int, col: int) -> list[str
         if stripped == "{":  # the head is above, at the brace's own indent
             limit = indent + 1
             continue
-        if stripped.startswith((")", "]")) and not _taken_by(_code_only(stripped)):
+        if stripped.startswith((")", "]")) and not _taken_by(code_only(stripped)):
             continue
         if _SCOPE.match(stripped):
             break
@@ -219,7 +221,7 @@ def _enclosing(lines: list[str], line: int, def_line: int, col: int) -> list[str
 def _past_condition(rest: str) -> bool:
     """Whether *rest*, the text from a block's condition up to a call, has entered the block.
 
-    *rest* is blanked by :func:`_code_only`.
+    *rest* is blanked by :func:`code_only`.
     """
     if _open_block(rest):
         return True
@@ -239,7 +241,7 @@ def _past_condition(rest: str) -> bool:
 
 def _same_line(text: str, col: int) -> str | None:
     """The block a call at *col* of its own line sits in: ``if (x) call();``."""
-    before = _code_only(text)[:col].lstrip().lstrip("}").lstrip()
+    before = code_only(text)[:col].lstrip().lstrip("}").lstrip()
     if taken := _taken_by(before, called=bool(_CALLED.match(text, col))):
         return taken
     if _INLINE_ARM.search(before):
@@ -270,7 +272,7 @@ def source_lines(language: str | None, lines: list[str]) -> list[str]:
     return [t.replace("//", "/ ") for t in lines] if language in _SLASHES_COMPUTE else lines
 
 
-def _code_only(text: str) -> str:
+def code_only(text: str) -> str:
     """*text* with its quoted strings and comments blanked, every column kept."""
 
     def blank(found: re.Match[str]) -> str:
@@ -285,7 +287,7 @@ def _code_only(text: str) -> str:
 
 def _find_call(text: str, names: Collection[str]) -> re.Match[str] | None:
     """Where *text* calls one of *names*; a string counts only when the code does not."""
-    code = _code_only(text)
+    code = code_only(text)
     for name in names:
         word = rf"(?<!\w){re.escape(name)}"
         call = re.compile(rf"{word}\s*(?:(?:::)?<[^()]*>)?\s*\(")
@@ -349,7 +351,7 @@ def call_end(lines: list[str], line: int, start: re.Match[str] | None) -> tuple[
         return line, start.end()
     depth, col = 0, start.end() - 1
     for number in range(line, min(len(lines), line + _MAX_CALL_LINES) + 1):
-        text = _code_only(lines[number - 1])
+        text = code_only(lines[number - 1])
         if number == line and text[col] != "(":  # the call is itself inside a string
             text = lines[number - 1]
         closure = _CLOSURE.search(text, col)
@@ -404,11 +406,11 @@ def _deferred_by(
     held: list[int] = []
     limit = _indent(lines[line - 1]) + 1
     if re.match(r"\s*defer\s+(?!func\b|\{)", lines[line - 1]):
-        rest = _code_only(lines[end[0] - 1])[end[1] :].strip()
+        rest = code_only(lines[end[0] - 1])[end[1] :].strip()
         if rest not in ("", ";") and not rest.startswith("//"):
             return []
     elif re.match(r"\s*defer\b", lines[line - 1]):
-        before = _code_only(lines[line - 1])[:col]
+        before = code_only(lines[line - 1])[:col]
         if "}" in before and before.count("{") == before.count("}"):
             return []  # ``defer func(v int) { .. }(build())``
     for number in range(line, max(def_line, 1) - 1, -1):
