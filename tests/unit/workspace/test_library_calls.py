@@ -94,24 +94,8 @@ def not_known(link, n):
 
 
 def too_many(n):
-    path = "/0"
-    if n == 1:
-        path = "/1"
-    if n == 2:
-        path = "/2"
-    if n == 3:
-        path = "/3"
-    if n == 4:
-        path = "/4"
-    if n == 5:
-        path = "/5"
-    if n == 6:
-        path = "/6"
-    if n == 7:
-        path = "/7"
-    if n == 8:
-        path = "/8"
-    requests.get(API + path)  # -> ?
+    digit = {"a": "0", "b": "1", "c": "2", "d": "3", "e": "4"}[n]
+    requests.get(f"{API}/{digit}{digit}")  # -> ?
 
 
 def not_a_request(cache, url):
@@ -242,6 +226,195 @@ app.config["LOGIN_URL"] = "http://users/login"
 def login():
     requests.get(app.config["LOGIN_URL"])  # -> GET /login
 """,
+    "app/tables.py": """
+import requests
+
+API = "https://api.example.com/v2"
+PATHS = {"users": "/users", "teams": {"all": "/teams"}}
+
+
+def picked(kind, name):
+    requests.get(API + PATHS["users"])  # -> GET /v2/users
+    requests.get(API + PATHS["teams"]["all"])  # -> GET /v2/teams
+    requests.get(API + {"a": "/a", "b": "/b"}[kind])  # -> GET /v2/a|/v2/b
+    requests.get(API + {"a": "/a", kind: "/b"}["c"])  # -> GET /v2/b
+    requests.get(API + {"a": "/a"}.get(kind, "/other"))  # -> GET /v2/a|/v2/other
+    requests.get(API + {"a": "/a"}.get("a", "/other"))  # -> GET /v2/a
+    first, last = "/first", "/last"
+    requests.get(API + last)  # -> GET /v2/last
+    left, right = name.split(":")
+    requests.get(f"{API}/pairs/{right}")  # -> GET /v2/pairs/{param}
+
+
+def operate(name, key):
+    requests.get(API + PATHS[name])  # -> ?
+    requests.get(API + {"a": "/a"}[key])  # -> GET /v2/a
+
+
+def operated(key):
+    operate("users", key)
+
+
+def looped(kind):
+    urls = {"x": {"one": "/one", "two": "/two"}}
+    for key, path in urls[kind].items():
+        requests.get(API + path)  # -> GET /v2/one|/v2/two
+    for path in ("/three", "/four"):
+        requests.get(API + path)  # -> GET /v2/three|/v2/four
+    for number, path in enumerate(["/five"]):
+        requests.get(API + path)  # -> GET /v2/five
+    for path in {"/six": 1}:
+        requests.get(API + path)  # -> GET /v2/six
+    for path in {"x": "/seven"}.values():
+        requests.get(API + path)  # -> GET /v2/seven
+""",
+    "app/ways.py": """
+import requests
+
+API = "https://api.example.com/v2"
+
+
+def each_way(kind):
+    path = "/never"
+    if kind == 1:
+        path = "/dropped"
+        path = "/one"
+        requests.get(API + path)  # -> GET /v2/one
+    elif kind == 2:
+        path = "/two"
+        requests.get(API + path)  # -> GET /v2/two
+    else:
+        raise ValueError(kind)
+    requests.get(API + path)  # -> GET /v2/one|/v2/two
+
+
+def some_ways(kind):
+    path = "/start"
+    if kind == 1:
+        path = "/one"
+    elif kind == 2:
+        path = "/gone"
+        return
+    requests.get(API + path)  # -> GET /v2/start|/v2/one
+
+
+def nothing_yet(kind):
+    path = None
+    if kind:
+        path = "/set"
+    requests.get(API + path)  # -> GET /v2/set
+
+
+def clean(url):
+    url = url[:-1] if url.endswith("/") else url
+    if url.startswith("ws://"):
+        return url
+    return f"https://{url}" if not url.startswith("http") else url
+
+
+def cleaned(unknown):
+    requests.get(clean("https://api.example.com/v3/") + "/kept")  # -> GET /v3/kept
+    requests.get(clean(unknown) + "/open")  # -> GET /open
+    requests.get(API[:-3] + "/cut")  # -> GET /cut
+""",
+    "app/vault.py": """
+import os
+from urllib.parse import quote
+
+import requests
+from pydantic import Field
+from pydantic_settings import BaseSettings
+
+
+class Vault:
+    def __init__(self, addr=None, mount=None, path=""):
+        self.addr = (addr or "http://127.0.0.1:8200").rstrip("/")
+        self.mount = (mount or "/secret/").strip("/")
+        self.path = path or "/fallback"
+
+    def read(self, key):
+        requests.get(f"{self.addr}/v1/{quote(self.mount, safe='')}/{key}")  # -> GET /v1/secret/{param}
+
+    def _post(self, path):
+        requests.post(self.addr + path)
+
+    def seal(self):
+        self._post(f"/v1/{self.mount}/seal")  # -> POST /v1/secret/seal
+
+    def other(self):
+        requests.get(self.addr + self.path)  # -> GET /fallback
+
+
+def opened():
+    return Vault(os.getenv("VAULT_ADDR"), os.getenv("VAULT_MOUNT"))
+
+
+def by_setting():
+    base = os.getenv("BASE_URL") or "http://localhost/v9"
+    requests.get(base + "/x")  # -> GET /v9/x
+
+
+class Signer(Vault):
+    def __init__(self, addr=None, mount="signer"):
+        super().__init__(addr=addr, mount=mount)
+
+    def sign(self):
+        self._post(f"/v1/{self.mount}/sign")  # -> POST /v1/signer/sign
+
+    def read_key(self):
+        return self.read("ca")
+
+
+def signer(config):
+    return Signer(config.addr, getattr(config, "SIGNER_MOUNT", "signer"))
+
+
+def with_client(session=None):
+    session = session or requests.Session()
+    session.get("http://jobs/api/run")  # -> GET /api/run
+
+
+def quoted():
+    requests.get("http://jobs/files/" + quote("a b/c", safe=""))  # -> GET /files/a%20b%2fc
+
+
+class Settings(BaseSettings):
+    feed_url: str = "https://feed.example.com/v4/"
+    named_url: str | None = Field(default="https://feed.example.com/v5")
+
+
+settings = Settings()
+
+
+def by_settings_class():
+    requests.get(settings.feed_url + "items")  # -> GET /v4/items
+    requests.get(settings.named_url + "/items")  # -> GET /v5/items
+
+
+class Analyzer:
+    def _start(self):
+        return requests.post(self.url)
+
+    def _result(self, key):
+        return requests.get(f"{self.url}/results/{key}")  # -> GET /results/{param}
+
+
+class Scan(Analyzer):
+    url = "http://tools:4002/scan"
+
+    def run(self):
+        self._start()  # -> POST /scan
+        self._result("a")
+
+
+class Feed:
+    url = "https://feed.example.com/v3/"
+
+    def run(self, cof, name):
+        if cof:
+            self.url += "cof/"
+        requests.get(self.url + name)  # -> GET /v3/{param}|/v3/cof/{param}
+""",
 }
 
 
@@ -297,6 +470,12 @@ async def test_a_real_index_resolves_each_call_to_what_its_comment_says(
     assert (call.contract.origin, call.contract.meta["hops"], call.hops) == ("dataflow", 2, 2)
     assert call.caller_id == "app/uses_helper.py::load"
     assert (call.library_symbol, call.sink) == ("requests.request", ("app/helper.py", 8))
+
+
+async def test_a_setting_keeps_its_name_beside_its_default(resolved: list[ResolvedCall]) -> None:
+    [call] = [c.contract for c in resolved if c.contract and c.contract.meta["path"] == "/v9/x"]
+    meta = {key: call.meta.get(key) for key in ("base_token", "default_base", "host")}
+    assert meta == {"base_token": "BASE_URL", "default_base": "/v9", "host": "localhost"}
 
 
 async def test_the_workspace_store_holds_the_resolved_calls(repo: Path) -> None:

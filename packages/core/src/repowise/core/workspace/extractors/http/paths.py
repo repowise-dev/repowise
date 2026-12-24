@@ -245,6 +245,11 @@ def trailing_glued_name(path: str) -> str | None:
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
+#: ``meta`` key: the part of a call's path that the default of its ``base_token`` setting
+#: holds. A deploy file that sets the setting replaces it.
+DEFAULT_BASE_KEY = "default_base"
+
+
 def base_token_identifier(base_token: str) -> str:
     """Reduce a base expression to its trailing identifier for config lookup.
 

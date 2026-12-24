@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
-from urllib.parse import urljoin
+from dataclasses import dataclass, replace
+from urllib.parse import quote, urljoin
 
 from .expressions import Call, Expr, Function, Text, Unread
 
@@ -17,19 +17,26 @@ _AT_START = frozenset({"lstrip", "removeprefix"})
 TRIMS = _AT_START | {"strip", "rstrip", "removesuffix"}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Hole:
-    """A part only known at run time."""
+    """A part only known at run time, and the text the code puts where none is given."""
 
     name: str
+    unset: Template | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Param:
-    """What *fn*'s caller passes as *name*."""
+    """What *fn*'s caller passes as *name*, and the text *fn* puts for one that is not set.
+
+    With *own* it is the attribute *name* of the object *fn* is called on, which
+    neither its class nor a base of it gives a value.
+    """
 
     fn: Function
     name: str
+    unset: Template | None = None
+    own: bool = False
 
 
 #: What stands for a value with too many alternatives. A path that holds it is not known.
@@ -42,6 +49,68 @@ Template = tuple[str | Hole | Param, ...]
 def starts_with(template: Template) -> str:
     """The written text *template* opens with, empty when that is a hole."""
     return template[0] if template and isinstance(template[0], str) else ""
+
+
+def is_setting(name: str) -> bool:
+    """Whether *name* is written as a setting's: ``API_URL``."""
+    return re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", name) is not None
+
+
+def is_unknown(template: Template) -> bool:
+    """Whether *template* is a hole the code puts nothing in, or nothing at all."""
+    match template:
+        case (Hole(unset=None),):
+            return True
+    return not any(template)
+
+
+def or_else(template: Template, unset: Template | None) -> Template:
+    """``template or unset``.
+
+    A parameter keeps *unset* until its caller is read, and a setting until the
+    deployment is: it may give another value.
+    """
+    match template:
+        case _ if unset is None or template == (UNSETTLED,):
+            return template
+        case (Param(unset=None) as piece,):
+            return (replace(piece, unset=unset),)
+        case (Hole(name=name, unset=None) as piece,) if is_setting(name):
+            return (replace(piece, unset=unset),)
+    return unset if is_unknown(template) else template
+
+
+def written_out(template: Template) -> Template:
+    """*template* with the text the code puts in each part that is not given."""
+    return tuple(
+        x
+        for piece in template
+        for x in (
+            (piece,) if isinstance(piece, str) or piece.unset is None else written_out(piece.unset)
+        )
+    )
+
+
+def quoted(template: Template, safe: str) -> Template:
+    """*template* with its written parts percent-encoded."""
+    return tuple(quote(p, safe=safe) if isinstance(p, str) else p for p in template)
+
+
+def sliced(template: Template, start: int, stop: int | None) -> Template:
+    """``template[start:stop]``, where the cut falls inside the written ends."""
+    match template:
+        case (Hole(unset=tuple() as unset) | Param(unset=tuple() as unset),):
+            return (replace(template[0], unset=sliced(unset, start, stop)),)
+    if len(template) == 1 and isinstance(template[0], str):
+        return (template[0][start:stop],)
+    first, last = starts_with(template), template[-1] if template else ""
+    if start >= 0 and stop is None and len(first) > start:
+        return (first[start:], *template[1:])
+    if not start and stop is not None and stop < 0 and isinstance(last, str) and len(last) >= -stop:
+        return (*template[:-1], last[:stop])
+    # An unknown end stays unknown, so ``base[:-1]`` is still a base.
+    known = first if start else isinstance(last, str)
+    return (UNSETTLED,) if known else template
 
 
 def slots(call: Call, text: str) -> Iterator[Expr]:
@@ -80,6 +149,12 @@ def url_joined(base: Template, path: Template) -> Template:
         return (*base, *path)
     if re.match(r"\w+://", start):
         return path
+    match base:
+        case (Hole(unset=tuple() as unset) as setting,):
+            rooted = start.startswith("/")
+            folder = _host(unset) if rooted else url_joined(unset, (".",))
+            above = replace(setting, unset=trimmed(folder, "rstrip", ("/",)))
+            return (above, *path) if rooted else (above, "/", *path)
     last = base[-1] if base else None
     if start.startswith("/"):
         return (*_host(base), *path)
@@ -107,6 +182,9 @@ def trimmed(template: Template, operation: str, what: Template) -> Template:
         return template
     first = operation in _AT_START
     end = template[0 if first else -1]
+    if not isinstance(end, str) and end.unset:
+        end = replace(end, unset=trimmed(end.unset, operation, what))
+        return (end, *template[1:]) if first else (*template[:-1], end)
     if not isinstance(end, str):
         return template
     if not all(isinstance(piece, str) for piece in what):

@@ -14,18 +14,23 @@ from itertools import islice, product
 
 from ..http.python_libraries import PYTHON_HTTP_LIBRARIES
 from .expressions import (
-    Assigned,
     Call,
     Choice,
     Class,
+    Each,
+    Either,
+    Equal,
     Expr,
     Function,
+    Given,
     Item,
     Joined,
     Member,
     Module,
     Name,
+    Table,
     Text,
+    This,
     Unread,
 )
 from .project import Project
@@ -36,18 +41,26 @@ from .templates import (
     Hole,
     Param,
     Template,
+    is_setting,
+    is_unknown,
+    or_else,
+    quoted,
     replaced,
+    sliced,
     slots,
     trimmed,
     url_joined,
+    written_out,
 )
 
 # Alternatives an expression can have before it counts as unknown, how deep one is followed,
 # and the steps spent on one.
-_MAX_VALUES = 8
+_MAX_VALUES = 16
 _MAX_DEPTH = 16
 _MAX_STEPS = 4000
 _END = 1 << 30
+_ANY = Unread("item")
+_NOTHING = Choice(())
 
 
 @dataclass(frozen=True)
@@ -68,14 +81,23 @@ class Client:
 
 @dataclass(frozen=True)
 class Instance:
-    """An object of a repo class. *call* made it, or it is a method's own object."""
+    """An object of a repo class. *call* made it, or it is the own object of *method*."""
 
     cls: Class
     call: Call | None = None
     frame: Frame | None = None
+    method: Function | None = None
 
 
-Value = Template | Library | Client | Instance | Class | Module
+@dataclass(frozen=True)
+class Container:
+    """A written table or list, whose entries are read in *frame*."""
+
+    table: Table
+    frame: Frame
+
+
+Value = Template | Library | Client | Instance | Container | Class | Module
 
 
 @dataclass(frozen=True, eq=False)
@@ -91,10 +113,11 @@ class Frame:
 
 
 _CLIENTS = {f"{lib.module}.{name}" for lib in PYTHON_HTTP_LIBRARIES for name in lib.clients}
-_SETTING_RE = re.compile(r"[A-Z][A-Z0-9_]{2,}")
+_TABLE_READS = frozenset({"get", "values"})
 # Calls that give back the text of their first argument, or of their receiver.
 _SAME_ARGUMENT = frozenset({"str", "URL", "HttpUrl"})
 _SAME_RECEIVER = frozenset({"encode", "decode", "geturl"})
+_QUOTES = frozenset({"quote", "quote_plus"})
 
 
 def text_of(value: Value) -> Template:
@@ -104,30 +127,15 @@ def text_of(value: Value) -> Template:
     return (Hole(value.dotted.rpartition(".")[2] if isinstance(value, Library) else "object"),)
 
 
-def _mentions(expr: Expr, name: str) -> bool:
-    waiting = [expr]
-    while waiting:
-        match waiting.pop():
-            case Name(name=found) if found == name:
-                return True
-            case Member(of=of) | Item(of=of):
-                waiting.append(of)
-            case Joined(parts=parts) | Choice(options=parts):
-                waiting += parts
-            case Call(callee=callee, args=args, keywords=keywords):
-                waiting += [callee, *args, *keywords.values()]
-    return False
+def _whole(template: Template) -> str | None:
+    """The text *template* is when all of it is written."""
+    written = [p for p in template if isinstance(p, str)]
+    return "".join(written) if len(written) == len(template) else None
 
 
-def _reaching(assigned: list[Assigned], name: str, line: int) -> tuple[list[Assigned], bool]:
-    """What *name* can hold at *line*, last assignment first, and whether one of them always ran."""
-    out: list[Assigned] = []
-    for a in reversed(assigned):
-        if a.line < line or (a.line == line and not _mentions(a.value, name)):
-            out.append(a)
-            if a.settled:
-                return out, True
-    return out, False
+def _number(expr: Expr) -> int | None:
+    written = isinstance(expr, Text) and re.fullmatch(r"-?\d+", expr.text)
+    return int(expr.text) if written else None
 
 
 class Values:
@@ -136,10 +144,13 @@ class Values:
     def __init__(self, project: Project) -> None:
         self._project = project
         self._steps = 0
+        # Attribute values being read: `self.url += "/x"` reads the ones before it.
+        self._open: set[int] = set()
 
     def read(self, expr: Expr, frame: Frame) -> list[Value]:
         """The values *expr* can have in *frame*, each once."""
         self._steps = 0
+        self._open.clear()
         return self._of(expr, frame, 0)
 
     def texts(self, expr: Expr, frame: Frame) -> list[Template]:
@@ -164,24 +175,44 @@ class Values:
                 return [(text,)]
             case Joined(parts=parts):
                 return self._joined(parts, frame, depth)
-            case Choice(options=options):
-                return [v for o in options for v in self._of(o, frame, depth)]
+            case Choice(options=options, test=test):
+                holds = self._holds(test, frame, depth) if test is not None else None
+                if holds is not None:
+                    options = options[:1] if holds else options[1:]
+                return self._one_of(((o, frame) for o in options), depth)
+            case Either(options=options):
+                return self._either(options, frame, depth)
             case Name(name=name):
                 return self._name(name, frame, depth)
+            case This():
+                fn = frame.fn
+                if fn.owner is None:
+                    return [(Hole("self"),)]
+                return [frame.this or Instance(fn.owner, method=fn if fn.name else None)]
+            case Table():
+                return [Container(expr, frame)]
             case Member(of=of, name=name):
                 owners = self._of(of, frame, depth)
                 return [v for owner in owners for v in self._member(owner, name, depth)]
-            case Item(of=Member(name="config"), key=str() as key):
+            case Item(of=Member(name="config"), key=Text(text=key)):
                 stored = self._project.config_values(key)
                 found = [v for fn, x in stored for v in self._of(x, Frame(fn), depth)]
                 return found or [(Hole(key),)]
-            case Item(key=key):
-                return [(Hole(key or "item"),)]
+            case Item(of=of, key=key):
+                return self._item(of, key, frame, depth)
+            case Each(of=of):
+                return self._each(of, frame, depth)
+            case Equal():
+                return [(Hole("bool"),)]
             case Call():
                 return self._call(expr, frame, depth)
             case Unread(label=label):
                 return [(Hole(label),)]
         raise TypeError(expr)
+
+    def _one_of(self, ways: Iterable[tuple[Expr, Frame]], depth: int) -> list[Value]:
+        """The values of each of *ways*. ``None`` is no text, so it is left to the others."""
+        return [v for x, at in ways if x != _NOTHING for v in self._of(x, at, depth)]
 
     def _joined(self, parts: Iterable[Expr], frame: Frame, depth: int) -> Iterator[Template]:
         """*parts* written one after the other.
@@ -199,11 +230,117 @@ class Values:
         for chosen in product(*options):
             yield tuple(piece for template in chosen for piece in template)
 
+    def _either(self, options: tuple[Expr, ...], frame: Frame, depth: int) -> list[Value]:
+        """The values ``a or b or c`` can have: an unset or unknown one leaves it to the next."""
+        out: list[Value] = []
+        unknown: list[Template] = []
+        for option in options:
+            found = self._of(option, frame, depth)
+            unset = [v for v in found if self._may_be_unset(v)]
+            unknown += [v for v in unset if isinstance(v, tuple) and any(v)]
+            settled = [v for v in found if v not in unset]
+            if out and len(settled) == 1 and isinstance(settled[0], tuple):
+                # Each parameter so far keeps this text for a caller that gives none.
+                return [or_else(v, settled[0]) if self._is_param(v) else v for v in out]
+            out += settled
+            if settled and not any(self._is_param(v) for v in settled):
+                break
+        given = [t for t in unknown if isinstance(t[0], Hole) and is_setting(t[0].name)]
+        if given and len(out) == 1 and isinstance(out[0], tuple):
+            return [or_else(given[0], out[0])]
+        return [*(given if out else unknown[:1]), *out]
+
+    @staticmethod
+    def _is_param(value: Value) -> bool:
+        return isinstance(value, tuple) and len(value) == 1 and isinstance(value[0], Param)
+
+    @staticmethod
+    def _may_be_unset(value: Value) -> bool:
+        if isinstance(value, Client):
+            return value.call is None
+        return isinstance(value, tuple) and value != (UNSETTLED,) and is_unknown(value)
+
+    def _holds(self, test: Expr, frame: Frame, depth: int) -> bool | None:
+        """Whether *test* holds, when the written parts settle it."""
+        match test:
+            case Call(callee=Member(of=of, name="startswith"), args=(Text(text=text),)):
+                at_start = True
+            case Call(callee=Member(of=of, name="endswith"), args=(Text(text=text),)):
+                at_start = False
+            case Equal(left=left, right=right):
+                sides = [self._templates(side, frame, depth) for side in (left, right)]
+                texts = [_whole(side[0]) if len(side) == 1 else None for side in sides]
+                return texts[0] == texts[1] if None not in texts else None
+            case _:
+                return None
+        found = self._templates(of, frame, depth)
+        if len(found) != 1 or not found[0]:
+            return None
+        written = written_out(found[0])
+        end = written[0 if at_start else -1]
+        if not isinstance(end, str) or (len(end) < len(text) and len(written) > 1):
+            return None
+        return end.startswith(text) if at_start else end.endswith(text)
+
+    # -- Tables ------------------------------------------------------------
+
+    def _item(self, of: Expr, key: Expr, frame: Frame, depth: int) -> list[Value]:
+        """``of[key]``: the entry written for *key*, or each of them when it is not known."""
+        name = key.text if isinstance(key, Text) and not key.text.lstrip("-").isdigit() else "item"
+        owners = self._of(of, frame, depth)
+        tables = [t for t in owners if isinstance(t, Container)]
+        if not tables:
+            return [(Hole(name),)]
+        found = self._templates(key, frame, depth)
+        if any(self._is_param(t) and self._is_written_by_callers(t[0]) for t in found):
+            return [(UNSETTLED,)]
+        keys = [_whole(t) for t in found]
+        return [
+            v
+            for t in tables
+            for x in self._entries(t, keys, depth)
+            for v in self._of(x, t.frame, depth)
+        ]
+
+    def _is_written_by_callers(self, param: Param) -> bool:
+        """Whether a call writes a text for *param*: each call then picks an entry of its own.
+
+        Ceiling: such a request is not read. Reading it needs the entry kept beside its key.
+        """
+        return not param.own and any(
+            isinstance(param.fn.bind(call).get(param.name), Text)
+            for _, call in self._project.callers(param.fn)
+        )
+
+    def _entries(self, of: Container, keys: list[str | None], depth: int) -> list[Expr]:
+        entries = of.table.entries
+        if None in keys:
+            return [value for _, value in entries]
+        if all(key is None for key, _ in entries):
+            values = [value for _, value in entries]
+            at = [int(k) for k in keys if k is not None and k.lstrip("-").isdigit()]
+            return [values[i] for i in at if -len(values) <= i < len(values)]
+        written = [
+            (_whole(text), value)
+            for key, value in entries
+            if key is not None
+            for text in self._templates(key, of.frame, depth)
+        ]
+        # A key only known at run time may be the one that is asked for.
+        found = [value for key, value in written if key in keys]
+        return found or [value for key, value in written if key is None]
+
+    def _each(self, of: Expr, frame: Frame, depth: int) -> list[Value]:
+        out: list[Value] = []
+        for table in self._of(of, frame, depth):
+            for key, value in table.table.entries if isinstance(table, Container) else ():
+                taken = value if key is None else key
+                out += self._of(taken, table.frame, depth)
+        return out or [(Hole("each"),)]
+
     # -- Names -------------------------------------------------------------
 
     def _name(self, name: str, frame: Frame, depth: int) -> Iterable[Value]:
-        if name in ("self", "cls") and frame.fn.owner is not None:
-            return [frame.this or Instance(frame.fn.owner)]
         if frame.body is not None and name in frame.body.fields:
             return self._field(Instance(frame.body), name, depth)
         while frame.fn.name:
@@ -219,10 +356,10 @@ class Values:
     def _local(self, name: str, frame: Frame, depth: int) -> list[Value]:
         """What the local or parameter *name* of *frame*'s function is."""
         fn, args, this = frame.fn, frame.args, frame.this
-        live, settled = _reaching(fn.assigned.get(name, []), name, frame.line)
-        out = [v for a in live for v in self._of(a.value, Frame(fn, a.line, args, this), depth)]
+        live, settled = fn.reaching(name, frame.line)
+        out = self._one_of(((a.value, Frame(fn, a.line, args, this)) for a in live), depth)
         if settled:
-            return out
+            return out or [(Hole(name),)]
         if name in args:
             given, at = args[name]
             return out + self._of(given, at, depth)
@@ -235,9 +372,10 @@ class Values:
 
     def _global(self, module: Module, name: str, depth: int) -> Iterable[Value]:
         """What *name* is at the top of *module*."""
-        if assigned := module.top.assigned.get(name):
-            live, _ = _reaching(assigned, name, _END)
-            return [v for a in live for v in self._of(a.value, Frame(module.top, a.line), depth)]
+        if name in module.top.assigned:
+            live, _ = module.top.reaching(name, _END)
+            found = self._one_of(((a.value, Frame(module.top, a.line)) for a in live), depth)
+            return found or [(Hole(name),)]
         if name in module.classes:
             return [module.classes[name]]
         if name not in module.imports or depth > _MAX_DEPTH:
@@ -255,7 +393,10 @@ class Values:
         match of:
             case Instance() | Class():
                 this = of if isinstance(of, Instance) else Instance(of)
-                return self._field(this, name, depth) or [(Hole(name),)]
+                found = self._field(this, name, depth)
+                if not found and this.method is not None:
+                    return [(Param(this.method, name, own=True),)]
+                return found or [(Hole(name),)]
             case Module():
                 return self._global(of, name, depth)
             case Library(dotted=dotted):
@@ -264,30 +405,31 @@ class Values:
 
     def _field(self, this: Instance, name: str, depth: int) -> list[Value]:
         """What the attribute *name* of *this* is given, in its class or the nearest base."""
-        cls = self._holder(this.cls, name, depth)
-        module = self._project.module(cls.path) if cls is not None else None
+        return self._inherited(this.cls, name, this, depth)
+
+    def _inherited(self, cls: Class, name: str, this: Instance, depth: int) -> list[Value]:
+        module = self._project.module(cls.path)
+        if module is None or depth > _MAX_DEPTH:
+            return []
         out: list[Value] = []
-        for fn, given in cls.fields[name] if cls is not None and module is not None else ():
-            if fn is None:
-                out += self._of(given, Frame(module.top, this=this, body=cls), depth)
-                continue
-            args = {}
-            if this.call is not None and this.frame is not None and fn.name == "__init__":
-                args = {k: (v, this.frame) for k, v in fn.bind(this.call).items()}
-            out += self._of(given, Frame(fn, args=args, this=this), depth)
+        for given in cls.fields.get(name, ()):
+            if given.value != _NOTHING and id(given) not in self._open:
+                self._open.add(id(given))
+                out += self._of(given.value, self._where(given, cls, module, this), depth)
+                self._open.discard(id(given))
+        for base in cls.bases if not out else ():
+            for found in self._of(base, Frame(module.top), depth):
+                if isinstance(found, Class) and found is not cls and not out:
+                    out = self._inherited(found, name, this, depth + 1)
         return out
 
-    def _holder(self, cls: Class, name: str, depth: int) -> Class | None:
-        """*cls*, or the nearest class it extends, that gives *name* a value."""
-        if name in cls.fields or depth > _MAX_DEPTH:
-            return cls if name in cls.fields else None
-        module = self._project.module(cls.path)
-        for base in cls.bases if module is not None else ():
-            for found in self._of(base, Frame(module.top), depth):
-                extended = isinstance(found, Class) and found is not cls
-                if extended and (holder := self._holder(found, name, depth + 1)):
-                    return holder
-        return None
+    def _where(self, given: Given, cls: Class, module: Module, this: Instance) -> Frame:
+        if given.fn is None:
+            return Frame(module.top, this=this, body=cls)
+        args = {}
+        if this.call is not None and this.frame is not None and given.fn.constructs:
+            args = {k: (v, this.frame) for k, v in given.fn.bind(this.call).items()}
+        return Frame(given.fn, given.line, args, this)
 
     # -- Calls -------------------------------------------------------------
 
@@ -295,8 +437,6 @@ class Values:
         receiver = call.callee.of if isinstance(call.callee, Member) else None
         if receiver is not None and call.name in FORMATS:
             return self._format(call, receiver, frame, depth)
-        if call.name == "super" and frame.fn.owner is not None:
-            return self._name("self", frame, depth)
         found = (
             self._built(call, frame, depth)
             or self._made(call, frame, depth)
@@ -305,10 +445,20 @@ class Values:
         )
         if found:
             return found
-        match call.args:
-            case (Text(text=setting), *_) if _SETTING_RE.fullmatch(setting):
-                return [(Hole(setting),)]  # `os.getenv("API_URL")`
-        return [(Hole(call.name or "call"),)]
+        return [self._setting(call, frame, depth) or (Hole(call.name or "call"),)]
+
+    def _setting(self, call: Call, frame: Frame, depth: int) -> Template | None:
+        """The setting a call reads: ``getenv("URL", "http://x")``, ``getattr(conf, "URL")``."""
+        for i, arg in enumerate(call.args[:2]):
+            if isinstance(arg, Text) and is_setting(arg.text):
+                unset = [
+                    *call.args[i + 1 : i + 2],
+                    *(v for k, v in call.keywords.items() if k == "default"),
+                ][:1]
+                texts = [t for x in unset for t in self._templates(x, frame, depth)]
+                only = texts[0] if len(texts) == 1 and not is_unknown(texts[0]) else None
+                return or_else((Hole(arg.text),), only)
+        return None
 
     def _templates(self, expr: Expr, frame: Frame, depth: int) -> list[Template]:
         return [text_of(v) for v in self._of(expr, frame, depth)]
@@ -317,6 +467,10 @@ class Values:
         """The text a function builds from its arguments: ``str(x)``, ``urljoin(base, path)``."""
         if call.name in _SAME_ARGUMENT and call.args:
             return self._of(call.args[0], frame, depth)
+        if call.name in _QUOTES and call.args:
+            whole = len(call.args) > 1 or "safe" in call.keywords
+            texts = self._templates(call.args[0], frame, depth)
+            return [quoted(t, "" if whole else "/") for t in texts]
         if call.name == "urljoin" and len(call.args) == 2:
             bases, paths = (self._templates(a, frame, depth) for a in call.args)
             return [url_joined(base, path) for base, path in product(bases, paths)]
@@ -343,13 +497,14 @@ class Values:
         defaults = {name: value for name, value in fn.params.items() if value is not None}
         args = {k: (v, Frame(fn)) for k, v in defaults.items()}
         args |= {k: (v, frame) for k, v in fn.bind(call).items()}
-        inside = Frame(fn, args=args, this=this)
-        return [v for r in fn.returns for v in self._of(r, inside, depth)]
+        return self._one_of(((r.value, Frame(fn, r.line, args, this)) for r in fn.returns), depth)
 
     def _edited(self, call: Call, receiver: Expr | None, frame: Frame, depth: int) -> list[Value]:
-        """The text *receiver* after one of its own methods; nothing for any other method."""
+        """What a method of a text or a table gives back; nothing for any other method."""
         if receiver is None:
             return []
+        if call.name in _TABLE_READS:
+            return self._looked_up(call, receiver, frame, depth)
         if call.name in _SAME_RECEIVER:
             return self._of(receiver, frame, depth)
         match call.args:
@@ -358,6 +513,9 @@ class Values:
             case (what,) if call.name in TRIMS:
                 texts, cuts = (self._templates(x, frame, depth) for x in (receiver, what))
                 return [trimmed(t, call.name, cut) for t, cut in product(texts, cuts)]
+            case (start, stop) if call.name == "slice":
+                texts = self._templates(receiver, frame, depth)
+                return [sliced(t, _number(start) or 0, _number(stop)) for t in texts]
             case (old, new) if call.name == "replace":
                 texts = self._templates(new, frame, depth)
                 put = texts[0] if len(texts) == 1 else (UNSETTLED,)
@@ -365,10 +523,26 @@ class Values:
                 return [replaced(t, was, put) for t in self._templates(receiver, frame, depth)]
         return []
 
+    def _looked_up(self, call: Call, of: Expr, frame: Frame, depth: int) -> list[Value]:
+        """``table.get(key, other)`` and ``table.values()``."""
+        tables = [t for t in self._of(of, frame, depth) if isinstance(t, Container)]
+        if not tables:
+            return []
+        if call.name == "values":
+            return [
+                Container(Table(tuple((None, value) for _, value in t.table.entries)), t.frame)
+                for t in tables
+            ]
+        key, *other = call.args or (_ANY,)
+        found = self._item(of, key, frame, depth)
+        if found and isinstance(key, Text):
+            return found
+        return [v for x in other[:1] for v in self._of(x, frame, depth)] + found
+
     def _format(self, call: Call, receiver: Expr, frame: Frame, depth: int) -> Iterator[Value]:
         for template in self._templates(receiver, frame, depth):
             match template:
                 case (str() as text,):
                     yield from self._joined(slots(call, text), frame, depth)
                 case _:
-                    yield (Hole("format"),)
+                    yield (UNSETTLED if UNSETTLED in template else Hole("format"),)

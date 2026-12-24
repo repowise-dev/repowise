@@ -23,7 +23,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from repowise.core.workspace.contracts import ContractLink, normalize_contract_id
-from repowise.core.workspace.extractors.http.paths import LOCALHOST_HOSTS, normalize_http_path
+from repowise.core.workspace.extractors.http.paths import (
+    DEFAULT_BASE_KEY,
+    LOCALHOST_HOSTS,
+    normalize_http_path,
+)
 from repowise.core.workspace.origins import (
     ORIGIN_CONFIDENCE,
     ContractOrigin,
@@ -177,10 +181,16 @@ def _resolve_consumer_target(
     - any other *public* dotted host is third-party (``is_external=True``).
     """
     meta = consumer.meta
+    if DEFAULT_BASE_KEY in meta and (by_token := _token_target(consumer, service_bases, names)):
+        return by_token  # the host is only the setting's default
     host = meta.get("host")
     if host:
         if host in service_bases:
-            return service_bases[host], False, ServiceName(host, HOST, service_bases[host], VIA_SERVICE_BASES, "")
+            return (
+                service_bases[host],
+                False,
+                ServiceName(host, HOST, service_bases[host], VIA_SERVICE_BASES, ""),
+            )
         if host in LOCALHOST_HOSTS:
             # No service identity: resolved by path uniqueness, not excluded as third-party.
             return None, False, None
@@ -200,7 +210,14 @@ def _resolve_consumer_target(
         placed = _place_label(prefix, repo_aliases, names)
         if placed is not None:
             return placed.repo, False, placed
-    token = meta.get("base_token")
+    return _token_target(consumer, service_bases, names) or (None, False, None)
+
+
+def _token_target(
+    consumer: Contract, service_bases: dict[str, str], names: ServiceNameMap
+) -> tuple[str, bool, ServiceName] | None:
+    """Where *consumer*'s base token leads, None when nothing places it."""
+    token = consumer.meta.get("base_token")
     if token:
         mapped = names.lookup(token, ENV)
         if token.lower() in service_bases:
@@ -213,7 +230,7 @@ def _resolve_consumer_target(
             return repo, False, ServiceName(token.lower(), ENV, repo, VIA_SERVICE_BASES, "", path)
         if mapped is not None:
             return mapped.repo, False, mapped
-    return None, False, None
+    return None
 
 
 def annotate_consumer_targets(
@@ -257,8 +274,10 @@ def annotate_consumer_targets(
         if target and c.meta.get("host_prefix"):
             c.meta[PREFIX_PLACED] = True
         base = _call_base_path(c, via, bases, tails)
-        if base or DECLARED_PATH in c.meta:
-            put_base_path(c, base)
+        given = via is not None and via.kind == ENV and via.value_path is not None
+        default = c.meta.get(DEFAULT_BASE_KEY, "") if given else ""
+        if base or default or DECLARED_PATH in c.meta:
+            put_base_path(c, base, default)
         if not external and names.routes:
             target, via = _apply_gateway_route(c, target, via, names)
         if external:
@@ -366,7 +385,8 @@ def _served_routes(keys: set[_Route], by_length: dict[int, list[_Route]]) -> tup
         hits = [
             route
             for route in by_length.get(len(path), ())
-            if _methods_compatible(method, route[0]) and _param_hits(list(path), list(route[1])) is not None
+            if _methods_compatible(method, route[0])
+            and _param_hits(list(path), list(route[1])) is not None
         ]
         if hits:
             calls += 1
@@ -381,7 +401,10 @@ class _Tails:
 
 
 def _call_base_path(
-    consumer: Contract, via: ServiceName | None, bases: dict[str, set[str]], tails: dict[str, _Tails]
+    consumer: Contract,
+    via: ServiceName | None,
+    bases: dict[str, set[str]],
+    tails: dict[str, _Tails],
 ) -> str:
     if via is None or via.kind != ENV:
         return ""
@@ -431,7 +454,11 @@ def _serving_repo(calls: list[Contract], routes: _RouteIndex) -> str | None:
     every_call = {normalize_contract_id(c.contract_id) for c in calls}
     own = {c.repo for c in calls}
     scored = sorted(
-        ((repo, *_served_routes(keys, by_length)) for repo, by_length in routes.items() if repo not in own),
+        (
+            (repo, *_served_routes(keys, by_length))
+            for repo, by_length in routes.items()
+            if repo not in own
+        ),
         key=lambda row: -row[1],
     )
     if not scored:
@@ -912,7 +939,12 @@ def service_pass(state: MatchState) -> None:
         # A host that only equals a repo name is not evidence enough for an edge.
         if not target or not via or via == VIA_REPO_ALIAS or target == consumer.repo:
             continue
-        key = (consumer.repo, consumer.file_path, normalize_contract_id(consumer.contract_id), target)
+        key = (
+            consumer.repo,
+            consumer.file_path,
+            normalize_contract_id(consumer.contract_id),
+            target,
+        )
         if key in seen:
             continue
         seen.add(key)

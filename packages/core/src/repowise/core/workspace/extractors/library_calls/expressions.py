@@ -1,60 +1,98 @@
 """What a source file says about values: small expressions, and where each is assigned.
 
 A reader per language (:mod:`.python_reader`) lowers a file to this, so
-:mod:`.values` and :mod:`.resolver` hold no language's syntax.
+:mod:`.values` and :mod:`.resolver` hold no language's syntax. What a text or a
+table can do has one name here, Python's, which a reader gives its language's
+own: ``startswith``, ``rstrip``, ``slice``, ``get``, ``values``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Text:
     text: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Name:
     name: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
+class This:
+    """The object a method runs on: ``self``, ``this``, and its class in a class method."""
+
+
+@dataclass(frozen=True, slots=True)
 class Member:
     of: Expr
     name: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Item:
-    """``of[key]``; *key* is None unless a string is written there."""
+    """``of[key]``."""
 
     of: Expr
-    key: str | None
+    key: Expr
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
+class Each:
+    """What a loop over *of* takes: a value of a list, a key of a table."""
+
+    of: Expr
+
+
+@dataclass(frozen=True, slots=True)
+class Table:
+    """A dict, list or tuple as written, each value with its key, None in a list."""
+
+    entries: tuple[tuple[Expr | None, Expr], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Joined:
     """Parts written one after another: an f-string, or ``a + b``."""
 
     parts: tuple[Expr, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Choice:
-    """One of these at run time: ``a if x else b``, ``a or b``."""
+    """``a if test else b``. Without options, no value at all: ``None``."""
+
+    options: tuple[Expr, ...]
+    test: Expr | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Either:
+    """The first of these that is set: ``a or b``."""
 
     options: tuple[Expr, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
+class Equal:
+    """``left == right``."""
+
+    left: Expr
+    right: Expr
+
+
+@dataclass(frozen=True, slots=True)
 class Unread:
     """Anything else. *label* names it in a template."""
 
     label: str
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class Call:
     """A call; *lines* are the first and last it is written on."""
 
@@ -68,19 +106,82 @@ class Call:
         return self.callee.name if isinstance(self.callee, (Name, Member)) else ""
 
 
-Expr = Text | Name | Member | Item | Joined | Choice | Unread | Call
+Expr = (
+    Text
+    | Name
+    | This
+    | Member
+    | Item
+    | Each
+    | Table
+    | Joined
+    | Choice
+    | Either
+    | Equal
+    | Unread
+    | Call
+)
 
 
-@dataclass(frozen=True)
+def within(expr: Expr) -> Iterator[Expr]:
+    """*expr* and each expression in it."""
+    waiting = [expr]
+    while waiting:
+        yield (found := waiting.pop())
+        match found:
+            case Member(of=of) | Each(of=of):
+                waiting.append(of)
+            case Item(of=of, key=key):
+                waiting += (of, key)
+            case Table(entries=entries):
+                waiting += [x for entry in entries for x in entry if x is not None]
+            case Joined(parts=parts) | Choice(options=parts) | Either(options=parts):
+                waiting += parts
+            case Equal(left=left, right=right):
+                waiting += (left, right)
+            case Call(callee=callee, args=args, keywords=keywords):
+                waiting += [callee, *args, *keywords.values()]
+
+
+@dataclass(frozen=True, slots=True)
 class Assigned:
-    """One assignment. *settled*: it is not inside a branch or a loop, so it always runs."""
+    """A value given on *line*: to a name, or back to the caller."""
 
     line: int
-    settled: bool
     value: Expr
 
 
-@dataclass(eq=False)
+@dataclass(frozen=True, slots=True)
+class Given:
+    """A value an attribute is given on *line* of the method *fn*; None in the class body."""
+
+    fn: Function | None
+    line: int
+    value: Expr
+
+
+@dataclass(frozen=True, slots=True)
+class Arm:
+    """The lines of one way through a :class:`Branch`. *leaves*: it ends in a return or an error."""
+
+    start: int
+    end: int
+    leaves: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Branch:
+    """Code of which one arm runs. *total*: one of them always does."""
+
+    arms: tuple[Arm, ...]
+    total: bool
+
+
+#: The arms a line is in, outermost first: which branch of its function, and which arm of it.
+Block = tuple[tuple[int, int], ...]
+
+
+@dataclass(eq=False, slots=True, repr=False)
 class Function:
     """A function, or a file's top level (*name* is empty)."""
 
@@ -97,25 +198,83 @@ class Function:
     #: The type written on a parameter, without ``Optional`` or ``| None`` around it.
     types: dict[str, Expr] = field(default_factory=dict)
     assigned: dict[str, list[Assigned]] = field(default_factory=dict)
-    returns: list[Expr] = field(default_factory=list)
+    returns: list[Assigned] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
+    #: In the order they are written, so one inside another comes after it.
+    branches: list[Branch] = field(default_factory=list)
+    #: It makes an object of *owner*: ``__init__``, ``constructor``.
+    constructs: bool = False
 
     def bind(self, call: Call) -> dict[str, Expr]:
         """The argument *call* gives each parameter it names."""
         named = {k: v for k, v in call.keywords.items() if k in self.params}
         return dict(zip(list(self.params)[: self.positional], call.args, strict=False)) | named
 
+    def around(self) -> set[Function]:
+        """This function and those it is nested in."""
+        fn: Function | None = self
+        out: set[Function] = set()
+        while fn is not None:
+            out.add(fn)
+            fn = fn.outer
+        return out
 
-@dataclass(eq=False)
+    def block(self, line: int) -> Block:
+        return tuple(
+            (b, a)
+            for b, branch in enumerate(self.branches)
+            for a, arm in enumerate(branch.arms)
+            if arm.start <= line <= arm.end
+        )
+
+    def reaching(self, name: str, line: int) -> tuple[list[Assigned], bool]:
+        """What *name* can hold at *line*, last assignment first, and whether it always holds one.
+
+        An assignment ends the ones before it in its own arm, and those before
+        the branch once every arm that goes on has one.
+        """
+        here, out = self.block(line), list[Assigned]()
+        settled: set[Block] = set()
+        for a in reversed(self.assigned.get(name, ())):
+            before = a.line < line or (a.line == line and Name(name) not in within(a.value))
+            at = self.block(a.line)
+            if not before or not self._leads(at, here):
+                continue
+            if any(at[:n] in settled for n in range(len(at) + 1)):
+                continue
+            out.append(a)
+            settled.add(at)
+            while at and at[-1] not in here and self._covered(at, settled):
+                at = at[:-1]
+                settled.add(at)
+            if at == here[: len(at)]:
+                return out, True
+        return out, False
+
+    def _leads(self, at: Block, here: Block) -> bool:
+        """Whether code in *at* can run before code in *here*, further down."""
+        inside = dict(here)
+        return all(
+            inside[b] == a if b in inside else not self.branches[b].arms[a].leaves for b, a in at
+        )
+
+    def _covered(self, at: Block, settled: set[Block]) -> bool:
+        b, branch = at[-1][0], self.branches[at[-1][0]]
+        return branch.total and all(
+            arm.leaves or (*at[:-1], (b, a)) in settled for a, arm in enumerate(branch.arms)
+        )
+
+
+@dataclass(eq=False, slots=True, repr=False)
 class Class:
     name: str
     path: str
     bases: tuple[Expr, ...] = ()
-    #: Attribute -> each value it is given, with the method that gives it (None in the body).
-    fields: dict[str, list[tuple[Function | None, Expr]]] = field(default_factory=dict)
+    #: Attribute -> each value it is given.
+    fields: dict[str, list[Given]] = field(default_factory=dict)
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class Module:
     """One file. *imports*: local name -> (module, the name taken from it or None)."""
 

@@ -21,15 +21,26 @@ from ..base import ScanContext
 from ..http.client_calls import VERBS
 from ..http.dialect import build_consumer_contract
 from ..http.paths import (
+    DEFAULT_BASE_KEY,
     extract_path_from_url,
     is_unusable_consumer_path,
     normalize_http_path,
     strip_leading_base_expr,
 )
 from ..http.python_libraries import PYTHON_HTTP_LIBRARIES
-from .expressions import Call, Expr, Function, Member, Name, Text
+from .expressions import Call, Class, Expr, Function, Member, Name, Text, This
 from .project import Project, load_stored_calls
-from .templates import UNSETTLED, Hole, Param, Template, starts_with, url_joined
+from .templates import (
+    UNSETTLED,
+    Hole,
+    Param,
+    Template,
+    or_else,
+    starts_with,
+    trimmed,
+    url_joined,
+    written_out,
+)
 from .values import Client, Frame, Library, Values
 
 if TYPE_CHECKING:
@@ -38,12 +49,12 @@ if TYPE_CHECKING:
 
 _PACKAGES = frozenset(lib.module for lib in PYTHON_HTTP_LIBRARIES)
 #: Functions of a library or a client that take the verb first: ``request("GET", url)``.
-_VERB_FIRST = frozenset({"request", "stream"})
+_VERB_FIRST = frozenset({"request", "stream", "build_request"})
 #: ``meta`` key: how many callers above the library call the contract sits.
 HOPS_KEY = "hops"
-_MAX_HOPS = 5
+_MAX_HOPS = 9
 # Values a call's arguments can have together before the request counts as unknown.
-_MAX_OPTIONS = 8
+_MAX_OPTIONS = 16
 # What a library can send a request to: an ``http`` URL, or one that opens with an unknown part.
 # A rooted path (a browser's ``/user.png``) or a ``data:`` URL is not one.
 _URL_RE = re.compile(r"https?://|\$\{", re.IGNORECASE)
@@ -139,6 +150,8 @@ class _Request(NamedTuple):
     path: Template
     fn: Function
     call: Call
+    #: The class of the object it is sent through, while the code says which.
+    this: Class | None = None
     #: The client joins the two as ``urljoin`` does, so a rooted path replaces the base's own.
     joins: bool = False
     hops: int = 0
@@ -216,7 +229,9 @@ class _Resolver:
                 waiting += self._project.stored.heirs.get(path, ())
                 module = self._project.module(path)
                 for fn in module.functions if module is not None else ():
-                    returned = [v for r in fn.returns for v in self._values.read(r, Frame(fn))]
+                    returned = [
+                        v for r in fn.returns for v in self._values.read(r.value, Frame(fn, r.line))
+                    ]
                     if any(isinstance(v, Client) for v in returned):
                         waiting += [caller.path for caller, _ in self._project.callers(fn)]
         return found
@@ -277,7 +292,8 @@ class _Resolver:
             for verb in self._values.texts(sink.verb, frame):
                 for url in self._values.texts(sink.url, frame):
                     joins = sink.symbol.startswith("aiohttp.")
-                    for request in self._climb(_Request(verb, sink.base, url, fn, call, joins)):
+                    start = _Request(verb, sink.base, url, fn, call, fn.owner, joins)
+                    for request in self._climb(start):
                         yield sink, request
 
     def _climb(self, start: _Request) -> Iterator[_Request]:
@@ -289,25 +305,29 @@ class _Resolver:
         seen: set[_Request] = set()
         while waiting:
             request, passed = waiting.popleft()
-            request = self._with_fields(request)
             if (known := request._replace(hops=0)) in seen:
                 continue
             seen.add(known)
             above = self._above(request, passed)
             if not above:
-                yield request
+                yield self._with_fields(request)
             for owner, caller, call in above:
+                own = isinstance(call.callee, Member) and call.callee.of == This()
+                this = caller.owner if own else request.this
                 for given in self._given(request, owner, caller, call):
-                    up = request.filled(given)._replace(fn=caller, call=call, hops=request.hops + 1)
+                    up = request.filled(given)._replace(
+                        fn=caller, call=call, this=this, hops=request.hops + 1
+                    )
                     waiting.append((up, passed | {call}))
 
     def _above(
         self, request: _Request, passed: frozenset[Call]
     ) -> list[tuple[Function, Function, Call]]:
         """The calls that write what *request* takes from its function; none when it is known here."""
-        if not request.params or request.hops == _MAX_HOPS:
+        around = request.fn.around()
+        owner = next((p.fn for p in request.params if p.fn in around), None)
+        if owner is None or request.hops == _MAX_HOPS:
             return []
-        owner = request.params[0].fn
         above = [(g, call) for g, call in self._project.callers(owner) if call not in passed]
         written = _names_a_path(request.url) and not any(isinstance(p, Param) for p in request.verb)
         if written and not self._passes_a_path(request, owner, above):
@@ -317,13 +337,18 @@ class _Resolver:
     def _passed(self, param: Param, caller: Function, call: Call) -> list[Template]:
         """What *call*, written in *caller*, gives *param*."""
         given = param.fn.bind(call).get(param.name)
-        if given is not None:
-            return self._values.texts(given, Frame(caller, call.lines[0]))
-        return self._default(param)
+        if param.own:
+            on = call.callee.of if isinstance(call.callee, Member) else None
+            given = Member(on, param.name) if on is not None else None
+        if given is None:
+            return self._default(param)
+        texts = self._values.texts(given, Frame(caller, call.lines[0]))
+        return list(dict.fromkeys(or_else(t, param.unset) for t in texts))
 
     def _default(self, param: Param) -> list[Template]:
-        default = param.fn.params.get(param.name)
-        return self._values.texts(default, Frame(param.fn)) if default else [(Hole(param.name),)]
+        default = None if param.own else param.fn.params.get(param.name)
+        texts = self._values.texts(default, Frame(param.fn)) if default else [(Hole(param.name),)]
+        return list(dict.fromkeys(or_else(t, param.unset) for t in texts))
 
     def _given(
         self, request: _Request, owner: Function, caller: Function, call: Call
@@ -340,49 +365,67 @@ class _Resolver:
     def _passes_a_path(
         self, request: _Request, owner: Function, above: list[tuple[Function, Call]]
     ) -> bool:
-        """Whether a caller fills a parameter after the base with a path of its own.
+        """Whether most callers fill a parameter after the base with a path of their own.
 
         ``f"{base}/v4/{path}"`` given ``"projects/1"`` is written in the caller;
         ``f"{base}/users/{user_id}"`` is written here.
         """
-        params = [p for p in request.url[1:] if isinstance(p, Param) and p.fn is owner]
+        params = {p for p in request.url[1:] if isinstance(p, Param) and p.fn is owner}
         for _ in range(_MAX_HOPS):
-            given = {
-                piece
-                for p in params
-                for caller, call in (above if p.fn is owner else self._project.callers(p.fn))
-                for text in self._passed(p, caller, call)
-                for piece in text
-            }
-            if any(isinstance(piece, str) and "/" in piece for piece in given):
-                return True
-            params = [p for p in given if isinstance(p, Param)]
+            given: dict[Call, list[Template]] = defaultdict(list)
+            for p in params:
+                for caller, call in above if p.fn is owner else self._project.callers(p.fn):
+                    given[call] += self._passed(p, caller, call)
+            written = [
+                any("/" in starts_with((x,)) for t in ts for x in t) for ts in given.values()
+            ]
+            if any(written):
+                return 2 * sum(written) > len(written)
+            params = {p for ts in given.values() for t in ts for p in t if isinstance(p, Param)}
         return False
 
     def _with_fields(self, request: _Request) -> _Request:
-        """*request* with the parameters of functions not around its call filled in.
+        """*request* with what is left of its parameters filled in.
 
         A client class keeps its base in a field that its constructor is given.
         The one text every construction passes is that field's; else it is unknown.
         """
-        around: set[Function] = set()
-        fn: Function | None = request.fn
-        while fn is not None:
-            around.add(fn)
-            fn = fn.outer
-        given: dict[Param, Template] = {}
+        around, given = request.fn.around(), dict[Param, Template]()
         for p in request.params:
-            if p.fn not in around and p not in given:
-                callers = list(self._project.callers(p.fn))
-                texts = {t for g, call in callers for t in self._passed(p, g, call)}
-                texts = texts or set(self._default(p))
-                only = texts.pop() if len(texts) == 1 else ()
-                written = bool(only) and all(isinstance(piece, str) for piece in only)
-                given[p] = only if written else (Hole(p.name),)
+            if p.fn not in around:
+                given[p] = self._constructed(p, request.this, _MAX_HOPS)
+            elif p.unset is not None:
+                given[p] = p.unset
         return request.filled(given)
+
+    def _constructed(self, p: Param, this: Class | None, hops: int) -> Template:
+        calls = [] if p.own else list(self._project.callers(p.fn))
+        # `super().__init__(...)` gives the field to the objects of that class only.
+        extending = {c for _, c in calls if isinstance(c.callee, Member) and c.callee.of == This()}
+        chosen = [(g, c) for g, c in calls if c in extending and g.owner is this]
+        chosen = chosen or [(g, c) for g, c in calls if c not in extending] or calls
+        texts = {t for g, call in chosen for t in self._passed(p, g, call)}
+        texts = texts or set(self._default(p))
+        if hops:
+            texts = {
+                tuple(
+                    x
+                    for piece in text
+                    for x in (
+                        self._constructed(piece, this, hops - 1)
+                        if isinstance(piece, Param) and piece.fn.constructs
+                        else (piece,)
+                    )
+                )
+                for text in texts
+            }
+        only = texts.pop() if len(texts) == 1 else ()
+        written = bool(only) and all(isinstance(x, str) for x in written_out(only))
+        return only if written else (Hole(p.name),)
 
     def _contract(self, request: _Request, sink: _Sink, method: str) -> Contract | None:
         url, path = _url(request.url), request.fn.path
+        setting, base = _default_base(request.url)
         if UNSETTLED in request.url or not _URL_RE.match(url) or re.search(r"\s", url):
             return None
         contract = build_consumer_contract(
@@ -396,6 +439,8 @@ class _Resolver:
         if contract is None:
             return None
         meta = {**contract.meta, EXTRACTION_LAYER_KEY: LAYER_INDEX, HOPS_KEY: request.hops}
+        if base:
+            meta |= {"base_token": setting, DEFAULT_BASE_KEY: base}
         return replace(contract, meta=meta)
 
 
@@ -416,17 +461,28 @@ def _on_base(base: Template, url: Template, *, joins: bool) -> Template:
         return url
     if joins:
         return url_joined(base, url)
-    if isinstance(base[-1], str):
-        base = (*base[:-1], base[-1].rstrip("/"))
-    return (*base, "/" + start.lstrip("/"), *(url[1:] if start else url))
+    return (*trimmed(base, "rstrip", ("/",)), "/" + start.lstrip("/"), *(url[1:] if start else url))
+
+
+def _default_base(url: Template) -> tuple[str, str]:
+    """The setting *url* starts with, and the path of the address the code gives it by default."""
+    match url:
+        case (Hole(name=name, unset=tuple() as unset), *_):
+            path = extract_path_from_url(_url(unset))
+            return name, normalize_http_path(path) if path.strip("/") else ""
+    return "", ""
 
 
 def _url(template: Template) -> str:
     """*template* as the URL text the shared path rules read, a hole as ``${name}``.
 
-    It ends before a fragment, which is never sent.
+    A setting whose default is only a host stays a hole. It ends before a
+    fragment, which is never sent.
     """
-    text = "".join(p if isinstance(p, str) else f"${{{p.name}}}" for p in template)
+    setting, base = _default_base(template)
+    if setting and not base:
+        template = (Hole(setting), *template[1:])
+    text = "".join(p if isinstance(p, str) else f"${{{p.name}}}" for p in written_out(template))
     return _HOLE_PORT_RE.sub(r"\1", text.partition("#")[0])
 
 

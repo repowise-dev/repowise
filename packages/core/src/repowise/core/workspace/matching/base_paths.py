@@ -47,14 +47,16 @@ def _declared_path(c: Contract) -> str | None:
     return c.meta.get(DECLARED_PATH, c.meta.get("path"))
 
 
-def put_base_path(contract: Contract, base: str) -> None:
+def put_base_path(contract: Contract, base: str, default: str = "") -> None:
     """Give HTTP *contract* the path it declares under *base*, kept in ``meta["declared_path"]``;
-    ``""`` gives the declared path back."""
+    ``""`` gives the declared path back. *base* takes the place of *default*, the path the
+    declared one starts with when no deploy file gives another."""
     declared = contract.meta.get(DECLARED_PATH, contract.meta["path"])
-    path = normalize_http_path(compose_prefix(base, declared)) if base else declared
+    own = declared.removeprefix(default)
+    path = normalize_http_path(compose_prefix(base, own)) if base or default else declared
     contract.contract_id = f"http::{contract.meta['method']}::{path}"
     contract.meta["path"] = path
-    if base:
+    if path != declared:
         contract.meta[DECLARED_PATH] = declared
     else:
         contract.meta.pop(DECLARED_PATH, None)

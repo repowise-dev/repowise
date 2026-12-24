@@ -146,15 +146,15 @@ class Project:
 
     def callers(self, fn: Function) -> Iterator[tuple[Function, Call]]:
         """Each call that reaches *fn*, with the function it is written in."""
-        name, targets = fn.name, [self._ids.get(fn, "")]
-        if name == "__init__" and fn.owner is not None:
-            name = fn.owner.name
+        names, targets = {fn.name}, [self._ids.get(fn, "")]
+        if fn.constructs and fn.owner is not None:
+            names.add(fn.owner.name)
             targets.append(targets[0].rpartition("::")[0])
         seen: set[Call] = set()
         for source, lines in [end for t in targets for end in self.stored.callers.get(t, ())]:
             caller = self._function(source)
             for call in caller.calls if caller is not None and caller is not fn else ():
-                if call.name == name and call not in seen and _on(call, lines):
+                if call.name in names and call not in seen and _on(call, lines):
                     seen.add(call)
                     yield caller, call
 

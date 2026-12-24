@@ -3,29 +3,40 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable
+from collections.abc import Mapping, Sequence
 
 from repowise.core.ingestion.python_local_refs import parse_python_module
 
 from .expressions import (
+    Arm,
     Assigned,
+    Branch,
     Call,
     Choice,
     Class,
+    Each,
+    Either,
+    Equal,
     Expr,
     Function,
+    Given,
     Item,
     Joined,
     Member,
     Module,
     Name,
+    Table,
     Text,
+    This,
     Unread,
 )
 
-_BRANCHES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.Match)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-_SELF = ("self", "cls")
+_LOOPS = (ast.For, ast.AsyncFor, ast.While)
+# What a method's own object is renamed to, see `_mark`. A digit starts no Python name.
+_THIS = "0"
+# Entries of a written table above which it is data, not a choice of paths.
+_MAX_ENTRIES = 200
 
 
 def read_python(path: str, source: str) -> Module | None:
@@ -34,7 +45,7 @@ def read_python(path: str, source: str) -> Module | None:
     try:
         tree = parse_python_module(source)
         for node in tree.body if tree is not None else ():
-            _read(node, module, None, module.top, True)
+            _read(node, module, None, module.top)
     except RecursionError:  # generated code: thousands of terms or `elif`s in one statement
         return None
     return module if tree is not None else None
@@ -44,12 +55,16 @@ def _expr(node: ast.AST | None) -> Expr:
     match node:
         case ast.Constant(value=str() | int() as value) if not isinstance(value, bool):
             return Text(str(value))
+        case ast.Constant(value=None):
+            return Choice(())
         case ast.JoinedStr(values=values):
             return Joined(tuple(_expr(v) for v in values))
         case ast.FormattedValue(value=value) | ast.Await(value=value):
             return _expr(value)
         case ast.Name(id=name):
-            return Name(name) if name.isidentifier() else Unread(name[1:])  # see `_hide`
+            if name == _THIS:
+                return This()
+            return Name(name) if name.isidentifier() else Unread(name[1:])
         case ast.Attribute(value=value, attr=name):
             return Member(_expr(value), name)
         case (
@@ -62,16 +77,52 @@ def _expr(node: ast.AST | None) -> Expr:
         case ast.BinOp(left=left, op=ast.Mod(), right=right):
             values = right.elts if isinstance(right, ast.Tuple) else [right]
             return _call(Member(_expr(left), "%"), values, [], node)
-        case ast.IfExp(body=body, orelse=orelse):
-            return Choice((_expr(body), _expr(orelse)))
+        case ast.IfExp():
+            return _conditional(node)
+        case ast.Compare(left=left, ops=[ast.Eq()], comparators=[right]):
+            return Equal(_expr(left), _expr(right))
         case ast.BoolOp(op=ast.Or(), values=values):
-            return Choice(tuple(_expr(v) for v in values))
+            return Either(tuple(_expr(v) for v in values))
+        case ast.Subscript(value=value, slice=ast.Slice(lower=lower, upper=upper, step=None)):
+            return _call(Member(_expr(value), "slice"), [lower, upper], [], node)
         case ast.Subscript(value=value, slice=key):
-            written = isinstance(key, ast.Constant) and isinstance(key.value, str)
-            return Item(_expr(value), key.value if written else None)
+            return Item(_expr(value), _expr(key))
+        case ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=int() as value)):
+            return Text(str(-value))
+        case ast.Dict(keys=keys, values=values) if len(values) <= _MAX_ENTRIES:
+            # `**other` adds entries that are not written here.
+            return Table(tuple((_expr(k), _expr(v)) for k, v in zip(keys, values, strict=True)))
+        case ast.List(elts=values) | ast.Tuple(elts=values) | ast.Set(elts=values) if (
+            len(values) <= _MAX_ENTRIES
+        ):
+            return Table(tuple((None, _expr(v)) for v in values))
+        case ast.Call(func=ast.Name(id="super"), args=[]):
+            return This()
+        case ast.Call(func=ast.Name(id="Field"), args=args, keywords=keywords):
+            default = [*args[:1], *(k.value for k in keywords if k.arg == "default")]
+            return _expr(default[0]) if default else Unread("field")
         case ast.Call(func=func, args=args, keywords=keywords):
             return _call(_expr(func), args, keywords, node)
     return Unread(type(node).__name__.lower())
+
+
+def _conditional(node: ast.IfExp) -> Expr:
+    """``a if a else b`` and ``a if a is not None else b`` are ``a or b``."""
+    test, options = node.test, [node.body, node.orelse]
+    match test:
+        case ast.UnaryOp(op=ast.Not(), operand=test):
+            options.reverse()
+        case ast.Compare(left=test, ops=[ast.Is()], comparators=[ast.Constant(value=None)]):
+            options.reverse()
+        case ast.Compare(left=test, ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]):
+            pass
+        case ast.Compare(left=left, ops=[ast.NotEq()], comparators=right):
+            test = ast.Compare(left, [ast.Eq()], right)
+            options.reverse()
+    first, second = map(_expr, options)
+    if ast.dump(test) == ast.dump(options[0]):
+        return Either((first, second))
+    return Choice((first, second), _expr(test))
 
 
 def _type(node: ast.expr) -> Expr:
@@ -86,7 +137,9 @@ def _type(node: ast.expr) -> Expr:
     return _expr(node)
 
 
-def _call(callee: Expr, args: list[ast.expr], keywords: list[ast.keyword], node: ast.expr) -> Call:
+def _call(
+    callee: Expr, args: Sequence[ast.expr | None], keywords: list[ast.keyword], node: ast.expr
+) -> Call:
     starred = next((i for i, a in enumerate(args) if isinstance(a, ast.Starred)), len(args))
     return Call(
         callee,
@@ -111,30 +164,24 @@ def _import(node: ast.Import | ast.ImportFrom, module: Module) -> None:
 
 
 def _assign(
-    target: ast.expr,
-    value: Expr,
-    line: int,
-    module: Module,
-    cls: Class | None,
-    fn: Function,
-    settled: bool,
+    target: ast.expr, value: Expr, line: int, module: Module, cls: Class | None, fn: Function
 ) -> None:
     match target:
         case ast.Tuple(elts=parts) | ast.List(elts=parts):
-            for part in parts:
-                _assign(part, Unread("part"), line, module, cls, fn, settled)
+            for i, part in enumerate(parts):
+                _assign(part, Item(value, Text(str(i))), line, module, cls, fn)
         case ast.Name(id=name) if cls is not None:
-            cls.fields.setdefault(name, []).append((None, value))
+            cls.fields.setdefault(name, []).append(Given(None, line, value))
         case ast.Name(id=name):
-            fn.assigned.setdefault(name, []).append(Assigned(line, settled, value))
-        case ast.Attribute(value=ast.Name(id=owner), attr=name) if owner in _SELF and fn.owner:
-            fn.owner.fields.setdefault(name, []).append((fn, value))
+            fn.assigned.setdefault(name, []).append(Assigned(line, value))
+        case ast.Attribute(value=ast.Name(id=owner), attr=name) if owner == _THIS and fn.owner:
+            fn.owner.fields.setdefault(name, []).append(Given(fn, line, value))
         case ast.Subscript(value=of, slice=ast.Constant(value=str() as key)):
             if isinstance(of, ast.Attribute) and of.attr == "config":
                 module.config.setdefault(key, []).append((fn, value))
 
 
-def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function, settled: bool) -> None:
+def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function) -> None:
     """Record what *node* declares, assigns, returns and calls, in *fn* or the body of *cls*."""
     match node:
         case ast.Import() | ast.ImportFrom():
@@ -143,50 +190,106 @@ def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function, settle
             found = Class(node.name, module.path, tuple(_expr(b) for b in node.bases))
             module.classes[node.name] = found
             for child in node.body:
-                _read(child, module, found, fn, True)
+                _read(child, module, found, fn)
             return
         case ast.FunctionDef() | ast.AsyncFunctionDef():
             _function(node, module, cls, fn)
             return
         case ast.Assign(targets=targets, value=value):
             for target in targets:
-                _assign(target, _expr(value), node.lineno, module, cls, fn, settled)
+                _assign(target, _expr(value), node.lineno, module, cls, fn)
+        case ast.AnnAssign(target=ast.Name(id=name) as target, value=ast.expr() as value) if (
+            cls is not None and _holds_settings(cls)
+        ):
+            setting = Call(Name("getenv"), (Text(name.upper()), _expr(value)), {}, (0, 0))
+            _assign(target, setting, node.lineno, module, cls, fn)
         case ast.AnnAssign(target=target, value=ast.expr() as value):
-            _assign(target, _expr(value), node.lineno, module, cls, fn, settled)
+            _assign(target, _expr(value), node.lineno, module, cls, fn)
         case ast.NamedExpr(target=target, value=value):
-            _assign(target, _expr(value), node.lineno, module, None, fn, False)
-        case ast.AugAssign(target=ast.Name() as target, op=ast.Add(), value=value) if cls is None:
+            _assign(target, _expr(value), node.lineno, module, None, fn)
+        case ast.AugAssign(target=target, op=ast.Add(), value=value):
             joined = Joined((_expr(target), _expr(value)))
-            _assign(target, joined, node.lineno, module, cls, fn, settled)
+            _assign(target, joined, node.lineno, module, cls, fn)
         case ast.AugAssign(target=target):
-            _assign(target, Unread("value"), node.lineno, module, cls, fn, settled)
-        case ast.For(target=target) | ast.AsyncFor(target=target):
-            _assign(target, Unread("each"), node.lineno, module, cls, fn, True)
+            _assign(target, Unread("value"), node.lineno, module, cls, fn)
+        case ast.For(target=target, iter=source) | ast.AsyncFor(target=target, iter=source):
+            _loop(target, source, node.lineno, module, cls, fn)
         case ast.withitem(context_expr=value, optional_vars=ast.expr() as target):
-            _assign(target, _expr(value), value.lineno, module, cls, fn, settled)
+            _assign(target, _expr(value), value.lineno, module, cls, fn)
         case ast.Return(value=ast.expr() as value):
-            fn.returns.append(_expr(value))
+            fn.returns.append(Assigned(node.lineno, _expr(value)))
         case ast.Call():
-            fn.calls.append(_expr(node))
+            if isinstance(call := _expr(node), Call):  # not `super()`
+                fn.calls.append(call)
         case ast.Lambda(args=args):
-            _hide([a.arg for a in ast.walk(args) if isinstance(a, ast.arg)], node)
+            _mark(node, {a.arg: f"0{a.arg}" for a in ast.walk(args) if isinstance(a, ast.arg)})
         case _ if isinstance(node, _COMPREHENSIONS):
             targets = [n for g in node.generators for n in ast.walk(g.target)]
-            _hide([n.id for n in targets if isinstance(n, ast.Name)], node)
-    inner = settled and not isinstance(node, _BRANCHES)
+            _mark(node, {n.id: f"0{n.id}" for n in targets if isinstance(n, ast.Name)})
+    if (branch := _branch(node)) is not None:
+        fn.branches.append(branch)
     for child in ast.iter_child_nodes(node):
-        _read(child, module, cls, fn, inner)
+        _read(child, module, cls, fn)
 
 
-def _hide(names: Iterable[str], node: ast.AST) -> None:
-    """Mark *names* as unknown inside *node*, which binds them to values of its own.
+def _holds_settings(cls: Class) -> bool:
+    """Whether the fields of *cls* are read from the environment: it extends ``BaseSettings``."""
+    return any(isinstance(b, (Name, Member)) and b.name.endswith("Settings") for b in cls.bases)
 
-    The mark is a digit in front, so the name is no other variable's.
+
+def _loop(
+    target: ast.expr, source: ast.expr, line: int, module: Module, cls: Class | None, fn: Function
+) -> None:
+    """What ``for target in source`` gives *target*, out of ``.items()`` and ``enumerate()``."""
+    match target, source:
+        case (
+            ast.Tuple(elts=[key, value]),
+            ast.Call(func=ast.Attribute(value=of, attr="items"), args=[]),
+        ):
+            _assign(key, Each(_expr(of)), line, module, cls, fn)
+            _assign(value, Item(_expr(of), Unread("each")), line, module, cls, fn)
+        case ast.Tuple(elts=[_, value]), ast.Call(func=ast.Name(id="enumerate"), args=[of, *_]):
+            _assign(value, Each(_expr(of)), line, module, cls, fn)
+        case _:
+            _assign(target, Each(_expr(source)), line, module, cls, fn)
+
+
+def _branch(node: ast.AST) -> Branch | None:
+    match node:
+        case ast.If(body=body, orelse=orelse):
+            return Branch((_arm(body), *([_arm(orelse)] if orelse else [])), bool(orelse))
+        case ast.Match(cases=cases):
+            last = cases[-1]
+            rest = isinstance(last.pattern, ast.MatchAs) and last.pattern.pattern is None
+            return Branch(tuple(_arm(c.body) for c in cases), rest and last.guard is None)
+        case ast.ExceptHandler(body=body):
+            return Branch((_arm(body),), False)
+        case _ if isinstance(node, _LOOPS):
+            return Branch((_arm(node.body),), False)
+    return None
+
+
+def _arm(body: list[ast.stmt]) -> Arm:
+    return Arm(body[0].lineno, body[-1].end_lineno or 0, _leaves(body))
+
+
+def _leaves(body: list[ast.stmt]) -> bool:
+    match body[-1]:
+        case ast.Return() | ast.Raise():
+            return True
+        case ast.If(body=then, orelse=orelse):
+            return bool(orelse) and _leaves(then) and _leaves(orelse)
+    return False
+
+
+def _mark(node: ast.AST, names: Mapping[str, str]) -> None:
+    """Rename *names* inside *node*, which binds them to values of its own.
+
+    A digit in front makes one that is no other variable's.
     """
-    hidden = set(names)
-    for found in ast.walk(node) if hidden else ():
-        if isinstance(found, ast.Name) and found.id in hidden:
-            found.id = f"0{found.id}"
+    for found in ast.walk(node) if names else ():
+        if isinstance(found, ast.Name) and found.id in names:
+            found.id = names[found.id]
 
 
 def _function(
@@ -199,18 +302,21 @@ def _function(
     # A function nested in a method shares its class, whose `self` it closes over.
     owner = cls or outer.owner
     fn = Function(module.path, node.name, owner, outer, node.lineno, node.end_lineno or 0)
+    fn.constructs = cls is not None and node.name == "__init__"
     a = node.args
     names = [*a.posonlyargs, *a.args]
     defaults = [*[None] * (len(names) - len(a.defaults)), *a.defaults, *a.kw_defaults]
     params = list(zip([*names, *a.kwonlyargs], defaults, strict=True))
+    marks = {arg.arg: f"0{arg.arg}" for arg in (a.vararg, a.kwarg) if arg}
     if cls is not None and names and "staticmethod" not in decorators:
-        del params[0]
+        marks[params.pop(0)[0].arg] = _THIS
     fn.positional = len(params) - len(a.kwonlyargs)
-    _hide([arg.arg for arg in (a.vararg, a.kwarg) if arg], node)
+    _mark(node, marks)
     fn.params = {arg.arg: _expr(default) if default else None for arg, default in params}
     fn.types = {arg.arg: _type(arg.annotation) for arg, _ in params if arg.annotation}
     module.functions.append(fn)
     for child in node.body:
-        _read(child, module, None, fn, True)
+        _read(child, module, None, fn)
     if cls is not None and any(d.endswith("property") for d in decorators):
-        cls.fields.setdefault(node.name, []).extend((fn, r) for r in fn.returns)
+        given = [Given(fn, r.line, r.value) for r in fn.returns]
+        cls.fields.setdefault(node.name, []).extend(given)
