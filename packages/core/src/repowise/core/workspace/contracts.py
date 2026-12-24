@@ -767,7 +767,9 @@ async def run_contract_extraction(
     # publishes the package it imports. Manifests alone name the packages; the
     # symbol indexes behind them are opened below, only when a repo is extracted.
     packages = (
-        await asyncio.to_thread(find_workspace_packages, repo_paths)
+        await asyncio.to_thread(
+            find_workspace_packages, repo_paths, contract_config.published_maven_modules
+        )
         if contract_config.detect_code_api and workspace_index is not None
         else ([], {})
     )

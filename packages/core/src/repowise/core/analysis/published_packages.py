@@ -31,13 +31,12 @@ What counts as published, per ecosystem:
   ``publish = false``.
 - Java/Kotlin: a Maven module whose pom, or an enclosing pom, deploys
   (``distributionManagement``, a release-signing or central-publishing plugin,
-  an OSS release parent), or, for the code contracts of a workspace, that the
-  build of another repository fetches (the dead-code pass reads one repository,
-  so it does not count such a module); a Gradle module that applies a publishing plugin,
-  itself or through a convention plugin of the build (``buildSrc``,
-  ``build-logic``) that applies one. When the repository releases its Gradle
-  build (CI runs a publishing task, or its build logic signs or names a
-  release plugin), every production project of the root build that is no app
+  an OSS release parent), or that the workspace file lists, for the workspace's
+  code contracts alone (the dead-code pass does not read that file); a Gradle
+  module that applies a publishing plugin, itself or through a convention plugin
+  of the build (``buildSrc``, ``build-logic``) that applies one. When the
+  repository releases its Gradle build (CI runs a publishing task, or its build
+  logic signs or names a release plugin), every production project of the root build that is no app
   publishes, as the release may be set up by a plugin from elsewhere.
   A war, a Spring Boot or an ``application`` module is an app. A Maven module
   whose poms skip ``maven-deploy-plugin`` does not count, unless they hold what
@@ -828,8 +827,10 @@ _POM_PACKAGING_RE = re.compile(r"<packaging>\s*([^<\s]+)\s*</packaging>")
 _MAVEN_DEPLOYS = ("<distributionManagement>", "maven-gpg-plugin")
 #: Parents whose job is releasing to Maven Central.
 _MAVEN_RELEASE_PARENTS = frozenset({"oss-parent", "commons-parent", "apache"})
-#: A module that ships no library artifact although a parent deploys.
-_MAVEN_NO_LIBRARY_RE = re.compile(r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<")
+#: The plugin of an app, which ships no library although a parent deploys.
+_MAVEN_APP_PLUGIN = "spring-boot-maven-plugin"
+#: A module that opts out of what a parent deploys.
+_MAVEN_SKIPS_RE = re.compile(r"<maven\.deploy\.skip>\s*true\s*<")
 _MAVEN_DEPLOYED_PACKAGING = frozenset({"war", "ear"})
 _MAVEN_NON_LIBRARY_PACKAGING = _MAVEN_DEPLOYED_PACKAGING | {"pom"}
 _GRADLE_PUBLISHES = ("maven-publish", "com.vanniktech.maven.publish")
@@ -891,6 +892,8 @@ class _Build:
     publishes_itself: bool = False
     #: Names the deploy plugin or its skip property, so the Maven model says what skips.
     names_deploy: bool = False
+    #: Its own ``maven.deploy.skip`` is true, which no enclosing pom undoes.
+    skips: bool = False
 
 
 def _pom(text: str) -> _Build:
@@ -914,8 +917,8 @@ def _pom(text: str) -> _Build:
     return _Build(
         name=artifact.group(1) if artifact else None,
         deploys=release_parent or any(m in own for m in (*_MAVEN_DEPLOYS, *UPLOAD_PLUGINS)),
-        app=packaging in _MAVEN_NON_LIBRARY_PACKAGING
-        or _MAVEN_NO_LIBRARY_RE.search(own) is not None,
+        app=packaging in _MAVEN_NON_LIBRARY_PACKAGING or _MAVEN_APP_PLUGIN in own,
+        skips=_MAVEN_SKIPS_RE.search(own) is not None,
         deployed=packaging in _MAVEN_DEPLOYED_PACKAGING
         or (
             packaging != "pom"
@@ -1106,16 +1109,16 @@ def _class_source(facts: BuildFacts, rel_dir: str, class_name: str) -> str | Non
     return None
 
 
-def _publishing(builds: Mapping[str, _Build], fetched: Collection[str] = ()) -> dict[str, str | None]:
+def _publishing(builds: Mapping[str, _Build], listed: Collection[str] = ()) -> dict[str, str | None]:
     """A module publishes when it is no app and it, or a build enclosing it
-    (a parent pom, a root ``subprojects`` block), deploys, or it is *fetched*."""
+    (a parent pom, a root ``subprojects`` block), deploys, or it is *listed*."""
     return {
         d: build.name
         if not build.app
         and (
-            d in fetched
+            d in listed
             or build.publishes_itself
-            or any(builds[k].deploys for k in _self_and_parents(d) if k in builds)
+            or (not build.skips and any(builds[k].deploys for k in _self_and_parents(d) if k in builds))
         )
         else None
         for d, build in builds.items()
@@ -1140,20 +1143,18 @@ def _deploy_skipped(facts: BuildFacts, poms: Mapping[str, _Build]) -> dict[str, 
     return {d: None for d in poms if _join(d, "pom.xml") in skipping}
 
 
-def jvm_published(facts: BuildFacts, fetched: Collection[str] = ()) -> dict[str, str | None]:
+def jvm_published(facts: BuildFacts, listed: Collection[str] = ()) -> dict[str, str | None]:
     """Every Maven or Gradle module dir, mapped to its artifact when it publishes.
 
-    *fetched* names the Maven module dirs whose artifact the build of another
-    repository fetches: such a module publishes too, unless it is an app, also
-    where its poms skip the deploy plugin, since the fetch shows the artifact
-    reaches a repository.
+    *listed* names the Maven module dirs the user says are published: such a
+    module publishes too, also where its poms skip deploy, unless it is an app.
     """
     gradle, poms = _jvm_builds(facts)
     published = _publishing(gradle)
     if gradle and _gradle_build_releases(facts):
         published |= _released_modules(facts, gradle)
-    skipped = {d: None for d in _deploy_skipped(facts, poms) if d not in fetched}
-    return {**published, **_publishing(poms, fetched), **skipped}
+    skipped = {d: None for d in _deploy_skipped(facts, poms) if d not in listed}
+    return {**published, **_publishing(poms, listed), **skipped}
 
 
 def _released_modules(facts: BuildFacts, gradle: Mapping[str, _Build]) -> dict[str, str | None]:

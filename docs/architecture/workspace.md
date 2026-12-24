@@ -338,7 +338,7 @@ schema reconcile.
 |--------|-------------|------------|--------|
 | A repo's HEAD moved, its tree is dirty, or upstream marked it changed | That repo | Everything | Every other repo's stored rows |
 | A repo's stored services differ from the ones its rows were placed in (`services_fp`) | That repo | Everything | Every other repo's stored rows |
-| An extraction setting (`detect_*`, `exclude_globs`, `contract_project_pattern`), the published-package set or the message-type set | Every repo | Everything | The co-change overlay, when no repo changed |
+| An extraction setting (`detect_*`, `exclude_globs`, `contract_project_pattern`, `published_maven_modules`), the published-package set or the message-type set | Every repo | Everything | The co-change overlay, when no repo changed |
 | A matching setting (`service_bases`, `manual_links`) or a `conformance:` rule | Nothing | Everything | All stored rows; the service-name map when its fingerprint holds |
 | `CONTRACTS_VERSION` moved, or no stored contracts | Every repo, once | Everything | Nothing |
 | Nothing | Nothing; the cross-repo phases do not run | Nothing | Everything |
@@ -552,10 +552,6 @@ A type counts as a message only when declared at the top level of a non-generic 
 - `spring_base_path` reads a module's own `src/main/resources/application` or `bootstrap` file, not a profile file. A module given two different base paths gets none.
 - Gateway rewrites: Spring `StripPrefix`, `PrefixPath` and `RewritePath=/x/?(?<s>.*), /y/${s}`, Zuul `stripPrefix`. An nginx `proxy_pass` with a path replaces the location prefix, one without passes the path unchanged. The nginx gateway is the repo holding the file. A Spring gateway is the repo holding the module's `application` file, or for a config server's `gateway.yml` the app its name spells. Ocelot, YARP `PathPattern` and `MapForwarder` templates rewrite only when both end in the same variables (`/catalog-api/{everything}` to `/{everything}`).
 - A route whose forwarded path or target is not read (a Host or Method predicate, `SetPath`, a service outside the workspace, a prefix sent two ways) rewrites no call but keeps a shorter prefix from claiming its paths. The longest matching prefix wins. Blockers alone at one prefix each keep their edge.
-
-### Maven modules another repo fetches
-
-`find_workspace_packages` loads the Maven projects of every repo first, and `maven_dependencies.fetched_manifests` walks from each repo's projects as Maven does: a dependency in any scope but `system`, then what it hands on, in scope compile or runtime, not optional and not excluded, through any type but `war`, `ear`, `rar` and `fatjar`. A `pom` dependency publishes only what that pom hands on, and the nearer declaration of a coordinate decides. Not read: a dependency or exclusion in a profile, an artifact that no repo of the workspace builds, and the dependency management of the dependent repo for what is handed on.
 
 ### System-graph groups
 

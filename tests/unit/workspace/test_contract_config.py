@@ -156,6 +156,20 @@ class TestContractProjectPattern:
         assert cfg.contract_project_pattern == ContractConfig().contract_project_pattern
 
 
+class TestPublishedMavenModules:
+    def test_round_trip(self, tmp_path) -> None:
+        listed = ["com.acme:*-client", "*:shared"]
+        WorkspaceConfig(contracts=ContractConfig(published_maven_modules=listed)).save(tmp_path)
+        assert WorkspaceConfig.load(tmp_path).contracts.published_maven_modules == listed
+
+    def test_one_bare_pattern_is_a_list_of_one_and_null_is_empty(self) -> None:
+        def read(value: object) -> list[str]:
+            return ContractConfig.from_dict({"published_maven_modules": value}).published_maven_modules
+
+        assert read("com.acme:*-client") == ["com.acme:*-client"]
+        assert read(None) == []
+
+
 class TestSettingStages:
     """Each contract setting says whether it feeds extraction or only matching."""
 

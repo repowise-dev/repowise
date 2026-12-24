@@ -126,6 +126,11 @@ class ManualContractLink:
         )
 
 
+def _strings(value: Any) -> list[str]:
+    """*value* as a list of strings: one bare string is a list of one, null is empty."""
+    return [str(v) for v in ([value] if isinstance(value, str) else value or [])]
+
+
 def _valid_pattern(value: Any) -> str:
     """*value* as a contract project pattern, or the default when it is not a regex."""
     if value is None:
@@ -173,6 +178,9 @@ class ContractConfig:
     contract_project_pattern: str = field(
         default=DEFAULT_CONTRACT_PROJECT_PATTERN, metadata=_EXTRACTION
     )
+    # Globs over ``groupId:artifactId`` (``com.acme:*-client``): Maven modules
+    # that are published although no pom says so, such as by a CI pipeline.
+    published_maven_modules: list[str] = field(default_factory=list, metadata=_EXTRACTION)
 
     def stage_dict(self, stage: str) -> dict[str, Any]:
         """The :meth:`to_dict` entries whose field declares *stage*."""
@@ -196,6 +204,8 @@ class ContractConfig:
             d["exclude_globs"] = list(self.exclude_globs)
         if self.contract_project_pattern != DEFAULT_CONTRACT_PROJECT_PATTERN:
             d["contract_project_pattern"] = self.contract_project_pattern
+        if self.published_maven_modules:
+            d["published_maven_modules"] = list(self.published_maven_modules)
         return d
 
     @classmethod
@@ -212,6 +222,7 @@ class ContractConfig:
             service_bases={str(k): str(v) for k, v in data.get("service_bases", {}).items()},
             exclude_globs=[str(g) for g in data.get("exclude_globs", [])],
             contract_project_pattern=_valid_pattern(data.get("contract_project_pattern")),
+            published_maven_modules=_strings(data.get("published_maven_modules")),
         )
 
 

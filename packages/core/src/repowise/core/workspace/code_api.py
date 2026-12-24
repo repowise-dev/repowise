@@ -45,12 +45,13 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.analysis.health.config import compile_glob
 from repowise.core.analysis.published_packages import BuildFacts, jvm_published
 from repowise.core.fsutils import repo_relative
 from repowise.core.ids import SYMBOL_SEP
 from repowise.core.ingestion.symbol_identity import local_symbol_id, outer_scope
 from repowise.core.pyparse import parse_python
-from repowise.core.workspace.maven_dependencies import _declared_reactor_projects, fetched_manifests
+from repowise.core.workspace.maven_dependencies import _declared_reactor_projects
 from repowise.core.workspace.origins import (
     EXTRACTION_LAYER_KEY,
     LAYER_INDEX,
@@ -62,7 +63,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection
     from pathlib import Path
 
-    from repowise.core.ingestion.external_systems.maven_model import MavenProject
     from repowise.core.workspace.repo_index import (
         ExternalImport,
         IndexedSymbol,
@@ -321,16 +321,16 @@ def _cargo(text: str, root: str, crate_dir: Path) -> tuple[str, frozenset[str]] 
     return name, frozenset({f"{root}/{entry}" if root else entry})
 
 
-def _declared(facts: BuildFacts) -> tuple[MavenProject, ...]:
-    reactor = facts.maven_reactor
-    return _declared_reactor_projects(reactor.projects, reactor.declared_manifests)
-
-
 def _maven_packages(
-    alias: str, facts: BuildFacts, counts: dict[str, int], fetched: Collection[str]
+    alias: str, repo_path: Path, counts: dict[str, int], maven_modules: Collection[str]
 ) -> list[PublishedPackage]:
-    modules = {d: a for d, a in jvm_published(facts, fetched).items() if "pom.xml" in facts.tree[d]}
-    projects = {p.manifest.rpartition("/")[0]: p for p in _declared(facts)}
+    facts = BuildFacts(repo_path)
+    reactor = facts.maven_reactor
+    declared = _declared_reactor_projects(reactor.projects, reactor.declared_manifests)
+    projects = {p.manifest.rpartition("/")[0]: p for p in declared}
+    globs = [compile_glob(pattern) for pattern in maven_modules]
+    listed = {d for d, p in projects.items() if any(g.match_file(p.coordinate) for g in globs)}
+    modules = {d: a for d, a in jvm_published(facts, listed).items() if "pom.xml" in facts.tree[d]}
     module_infos = [d for d, files in facts.tree.items() if "module-info.java" in files]
     packages: list[PublishedPackage] = []
     for root, artifact in sorted(modules.items()):
@@ -359,16 +359,11 @@ def _maven_packages(
 
 
 def find_published_packages(
-    alias: str,
-    repo_path: Path,
-    *,
-    facts: BuildFacts | None = None,
-    fetched: Collection[str] = (),
+    alias: str, repo_path: Path, maven_modules: Collection[str] = ()
 ) -> tuple[list[PublishedPackage], dict[str, int]]:
     """Every package *repo_path* declares it publishes, plus skip counters.
 
-    *fetched* names the Maven module dirs whose artifact another repo's build
-    fetches; *facts* is the repo's ``BuildFacts`` when the caller already has it.
+    *maven_modules* is the setting ``contracts.published_maven_modules``.
     """
     from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
     from repowise.core.ingestion.resolvers.dotnet.msbuild import find_csproj_files, parse_csproj
@@ -444,7 +439,7 @@ def find_published_packages(
                 import_names=frozenset({package_id}),
             )
         )
-    packages.extend(_maven_packages(alias, facts or BuildFacts(repo_path), counts, fetched))
+    packages.extend(_maven_packages(alias, repo_path, counts, maven_modules))
     return packages, counts
 
 
@@ -628,21 +623,17 @@ class CodeSurface:
 
 
 def find_workspace_packages(
-    repo_paths: dict[str, Path],
+    repo_paths: dict[str, Path], maven_modules: Collection[str] = ()
 ) -> tuple[list[PublishedPackage], dict[str, dict[str, int]]]:
     """Every package the workspace repos publish, plus per-repo skip counters.
 
-    Read from manifests alone, so it needs no repo's index open. A Maven module
-    that another repo's build fetches publishes too, so every repo's Maven model
-    is read before any repo's packages.
+    Read from manifests alone, so it needs no repo's index open. *maven_modules*
+    is the setting ``contracts.published_maven_modules``.
     """
-    facts = {alias: BuildFacts(repo_path) for alias, repo_path in repo_paths.items()}
-    fetched = fetched_manifests({alias: _declared(f) for alias, f in facts.items()})
     published: list[PublishedPackage] = []
     stats: dict[str, dict[str, int]] = {}
     for alias, repo_path in repo_paths.items():
-        dirs = {manifest.rpartition("/")[0] for manifest in fetched.get(alias, ())}
-        packages, counts = find_published_packages(alias, repo_path, facts=facts[alias], fetched=dirs)
+        packages, counts = find_published_packages(alias, repo_path, maven_modules)
         published.extend(packages)
         if counts:
             stats.setdefault(alias, {}).update(counts)

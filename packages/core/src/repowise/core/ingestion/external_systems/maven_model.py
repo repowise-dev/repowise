@@ -70,9 +70,6 @@ class MavenDependency:
     classifier: str
     declared_in: str
     has_unresolved_structural_metadata: bool = False
-    #: ``groupId:artifactId`` of each dependency Maven leaves out below this one,
-    #: ``*`` for any group or artifact, with those of its dependency-management entry.
-    exclusions: tuple[str, ...] = ()
 
     @property
     def coordinate(self) -> str:
@@ -91,7 +88,6 @@ class MavenProject:
     packaging: str
     manifest: str
     modules: tuple[str, ...]
-    #: The parent's dependencies first, where Maven's effective POM puts the module's own first.
     dependencies: tuple[MavenDependency, ...]
     #: The Java language level the effective POM declares (``java``), or None.
     java: DeclaredVersion | None = None
@@ -137,7 +133,6 @@ class _RawDependency:
     classifier: str
     #: Line of the ``<version>``, else of the ``<dependency>``.
     line: int = 0
-    exclusions: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -233,7 +228,6 @@ def _dependencies(element: ET.Element | None, lines: dict[ET.Element, int]) -> l
         if _strip_ns(dependency.tag) != "dependency":
             continue
         version = _find(dependency, "version")
-        exclusions = _find(dependency, "exclusions")
         result.append(
             _RawDependency(
                 group_id=_find_text(dependency, "groupId"),
@@ -244,10 +238,6 @@ def _dependencies(element: ET.Element | None, lines: dict[ET.Element, int]) -> l
                 dependency_type=_find_text(dependency, "type"),
                 classifier=_find_text(dependency, "classifier"),
                 line=lines.get(version if version is not None else dependency, 0),
-                exclusions=[
-                    (_find_text(exclusion, "groupId"), _find_text(exclusion, "artifactId"))
-                    for exclusion in (exclusions if exclusions is not None else ())
-                ],
             )
         )
     return result
@@ -497,13 +487,6 @@ def _resolve_properties(properties: dict[str, str]) -> dict[str, str]:
         if not changed:
             break
     return resolved
-
-
-def _exclusions(dependency: _RawDependency, properties: dict[str, str]) -> tuple[str, ...]:
-    return tuple(
-        f"{_resolve(group, properties)}:{_resolve(artifact, properties)}"
-        for group, artifact in dependency.exclusions
-    )
 
 
 def _manage_scope(
@@ -864,7 +847,6 @@ def load_maven_reactor(
         managed_entries.extend((dependency, raw.relative_path) for dependency in raw.managed)
         managed: dict[tuple[str, str, str, str], str] = {}
         managed_scopes: dict[tuple[str, str, str, str], str] = {}
-        managed_exclusions: dict[tuple[str, str, str, str], tuple[str, ...]] = {}
         for dependency, _declared_in in managed_entries:
             dep_group = _resolve(dependency.group_id, properties)
             dep_artifact = _resolve(dependency.artifact_id, properties)
@@ -876,7 +858,6 @@ def load_maven_reactor(
                 managed[key] = dep_version
             if dep_group and dep_artifact:
                 _manage_scope(managed_scopes, key, _resolve(dependency.scope, properties))
-                managed_exclusions[key] = _exclusions(dependency, properties)
 
         dependency_entries = list(parent.dependency_entries) if parent is not None else []
         dependency_entries.extend(
@@ -913,12 +894,6 @@ def load_maven_reactor(
                 classifier=dep_classifier,
                 declared_in=declared_in,
                 has_unresolved_structural_metadata=unresolved_metadata,
-                exclusions=(
-                    _exclusions(dependency, properties)
-                    + managed_exclusions.get(
-                        (dep_group, dep_artifact, dep_type, dep_classifier), ()
-                    )
-                ),
             )
             if not dep.group_id or not dep.artifact_id or dep.has_unresolved_coordinate:
                 diagnostics.append(
