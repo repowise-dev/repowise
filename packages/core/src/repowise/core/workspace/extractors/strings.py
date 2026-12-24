@@ -628,13 +628,14 @@ def _rebound_names(content: str) -> frozenset[str]:
     return frozenset(names).union(*(b.names for b in _js_bindings(content)))
 
 
+_JS_FUNCTION_RE = re.compile(r"\bfunction\b[^(){}\n]{0,120}\(([^()]{0,2000})")
 _JS_DECLARED_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)")
 
 
 def js_bound_names(code: str) -> frozenset[str]:
     """Names the JS or TS *code*, its strings and comments blanked, declares or takes as parameters."""
     names = {m.group(1) for m in _JS_DECLARED_RE.finditer(code)}
-    for pattern in _INNER_BINDING_RES[:3]:
+    for pattern in (_JS_FUNCTION_RE, *_INNER_BINDING_RES[1:3]):
         for m in pattern.finditer(code):
             for parameter in split_top_level(m.group(1), ","):
                 names.update(_parameter_names(parameter))
@@ -645,8 +646,8 @@ def _parameter_names(parameter: str) -> Iterator[str]:
     """The names one parameter binds: ``x`` of ``x: T = y``, ``a`` and ``c`` of ``{ a, b: c = d }``."""
     parameter = parameter.strip().removeprefix("...").strip()
     if parameter[:1] in ("{", "["):
-        inner = parameter[1:].partition("}" if parameter[0] == "{" else "]")[0]
-        for entry in split_top_level(inner, ","):
+        end = match_paren(parameter, 0, closer="}" if parameter[0] == "{" else "]")
+        for entry in split_top_level(parameter[1:end], ","):
             yield from _parameter_names(entry.partition("=")[0].rpartition(":")[2])
     elif (name := re.match(r"[A-Za-z_$][\w$]*", parameter)) is not None:
         yield name.group()
