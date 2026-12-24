@@ -82,6 +82,8 @@ class HeldRoutes:
     fresh: bool = True
     #: :meth:`RepoIndex.fingerprint` of the index a run read against.
     index_fingerprint: str = ""
+    #: ``code_origin`` by path as that index judged it, for a second read to judge alike.
+    origins: Mapping[str, str] | None = None
     #: False when the run's graph lacks edges the store keeps, which the Go mount check reads.
     graph_whole: bool = True
 
@@ -234,10 +236,14 @@ async def _stored_services(session: Any, repo_id: str) -> RepoServices:
     return services
 
 
-async def _load_index(session: Any, repo_id: str, repo_path: Path) -> RepoIndex:
+async def _load_index(
+    session: Any, repo_id: str, repo_path: Path, origins: Mapping[str, str] | None = None
+) -> RepoIndex:
+    """The stored index; *origins* replaces its stored ``code_origin`` values."""
     from .repo_index import RepoIndex
 
     index = RepoIndex(repo_path.name, repo_path.resolve(), session, None, repo_id=repo_id)
+    index._origins = origins
     await index._load(repo_id)
     return index
 
@@ -298,9 +304,14 @@ async def refresh_route_table(
         services = await _stored_services(session, repo_id)
         fingerprint = routes_fingerprint(repo_path, services)
         index = None
-        if read is not None and read.fingerprint == fingerprint and read.graph_whole:
-            index = await _load_index(session, repo_id, repo_path)
-        if read is None or index is None or index.fingerprint() != read.index_fingerprint:
+        if read is not None:
+            index = await _load_index(session, repo_id, repo_path, read.origins)
+        if (
+            read is None
+            or read.fingerprint != fingerprint
+            or not read.graph_whole
+            or read.index_fingerprint != index.fingerprint()
+        ):
             read = await _read_stored_index(
                 session, repo_id, repo_path, services, fingerprint, changed_paths, held, index
             )

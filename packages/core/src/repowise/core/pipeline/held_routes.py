@@ -171,6 +171,7 @@ async def _read(
         fingerprint,
         reads,
         index_fingerprint=index.fingerprint(),
+        origins=index.origins,
         graph_whole=_graph_whole(graph_builder, parsed_files),
     )
 
@@ -179,8 +180,12 @@ def _graph_whole(graph_builder: Any, parsed_files: list[Any]) -> bool:
     """Whether the graph has the Go edges the store will hold, which the mount check reads."""
     from .persist.graph import _graph_is_complete
 
-    has_go = any(pf.file_info.path.endswith(".go") for pf in parsed_files)
-    return not has_go or _graph_is_complete(graph_builder, parsed_files)
+    parsed = {pf.file_info.path for pf in parsed_files}
+    walked = parsed | set(getattr(graph_builder, "traversed_file_paths", None) or ())
+    go_files = {path for path in walked if path.endswith(".go")}
+    if go_files <= parsed:
+        return not go_files or getattr(graph_builder, "synthetic_edges_complete", True)
+    return _graph_is_complete(graph_builder, parsed_files)
 
 
 def _hold_none(graph_builder: Any, reason: str) -> None:

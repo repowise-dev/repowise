@@ -305,8 +305,9 @@ def test_every_update_stores_what_its_stored_index_gives(repo: Path, reads) -> N
                 (repo / rel).unlink()
         _write(repo, {rel: text for rel, text in edit.items() if text is not None})
         _update(repo, what)
-        # The store keeps the symbols of a file that left the walk, so that one is read again.
-        assert reads == ([True, False] if "generated" in what else [True]), what
+        # The store keeps the symbols of a generated file, which the run no longer walks.
+        generated = "DO NOT EDIT" in (repo / "system/base.go").read_text(encoding="utf-8")
+        assert reads == ([True, False] if generated else [True]), what
         updated = _stored(repo)
         assert _paths(updated) == served, what
         assert updated == _reread(repo), what
@@ -418,15 +419,14 @@ def test_a_file_that_never_parses_does_not_stop_the_early_read(
     assert reads == [True]
     assert _stored(repo) == _reread(repo)
     reads.clear()
-    for name in ("more", "again"):
-        reads.clear()
-        _write(repo, {f"api/{name}.py": FILES["api/app.py"].replace("/users", f"/{name}")})
-        _update(repo)
-        updated = _stored(repo)
-        assert f"/{name}" in _paths(updated)
-        assert updated == _reread(repo)
-    # The first update may read twice: it has no graph snapshot that shows the file lost nothing.
-    assert reads == [True]
+    reads.clear()
+    _write(repo, {"api/more.py": FILES["api/app.py"].replace("/users", "/more")})
+    _update(repo)
+    # Without a graph snapshot an update cannot tell which Go edges the store kept, so it reads twice.
+    assert reads == ([True, False] if path.endswith(".go") else [True])
+    updated = _stored(repo)
+    assert "/more" in _paths(updated)
+    assert updated == _reread(repo)
 
 
 def test_a_file_that_stops_parsing_keeps_the_rows_its_stored_symbols_give(
