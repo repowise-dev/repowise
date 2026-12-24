@@ -460,10 +460,11 @@ async def caller_evidence(
     for target in targets:
         mine = edges[target.node_id]
         for e in mine:
-            # A function calling one target may queue another: that start is a row of its own.
-            if e.source_node_id in seen and e.edge_type == "calls":
-                continue
-            seen.add(e.source_node_id)
+            # A function may call one target and queue another: a start is a row of its own.
+            if e.edge_type == "calls":
+                if e.source_node_id in seen:
+                    continue
+                seen.add(e.source_node_id)
             src = nodes.get(e.source_node_id)
             rows.append(
                 caller_row(
@@ -633,7 +634,9 @@ def caller_lines(rows: list[dict]) -> list[str]:
 def caller_sentence(rows: list[dict]) -> str | None:
     """The keyless ``answer`` lead: production rows, then the counts of test rows."""
     production = [r for r in rows if not r.get("test")]
-    tests = Counter(r["edge_type"] for r in rows if r.get("test"))
+    tests = Counter(
+        kind for _, kind in {(r["caller"], r["edge_type"]) for r in rows if r.get("test")}
+    )
     parts = [_phrase(r) for r in production[:_MAX_ROWS]]
     if calls := tests["calls"]:
         parts.append(f"{calls} test caller{'s' if calls != 1 else ''}")

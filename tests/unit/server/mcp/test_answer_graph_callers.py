@@ -401,6 +401,35 @@ async def test_a_job_start_is_named_as_one_and_never_as_a_call(session, populate
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("called", ["sync_users", "sync_teams"])
+async def test_a_function_that_calls_one_target_and_queues_another_has_both_rows(
+    session, populated_db, called
+):
+    rid = populated_db
+    names = ("sync_users", "sync_teams")
+    who = ("app/views.py::save_all", "tests/test_tasks.py::test_both")
+    session.add_all(_sym(rid, f"app/tasks.py::{n}", language="python") for n in names)
+    session.add_all(_sym(rid, w, language="python") for w in who)
+    session.add_all(
+        _edge(
+            rid,
+            w,
+            f"app/tasks.py::{n}",
+            edge_type="calls" if n == called and w == who[0] else "starts_job",
+        )
+        for w in who
+        for n in names
+    )
+    await session.flush()
+    ev = await callers.caller_evidence(
+        session, rid, "Who triggers sync_users and sync_teams?", set(names), []
+    )
+    assert sorted(
+        (r["target"].split("::")[1], r["edge_type"]) for r in ev.rows if not r.get("test")
+    ) == sorted((n, "calls" if n == called else "starts_job") for n in names)
+    assert callers.caller_sentence(ev.rows).endswith("; 1 test that queues the job.")
+
+
 async def test_a_job_start_shows_its_line_and_who_imports_the_code_that_queues_it(
     session, populated_db, tmp_path
 ):

@@ -290,8 +290,9 @@ def _call_texts(
     defs: dict[str, set[tuple[Any, ...]]],
 ) -> tuple[dict[tuple[str, int, str, bool], str], set[tuple[str, int, str]]]:
     """``(file, line, name, starts) -> text`` for each line that still calls *name* or
-    its import alias (queues it as a job where *starts*), and the *defs* ``(file, line, name)`` whose live line no longer
-    defines *name*. A file that cannot be read answers neither."""
+    its import alias (queues it as a job where *starts*), and the *defs*
+    ``(file, line, name)`` whose live line no longer defines *name*. A file that cannot
+    be read answers neither."""
     out: dict[tuple[str, int, str, bool], str] = {}
     moved: set[tuple[str, int, str]] = set()
     for rel in wanted.keys() | defs.keys():
