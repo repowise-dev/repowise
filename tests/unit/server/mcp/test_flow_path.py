@@ -145,6 +145,26 @@ async def test_placed_files_are_read_on_the_parents_confidence_scale(session, re
         assert _confidence_score(placed) == pytest.approx(0.7 * _confidence_score(hits[0]))
 
 
+async def test_a_boosted_file_keeps_the_confidence_search_gave_it(session, repo_id):
+    """The link raises its rank; it must not make the parent look more dominant."""
+    session.add(_page(repo_id, _ANSWER))
+    session.add(_page(repo_id, _RETRIEVAL))
+    session.add(_symbol(repo_id, "get_answer", _ANSWER))
+    session.add(_edge(repo_id, _ANSWER, _RETRIEVAL, "imports"))
+    await session.commit()
+
+    hits = [
+        {"target_path": _ANSWER, "score": 5.0, "_confidence_score_factor": 0.7},
+        {"target_path": _RETRIEVAL, "score": 3.0},
+    ]
+    combined, _ = await expand_via_flow_path(
+        session, repo_id, hits, "how does get_answer use retrieval", {"get_answer"}
+    )
+    boosted = next(h for h in combined if h["target_path"] == _RETRIEVAL)
+    assert boosted["score"] == pytest.approx(3.5)
+    assert _confidence_score(boosted) == pytest.approx(3.0)
+
+
 async def test_single_anchor_is_noop(session, repo_id):
     """One resolvable endpoint is a plain 'what is X' — the stage does nothing."""
     session.add(_page(repo_id, _ANSWER))

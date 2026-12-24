@@ -519,9 +519,13 @@ async def expand_via_flow_path(
     for path in path_nodes:
         existing_hit = hit_by_path.get(path)
         if existing_hit is not None:
-            if existing_hit.get("score", 0.0) < flow_score:
+            found = existing_hit.get("score", 0.0)
+            if found < flow_score:
+                # Never below the confidence search gave it: that would widen the
+                # parent's lead because of a link.
+                own = found * existing_hit.get("_confidence_score_factor", 1.0) / flow_score
                 existing_hit["score"] = flow_score
-                existing_hit["_confidence_score_factor"] = scale
+                existing_hit["_confidence_score_factor"] = max(scale, own)
                 existing_hit.setdefault("_sources", set()).add("graph_path")
                 touched = True
             continue
