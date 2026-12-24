@@ -52,6 +52,7 @@ def _check(content: str, titles: tuple[str, ...] = ()) -> str:
         ("Both. `docs/a.md:5-35`", "Both. `docs/a.md:5-35`"),
         # Two lines were supplied, not three.
         ("Whole file. `pyproject.toml:3`", "Whole file. `pyproject.toml`"),
+        ("Run it. `INSTALL.md:90-99`", "Run it."),
         # An address is no citation.
         ("Use `127.0.0.1:8080` or `node.js:18`.", "Use `127.0.0.1:8080` or `node.js:18`."),
     ],
@@ -78,6 +79,11 @@ def test_a_list_of_terms_at_the_end_is_not_a_reading_list() -> None:
     assert _check(page) == page
 
 
+def test_a_tip_that_shares_a_list_with_a_page_name_stays() -> None:
+    page = "## Troubles\n\n- **Rendering** is slow.\n- **Permission denied** means no rights.\n"
+    assert _check(page) == page
+
+
 def test_an_empty_code_block_is_left_out() -> None:
     page = "Install:\n\n```bash\n```\n\nRun:\n\n```bash\nlens open\n```\n"
     assert _check(page) == "Install:\n\n\nRun:\n\n```bash\nlens open\n```\n"
@@ -98,6 +104,10 @@ def test_code_is_left_as_written() -> None:
         "````md\n```\n```\n````\n",
         "~~~md\n```\n```\n~~~\n",
         "```sh\nls\n",
+        # Never closed: the shorter fence is its text.
+        "````md\n```\n",
+        # An example of a page names pages that need not be there.
+        "```md\n## Next\n\n- **Rendering** draws.\n- **Old** was.\nFull walkthrough: **Old**.\n```\n",
     ],
 )
 def test_a_block_that_shows_a_fence_is_one_block(block: str) -> None:

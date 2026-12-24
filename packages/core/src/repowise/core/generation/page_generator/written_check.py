@@ -63,7 +63,7 @@ def _parts(content: str) -> Iterator[tuple[str, bool]]:
         if fence:
             part.append(line)
             # Closed by at least as many of the same mark, and nothing after it.
-            if mark and mark[1].startswith(fence) and not mark[2].strip():
+            if _closes(mark, fence):
                 yield "".join(part), True
                 part, fence = [], ""
             continue
@@ -74,9 +74,27 @@ def _parts(content: str) -> Iterator[tuple[str, bool]]:
     yield "".join(part), bool(fence)
 
 
+def _code_spans(content: str) -> list[tuple[int, int]]:
+    spans, at = [], 0
+    for part, code in _parts(content):
+        if code:
+            spans.append((at, at + len(part)))
+        at += len(part)
+    return spans
+
+
+def _closes(mark: re.Match[str] | None, fence: str) -> bool:
+    return bool(mark and mark[1].startswith(fence) and not mark[2].strip())
+
+
 def _is_empty(block: str, dropped: Counter[str]) -> bool:
     lines = block.splitlines()
-    empty = len(lines) > 1 and not "".join(lines[1:-1]).strip() and bool(_FENCE.match(lines[-1]))
+    opens = _FENCE.match(lines[0]) if len(lines) > 1 else None
+    empty = (
+        opens is not None
+        and not "".join(lines[1:-1]).strip()
+        and _closes(_FENCE.match(lines[-1]), opens[1])
+    )
     dropped["empty_blocks"] += empty
     return empty
 
@@ -112,8 +130,9 @@ def _ground_citations(
         cite, path = match["cite"], match[3].removeprefix("./")
         known = _unique_file(path, spans)
         if known is None:
-            if "/" not in path or not _looks_like_path(path):
-                return match[0]  # an address or an image tag has the same shape
+            # `node.js:18` is an address or an image tag. Only a file has a range of lines.
+            if not _looks_like_path(path) or ("/" not in path and not match[5]):
+                return match[0]
             dropped["citations"] += 1
             if f"`{path}`" in prompt:  # the prompt names the file, not these lines
                 return match[0].replace(cite, f"`{path}`")
@@ -153,20 +172,31 @@ def _drop_dead_names(
     # The prompt names a page in bold or as the heading of what it says of it.
     live |= {plain(a or b) for a, b in _PROMPT_NAME.findall(prompt)}
 
+    code = _code_spans(content)
+
+    def outside(match: re.Match[str]) -> bool:
+        return not any(a < match.end() and match.start() < b for a, b in code)
+
     def named(match: re.Match[str]) -> bool:
         return plain(match[1]) in live
 
     def keep(match: re.Match[str]) -> str:
         # A file in the list is no page name; its path is checked as every other.
-        if named(match) or _CODE_ONLY.fullmatch(match[1].strip()):
+        if named(match) or _CODE_ONLY.fullmatch(match[1].strip()) or not outside(match):
             return match[0]
         dropped["names"] += 1
         return ""
 
     content = _WALKTHROUGH.sub(keep, content)
     # Both prompts end with the reading list. Its heading is in the page's language,
-    # so it is told from a list of terms by the pages it names.
-    heads = [m.start() for m in _H2_RE.finditer(content)]
-    if not heads or not any(map(named, _NAMED_ITEM.finditer(content, heads[-1]))):
+    # so it is told from a list of terms or tips by most of its items being pages.
+    code = _code_spans(content)
+    heads = [m.start() for m in _H2_RE.finditer(content) if outside(m)]
+    if not heads:
         return content
-    return content[: heads[-1]] + _NAMED_ITEM.sub(keep, content[heads[-1] :])
+    before, last = content[: heads[-1]], content[heads[-1] :]
+    code = _code_spans(last)
+    items = [m for m in _NAMED_ITEM.finditer(last) if not _CODE_ONLY.fullmatch(m[1].strip())]
+    if sum(map(named, items)) * 2 <= len(items):
+        return content
+    return before + _NAMED_ITEM.sub(keep, last)
