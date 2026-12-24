@@ -52,7 +52,7 @@ def _route(path: str, repo: str = "api", method: str = "GET", framework: str = "
         file_path="app/routes.py",
         symbol_name=f"{framework}:{method} {path}",
         confidence=0.9,
-        meta={"framework": framework},
+        meta={"framework": framework, "method": method},
     )
 
 
@@ -140,8 +140,6 @@ def test_a_call_missing_one_fact_is_not_a_suspect(call: Contract):
         pytest.param(_route("/teams/{param}/badges"), id="a mount prefix left out"),
         pytest.param(_route("/api/teams/{param}/{param}"), id="an open segment"),
         pytest.param(_route("/api/teams/{rest:path}"), id="a catch-all"),
-        pytest.param(_route("/api/teams/<path:rest>"), id="a Flask catch-all"),
-        pytest.param(_route("/api/teams/[...slug]"), id="a Next.js catch-all"),
         pytest.param(_route("/api/teams/*rest"), id="a named splat"),
         pytest.param(_route("/api/teams/**"), id="a Spring catch-all"),
         pytest.param(_route("/teams/{**rest}"), id="a catch-all under a mount left out"),
@@ -152,6 +150,17 @@ def test_a_call_missing_one_fact_is_not_a_suspect(call: Contract):
 )
 def test_a_route_the_call_might_reach_clears_it(route: Contract):
     assert _suspects(_store(routes=[route])) == []
+
+
+def test_a_next_catch_all_is_read_from_the_file_path():
+    route = _route("/api/teams/{path}", framework="nextjs")
+    route.file_path = "app/api/teams/[...path]/route.ts"
+    assert _suspects(_store(routes=[route])) == []
+
+
+def test_a_page_for_every_other_path_clears_nothing():
+    """A single-page app's fallback answers a missing route with its page."""
+    assert _suspects(_store(routes=[_route("/*")]))
 
 
 def test_a_catch_all_elsewhere_clears_nothing():
@@ -314,6 +323,24 @@ async def test_a_word_that_serves_nothing_changes_nothing(tmp_path: Path, files:
     assert await _marked(tmp_path, api=files) is not None
 
 
+@pytest.mark.parametrize(
+    ("framework", "text"),
+    [
+        ("flask", '@app.route("/api/teams/<path:rest>")\n'),
+        ("laravel", "Route::any('/api/teams/{any}', C::class)->where('any', '.*');\n"),
+    ],
+)
+async def test_a_catch_all_only_the_source_shows_clears_the_call(
+    tmp_path: Path, framework: str, text: str
+):
+    api = _checkout(tmp_path / "api", {"app/routes.py": text})
+    await make_repo_index(api, {}, alias="api")
+    store = _store(routes=[_route("/api/teams/{rest}", framework=framework)])
+    found = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
+    await mark_missing_routes(found, store, {"api": api})
+    assert found.unmatched_consumers[0].missing_route is None
+
+
 async def test_a_repo_with_no_index_confirms_nothing(tmp_path: Path):
     assert await _marked(tmp_path, index_api=False) is None
 
@@ -414,13 +441,28 @@ async def test_a_function_something_else_may_run_is_not_called_unused(tmp_path: 
     assert missing.usage == RouteCallerUsage.UNKNOWN
 
 
-async def test_a_decorator_above_a_comment_still_counts(tmp_path: Path):
-    text = CLIENT_TEXT.replace("\n", "// why\n", 1)
-    assert _is_declared_for_framework(
-        _checkout(tmp_path, {CLIENT: "@Get()\n" + text}),
-        SimpleNamespace(file_path=CLIENT, start_line=3),
-        None,
-    )
+@pytest.mark.parametrize(
+    ("text", "line", "owner"),
+    [
+        ("@Get()\n// why\nload() {}\n", 3, None),
+        ("@app.task\n#retries\ndef load(): ...\n", 3, None),
+        ("@Component({})\nexport class A {\n  ngOnInit() {}\n}\n", 3, 2),
+        ("class A : android.app.Service() {\n  fun onBind() {}\n}\n", 2, 1),
+        ("class A : Base<T>() {\n  fun run() {}\n}\n", 2, 1),
+        ("class A(Base):\n    def run(self): ...\n", 2, 1),
+    ],
+)
+def test_what_a_framework_may_run(tmp_path: Path, text: str, line: int, owner: int | None):
+    (tmp_path / "a.x").write_text(text, encoding="utf-8")
+    function = SimpleNamespace(file_path="a.x", start_line=line)
+    assert _is_declared_for_framework(tmp_path, function, owner)
+
+
+@pytest.mark.parametrize("header", ["class A:", "class A():", "export class A {", "class A\n{"])
+def test_a_class_that_builds_on_nothing(tmp_path: Path, header: str):
+    (tmp_path / "a.x").write_text(f"{header}\n\n  load() {{}}\n", encoding="utf-8")
+    function = SimpleNamespace(file_path="a.x", start_line=header.count("\n") + 3)
+    assert not _is_declared_for_framework(tmp_path, function, 1)
 
 
 # ---------------------------------------------------------------------------

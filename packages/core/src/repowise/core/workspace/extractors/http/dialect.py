@@ -144,18 +144,19 @@ def open_route_head(contract: Contract) -> list[str] | None:
     """The fixed segments of a route that also serves paths below them, else ``None``.
 
     The contract id reads a catch-all as one ``{param}``, so this asks the path as
-    its source writes it, which the contract keeps in its name.
+    its source writes it, which the contract keeps in its name. Next.js writes it
+    in the file's own path.
     """
     written = contract.symbol_name.partition(" ")[2]
+    whole = _route_segments(contract.contract_id.split("::", 2)[2])
     found = _OPEN_SEGMENT_RE.search(written)
     if found is None:
+        if "[..." in contract.file_path and whole[-1:] == ["{param}"]:
+            return whole[:-1]
         # ``net/http`` serves everything below a path that ends in a slash.
-        if contract.meta.get("framework") != "go" or not written.endswith("/"):
-            return None
-        return _route_segments(contract.contract_id.split("::", 2)[2])
+        return whole if contract.meta.get("framework") == "go" and written.endswith("/") else None
     at = found.start() + found.group().startswith("/")
     head = _route_segments(normalize_http_path(written[: written.rfind("/", 0, at) + 1]))
-    whole = _route_segments(contract.contract_id.split("::", 2)[2])
     # A base path set elsewhere is in the id and not in the name.
     base = max(0, len(whole) - len(_route_segments(normalize_http_path(written))))
     return whole[: base + len(head)]

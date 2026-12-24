@@ -59,6 +59,9 @@ class Suspect:
     word: str
     #: Files of *repo* that call routes, when it calls itself: they write the word too.
     callers: set[str] = field(default_factory=set)
+    #: Routes that end in a parameter just above the call, which their source may
+    #: open to every path below them.
+    above: list[Contract] = field(default_factory=list)
 
 
 def find_suspects(
@@ -97,6 +100,7 @@ def find_suspects(
                 callers={c.file_path for c in calls if c.repo == repo}
                 if repo == call.repo
                 else set(),
+                above=routes.above(path),
             )
         )
     return suspects
@@ -150,12 +154,22 @@ class _Routes:
 
     def __init__(self, providers: list[Contract]) -> None:
         self._paths = {tuple(_segments(p.contract_id)) for p in providers}
-        self._open = {tuple(h) for p in providers if (h := open_route_head(p)) is not None}
+        self._open = {
+            tuple(head)
+            for p in providers
+            # At the root and for GET only it answers with a page, whatever was asked.
+            if (head := open_route_head(p)) or (head == [] and p.meta.get("method") != "GET")
+        }
+        self._ending_in_param = [p for p in providers if _segments(p.contract_id)[-1:] == [_PARAM]]
         self._areas = Counter((p.repo, _area(_segments(p.contract_id))) for p in providers)
 
     def in_area(self, repo: str, path: list[str]) -> int:
         """How many routes *repo* serves under *path*'s first word."""
         return self._areas[(repo, _area(path))]
+
+    def above(self, path: list[str]) -> list[Contract]:
+        """The routes *path* would reach if their last parameter took more than one segment."""
+        return [p for p in self._ending_in_param if _is_below(path, _segments(p.contract_id)[:-1])]
 
     def may_serve(self, path: list[str]) -> bool:
         """Whether any repo has a route that *path* might reach."""

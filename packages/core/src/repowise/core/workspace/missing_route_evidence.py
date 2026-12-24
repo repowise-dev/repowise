@@ -39,13 +39,18 @@ _TRANSLATION_DIRS = frozenset({"locales", "locale", "langs", "i18n", "messages",
 #: Code that may name a route the repo does not serve.
 _NOT_SERVING = frozenset({"test", "docs_example", "vendored"})
 
+#: Frameworks whose routes are stored without what opens the last parameter: Flask
+#: and Django converters are rewritten, and Laravel's ``where`` follows the path.
+_OPEN_LOST = frozenset({"flask", "django", "drf", "laravel"})
+_OPEN_ROUTE_RE = re.compile(r"<path:|\.[*+]")
+
 #: What a decorator, attribute or annotation line starts with.
 _DECORATOR_STARTS = ("@", "#[", "[")
 #: How the last line of one that spans lines ends.
 _DECORATOR_ENDS = (")", "]")
-_COMMENT_STARTS = ("# ", "//", "/*", "*")
+_COMMENT_RE = re.compile(r"//|/?\*|#(?!\[)")
 #: A class that builds on nothing: a base may call its methods by a name it knows.
-_PLAIN_CLASS_RE = re.compile(r"(?:\w+\s+)*class\s+\w+\s*(?:\{|\(\s*\)\s*:|:(?!\s*\w+\s*[{,(]))")
+_PLAIN_CLASS_RE = re.compile(r"(?:\w+ +)*class +\w+ *(?:\{|(?:\( *\))? *:(?: *#.*)?$)")
 
 
 async def mark_missing_routes(
@@ -67,7 +72,9 @@ async def mark_missing_routes(
         return [
             s
             for s in by_target[alias]
-            if names is not None and not await _writes(root, names, s, session, repo_id)
+            if names is not None
+            and not await asyncio.to_thread(_open_above, repo_paths, s)
+            and not await _writes(root, names, s, session, repo_id)
         ]
 
     targets = {a: repo_paths[a] for a in by_target if a in repo_paths}
@@ -102,6 +109,31 @@ async def mark_missing_routes(
 # ---------------------------------------------------------------------------
 
 
+def _open_above(repo_paths: Mapping[str, Path], suspect: Suspect) -> bool:
+    """Whether a route above the call may be open to every path below it.
+
+    Asked of the files the route is written in, for the frameworks whose stored
+    path no longer shows it. One that cannot be read counts as open.
+    """
+    files = {
+        (route.repo, file)
+        for route in suspect.above
+        if route.meta.get("framework") in _OPEN_LOST
+        for file in {
+            route.file_path,
+            str(route.meta.get("registered_in", route.file_path)).partition("::")[0],
+        }
+    }
+    for repo, file in files:
+        try:
+            text = (repo_paths[repo] / file).read_text(encoding="utf-8", errors="replace")
+        except (KeyError, OSError):
+            return True
+        if _OPEN_ROUTE_RE.search(text):
+            return True
+    return False
+
+
 async def _writes(
     root: Path, names: list[str], suspect: Suspect, session: Any, repo_id: str
 ) -> bool:
@@ -127,7 +159,9 @@ def _files_writing(root: Path, word: str) -> set[str] | None:
     piece = word.replace(".", "[.]")
     # After an opening bracket it is a path piece only in a list of them, as in ``(a|b)``.
     pattern = f"[\"'`/:^|]{piece}([^[:alnum:]_-]|$)|[(]{piece}[|]"
-    text = _git(root, "grep", "--untracked", "-l", "-z", "-I", "-i", "-E", "-e", pattern)
+    text = _git(
+        root, "grep", "--no-color", "--untracked", "-l", "-z", "-I", "-i", "-E", "-e", pattern
+    )
     return None if text is None else {p for p in text.split("\0") if p}
 
 
@@ -245,7 +279,9 @@ async def _ask_other_repos(rows: list[UnmatchedConsumer], repo_paths: Mapping[st
 def _mentions(root: Path, names: Iterable[str]) -> dict[str, list[tuple[str, int]]] | None:
     """Every ``(file, line)`` of the checkout that writes each of *names* as a word."""
     asked = [arg for name in sorted(names) for arg in ("-e", name)]
-    found = _git(root, "grep", "--untracked", "-n", "-o", "-z", "-I", "-w", "-F", *asked)
+    found = _git(
+        root, "grep", "--no-color", "--untracked", "-n", "-o", "-z", "-I", "-w", "-F", *asked
+    )
     if found is None:
         return None
     places: dict[str, list[tuple[str, int]]] = defaultdict(list)
@@ -297,20 +333,26 @@ async def _may_be_run_by_framework(root: Path, function: Any, session: Any, repo
 
 
 def _is_declared_for_framework(root: Path, function: Any, owner: int | None) -> bool:
-    """Whether a decorator, or what the class at line *owner* builds on, may run the function."""
+    """Whether a decorator, or the class at line *owner*, lets a framework run the function."""
     try:
         text = (root / function.file_path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return True
     lines = [ln.strip() for ln in text.splitlines()]
-    if owner is not None and not _PLAIN_CLASS_RE.match(" ".join(lines[owner - 1 : owner + 4])):
-        return True
-    start = function.start_line - 1
-    above = next(
-        (ln for ln in reversed(lines[:start]) if ln and not ln.startswith(_COMMENT_STARTS)), ""
-    )
+    if owner is not None:
+        header = "".join(lines[owner - 1 : owner])
+        if lines[owner : owner + 1] == ["{"]:
+            header += "{"
+        if not _PLAIN_CLASS_RE.match(header) or _is_decorated(lines, owner):
+            return True
+    return _is_decorated(lines, function.start_line)
+
+
+def _is_decorated(lines: list[str], line: int) -> bool:
+    """Whether the declaration at 1-based *line* carries a decorator or attribute."""
+    above = next((ln for ln in reversed(lines[: line - 1]) if ln and not _COMMENT_RE.match(ln)), "")
     return (
-        "".join(lines[start : start + 1]).startswith(_DECORATOR_STARTS)
+        "".join(lines[line - 1 : line]).startswith(_DECORATOR_STARTS)
         or above.startswith(_DECORATOR_STARTS)
         or above.endswith(_DECORATOR_ENDS)
     )
