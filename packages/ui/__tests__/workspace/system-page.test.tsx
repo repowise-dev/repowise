@@ -170,7 +170,7 @@ describe("system page", () => {
       evidence: { state: "partial", summary: "server words", reasons: [reason] } as unknown as SystemPageProps["evidence"],
     });
     expect(screen.getByText(/Linked only as packages: lib/)).toBeTruthy();
-    expect(screen.queryByText(/server words/)).toBeNull();
+    expect(screen.queryByText(/server words/i)).toBeNull();
   });
 
   it("goes back to the answer when the open part is chosen again, and writes nothing", () => {
