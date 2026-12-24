@@ -639,10 +639,32 @@ def slashes():
     fetch_from("http://h/api", "four/x")  # -> GET /api/four/x
 
 
+class Slashed:
+    def __init__(self, base):
+        self.base = base
+        if not self.base.endswith("/"):
+            self.base += "/"
+
+    def go(self):
+        requests.get(self.base + "slashed")  # -> GET /v2/slashed
+
+
+def slashed():
+    return Slashed(API)
+
+
 def one_condition_twice(prod):
     host = "http://a.example.com" if prod else "http://b.example.com"
     prefix = "/v1" if prod else "/v2"
     requests.get(host + prefix + "/x")  # -> ?
+
+
+def ask(verb, path):
+    requests.request(verb, API + path)
+
+
+def verb_and_path(gone):
+    ask("DELETE" if gone else "POST", "/gone" if gone else "/new")  # -> * /v2/gone|/v2/new
 
 
 def client_and_path(prod):

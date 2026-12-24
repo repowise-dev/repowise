@@ -150,33 +150,21 @@ def _test(node: ast.expr) -> tuple[ast.expr, bool]:
     return node, False
 
 
-def _fix(node: ast.AST) -> tuple[ast.Name, Expr] | None:
-    """``if not path.startswith("/"): path = "/" + path``: the name, and the text it always gets."""
+def _fix(node: ast.AST) -> tuple[ast.expr, Expr] | None:
+    """``if not path.startswith("/"): path = "/" + path``: *path*, and the text it always gets."""
     match node:
-        case ast.If(
-            body=[
-                ast.Assign(targets=[ast.Name() as name]) | ast.AugAssign(target=ast.Name() as name)
-            ] as body,
-            orelse=[],
-        ):
-            test, negated = _test(node.test)
-            given = body[0]
+        case ast.If(body=[ast.Assign(targets=[target], value=value)], orelse=[]):
+            given = _expr(value)
+        case ast.If(body=[ast.AugAssign(target=target, op=ast.Add(), value=value)], orelse=[]):
+            given = Joined((_expr(target), _expr(value)))
         case _:
             return None
-    match test:
-        case ast.Call(func=ast.Attribute(value=ast.Name(id=read), attr="startswith" | "endswith")):
-            if read != name.id:
-                return None
-        case _:
-            return None
-    if isinstance(given, ast.AugAssign):
-        if not isinstance(given.op, ast.Add):
-            return None
-        value: Expr = Joined((_expr(name), _expr(given.value)))
-    else:
-        value = _expr(given.value)
-    options = (_expr(name), value) if negated else (value, _expr(name))
-    return name, Choice(options, _expr(test))
+    test, negated = _test(node.test)
+    match _expr(test):
+        case Call(callee=Member(of=read, name="startswith" | "endswith")) if read == _expr(target):
+            options = (read, given) if negated else (given, read)
+            return target, Choice(options, _expr(test))
+    return None
 
 
 def _type(node: ast.expr) -> Expr:

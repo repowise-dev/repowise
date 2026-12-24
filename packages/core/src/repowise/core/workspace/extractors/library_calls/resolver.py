@@ -386,7 +386,11 @@ class _Resolver:
         params = [p for p in dict.fromkeys(request.params) if p.fn is owner]
         texts = [self._passed(p, caller, call) for p in params]
         frame, bound = Frame(caller, call.lines[0]), owner.bind(call)
-        parts = [(bound.get(p.name) or Name(p.name), frame) for p in params]
+        # A verb goes with every path: a request with several has the method `*`.
+        url = {*request.base, *request.path}
+        parts = [
+            ((bound.get(p.name) or Name(p.name)) if p in url else Text(""), frame) for p in params
+        ]
         if math.prod(map(len, texts)) > _MAX_OPTIONS:
             return [dict.fromkeys(request.params, (UNSETTLED,))]
         return [

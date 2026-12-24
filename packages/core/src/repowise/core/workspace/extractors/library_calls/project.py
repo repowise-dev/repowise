@@ -112,6 +112,7 @@ class Project:
         self._modules: dict[str, Module | None] = {}
         self._ids: dict[Function, str] = {}
         self._functions: dict[str, Function] = {}
+        self._callees: dict[Call, list[Function]] = {}
         self._config: dict[str, list[tuple[Function, Expr]]] = {}
 
     # -- Files and functions -----------------------------------------------
@@ -140,9 +141,11 @@ class Project:
 
     def callees(self, fn: Function, call: Call) -> list[Function]:
         """The repo functions *call*, written in *fn*, reaches."""
-        ends = self.stored.callees.get(self._ids.get(fn, ""), ())
-        found = [self._function(target) for target, lines in ends if _on(call, lines)]
-        return [g for g in found if g is not None and g.name == call.name]
+        if call not in self._callees:
+            ends = self.stored.callees.get(self._ids.get(fn, ""), ())
+            found = [self._function(target) for target, lines in ends if _on(call, lines)]
+            self._callees[call] = [g for g in found if g is not None and g.name == call.name]
+        return self._callees[call]
 
     def callers(self, fn: Function) -> Iterator[tuple[Function, Call]]:
         """Each call that reaches *fn*, with the function it is written in."""
