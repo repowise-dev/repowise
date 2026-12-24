@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from repowise.core.workspace.extractors.base import ScanContext
+from repowise.core.workspace.extractors.base import ScanContext, iter_source_files
 from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.extractors.http.client_calls import (
     ClientCallMatch,
@@ -29,6 +29,7 @@ from repowise.core.workspace.extractors.http.paths import (
     flatten_interpolations,
     host_prefix,
 )
+from repowise.core.workspace.extractors.socket import SocketExtractor
 from repowise.core.workspace.extractors.strings import (
     CSHARP_SYNTAX,
     GO_SYNTAX,
@@ -856,6 +857,18 @@ def test_a_base_on_an_unknown_host_keeps_its_own_name(tmp_path: Path) -> None:
         ("$.ajax({ url: '/orders', type: verb });", []),
         ("$.ajax('/orders', { method: verb });", []),
         ("$.ajax(options);", []),
+        ("$.ajax({ url: '/orders', type: 'GET', method: 'POST' });", ["POST::/orders"]),
+        ("$.ajax({ url: '/orders', type: 'GET', method: verb });", []),
+        ("$.ajax({ url: '/orders',\n // send it\n type: 'POST' });", ["POST::/orders"]),
+        ("$.ajax('/orders', $.extend({ type: 'POST' }, o));", []),
+        ("var o = { type: 'POST' };\n$.ajax('/orders', o);", ["POST::/orders"]),
+        ("var o = { type: 'POST' }; o.data = d;\n$.ajax('/orders', o);", []),
+        ("$.ajax('/orders', o);", []),
+        ("$.ajax({ url: '/orders', ...o });", []),
+        ("$.ajax({ ...o, url: '/orders', type: 'PUT' });", ["PUT::/orders"]),
+        ("$.ajaxSetup({ type: 'POST' });\n$.ajax({ url: '/orders' });", []),
+        ("$.ajaxSetup({ headers: { type: 'x' } });\n$.ajax({ url: '/orders' });", ["GET::/orders"]),
+        ("$.post('/orders', { method: 'DELETE' });", ["POST::/orders"]),
         ("$.ajax({ url: url(), type: 'GET' });", []),
         ("$cache.get('/orders');", []),
     ],
@@ -886,6 +899,17 @@ def test_the_script_of_a_component_is_read(tmp_path: Path, name: str, source: st
     (tmp_path / name).write_text(source, encoding="utf-8")
     calls = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
     assert [(c.contract_id, c.line) for c in calls] == [("http::PUT::/orders", 5)]
+
+
+def test_only_the_http_reader_is_handed_a_component(tmp_path: Path) -> None:
+    text = "<script>\nio().emit('join');\nfetch('/orders');\n</script>\n"
+    (tmp_path / "a.vue").write_text(text, encoding="utf-8")
+    http, socket = HttpExtractor(), SocketExtractor()
+    files = list(
+        iter_source_files(tmp_path, http.source_extensions() | socket.source_extensions())
+    )
+    assert [c.contract_id for c in http.extract(tmp_path, "", None, files)] == ["http::GET::/orders"]
+    assert socket.extract(tmp_path, "", None, files) == []
 
 
 def test_a_component_calls_a_wrapper_it_imports(tmp_path: Path) -> None:

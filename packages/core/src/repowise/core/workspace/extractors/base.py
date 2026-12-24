@@ -252,10 +252,12 @@ def select_files(
     traversed and every matching file re-read once per extractor. The
     orchestrator now walks once and passes the result down; *files* being None
     keeps the standalone call (and every direct test) working unchanged.
+    A component goes only to a caller whose *extensions* name it, not to all that read ``.ts``.
     """
     if files is None:
         return list(iter_source_files(repo_path, extensions, exclude))
-    return [f for f in files if f[1] in extensions]
+    unasked = tuple(JS_COMPONENTS.keys() - extensions)
+    return [f for f in files if f[1] in extensions and not f[0].lower().endswith(unasked)]
 
 
 def iter_source_files(

@@ -282,16 +282,8 @@ def fetch_methods(content: str, start: int) -> list[str | None]:
     a caller says otherwise, as for a wrapper with a route of its own.
     """
     args = call_arguments(content, content.index("(", start)) or []
-    return _option_methods(content, start, args[1:2], ("method",))
-
-
-def _option_methods(
-    content: str, start: int, args: list[str], keys: tuple[str, ...]
-) -> list[str | None]:
-    options = [TS_CAST_RE.sub("", a).strip() for a in args]
-    if options and options[0].isidentifier():  # `const init = { method: 'POST' }`
-        options = [TS_CAST_RE.sub("", js_local_value(content, options[0], start) or options[0])]
-    value = next(iter(select_argument(options, Arg(keys=keys))), None) or _shorthand(options, keys)
+    options = _written_options(content, args[1:2], start)
+    value = _option_value(options, "method")
     if value is None:
         written = not options or options[0].startswith("{")
         # `on ? { method: 'POST' } : undefined`
@@ -299,10 +291,24 @@ def _option_methods(
     return _verbs_of(content, value, start)
 
 
-def _shorthand(options: list[str], keys: tuple[str, ...]) -> str | None:
-    """The one of *keys* the options object holds with no value (``{ method, body }``)."""
-    entries = split_top_level(options[0].strip()[1:-1], ",") if options else []
-    return next((e.strip() for e in entries if e.strip() in keys), None)
+def _written_options(content: str, args: list[str], start: int) -> list[str]:
+    """The options argument *args* holds, a local name (``const init = {...}``) as its value."""
+    options = [TS_CAST_RE.sub("", a).strip() for a in args]
+    if options and options[0].isidentifier():
+        options = [TS_CAST_RE.sub("", js_local_value(content, options[0], start) or options[0])]
+    return options
+
+
+def _option_value(options: list[str], key: str) -> str | None:
+    """What the options object gives *key*, which is itself for a shorthand (``{ method, body }``)."""
+    value = next(iter(select_argument(options, Arg(keys=(key,)))), None)
+    if value is None and key in (e.strip() for e in _option_entries(options)):
+        return key
+    return value
+
+
+def _option_entries(options: list[str]) -> list[str]:
+    return split_top_level(options[0].strip()[1:-1], ",") if options else []
 
 
 def _verbs_of(content: str, value: str, start: int) -> list[str | None]:
@@ -317,14 +323,18 @@ def _verbs_of(content: str, value: str, start: int) -> list[str | None]:
     return [*dict.fromkeys(verbs)] if all(verbs) else [""]
 
 
-_JQUERY_RE = re.compile(r"(?<![\w$.])(?:\$|jQuery)\s*\.\s*(ajax|get|getJSON|post)\s*\(")
+_JQUERY_VERBS = ("ajax", "get", "getJSON", "post")
+_JQUERY_RE = re.compile(rf"(?<![\w$.])(?:\$|jQuery)\s*\.\s*({'|'.join(_JQUERY_VERBS)})\s*\(")
 
 
 def jquery_calls(content: str) -> Iterator[ClientCallMatch]:
     """``$.ajax({ url, type })``, ``$.ajax(url, { method })``, ``$.get(url)``, ``$.getJSON(url)``
-    and ``$.post(url)``."""
-    if "$." not in content and "jQuery" not in content:
-        return
+    and ``$.post(url)`` in *content*, its comments blanked."""
+    default: str | None = None
+    for m in re.finditer(r"\bajaxSetup\s*\(", content):
+        setup = call_arguments(content, m.end() - 1) or []
+        if _option_value(setup, "method") or _option_value(setup, "type"):
+            default = ""  # no call without a verb of its own is known to be a GET
     for m in _JQUERY_RE.finditer(content):
         args = call_arguments(content, m.end() - 1)
         if not args:
@@ -333,10 +343,10 @@ def jquery_calls(content: str) -> Iterator[ClientCallMatch]:
         url, options = args[0].strip(), args[1:2]
         if url.startswith("{"):
             options = args[:1]
-            url = next(iter(select_argument(options, Arg(keys=("url",)))), "").strip()
+            url = (_option_value(options, "url") or "").strip()
         methods: list[str | None] = ["POST" if verb == "post" else "GET"]
         if verb == "ajax":
-            methods = _option_methods(content, m.start(), options, ("type", "method"))
+            methods = _ajax_methods(content, options, m.start(), default)
         for method in methods if url else ():
             yield ClientCallMatch(
                 client="jquery",
@@ -345,6 +355,21 @@ def jquery_calls(content: str) -> Iterator[ClientCallMatch]:
                 callee=verb,
                 method="GET" if method is None else method,
             )
+
+
+def _ajax_methods(
+    content: str, args: list[str], start: int, default: str | None
+) -> list[str | None]:
+    """The verbs the settings of the ``$.ajax`` at *start* name, *default* when they name none
+    and ``[""]`` when they are not all written there."""
+    options = _written_options(content, args, start)
+    if options and not options[0].startswith("{"):
+        return [""]  # `$.extend(...)`, a parameter
+    value = _option_value(options, "method") or _option_value(options, "type")  # jQuery's order
+    if value is not None:
+        return _verbs_of(content, value, start)
+    spread = any(e.strip().startswith("...") for e in _option_entries(options))
+    return [""] if spread else [default]
 
 
 def _options_method(content: str, paren: int) -> str | None:
@@ -428,7 +453,7 @@ def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallM
             continue
         if clients and _receiver(content, head.start(1)) in clients:
             continue  # `http.post(url, { method })`, a client's own verb
-        if callee == "ajax" and _receiver(content, head.start(1)) in ("$", "jQuery"):
+        if callee in _JQUERY_VERBS and _receiver(content, head.start(1)) in ("$", "jQuery"):
             continue  # read by `jquery_calls`
         # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
         method = _method_after(content, m.start(), last_key)
@@ -791,7 +816,8 @@ class JsClientsDialect:
             if m.offset not in thin.answered
             and _callee(content, m.offset, m.offset + 5) not in clients
         ]
-        fetches += jquery_calls(content)
+        if ctx.has_any(("$.", "jQuery")) and _JQUERY_RE.search(content):
+            fetches += jquery_calls(ctx.uncommented)
         for m in fetches:
             if m.method == "":
                 ctx.note_unresolved(m.offset)
