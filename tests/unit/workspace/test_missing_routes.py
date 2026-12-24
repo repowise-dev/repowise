@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import update
@@ -22,7 +23,12 @@ from repowise.core.workspace.diagnostics import (
     RouteCallerUsage,
     build_diagnostics,
 )
-from repowise.core.workspace.missing_route_evidence import mark_missing_routes
+from repowise.core.workspace.extractors.http.dialect import open_route_head
+from repowise.core.workspace.extractors.http.paths import normalize_http_path
+from repowise.core.workspace.missing_route_evidence import (
+    _is_declared_for_framework,
+    mark_missing_routes,
+)
 from repowise.core.workspace.missing_routes import find_suspects
 from repowise.core.workspace.origins import ContractOrigin
 from repowise.core.workspace.registry import open_repo_db
@@ -37,15 +43,16 @@ SERVED = ("/api/teams", "/api/teams/{param}", "/api/teams/{param}/roles", "/api/
 MISSING = "http::GET::/api/teams/{param}/badges"
 
 
-def _route(path: str, repo: str = "api", method: str = "GET") -> Contract:
+def _route(path: str, repo: str = "api", method: str = "GET", framework: str = "x") -> Contract:
     return Contract(
         repo=repo,
-        contract_id=f"http::{method}::{path}",
+        contract_id=f"http::{method}::{normalize_http_path(path)}",
         contract_type="http",
         role="provider",
         file_path="app/routes.py",
-        symbol_name="handler",
+        symbol_name=f"{framework}:{method} {path}",
         confidence=0.9,
+        meta={"framework": framework},
     )
 
 
@@ -132,12 +139,38 @@ def test_a_call_missing_one_fact_is_not_a_suspect(call: Contract):
         pytest.param(_route("/api/teams/{param}/badges", method="POST"), id="another method"),
         pytest.param(_route("/teams/{param}/badges"), id="a mount prefix left out"),
         pytest.param(_route("/api/teams/{param}/{param}"), id="an open segment"),
-        pytest.param(_route("/api/teams/*"), id="a catch-all"),
+        pytest.param(_route("/api/teams/{rest:path}"), id="a catch-all"),
+        pytest.param(_route("/api/teams/<path:rest>"), id="a Flask catch-all"),
+        pytest.param(_route("/api/teams/[...slug]"), id="a Next.js catch-all"),
+        pytest.param(_route("/api/teams/*rest"), id="a named splat"),
+        pytest.param(_route("/api/teams/**"), id="a Spring catch-all"),
+        pytest.param(_route("/teams/{**rest}"), id="a catch-all under a mount left out"),
+        pytest.param(_route("/api/teams/", framework="go"), id="a Go subtree"),
+        pytest.param(_route("/*", method="*"), id="a root catch-all"),
         pytest.param(_route("/api/teams/{param}/badges", "other", "PUT"), id="in another repo"),
     ],
 )
 def test_a_route_the_call_might_reach_clears_it(route: Contract):
     assert _suspects(_store(routes=[route])) == []
+
+
+def test_a_catch_all_elsewhere_clears_nothing():
+    assert _suspects(_store(routes=[_route("/api/files/{rest:path}")]))
+
+
+def test_a_catch_all_under_a_base_path_keeps_the_base():
+    """A base set in another file is in the id, never in the route as written."""
+    route = _route("/teams/{rest:path}")
+    route.contract_id = "http::GET::/v9/teams/{param}"
+    assert open_route_head(route) == ["v9", "teams"]
+
+
+def test_one_route_in_the_area_is_too_few():
+    store = _store()
+    routes = [c for c in store.contracts if c.role == "provider"]
+    for route in routes[1:]:
+        route.repo = "other"
+    assert _suspects(store) == []
 
 
 def test_routes_left_out_in_the_repo_clear_it():
@@ -184,6 +217,8 @@ async def _marked(
     api: dict[str, str] | None = None,
     web: dict[str, str] | None = None,
     edges: list[tuple[str, str, str]] | None = None,
+    importer: str = "src/page.ts",
+    kind: str = "function",
     index_api: bool = True,
 ) -> MissingRoute | None:
     """What is said of the one missing call, over an ``api`` and a ``web`` checkout."""
@@ -191,23 +226,29 @@ async def _marked(
         "api": _checkout(root / "api", {"app/routes.py": "ROUTES = []\n", **(api or {})}),
         "web": _checkout(root / "web", {CLIENT: CLIENT_TEXT, **(web or {})}),
     }
+    caller = CALLER if kind == "function" else f"{CLIENT}::Api::loadBadges"
     if index_api:
         await make_repo_index(repos["api"], {}, alias="api")
     await make_repo_index(
         repos["web"],
         {},
         alias="web",
-        graph_nodes=[(CLIENT, False), (CALLER, False)],
-        graph_edges=[("src/page.ts", CLIENT, "imports"), *(edges or [])],
+        graph_nodes=[(CLIENT, False), (CLIENT + "::Api", False), (caller, False)],
+        graph_edges=[(importer, CLIENT, "imports"), *(edges or [])],
     )
     engine, sessions = await open_repo_db(repos["web"])
     async with sessions() as session:
         await session.execute(
             update(GraphNode)
-            .where(GraphNode.node_id == CALLER)
+            .where(GraphNode.node_id == CLIENT + "::Api")
+            .values(node_type="symbol", kind="class", name="Api", start_line=1, end_line=5)
+        )
+        await session.execute(
+            update(GraphNode)
+            .where(GraphNode.node_id == caller)
             .values(
                 node_type="symbol",
-                kind="function",
+                kind=kind,
                 name="loadBadges",
                 file_path=CLIENT,
                 start_line=2,
@@ -217,7 +258,7 @@ async def _marked(
         await session.commit()
     await engine.dispose()
 
-    store = _store()
+    store = _store(_call("/api/teams/{param}/badges", symbol_id=caller, line=2))
     found = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
     await mark_missing_routes(found, store, repos)
     (row,) = ExtractionDiagnostics.from_dict(found.to_dict()).unmatched_consumers
@@ -240,6 +281,8 @@ async def test_a_word_written_nowhere_is_a_missing_route(tmp_path: Path):
     [
         pytest.param({"app/more.py": 'add("/{id}/badges", handler)\n'}, id="in a path"),
         pytest.param({"app/more.py": 'NAME = "Badges"\n'}, id="alone, in capitals"),
+        pytest.param({"app/more.rb": "get :badges, on: :member\n"}, id="as a Rails action"),
+        pytest.param({"app/more.py": 'ROUTE = r"^(badges|medals)$"\n'}, id="in a list"),
         pytest.param({"app/badges.py": "x = 1\n"}, id="as a file name"),
         pytest.param({"app/badges/view.py": "x = 1\n"}, id="as a folder"),
     ],
@@ -254,6 +297,8 @@ async def test_a_word_the_code_writes_says_nothing(tmp_path: Path, files: dict[s
         pytest.param({"README.md": "Call `/badges`.\n"}, id="prose"),
         pytest.param({"locales/en.json": '{"title": "badges"}\n'}, id="a translation"),
         pytest.param({"tests/test_x.py": 'client.get("/badges")\n'}, id="a test"),
+        pytest.param({"examples/x.py": 'client.get("/badges")\n'}, id="an example"),
+        pytest.param({"node_modules/x/i.js": 'get("/badges")\n'}, id="a vendored file"),
         pytest.param({"app/more.py": "badges = []\nold_badges = 1\n"}, id="a variable"),
     ],
 )
@@ -304,15 +349,59 @@ async def test_an_uncommitted_file_is_read(tmp_path: Path):
             [],
             id="named elsewhere, no edge",
         ),
-        pytest.param(
-            {CLIENT: "@Get()" + CLIENT_TEXT}, [], RouteCallerUsage.UNKNOWN, [], id="decorated"
-        ),
     ],
 )
 async def test_usage_of_the_calling_function(tmp_path: Path, web, edges, usage, used_in):
     missing = await _marked(tmp_path, web=web, edges=edges)
     assert missing is not None
     assert (missing.usage, missing.used_in) == (usage, used_in)
+
+
+METHOD_TEXT = """class Api {
+  loadBadges(id) {
+    return fetch(`${API_BASE}/api/teams/${id}/badges`);
+  }
+}
+"""
+
+
+async def test_a_method_of_a_plain_class_can_be_unused(tmp_path: Path):
+    missing = await _marked(tmp_path, web={CLIENT: METHOD_TEXT}, kind="method")
+    assert missing is not None
+    assert missing.usage == RouteCallerUsage.UNUSED
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param({"web": {CLIENT: "@Get()" + CLIENT_TEXT}}, id="decorated"),
+        pytest.param(
+            {"web": {CLIENT: "@Get() // why" + CLIENT_TEXT}}, id="decorated, with a comment"
+        ),
+        pytest.param({"importer": "tests/client.test.ts"}, id="imported by a test only"),
+        pytest.param(
+            {
+                "web": {CLIENT: METHOD_TEXT.replace("Api {", "Api extends Component {")},
+                "kind": "method",
+            },
+            id="a method a base class may call",
+        ),
+        pytest.param({"api": {"app/page.ts": "sdk.loadBadges(1);\n"}}, id="named in another repo"),
+    ],
+)
+async def test_a_function_something_else_may_run_is_not_called_unused(tmp_path: Path, case):
+    missing = await _marked(tmp_path, **case)
+    assert missing is not None
+    assert missing.usage == RouteCallerUsage.UNKNOWN
+
+
+async def test_a_decorator_above_a_comment_still_counts(tmp_path: Path):
+    text = CLIENT_TEXT.replace("\n", "// why\n", 1)
+    assert _is_declared_for_framework(
+        _checkout(tmp_path, {CLIENT: "@Get()\n" + text}),
+        SimpleNamespace(file_path=CLIENT, start_line=3),
+        None,
+    )
 
 
 # ---------------------------------------------------------------------------

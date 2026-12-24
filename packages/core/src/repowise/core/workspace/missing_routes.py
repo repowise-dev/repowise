@@ -27,6 +27,7 @@ from repowise.core.workspace.diagnostics import (
     UnmatchedConsumer,
     UnmatchedReason,
 )
+from repowise.core.workspace.extractors.http.dialect import open_route_head
 from repowise.core.workspace.extractors.http.paths import (
     MOUNT_PREFIX_SEGMENTS,
     VERSION_SEGMENT_RE,
@@ -149,6 +150,7 @@ class _Routes:
 
     def __init__(self, providers: list[Contract]) -> None:
         self._paths = {tuple(_segments(p.contract_id)) for p in providers}
+        self._open = {tuple(h) for p in providers if (h := open_route_head(p)) is not None}
         self._areas = Counter((p.repo, _area(_segments(p.contract_id))) for p in providers)
 
     def in_area(self, repo: str, path: list[str]) -> int:
@@ -157,14 +159,12 @@ class _Routes:
 
     def may_serve(self, path: list[str]) -> bool:
         """Whether any repo has a route that *path* might reach."""
-        return any(_may_be(path, list(route)) for route in self._paths)
+        return any(_may_be(path, list(route)) for route in self._paths) or any(
+            _is_below(path, list(head)) for head in self._open
+        )
 
 
 def _may_be(call: list[str], route: list[str]) -> bool:
-    if any("*" in s for s in route):
-        fixed = [s for s in route if "*" not in s]
-        if call[: len(fixed)] == fixed:
-            return True
     call_core, route_core = _core(call), _core(route)
     for a, b in ((call, route), (call_core, route_core)):
         if len(a) == len(b) and _words(route) and _overlaps(a, b):
@@ -181,6 +181,14 @@ def _may_be(call: list[str], route: list[str]) -> bool:
         and route[:1] != [_PARAM]
         and len(_words(route)) >= 2
         and _fits(route, call[-len(route) :])
+    )
+
+
+def _is_below(call: list[str], head: list[str]) -> bool:
+    """Whether a route open below *head* takes *call*, a mount prefix aside."""
+    return any(
+        len(a) >= len(b) and _overlaps(a[: len(b)], b)
+        for a, b in ((call, head), (_core(call), _core(head)))
     )
 
 

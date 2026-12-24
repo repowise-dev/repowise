@@ -135,6 +135,36 @@ def build_provider_contract(
     )
 
 
+#: What opens a route segment past itself, in any framework's spelling:
+#: ``{rest:path}``, ``<path:rest>``, ``[...slug]``, ``*rest``, ``.+``.
+_OPEN_SEGMENT_RE = re.compile(r"\*|\.\.\.|\.\+|:path\b|<path:|(?:^|/)\$(?:/|$)")
+
+
+def open_route_head(contract: Contract) -> list[str] | None:
+    """The fixed segments of a route that also serves paths below them, else ``None``.
+
+    The contract id reads a catch-all as one ``{param}``, so this asks the path as
+    its source writes it, which the contract keeps in its name.
+    """
+    written = contract.symbol_name.partition(" ")[2]
+    found = _OPEN_SEGMENT_RE.search(written)
+    if found is None:
+        # ``net/http`` serves everything below a path that ends in a slash.
+        if contract.meta.get("framework") != "go" or not written.endswith("/"):
+            return None
+        return _route_segments(contract.contract_id.split("::", 2)[2])
+    at = found.start() + found.group().startswith("/")
+    head = _route_segments(normalize_http_path(written[: written.rfind("/", 0, at) + 1]))
+    whole = _route_segments(contract.contract_id.split("::", 2)[2])
+    # A base path set elsewhere is in the id and not in the name.
+    base = max(0, len(whole) - len(_route_segments(normalize_http_path(written))))
+    return whole[: base + len(head)]
+
+
+def _route_segments(path: str) -> list[str]:
+    return [s for s in path.split("/") if s]
+
+
 def build_consumer_contract(
     ctx: ScanContext,
     *,

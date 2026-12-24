@@ -42,6 +42,9 @@ _NOT_SERVING = frozenset({"test", "docs_example", "vendored"})
 _DECORATOR_STARTS = ("@", "#[", "[")
 #: How the last line of one that spans lines ends.
 _DECORATOR_ENDS = (")", "]")
+_COMMENT_STARTS = ("# ", "//", "/*", "*")
+#: A class that builds on nothing: a base may call its methods by a name it knows.
+_PLAIN_CLASS_RE = re.compile(r"(?:\w+\s+)*class\s+\w+\s*(?:\{|\(\s*\)\s*:|:(?!\s*\w+\s*[{,(]))")
 
 
 async def mark_missing_routes(
@@ -75,8 +78,10 @@ async def mark_missing_routes(
     async def usages(
         alias: str, session: Any, repo_id: str
     ) -> list[tuple[str | None, str, list[str]]]:
-        root = repo_paths[alias]
-        return [await _usage(root, s, session, repo_id) for s in by_caller[alias]]
+        others = [p for a, p in repo_paths.items() if a != alias]
+        return [
+            await _usage(repo_paths[alias], others, s, session, repo_id) for s in by_caller[alias]
+        ]
 
     callers = {a: repo_paths[a] for a in by_caller if a in repo_paths}
     known = await read_each_index(callers, usages)
@@ -121,7 +126,8 @@ def _files_writing(root: Path, word: str) -> set[str] | None:
     """Files of the checkout that write *word* as a path piece."""
     # A bracket expression, since POSIX leaves an escaped "-" undefined.
     piece = word.replace(".", "[.]")
-    pattern = f"[\"'`/:]{piece}([\"'`/?{{(<[:space:]\\]|$)"
+    # After an opening bracket it is a path piece only in a list of them, as in ``(a|b)``.
+    pattern = f"[\"'`/:^|]{piece}([^[:alnum:]_-]|$)|[(]{piece}[|]"
     text = _git(root, "grep", "--untracked", "-l", "-z", "-I", "-i", "-E", "-e", pattern)
     return None if text is None else {p for p in text.split("\0") if p}
 
@@ -142,7 +148,7 @@ def _is_prose(path: str) -> bool:
 
 
 async def _usage(
-    root: Path, suspect: Suspect, session: Any, repo_id: str
+    root: Path, others: list[Path], suspect: Suspect, session: Any, repo_id: str
 ) -> tuple[str | None, str, list[str]]:
     """``(function name, usage, the files outside tests that use it)``."""
     from sqlalchemy import select
@@ -178,70 +184,92 @@ async def _usage(
     if used_in:
         return function.name, RouteCallerUsage.USED, used_in
 
-    mentions = await asyncio.to_thread(_other_mentions, root, function)
-    if mentions is None:
+    written = await asyncio.to_thread(_mentions, root, function.name)
+    if written is None:
         return function.name, RouteCallerUsage.UNKNOWN, []
+    mentions = {
+        path
+        for path, line in written
+        if path != function.file_path or not function.start_line <= line <= function.end_line
+    }
     tests = {f for f, _ in users if origins[f] == "test"}
     if tests and mentions <= tests:
         return function.name, RouteCallerUsage.TESTS_ONLY, []
     if users or mentions or await _may_be_run_by_framework(root, function, session, repo_id):
         return function.name, RouteCallerUsage.UNKNOWN, []
+    for other in others:
+        # A client one repo exports may be called from another.
+        if await asyncio.to_thread(_mentions, other, function.name) != []:
+            return function.name, RouteCallerUsage.UNKNOWN, []
     return function.name, RouteCallerUsage.UNUSED, []
 
 
-def _other_mentions(root: Path, function: Any) -> set[str] | None:
-    """Files that write the function's name anywhere but in the function itself."""
-    found = _git(root, "grep", "--untracked", "-n", "-z", "-I", "-w", "-F", "-e", function.name)
+def _mentions(root: Path, name: str) -> list[tuple[str, int]] | None:
+    """Every ``(file, line)`` of the checkout that writes *name* as a word."""
+    found = _git(root, "grep", "--untracked", "-n", "-z", "-I", "-w", "-F", "-e", name)
     if found is None:
         return None
-    files = set()
-    for line in found.splitlines():
-        path, _, rest = line.partition("\0")
-        number = rest.partition("\0")[0]
-        own = (
-            path == function.file_path
-            and number.isdigit()
-            and function.start_line <= int(number) <= function.end_line
-        )
-        if not own:
-            files.add(path)
-    return files
+    # One "path NUL line NUL text" per line of output.
+    rows = [ln.split("\0", 2) for ln in found.split("\n") if ln]
+    return [(row[0], int(row[1])) for row in rows if len(row) == 3 and row[1].isdigit()]
 
 
 async def _may_be_run_by_framework(root: Path, function: Any, session: Any, repo_id: str) -> bool:
-    """Whether something no graph shows may call the function: a decorator, or a file nobody imports.
+    """Whether something no graph shows may call the function.
 
-    A route handler, a scheduled job and a page component have no caller either.
+    A route handler, a scheduled job, a page component and a lifecycle method have
+    no caller either.
     """
     from sqlalchemy import select
 
-    from repowise.core.persistence.models import GraphEdge
+    from repowise.core.analysis.dead_code.constants import never_flag_path
+    from repowise.core.analysis.dead_code.symbol_rules import _ENTRY_POINT_SYMBOL_NAMES
+    from repowise.core.evidence.ingest import load_origins
+    from repowise.core.persistence.models import GraphEdge, GraphNode
 
-    imported = (
-        await session.execute(
-            select(GraphEdge.source_node_id)
-            .where(
+    if function.name in _ENTRY_POINT_SYMBOL_NAMES or never_flag_path(function.file_path):
+        return True
+    importers = set(
+        await session.scalars(
+            select(GraphEdge.source_node_id).where(
                 GraphEdge.repository_id == repo_id,
                 GraphEdge.target_node_id == function.file_path,
                 GraphEdge.edge_type == "imports",
             )
-            .limit(1)
         )
-    ).first()
-    return imported is None or await asyncio.to_thread(_is_decorated, root, function)
+    )
+    origins = await load_origins(session, repo_id, importers) if importers else {}
+    if all(origins[f] == "test" for f in importers):
+        return True
+    owner = None
+    if function.kind == "method":
+        owner = await session.scalar(
+            select(GraphNode.start_line).where(
+                GraphNode.repository_id == repo_id,
+                GraphNode.node_id == function.node_id.rpartition("::")[0],
+                GraphNode.kind == "class",
+            )
+        )
+        if owner is None:
+            return True
+    return await asyncio.to_thread(_is_declared_for_framework, root, function, owner)
 
 
-def _is_decorated(root: Path, function: Any) -> bool:
+def _is_declared_for_framework(root: Path, function: Any, owner: int | None) -> bool:
+    """Whether a decorator, or what the class at line *owner* builds on, may run the function."""
     try:
         text = (root / function.file_path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return True
-    lines = text.splitlines()
+    lines = [ln.strip() for ln in text.splitlines()]
+    if owner is not None and not _PLAIN_CLASS_RE.match(" ".join(lines[owner - 1 : owner + 4])):
+        return True
     start = function.start_line - 1
-    above = next((ln.strip() for ln in reversed(lines[:start]) if ln.strip()), "")
-    here = lines[start].strip() if start < len(lines) else ""
+    above = next(
+        (ln for ln in reversed(lines[:start]) if ln and not ln.startswith(_COMMENT_STARTS)), ""
+    )
     return (
-        here.startswith(_DECORATOR_STARTS)
+        "".join(lines[start : start + 1]).startswith(_DECORATOR_STARTS)
         or above.startswith(_DECORATOR_STARTS)
         or above.endswith(_DECORATOR_ENDS)
     )
