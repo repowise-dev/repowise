@@ -122,10 +122,13 @@ function startsFrom(starts: OverviewStarts | null): string {
   if (starts?.kind === "program") {
     return `Starts from ${listStarts(starts, "en", (rest) => `${formatNumber(rest)} more`)}`;
   }
-  // A kind this build does not know has no word here.
-  const noun = starts && START_NOUNS[starts.kind];
-  if (!noun) return "What happens when it runs, step by step";
-  return `Starts from ${formatNumber(starts.count)} ${plural(starts.count, ...noun)}`;
+  if (!starts) return "What happens when it runs, step by step";
+  return `Starts from ${formatNumber(starts.count)} ${plural(starts.count, ...START_NOUNS[starts.kind])}`;
+}
+
+/** *starts* when there are words for its kind: a newer server may send another one. */
+function namedStarts(starts: OverviewStarts | null): OverviewStarts | null {
+  return starts && (starts.kind === "program" || starts.kind in START_NOUNS) ? starts : null;
 }
 
 /** "a, b, and 3 more" in *locale*. */
@@ -505,7 +508,7 @@ export function buildExploreCards(
             key: "how-it-works",
             label: c.cardHowItWorks,
             href: docsPagePath(base, how.page_id),
-            caption: c.howItWorksStarts(how.starts),
+            caption: c.howItWorksStarts(namedStarts(how.starts)),
           },
         ]
       : []),

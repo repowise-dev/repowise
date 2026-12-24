@@ -23,10 +23,8 @@ describe("overview copy", () => {
     expect(say(starts("command", 1, "app init"))).toBe("Starts from 1 command");
   });
 
-  it("claims nothing when the index cannot say, or for a kind it does not know", () => {
-    const say = OVERVIEW_MODEL_COPY.howItWorksStarts;
-    expect(say(null)).toBe("What happens when it runs, step by step");
-    expect(say(starts("webhook", 4, "x"))).toBe("What happens when it runs, step by step");
+  it("claims nothing when the index cannot say", () => {
+    expect(OVERVIEW_MODEL_COPY.howItWorksStarts(null)).toBe("What happens when it runs, step by step");
   });
 });
 
@@ -43,6 +41,11 @@ describe("the How it works door", () => {
       label: "How it works",
       href: "/repos/r1/docs?page=onboarding%3Aonboarding%2Fhow_it_works",
     });
+  });
+
+  it("claims nothing for a kind this build has no words for", () => {
+    const [first] = cards({ page_id: "p", starts: starts("webhook", 4, "x") });
+    expect(first?.caption).toBe("What happens when it runs, step by step");
   });
 
   it("is not there without the page, nor on an older server", () => {

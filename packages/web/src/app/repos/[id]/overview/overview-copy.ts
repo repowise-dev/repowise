@@ -30,8 +30,8 @@ export async function overviewRelativeTime(): Promise<(iso: string) => string> {
 export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
   const t = await getTranslations("overview");
   const tBand = await getTranslations("welcome.repo.band");
-  // The named cleanup reads as the Commits page words it.
   const locale = await getLocale();
+  // The named cleanup reads as the Commits page words it.
   const tPeriod = await getTranslations("views.commits.periodLede");
   return {
     exploreTitle: t("body.exploreTitle"),
