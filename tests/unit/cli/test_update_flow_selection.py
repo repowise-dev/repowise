@@ -335,6 +335,51 @@ def test_an_excluded_file_starts_nothing_after_the_update(repo: Path, routes_hel
     assert "secret.py" not in page.content and "tools.py" in page.content
 
 
+def test_a_graph_read_back_from_the_store_lists_the_same_starts(repo: Path) -> None:
+    """``restyle`` and ``update --full`` write the page without parsing into a new graph."""
+    from repowise.cli.commands.init_cmd.persistence import persist_result
+    from repowise.cli.commands.upgrade_flow import _reparse
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.pipeline import rehydrate_graph_builder
+
+    command = "import click\n\n\n@click.command()\ndef {}():\n    return 1\n"
+    (repo / "tools.py").write_text(command.format("sync"))
+    # Below a license the banner does not keep the file out of the index.
+    banner = "# Copyright 2024 X\n# License: MIT\n# AUTO-GENERATED FILE. DO NOT EDIT.\n\n"
+    (repo / "client.py").write_text(banner + command.format("gen"))
+    (repo / "external" / "zed").mkdir(parents=True)
+    (repo / "external" / "zed" / "LICENSE").write_text("MIT License\n\nCopyright (c) 2020 Zed\n")
+    (repo / "external" / "zed" / "main.c").write_text("int main(void) {\n  return 0;\n}\n")
+    index = _index(repo)
+    assert "client.py" in {f.file_info.path for f in index.parsed_files}
+    (page,) = _render(repo, index, {_HOW}, [])
+    assert "sync` in `tools.py`" in page.content
+    assert "client.py" not in page.content and "main.c" not in page.content
+
+    async def read_back():
+        await persist_result(index, repo)
+        engine = create_engine(f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                row = await get_repository_by_path(session, str(repo))
+                return await rehydrate_graph_builder(session, row.id, repo)
+        finally:
+            await engine.dispose()
+
+    builder = asyncio.run(read_back())
+    parsed_files, source_map, structure = _reparse(repo, [])
+    again = SimpleNamespace(
+        graph_builder=builder,
+        parsed_files=parsed_files,
+        source_map=source_map,
+        repo_structure=structure,
+        git_meta_map=index.git_meta_map,
+    )
+    (restyled,) = _render(repo, again, {_HOW}, [])
+    assert restyled.content == page.content
+
+
 def test_how_it_works_calls_a_page_by_the_title_it_still_has(repo: Path) -> None:
     """A page a model wrote is not renamed by an update, and links go by title."""
     from repowise.cli.commands.update_cmd.deterministic import load_prior_page_ids
