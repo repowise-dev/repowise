@@ -18,7 +18,7 @@ from .framework_routes import match_paren, scan_code
 
 #: Extensions a relative import may omit, longest first so `.d.ts` style
 #: suffixes never shadow a shorter one.
-_JS_EXTS = (".tsx", ".jsx", ".mjs", ".cjs", ".ts", ".js")
+JS_EXTS = (".tsx", ".jsx", ".mjs", ".cjs", ".ts", ".js")
 
 # A key opening an object entry: `method:`, `'method':`, `"url":`.
 _KEY_RE = re.compile(r"""\s*(?:(?P<q>['"])(?P<qkey>[\w$]+)(?P=q)|(?P<key>[\w$]+))\s*:(?!:)""")
@@ -35,8 +35,9 @@ _REF_RE = re.compile(
 _CALL_REF_RE = re.compile(r"\s*(?P<name>[\w$]+)\s*\(")
 
 _IMPORT_RE = re.compile(
-    r"""\bimport\s+(?:type\s+)?(?P<clause>[\w$\s,{}]+?)\s+from\s+['"](?P<spec>[^'"]+)['"]"""
+    r"""\bimport\s+(?:type\s+)?(?P<clause>[\w${][\w$\s,{}]*?(?<=[\w$}]))\s+from\s+['"](?P<spec>[^'"]+)['"]"""
 )
+_NAMESPACE_IMPORT_RE = re.compile(r"""\bimport\s+\*\s+as\s+([\w$]+)\s+from\s+['"]([^'"]+)['"]""")
 _REQUIRE_RE = re.compile(
     r"""\b(?:const|let|var)\s+(?P<lhs>[\w$]+|\{[^}]*\})\s*=\s*require\s*\(\s*['"](?P<spec>[^'"]+)['"]\s*\)"""
     r"""(?:\s*\.\s*(?P<member>[\w$]+))?"""
@@ -234,7 +235,7 @@ def _module_name(stem: str) -> str:
 
 
 def _strip_ext(path: str) -> str:
-    for ext in _JS_EXTS:
+    for ext in JS_EXTS:
         if path.endswith(ext):
             return path[: -len(ext)]
     return path
@@ -246,27 +247,43 @@ def js_imports(content: str) -> dict[str, tuple[str, str]]:
     The exported name is ``default`` for a default import or a whole-module
     ``require``.
     """
-    out: dict[str, tuple[str, str]] = {}
+    return dict(_import_pairs(content))
+
+
+def _import_pairs(content: str) -> Iterator[tuple[str, tuple[str, str]]]:
+    """Each ``local name, (spec, exported name)`` *content* imports or requires."""
     for m in _IMPORT_RE.finditer(content):
         clause, spec = m.group("clause").strip(), m.group("spec")
         head, _, rest = clause.partition("{")
         head = head.strip().rstrip(",").strip()
         if head and _AS_RE.match(head) and "*" not in head:
-            out[head] = (spec, "default")
+            yield head, (spec, "default")
         for part in rest.rstrip("}").split(","):
             named = _AS_RE.match(part.strip().removeprefix("type ").strip())
             if named:
-                out[named.group("alias") or named.group("name")] = (spec, named.group("name"))
+                yield named.group("alias") or named.group("name"), (spec, named.group("name"))
     for m in _REQUIRE_RE.finditer(content):
         lhs, spec = m.group("lhs"), m.group("spec")
         if not lhs.startswith("{"):
-            out[lhs] = (spec, m.group("member") or "default")
+            yield lhs, (spec, m.group("member") or "default")
             continue
         for part in lhs.strip("{}").split(","):
             named = _AS_RE.match(part.strip())
             if named:
-                out[named.group("rename") or named.group("name")] = (spec, named.group("name"))
-    return out
+                yield named.group("rename") or named.group("name"), (spec, named.group("name"))
+
+
+def binding_pairs(content: str) -> Iterator[tuple[str, tuple[str, str]]]:
+    """Each pair of :func:`js_bindings`, a name bound twice given twice."""
+    for m in _NAMESPACE_IMPORT_RE.finditer(content):
+        yield m.group(1), (m.group(2), "default")
+    yield from _import_pairs(content)
+
+
+def js_bindings(content: str) -> dict[str, tuple[str, str]]:
+    """:func:`js_imports`, with a namespace import (``import * as users``) read
+    like a whole-module ``require``."""
+    return dict(binding_pairs(content))
 
 
 def plugin_ref(

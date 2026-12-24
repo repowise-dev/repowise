@@ -492,15 +492,15 @@ meaning is easy to get wrong:
   every metric and view, and kept in the knowledge-graph export.
 
 **Call resolution** is handled by the `CallResolver` module (`ingestion/call_resolver.py`),
-which runs after the static import graph is built. Every edge it emits is stamped
-with a `ResolutionOrigin`, a closed vocabulary of 36 values in
+which runs after the static import graph is built. Every call edge is stamped
+with a `ResolutionOrigin`, a closed vocabulary of 37 values in
 `ingestion/models.py`, each carrying exactly one confidence, so the origin
 distribution and the confidence histogram are two views of the same data. The
-span runs from `same_file` and `self_scope` at 0.95, through import- and
+span runs from `pascal_property_accessor` at 1.0 and `same_file` and `self_scope` at 0.95, through import- and
 package-scoped origins at 0.88–0.90, down to `global_unique` at 0.50, a
 repo-wide name match, which the source comments label as a guess.
 
-Eight of the 36 are **receiver-typing** origins: they resolve a call on a
+Eighteen of the 37 are **receiver-typing** origins: they resolve a call on a
 variable by reading the variable's declaration (a local, a parameter, or
 an enclosing class's field), then resolving the method on that type. Registered for
 Java, Go and Swift.
@@ -944,6 +944,7 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `unreachable_file`: file with `in_degree == 0`, not an entry point, test, or config
 - `unused_export`: public symbol with no incoming edges (but file IS imported)
 - `unused_internal`: private symbol with no `calls` edges from same file; a COBOL paragraph is judged from the program's source text instead
+- `unused_method`: C# method whose every user is itself unused, with no undecided call or unexplained mention of its name
 - `zombie_package`: monorepo package with no incoming `inter_package` edges
 
 **Confidence scoring (conservative: when in doubt, do NOT flag):**
@@ -1697,6 +1698,7 @@ dead_code:
   detect_unreachable_files: true
   detect_unused_exports: true
   detect_unused_internals: false   # off by default, higher false positive rate
+  detect_unused_methods: true      # C# only
   detect_zombie_packages: true
   min_confidence: 0.4
   safe_to_delete_threshold: 0.7

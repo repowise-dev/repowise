@@ -183,6 +183,11 @@ const ORIGINS = {
     because: "the types of the receiver and the arguments leave this one member",
     tier: "scoped",
   },
+  pascal_property_accessor: {
+    label: "Property accessor",
+    because: "the property's read or write clause names this member",
+    tier: "direct",
+  },
 
   // --- name_match: no scope evidence, only a name -----------------------
   receiver_global: {
@@ -272,8 +277,9 @@ const TERMINATIONS = {
     isLimit: true,
   },
   excluded_target: {
-    label: "Test or fixture",
-    sentence: "Every next step was a test, demo or fixture, which traces do not follow.",
+    label: "Not product code",
+    sentence:
+      "Every next step was in a test, a test double, an example, or a tooling or build file, which traces do not follow.",
     isLimit: false,
   },
   no_callees: {

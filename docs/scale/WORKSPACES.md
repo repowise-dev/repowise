@@ -98,6 +98,8 @@ When a workspace has two or more repos, repowise runs three kinds of cross-repo 
 
 Git history across repos shows files that change together in the same time window, such as `backend/api/routes.py` and `frontend/src/api/client.ts`. Use it to find implicit dependencies between repos, such as the frontend files to check when a backend API changes.
 
+A work session (one author's commits within 24 hours of each other) that touches more than 10 repos, such as a template sync or a version bump, is treated as a sweep and links nothing.
+
 ### API Contract Extraction
 
 repowise reads HTTP routes, gRPC services, database tables, message topics and socket events from source, then matches providers (servers) with consumers (clients) across repos.
@@ -122,6 +124,8 @@ An OpenAPI 3 operation's route is its path under the path of the document's `ser
 
 A thin wrapper is a JS or TS function, or a member of an object literal, whose one request starts its path with a parameter: ``get: url => superagent.get(`${API_ROOT}${url}`)``, `request(method, path)` calling ``fetch(`${API_URL}/${path}`, { method })``, or `request(options)` calling `fetch(options.url, options)`. Each call to it (`requests.get('/user')`) is read as a request with the caller's arguments put in, through as many layers as the code stacks. Wrappers and the string constants they prefix travel to the files importing them by relative or `@/` paths. An exported constant read from the environment with a literal fallback (`process.env.API_URL || 'http://localhost:8080/api'`) takes the fallback.
 
+In Python, a `requests`, `httpx` or `aiohttp` call is also resolved through the index, when its URL is written somewhere else: in a constant or setting of another file, a field of the client's class, a function's return value, or the caller of the repo's own request helper. A helper's request then appears at each call that names a path (`_get("projects/all")`), with `hops` in its `meta` for the functions in between. A URL that takes more than 16 values, or that only exists at run time, is not listed, and a call that can send several verbs has the method `*`. A setting read with a default (`os.getenv("API_URL", "http://localhost:8000/api")`) takes the default's path, unless a deploy file sets another address on the program the call is in. This needs a repo indexed with its package calls, which any index made by 0.65 or later stores.
+
 **Database tables:**
 
 | Language | Providers (tables declared) | Consumers (tables queried) |
@@ -132,7 +136,7 @@ A thin wrapper is a JS or TS function, or a member of an object literal, whose o
 | PHP | Eloquent, Laravel migrations | SQL strings, `DB::table` |
 | Java / Kotlin | JPA | SQL strings |
 | Go | | SQL strings |
-| C# | EF Core | SQL strings |
+| C# | EF Core models and migrations | SQL strings |
 | Ruby | ActiveRecord | SQL strings |
 | C / C++ | | SQL strings |
 
@@ -218,7 +222,15 @@ This is a declared-dependency view. It does not resolve transitive dependencies 
 
 repowise folds contracts, package dependencies and co-changes into one **system graph** that every cross-repo view reads. It is rebuilt on every `repowise update --workspace` and saved to `.repowise-workspace/system_graph.json`.
 
-**Nodes are services, not repos.** A monorepo with three service boundaries (a sub-directory with its own `package.json`, `composer.json`, `go.mod` or `Cargo.toml`) shows three nodes, each carrying its repo. A repo with no sub-boundary is one node.
+**Nodes are services, not repos.** A monorepo with three services shows three nodes, each carrying its repo. A service is a package its build declares in a folder of its own (`package.json`, `.csproj`, `go.mod`, `pom.xml`, `Cargo.toml` and the like), or a folder with a `Dockerfile` and code but no package. Test, example, vendored and tooling folders are not services. When two packages share a folder, such as a Python server and its npm client, each file goes to the package of its language. A repo with none of these is one node.
+
+**A service has one name.** It is the last part of its package's name, so `src/cartservice/src` with the package `cartservice` is `cartservice`, and `github.com/acme/shop/checkout` is `checkout`. The maps, the run view, reports, components and rules all use it.
+
+- With no package name, it is the folder, or the folder above when its own is only `src` or `source`.
+- Where the name does not say the folder, the map and the reports show the folder beside it.
+- When two services in one repo want the same name, the one nearest the root keeps it and the other adds its parent folder (`api-legacy`).
+- A service that is a whole repo has the repo's name.
+- The id stays `repo::path`, so renaming a package breaks no link.
 
 **Edges are typed.** Every edge carries:
 
@@ -233,6 +245,34 @@ repowise folds contracts, package dependencies and co-changes into one **system 
 **Large estates are grouped.** Past 40 services, each service joins at most one group, recorded as `group` on the node and listed in a top-level `groups` array. Tag repos with `group:<name>` (`tags: [group:checkout]`) to set groups yourself. Otherwise repowise groups by shared alias prefix (`ordering.api`, `ordering.worker`), then by how services call each other.
 
 Fetch it with `GET /api/workspace/system-graph`, or explore it in the [Live System Map](#live-system-map).
+
+### What runs
+
+The system graph is about code: which service depends on which. The **run view** is about programs: what the deploy files start, and what each program talks to. A call goes from the program that makes it, and a socket message from the program that sends it. It is saved to `.repowise-workspace/run_view.json` on every workspace update and read with `GET /api/workspace/run-view`.
+
+| Kind | What it is |
+|------|------------|
+| `app`, `worker`, `job`, `gateway` | A program built from code in the workspace. `job` has a schedule, `gateway` forwards paths to several programs |
+| `client` | Code that calls a service and that no deploy file starts, such as a mobile app |
+| `topic` | A message topic, with who publishes to it and who it is delivered to |
+| `store` | A database, cache or broker the deploy files start |
+| `outside` | A public host the code or the configuration names |
+| `unplaced` | An image a deploy file starts that is neither code of the workspace nor a known store |
+
+A program has the name of its service. Two programs of one service keep the names their deploy file gives them. Programs come from compose files, Kubernetes manifests, Procfiles and [other files](../reference/WORKSPACE_CONTRACTS.md#what-the-deploy-files-run). A program is `basis: deploy_file` when one of them starts it, and `basis: runnable_code` when the code can run and no deploy file was found. Every program, link and store lists the files it was read from, so you can check it.
+
+Links come from matched contracts (`basis: contract`). Where the code gives none, a host in a program's configuration does (`basis: config`), such as `ORDERS_URL: http://orders:8080`. `uses` says a program is configured with a store. It does not say which way data goes, or that two programs share tables: two programs on one `store` share a server.
+
+A server and its worker often run the same folder. A call from that code is drawn from the program that has a port, a topic is delivered to the worker, and the link has `level: guess`, because the other one could be making it.
+
+What it leaves out:
+
+- A call in code that programs of several folders ship, such as a shared library. Nothing says which of them makes it.
+- Hosts that are only set outside the repository, such as in a secret store.
+- Programs that run once and end, such as a migration.
+- Entries of a deploy file that do not name their image, as in a Helm chart that takes it from its values, unless their own name is that of a listed program. `notes` says how many.
+
+One repository has the same view of its own services in `.repowise/run_view.json`, read with `GET /api/repos/{repo_id}/run-view`, unless [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block) is off. A workspace member stores none of its own by default: the same request then answers from what the workspace has stored of that repository alone, and names nothing of the other members.
 
 ### Manual links
 
@@ -289,15 +329,19 @@ The sidebar lists all workspace repos under **Repositories**. Click one for its 
 
 ### Live System Map
 
-The System Map draws the [system graph](#system-graph) from code, always current.
+The System Map answers what a service is connected to and what a change to it can affect. It reads the [system graph](#system-graph), so it is current as of the last update.
 
-- **Service nodes** coloured by category (service, frontend, worker, library, external), with the repo's code health score ("No health score" when none) and flags for orphan or isolated services.
-- **Typed edges** by `kind` (colour and glyph) and `match_type` (solid for exact/manual, dashed for candidate, dotted for inferred co-change).
-- **Filters** for each edge kind, and a **service / repo** switch that collapses a monorepo's services into one node per repo.
-- **Drill-down**: click a service for its providers, consumers and neighbours, or an edge for its match type, confidence, weight and contract evidence, with a jump to the Contracts view.
-- A **legend** for edge colours, dash patterns and the health scale.
+- **Search** (`/` or Ctrl/Cmd+K) finds a service, a system or a route, and opens it.
+- **The drawing** shows services as boxes, with a line from each caller to what it calls. A message runs from its publisher to its reader. A dashed line is a likely match to check. Package imports and co-changes are not drawn: imports are listed in words, co-changes have their own page.
+- **Too large to read?** When the services do not fit at a readable size, the page lists systems, most used first. Open one to see its direct neighbours. A `group:` tag, a shared name family or links decide which services form a system.
+- **Answers for the selected service**, under the drawing: **Called by**, **Calls**, **Data and queues**, and **If it changes** (its [blast radius](#cross-repo-blast-radius)). Open a row for each route with the file and line of the call and of the code that serves it.
+- **A table** of every service, with or without links.
 
-The map appears once the workspace has at least two indexed repos with detected relationships.
+When the workspace has a run view that finds at least two connected services, the page shows what your deploy files start instead: services, workers and jobs, the topics and data stores between them, and the outside systems they call. A line without an arrow head means the configuration names a store but not which way the data goes. It is read from files, not from a live system, and each service names the file it was read from. A call opens to the file and line it was read from, on both sides when the code that serves it was found. A link is worded as likely when another service on the same folder could be the one that makes it. A service no deploy file starts says "Can run, no deploy file found", and an image no code here was matched to is named as "Not placed" under the map.
+
+A service with no connection says "No connection found yet". That is a gap in what was read, not proof that nothing calls it. When nothing was found to or from a service, **If it changes** says it cannot tell instead of counting zero.
+
+The selection is in the URL, so a view can be shared. Links made for the earlier map open the same service or system when it is on this one, and the page says so when it is not.
 
 ---
 
@@ -314,7 +358,7 @@ Use it three ways:
 
 - **REST**: `GET /api/workspace/blast-radius?target=<node-id-or-repo>&max_depth=3&include_behavioral=true`. `target` is a node id (`repo` or `repo::service/path`) or a repo alias (all its services).
 - **MCP**: the opt-in `get_blast_radius` tool (workspace mode, `mcp.tools: ["+get_blast_radius"]`). The `get_risk` PR-mode directive also adds `will_break_consumers` and `missing_cross_repo_cochanges`.
-- **System Map**: pick a service in the **Blast radius** control to highlight the reachable set and list it in a side panel.
+- **System Map**: select a service and read **If it changes**. It follows structural edges only.
 
 ---
 
@@ -344,7 +388,7 @@ Use it three ways:
 
 - **REST**: `GET /api/workspace/breaking-changes` returns the report from the latest update (filter by `repo` or `severity`).
 - **MCP**: the `get_risk` PR-mode directive's `breaking_changes` block lists incompatibilities and warnings with the exposed consumers across repos.
-- **System Map**: toggle **Breaking changes** to badge changed providers by severity and mark exposed consumers. Warnings never mark a consumer.
+- **Web**: the Contracts page lists each change with its severity and the exposed consumers. Warnings never mark a consumer.
 
 ---
 
@@ -417,6 +461,12 @@ conformance:
 
 `allow: false` (the default) makes a **deny** rule, so a matching dependency is a violation. `allow: true` is an **exception** that permits an otherwise denied edge. Only structural edges (HTTP, gRPC, event, package, db) are checked, never co-change.
 
+Up to 0.65 a service was named by its folder. A rule written with that name still works, and `workspace check` prints the name to write now.
+
+A name can also move. When the package in `apps/api` is `api-service` and an SDK's package is `api`, a rule for `api` no longer says which one it means. The first update after the upgrade notes what every service was called, so the rule keeps covering `apps/api`. With no earlier graph, as in a clean CI checkout, the name could mean either service. Until you write which one, a rule that forbids covers both, a rule with `allow` covers neither, and the warning says so. To end the warning, write the new name, or the id (`shop::libs/internal-sdk`) for the other service. A name that is also a repo's alias always covers that repo too, so there the rule keeps its warning. A pattern (`api*`) keeps the services it covered in the same way. When it still matches all of them it can also gain one by a new name. The update that changes the names says which, once, and `workspace check` repeats it until the next update.
+
+A rule that names a repo covers each of its services, so it also applies to links between two services of that repo.
+
 ### Dependency cycles
 
 Even with no rules, conformance reports **circular dependencies** among services over structural edges (`A -> B -> ... -> A`). A cycle through an event edge still counts. Each cycle lists the edge kind of every leg (`leg_kinds`) and how many legs are asynchronous (`async_legs`).
@@ -432,7 +482,7 @@ Even with no rules, conformance reports **circular dependencies** among services
 
 - **REST**: `GET /api/workspace/conformance` returns the latest report (filter by `repo`).
 - **MCP**: the opt-in `get_conformance` tool (`mcp.tools: ["+get_conformance"]`, see [MCP_TOOLS.md](../agent/MCP_TOOLS.md#get_conformance)). Without it, the `get_risk` PR-mode directive still adds `conformance_violations` and `dependency_cycles` for the diff's repo.
-- **Conformance view**: a dependency-structure matrix (DSM) of services, with violations ringed red and cycles amber, plus lists of each. Toggle **Conformance** on the [Live System Map](#live-system-map) to badge violating edges.
+- **Conformance view**: a dependency-structure matrix (DSM) of services, with violations ringed red and cycles amber, plus lists of each.
 
 ---
 
@@ -450,11 +500,11 @@ Architecture metrics give one read of the whole system: how coupled it is, where
   - **Shared**: many services depend on it, it depends on few.
   - **Control**: it depends on many, few depend on it.
   - **Peripheral**: lightly coupled both ways.
-- **Architecture score**: a 1-10 roll-up from propagation cost, core ratio, cycle count and rule violation count. Higher is better.
+- **Architecture score**: a 1-10 roll-up from propagation cost, core ratio, cycle count and rule violation count. Higher is better. Every view shows its coverage beside it, for example "calls, events or shared data link 5 of 8 services". A dependency that was not detected could lower the score, so compare two scores only at similar coverage.
 
 ### Using it
 
-- **CLI**: `repowise workspace metrics` prints the score, propagation cost, cyclic core, cycle count and role breakdown.
+- **CLI**: `repowise workspace metrics` prints the score, its coverage, propagation cost, cyclic core, cycle count and role breakdown.
 
   ```bash
   repowise workspace metrics                # human-readable summary
@@ -463,7 +513,7 @@ Architecture metrics give one read of the whole system: how coupled it is, where
 
 - **REST**: `GET /api/workspace/architecture` returns the metrics and per-service roles, computed at request time. The conformance violation count, if a report exists, feeds the score.
 - **MCP**: the opt-in `get_architecture` tool (`mcp.tools: ["+get_architecture"]`) returns score, propagation cost, core members and roles, useful before a cross-service refactor.
-- **Web**: the score shows on the Conformance and System Map pages. The DSM tints each service by role, and the System Map's **Core** toggle highlights the cyclic core.
+- **Web**: the score shows on the Conformance page. The DSM tints each service by role.
 
 ---
 
@@ -516,6 +566,7 @@ my-workspace/
     cross_repo_edges.json          # Co-change pairs and package deps
     contracts.json                 # Extracted API contracts and links
     system_graph.json              # Service-granular system graph + diagnostics
+    run_view.json                  # What the deploy files start and what it talks to
     breaking_changes.json          # Breaking provider changes vs the last index
     conformance.json               # Architecture rule violations + dependency cycles
     workspace.db                   # Workspace store: symbol and path index, components,
@@ -578,7 +629,7 @@ repowise watch --workspace
 
 ### How do I re-run just the cross-repo analysis?
 
-Run `repowise update --workspace`. It re-runs the cross-repo analysis when any repo changed, or when the `contracts:` or `conformance:` block of `.repowise-workspace.yaml` changed. Editing `service_bases` or `manual_links` re-links the stored contracts without re-reading any repo. The other `contracts:` settings re-extract every repo. `repowise init .` re-indexes every repo, so it is not the way to refresh this.
+Run `repowise update --workspace`. It re-runs the cross-repo analysis when any repo changed, when the `contracts:` or `conformance:` block of `.repowise-workspace.yaml` changed, or when an upgraded Repowise reads or stores it differently. Editing `service_bases` or `manual_links` re-links the stored contracts without re-reading any repo. The other `contracts:` settings re-extract every repo. `repowise init .` re-indexes every repo, so it is not the way to refresh this.
 
 ### Does the MCP server handle multiple repos?
 

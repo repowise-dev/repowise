@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy import delete
+
 from repowise.core.analysis.health.coverage.model import TestCoverage
 from repowise.core.persistence.crud.analysis.coverage_map import save_test_coverage
 from repowise.core.persistence.crud.external_call_sites import replace_external_call_sites
@@ -135,3 +137,39 @@ async def make_repo_index(
     index = await open_repo_index(alias, repo)
     assert index is not None
     return index
+
+
+async def store_units(repo: Path) -> None:
+    """Write *repo*'s files and build units to its wiki.db, as an index of it would."""
+    import networkx as nx
+
+    from repowise.core.build_units.collect import collect_build_units
+    from repowise.core.build_units.model import path_language
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
+    from repowise.core.ingestion.resolvers.context import ResolverContext
+    from repowise.core.persistence.crud.build_units import replace_build_units
+    from repowise.core.pipeline.persist.graph import stamp_edges_parser_fingerprint
+
+    found = (p.relative_to(repo).as_posix() for p in repo.rglob("*") if p.is_file())
+    paths = {rel for rel in found if not rel.startswith((".git/", ".repowise/"))}
+    ctx = ResolverContext(path_set=paths, stem_map={}, graph=nx.DiGraph(), repo_path=repo)
+    (repo / ".repowise").mkdir(parents=True, exist_ok=True)
+    engine, session_factory = await open_repo_db(repo)
+    async with session_factory() as session:
+        if await session.get(Repository, _REPO_ID) is None:
+            session.add(Repository(id=_REPO_ID, name=repo.name, url="", local_path=str(repo)))
+            await session.flush()
+        await session.execute(delete(GraphNode).where(GraphNode.repository_id == _REPO_ID))
+        for rel in sorted(paths):
+            session.add(
+                GraphNode(
+                    repository_id=_REPO_ID,
+                    node_id=rel,
+                    node_type="file",
+                    language=path_language(rel),
+                )
+            )
+        await replace_build_units(session, _REPO_ID, collect_build_units(ctx))
+        await stamp_edges_parser_fingerprint(session, _REPO_ID, graph_fingerprint())
+        await session.commit()
+    await engine.dispose()

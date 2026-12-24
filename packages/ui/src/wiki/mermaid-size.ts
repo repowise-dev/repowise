@@ -133,22 +133,45 @@ function sequenceSize(lines: string[]): DiagramSize {
  * (running mermaid's own) is the upgrade if that ever stops being enough.
  */
 export function estimateDiagramSize(chart: string): DiagramSize {
+  return readDiagram(chart).size;
+}
+
+// The width past which a drawing fitted to the prose column (about 760px) has
+// labels too small to read.
+const MAX_READABLE_W = 1100;
+const LEFT_RIGHT = /^(\s*(?:flowchart|graph)\s+)(?:LR|RL)\b/m;
+
+/**
+ * `chart`, drawn top-down when left-to-right would shrink it past reading.
+ *
+ * Only a flowchart that gets narrower by turning is turned, so one stage that
+ * fans out to many stays as written. Charts with subgraphs have no estimate
+ * (see {@link estimateDiagramSize}) and stay as written too.
+ */
+export function orientForColumn(chart: string): string {
+  const { size, graph } = readDiagram(chart);
+  if (!graph || size.w <= MAX_READABLE_W || !LEFT_RIGHT.test(chart)) return chart;
+  return flowchartSize(graph, false).w < size.w ? chart.replace(LEFT_RIGHT, "$1TB") : chart;
+}
+
+/** The estimated size, and the graph it was read from when there is one. */
+function readDiagram(chart: string): { size: DiagramSize; graph?: FlowGraph } {
   // `%%` directives and comments carry no layout, so the kind is the first
   // other line.
   const lines = chart.trim().split("\n").filter((l) => !/^\s*%%/.test(l));
   const head = lines[0]?.trim() ?? "";
-  if (head.startsWith("sequenceDiagram")) return sequenceSize(lines);
+  if (head.startsWith("sequenceDiagram")) return { size: sequenceSize(lines) };
 
   const flow = /^(?:flowchart|graph)\s+(\w+)\s*;?(.*)$/.exec(head);
-  if (!flow) return wide(0.5);
+  if (!flow) return { size: wide(0.5) };
   const lr = flow[1] === "LR" || flow[1] === "RL";
   const ratio = wide(lr ? 0.3 : 0.62);
   // Subgraphs, and charts too big to read cheaply during render: the ranking
   // is nodes x edges, and the label scan quadratic on a long unclosed line.
   const tooBig = chart.length > MAX_CHARS || lines.some((l) => l.length > MAX_LINE);
-  if (tooBig || /^\s*subgraph\b/m.test(chart)) return ratio;
+  if (tooBig || /^\s*subgraph\b/m.test(chart)) return { size: ratio };
 
   const statements = [flow[2] ?? "", ...lines.slice(1)].flatMap((l) => l.split(STATEMENT_END));
   const graph = readFlowchart(statements);
-  return graph.labels.size ? flowchartSize(graph, lr) : ratio;
+  return graph.labels.size ? { size: flowchartSize(graph, lr), graph } : { size: ratio };
 }

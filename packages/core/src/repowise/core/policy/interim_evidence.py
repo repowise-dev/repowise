@@ -14,6 +14,8 @@ need a parse of both sides and are left to the evidence builder.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -52,7 +54,7 @@ async def gather_evidence(
     changed = sorted({*change.files, *change.deleted})
     indexed = session is not None and repo_id is not None
     items = [
-        await _components(root, changed, session, repo_id) if indexed else _declared(root, changed),
+        *(await _components(root, changed, session, repo_id) if indexed else _declared(root, changed)),
         await asyncio.to_thread(_provenance, root, change),
     ]
     if indexed:
@@ -87,26 +89,64 @@ def _component_row(comp: Any, files: list[str], bus_factor: int | None = None) -
     }
 
 
-def _declared(root: Path, changed: list[str]) -> dict[str, Any]:
+def _known_components(
+    components: list[Any], catalog: Any, missing: str | None, meant: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """Every component there is. *missing*, or a catalog entry that did not load, makes it unknown."""
+    rows: list[dict[str, Any]] = [
+        {
+            "name": c.name, "criticality": c.criticality, "tags": list(c.tags),
+            **({"root": c.root} if c.root else {}),
+            **({"former": list(c.former)} if c.former else {}),
+            **({"declared": True} if c.declared else {}),
+            # A rule can name a folder, a catalog entry can't.
+            **({"renaming": asdict(replace(c.renaming, now=(c.root,)))} if c.renaming else {}),
+        }
+        for c in components
+    ]
+    for row in rows:
+        if had := sorted(name for name, now in (meant or {}).items() if now == row["name"]):
+            row["meant_by"] = had
+    # An entity that loaded with an error, or is no component, hides no name.
+    loaded = {f"Component:{c.name}" for c in catalog.components}
+    broken = "; ".join(
+        f"{i.source or 'catalog'}: {i.message}"
+        for i in catalog.errors
+        if i.entity not in loaded and not (i.entity or "").startswith(("System:", "Group:"))
+    )
+    why = missing or broken
+    if why:
+        rows.append({"reason": why})
+    return _item(
+        "components_known", "Components known", "unknown" if why else "ok",
+        "unresolved" if why else "measured", len(components), rows,
+        ", ".join(catalog.sources) or "derived components",
+    )
+
+
+def _declared(root: Path, changed: list[str]) -> list[dict[str, Any]]:
     from repowise.core.components import read_catalog, resolve_components
 
     catalog = read_catalog(root)
     resolved = resolve_components(catalog.components, [], changed)
     rows = [_component_row(c, resolved.files[c.name]) for c in resolved.components if resolved.files[c.name]]
-    return _item(
+    touched = _item(
         "components_touched", "Components touched", "ok", "declared", len(rows), rows,
         ", ".join(catalog.sources) or "no catalog file",
     )
+    why = "no index, so only the components a catalog file declares are known"
+    return [touched, _known_components(resolved.components, catalog, why)]
 
 
-async def _components(root: Path, changed: list[str], session: Any, repo_id: str) -> dict[str, Any]:
+async def _components(
+    root: Path, changed: list[str], session: Any, repo_id: str
+) -> list[dict[str, Any]]:
     from repowise.core.components.store import (
         component_rollups,
         load_repo_components,
-        workspace_services,
     )
 
-    repo = await load_repo_components(session, repo_id, root, services=workspace_services(root))
+    repo = await load_repo_components(session, repo_id, root)
     wanted = set(changed)
     touched = [
         c for c in repo.resolved.components if wanted & set(repo.resolved.files.get(c.name, ()))
@@ -120,10 +160,11 @@ async def _components(root: Path, changed: list[str], session: Any, repo_id: str
         value = bus.get("value") if bus.get("basis") == "measured" else None
         rows.append(_component_row(c, sorted(wanted & set(repo.resolved.files[c.name])), value))
     # Files no component claims do not count as touching a component.
-    return _item(
+    item = _item(
         "components_touched", "Components touched", "ok", "measured", len(rows), rows,
         "index and " + (", ".join(repo.catalog.sources) or "derived components"),
     )
+    return [item, _known_components(repo.resolved.components, repo.catalog, None, repo.meant)]
 
 
 def _provenance(root: Path, change: Any) -> dict[str, Any]:

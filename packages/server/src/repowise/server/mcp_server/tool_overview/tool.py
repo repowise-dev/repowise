@@ -140,7 +140,6 @@ async def get_overview(repo: str | None = None, include: list[str] | None = None
                 session,
                 repository,
                 repo_root=ctx.path,
-                alias=ctx.alias,
                 exclude_spec=exclude_spec,
                 collector=collector,
             )

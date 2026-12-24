@@ -9,38 +9,47 @@ trace through the system. The content adapts to repo archetype:
 - pipeline        → "input becomes output, phase by phase"
 - module          → generic fallback for utility collections
 
-Gate: at least one execution flow with ≥ 3 hops *or* a detectable
+The operations are the ones the walkthrough pages follow (:mod:`...flow_pages`):
+a model tells the page from those pages, and without one it names each
+operation, where it starts and what it calls first.
+
+Gate: at least one such operation *or* a detectable
 non-trivial archetype. Skip flat utility-collection repos with no clear
 flow.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-import structlog
+from repowise.core.entries.model import ROUTE
 
-from repowise.core.ingestion.symbol_identity import file_of_symbol
-
-from ....analysis.execution_flows import rank_by_importance
-from ....support_paths import is_example_path
+from ....support_paths import is_example_project_path
 from ...entry_points import orientation_entry_points
+from ...flow_titles import doc_line, in_markdown
+from ...flow_trace import reached_by_calls
 from ..docs import DocSection, doc_sections, rank_by_overlap, terms
 from ..registry import SubkindSpec, register
 from ..signals import OnboardingSignals, file_layer_map
-from ..slots import SLOT_HOW_IT_WORKS, SLOT_TITLES
+from ..slots import SLOT_HOW_IT_WORKS, SLOT_TITLES, WALKTHROUGHS_KEY
 from ..surface import Journey, Surfaces
 
-log = structlog.get_logger(__name__)
+if TYPE_CHECKING:
+    from ...flow_pages import FlowPlan
+
+#: Page metadata: what :func:`walkthrough_digest` read when the page was made.
+WALKTHROUGH_DIGEST_KEY = "walkthrough_digest"
 
 Archetype = Literal["service", "cli", "library", "pipeline", "module"]
 
-_MIN_TRACE_HOPS = 3
 _TOP_FLOWS = 3
-_FLOW_CANDIDATE_LIMIT = 24
 _TRACE_DISPLAY_HOPS = 8
+# First calls named per operation; the walkthrough lists them all.
+_SHOWN_CALLS = 5
 
 # Framework hints by ecosystem — anything matching tilts the archetype.
 _SERVICE_FRAMEWORK_HINTS: frozenset[str] = frozenset(
@@ -104,6 +113,23 @@ class FlowTrace:
 
 
 @dataclass
+class Walkthrough:
+    """One operation as the page without a model tells it."""
+
+    page_id: str
+    title: str
+    does: str
+    start: str
+    path: str
+    calls: list[str]
+
+    @property
+    def name(self) -> str:
+        """The title for the page's Markdown."""
+        return in_markdown(self.title)
+
+
+@dataclass
 class HowItWorksContext:
     repo_name: str
     archetype: Archetype
@@ -111,8 +137,10 @@ class HowItWorksContext:
     flows: list[FlowTrace] = field(default_factory=list)
     entry_points: list[str] = field(default_factory=list)
     kg_tour_steps: list[dict] = field(default_factory=list)
-    #: The walkthrough pages written for the main operations. When present the
-    #: page is told from them, and the traced flows above are not used.
+    #: The main operations, each with its own page.
+    walkthroughs: list[Walkthrough] = field(default_factory=list)
+    #: The walkthrough pages a model wrote for them. When present the page is
+    #: told from these, and the traced flows above are not used.
     journeys: list[Journey] = field(default_factory=list)
     #: Documentation sections ranked by what they share with the journeys.
     arch_docs: list[DocSection] = field(default_factory=list)
@@ -120,6 +148,20 @@ class HowItWorksContext:
     parts: list[Any] = field(default_factory=list)
     #: Prose range under the default style, sized to the number of journeys.
     word_budget: tuple[int, int] | None = None
+
+    def subject(self) -> str:
+        """What a model tells the page from: it is written again when this changes.
+
+        Not the diagrams, which are repaired after a page is written: the stored
+        text would differ from the one this run read.
+        """
+        return "".join(f"{j.title}|{j.opening}|{_DIAGRAM.sub('', j.stages)}" for j in self.journeys)
+
+    def page_metadata(self) -> dict[str, Any]:
+        return {
+            WALKTHROUGHS_KEY: [w.page_id for w in self.walkthroughs],
+            WALKTHROUGH_DIGEST_KEY: walkthrough_digest(self.walkthroughs),
+        }
 
 
 def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str]]:
@@ -140,7 +182,7 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
     app_mains = [
         p
         for p in getattr(signals.repo_structure, "application_mains", None) or []
-        if not is_example_path(p)
+        if not is_example_project_path(p)
     ]
 
     # Service tilt wins on framework deps, API contract files or an application main.
@@ -160,6 +202,10 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
     if api:
         evidence.append(f"documented public names: {', '.join(a.name for a in api[:3])}")
         return "library", evidence
+
+    if route := next((p.public for p in signals.flow_plans if p.kind == ROUTE), ""):
+        evidence.append(f"answers HTTP requests, such as `{route}`")
+        return "service", evidence
 
     if cli_hits:
         evidence.append(f"CLI framework(s) detected: {', '.join(sorted(cli_hits))}")
@@ -195,87 +241,64 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
     return "module", evidence
 
 
-def _ranked_candidate(
-    flow: object, trace: list, layers: dict[str, str], declared_entry_points: set[str]
-) -> tuple[int, int, int, int, float, str, FlowTrace]:
-    """One flow as a sort key plus the trace the template renders.
-
-    Keyed by reach, then a declared entry point, then breadth across layers or
-    top-level directories, trace length and score; the entry id breaks ties.
-    """
-    entry_point = str(getattr(flow, "entry_point_id", ""))
-    paths = [file_of_symbol(str(hop)).removeprefix("file:") for hop in trace]
-    lifecycle_regions = {
-        layers.get(path) or (path.split("/", 1)[0] if "/" in path else "<root>")
-        for path in paths
-        if path
-    }
-    candidate = FlowTrace(
-        entry_point=entry_point,
-        hops=trace[:_TRACE_DISPLAY_HOPS],
-        score=float(getattr(flow, "entry_point_score", 0.0) or 0.0),
-        lifecycle_breadth=len(lifecycle_regions),
-    )
-    return (
-        int(getattr(flow, "reach", 0) or 0),
-        1 if file_of_symbol(entry_point) in declared_entry_points else 0,
-        candidate.lifecycle_breadth,
-        len(trace),
-        candidate.score,
-        candidate.entry_point,
-        candidate,
-    )
+def _first_calls(plan: FlowPlan) -> list[str]:
+    """The heaviest calls of the entry's main path, in the order the code makes them."""
+    calls = [
+        s
+        for s in plan.steps
+        if s.parent == 0 and s.relation == "calls" and s.context not in ("early_exit", "handler")
+    ]
+    heaviest = dict.fromkeys(s.name for s in sorted(calls, key=lambda s: s.rank))
+    shown = set(list(heaviest)[:_SHOWN_CALLS])
+    return list(dict.fromkeys(s.name for s in calls if s.name in shown))
 
 
-def _collect_flows(signals: OnboardingSignals) -> list[FlowTrace]:
-    """Pull execution flows from the graph builder (best-effort)."""
-    try:
-        report = signals.graph_builder.execution_flows()
-    except Exception as exc:
-        log.warning(
-            "how_it_works_execution_flows_unavailable",
-            error=str(exc),
-            error_type=type(exc).__name__,
+def walkthroughs(plans: Sequence[FlowPlan], graph: Any) -> list[Walkthrough]:
+    """What the page says about each operation, from its traced steps."""
+    out: list[Walkthrough] = []
+    for plan in plans:
+        head = plan.steps[0]
+        does = doc_line(graph.nodes.get(head.symbol_id) or {})
+        out.append(
+            Walkthrough(
+                page_id=plan.page_id,
+                title=plan.title,
+                # A title made from the sentence says it already.
+                does="" if does and plan.title.startswith(does) else does,
+                start=head.name,
+                path=head.path,
+                calls=_first_calls(plan),
+            )
         )
-        return []
-    if not report or not hasattr(report, "flows"):
-        return []
+    return out
 
-    flows: list[tuple[int, int, int, int, float, str, FlowTrace]] = []
-    layers = file_layer_map(signals)
-    repo_structure = getattr(signals, "repo_structure", None)
-    declared_entry_points = (
-        set(orientation_entry_points(repo_structure, limit=12))
-        if repo_structure is not None
-        else set()
-    )
-    # ``ExecutionFlow`` names these ``entry_point_id`` and
-    # ``entry_point_score``. Read as ``entry_point`` / ``score`` the getattr
-    # defaults applied instead of raising, so every page ever generated
-    # carried an empty entry point and a zero score on every flow.
-    # Importance first (see ``rank_by_importance``): the walkthrough is about
-    # the operation that drives the most code, not the symbol that looks most
-    # like an entry point, which on a repository with a UI is a view helper.
-    for flow in rank_by_importance(getattr(report, "flows", []))[:_FLOW_CANDIDATE_LIMIT]:
-        trace = list(getattr(flow, "trace", []) or [])
-        if len(trace) >= _MIN_TRACE_HOPS:
-            flows.append(_ranked_candidate(flow, trace, layers, declared_entry_points))
-    flows.sort(key=lambda item: (-item[0], -item[1], -item[2], -item[3], -item[4], item[5]))
-    selected = [item[-1] for item in flows[:_TOP_FLOWS]]
-    if selected:
-        log.info(
-            "onboarding.how_it_works_flows_ranked",
-            candidates=len(flows),
-            chosen=[
+
+def walkthrough_digest(rows: Sequence[Walkthrough]) -> str:
+    """Changes when what the page says about any operation changes."""
+    return hashlib.sha256(repr(list(rows)).encode()).hexdigest()[:16]
+
+
+def _called(plan: FlowPlan) -> list[str]:
+    """The steps the entry reaches by calls alone, which is how the prompt reads them."""
+    return [plan.steps[at].symbol_id for at in sorted(reached_by_calls(plan.steps))]
+
+
+def _flows(plans: Sequence[FlowPlan], layers: dict[str, str]) -> list[FlowTrace]:
+    """The same operations as symbol ids, for the prompt written without walkthroughs."""
+    return [
+        FlowTrace(
+            entry_point=plan.entry_id,
+            hops=_called(plan)[:_TRACE_DISPLAY_HOPS],
+            score=plan.score,
+            lifecycle_breadth=len(
                 {
-                    "entry_point": flow.entry_point,
-                    "lifecycle_breadth": flow.lifecycle_breadth,
-                    "score": flow.score,
+                    layers.get(p) or (p.split("/", 1)[0] if "/" in p else "<root>")
+                    for p in plan.files
                 }
-                for flow in selected
-            ],
+            ),
         )
-    return selected
+        for plan in plans[:_TOP_FLOWS]
+    ]
 
 
 def _normalize_tour_step(step: dict) -> dict:
@@ -296,6 +319,8 @@ def _normalize_tour_step(step: dict) -> dict:
     }
 
 
+#: A diagram as :mod:`...mermaid_safety` finds it, or the start of one the text was cut in.
+_DIAGRAM = re.compile(r"```+[ \t]*mermaid.*?(?:```|\Z)", re.S)
 #: Identifiers in backticks: the function and command names a walkthrough uses.
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
 _ARCH_WORDS = ("architecture", "design", "internals", "lifecycle", "overview", "how it works")
@@ -316,7 +341,12 @@ def _journey_docs(signals: OnboardingSignals, journeys: list[Journey]) -> list[D
     )
 
 
-def _from_journeys(signals: OnboardingSignals, archetype: Archetype, evidence: list[str]):
+def _from_journeys(
+    signals: OnboardingSignals,
+    archetype: Archetype,
+    evidence: list[str],
+    rows: list[Walkthrough],
+) -> HowItWorksContext:
     """The page told from the walkthroughs written for the main operations."""
     journeys = list(signals.journeys)
     n = len(journeys)
@@ -324,6 +354,7 @@ def _from_journeys(signals: OnboardingSignals, archetype: Archetype, evidence: l
         repo_name=signals.repo_name,
         archetype=archetype,
         archetype_evidence=evidence,
+        walkthroughs=rows,
         journeys=journeys,
         arch_docs=_journey_docs(signals, journeys),
         parts=list(signals.parts),
@@ -335,21 +366,22 @@ def _from_journeys(signals: OnboardingSignals, archetype: Archetype, evidence: l
 
 def _build(signals: OnboardingSignals) -> HowItWorksContext | None:
     archetype, evidence = _classify_archetype(signals)
+    rows = walkthroughs(signals.flow_plans, signals.graph_builder.graph())
     if signals.journeys:
-        return _from_journeys(signals, archetype, evidence)
-    flows = _collect_flows(signals)
+        return _from_journeys(signals, archetype, evidence, rows)
 
     kg_tour = [_normalize_tour_step(s) for s in signals.kg_tour_steps or ()]
 
-    # Gate: need either a real trace, tour steps, or a non-trivial archetype.
-    if not flows and not kg_tour and archetype == "module":
+    # Gate: need either an operation to follow, tour steps, or a non-trivial archetype.
+    if not rows and not kg_tour and archetype == "module":
         return None
 
     return HowItWorksContext(
         repo_name=signals.repo_name,
         archetype=archetype,
         archetype_evidence=evidence,
-        flows=flows,
+        flows=_flows(signals.flow_plans, file_layer_map(signals)),
+        walkthroughs=rows,
         entry_points=orientation_entry_points(signals.repo_structure, limit=5),
         kg_tour_steps=kg_tour[:8],
     )

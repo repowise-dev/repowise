@@ -100,6 +100,7 @@ def run_dialect(dialect: ContractDialect, ctx: ScanContext) -> list[Contract]:
         _log.warning(
             "%s dialect failed on %s; skipped that file", dialect.name, ctx.rel_path, exc_info=True
         )
+        ctx.note_failure()
         return []
     return without_comments(found, ctx)
 

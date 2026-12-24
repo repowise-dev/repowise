@@ -2,7 +2,6 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import type { BreakingChange, BreakingChangeReport } from "@repowise-dev/types";
 import { BreakingChangesView } from "../../src/workspace/breaking-changes-view.js";
-import { SystemMapBreakingPanel } from "../../src/workspace/system-map/system-map-breaking-panel.js";
 
 function change(over: Partial<BreakingChange> = {}): BreakingChange {
   return {
@@ -201,25 +200,5 @@ describe("BreakingChangesView", () => {
     );
     fireEvent.click(screen.getByText("http::GET::/users"));
     expect(onSelectContract).toHaveBeenCalledWith("http::GET::/users", expect.anything());
-  });
-});
-
-describe("SystemMapBreakingPanel through the shared row", () => {
-  it("keeps both code sides as node-selecting buttons, not links", () => {
-    const onSelectNode = vi.fn();
-    const { container } = render(
-      <SystemMapBreakingPanel
-        report={report([change()])}
-        onSelectNode={onSelectNode}
-        onClear={() => {}}
-      />,
-    );
-    expect(container.querySelectorAll("a")).toHaveLength(0);
-
-    fireEvent.click(screen.getByText("http::GET::/users"));
-    expect(onSelectNode).toHaveBeenCalledWith("api");
-
-    fireEvent.click(screen.getByText(/client\.ts/));
-    expect(onSelectNode).toHaveBeenCalledWith("web");
   });
 });

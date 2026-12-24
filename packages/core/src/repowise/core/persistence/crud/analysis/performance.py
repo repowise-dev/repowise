@@ -2066,34 +2066,18 @@ async def _callers_of(
 ) -> dict[str, list[str]]:
     """Every caller of each of *symbol_ids*, once each, most confident first.
 
-    One statement per chunk of ids for all of them, reading two columns, so
-    the cost is the callers the shown functions have, not one query each.
+    One statement per chunk of ids for all of them, so the cost is the callers
+    the shown functions have, not one query each.
     Given *constructs*, a Python ``__init__`` is also called by whatever
     constructs its class (``crud.construction_edges``), listed after its
     direct callers, and those reaching it only that way go into *constructs*.
     """
     from ....ingestion.models import SYMBOL_USE_EDGE_TYPES
-    from ...models import GraphEdge
-    from ..graph import construction_edges
+    from ..graph import construction_edges, get_links_into
 
     out: dict[str, list[str]] = {}
-    for batch in chunked(sorted(symbol_ids)):
-        result = await session.execute(
-            select(GraphEdge.target_node_id, GraphEdge.source_node_id)
-            .where(
-                GraphEdge.repository_id == repository_id,
-                GraphEdge.target_node_id.in_(batch),
-                GraphEdge.edge_type.in_(sorted(SYMBOL_USE_EDGE_TYPES)),
-            )
-            .order_by(
-                GraphEdge.target_node_id,
-                GraphEdge.confidence.desc(),
-                GraphEdge.source_node_id,
-                GraphEdge.edge_type,
-            )
-        )
-        for target, source in result:
-            out.setdefault(target, []).append(source)
+    for link in await get_links_into(session, repository_id, symbol_ids, SYMBOL_USE_EDGE_TYPES):
+        out.setdefault(link.target, []).append(link.source)
     built = (
         await construction_edges(session, repository_id, symbol_ids)
         if constructs is not None

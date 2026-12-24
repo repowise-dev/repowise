@@ -1,4 +1,4 @@
-"""``repowise workspace diagnostics``: explain the cross-repo link count."""
+"""``repowise workspace diagnostics``: explain the link count."""
 
 from __future__ import annotations
 
@@ -131,6 +131,7 @@ def _emit_diagnostics_json(
             "unrecognised_call_files": diag.unrecognised_call_files,
             "topic_names_unresolved": diag.topic_names_unresolved,
             "unrecognised_message_files": diag.unrecognised_message_files,
+            "http_routes_unresolved": diag.http_routes_unresolved,
             "evidence": graph_evidence(graph).to_dict(),
         }
     )
@@ -154,7 +155,7 @@ def _print_breakdown_table(ws_name: str, breakdown: list[RepoDiagnostics]) -> No
 
 def _print_link_totals(diag: ExtractionDiagnostics) -> None:
     console.print(
-        f"\n  [bold]{diag.total_links}[/bold] cross-repo link(s) matched "
+        f"\n  [bold]{diag.total_links}[/bold] link(s) matched "
         f"from {diag.total_providers} provider(s) and {diag.total_consumers} consumer(s)."
     )
     if diag.weak_link_count:
@@ -173,12 +174,19 @@ def _print_extraction_coverage(diag: ExtractionDiagnostics) -> None:
     route decorators nobody recognised, so no provider recall percentage is
     claimed.
     """
-    if not (diag.providers_by_layer or diag.consumers_by_layer):
+    if not (diag.providers_by_layer or diag.consumers_by_layer or diag.http_routes_unresolved):
         return
     console.print("\n  [bold]Extraction coverage[/bold]")
     if diag.providers_by_layer:
         layers = _layers(diag.providers_by_layer)
         console.print(f"    Providers   {diag.total_providers} ({layers})")
+    if diag.http_routes_unresolved:
+        by_repo = ", ".join(f"{repo} {n}" for repo, n in diag.http_routes_unresolved.items())
+        console.print(
+            f"      [yellow]{sum(diag.http_routes_unresolved.values())}[/yellow] route(s) left "
+            "out: the code does not settle the path they are served at, such as a prefix "
+            f"read from the environment ({by_repo})"
+        )
     if diag.consumers_by_layer:
         layers = _layers(diag.consumers_by_layer)
         console.print(f"    Consumers   {diag.total_consumers} ({layers})")

@@ -250,7 +250,7 @@ list to edit. `REGISTRY.package_manifest_filenames()` is the single source of
 truth, and both consumers read it.
 
 The registry is the only place that knows manifest names. Every other reader
-asks it by role: `is_package_manifest(path)` (C4 containers, branch overlap),
+asks it by role: `is_package_manifest(path)` (services, branch overlap),
 `manifest_filenames()` for package manifests plus build config (the tour, the
 update path's config check, the tech stack memo), or `is_manifest(path)` for
 the same question asked of one path. A reader that needs extra non-manifest
@@ -509,10 +509,24 @@ views of the same data, and that is what makes the stamping checkable against th
 existing numbers. A `NULL` origin on an edge means the row predates the
 vocabulary, not "unknown".
 
+How far a link can be trusted is a second question with one owner:
+`link_level(origin, caller_language)` in `ingestion/resolution_basis.py` answers
+`guess` (a name match with no scope evidence), `proven` (the origin's calls were checked
+by hand and were right) or `unmeasured` (everything else, a `NULL` origin included). The
+level says how a link was found; what to do with it is each reader's own policy.
+
+A statement about the code (a changed function's callers, what a benchmark measures,
+which files are neighbours) follows `supports_claim(origin, caller)` beside it. A
+guess may stand there, and a change's callers count guesses apart. One kind may not, because
+most of its links were wrong when read: `global_unique` from TypeScript, JavaScript or a component file
+(`.svelte`, `.vue`), where the name usually belongs to a library the graph does not hold.
+Dead code keeps every guess as a use, and so does the choice of what to run again.
+
 The tiers, highest evidence first:
 
 | Confidence | Origins | Evidence |
 |:---:|---|---|
+| 1.0 | `pascal_property_accessor` | A Pascal property names the method in its `read` or `write` clause |
 | 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
 | 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript, JavaScript) the types of the receiver and the arguments say what the call runs |
 | 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
@@ -721,7 +735,7 @@ per flow, first match wins in this order:
 | `callees_truncated` | Callee rows were cut before the walk saw them, so the three "every successor" values below are not available |
 | `cycle` | Every walkable successor was already on this trace: recursion or a mutual call |
 | `confidence_filtered` | Every successor sat below the confidence floor; `termination_detail` carries which origins were declined |
-| `excluded_target` | Every successor was a test/demo/fixture node |
+| `excluded_target` | Every successor was in a file a flow leaves out: a test, test double, example, tooling or build file |
 | `no_callees` | No outgoing call edges recorded. **Deliberately not called a leaf**: a symbol whose calls we failed to resolve looks exactly like this, and asserting the code has no callees is the claim we cannot make |
 
 `classify_termination` is shared by both walks (the in-process one and the
@@ -1634,7 +1648,7 @@ mislead the masker.
 | **gRPC** | `.proto` IDL, Go, Java (bare or package-qualified `ImplBase`), Python, NestJS (`@GrpcMethod`), Node grpc-js (`server.addService(X.service)`), C# (gRPC-dotnet, primary-constructor impls too) | Go, Java, Python, C# (`new X.XClient(...)`, `AddGrpcClient<X.XClient>`, and the class the client is injected into) |
 | **Topic** | Kafka (Spring `KafkaTemplate` under any name, kafka-clients `ProducerRecord`, kafkajs, kafka-python, aiokafka, confluent-kafka for Python and .NET, Go sarama, segmentio/kafka-go and franz-go), RabbitMQ (Spring AMQP, amqplib, pika, php-amqplib), NATS (nats.go, jnats, nats.js, nats-py; read only in a file importing one), Redis pub/sub and streams (JS/TS, Python, PHP, Go, Java, C#), BullMQ / Bull, SQS / SNS, NestJS `ClientProxy`, Dapr `PublishEventAsync` (C#), Laravel job dispatch | The same libraries' consumers (including pattern subscriptions, Dapr `[Topic]` and `Subscription` manifests, and Laravel `ShouldQueue` classes), plus RabbitMQ queue bindings |
 | **Socket** | SignalR `MapHub`, FastAPI `@app.websocket`, `ws`, NestJS gateways; socket.io `emit`, Laravel broadcast events, Pusher `trigger` | ClientWebSocket, SignalR client, NativeWebSocket, WebSocketSharp, `new WebSocket(url)`; socket.io `on`, Laravel Echo, pusher-js |
-| **Data** | DDL `CREATE`/`ALTER`, Alembic `op.create_table`, Laravel `Schema::create`/`Schema::table`, Knex migrations, ORM models (SQLAlchemy, SQLModel, Django, JPA, EF Core, ActiveRecord, Eloquent, Prisma, TypeORM, Sequelize, Drizzle) | SQL string literals in app code (sqlglot-parsed, verb-anchored-regex fallback), Laravel `DB::table`, Knex queries |
+| **Data** | DDL `CREATE`/`ALTER`, Alembic `op.create_table`, Laravel `Schema::create`/`Schema::table`, Knex migrations, EF Core migrations, ORM models (SQLAlchemy, SQLModel, Django, JPA, EF Core, ActiveRecord, Eloquent, Prisma, TypeORM, Sequelize, Drizzle) | SQL string literals in app code (sqlglot-parsed, verb-anchored-regex fallback), Laravel `DB::table`, Knex queries |
 | **Topic (C# integration events)** | `IntegrationEvent` subclasses constructed and passed to a publish call, keyed by short type name | `AddSubscription<T, TH>`, `Subscribe<T, TH>`, `IIntegrationEventHandler<T>` |
 | **Topic (JMS)** | Spring `JmsTemplate` / `JmsMessagingTemplate` sends with a destination argument | `@JmsListener(destination)`, template `receive` / `receiveAndConvert`, listener containers' `setDestinationName` |
 | **Topic (Dapr)** | `PublishEventAsync` (C#), `publishEvent` on a declared `DaprClient` (Java), `pubsub.publish` on a declared `DaprClient` (JS/TS), `publish_event(...)` with the topic as `topic_name=` or the second positional argument, in a file importing a `dapr.*` module or `flask_dapr` (Python), `PublishEvent` / `PublishEvents` `(ctx, pubsub, topic, ...)` (Go) | `[Topic]` (C#), `@Topic` (Java), `pubsub.subscribe` on a declared `DaprServer` (JS/TS), `@app.subscribe(...)` with the topic as `topic=` or the second positional argument, in a file importing a `dapr.*` module or `flask_dapr` (Python), `<alias>.Subscription{PubsubName: ..., Topic: ...}` literals (each element of a `[]<alias>.Subscription` slice too), in a file importing `service/common` (Go), the `{pubsubname, topic}` objects a `/dapr/subscribe` route answers with, `Subscription` manifests |

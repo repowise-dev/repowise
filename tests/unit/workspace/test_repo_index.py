@@ -161,3 +161,20 @@ class TestFromSymbols:
         )
         assert index.symbol_named("handler") is elsewhere
         assert index.symbols_for_file("b.py") == []
+
+
+def test_a_changed_signature_changes_the_fingerprint() -> None:
+    """What a function takes and returns decides which route handler it can be."""
+    from dataclasses import replace
+
+    from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
+
+    row = IndexedSymbol(
+        "a.go::List", "List", "a.List", "function", "func List()", "a.go", 1, 3, "public"
+    )
+
+    def fingerprint(symbol: IndexedSymbol) -> str:
+        return RepoIndex.from_symbols("app", [symbol], repo_id="r1").fingerprint()
+
+    assert fingerprint(row) == fingerprint(replace(row))
+    assert fingerprint(row) != fingerprint(replace(row, signature="func List() http.HandlerFunc"))

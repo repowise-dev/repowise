@@ -7,9 +7,13 @@ refused when it cannot be settled in the file, so a guessed edge never forms.
 
 from __future__ import annotations
 
+import time
+from pathlib import Path
+
 import pytest
 
 from repowise.core.workspace.extractors.base import ScanContext
+from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.extractors.http.client_calls import (
     ClientCallMatch,
     consumer_contracts,
@@ -23,6 +27,7 @@ from repowise.core.workspace.extractors.http.paths import (
     absolute_host,
     extract_path_from_url,
     flatten_interpolations,
+    host_prefix,
 )
 from repowise.core.workspace.extractors.strings import (
     CSHARP_SYNTAX,
@@ -34,6 +39,7 @@ from repowise.core.workspace.extractors.strings import (
     PYTHON_SYNTAX,
     RUBY_SYNTAX,
     RUST_SYNTAX,
+    _rebound_names,
     call_arguments,
     resolve_string,
     split_first_arg,
@@ -415,16 +421,55 @@ class TestConsumerUrlShapes:
         ("//cdn.example.com/x", "cdn.example.com"),
         ("${API_BASE}/users", None),
         ("http://${HOST}:8080/api", None),
-        ("http://[::1]:${PORT}/api", None),
+        ("http://[::1]:${PORT}/api", "::1"),
+        ("http://127.0.0.1:${port}/health", "127.0.0.1"),
+        ("http://${host}:3000/api", None),
+        ("http://127.0.0.1${suffix}/api", None),
+        ("http://127.0.0.1:${port}${path}", None),
         ("http://[::1/api", None),
     ])
     def test_absolute_host(self, url, host):
         assert absolute_host(url) == host
 
+    @pytest.mark.parametrize(("url", "prefix"), [
+        ("http://user${domain}/cards", "user"),
+        ("http://User{domain}:8080/cards", "user"),
+        ("${proto}://user-db${domain}", "user-db"),
+        ("http://user/cards", None),
+        ("http://user:${port}/cards", None),
+        ("http://${host}/cards", None),
+        ("https://api${env}.example.com/x", None),
+        ("https://user.${zone}/cards", None),
+        ("http://127.0.0.1${suffix}/x", None),
+        ("http://user${d}:pw@shop/x", None),
+        ("/user${id}/cards", None),
+    ])
+    def test_host_prefix(self, url, prefix):
+        assert host_prefix(url) == prefix
+        ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
+        contract = build_consumer_contract(ctx, method="GET", url=f"{url}/a", client="fetch")
+        assert contract is not None
+        assert contract.meta.get("host_prefix") == prefix
+
     @pytest.mark.parametrize("url", ["http://[::1]:8080/", "//[::1]/"])
     def test_ipv6_loopback_root_names_no_service(self, url):
         ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
         assert build_consumer_contract(ctx, method="GET", url=url, client="fetch") is None
+
+    @pytest.mark.parametrize(
+        "url",
+        ["website:${id}", "data:image/png;base64,AA/B=", "blob:https://x.io/1", "mailto:a@b.c"],
+    )
+    def test_a_url_with_no_server_path_is_refused(self, url):
+        ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
+        assert build_consumer_contract(ctx, method="GET", url=url, client="fetch") is None
+
+    @pytest.mark.parametrize(
+        "url", ["localhost:8080/users", "localhost:${PORT}/users", "api:80/users", "api:${PORT}/users", "data:8080/users"]
+    )
+    def test_a_host_with_a_port_and_no_scheme_is_a_url(self, url):
+        ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
+        assert build_consumer_contract(ctx, method="GET", url=url, client="fetch") is not None
 
     def test_nonlocal_ipv6_root_keeps_its_host(self):
         ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
@@ -663,3 +708,120 @@ class TestWrapperDetectionGates:
         content = "const opts = { method: 'POST' };\napiCall('/x', opts)"
         (row,) = wrapper_calls(content, frozenset())
         assert (row.callee, row.method) == ("apiCall", None)
+
+
+_BASE_WITH_A_PATH = [
+    ("a.js", "const API = `${HOST}/api`;\nfetch(`${API}/x`);\n"),
+    ("a.ts", "import axios from 'axios';\nconst API = process.env.H + '/api';\naxios.get(API + '/x');\n"),
+    ("a.py", 'import requests\nAPI = f"http://{HOST}/api"\nrequests.get(f"{API}/x")\n'),
+    ("b.py", 'import requests\nAPI = "https://h.example/api/"\nrequests.get(API + "x")\n'),
+    ("slash.js", "const API = `${HOST}/api/`;\nfetch(`${API}/x`);\n"),
+    ("a.php", '<?php\n$api = "http://$host/api";\nHttp::get("$api/x");\n'),
+    ("a.rb", 'API = "http://#{h}/api"\nHTTParty.get("#{API}/x")\n'),
+]
+
+
+@pytest.mark.parametrize(("name", "source"), _BASE_WITH_A_PATH, ids=[n for n, _ in _BASE_WITH_A_PATH])
+def test_a_base_with_a_path_of_its_own_keeps_it(tmp_path: Path, name: str, source: str) -> None:
+    (tmp_path / name).write_text(source, encoding="utf-8")
+    found = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert found == ["http::GET::/api/x"]
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("a.py", 'import requests\nAPI = "https://h.example/v1"\ndef f(p):\n    requests.get(f"{API}{p}")\n'),
+        ("b.py", 'import requests\nAPI = "http://users/api"\ndef f(p):\n    requests.get(API + p)\n'),
+        ("a.js", "const API = `http://${HOST}/api`;\nconst f = (m, p) => fetch(`${API}${p}`);\n"),
+        ("a.rb", 'API = "http://#{h}/api"\ndef f(p)\n  HTTParty.get("#{API}#{p}")\nend\n'),
+    ],
+)
+def test_a_base_with_only_the_callers_path_glued_on_is_no_call(
+    tmp_path: Path, name: str, source: str
+) -> None:
+    (tmp_path / name).write_text(source, encoding="utf-8")
+    assert [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"] == []
+
+
+def test_a_base_on_a_literal_host_with_an_open_port_brings_its_host(tmp_path: Path) -> None:
+    source = "const API = `http://localhost:${PORT}/api`;\nfetch(`${API}/x`);\n"
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert (call.contract_id, call.meta["host"]) == ("http::GET::/api/x", "localhost")
+    assert "base_token" not in call.meta
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # A host alone: its name is what places the call.
+        'API = "https://h.example"\ndef f():\n    requests.get(f"{API}/x")\n',
+        # The parameter is not the module's constant.
+        'API = "https://h.example/api"\ndef f(API):\n    requests.get(f"{API}/x")\n',
+        # Set twice.
+        'API = "https://h.example/a"\nAPI = "https://h.example/b"\nrequests.get(f"{API}/x")\n',
+        # Read from the environment.
+        'API = os.getenv("API", "https://h.example/api")\nrequests.get(f"{API}/x")\n',
+        # A hole in the path could be empty or several segments.
+        'API = f"https://h.example/{PREFIX}"\nrequests.get(f"{API}/x")\n',
+    ],
+)
+def test_a_base_that_is_not_settled_stays_a_placeholder(tmp_path: Path, source: str) -> None:
+    (tmp_path / "a.py").write_text("import os\nimport requests\n" + source, encoding="utf-8")
+    [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert (call.contract_id, call.meta["base_token"]) == ("http::GET::/x", "API")
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "function f(API) { fetch(`${API}/x`); }",
+        "const f = (API) => fetch(`${API}/x`);",
+        "const f = ({ API }) => fetch(`${API}/x`);",
+        "function f() { const { API } = cfg; fetch(`${API}/x`); }",
+    ],
+)
+def test_a_js_base_another_binding_shadows_stays_a_placeholder(tmp_path: Path, use: str) -> None:
+    (tmp_path / "a.js").write_text(f"const API = `${{HOST}}/admin`;\n{use}\n", encoding="utf-8")
+    [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert (call.contract_id, call.meta["base_token"]) == ("http::GET::/x", "API")
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        ("a.rb", 'base = "http://#{h}/admin"\nxs.each { |base| HTTParty.get("#{base}/x") }\n'),
+        ("a.php", '<?php\n$b = "http://$h/admin";\nforeach ($xs as $b) { Http::get("$b/x"); }\n'),
+        ("b.php", '<?php\n$b = "http://$h/admin";\nfunction f($b) { Http::get("$b/x"); }\n'),
+        ("b.rb", 'base = "http://#{h}/admin"\ndef f base\n  HTTParty.get("#{base}/x")\nend\n'),
+        (
+            "b.go",
+            'package a\nimport "net/http"\nvar base = h + "/admin"\n'
+            'func f() { base, err := pick(); http.Get(base + "/x") }\n',
+        ),
+        ("a.js", "let b = `${H}/admin`;\nb = other;\nfetch(`${b}/x`);\n"),
+        (
+            "a.go",
+            'package a\nimport "net/http"\nvar base = h + "/admin"\n'
+            'func f() { for _, base := range xs { http.Get(base + "/x") } }\n',
+        ),
+    ],
+)
+def test_a_base_bound_again_stays_a_placeholder(tmp_path: Path, name: str, source: str) -> None:
+    (tmp_path / name).write_text(source, encoding="utf-8")
+    found = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert found == ["http::GET::/x"]
+
+
+def test_a_long_word_is_read_once() -> None:
+    started = time.perf_counter()
+    assert _rebound_names("x" * 100_000 + " API") == frozenset()
+    assert time.perf_counter() - started < 5
+
+
+def test_a_base_on_an_unknown_host_keeps_its_own_name(tmp_path: Path) -> None:
+    source = "const USERS_URL = `${GATEWAY}/api`;\nfetch(`${USERS_URL}/x`);\n"
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert (call.contract_id, call.meta["base_token"]) == ("http::GET::/api/x", "USERS_URL")

@@ -54,6 +54,7 @@ _log = logging.getLogger("repowise.workspace.breaking_change")
 # ---------------------------------------------------------------------------
 
 BREAKING_CHANGES_FILENAME = "breaking_changes.json"
+BREAKING_CHANGES_VERSION = 1
 
 #: Severity levels. ``breaking`` = wire/contract-incompatible (consumers break);
 #: ``warning`` = source-compatibility risk (e.g. a removed request field a proto3
@@ -220,7 +221,7 @@ class BreakingChangeReport:
     ``changes`` list means "nothing broke" only when this is stamped.
     """
 
-    version: int = 1
+    version: int = BREAKING_CHANGES_VERSION
     generated_at: str | None = None
     changes: list[BreakingChange] = field(default_factory=list)
 
@@ -971,7 +972,7 @@ def detect_breaking_changes(
     previous: ContractStore,
     current: ContractStore,
     *,
-    version: int = 1,
+    version: int = BREAKING_CHANGES_VERSION,
     generated_at: str | None = None,
 ) -> BreakingChangeReport:
     """Diff *previous* vs *current* provider contracts into a report (pure).

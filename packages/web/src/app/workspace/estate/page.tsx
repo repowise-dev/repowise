@@ -124,8 +124,7 @@ export default async function EstatePage() {
     null,
   );
   const contracts = findCheck(report, "estate-contracts", "contracts");
-  const links = Object.values(checkData<Record<string, number>>(contracts, "links_by_match_type", {}))
-    .reduce((a, b) => a + b, 0);
+  const links = checkData<number | null>(contracts, "links_between_repos", null);
   const dangling = findCheck(report, "estate-contracts", "dangling-calls");
   const architecture = findCheck(report, "estate-map", "architecture");
 
@@ -142,7 +141,7 @@ export default async function EstatePage() {
     },
     {
       label: t("ribbon.links"),
-      value: contracts?.data ? formatNumber(links) : "",
+      value: links === null ? "" : formatNumber(links),
       sub: t("ribbon.linksSub"),
     },
     {
@@ -159,7 +158,10 @@ export default async function EstatePage() {
         : architecture.basis === "unresolved" || architecture.score == null
           ? t("ribbon.notDetermined")
           : architecture.score.toFixed(1),
-      sub: t("ribbon.architectureSub"),
+      sub:
+        architecture?.score != null && architecture.basis !== "unresolved" && evidence?.coverage
+          ? t("ribbon.architectureCoverage", { coverage: evidence.coverage })
+          : t("ribbon.architectureSub"),
     },
   ];
 

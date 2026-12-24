@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.pipeline.held_files import held_by_build
 from repowise.core.pipeline.index_persistence import (
     IndexWrite,
     apply_index_persistence,
@@ -27,7 +28,7 @@ from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
 from .health import persist_partial_health
 from .prune import REQUIRED_PRUNE_RETRY_STEPS, PruneHoldError, prune_deleted_files
-from .routes import held_files, refresh_routes, refresh_sites
+from .routes import refresh_routes, refresh_sites
 
 
 @dataclass(kw_only=True)
@@ -395,6 +396,13 @@ async def persist_external_calls(ctx: IncrementalPersist) -> None:
         await persist_external_call_sites(ctx.session, ctx.repo_id, ctx.graph_builder)
 
 
+async def persist_undecided_calls(ctx: IncrementalPersist) -> None:
+    from repowise.core.pipeline.persist import persist_open_calls
+
+    with timed(ctx.timings, "persist.open_calls"):
+        await persist_open_calls(ctx.session, ctx.repo_id, ctx.graph_builder)
+
+
 async def backfill_related(ctx: IncrementalPersist) -> None:
     # Refresh related-pages metadata across the whole wiki. LLM-free, so even
     # index-only updates heal pages generated before the feature shipped (or
@@ -442,14 +450,22 @@ async def refresh_route_table(ctx: IncrementalPersist) -> None:
             ctx.repo_path,
             ctx.file_diffs,
             log=ctx.log,
-            held=held_files(ctx.graph_builder, ctx.source_map),
+            held=held_by_build(ctx.graph_builder, ctx.source_map),
+            graph_builder=ctx.graph_builder,
         )
 
 
 async def refresh_statement_site_index(ctx: IncrementalPersist) -> None:
     # Like the route table: sites bind to the stored functions. Gated inside on the diff.
     with timed(ctx.timings, "persist.statement_sites"):
-        await refresh_sites(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs, log=ctx.log)
+        await refresh_sites(
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            log=ctx.log,
+            held=held_by_build(ctx.graph_builder, ctx.source_map),
+        )
 
 
 async def purge_retired_decisions(ctx: IncrementalPersist) -> None:
@@ -608,6 +624,10 @@ EXTERNAL_CALLS_STEP = Step(
     when=lambda ctx: getattr(ctx.graph_builder, "external_call_sites", None) is not None,
 )
 
+#: Shared with the docs-mode writer. Compares every file's record, so a skipped write
+#: heals itself on the next update.
+OPEN_CALLS_STEP = Step("Open calls persist", persist_undecided_calls)
+
 # Range-scoped steps are the ones a later run cannot heal on its own; the
 # membership test is in persist_incremental_index's docstring.
 INCREMENTAL_STEPS: tuple[Step, ...] = (
@@ -658,6 +678,7 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
     Step("Graph edges persist", persist_edges, range_scoped=True),
     BUILD_UNITS_STEP,
     EXTERNAL_CALLS_STEP,
+    OPEN_CALLS_STEP,
     Step("Related-pages backfill", backfill_related),
     Step(
         "Knowledge-graph persist",

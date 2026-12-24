@@ -1,38 +1,30 @@
 """Detect C4 L2 containers for an indexed repository.
 
-Strategy
---------
-Containers are derived from the persisted ``external_systems`` table — every
-``declared_in`` path points at a manifest file, and that manifest's parent
-directory is a container root. This works for both monorepos (many manifests)
-and single-package repos (one root manifest).
-
-Manifests under test or example trees are fixtures and samples, not the
-system's containers, so they are dropped and their files fold into the nearest
-remaining ancestor container (or into none, when no ancestor exists).
-
-If no manifests were found (rare — exotic stacks), we fall back to the set
-of top-level directories that hold indexed production files.
+A container is one of the repository's services, read from its stored build
+units, with top-level directories standing in when it has no package
+(:func:`repowise.core.analysis.c4.containers.assign_containers`). One read
+decides both the containers and which one each file is in, so every level of the
+model agrees.
 
 Each container's ``language``, ``file_count``, and ``symbol_count`` are
-aggregated from ``graph_nodes`` rows whose ``node_id`` (file path) lives
-inside the container directory; ``language`` counts code files only. The name
-is the manifest's declared package name when the checkout is readable.
+aggregated from its files' ``graph_nodes`` rows; ``language`` counts code files
+only. A container has the name its service has everywhere
+(:meth:`repowise.core.build_units.services.RepoServices.name_of`).
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.c4.containers import assign_containers, container_name
+from repowise.core.analysis.c4.containers import assign_containers
 from repowise.core.analysis.kg_inputs import _dominant_language as _most_common_language
+from repowise.core.build_units.services import NO_SERVICES, load_repo_services
 from repowise.core.ids import ContainerId, render
 from repowise.core.ingestion.languages.registry import REGISTRY
-from repowise.core.persistence import ExternalSystem, GraphNode
+from repowise.core.persistence import GraphNode
 
 from .models import Container
 
@@ -44,21 +36,17 @@ async def detect_containers(
     repository_id: str,
     *,
     root_name: str | None = None,
-    local_path: str | None = None,
-) -> list[Container]:
-    """Return the list of containers detected for ``repository_id``.
+) -> tuple[list[Container], dict[str, str], list[GraphNode]]:
+    """The containers of ``repository_id``, the container id of each file in one, and all files.
 
-    A container is named by its manifest's package name, read from
-    ``local_path`` when that checkout exists. Otherwise ``root_name`` (the
-    repository name) labels the root container, which would serialize as the
-    uninformative ``"."``, and any other container is named by its path.
+    ``root_name`` (the repository name) labels the root container.
 
     Stable ordering by ``path`` so the C4 diagram doesn't reshuffle between
     requests.
     """
-    manifests = await declared_manifests(session, repository_id)
+    services = await load_repo_services(session, repository_id) or NO_SERVICES
     file_nodes = await _file_nodes(session, repository_id)
-    owner, roots_to_manifests = assign_containers(manifests, (n.node_id for n in file_nodes))
+    owner = assign_containers(services, (n.node_id for n in file_nodes))
 
     grouped: dict[str, list[GraphNode]] = defaultdict(list)
     for node in file_nodes:
@@ -70,20 +58,17 @@ async def detect_containers(
     for root in sorted(grouped):
         nodes = grouped[root]
         lang = _dominant_language(nodes)
-        name = container_name(
-            Path(local_path) if local_path else None, roots_to_manifests.get(root, ())
-        )
         containers.append(
             Container(
                 id=container_id(root),
-                name=name or root or fallback_root_name,
+                name=services.name_of(root, fallback_root_name),
                 path=root,
                 language=lang,
                 file_count=len(nodes),
                 symbol_count=sum(n.symbol_count or 0 for n in nodes),
             )
         )
-    return containers
+    return containers, {path: container_id(root) for path, root in owner.items()}, file_nodes
 
 
 def container_id(path: str) -> str:
@@ -91,17 +76,8 @@ def container_id(path: str) -> str:
     return render(ContainerId(path or "."))
 
 
-async def declared_manifests(session: AsyncSession, repository_id: str) -> set[str]:
-    """Every manifest path an external dependency was declared in."""
-    result = await session.execute(
-        select(ExternalSystem.declared_in).where(
-            ExternalSystem.repository_id == repository_id
-        )
-    )
-    return {declared_in for (declared_in,) in result.all() if declared_in}
-
-
 async def _file_nodes(session: AsyncSession, repository_id: str) -> list[GraphNode]:
+    """Every source file's graph row."""
     result = await session.execute(
         select(GraphNode).where(
             GraphNode.repository_id == repository_id,
