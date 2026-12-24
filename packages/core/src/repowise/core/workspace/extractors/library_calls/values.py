@@ -433,35 +433,52 @@ class Values:
         """
         if key != "url":
             return False
-        for record in records:
-            match record:
-                case Container(frame=frame):
-                    entries = self._entries(record, [key], 0)
-                    texts = [t for x in entries for t in self._templates(x, frame, 0)]
-                    # One unknown value alone is passed on, not written here.
-                    if any(t == (UNSETTLED,) or not is_unknown(t) for t in texts):
-                        return True
-                case (Param(own=False) as param,) if self._is_handed_an_address(param, key):
-                    return True
+        if any(self._writes(record, key) for record in records):
+            return True
+        if any(self._is_handed_an_address(p, key) for p in self._params(records)):
+            return True
         # Such as a method that a subclass has its own of. A value only too long to read says nothing.
         return (UNSETTLED,) in records and not self._gave_up
 
+    def _params(self, values: list[Value]) -> list[Param]:
+        return [v[0] for v in values if self._is_param(v) and not v[0].own]
+
+    def _writes(self, record: Value, key: str) -> bool:
+        """Whether *record* is a table with more than one unknown value, passed on, for *key*."""
+        if not isinstance(record, Container):
+            return False
+        entries = self._entries(record, [key], 0)
+        texts = [t for x in entries for t in self._templates(x, record.frame, 0)]
+        return any(t == (UNSETTLED,) or not is_unknown(t) for t in texts)
+
     def _is_handed_an_address(self, param: Param, key: str) -> bool:
         """:meth:`_is_built_address` of what the callers give *param*, however far up."""
-        at = (param.fn, param.name)
-        if at not in self._handed:
-            self._handed[at] = False  # for a function that calls itself
+        asked = (param.fn, param.name)
+        if asked not in self._handed:
             before = self._steps, self._gave_up
-            for fn in self._declared(param.fn):
-                for caller, call in self._project.callers(fn):
-                    given = fn.bind(call).get(param.name)
-                    self._steps, self._gave_up = 0, False
-                    if given is not None and self._is_built_address(
-                        self._of(given, Frame(caller, call.lines[0]), 0), key
-                    ):
-                        self._handed[at] = True
+            self._handed[asked] = self._reaches_an_address(param, key)
             self._steps, self._gave_up = before
-        return self._handed[at]
+        return self._handed[asked]
+
+    def _reaches_an_address(self, param: Param, key: str) -> bool:
+        waiting, seen = [param], {(param.fn, param.name)}
+        for p in waiting:  # grows by the parameters its callers pass on
+            for fn in self._declared(p.fn):
+                for caller, call in self._project.callers(fn):
+                    given = fn.bind(call).get(p.name)
+                    if given is None:
+                        continue
+                    self._steps, self._gave_up = 0, False
+                    records = self._of(given, Frame(caller, call.lines[0]), 0)
+                    if (UNSETTLED,) in records and not self._gave_up:
+                        return True
+                    if any(self._writes(record, key) for record in records):
+                        return True
+                    for q in self._params(records):
+                        if (q.fn, q.name) not in seen:
+                            seen.add((q.fn, q.name))
+                            waiting.append(q)
+        return False
 
     def _declared(self, fn: Function) -> list[Function]:
         """*fn*, and the methods of the classes above that it stands in for."""

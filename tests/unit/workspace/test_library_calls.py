@@ -850,6 +850,21 @@ def of_a_record(row):
 def of_records():
     of_a_record({"url": load(), "base_url": load()})
 
+
+def visit(row, left):
+    requests.get(f"{row['url']}/visit")  # -> ?
+    go_on(row, left)
+
+
+def go_on(row, left):
+    requests.get(f"{row['url']}/go-on")  # -> ?
+    visit(row, left - 1)
+
+
+def begin():
+    visit({"url": "https://v.example.com/api/v3"}, 3)
+
+
 class Api:
     def request(self, method, path):
         send = getattr(requests, method.lower())
