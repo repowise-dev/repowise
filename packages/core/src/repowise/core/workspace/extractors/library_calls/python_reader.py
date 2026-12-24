@@ -39,6 +39,8 @@ _THIS = "0"
 # Entries of a written table above which it is data, not a choice of paths.
 _MAX_ENTRIES = 200
 _OWN = This()
+# Arguments of ``Field`` that name the setting a field is read from.
+_SETTING_NAMES = frozenset({"alias", "env", "validation_alias"})
 _name = lru_cache(maxsize=4096)(Name)
 _unread = lru_cache(maxsize=128)(Unread)
 
@@ -111,7 +113,7 @@ def _lower(node: ast.AST) -> Expr:
         ):
             return Table(tuple((None, _expr(v)) for v in values))
         case ast.Call(func=ast.Name(id="super"), args=[]):
-            return _OWN
+            return This(above=True)
         case ast.Call(func=ast.Name(id="Field"), args=args, keywords=keywords):
             default = [*args[:1], *(k.value for k in keywords if k.arg == "default")]
             return _expr(default[0]) if default else _unread("field")
@@ -203,10 +205,10 @@ def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function) -> Non
         case ast.ClassDef():
             found = Class(node.name, module.path, tuple(_expr(b) for b in node.bases))
             module.classes[node.name] = found
-            prefix = _env_prefix(node) if _holds_settings(found) else None
+            found.setting_prefix = _setting_prefix(node, found, module)
             for child in node.body:
-                if prefix is not None and isinstance(child, ast.AnnAssign):
-                    _read_setting(child, prefix, module, found, fn)
+                if found.setting_prefix is not None and isinstance(child, ast.AnnAssign):
+                    _read_setting(child, found.setting_prefix, module, found, fn)
                 else:
                     _read(child, module, found, fn)
             return
@@ -245,33 +247,59 @@ def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function) -> Non
         _read(child, module, cls, fn)
 
 
-def _holds_settings(cls: Class) -> bool:
-    """Whether the fields of *cls* are read from the environment: it extends ``BaseSettings``."""
-    return any(isinstance(b, (Name, Member)) and b.name.endswith("Settings") for b in cls.bases)
+def _setting_prefix(node: ast.ClassDef, cls: Class, module: Module) -> str | None:
+    """What the environment puts in front of the names of *cls*'s fields.
 
-
-def _env_prefix(node: ast.ClassDef) -> str:
-    """What the settings of *node* are named with in front, from ``env_prefix``."""
+    None when *cls* does not extend ``BaseSettings``, and when its prefix is not
+    written in this file: a setting under a wrong name is worse than none.
+    """
+    of_bases = [_base_prefix(base, module) for base in cls.bases]
+    settings = any(
+        prefix is not None or (isinstance(base, (Name, Member)) and base.name.endswith("Settings"))
+        for base, prefix in zip(cls.bases, of_bases, strict=True)
+    )
+    if not settings:
+        return None
     for found in ast.walk(node):
         match found:
             case (
-                ast.keyword(arg="env_prefix", value=ast.Constant(value=str() as prefix))
-                | ast.Assign(
-                    targets=[ast.Name(id="env_prefix")], value=ast.Constant(value=str() as prefix)
-                )
+                ast.keyword(arg="env_prefix", value=value)
+                | ast.Assign(targets=[ast.Name(id="env_prefix")], value=value)
             ):
-                return prefix
-    return ""
+                return _written(value)
+            case ast.Dict(keys=keys, values=values):
+                for key, value in zip(keys, values, strict=True):
+                    if key is not None and _written(key) == "env_prefix":
+                        return _written(value)
+    return next((prefix for prefix in of_bases if prefix is not None), None)
+
+
+def _base_prefix(base: Expr, module: Module) -> str | None:
+    if isinstance(base, (Name, Member)) and base.name == "BaseSettings":
+        return ""
+    declared = module.classes.get(base.name) if isinstance(base, Name) else None
+    return declared.setting_prefix if declared is not None else None
+
+
+def _written(node: ast.expr) -> str | None:
+    """The text *node* is, when it is written there."""
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
 def _read_setting(
     node: ast.AnnAssign, prefix: str, module: Module, cls: Class, fn: Function
 ) -> None:
     """A field of a settings class: the environment gives it, else the value written here."""
-    if isinstance(node.target, ast.Name) and node.value is not None:
-        name = Text(f"{prefix}{node.target.id}".upper())
-        setting = Call(Name("getenv"), (name, _expr(node.value)), {}, (0, 0))
-        _assign(node.target, setting, node.lineno, module, cls, fn)
+    if not isinstance(node.target, ast.Name) or node.value is None:
+        return
+    name: str | None = f"{prefix}{node.target.id}"
+    for keyword in node.value.keywords if isinstance(node.value, ast.Call) else ():
+        if keyword.arg in _SETTING_NAMES:
+            name = _written(keyword.value)
+    value = _expr(node.value)
+    if name is not None:
+        value = Call(Name("getenv"), (Text(name.upper()), value), {}, (0, 0))
+    _assign(node.target, value, node.lineno, module, cls, fn)
 
 
 def _loop(

@@ -8,6 +8,7 @@ does not settle. A parameter stays a :class:`Param` of its function, so
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import islice, product
@@ -150,6 +151,8 @@ class Values:
         # Attribute values being read: `self.url += "/x"` reads the ones before it.
         self._open: set[int] = set()
         self._overridden: dict[tuple[Class, str], bool] = {}
+        # A file that a class of another one extends -> each of its classes -> what extends it.
+        self._extended: dict[str, dict[Class, list[Class]]] = {}
 
     def read(self, expr: Expr, frame: Frame) -> list[Value]:
         """The values *expr* can have in *frame*, each once."""
@@ -188,8 +191,10 @@ class Values:
                 return self._either(options, frame, depth)
             case Name(name=name):
                 return self._name(name, frame, depth)
-            case This():
+            case This(above=above):
                 fn = frame.fn
+                if above:  # `super().url` is what the base has, not this object
+                    return [(Hole("super"),)]
                 if fn.owner is None:
                     return [(Hole("self"),)]
                 return [frame.this or Instance(fn.owner, method=fn if fn.name else None)]
@@ -429,14 +434,24 @@ class Values:
         return self._overridden[cls, name]
 
     def _subclasses(self, cls: Class) -> list[Class]:
-        paths = sorted(self._project.stored.heirs.get(cls.path, ()))
-        modules = [m for p in paths if (m := self._project.module(p)) is not None]
-        return [
-            c
-            for m in modules
-            for c in m.classes.values()
-            if any(cls in self._of(b, Frame(m.top), 0) for b in c.bases)
-        ]
+        if cls.path not in self._extended:
+            extended = self._extended[cls.path] = defaultdict(list)
+            for path in sorted(self._project.stored.heirs.get(cls.path, ())):
+                module = self._project.module(path)
+                for c in module.classes.values() if module is not None else ():
+                    for base in self._bases(c):
+                        extended[base].append(c)
+        return self._extended[cls.path].get(cls, [])
+
+    def _bases(self, cls: Class) -> list[Class]:
+        """The classes of the repo that *cls* extends, read outside the steps of the value at hand."""
+        module = self._project.module(cls.path)
+        if module is None:
+            return []
+        spent, self._steps = self._steps, 0
+        found = [v for b in cls.bases for v in self._of(b, Frame(module.top), 0)]
+        self._steps = spent
+        return [v for v in found if isinstance(v, Class)]
 
     def _field(self, this: Instance, name: str, depth: int) -> list[Value]:
         """What the attribute *name* of *this* is given, in its class or the nearest base."""
@@ -530,9 +545,13 @@ class Values:
             return []
         this = None
         if receiver is not None and fn.owner is not None:
-            objects = self._of(receiver, frame, depth)
+            above = receiver == This(above=True)
+            objects = self._of(This() if above else receiver, frame, depth)
             this = next((o for o in objects if isinstance(o, Instance)), None)
-            if this is not None and (fn := self._method(this, fn)) is None:
+            if above:
+                if fn.owner is frame.fn.owner:
+                    return [(UNSETTLED,)]
+            elif this is not None and (fn := self._method(this, fn)) is None:
                 return [(UNSETTLED,)]
         defaults = {name: value for name, value in fn.params.items() if value is not None}
         args = {k: (v, Frame(fn)) for k, v in defaults.items()}
@@ -550,9 +569,7 @@ class Values:
         for _ in range(_MAX_DEPTH):
             if cls is None or fn.name in cls.methods:
                 break
-            module = self._project.module(cls.path)
-            above = [v for b in cls.bases if module for v in self._of(b, Frame(module.top), 0)]
-            cls = next((v for v in above if isinstance(v, Class)), None)
+            cls = next(iter(self._bases(cls)), None)
         return cls.methods[fn.name] if cls is not None and fn.name in cls.methods else fn
 
     def _edited(self, call: Call, receiver: Expr | None, frame: Frame, depth: int) -> list[Value]:

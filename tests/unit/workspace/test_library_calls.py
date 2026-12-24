@@ -17,8 +17,10 @@ from repowise.core.workspace.contracts import Contract, run_contract_extraction
 from repowise.core.workspace.extractors.library_calls import (
     ResolvedCall,
     resolve_library_calls,
+    values,
     with_resolved_calls,
 )
+from repowise.core.workspace.extractors.library_calls.expressions import Call
 from repowise.core.workspace.extractors.library_calls.python_reader import read_python
 from repowise.core.workspace.repo_index import open_repo_index, open_workspace_index
 
@@ -436,6 +438,11 @@ def unknown_ends(row, parts, thing, query):
     requests.get(API + thing.path())  # -> ?
     requests.get(API + "/users" + "/".join(parts))  # -> ?
     requests.get(API + "/users" + query)  # -> GET /v2/users
+    requests.get(API + thing + query)  # -> ?
+    requests.get(API + row["next-page"])  # -> ?
+    requests.get(f"{API}{thing}?page=1")  # -> ?
+    requests.get(API + thing + "/")  # -> ?
+    requests.get("https://api.example.com/%(a)s" % ())  # -> ?
 
 
 def own_import():
@@ -466,6 +473,14 @@ def related(path):
 def both_joins():
     related("/health")  # -> GET /health
     related("teams")  # -> GET /v2/teams
+
+
+def joined_default(path="/health"):
+    requests.get(urljoin(API + "/", path))  # -> GET /health
+
+
+def joined_unknown(path):
+    requests.get(urljoin(API + "/", path))  # -> ?
 
 
 def not_a_setting(money, router):
@@ -505,7 +520,16 @@ class Users(Resource):
         return API + "/users"
 
     def own(self):
-        requests.get(self.url())  # -> GET /v2/users
+        requests.get(self.url())  # -> ?
+        requests.get(super().url())  # -> GET /v2/base
+
+
+class Members(Users):
+    def url(self):
+        return super().url() + "/members"
+
+    def all(self):
+        requests.get(self.url())  # -> GET /v2/users/members
 """,
 }
 
@@ -588,6 +612,77 @@ async def test_the_workspace_store_holds_the_resolved_calls(repo: Path) -> None:
 def test_a_statement_too_deep_to_read_leaves_the_file_unread() -> None:
     assert read_python("a.py", "x = " + " + ".join(["'a'"] * 5000)) is None
     assert read_python("a.py", "x = 0x" + "f" * 5000) is None
+
+
+def test_a_settings_class_names_its_settings_with_its_prefix() -> None:
+    module = read_python(
+        "settings.py",
+        """
+class Plain(BaseSettings):
+    url: str = "/a"
+    renamed: str = Field("/b", validation_alias="OTHER_URL")
+    unread: str = Field("/c", alias=NAME)
+
+class App(BaseSettings):
+    model_config = {"env_prefix": "APP_"}
+    url: str = "/a"
+
+class Child(App):
+    url: str = "/a"
+
+class Computed(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix=PREFIX)
+    url: str = "/a"
+
+class Elsewhere(CommonSettings):
+    url: str = "/a"
+""",
+    )
+    assert module is not None
+    named = {
+        (cls.name, name): given.value.args[0].text if isinstance(given.value, Call) else None
+        for cls in module.classes.values()
+        for name, [given] in cls.fields.items()
+        if name != "model_config"
+    }
+    assert named == {
+        ("Plain", "url"): "URL",
+        ("Plain", "renamed"): "OTHER_URL",
+        ("Plain", "unread"): None,
+        ("App", "url"): "APP_URL",
+        ("Child", "url"): "APP_URL",
+        ("Computed", "url"): None,
+        ("Elsewhere", "url"): None,
+    }
+
+
+async def test_many_subclasses_do_not_use_up_the_steps_of_a_value(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = "\n".join(
+        [
+            "import requests",
+            "class Api:",
+            "    base = 'https://api.example.com/v1'",
+            "    def go(self):",
+            "        requests.get(self.base + '/x')",
+            *(f"class M{i}(Api): pass" for i in range(60)),
+            "class Last(Api):",
+            "    base = 'https://api.example.com/v2'",
+        ]
+    )
+    (tmp_path / "api.py").write_text(source, encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    await index_repo_full(tmp_path)
+    monkeypatch.setattr(values, "_MAX_STEPS", 40)
+    index = await open_repo_index("repo", tmp_path)
+    assert index is not None
+    try:
+        [call] = await resolve_library_calls("repo", index, {"api.py": source})
+    finally:
+        await index.close()
+    assert call.contract is not None
+    assert call.contract.meta["path"] == "/x"  # not `/v1/x`: `Last` has another base
 
 
 async def test_no_index_resolves_nothing() -> None:

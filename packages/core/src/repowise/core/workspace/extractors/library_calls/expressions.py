@@ -26,6 +26,9 @@ class Name:
 class This:
     """The object a method runs on: ``self``, ``this``, and its class in a class method."""
 
+    #: Written ``super()``: what a base of the method's class declares.
+    above: bool = False
+
 
 @dataclass(frozen=True, slots=True)
 class Member:
@@ -275,6 +278,8 @@ class Class:
     #: Attribute -> each value it is given.
     fields: dict[str, list[Given]] = field(default_factory=dict)
     methods: dict[str, Function] = field(default_factory=dict)
+    #: What the environment puts in front of its fields' names; None when it gives them no value.
+    setting_prefix: str | None = None
 
 
 @dataclass(eq=False, slots=True)

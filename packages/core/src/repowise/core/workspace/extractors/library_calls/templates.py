@@ -134,7 +134,7 @@ def slots(call: Call, text: str) -> Iterator[Expr]:
         key = slot.group(1) or ""
         filled = call.keywords.get(key)
         if key and call.name == "%":
-            filled = Item(call.args[0], Text(key))
+            filled = Item(call.args[0], Text(key)) if call.args else None
         elif not key or key.isdigit():
             position = int(key) if key else taken
             taken += 1

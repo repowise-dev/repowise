@@ -26,7 +26,6 @@ from ..http.paths import (
     is_unusable_consumer_path,
     normalize_http_path,
     strip_leading_base_expr,
-    trailing_glued_name,
 )
 from ..http.python_libraries import PYTHON_HTTP_LIBRARIES
 from .expressions import Call, Class, Expr, Function, Member, Name, Text, This
@@ -63,6 +62,8 @@ _URL_RE = re.compile(r"https?://|\$\{", re.IGNORECASE)
 # ``base + "https://x"``, which only the arm for a relative URL would write.
 _ABSOLUTE_AFTER_BASE_RE = re.compile(r"[^?]+https?://", re.IGNORECASE)
 _QUERY_NAME_RE = re.compile(r"^(q|qs|args|suffix|search|filters?)$|query|param", re.IGNORECASE)
+_HOLE_RE = re.compile(r"\$\{([^}]*)\}")
+_GLUED_RE = re.compile(r"(?<=[^/])(?:\$\{[^}]*\})+$")
 # The port after a host that is a hole: ``${host}:${port}/users``, ``${host}:8080/users``.
 _HOLE_PORT_RE = re.compile(r"^((?:https?://)?\$\{\w+\}):(?:\$\{\w+\}|\d+)(?=/|\$|$)")
 
@@ -316,7 +317,7 @@ class _Resolver:
             if not above:
                 yield self._with_fields(request)
             for owner, caller, call in above:
-                own = isinstance(call.callee, Member) and call.callee.of == This()
+                own = isinstance(call.callee, Member) and isinstance(call.callee.of, This)
                 this = caller.owner if own else request.this
                 for given in self._given(request, owner, caller, call):
                     up = request.filled(given)._replace(
@@ -345,6 +346,7 @@ class _Resolver:
         given = param.fn.bind(call).get(param.name)
         if param.own:
             on = call.callee.of if isinstance(call.callee, Member) else None
+            on = This() if isinstance(on, This) else on  # the same object through `super()`
             given = Member(on, param.name) if on is not None else None
         if given is None:
             return self._default(param)
@@ -402,6 +404,10 @@ class _Resolver:
                 given[p] = self._constructed(p, request.this, _MAX_HOPS)
             elif p.unset is not None:
                 given[p] = p.unset
+            elif p.joined == "path":
+                # Whether it keeps the base's own path is only known with its text.
+                texts = self._default(p)
+                given[p] = texts[0] if len(texts) == 1 and starts_with(texts[0]) else (UNSETTLED,)
         return request.filled(given)
 
     def _constructed(self, p: Param, this: Class | None, hops: int) -> Template:
@@ -419,7 +425,9 @@ class _Resolver:
     def _constructions(self, p: Param, this: Class | None) -> list[tuple[Function, Call]]:
         calls = [] if p.own else list(self._project.callers(p.fn))
         # `super().__init__(...)` gives the field to the objects of that class only.
-        extending = {c for _, c in calls if isinstance(c.callee, Member) and c.callee.of == This()}
+        extending = {
+            c for _, c in calls if isinstance(c.callee, Member) and isinstance(c.callee.of, This)
+        }
         chosen = [(g, c) for g, c in calls if c in extending and g.owner is this]
         return chosen or [(g, c) for g, c in calls if c not in extending] or calls
 
@@ -447,10 +455,11 @@ class _Resolver:
 
 
 def _adds_an_unknown(url: str) -> bool:
-    """Whether *url* ends in a hole glued to its last segment that is no query: ``/v1${path}``."""
+    """Whether *url* ends in holes glued to its last segment that are no query: ``/v1${path}``."""
     path, _base = strip_leading_base_expr(extract_path_from_url(url))
-    name = trailing_glued_name(path)
-    return name is not None and not _QUERY_NAME_RE.search(name)
+    glued = _GLUED_RE.search(path.partition("?")[0].rstrip("/"))
+    names = _HOLE_RE.findall(glued.group()) if glued else []
+    return not all(_QUERY_NAME_RE.search(name) for name in names)
 
 
 def _on_base(base: Template, url: Template, *, joins: bool) -> Template:
