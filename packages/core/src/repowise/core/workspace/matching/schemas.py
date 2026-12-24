@@ -33,12 +33,15 @@ def _is_script(c: Contract) -> bool:
 
 
 class SchemaScripts:
-    """The tables each schema script creates and each service uses."""
+    """The tables each schema script and each repo creates, and each service and repo uses."""
 
     def __init__(self, rows: Iterable[Contract]) -> None:
         self._created: dict[tuple[str, str], set[str]] = defaultdict(set)
         self._used: dict[tuple[str, str | None], set[str]] = defaultdict(set)
         self._own: dict[tuple[str, str | None, frozenset[str]], set[str]] = {}
+        # Per repo, migrations included.
+        self._migrated: dict[str, set[str]] = defaultdict(set)
+        self._modelled: dict[str, set[str]] = defaultdict(set)
         for c in rows:
             if c.contract_type != "data" or in_test(c):
                 continue
@@ -46,6 +49,20 @@ class SchemaScripts:
                 self._created[(c.repo, c.file_path)].add(c.contract_id)
             elif "schema" not in c.meta:  # a query or a model
                 self._used[(c.repo, c.service)].add(c.contract_id)
+            if c.role == "provider":
+                if "schema" not in c.meta:
+                    self._modelled[c.repo].add(c.contract_id)
+                elif c.meta["schema"] == "create":
+                    self._migrated[c.repo].add(c.contract_id)
+
+    def builds_own_database(self, repo: str) -> bool:
+        """Whether *repo* creates more than half of the tables it models.
+
+        Fewer say nothing: a service on a shared database often adds a few
+        tables of its own beside the many it reads.
+        """
+        modelled = self._modelled.get(repo, set())
+        return 2 * len(modelled & self._migrated.get(repo, set())) > len(modelled)
 
     def of_own_database(self, providers: list[Contract], reader: Contract) -> list[Contract]:
         """*providers* without those of a database *reader*'s service does not use.
