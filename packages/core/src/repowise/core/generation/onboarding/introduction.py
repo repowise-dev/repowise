@@ -21,10 +21,8 @@ _ASIDE = re.compile(
     r"\W*(?:(?:table of )?contents|sponsors?|backers|supporters|news|announcements?)\b",
     re.IGNORECASE,
 )
-_TAG = re.compile(
-    r"</?(?:a|b|br|center|code|div|em|h[1-6]|hr|i|img|kbd|li|ol|p|picture|small|source|span|strong"
-    r"|sub|summary|sup|table|tbody|td|th|thead|tr|ul)\b[^<>]*>", re.IGNORECASE
-)
+_HTML = r"a|b|br|center|div|em|h[1-6]|hr|i|img|p|picture|source|span|strong|sub|sup|table|tbody|td|tr"
+_TAG = re.compile(rf"</?(?:{_HTML})\b[^<>]*>", re.IGNORECASE)
 _TARGET = r"(?:\([^()]*\)|\[[^\[\]]*\])"
 _IMAGE = rf"!\[[^\[\]]*\]{_TARGET}?"
 #: Badges, images and HTML tags: how a README looks, not what it says.
@@ -104,7 +102,10 @@ def _before_usage(
         heading = _heading_of(block, rst=rst)
         if not heading:
             # In reStructuredText an indented block belongs to the directive above it.
-            if not (aside or (rst and not said and block[0][:1].isspace())):
+            indented = rst and block[0][:1].isspace()
+            if indented and said:
+                return
+            if not (aside or indented):
                 yield first, block
             continue
         # The document's title is the project's name, whatever word it starts with.

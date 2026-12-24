@@ -44,7 +44,7 @@ _GENERIC = "Lens gives you a `Vec<T>` of images, documented at <https://lens.dev
             (13, 13),
         ),
         (f"<details>\nRun `lens`</details>\n\n{_SAYS}\n", _SAYS, (4, 4)),
-        ("Press <kbd>o</kbd> and <code>Lens</code> opens every small image.\n", "Press o and Lens opens every small image.", (1, 1)),
+        (f"{_SAYS} It strips `<ul>` and `<code>`.\n", f"{_SAYS} It strips `<ul>` and `<code>`.", (1, 1)),
         (f"# News Reader\n\n{_SAYS}\n", _SAYS, (3, 3)),
         ("Lens opens these many kinds of images:\n\n```\n1. small\n", "Lens opens these many kinds of images:", (1, 1)),
         (f"{_SAYS} It folds `<details>` and `</details>` too.\n", f"{_SAYS} It folds `<details>` and `</details>` too.", (1, 1)),
@@ -91,6 +91,13 @@ def test_the_body_of_a_directive_is_no_introduction() -> None:
     readme = f"Lens\n====\n\n.. code-block:: sh\n\n   {_GENERIC}\n\n{_SAYS}\n"
     found = introduction({"README.rst": readme.encode()})
     assert found is not None and found.text == _SAYS
+
+
+def test_a_literal_block_ends_the_introduction() -> None:
+    readme = f"{_SAYS} Try::\n\n   lens open the first image here\n\n{_SAYS}\n"
+    found = introduction({"README.rst": readme.encode()})
+    assert found is not None
+    assert (found.text, found.end) == (f"{_SAYS} Try::", 1)
 
 
 def test_no_readme_gives_nothing() -> None:
