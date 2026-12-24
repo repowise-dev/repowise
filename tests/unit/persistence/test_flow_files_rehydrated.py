@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from repowise.core.generation.flow_entries import declared_entries, line_reader
+from repowise.core.entries.declared import declared_entries
+from repowise.core.entries.source import line_reader
 from repowise.core.generation.flow_pages import _code_file_count
 from repowise.core.generation.onboarding.surface import surfaces
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder

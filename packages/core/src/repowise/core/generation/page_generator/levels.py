@@ -603,7 +603,8 @@ def _doc_sources(run: _GenerationRun) -> dict[str, bytes]:
 
 def _surfaces(run: _GenerationRun) -> Any:
     """What a user types or calls, read once per run for levels 6 and 8."""
-    from ..flow_entries import line_reader
+    from repowise.core.entries.source import line_reader
+
     from ..onboarding.docs import doc_sections
     from ..onboarding.surface import surfaces
 

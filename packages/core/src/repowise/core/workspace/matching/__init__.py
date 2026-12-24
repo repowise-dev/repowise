@@ -34,6 +34,8 @@ if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract, ContractLink
     from repowise.core.workspace.service_names import GatewayRoute
 
+    from .schemas import SchemaScripts
+
 
 @dataclass(frozen=True)
 class TypeMatcher:
@@ -53,8 +55,9 @@ class TypeMatcher:
     #: them (:meth:`.common.MatchState.refuse`). Off for broadcasts and for
     #: tables, which several repos may share (:func:`.data.own_schema_first`).
     one_provider_repo: bool = False
-    #: Narrows the providers of a consumer's id before any is linked.
-    narrow: Callable[[list[Contract], Contract], list[Contract]] | None = None
+    #: Narrows the providers of a consumer's id before any is linked, those in
+    #: its own service included. Diagnostics reads the same rule.
+    narrow: Callable[[list[Contract], Contract, SchemaScripts], list[Contract]] | None = None
     #: A consumer this returns True for is served by a provider in its own
     #: service when one declares its id, and links to no other: a relative
     #: ``fetch`` reaches its own origin (a Next.js route handler in front of an API).
@@ -86,7 +89,7 @@ MATCHERS: dict[str, TypeMatcher] = {
     ),
     "data": TypeMatcher(
         accepts=data.accepts,
-        narrow=data.own_schema_first,
+        narrow=data.own_database,
         passes=(data.shared_table_pass, data.qualified_table_pass),
     ),
 }
@@ -106,7 +109,7 @@ def _servers(state: MatchState, consumer: Contract, rules: TypeMatcher) -> list[
     else:
         providers = state.providers_of(consumer)
     if rules.narrow is not None:
-        providers = rules.narrow(providers, consumer)
+        providers = rules.narrow(providers, consumer, state.schema_scripts)
     servers: list[Contract] = []
     served = False
     for provider in prefer_target_repo(providers, consumer):

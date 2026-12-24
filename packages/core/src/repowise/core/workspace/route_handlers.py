@@ -62,14 +62,16 @@ _JS_FUNCTION_KINDS = frozenset({"function", "variable", "constant"})
 _JS_MEMBER_KINDS = _JS_FUNCTION_KINDS | {"method"}
 #: What is a function whatever it holds, unlike a constant.
 _CALLABLE_KINDS = frozenset({"function", "method"})
-#: ``const users = require('./users').create(db)``: not the module, nor its member.
+#: ``const users = require('./users').create(db)`` or ``const { list } = require('./users')(db)``:
+#: not the module, nor its member.
 _MADE_FROM_REQUIRE_RE = re.compile(
-    r"\b(?:const|let|var)\s+([\w$]+)\s*=\s*require\s*\([^()\n]*\)(?:\s*\.\s*[\w$]+)?\s*[.(]"
+    r"\b(?:const|let|var)\s+(?:([\w$]+)\s*=\s*require\s*\([^()\n]*\)\s*(?:\(|\.\s*[\w$]+\s*[.(])"
+    r"|\{([^{}]*)\}\s*=\s*require\s*\([^()\n]*\)\s*[.(])"
 )
 #: ``(file, object or class in it)``; None for the module itself.
 _JsValue = tuple[str, str | None]
-#: Barrels re-export a few levels deep; a longer chain is a cycle.
-_MAX_MODULE_HOPS = 8
+#: A barrel that imports a name and exports it takes two; a longer chain is a cycle.
+_MAX_MODULE_HOPS = 12
 
 
 class RouteHandlers:
@@ -201,6 +203,7 @@ class _JsModules:
         self._files: dict[str, list[str]] | None = None
         self._bindings: dict[str, dict[str, tuple[str, str]]] = {}
         self._exports: dict[str, JsExports] = {}
+        self._exported: dict[tuple[str, str], tuple[str, Ref] | None] = {}
         self._scopes: dict[str, JsScopes] = {}
 
     def handler(self, file_path: str, line: int | None, parts: list[str]) -> IndexedSymbol | None:
@@ -209,22 +212,20 @@ class _JsModules:
         if head == "this":
             owner = self._class_around(file_path, line)
             return self._path((file_path, owner), members) if owner is not None else None
-        local = False
+        local: list[int] = []
         if line is not None:
-            scopes = self._scopes.get(file_path)
-            if scopes is None:
-                scopes = self._scopes[file_path] = JsScopes(self._text(file_path) or "")
+            scopes = self._scopes_of(file_path)
             if scopes.is_parameter(line, head):
                 return None
-            local = scopes.is_local(line, head)
+            local = scopes.local_lines(line, head)
         if members:
             if local and head in self._imports(file_path):
                 return None  # hides the import
             return self._path(self._value(file_path, head), members)
-        own = [s for s in self._index.symbols_for_file(file_path) if s.kind == "function"]
         if local:
-            return _only((s for s in own if s.symbol_id != f"{file_path}::{head}"), head)
-        return self._function(file_path, head) or _only(own, head)
+            own = self._index.symbols_for_file(file_path)
+            return _only((s for s in own if s.kind == "function" and s.start_line in local), head)
+        return self._function(file_path, head)
 
     def declared(
         self, file_path: str, name: str, kinds: frozenset[str] = _JS_FUNCTION_KINDS
@@ -233,7 +234,10 @@ class _JsModules:
         found = [
             s
             for s in self._index.symbols_for_file(file_path)
-            if s.symbol_id == f"{file_path}::{name}" and s.kind in kinds
+            if s.symbol_id == f"{file_path}::{name}"
+            and s.kind in kinds
+            # An unnamed function adds nothing to the id of one declared inside it.
+            and not self._scopes_of(file_path).in_block(s.start_line, name)
         ]
         return found[0] if len(found) == 1 else None
 
@@ -247,41 +251,61 @@ class _JsModules:
 
     def _exported_function(self, file_path: str, name: str, depth: int = 0) -> IndexedSymbol | None:
         """The function *file_path* exports as *name*."""
-        file_path, ref = self._export(file_path, name, depth) or (file_path, None)
-        if ref is None or depth > _MAX_MODULE_HOPS:
+        exported = self._export(file_path, name)
+        if exported is None or depth > _MAX_MODULE_HOPS:
             return None
-        if ref.line is not None:
-            written = [
-                s
-                for s in self._index.symbols_for_file(file_path)
-                if s.name == name and s.start_line == ref.line and s.kind in _JS_MEMBER_KINDS
-            ]
-            if written:
-                return written[0] if len(written) == 1 else None
-        if not ref.name:
-            return None
+        file_path, ref = exported
+        if ref == Ref():  # `exports.list = require('./list')`
+            return self._exported_function(file_path, DEFAULT, depth + 1)
+        written = [
+            s
+            for s in self._index.symbols_for_file(file_path)
+            if s.name == name and s.start_line == ref.line and s.kind in _JS_MEMBER_KINDS
+        ]
+        if written:
+            return written[0] if len(written) == 1 else None
+        return self._stands_for(file_path, ref, depth) if ref.name else None
+
+    def _stands_for(self, file_path: str, ref: Ref, depth: int) -> IndexedSymbol | None:
+        """The function of *file_path* that *ref* names."""
         if len(ref.name) == 1:
             found = self._function(file_path, ref.name[0], depth + 1)
         else:
             value = self._value(file_path, ref.name[0], depth + 1)
             found = self._path(value, list(ref.name[1:]), depth + 1)
-        # ``exports.list = factory.list(Tour)``: a call given a model or a schema makes
+        # ``exports.Tour = factory.list(Tour)``: a call given a model or a schema makes
         # the handler. Only one given a function wraps it.
         made = ref.line is not None and found is not None
         return None if made and found.kind not in _CALLABLE_KINDS else found
 
-    def _export(self, file_path: str, name: str, depth: int = 0) -> tuple[str, Ref] | None:
+    def _export(self, file_path: str, name: str) -> tuple[str, Ref] | None:
         """What *file_path* exports as *name*, and the file that says so, past re-exports."""
-        if depth > _MAX_MODULE_HOPS:
-            return None
-        if file_path not in self._exports:
-            self._exports[file_path] = js_exports(self._source(file_path))
-        exports = self._exports[file_path]
-        refs = exports.names.get(name, set())
-        if not refs and name != DEFAULT:
-            targets = {self._module(file_path, spec) for spec in exports.stars} - {None}
-            passed = {e for t in targets if t and (e := self._export(t, name, depth + 1))}
-            return passed.pop() if len(passed) == 1 else None
+        asked = file_path, name
+        if asked not in self._exported:
+            self._exported[asked] = None  # one that leads back to itself exports nothing
+            said = {self._said(f, name) for f in self._exporting(file_path, name)}
+            self._exported[asked] = said.pop() if len(said) == 1 else None
+        return self._exported[asked]
+
+    def _exporting(self, file_path: str, name: str) -> list[str]:
+        """The files that name the export *name* of *file_path*: itself, else those its
+        ``export *`` reach first."""
+        found, asked, seen = [], [file_path], {file_path}
+        while asked:
+            path = asked.pop()
+            exports = self._exports_of(path)
+            if name in exports.names:
+                found.append(path)
+            elif name != DEFAULT:
+                targets = {self._module(path, spec) for spec in exports.stars}
+                new = {t for t in targets if t is not None} - seen
+                seen |= new
+                asked.extend(new)
+        return found
+
+    def _said(self, file_path: str, name: str) -> tuple[str, Ref] | None:
+        """What *file_path* itself says *name* is, followed through any re-export."""
+        refs = self._exports_of(file_path).names[name]
         if len(refs) != 1:
             return None  # said twice: which one is not settled
         (ref,) = refs
@@ -290,7 +314,17 @@ class _JsModules:
         target = self._module(file_path, ref.spec)
         if target is None:
             return None
-        return self._export(target, ref.name[0], depth + 1) if ref.name else (target, Ref())
+        return self._export(target, ref.name[0]) if ref.name else (target, Ref())
+
+    def _exports_of(self, file_path: str) -> JsExports:
+        if file_path not in self._exports:
+            self._exports[file_path] = js_exports(self._source(file_path))
+        return self._exports[file_path]
+
+    def _scopes_of(self, file_path: str) -> JsScopes:
+        if file_path not in self._scopes:
+            self._scopes[file_path] = JsScopes(self._text(file_path) or "")
+        return self._scopes[file_path]
 
     def _value(self, file_path: str, name: str, depth: int = 0) -> _JsValue | None:
         """What *name* holds in *file_path*: a module, or an object or class declared
@@ -316,7 +350,7 @@ class _JsModules:
         return file_path, name
 
     def _exported_value(self, file_path: str, name: str, depth: int = 0) -> _JsValue | None:
-        found = self._export(file_path, name, depth)
+        found = self._export(file_path, name)
         if found is None:
             return None
         target, ref = found
@@ -341,17 +375,24 @@ class _JsModules:
         file_path, owner = value
         if owner is not None:
             return self.declared(file_path, f"{owner}::{name}", _JS_MEMBER_KINDS)
-        if self._export(file_path, name, depth) is not None:
-            return self._exported_function(file_path, name, depth)
+        if depth > _MAX_MODULE_HOPS:
+            return None
         whole = self._exported_value(file_path, DEFAULT, depth)
-        return self._method(whole, name, depth) if whole is not None and whole[1] is not None else None
+        member = None if whole in (None, value) else self._method(whole, name, depth + 1)
+        if self._export(file_path, name) is None:
+            return None if self._exporting(file_path, name) else member
+        # An import of the module and one of its default read alike here, so a function
+        # exported by the name and another on the default are two candidates.
+        found = self._exported_function(file_path, name, depth)
+        return found if member is None or member == found else None
 
     def _imports(self, file_path: str) -> dict[str, tuple[str, str]]:
         if file_path not in self._bindings:
             source = self._source(file_path)
             bindings = js_bindings(source)
             for made in _MADE_FROM_REQUIRE_RE.finditer(source):
-                bindings.pop(made[1], None)
+                for name in [made[1]] if made[1] else made[2].split(","):
+                    bindings.pop(name.split(":")[-1].strip(), None)
             self._bindings[file_path] = bindings
         return self._bindings[file_path]
 

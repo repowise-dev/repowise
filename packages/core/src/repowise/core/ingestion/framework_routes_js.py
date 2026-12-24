@@ -247,35 +247,41 @@ def js_imports(content: str) -> dict[str, tuple[str, str]]:
     The exported name is ``default`` for a default import or a whole-module
     ``require``.
     """
-    out: dict[str, tuple[str, str]] = {}
+    return dict(_import_pairs(content))
+
+
+def _import_pairs(content: str) -> Iterator[tuple[str, tuple[str, str]]]:
+    """Each ``local name, (spec, exported name)`` *content* imports or requires."""
     for m in _IMPORT_RE.finditer(content):
         clause, spec = m.group("clause").strip(), m.group("spec")
         head, _, rest = clause.partition("{")
         head = head.strip().rstrip(",").strip()
         if head and _AS_RE.match(head) and "*" not in head:
-            out[head] = (spec, "default")
+            yield head, (spec, "default")
         for part in rest.rstrip("}").split(","):
             named = _AS_RE.match(part.strip().removeprefix("type ").strip())
             if named:
-                out[named.group("alias") or named.group("name")] = (spec, named.group("name"))
+                yield named.group("alias") or named.group("name"), (spec, named.group("name"))
     for m in _REQUIRE_RE.finditer(content):
         lhs, spec = m.group("lhs"), m.group("spec")
         if not lhs.startswith("{"):
-            out[lhs] = (spec, m.group("member") or "default")
+            yield lhs, (spec, m.group("member") or "default")
             continue
         for part in lhs.strip("{}").split(","):
             named = _AS_RE.match(part.strip())
             if named:
-                out[named.group("rename") or named.group("name")] = (spec, named.group("name"))
-    return out
+                yield named.group("rename") or named.group("name"), (spec, named.group("name"))
 
 
 def js_bindings(content: str) -> dict[str, tuple[str, str]]:
-    """:func:`js_imports`, with a namespace import (``import * as users``) read
-    like a whole-module ``require``."""
-    out = {m.group(1): (m.group(2), "default") for m in _NAMESPACE_IMPORT_RE.finditer(content)}
-    out.update(js_imports(content))
-    return out
+    """:func:`js_imports`, with a namespace import (``import * as users``) read like a
+    whole-module ``require``, and without a name two functions require differently."""
+    found: dict[str, set[tuple[str, str]]] = {}
+    for m in _NAMESPACE_IMPORT_RE.finditer(content):
+        found.setdefault(m.group(1), set()).add((m.group(2), "default"))
+    for name, imported in _import_pairs(content):
+        found.setdefault(name, set()).add(imported)
+    return {name: next(iter(said)) for name, said in found.items() if len(said) == 1}
 
 
 def plugin_ref(

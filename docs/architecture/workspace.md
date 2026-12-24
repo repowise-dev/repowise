@@ -125,8 +125,10 @@ with `ScanContext.note_unresolved`, summed into `topic_names_unresolved`.
 - A name in a Node router call is a function of the file, or what a relative import
   brings in, by what the other module exports under that name
   (`ingestion/js_exports.py`: re-exports, `module.exports`, a member of an object or
-  class instance). A parameter or local that hides the import is not followed, nor is
-  an aliased import (`@/users`).
+  class instance). A module exporting `list: wrap(list)` exports `list`; with another
+  name inside (`list: allow(isAdmin)`) the call made the handler, so nothing is bound.
+  A parameter or local that hides the import is not followed, nor is an
+  aliased import (`@/users`).
 - A name in a Go route is a function of the file's package or of an imported one, or
   a method of the type its value has: a receiver's field, a parameter, a package
   variable, or a local a constructor returned.
@@ -207,6 +209,8 @@ links are appended after it.
    `qualified_table_pass` (a `schema.table` consumer the exact pass missed links to a
    bare `table` provider when exactly one repo declares it). In the exact pass and
    both of these, `data.own_schema_first` keeps a repo that creates a table to its own.
+   Within a repo, `SchemaScripts` (`matching/schemas.py`) takes the exact and model
+   links to another database's schema script, and to a model on that database, away.
    HTTP's `accepts` (`matching/http.py`) holds every pass to one rule: a generic
    operational path (`/health`, `/metrics`, the root) links only to the consumer's
    resolved target repo, or with none to its own repo when its base or host does not
