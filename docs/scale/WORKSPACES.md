@@ -1,6 +1,13 @@
 # Workspaces, Multi-Repo Support
 
-This page shows how to index several related repositories as one workspace and use the cross-repo views it adds. Each repo keeps its own docs, graph and search, and the workspace adds co-change, API contracts matched provider to consumer, package dependencies, a service-level system graph, breaking-change and test-impact checks, and architecture rules.
+A workspace joins several related repositories, so you can see which service calls which, what a change breaks in another repo, and which tests to run there. To make one, run `repowise init .` in the folder that holds the repos:
+
+```bash
+cd my-workspace
+repowise init .
+```
+
+Each repo keeps its own docs, graph and search. The workspace adds the links between them: API contracts, package dependencies, files that change together, a map of services, and rules you can check in CI.
 
 How the layer is built, and how to extend it, is in [architecture/workspace.md](../architecture/workspace.md).
 
@@ -30,18 +37,24 @@ my-workspace/
   shared-libs/      # git repo
 ```
 
-```bash
-cd my-workspace
-repowise init .
-```
+Then run `repowise init .` in the parent directory:
 
-`repowise init .` scans for git repositories up to 3 levels deep (linked git worktrees are skipped) and opens a plan screen listing them. By default every repo is selected and its documentation is built from code. Press `r` to choose the repos and the primary repo (the default for MCP queries), or `m` to add a model. It then indexes each repo, runs the cross-repo analysis, and registers the MCP server with your editors.
+1. It finds the git repositories up to 3 levels deep. Linked git worktrees are skipped.
+2. It opens a plan screen with every repo selected and documentation built from code. Press `r` to choose the repos and the primary repo (the default for MCP queries), or `m` to add a model.
+3. It indexes each repo, runs the cross-repo analysis, and registers the MCP server with your editors.
 
-Running `repowise init` inside one repo whose folder holds other git repos indexes that repo alone and prints a note naming `repowise init "<parent folder>"` for the workspace. `--no-workspace` hides the note.
+To skip the screen:
 
-To skip the screen, `--repos api,web` indexes only those repos (by alias, directory name, or relative path), and the first one listed is primary in a new workspace. `--yes`, `--all` or a piped stdin take every repo, and the primary is then the repo you ran from, or else the one with the most tracked files. An existing workspace keeps its primary.
+| Flag | What it takes | Primary repo |
+|------|---------------|--------------|
+| `--repos api,web` | Only those repos, by alias, directory name or relative path | The first one listed |
+| `--yes`, `--all` or a piped stdin | Every repo | The repo you ran from, or else the one with the most tracked files |
 
-Picking fewer repos on a re-run keeps the others in `.repowise-workspace.yaml`. An interactive run asks before dropping them, and `--yes` never drops them.
+An existing workspace keeps its primary. Picking fewer repos on a re-run keeps the others: an interactive run asks before dropping them, and `--yes` never drops them.
+
+If you run `repowise init` inside one repo that sits next to other git repos, only that repo is indexed, and a note names the command for the workspace. `--no-workspace` hides the note.
+
+Then look around:
 
 ```bash
 repowise status --workspace           # workspace status
@@ -120,15 +133,10 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 | C# (Azure Functions) | `[HttpTrigger]` routes under `/api` | |
 | Any | OpenAPI 3.x and Swagger 2.0 documents | |
 
-Routes and calls in test code are left out, in test files and in a Rust file's `#[cfg(test)]` and `#[test]` items.
-
-An OpenAPI 3 operation's route is its path under the path of the document's `servers` URL, so `/owners` under `http://localhost:9966/petclinic/api` is `/petclinic/api/owners`. Swagger 2.0 reads `basePath` the same way. When the servers list names different paths, the operations stay at the root.
-
-Client calls in the script and the template of a `.vue` or `.svelte` component are read as TypeScript.
-
-A thin wrapper is a JS or TS function, or a member of an object literal, whose one request starts its path with a parameter: ``get: url => superagent.get(`${API_ROOT}${url}`)``, `request(method, path)` calling ``fetch(`${API_URL}/${path}`, { method })``, or `request(options)` calling `fetch(options.url, options)`. Each call to it (`requests.get('/user')`) is read as a request with the caller's arguments put in, through as many layers as the code stacks. Wrappers and the string constants they prefix travel to the files importing them by relative or `@/` paths. Any other client call built on an imported constant (``fetch(`${API}/orders`)``) gets its path too. An exported constant read from the environment with a literal fallback (`process.env.API_URL || 'http://localhost:8080/api'`) takes the fallback. A `fetch` or wrapper call that names a method the file does not settle (`request('/orders', json(body, 'PATCH'))`) is left out, not read as a GET, unless the wrapper's name says it (`apiPost`).
-
-In Python, a `requests`, `httpx` or `aiohttp` call is also resolved through the index, when its URL is written somewhere else: in a constant or setting of another file, a field of the client's class, a function's return value, or the caller of the repo's own request helper. A helper's request then appears at each call that names a path (`_get("projects/all")`), with `hops` in its `meta` for the functions in between. A call is also read when the library function is held in a variable or a parameter (`send(url)` after `send = getattr(requests, verb)`), or when the call is handed to `asyncio.to_thread`, `run_in_executor`, `submit`, `run_in_threadpool`, `run_sync`, `async_to_sync` or `sync_to_async`. A URL that takes more than 16 values, or that only exists at run time, is not resolved this way. Neither is one that starts with the `url` of a record (`f"{repo['url']}/forks"`) when the code writes an address with a path into it, as that path would be missing. Such a call keeps only what its own line shows. A call that can send several verbs has the method `*`, except a library function that is picked from a table by a key the caller writes: that call is not read. A setting read with a default (`os.getenv("API_URL", "http://localhost:8000/api")`) takes the default's path, unless a deploy file sets another address on the program the call is in. This needs a repo indexed with its package calls, which any index made by 0.65 or later stores.
+- Routes and calls in test code are left out.
+- An OpenAPI route includes the path of the document's `servers` URL, or `basePath` in Swagger 2.0.
+- Client calls in a `.vue` or `.svelte` component are read as TypeScript.
+- When a JS, TS or Python helper of your own makes the request, the contract appears at each call to the helper, with the path that call gives ([how](../architecture/workspace.md#http-route-prefixes-and-client-bases)).
 
 **Database tables:**
 
@@ -156,13 +164,9 @@ In Python, a `requests`, `httpx` or `aiohttp` call is also resolved through the 
 | Topics: Dapr | `PublishEventAsync` (C#), `publishEvent` (Java), `pubsub.publish` (JS/TS), `publish_event` (Python), `PublishEvent` (Go) | `[Topic]` (C#), `@Topic` (Java), `pubsub.subscribe` (JS/TS), `@app.subscribe` (Python), `Subscription` literals (Go), `/dapr/subscribe` responses, `kind: Subscription` manifests |
 | Socket / WebSocket | SignalR `MapHub`, FastAPI `@app.websocket`, `ws` `WebSocketServer`, NestJS `@WebSocketGateway`, socket.io `emit`, Laravel broadcast events, Pusher `trigger` | .NET `ClientWebSocket`, SignalR clients, NativeWebSocket, WebSocketSharp, browser/Node `WebSocket`, socket.io `on` / `@SubscribeMessage`, Laravel Echo, pusher-js `bind` |
 
-A topic, queue or route name is read when it is a literal or a constant the same file assigns once. A name built at runtime is skipped, not guessed. HTTP routes match on their full path, with router mount prefixes added first. A unique match is an **exact** link and an ambiguous one a lower-confidence **candidate** link. The naming and matching rules for each transport, and which brokers can link to each other, are in the [contract matching reference](../reference/WORKSPACE_CONTRACTS.md) ([Topics and queues](../reference/WORKSPACE_CONTRACTS.md#topics-and-queues)).
+**How they match.** A name is read when it is a literal or a constant the same file assigns once. A name built at runtime is skipped, not guessed. HTTP routes match on their full path, with router prefixes added first. A unique match is an **exact** link and an ambiguous one a lower-confidence **candidate** link. The rules for each transport are in the [contract matching reference](../reference/WORKSPACE_CONTRACTS.md), including which brokers can link to each other ([Topics and queues](../reference/WORKSPACE_CONTRACTS.md#topics-and-queues)).
 
-Data contracts use the id `data::<table>` and render as a `db` edge in the [system graph](#system-graph). Their consumer side (SQL strings) is lower-confidence than the ORM providers, and they get table-level removal checks only.
-
-C and C++ SQL strings include adjacent compile-time literals. As a prefix/suffix heuristic, printf placeholders attached to a literal identifier are omitted: `item%s` reads `item`, and `shard%02d` reads `shard`. Fully dynamic names, names with placeholders inside a component, underscore-delimited fragments and names with a dynamic schema are skipped. The scanner does not evaluate preprocessor conditions, so it also reads strings in `#if 0` blocks.
-
-In Rust, a query is read from a string or raw string, in a macro such as `sqlx::query!` or in a call. The text of a `const` or `static` counts for the functions of the same file that read it. Test modules and test functions are left out. Diesel and SeaORM queries, which hold no SQL text, are not read.
+**Tables from SQL strings** are less certain than those an ORM declares, and get removal checks only at table level. Rust queries are read from strings, `const` and `static` text and macros such as `sqlx::query!`. Diesel and SeaORM queries hold no SQL text and are not read. How each language's strings are read is in [Tables](../architecture/workspace.md#tables).
 
 Over REST, `GET /api/workspace/contracts` lists contracts and links (filter by `contract_type`, `repo`, `role`), and `GET /api/workspace/contracts/detail` returns one contract with its schema.
 
@@ -190,72 +194,48 @@ contracts:
     - "generated/**"
 ```
 
-Test trees and test-named files are skipped, since a route or topic that exists only in a test is a fixture. Spec files such as `openapi.yaml` and `.proto` are always scanned. Calls to a third-party host (Stripe, Formspree, ...) or through a base variable that names a well-known service (`${SUPABASE_URL}/rest/v1/...`) are not matched and show under the `external_host` diagnostics reason, unless the workspace maps that host or variable to one of its repos. A public host no config maps reads as a workspace repo when its calls hit at least three distinct routes of that repo, at least half of the host's distinct calls, and no other repo serves as many. A frontend that names its backend by `https://api.example.com` links to it this way.
+Test files are skipped, except spec files such as `openapi.yaml` and `.proto`, which are always read. Calls to a third-party host (Stripe, Formspree) are not matched and show as `external_host` in the diagnostics. A public host of your own, such as `https://api.example.com`, links when enough of its calls match one repo's routes. To be sure, map it in `service_bases`.
 
-**MassTransit.** A message is routed by its .NET type, so its contract id is `topic::<namespace>:<type>` (lowercased). A type counts as a message only when it is declared in a project under a directory matching `contracts.contract_project_pattern` (the default matches `Contracts` and `<Prefix>.Contracts`), in any repo of the workspace. Changing the pattern, or adding or removing a message type, re-extracts every repo.
+Changing `contract_project_pattern` re-reads every repo. How MassTransit messages are matched is in [architecture/workspace.md](../architecture/workspace.md#masstransit).
 
 ### Package Dependency Scanning
 
-repowise reads package manifests (`package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `.csproj`, CMake `CMakeLists.txt`, and Maven `pom.xml`) to detect when one repo depends on another as a package or project. A dependency links through a local path into a sibling repo, or a package name exactly one sibling repo publishes. Maven matching reads files only and never runs Maven or downloads artifacts. Details are in the [contract matching reference](../reference/WORKSPACE_CONTRACTS.md#package-matching).
+repowise reads package manifests to detect when one repo depends on another: `package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `.csproj`, `CMakeLists.txt` and Maven `pom.xml`. A dependency links through a local path into a sibling repo, or a package name that exactly one sibling repo publishes. No build tool runs and nothing is downloaded. Details are in the [contract matching reference](../reference/WORKSPACE_CONTRACTS.md#package-matching).
 
 ---
 
 ## External Systems
 
-Every indexed repo, in a workspace or not, keeps a registry of the third-party packages it declares. repowise reads dependency manifests during indexing. No package is downloaded and no build tool runs.
-
-| Ecosystem | Manifests read |
-|-----------|----------------|
-| npm | `package.json` |
-| PyPI | `pyproject.toml` (PEP 621, optional dependencies, Poetry groups), `requirements*.txt` |
-| Cargo | `Cargo.toml` |
-| Go | `go.mod` |
-| NuGet | `*.csproj` |
-| Maven | `pom.xml` |
-| CMake | `find_package(...)` calls in `CMakeLists.txt` |
-
-Each declaration keeps its name, version, the manifest it came from, and whether it is a dev dependency. A dependency on the repo's own packages is dropped. Two tags come from built-in name lists:
-
-- **Category**: `framework` (fastapi, react, spring, gin), `service` (a network dependency such as stripe, openai, a cloud SDK, a database driver), `tool` (eslint, pytest, vite) or `library`, the default for unknown packages.
-- **I/O kind**: `db`, `network`, `filesystem`, `subprocess` or `lock`, when the package is a known boundary of that kind.
-
-In the dashboard, the **Packages** tab on a repo's Architecture page lists declared packages with the communities that import them, and drills down to the importing files. The C4 view uses the same registry for its external boxes. Over REST: `GET /api/repos/{repo_id}/external-systems/summary`.
-
-This is a declared-dependency view. It does not resolve transitive dependencies or lockfiles, and it does not match a package to a sibling workspace repo (that is [Package Dependency Scanning](#package-dependency-scanning)).
+Every indexed repo, in a workspace or not, also keeps a list of the third-party packages its manifests declare, with version, category (`framework`, `service`, `tool` or `library`) and the manifest each came from. See it in the **Packages** tab on a repo's Architecture page, or at `GET /api/repos/{repo_id}/external-systems/summary`. It lists declared packages only, so transitive dependencies are not in it. The manifests read are in [Third-party packages](../architecture/build-units.md#third-party-packages).
 
 ---
 
 ## System Graph
 
-repowise folds contracts, package dependencies and co-changes into one **system graph** that every cross-repo view reads. It is rebuilt on every `repowise update --workspace` and saved to `.repowise-workspace/system_graph.json`.
+The system graph is one map of your services and the links between them. Every cross-repo view reads it. It is rebuilt on every `repowise update --workspace` and saved to `.repowise-workspace/system_graph.json`.
 
-**Nodes are services, not repos.** A monorepo with three services shows three nodes, each carrying its repo. A service is a package its build declares in a folder of its own (`package.json`, `.csproj`, `go.mod`, `pom.xml`, `Cargo.toml` and the like), or a folder with a `Dockerfile` and code but no package. Test, example, vendored and tooling folders are not services. When two packages share a folder, such as a Python server and its npm client, each file goes to the package of its language. A repo with none of these is one node.
+**A node is a service, not a repo.** A monorepo with three services shows three nodes. A service is a package with a folder of its own (`package.json`, `.csproj`, `go.mod`, `pom.xml`, `Cargo.toml` and the like), or a folder with a `Dockerfile` and code. Test, example, vendored and tooling folders are not services. A repo with none of these is one node.
 
-**A service has one name.** It is the last part of its package's name, so `src/cartservice/src` with the package `cartservice` is `cartservice`, and `github.com/acme/shop/checkout` is `checkout`. The maps, the run view, reports, components and rules all use it.
+**A service has one name** in every view and rule: the last part of its package's name, else its folder. `github.com/acme/shop/checkout` is `checkout`.
 
-- With no package name, it is the folder, or the folder above when its own is only `src` or `source`.
-- Where the name does not say the folder, the map and the reports show the folder beside it.
-- When two services in one repo want the same name, the one nearest the root keeps it and the other adds its parent folder (`api-legacy`).
-- A service that is a whole repo has the repo's name.
-- The id stays `repo::path`, so renaming a package breaks no link.
+**An edge says that `source` depends on or calls `target`.** Its kind says how:
 
-**Edges are typed.** Every edge carries:
+| Kind | Family | Meaning |
+|------|--------|---------|
+| `http`, `grpc`, `socket`, `event` | `runtime` | One service calls the other or reads its messages |
+| `db` | `data` | A service uses tables another one defines |
+| `package` | `build` | A code or package dependency |
+| `co_change` | `history` | Files that change together. Kept apart from the rest, so "these change together" never reads as "these call each other" |
 
-- a `kind`: `http`, `grpc`, `socket`, `event`, `package`, `co_change`, or `db`
-- a `match_type`: `exact`, `candidate`, `manual`, or `inferred`
-- a `strategy`, the [matching rule](../reference/WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made) behind it (`manifest` for a detected package dependency, `manual` for a declared link, none for co-change)
-- a `family`: `runtime` (http, grpc, socket, event), `data` (db), `build` (package) or `history` (co-change)
-- a `confidence`, a `weight` (how many contracts, deps or co-changes it aggregates), and `contract_refs` pointing to its evidence
+Each edge also carries a match type (`exact`, `candidate`, `manual` or `inferred`), a confidence and pointers to its evidence.
 
-`source` depends on or calls `target`. Co-change edges are kept apart from structural ones, so "these change together" never reads as "these call each other".
+**Large estates are grouped.** Past 40 services, the map groups them by shared alias prefix (`ordering.api`, `ordering.worker`), then by how they call each other. Set a group yourself with a repo tag: `tags: [group:checkout]`.
 
-**Large estates are grouped.** Past 40 services, each service joins at most one group, recorded as `group` on the node and listed in a top-level `groups` array. Tag repos with `group:<name>` (`tags: [group:checkout]`) to set groups yourself. Otherwise repowise groups by shared alias prefix (`ordering.api`, `ordering.worker`), then by how services call each other.
-
-Fetch it with `GET /api/workspace/system-graph`, or explore it in the [Live System Map](#live-system-map).
+Fetch the graph with `GET /api/workspace/system-graph`, or explore it in the [Live System Map](#live-system-map). The naming rules and every edge field are in [architecture/workspace.md](../architecture/workspace.md#system-graph-and-its-adjacency).
 
 ### What runs
 
-The system graph is about code: which service depends on which. The **run view** is about programs: what the deploy files start, and what each program talks to. A call goes from the program that makes it, and a socket message from the program that sends it. It is saved to `.repowise-workspace/run_view.json` on every workspace update and read with `GET /api/workspace/run-view`.
+The system graph is about code. The **run view** is about programs: what your deploy files start, and what each program talks to. It is saved to `.repowise-workspace/run_view.json` on every workspace update and read with `GET /api/workspace/run-view`. A single repo has its own at `GET /api/repos/{repo_id}/run-view`.
 
 | Kind | What it is |
 |------|------------|
@@ -266,20 +246,9 @@ The system graph is about code: which service depends on which. The **run view**
 | `outside` | A public host the code or the configuration names |
 | `unplaced` | An image a deploy file starts that is neither code of the workspace nor a known store |
 
-A program has the name of its service. Two programs of one service keep the names their deploy file gives them. Programs come from compose files, Kubernetes manifests, Procfiles and [other files](../reference/WORKSPACE_CONTRACTS.md#what-the-deploy-files-run). A program is `basis: deploy_file` when one of them starts it, and `basis: runnable_code` when the code can run and no deploy file was found. Every program, link and store lists the files it was read from, so you can check it.
+Programs come from compose files, Kubernetes manifests, Procfiles and [other files](../reference/WORKSPACE_CONTRACTS.md#what-the-deploy-files-run). Each program and link lists the files it was read from, so you can check it. A link marked `guess` could belong to another program that runs the same folder.
 
-Links come from matched contracts (`basis: contract`). Where the code gives none, a host in a program's configuration does (`basis: config`), such as `ORDERS_URL: http://orders:8080`. `uses` says a program is configured with a store. It does not say which way data goes, or that two programs share tables: two programs on one `store` share a server.
-
-A server and its worker often run the same folder. A call from that code is drawn from the program that has a port, a topic is delivered to the worker, and the link has `level: guess`, because the other one could be making it.
-
-What it leaves out:
-
-- A call in code that programs of several folders ship, such as a shared library. Nothing says which of them makes it.
-- Hosts that are only set outside the repository, such as in a secret store.
-- Programs that run once and end, such as a migration.
-- Entries of a deploy file that do not name their image, as in a Helm chart that takes it from its values, unless their own name is that of a listed program. `notes` says how many.
-
-One repository has the same view of its own services in `.repowise/run_view.json`, read with `GET /api/repos/{repo_id}/run-view`, unless [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block) is off. A workspace member stores none of its own by default: the same request then answers from what the workspace has stored of that repository alone, and names nothing of the other members.
+Hosts set only outside the repository, such as in a secret store, and programs that run once and end are left out. The full list is in [Run view](../architecture/workspace.md#run-view).
 
 ### Manual links
 
@@ -294,7 +263,9 @@ contracts:
       contract_id: package::shared
 ```
 
-Use workspace aliases for the repos. The default `from_role` is `consumer`, so the edge points from `server` to `shared`; `from_role: provider` reverses that direction. Run `repowise update --workspace` after editing. The declared link has manual provenance and a manual-only graph edge has strategy `manual`. A detected manifest dependency between the same nodes aggregates into that edge: `match_type` follows the strongest match, while `strategy` follows the highest confidence, retaining the first strategy on a tie. The structural `package` edge participates in conformance. The declaration is an assertion to maintain, not automatically detected manifest evidence. See the [contract type to edge kind mapping](../reference/WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made).
+Use workspace aliases for the repos, then run `repowise update --workspace`. The edge points from `from_repo` to `to_repo`. Add `from_role: provider` to reverse it. The link shows as `manual` and counts in conformance checks. Nothing verifies it, so remove it when it stops being true. The other contract types are in the [contract type to edge kind mapping](../reference/WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made).
+
+---
 
 ## Extraction Diagnostics
 
@@ -344,11 +315,9 @@ The System Map answers what a service is connected to and what a change to it ca
 - **Answers for the selected service**, under the drawing: **Called by**, **Calls**, **Data and queues**, and **If it changes** (its [blast radius](#cross-repo-blast-radius)). Open a row for each route with the file and line of the call and of the code that serves it.
 - **A table** of every service, with or without links.
 
-When the workspace has a run view that finds at least two connected services, the page shows what your deploy files start instead: services, workers and jobs, the topics and data stores between them, and the outside systems they call. A line without an arrow head means the configuration names a store but not which way the data goes. It is read from files, not from a live system, and each service names the file it was read from. A call opens to the file and line it was read from, on both sides when the code that serves it was found. A link is worded as likely when another service on the same folder could be the one that makes it. A service no deploy file starts says "Can run, no deploy file found", and an image no code here was matched to is named as "Not placed" under the map.
+When the run view finds at least two connected services, the map shows what your deploy files start instead: services, workers and jobs, the topics and stores between them, and the outside systems they call. It is read from files, not from a live system. A link worded as likely could belong to another program on the same folder.
 
-A service with no connection says "No connection found yet". That is a gap in what was read, not proof that nothing calls it. When nothing was found to or from a service, **If it changes** says it cannot tell instead of counting zero.
-
-The selection is in the URL, so a view can be shared. Links made for the earlier map open the same service or system when it is on this one, and the page says so when it is not.
+"No connection found yet" is a gap in what was read, not proof that nothing calls the service. The selection is in the URL, so you can share a view.
 
 ---
 
@@ -356,7 +325,7 @@ The selection is in the URL, so a view can be shared. Links made for the earlier
 
 Blast radius answers **if I change this service, which downstream services and repos are exposed?** It walks the [system graph](#system-graph) from a provider back to its consumers and ranks every reachable service.
 
-- **Structural** edges (http, grpc, event, package, db) count at full weight and appear under **will break**. That means structural reach, not certain runtime failure.
+- **Structural** edges (http, grpc, socket, event, package, db) count at full weight and appear under **will break**. That means structural reach, not certain runtime failure.
 - **Behavioral** co-change edges count at half weight and appear as **may drift**.
 
 Each impacted service carries its `distance` (hops) and `score` (0-1, nearer and structural ranks higher).
@@ -466,11 +435,9 @@ conformance:
 | `tag:<name>` | every service whose repo declares that tag (see `tags:` on each repo) |
 | anything else | a glob over the node id, repo alias, and display name (`frontend`, `api::*`, `*-worker`) |
 
-`allow: false` (the default) makes a **deny** rule, so a matching dependency is a violation. `allow: true` is an **exception** that permits an otherwise denied edge. Only structural edges (HTTP, gRPC, event, package, db) are checked, never co-change.
+`allow: false` (the default) makes a **deny** rule, so a matching dependency is a violation. `allow: true` is an **exception** that permits an otherwise denied edge. Only structural edges (HTTP, gRPC, socket, event, package, db) are checked, never co-change.
 
-Up to 0.65 a service was named by its folder. A rule written with that name still works, and `workspace check` prints the name to write now.
-
-A name can also move. When the package in `apps/api` is `api-service` and an SDK's package is `api`, a rule for `api` no longer says which one it means. The first update after the upgrade notes what every service was called, so the rule keeps covering `apps/api`. With no earlier graph, as in a clean CI checkout, the name could mean either service. Until you write which one, a rule that forbids covers both, a rule with `allow` covers neither, and the warning says so. To end the warning, write the new name, or the id (`shop::libs/internal-sdk`) for the other service. A name that is also a repo's alias always covers that repo too, so there the rule keeps its warning. A pattern (`api*`) keeps the services it covered in the same way. When it still matches all of them it can also gain one by a new name. The update that changes the names says which, once, and `workspace check` repeats it until the next update.
+Write a service's name as the map shows it. A rule that uses its folder name still works, and `workspace check` prints the name to write now. When a name could mean two services, a rule that forbids covers both, a rule with `allow` covers neither, and a warning says so. Use the id (`shop::libs/internal-sdk`) to settle it. [How moved names are followed](../architecture/workspace.md#conformance-rules-when-a-services-name-moves).
 
 A rule that names a repo covers each of its services, so it also applies to links between two services of that repo.
 
@@ -556,9 +523,9 @@ repowise init /srv/repowise/docs-mirror --no-prose --yes --no-editor-setup
 repowise mcp /srv/repowise/repos/app --transport streamable-http --host 0.0.0.0
 ```
 
-A running `repowise serve` or MCP server reads the cross-repo files under `.repowise-workspace/` again when another process rewrites them, for example `repowise update --workspace` run by a worker in another container. It checks them on workspace requests and tool calls, at most once every 2 seconds. It reloads them only while `.repowise-workspace.yaml` lists the members the server started with and the files name no other repository, so a repository added to the workspace reaches users after the server restarts.
+A running server picks up what `repowise update --workspace` writes from another process or container, with no restart. Restart it after you add a repository to the workspace.
 
-Scoped tokens hold per repo. A token whose `repos` lists `app` (by alias or repository id) reaches `app` and is refused on `docs`. Answers about `app` leave out other members' files. `repo="all"`, workspace chat, the workspace-wide MCP tools, the workspace pages and the `GET /api/workspace` routes need a token that lists every member. The server checks the member list on each workspace page, `GET /api/workspace` or workspace chat request, so adding a repository closes them to a token that does not list it. After a member is removed, they stay closed to a token that does not list it until the cross-repo data is rebuilt without it. Syncing or removing a member through `/api/workspace` needs a token without `repos`.
+Scoped tokens hold per repo. A token whose `repos` lists `app` reaches `app`, is refused on `docs`, and gets answers that leave out other members' files. `repo="all"`, workspace chat, the workspace-wide MCP tools, the workspace pages and the `GET /api/workspace` routes need a token that lists every member. Syncing or removing a member through `/api/workspace` needs a token without `repos`. What happens when members change is in [architecture/workspace.md](../architecture/workspace.md#serving-a-workspace-that-another-process-updates).
 
 ---
 
@@ -636,7 +603,7 @@ repowise watch --workspace
 
 ### How do I re-run just the cross-repo analysis?
 
-Run `repowise update --workspace`. It re-runs the cross-repo analysis when any repo changed, when the `contracts:` or `conformance:` block of `.repowise-workspace.yaml` changed, or when an upgraded Repowise reads or stores it differently. After an upgrade that changes how the graph is built, it also rebuilds the graph of every repo once, with or without a new commit. Editing `service_bases` or `manual_links` re-links the stored contracts without re-reading any repo. The other `contracts:` settings re-extract every repo. `repowise init .` re-indexes every repo, so it is not the way to refresh this.
+Run `repowise update --workspace`. It re-runs the analysis when a repo changed, when you edited the `contracts:` or `conformance:` block, or after an upgrade that needs it. `repowise init .` re-indexes every repo, so do not use it for this. What each kind of edit re-reads is in [Incremental rules](../architecture/workspace.md#incremental-rules).
 
 ### Does the MCP server handle multiple repos?
 

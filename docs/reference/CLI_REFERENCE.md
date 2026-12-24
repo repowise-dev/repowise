@@ -236,8 +236,9 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 - With `--defer-docs`, `status` reports `stale_pages`. Run `update --index-only` to render the template pages, and `update --full` for the model-written ones.
 - A workspace repo without `.repowise/` gets first-time indexing (index-only, free).
 
-**Session decisions.** Docs-mode updates (and `init`) can mine local agent transcripts for decisions. This is local
-only and **off by default**: turn it on with `repowise decision source set session --on` ([CONFIG.md](CONFIG.md)).
+**Session decisions.** Docs-mode updates (and `init`) can mine local agent transcripts for decisions. This is
+**off by default**: turn it on with `repowise decision source set session --on` ([CONFIG.md](CONFIG.md)). The files are read
+on your machine, and the model you configured gets short quotes from them ([details](../layers/DECISIONS.md)).
 
 **`--full` on a full index.** Brings the new commits in with no cascade cap, has the model rewrite every stale page it
 wrote (one cost preview, skipped by `--yes`), renders any structural page still stale, then reports what is left.

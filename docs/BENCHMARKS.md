@@ -382,6 +382,10 @@ October 2026.
 | elastic/elasticsearch v8.19.22 | 34,315 | 4.0M | 52 min | 7.8 GiB | 4.2 GiB |
 | dotnet/runtime v8.0.31 | **58,924** | **15.0M** | **120 min** | **11.7 GiB** | 7.7 GiB |
 
+ClickHouse (93,604 tracked files, 4.29M lines) was indexed with PostgreSQL as the
+store and `--commit-limit 22000`: 62,167 files into a 756,434-edge graph, 10.6 GiB
+peak memory and 3.4 GiB on disk.
+
 The first index builds the call graph, git history, health, tests, dead code and
 docs together, once. After that, each update re-analyses only what changed: on
 aspnetcore, an update with no changes takes about 4 seconds.

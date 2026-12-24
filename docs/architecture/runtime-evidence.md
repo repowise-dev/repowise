@@ -972,6 +972,14 @@ reason) on that run only.
 
 #### Native and .NET frames in error stacks
 
+For C and C++ crashes from sentry-native, upload the build's debug files before
+it ships (`sentry-cli debug-files upload ./build`), set
+`SENTRY_RELEASE=$(git rev-parse HEAD)` (or
+`sentry_options_set_release(options, "<sha>")`), and pass the source root the
+build compiled from as `--runtime-root` (such as `/src/game`). For C#, ship the
+portable `.pdb` files with the app, pass the directory it was built in as
+`--runtime-root` and set `SENTRY_RELEASE` to the commit SHA.
+
 A sentry-native crash's signal (`SIGSEGV`, `SIGABRT`) is its type. Frames in
 the C and C++ runtimes and in system headers (libc, libstdc++, `ntdll.dll`,
 `/usr/include`) are passed over, so a crash inside `strlen` or
@@ -989,10 +997,16 @@ nothing. A handler written inline in top-level statements and a property
 getter place nothing.
 
 These rules were measured on real apps with planted faults, reported by the
-real SDKs (Sentry and OpenTelemetry for Python, Java, Kotlin and C#,
-OpenTelemetry traces for Go, sentry-native for C and C++): 0 wrong functions
-and 0 wrong frames, and no frame placed when the release was unset, another
-commit, or not a SHA.
+real SDKs: 0 wrong functions and 0 wrong frames, and no frame placed when the
+release was unset, another commit, or not a SHA.
+
+| Language | Sources measured |
+|---|---|
+| Python (Flask, FastAPI, Django) | Sentry, OpenTelemetry traces and logs |
+| Java (Spring MVC), Kotlin (Spring Boot) | Sentry, OpenTelemetry traces and logs |
+| C# (ASP.NET Core) | Sentry, OpenTelemetry traces and logs |
+| Go (gin) | OpenTelemetry traces |
+| C and C++ | sentry-native |
 
 #### New error groups
 
@@ -1023,6 +1037,13 @@ and CMake's `find_package(sentry)`. OpenTelemetry's API-only packages
 (`opentelemetry-api`, `@opentelemetry/api`, `go.opentelemetry.io/otel`) do not
 count, since a library declares them and they send nothing by themselves.
 
+Both list the steps from the first one left, and the offer goes once an error
+run is stored. An agent running this step from `evidence setup` asks you once
+for the organization and project slugs and to save the token yourself with
+`repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN` in your own
+terminal. It never asks for the token in the chat and never makes one up, and
+it checks that the SDK's release is set to the deployed commit.
+
 #### Error files as the tracker wrote them
 
 ```bash
@@ -1036,6 +1057,20 @@ repowise evidence add traces.jsonl --runtime-root /app                          
 | `sentry-issues` | What the `repowise-sentry` plugin writes: one project, environment and window, each issue with its window counts and one sample event; detected by its `"repowise_sentry_export": 1` marker | The issue as one group (`sentry:<host>/<org>/<project>:<id>`, the workload `sentry:<host>/<org>/<project>`), `count`, `users`, `first_seen`, `last_seen`, `status`, `level`, its `type` when the sample could not be fetched, and the sample event as above |
 | `errors-export` | A plugin for any other error tracker: one tracker scope, environment and window, each issue with its window counts and one sample; detected by its `"repowise_errors_export": 1` marker. Spec below | The issue as one group (`<provider>:<instance>/<scope>:<id>`, the workload `<provider>:<instance>/<scope>`), `count`, `users`, `first_seen`, `last_seen`, `status`, `level`, `type`, `handled`, and the sample's frames (structured, or a printed stack read as `otlp-json` reads one), release, commit, method and route |
 | `otlp-json` | OTLP/JSON traces (`resourceSpans`) or logs (`resourceLogs`), one request per line as the OpenTelemetry Collector's `file` exporter writes them, or one object; also Grafana Tempo's trace-by-id responses, one per line: `/api/traces/<id>` (`{"batches": [...]}`, base64 ids, enums by name) and `/api/v2/traces/<id>` (`{"trace": {"resourceSpans": [...]}, "status": ...}`; a body with no trace adds nothing, and a `PARTIAL` one is counted as `partial_trace`); ids read as hex whichever way they are written, so a span in both counts once | Each span event named `exception` and each log record with `exception.type` or `exception.stacktrace`, once even when the file holds it twice: the type and the frames of `exception.stacktrace`; the workload `otel:<service.name>`, `deployment.environment.name`, `service.version` and `vcs.ref.head.revision` |
+
+Traces already stored in Grafana Tempo read the same way. Find the failing
+traces with a TraceQL search, save each one's trace-by-id response on its own
+line, and add the file:
+
+```bash
+curl -sG "$TEMPO_URL/api/search" --data-urlencode 'q={ status = error }' --data-urlencode 'limit=50' \
+  | jq -r '.traces[].traceID' \
+  | while read -r id; do curl -sf "$TEMPO_URL/api/traces/$id" && echo; done > traces.json
+repowise evidence add traces.json --runtime-root /app
+```
+
+Both `/api/traces/<id>` and `/api/v2/traces/<id>` responses are read. A group's
+count is the sampled events in the file, not every request that failed.
 
 A reader only reads the file; the conversion (`evidence/error_convert.py`)
 joins it, the same way for every format:
@@ -2788,6 +2823,31 @@ hyphenated name (`faster-whisper`), the slow query log, and latency or
 throughput naming a metric, config or chart. On 914 agent questions with no speed intent, 3 were
 routed. Read per call, never cached.
 
+### Error groups
+
+Every surface reads each error workload's newest run. With no error run stored,
+all of them are unchanged.
+
+- `get_answer`: a question about production failures ("what fails in
+  production", "why does `GET /api/users/42` return 500") leads with up to 3
+  groups in `errors`, with the tests that cover the function each was raised
+  in.
+- `get_context`: an `errors` line on a function or file a group was raised
+  in, or whose route it handles. `include=["errors"]` lists the groups.
+- `get_health(include=["errors"])`: the groups, most users first.
+  `include=["errors", "suspects"]` adds the changes to read for each one.
+- `GET /api/repos/{id}/evidence/errors`: the same groups over REST, each
+  with the tests of the function it was raised in (`tests`, `tests_basis`, as
+  a measured row names them).
+- Dashboard: the Production errors list on the Production page, each group
+  with its events, users, route, release, the function it was raised in and
+  its tests, and a prompt that hands the group to an agent.
+- Agent files: one line pointing at `get_context(include=["errors"])`.
+- Events: a [new error group](#new-error-groups) is recorded once as a
+  `new_error_group` event for the `event-sink` plugins. It names the function,
+  the route, the counts and the workload, never the message or the request
+  ([`repowise events`](../reference/CLI_REFERENCE.md#repowise-events)).
+
 ### Agent files
 
 The generated `CLAUDE.md` / `AGENTS.md` block adds one
@@ -3101,6 +3161,14 @@ workload, and `basis: measured_in_tests` when only a unit-test run ranks it),
 ran and never reached it. A function a run sampled too rarely to rank reads as
 not exercised. The marks reflect the evidence stored when the causes were last
 built (an index, an update, or an `evidence add`).
+
+**Counting causes.** Every headline counts causes in the three scopes of the Production page: `now`
+(the default queue, worth fixing now), `production` (every open production
+cause) and `all`, plus `per_10k_loc`. The generated CLAUDE.md and AGENTS.md,
+`get_health` `kpis`, `repowise health`, `repowise status`, the Overview card and
+the Code Health page lead with `now`, and count `investigate` hotspots apart
+(`0 causes worth fixing now · 3 to investigate`). The map's performance lens
+colours a file by its causes in the default queue.
 
 **Counting an `investigate` hotspot.** A measured hotspot with no next step is
 not in `now`. `repowise health`, the Overview card and the Code Health page
