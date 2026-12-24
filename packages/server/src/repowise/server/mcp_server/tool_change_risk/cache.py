@@ -128,7 +128,7 @@ async def cache_key(
         str(baseline),
         await _index_inputs(ctx),
         # The in-repo contract block reads this store; a rewrite is a new answer.
-        _contracts_stamp(root),
+        await asyncio.to_thread(_contracts_stamp, root),
     )
     return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()
 

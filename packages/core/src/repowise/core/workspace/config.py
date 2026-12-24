@@ -12,6 +12,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field, fields
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -501,13 +502,24 @@ def find_workspace_root(start: Path | None = None, *, any_repo: bool = False) ->
         current = parent
 
 
-def in_repo_contracts_on(repo_path: Path | str) -> bool:
+def _member_paths(ws_root: Path) -> frozenset[Path]:
+    """Where the members of the workspace at *ws_root* are, resolved. Kept per state
+    of its file: tool calls ask each time, and a long list is slow to parse."""
+    stat = (ws_root / WORKSPACE_CONFIG_FILENAME).stat()
+    return _member_paths_at(ws_root, stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=16)
+def _member_paths_at(ws_root: Path, _mtime_ns: int, _size: int) -> frozenset[Path]:
+    return frozenset((ws_root / e.path).resolve() for e in WorkspaceConfig.load(ws_root).repos)
+
+
+def in_repo_contracts(repo_path: Path | str) -> bool | None:
     """Whether *repo_path* keeps contracts of its own: ``contracts.in_repo``, resolved.
 
-    The writer, the per-file stores and every reader ask here, so a repo that
-    turns it off stops showing the rows an earlier run left. Unset, a workspace
-    member has none: its workspace already links the calls inside it. False
-    when a config does not parse, which the commands that own it report.
+    Unset, a workspace member has none: its workspace already links the calls
+    inside it. None when a config does not parse, which the commands that own
+    it report: nothing is written then, and nothing stored is removed.
     """
     from repowise.core.settings.model import Source
     from repowise.core.settings.writers import current
@@ -517,11 +529,16 @@ def in_repo_contracts_on(repo_path: Path | str) -> bool:
         if setting.source is Source.DEFAULT:
             ws_root = find_workspace_root(Path(repo_path))
             # The repo a workspace file sits in need not be one of its members.
-            if ws_root and WorkspaceConfig.load(ws_root).alias_for_path(ws_root, repo_path):
+            if ws_root and Path(repo_path).resolve() in _member_paths(ws_root):
                 return False
     except Exception:
-        return False
+        return None
     return bool(setting.value)
+
+
+def in_repo_contracts_on(repo_path: Path | str) -> bool:
+    """:func:`in_repo_contracts` for a reader: rows an earlier run left are shown only on a yes."""
+    return in_repo_contracts(repo_path) is True
 
 
 def _owns_git_root(ws_root: Path, git_root: Path | None) -> bool:
@@ -529,13 +546,11 @@ def _owns_git_root(ws_root: Path, git_root: Path | None) -> bool:
     if git_root is None or git_root == ws_root:
         return True
     try:
-        config = WorkspaceConfig.load(ws_root)
+        members = _member_paths(ws_root)
     except Exception:  # any broken config: callers report it as before
         return True
     # The git root is a member, or a monorepo whose subfolders are members.
-    return any(
-        (ws_root / e.path).resolve().is_relative_to(git_root) for e in config.repos
-    )
+    return any(member.is_relative_to(git_root) for member in members)
 
 
 def ensure_workspace_data_dir(workspace_root: Path) -> Path:

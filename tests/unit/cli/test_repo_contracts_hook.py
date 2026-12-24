@@ -64,7 +64,11 @@ def test_turning_it_off_removes_what_was_stored(repo: Path) -> None:
     assert _snapshot(repo) == before
 
 
-def test_a_broken_config_reads_as_off(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_broken_config_writes_and_removes_nothing(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _index_outcome.refresh_repo_contracts(repo)
+    capsys.readouterr()
     (repo / ".repowise" / "config.yaml").write_text("contracts: [unclosed\n")
     before = _snapshot(repo)
 

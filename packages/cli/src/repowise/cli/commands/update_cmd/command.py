@@ -884,6 +884,7 @@ def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             concurrency=opts.concurrency,
             yes=opts.yes,
         )
+        refresh_repo_contracts(run.repo_path)
     return _emit_done(run, UpdateOutcome.REGENERATED)
 
 

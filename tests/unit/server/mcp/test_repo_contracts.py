@@ -427,5 +427,14 @@ def test_a_repo_that_joined_a_workspace_stops_reading_its_old_store(repo: Path) 
         "version: 1\nrepos:\n  - {path: shop, alias: shop}\n",
     )
     assert rc.load_repo_contracts(repo) is None
+    # Leaving it shows them again, with no restart.
+    _write(repo.parent, ".repowise-workspace.yaml", "version: 1\nrepos: []\n")
+    assert rc.load_repo_contracts(repo) is not None
+    _write(
+        repo.parent,
+        ".repowise-workspace.yaml",
+        "version: 1\nrepos:\n  - {path: shop, alias: shop}\n",
+    )
+    assert rc.load_repo_contracts(repo) is None
     _write(repo, ".repowise/config.yaml", "contracts:\n  in_repo: true\n")
     assert rc.load_repo_contracts(repo) is not None

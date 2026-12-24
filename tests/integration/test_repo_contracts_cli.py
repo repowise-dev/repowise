@@ -47,13 +47,16 @@ def _index(repo) -> None:
 
 
 def test_off_init_and_update_never_extract(git_repo, monkeypatch) -> None:
-    async def _never(*_a, **_k):
-        raise AssertionError("extraction ran with contracts.in_repo off")
+    ran = []
+
+    async def _record(*_a, **_k):
+        ran.append(1)
 
     (git_repo / ".repowise" / "config.yaml").write_text("contracts:\n  in_repo: false\n")
-    monkeypatch.setattr(repo_contracts, "run_repo_contract_extraction", _never)
+    monkeypatch.setattr(repo_contracts, "run_repo_contract_extraction", _record)
     _index(git_repo)
 
+    assert not ran
     assert not repo_contracts.repo_contracts_path(git_repo).exists()
 
 

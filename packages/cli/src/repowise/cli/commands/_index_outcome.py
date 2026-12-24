@@ -136,23 +136,25 @@ def refresh_stale_routes(repo_path: Any) -> None:
 def refresh_repo_contracts(repo_path: Any) -> None:
     """Re-read the repo's own contracts into ``.repowise/contracts.json``.
 
-    Where :func:`in_repo_contracts_on` says no it is silent and removes what an
+    Where :func:`in_repo_contracts` says no it is silent and removes what an
     earlier run stored. A repo without a route, call or topic prints nothing
     either. Best-effort: a failure is named and the previous file is left as it
     was; it never fails the index.
     """
     import time
 
-    from repowise.core.workspace.config import in_repo_contracts_on
+    from repowise.core.workspace.config import in_repo_contracts
     from repowise.core.workspace.repo_contracts import (
         drop_repo_contracts,
         run_repo_contract_extraction,
     )
 
     root = Path(repo_path)
-    if not in_repo_contracts_on(root):
+    keeps = in_repo_contracts(root)
+    if not keeps:
         try:
-            drop_repo_contracts(root)
+            if keeps is False:
+                drop_repo_contracts(root)
         except OSError as exc:  # readers ask the setting, so a file left behind is not shown
             log.warning("repo_contracts_not_removed", error=repr(exc))
         return

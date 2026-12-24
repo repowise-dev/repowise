@@ -955,16 +955,17 @@ async def _write_index_state(
 
 async def _refresh_repo_contracts(repo_path: Path, job_id: str) -> None:
     """Re-read the repo's own contracts, as the CLI's update does. Best-effort."""
-    from repowise.core.workspace.config import in_repo_contracts_on
+    from repowise.core.workspace.config import in_repo_contracts
     from repowise.core.workspace.repo_contracts import (
         drop_repo_contracts,
         run_repo_contract_extraction,
     )
 
     try:
-        if in_repo_contracts_on(repo_path):
+        keeps = await asyncio.to_thread(in_repo_contracts, repo_path)
+        if keeps:
             await run_repo_contract_extraction(repo_path)
-        else:
+        elif keeps is False:
             await asyncio.to_thread(drop_repo_contracts, repo_path)
     except Exception:
         logger.warning("repo_contracts_failed", job_id=job_id, exc_info=True)

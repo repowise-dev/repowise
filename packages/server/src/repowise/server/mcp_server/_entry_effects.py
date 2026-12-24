@@ -60,7 +60,7 @@ async def _stored_contracts(ctx: Any) -> tuple[ContractsFor, str | None]:
                 return [row for row in rows if row.get("repo") == ctx.alias]
 
             return in_workspace, None
-    if ctx.path is None or not in_repo_contracts_on(ctx.path):
+    if ctx.path is None or not await asyncio.to_thread(in_repo_contracts_on, ctx.path):
         return (
             _nothing,
             "no contracts stored: contracts.in_repo is off here and no workspace has any for this repo",
