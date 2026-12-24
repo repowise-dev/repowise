@@ -447,6 +447,10 @@ class TestOrmProviders:
             'm.Entity<B>().HasKey(b => new { b.X, b.Y }).ToTable("tbl_b"); ',
             "m.Entity<A>().OwnsOne(a => a.Part, p => { " + "p.Ignore(x => x.Y); " * 3000 + "});\n"
             'm.Entity<B>().ToTable("tbl_b"); ',
+            'm.Entity<B>().OwnsOne(b => b.P, p => p.OwnsOne(x => x.Q)).ToTable("tbl_b"); ',
+            "m.Entity<B>(b => { b.OwnsOne(x => x.Part, p => { "
+            + "p.Ignore(x => x.Y); " * 3000
+            + '}); b.ToTable("tbl_b"); }); ',
         ],
         ids=[
             "one name for two builders",
@@ -457,6 +461,8 @@ class TestOrmProviders:
             "another builder",
             "after a brace in the chain",
             "after a long part",
+            "after a part in a part",
+            "after its own long part",
         ],
     )
     def test_efcore_table_counts_for_the_entity_its_statement_names(

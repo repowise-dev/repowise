@@ -106,7 +106,7 @@ def _part_end(ctx: ScanContext, other: re.Match[str]) -> int:
     """
     content = ctx.uncommented
     opened = content.find("(", other.end())
-    closed = match_paren(content, opened) if opened >= 0 else -1
+    closed = match_paren(content, opened, len(content)) if opened >= 0 else -1
     if closed < 0:
         return len(content)
     if other["other"] != "UsingEntity" and content.count("=>", opened, closed) > 1:
@@ -163,7 +163,9 @@ def _read_fluent(ctx: ScanContext, out: _File) -> None:
     entity_at = part_end = 0
     for m in code_matches(ctx, _FLUENT_RE):
         if m["other"]:
-            part_end = max(part_end, _part_end(ctx, m))
+            # A part inside another ends with it.
+            if m.start() >= part_end:
+                part_end = _part_end(ctx, m)
         elif m["table"]:
             found = _named(ctx, m)
             out.named.append(found)
