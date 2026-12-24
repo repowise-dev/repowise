@@ -74,7 +74,15 @@ _KNOWN_ALONE = _WRITES | _FINDS
 _OPTION_READS = {"find", "findAndCount", "findOne", "findOneOrFail", "count", "exist", "exists"}
 _METHODS = {*_VERBS, "createQueryBuilder", "query"}
 _GET_REPOSITORY = {"getRepository", "getTreeRepository"}
-_CASCADES = {"save", "remove", "softRemove", "recover"}
+#: Methods that take rows, and write what the mapping cascades to.
+_ROW_WRITES = {"save", "remove", "softRemove", "recover"}
+#: Expressions around a value that do not change it.
+_TRANSPARENT = {
+    "await_expression",
+    "parenthesized_expression",
+    "as_expression",
+    "non_null_expression",
+}
 #: What a builder's link says its statement does, and the links that send it.
 _BUILDER_VERBS = {
     "insert": "insert",
@@ -311,12 +319,43 @@ def _target(args: list[Any] | None) -> str:
     return args[0].text.decode() if args and args[0].type == "identifier" else "?"
 
 
+def _held(value: Any) -> tuple[str, str] | None:
+    """What *value* is: ``repo`` of an entity, ``manager``, or ``row`` of an entity."""
+    while value.type in _TRANSPARENT and value.named_children:
+        value = value.named_children[0]
+    if (entity := _repository(value)) is not None:
+        return "repo", entity
+    if value.type == "member_expression" and value.text.endswith(b".manager"):
+        return "manager", ""
+    if value.type in {"binary_expression", "ternary_expression"}:
+        # ``given ?? this.manager``: the branch that is read says what the other is.
+        sides = [
+            _held(side)
+            for name in ("left", "right", "consequence", "alternative")
+            if (side := value.child_by_field_name(name)) is not None
+        ]
+        known = {side for side in sides if side is not None}
+        return known.pop() if len(known) == 1 else None
+    entity = _made(value)
+    return ("row", entity) if entity else None
+
+
+def _made(value: Any) -> str | None:
+    """The entity of ``new X()``, or of what a manager makes or finds for ``X``."""
+    if value.type == "new_expression":
+        cls = value.child_by_field_name("constructor")
+        return cls.text.decode() if cls.type == "identifier" else None
+    op = _method(value)[1]
+    if op != "create" and not op.startswith("find"):
+        return None
+    entity = _target(_arg_values(value))
+    return None if entity == "?" else entity
+
+
 def _binding(node: Any, types: Mapping[str, str]) -> tuple[str, str] | None:
     value = node.child_by_field_name("value")
-    if value is not None and (entity := _repository(value)) is not None:
-        return "repo", entity
-    if value is not None and value.type == "member_expression" and value.text.endswith(b".manager"):
-        return "manager", ""
+    if value is not None and (held := _held(value)) is not None:
+        return held
     for kind, args in _decorators(node):
         if kind == "InjectRepository":
             return "repo", _target(args)
@@ -329,6 +368,8 @@ def _binding(node: Any, types: Mapping[str, str]) -> tuple[str, str] | None:
         entity = match[1] if match else types.get(text.strip(": "))
         if entity:
             return "repo", entity
+    elif node.type == "required_parameter" and node.text.lower().endswith(b"manager"):
+        return "manager", ""  # ``transaction(async (manager) => ...)``
     return None
 
 
@@ -387,8 +428,8 @@ def _invalidate_reassignments(file: _File, bindings: dict) -> None:
         for scope in _scopes(node):
             binding = (scope, key)
             if binding in bindings:
-                if bindings[binding] is not None:
-                    bindings[binding] = ("repo", "?")
+                if (was := bindings[binding]) is not None:
+                    bindings[binding] = ("repo", "?") if was[0] != "row" else None
                 break
 
 
@@ -398,12 +439,23 @@ def _receiver(call: Any, receiver: Any, bindings: dict) -> tuple[str, str] | Non
     name = receiver.text.decode()
     for scope in _scopes(call):
         if (scope, name) in bindings:
-            return bindings[scope, name]
+            bound = bindings[scope, name]
+            return bound if bound is None or bound[0] != "row" else None
     if name == "manager" or name.endswith(".manager"):
         return "manager", ""
     if name.endswith("Repository"):
         return "repo", "?"
     return None
+
+
+def _row(call: Any, arg: Any, bindings: dict) -> str | None:
+    """The entity *arg* is a row or a list of rows of, None when that is not read."""
+    if arg.type == "identifier":
+        for scope in _scopes(call):
+            if (bound := bindings.get((scope, arg.text.decode()), "")) != "":
+                return bound[1] if bound and bound[0] == "row" else None
+        return None
+    return _made(arg)
 
 
 def _builder(call: Any, args: list[Any]) -> tuple[str, dict[str, Any]] | None:
@@ -548,7 +600,7 @@ def _builder_links(call: Any) -> list[tuple[str, list[Any] | None]]:
     """Every method the builder made at *call* gets, also through the variable holding it."""
     links, outermost = _links(call)
     holder = outermost.parent
-    while holder.type in {"await_expression", "parenthesized_expression", "as_expression"}:
+    while holder.type in _TRANSPARENT:
         holder = holder.parent
     name = _child(holder, "name") if holder.type == "variable_declarator" else None
     if name is None or name.type != "identifier":
@@ -619,7 +671,7 @@ def _related(entity: _Entity, op: str, args: list[Any] | None) -> list[str] | No
     """The other entities a repository call reads, None when it does not say which."""
     if args is None:
         return None
-    if op in _CASCADES:
+    if op in _ROW_WRITES:
         return None if any(r.cascade for r in entity.relations.values()) else []
     if _VERBS[op] != ("select",):
         return []
@@ -666,7 +718,10 @@ def _sites(
         kind, name = bound
         if kind == "manager":
             name = _target(args)
-            args = args[1:] if args else None
+            if op in _ROW_WRITES and args and (entity := _row(call, args[0], bindings)):
+                name = entity  # ``manager.save(user)`` names no entity itself
+            else:
+                args = args[1:] if args else None
         if models.get(name) is not None:
             yield from _entity_sites(file.path, call, op, args, name, models)
         elif op in _KNOWN_ALONE or op == "createQueryBuilder" or kind == "repo":

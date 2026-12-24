@@ -337,3 +337,32 @@ class Service {
 
 def test_new_methods_are_not_read_on_a_receiver_nothing_settles() -> None:
     assert _named("cache.manager.clear(); list.remove(x); manager.remove(key);") == (set(), False)
+
+
+@pytest.mark.parametrize(
+    ("body", "tables"),
+    [
+        ("const m = given ?? this.manager; m.clear(User);", {("users", "delete")}),
+        (
+            "const r = given ? given.getRepository(User) : this; r.delete(id);",
+            {("users", "delete")},
+        ),
+        ("tx(async (manager) => { await manager.update(User, id, row); });", {("users", "update")}),
+        (
+            "const u = await this.manager.findOneBy(User, {id: 1}); await this.manager.remove(u);",
+            {("users", "select"), ("users", "delete")},
+        ),
+        (
+            "const u = new User(); if (u) { this.manager.save(u); }",
+            {("users", "select"), ("users", "insert"), ("users", "update")},
+        ),
+        (
+            "this.manager.save(this.manager.create(User, row));",
+            {("users", "select"), ("users", "insert"), ("users", "update")},
+        ),
+        ("let u = new User(); u = other(); this.manager.remove(u);", set()),
+        ("const users = await this.manager.find(User); users.find(isOpen);", {("users", "select")}),
+    ],
+)
+def test_a_manager_is_followed_to_the_entity(body: str, tables: set[tuple[str, str]]) -> None:
+    assert _named(f"class S {{ run(given?: EntityManager) {{ {body} }} }}")[0] == tables
