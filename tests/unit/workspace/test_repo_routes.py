@@ -23,6 +23,7 @@ from repowise.core.workspace.repo_routes import (
     refresh_route_table,
     routes_fingerprint,
     routes_from_contracts,
+    routes_relevant,
 )
 
 from ._repo_index import make_repo_index, store_units
@@ -746,3 +747,8 @@ def _method(path: str, owner: str, name: str, line: int) -> IndexedSymbol:
         end_line=line,
         visibility="public",
     )
+
+
+def test_a_go_module_path_can_move_a_route() -> None:
+    assert routes_relevant(["api/go.mod"])
+    assert not routes_relevant(["README.md"])

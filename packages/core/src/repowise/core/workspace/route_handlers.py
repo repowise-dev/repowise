@@ -94,17 +94,22 @@ class RouteHandlers:
         if expr:
             # Several controllers have a ``findAll``; the one the route sits on is it.
             return at_line if framework in _DECLARATIVE and names(at_line, expr) else None
+        return at_line if self._sits_on(route, framework, at_line) else None
+
+    def _sits_on(self, route: Contract, framework: str | None, symbol: IndexedSymbol) -> bool:
+        """Whether *symbol*, the one at *route*'s line, is what the registration is written on."""
+        line = route.line or 0
         if framework in _PYTHON_DECORATORS or (
-            framework == "aiohttp" and self._is_decorator(route.file_path, route.line)
+            framework == "aiohttp" and self._is_decorator(route.file_path, line)
         ):
-            return at_line if at_line.start_line >= route.line else None
+            return symbol.start_line >= line
         if framework == "next-app":
             # The route line is the handler's own `export`; a function below an
             # export list (`export { GET } from "./x"`) is not the one it exports.
-            return at_line if at_line.start_line == route.line else None
+            return symbol.start_line == line
         # An annotation stack is inside the span on the JVM and .NET, so the
         # symbol holding the line is the annotated one.
-        return at_line if framework in _DECLARATIVE else None
+        return framework in _DECLARATIVE
 
     @staticmethod
     def shared(bound: Iterable[tuple[Contract, IndexedSymbol]]) -> list[Contract]:

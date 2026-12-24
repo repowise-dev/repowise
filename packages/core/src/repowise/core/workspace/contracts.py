@@ -446,6 +446,19 @@ def _bind_routes(routes: list[Contract], index: RepoIndex, handlers: RouteHandle
                 route.meta["registered_in"] = registrar.symbol_id
 
 
+def _bind_by_line(contracts: list[Contract], index: RepoIndex) -> None:
+    """Bind every contract but an HTTP route to the symbol at its line."""
+    for contract in contracts:
+        provider = contract.role == "provider"
+        if contract.line is None or (provider and contract.contract_type == "http"):
+            continue
+        declares = provider and contract.contract_type in _DECLARED_ABOVE
+        lookup = index.declared_symbol_at if declares else index.symbol_at
+        symbol = lookup(contract.file_path, contract.line)
+        if symbol is not None:
+            contract.symbol_id = symbol.symbol_id
+
+
 def bind_symbol_ids(
     contracts: list[Contract],
     index: RepoIndex | None,
@@ -476,25 +489,11 @@ def bind_symbol_ids(
     """
     counts: dict[str, int] = {}
     if index is not None:
-        routes = [
-            c
-            for c in contracts
-            if c.symbol_id is None and c.role == "provider" and c.contract_type == "http"
-        ]
+        unbound = [c for c in contracts if c.symbol_id is None]
+        routes = [c for c in unbound if c.role == "provider" and c.contract_type == "http"]
         _bind_routes(routes, index, RouteHandlers(index, root, texts))
+        _bind_by_line(unbound, index)
     for contract in contracts:
-        provider = contract.role == "provider"
-        if (
-            contract.symbol_id is None
-            and index is not None
-            and contract.line is not None
-            and not (provider and contract.contract_type == "http")
-        ):
-            declares = provider and contract.contract_type in _DECLARED_ABOVE
-            lookup = index.declared_symbol_at if declares else index.symbol_at
-            symbol = lookup(contract.file_path, contract.line)
-            if symbol is not None:
-                contract.symbol_id = symbol.symbol_id
         if contract.symbol_id is None and (
             index is None or not index.symbols_for_file(contract.file_path)
         ):

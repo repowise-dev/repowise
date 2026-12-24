@@ -56,6 +56,10 @@ _ALIAS_RE = re.compile(rf"\b({_IDENT})\s*=\s*(?:module\s*\.\s*exports|exports)\b
 _KEY_RE = re.compile(rf"(?:async\s+)?(?:\*\s*)?['\"]?({_IDENT})['\"]?\s*(?P<after>[:(]|$)")
 _NAME_RE = re.compile(rf"{_IDENT}(?:\s*\.\s*{_IDENT})*")
 _NEW_RE = re.compile(rf"new\s+({_IDENT})\s*(?:\(|$)")
+#: ``function list(``, ``class Users``, or either with no name.
+_DECLARATION_RE = re.compile(
+    rf"(?:abstract\s+)?(?:async\s+)?(?:function|class)\b\s*\*?\s*(?!extends\b)({_IDENT})?"
+)
 _REQUIRE_RE = re.compile(rf"require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)(?:\s*\.\s*({_IDENT}))?")
 #: ``wrap(list)``, ``wrap(auth(list))``: a function of the module passed through another.
 _WRAPPED_RE = re.compile(rf"(?:{_IDENT}(?:\.{_IDENT})*\s*\(\s*)+({_IDENT}(?:\.{_IDENT})*)[\s,)]*\)")
@@ -70,6 +74,25 @@ def js_exports(source: str) -> JsExports:
     if "export" not in source:
         return out
     lines = _Lines(source)
+    _read_es_exports(source, out)
+    # The names the exported object goes by: `module.exports`, and each variable holding it.
+    objects = {m[1] for m in _ALIAS_RE.finditer(source)} - {"exports"}
+    for m in _WHOLE_RE.finditer(source):
+        objects |= _read_whole(source, m, lines, out)
+    for name in objects:
+        found = re.search(
+            rf"\b(?:const|let|var)\s+{re.escape(name)}\s*(?::[^=;\n]{{1,200}})?=\s*(?=\{{)", source
+        )
+        if found:
+            _read_object(source, found.end(), lines, out)
+    holders = "|".join([r"module\s*\.\s*exports", "exports", *map(re.escape, sorted(objects))])
+    for m in re.finditer(rf"(?<![\w$.])(?:{holders})\s*\.\s*({_IDENT})\s*=(?![=>])\s*", source):
+        out.add(m[1], _ref(_value_at(source, m.end()), lines.at(m.start())))
+    return out
+
+
+def _read_es_exports(source: str, out: JsExports) -> None:
+    """Add ``export const a``, ``export { a as b }`` and ``export * from``."""
     for m in _DECLARED_RE.finditer(source):
         out.add(DEFAULT if m["default"] else m["name"], Ref((m["name"],)))
     for m in _LIST_RE.finditer(source):
@@ -82,31 +105,20 @@ def js_exports(source: str) -> JsExports:
             out.add(m[1], Ref(spec=m[2]))
         else:
             out.stars.append(m[2])
-    # The names the exported object goes by: `module.exports`, and each variable holding it.
-    objects = {m[1] for m in _ALIAS_RE.finditer(source)} - {"exports"}
-    for m in _WHOLE_RE.finditer(source):
-        value = _value_at(source, m.end())
-        if value.startswith("{"):
-            _read_object(source, m.end(), lines, out)
-        elif not re.match(r"(?:async\s+)?(?:function|class)\b|(?:abstract|exports)\b", value):
-            ref = _ref(value, lines.at(m.start()), wrapped=False)
-            out.add(DEFAULT, ref)
-            if len(ref.name) == 1 and ref.spec is None:
-                objects.add(ref.name[0])
-        elif named := re.match(rf"(?:async\s+)?(?:function\s*\*?|class)\s*({_IDENT})", value):
-            out.add(DEFAULT, Ref((named[1],)))
-        else:
-            out.add(DEFAULT, Ref(line=lines.at(m.start())))
-    for name in objects:
-        found = re.search(
-            rf"\b(?:const|let|var)\s+{re.escape(name)}\s*(?::[^=;\n]{{1,200}})?=\s*(?=\{{)", source
-        )
-        if found:
-            _read_object(source, found.end(), lines, out)
-    holders = "|".join([r"module\s*\.\s*exports", "exports", *map(re.escape, sorted(objects))])
-    for m in re.finditer(rf"(?<![\w$.])(?:{holders})\s*\.\s*({_IDENT})\s*=(?![=>])\s*", source):
-        out.add(m[1], _ref(_value_at(source, m.end()), lines.at(m.start())))
-    return out
+
+
+def _read_whole(source: str, m: re.Match[str], lines: _Lines, out: JsExports) -> set[str]:
+    """Add the default export (or ``module.exports``) *m* opens; the variable it names, if any."""
+    value = _value_at(source, m.end())
+    if value.startswith("{"):
+        _read_object(source, m.end(), lines, out)
+        return set()
+    if named := _DECLARATION_RE.match(value):
+        out.add(DEFAULT, Ref((named[1],)) if named[1] else Ref(line=lines.at(m.start())))
+        return set()
+    ref = _ref(value, lines.at(m.start()), wrapped=False)
+    out.add(DEFAULT, ref)
+    return {ref.name[0]} if len(ref.name) == 1 and ref.spec is None else set()
 
 
 def _read_object(source: str, brace: int, lines: _Lines, out: JsExports) -> None:
