@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Mapping
-from dataclasses import replace
 from functools import lru_cache, partial
 from typing import TYPE_CHECKING
 
@@ -36,10 +35,10 @@ from ..strings import (
     LOCAL_WINDOW,
     NAME_RE,
     call_arguments,
+    csharp_string_fields,
     enclosing_local,
     match_paren,
     resolve_string,
-    string_constants,
 )
 from .client_calls import ClientCallMatch, consumer_contracts, matches_in, method_from_argument
 from .csharp_clients import (
@@ -88,20 +87,6 @@ _BESTHTTP_GATE_RE = re.compile("httpmethods", re.IGNORECASE)
 
 # HttpClient calls are read off any receiver; its type is not confirmed.
 _ORIGIN = ContractOrigin.NAME_HEURISTIC
-
-# Every `name = rhs;` (`this.name` too) is read, so a readonly field its
-# constructor reassigns is retired; `=>` is a lambda or an expression body.
-_FIELD_SYNTAX = replace(
-    CSHARP_SYNTAX,
-    assignment=re.compile(
-        r"(?<![=!<>.\w])(?:this\.)?(?P<name>[A-Za-z_]\w*)[ \t]*=(?![=>])[ \t]*(?P<rhs>[^;\n]+);"
-    ),
-)
-
-# A `const` / `readonly` declaration's name, read off the raw text as a cheap
-# gate before the file's fields are folded.
-_FIELD_DECL_RE = re.compile(r"\b(?:const|readonly)\b[^;=(){}\n]*?\b(\w+)[ \t]*=")
-_WORD_RE = re.compile(r"\w+")
 
 # What may follow a literal whose query was cut: nothing, or a trim of the
 # query's own separators (`$"...?{qs}".TrimEnd('&', '?')`).
@@ -183,25 +168,16 @@ class _FileNames:
         return self._code
 
     def fields(self, urls: list[str]) -> dict[str, str]:
-        """``const`` and ``readonly`` string fields the file assigns once.
+        """The file's foldable ``const`` / ``readonly`` fields, read once.
 
-        A name the file declares a second time (a parameter or a local, in any
-        method or class) is left out, since a use might read that one instead;
-        so is a plain field or a local assigned once. Read only when one of
-        *urls* names such a field.
+        The rule is :func:`..strings.csharp_string_fields`, shared with the
+        topic rows; *urls* no longer gates the read, which the helper
+        itself skips when the file declares no such field.
         """
-        declared = {m.group(1) for m in _FIELD_DECL_RE.finditer(self.content)}
-        if not any(w in declared for u in urls for w in _WORD_RE.findall(u)):
-            return {}
         if self._fields is None:
-            code = self.code
-            self._fields = {
-                name: rhs
-                # Read off the source: the mask blanks a literal's quotes too.
-                for name, rhs in string_constants(self.content, _FIELD_SYNTAX).items()
-                if re.search(rf"\b(?:const|readonly)\b[^;=(){{}}]*\b{re.escape(name)}\s*=", code)
-                and len(re.findall(rf"[\w>\]?][ \t]+{re.escape(name)}\s*[,)=;]", code)) == 1
-            }
+            # `self._code`, not `self.code`: the helper masks only
+            # after its declaration gate passes.
+            self._fields = csharp_string_fields(self.content, self._code)
         return self._fields
 
     def url(self, expr: str, offset: int) -> str:

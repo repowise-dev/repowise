@@ -17,7 +17,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from .strings import (
+    CSHARP_SYNTAX,
     call_arguments,
+    csharp_string_fields,
     inline_names,
     match_paren,
     resolve_argument,
@@ -85,7 +87,13 @@ class FileStrings:
     @property
     def constants(self) -> dict[str, str]:
         if self._constants is None:
-            self._constants = string_constants(self.content, self.syntax, self._code)
+            # C# folds only a `const` / `readonly` field declared once, the
+            # HTTP reader's rule, never a name assigned once anywhere.
+            self._constants = (
+                csharp_string_fields(self.content, self._code)
+                if self.syntax is CSHARP_SYNTAX
+                else string_constants(self.content, self.syntax, self._code)
+            )
         return self._constants
 
     def resolve(

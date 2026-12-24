@@ -36,7 +36,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache, lru_cache
 from itertools import pairwise
 
@@ -1640,8 +1640,9 @@ RUST_SYNTAX = StringSyntax(
     placeholder=_BRACE_PLACEHOLDER_RE,
 )
 
-# No `assignment`: a C# name is folded only where a dialect checks it is a
-# field (see `http/csharp_http.py`), never by file-wide single assignment.
+# No `assignment`: a C# name is folded only through `csharp_string_fields`,
+# which checks it is a `const` / `readonly` field, never by file-wide single
+# assignment.
 CSHARP_SYNTAX = StringSyntax(
     quotes='"',
     prefixes="$@",
@@ -1656,6 +1657,52 @@ CSHARP_SYNTAX = StringSyntax(
     join_heads=("new Uri", "Url.Combine", "UriHelper.CombineUri", "CombineUri"),
     concat="+",
 )
+
+# Every `name = rhs;` (`this.name` too) is read, so a readonly field its
+# constructor reassigns is retired; `=>` is a lambda or an expression body.
+_CSHARP_FIELD_SYNTAX = replace(
+    CSHARP_SYNTAX,
+    assignment=re.compile(
+        r"(?<![=!<>.\w])(?:this\.)?(?P<name>[A-Za-z_]\w*)[ \t]*=(?![=>])[ \t]*(?P<rhs>[^;\n]+);"
+    ),
+)
+
+# A `const` / `readonly` declaration's name, read off the raw text as a cheap
+# gate before the file is masked and its fields folded.
+_CSHARP_FIELD_DECL_RE = re.compile(r"\b(?:const|readonly)\b[^;=(){}\n]*?\b(\w+)[ \t]*=")
+
+
+def csharp_string_fields(content: str, code: str | None = None) -> dict[str, str]:
+    """``const`` and ``readonly`` string fields *content* assigns once.
+
+    A name the file declares a second time (a parameter or a local, in any
+    method or class) is left out, since a use might read that one instead;
+    so is a plain field or a local assigned once. *code* is *content* with
+    comments and string bodies blanked at the same offsets, read here when
+    the caller does not already hold it. The one rule every C# reader
+    shares: a queue URL or a base address named by a field folds, and
+    nothing else in the file does.
+    """
+    if _CSHARP_FIELD_DECL_RE.search(content) is None:
+        return {}
+    if code is None:
+        from repowise.core.analysis.security.masking import (
+            mask_comments_and_strings,
+            mask_dialect,
+        )
+
+        code = mask_comments_and_strings(
+            content, strings=True, hash_comments=False, **mask_dialect(".cs")
+        )
+    return {
+        name: rhs
+        # Read off the source: the mask blanks a literal's quotes too.
+        for name, rhs in string_constants(content, _CSHARP_FIELD_SYNTAX).items()
+        if re.search(rf"\b(?:const|readonly)\b[^;=(){{}}]*\b{re.escape(name)}\s*=", code)
+        and len(re.findall(rf"[\w>\]?][ \t]+{re.escape(name)}\s*[,)=;]", code)) == 1
+    }
+
+
 
 GO_SYNTAX = StringSyntax(
     quotes='"`',
@@ -1763,6 +1810,7 @@ __all__ = [
     "Fallback",
     "StringSyntax",
     "call_arguments",
+    "csharp_string_fields",
     "enclosing_local",
     "fallback",
     "fallback_operands",
