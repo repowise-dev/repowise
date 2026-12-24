@@ -808,6 +808,7 @@ class _GenerationRun:
                                     embed_items.append(item)
                         return result
                     except Exception as exc:
+                        self.gen.failed_page_ids.append(page_id)
                         if self.job_system is not None and self.job_id is not None:
                             with timed(self.timings, "generation.checkpoint"):
                                 self.job_system.fail_page(self.job_id, page_id, str(exc))

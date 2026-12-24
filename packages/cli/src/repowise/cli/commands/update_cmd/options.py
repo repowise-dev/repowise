@@ -56,6 +56,8 @@ class UpdateRun:
     index_only: bool = False
     # None when the index has no commit to diff from and diffs content instead.
     base_ref: str | None = field(init=False, repr=False)
+    # The commit the index holds, when that is not ``base_ref`` (docs mode only).
+    indexed_ref: str | None = None
     defer_docs: bool = False
     dry_run: bool = False
     head: str | None = None
@@ -172,6 +174,8 @@ class DocsPass:
     decision_vector_store: Any = None
     prior_pages: dict = field(default_factory=dict)
     generated_pages: list = field(default_factory=list)
+    # Planned pages whose generation raised: their stored version stays stale.
+    failed_page_ids: list[str] = field(default_factory=list)
     full_stats: dict = field(default_factory=dict)
     db_total_pages: int = 0
     # Range-scoped persist steps that failed, the index write's included; they

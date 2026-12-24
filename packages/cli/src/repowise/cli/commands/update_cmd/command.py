@@ -1012,6 +1012,8 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
     if base_ref is None:
         _raise_no_sync_base(run)
     run.base_ref = base_ref
+    if opts.since is None:
+        run.indexed_ref = _indexed_elsewhere(run)
 
     # Re-cover a range an earlier update failed to persist. Index-only only: the
     # repair marker is written against ``last_sync_commit``, and --since wins.
@@ -1024,6 +1026,20 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
         run.unchecked_repair = unchecked_repair_marker(run.state, run.base_ref, None)
 
     _verify_sync_base(run)
+
+
+def _indexed_elsewhere(run: UpdateRun) -> str | None:
+    """The commit the index holds, when a stopped docs run or index-only updates took it past the base.
+
+    HEAD can go back from there (a reset, a revert, another branch), and then the
+    range from the base names none of the files whose rows must follow.
+    """
+    from repowise.core.workspace.update import commit_exists
+
+    indexed = run.state.get("last_sync_commit")
+    if not indexed or indexed == run.base_ref or not commit_exists(run.repo_path, indexed):
+        return None
+    return indexed
 
 
 def _defer_docs_while_prune_held(run: UpdateRun) -> None:
@@ -1274,7 +1290,7 @@ def _at_sync_base(run: UpdateRun) -> bool:
     """
     if run.content_baseline is not None:
         return run.head is None and not run.content_diffs
-    return bool(run.head and run.head == run.base_ref)
+    return bool(run.head and run.head == run.base_ref and run.indexed_ref is None)
 
 
 def _keep_planned_pages_stale(opts: UpdateOptions, run: UpdateRun) -> None:
@@ -1479,6 +1495,11 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
         try:
             with timed(run.timings, "detect_changes"):
                 changed = run.detector.get_changed_files(run.base_ref, run.head or "HEAD")
+                if run.indexed_ref is not None:
+                    since_index = run.detector.get_changed_files(
+                        run.indexed_ref, run.head or "HEAD"
+                    )
+                    changed = merge_file_diffs(changed, since_index)
         except Exception as exc:
             release_update_lock(run.repo_path)
             _raise_git_diff_failed(run, exc)
@@ -1932,6 +1953,7 @@ def _working_tree_only(run: UpdateRun) -> bool:
         run.working_tree_diffs
         and run.head
         and run.head == run.base_ref
+        and run.indexed_ref is None
         and not (
             run.config.health_changed
             or run.full_generation
@@ -2576,6 +2598,7 @@ def _embed_config_pages(vector_store, pages: list) -> tuple[int, str | None]:
 def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """Model-backed update: save the index, then decisions, pages, and save those."""
     repo_path = run.repo_path
+    prior = dict(run.state)
     # Before the provider, so a missing key or a stopped model run costs no index.
     index = _save_index(run)
     docs = _start_docs_pass(opts, run)
@@ -2599,7 +2622,7 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
 
         # With the first save below, whose ``graph_update`` record says the graph was
         # built: what reads the state next must see that it was not all stored.
-        record_repair_marker(run.state, dict(run.state), docs.failed_steps)
+        record_repair_marker(run.state, prior, docs.failed_steps)
     # Saved before the editor files quote it.
     _stamp_scope(repo_path, run.state, docs.failed_steps)
     stamp_file_page_scope(
@@ -2771,7 +2794,9 @@ def _persist_docs(run: UpdateRun, docs: DocsPass) -> None:
         repo_path=run.repo_path,
         repo_name=run.repo_path.name,
         generated_pages=docs.generated_pages,
-        pending_page_ids=docs.index.pending_page_ids,
+        pending_page_ids=[
+            page_id for page_id in docs.index.pending_page_ids if page_id not in docs.failed_page_ids
+        ],
         captured_shas=docs.index.captured_shas,
         # Again: only this write has the configured store, the index write no
         # more than the one on disk.

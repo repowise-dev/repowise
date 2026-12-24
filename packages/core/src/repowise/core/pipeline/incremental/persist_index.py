@@ -650,7 +650,8 @@ OPEN_CALLS_STEP = Step("Open calls persist", persist_undecided_calls)
 #: Before the page tree, which places the sections with every other page.
 DOCUMENT_SECTIONS_STEP = Step("Document sections persist", persist_document_sections, guarded=False)
 
-#: Last in either writer: plugins see the final rows, and a raise rolls back the update.
+#: Last in either index write: plugins see its final rows, and a raise rolls it back.
+#: A docs update writes its pages and decisions after it.
 PLUGIN_RECORDS_STEP = Step("Plugin records", persist_plugin_records, guarded=False)
 
 # Range-scoped steps are the ones a later run cannot heal on its own; the

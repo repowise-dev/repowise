@@ -148,6 +148,109 @@ def test_a_stopped_docs_run_keeps_its_index_and_the_next_one_writes_the_pages(
     assert _freshness(root)["file_page:a.py"] == "fresh"
 
 
+@pytest.mark.parametrize("back", ["reset", "revert"])
+def test_going_back_after_a_stopped_docs_run_takes_the_index_back(repo, monkeypatch, back) -> None:
+    """The range from the documented commit names no file then, but the store holds the newer one."""
+    root, first = repo
+    _add_function(root)
+    (root / "c.py").write_text("def delta():\n    return 4\n", encoding="utf-8")
+    _git(root, "mv", "b.py", "moved.py")
+    head = _commit(root, "c1")
+    with monkeypatch.context() as patch:
+        _when_pages_start(patch, _stop)
+        assert _update(root, "--provider", "mock").exit_code != 0
+    assert {"gamma", "delta"} <= _symbols(root)
+
+    if back == "reset":
+        _git(root, "reset", "-q", "--hard", first)
+    else:
+        _git(root, "revert", "--no-edit", head)
+    now = _git(root, "rev-parse", "HEAD")
+    done = _update(root, "--provider", "mock")
+
+    assert done.exit_code == 0, done.output
+    assert not {"gamma", "delta"} & _symbols(root)
+    paths = {path for (path,) in _rows(root, "SELECT file_path FROM wiki_symbols")}
+    assert paths == {"a.py", "b.py"}
+    nodes = {node for (node,) in _rows(root, "SELECT node_id FROM graph_nodes")}
+    assert not {"c.py", "moved.py"} & nodes
+    state = _state(root)
+    assert (state["last_sync_commit"], state["last_docs_commit"]) == (now, now)
+    assert _freshness(root)["file_page:a.py"] == "fresh"
+    assert "up to date" in _update(root, "--provider", "mock").output.lower()
+
+
+def test_a_rename_undone_after_a_stopped_run_keeps_no_row_under_the_old_name(
+    repo, monkeypatch
+) -> None:
+    root, first = repo
+    _git(root, "mv", "b.py", "moved.py")
+    _commit(root, "c1")
+    with monkeypatch.context() as patch:
+        _when_pages_start(patch, _stop)
+        assert _update(root, "--provider", "mock").exit_code != 0
+
+    _git(root, "reset", "-q", "--hard", first)
+    _git(root, "mv", "b.py", "elsewhere.py")
+    _commit(root, "c2")
+    done = _update(root, "--provider", "mock")
+
+    assert done.exit_code == 0, done.output
+    paths = {path for (path,) in _rows(root, "SELECT file_path FROM wiki_symbols")}
+    assert paths == {"a.py", "elsewhere.py"}
+
+
+def test_a_page_whose_generation_failed_stays_stale(repo, monkeypatch) -> None:
+    from repowise.core.generation.page_generator.core import PageGenerator
+
+    root, _first = repo
+    _add_function(root)
+    (root / "b.py").write_text(
+        "from a import alpha\n\n\ndef beta():\n    return alpha() + 2\n", encoding="utf-8"
+    )
+    head = _commit(root, "c1")
+    real = PageGenerator._render_file_page
+
+    async def render(self: Any, parsed: Any, ctx: Any) -> Any:
+        if parsed.file_info.path == "b.py":
+            raise RuntimeError("cannot render this file")
+        return await real(self, parsed, ctx)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PageGenerator, "_render_file_page", render)
+        done = _update(root, "--provider", "mock")
+    assert done.exit_code == 0, done.output
+    pages = _freshness(root)
+    assert (pages["file_page:a.py"], pages["file_page:b.py"]) == ("fresh", "stale")
+    assert _state(root)["last_docs_commit"] == head
+
+    # The next commit's update writes it, whatever that commit touches.
+    (root / "d.py").write_text("def epsilon():\n    return 5\n", encoding="utf-8")
+    _commit(root, "c2")
+    assert _update(root, "--provider", "mock").exit_code == 0
+    assert _freshness(root)["file_page:b.py"] == "fresh"
+
+
+def test_a_docs_run_never_puts_the_previous_commit_back(repo, monkeypatch) -> None:
+    root, first = repo
+    _add_function(root)
+    head = _commit(root, "c1")
+    seen: list[tuple] = []
+    real = command._finish_outcome
+
+    def finish(*args: Any, **kwargs: Any) -> Any:
+        stored = _rows(root, "SELECT head_commit FROM repositories")[0][0]
+        seen.append((_state(root)["last_sync_commit"], _state(root)["last_docs_commit"], stored))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(command, "_finish_outcome", finish)
+    assert _update(root, "--provider", "mock").exit_code == 0
+
+    assert seen == [(head, first, head)]
+    runs = _rows(root, "SELECT commit_sha FROM snapshot_runs ORDER BY taken_at")
+    assert runs[-1] == (head,)
+
+
 def test_the_index_is_readable_when_the_first_page_starts(repo, monkeypatch) -> None:
     import repowise.core.pipeline.commit_health as commit_health
 

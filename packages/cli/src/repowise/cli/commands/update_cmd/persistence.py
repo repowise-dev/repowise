@@ -1157,6 +1157,10 @@ def save_index_state(run: Any, failed_steps: list[str]) -> None:
     if failed_steps:
         record_repair_marker(state, stored, failed_steps)
     save_state(run.repo_path, state)
+    # A later save of the run's own state must not take the store back a commit.
+    for pointer in ("last_sync_commit", "last_docs_commit"):
+        if pointer in state:
+            run.state[pointer] = state[pointer]
 
 
 async def _rescore_health_from_db(
