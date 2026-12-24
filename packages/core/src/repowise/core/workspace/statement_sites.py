@@ -81,6 +81,8 @@ from .go_queries import PREFILTER_RE as _GO_PREFILTER_RE
 from .go_queries import SENDS as _GO_SENDS
 from .go_queries import SUFFIX as _GO_SUFFIX
 from .go_queries import read_go_sites
+from .gorm_queries import PREFILTER_RE as _GORM_PREFILTER_RE
+from .gorm_queries import read_gorm_sites
 from .java_queries import CLASS_RE as _JAVA_CLASS_RE
 from .java_queries import CONFIG_RE as _JAVA_CONFIG_RE
 from .java_queries import MANIFESTS as _JAVA_MANIFESTS
@@ -103,7 +105,7 @@ from .unread_files import UnreadFiles
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 15
+STATEMENT_SITES_VERSION = 16
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -2796,6 +2798,7 @@ def read_sites(
         "python": partial(_read_python, graph=graph, origins=origins),
         "prisma": read_prisma_sites,
         "typeorm": read_typeorm_sites,
+        "gorm": read_gorm_sites,
         "go": read_go_sites,
         "java": read_java_sites,
     }
@@ -2837,6 +2840,7 @@ _READER_SUFFIXES: dict[str, tuple[str, ...]] = {
     "python": (".py",),
     "prisma": (*_PRISMA_SUFFIXES, ".prisma"),
     "typeorm": (*_PRISMA_SUFFIXES, ".prisma"),
+    "gorm": (_GO_SUFFIX,),
     "go": (_GO_SUFFIX, ".sql"),
     "java": (_JAVA_SUFFIX, ".sql"),
 }
@@ -2959,6 +2963,7 @@ def _touches_go(repo_path: Path, path: str, inputs: Mapping[str, Any]) -> bool:
         _GO_PREFILTER_RE.search(text)
         or set(inputs.get("names") or ()) & words
         or _GO_SENDS.keys() & set(_GO_FUNC_NAME_RE.findall(text))
+        or (inputs.get("gorm") and _GORM_PREFILTER_RE.search(text))
     )
 
 
