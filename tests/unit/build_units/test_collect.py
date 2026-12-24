@@ -529,6 +529,8 @@ def _renamed_gradle(tmp_path, settings: str, *deps: str, extra: str = "") -> tup
         "for (project in rootProject.children) {\n"
         "  project.name = rootProject.name + \"-\" + project.name\n}",
         "project(':core').name = 'acme-core'\nproject(':rest').name = \"acme-rest\"",
+        "rootProject.name = 'acme'\n"
+        "rootProject.children.each { it.name = \"$rootProject.name-$it.name\" }",
     ],
 )
 def test_gradle_reads_a_reference_to_a_renamed_project(tmp_path, settings):
@@ -553,6 +555,7 @@ def test_gradle_reads_a_renamed_project_below_a_group(tmp_path):
         "rootProject.children.each {it.name = \"${prefix}-${it.name}\"}",
         "rootProject.children.each {it.name = dirOf(it).name}",
         "rootProject.children.each {it.name = \"other-${it.name}\"}",
+        "project(':core').name = 'acme-core'.replace('core', 'x')",
     ],
 )
 def test_gradle_leaves_a_reference_no_declared_name_explains(tmp_path, settings):
@@ -564,7 +567,12 @@ def test_gradle_leaves_a_new_name_two_projects_fit(tmp_path):
         "rootProject.children.each {it.name=\"acme-${it.name}\"}\n"
         "project(':rest').name = 'acme-core'"
     )
-    assert _renamed_gradle(tmp_path, settings, ":acme-core", ":acme-rest") == ("gradle::rest",)
+    assert _renamed_gradle(tmp_path, settings, ":acme-core") == ()
+
+
+def test_gradle_reads_two_projects_that_swap_names(tmp_path):
+    settings = "project(':core').name = 'rest'\nproject(':rest').name = 'old'"
+    assert _renamed_gradle(tmp_path, settings, ":rest") == ("gradle::core",)
 
 
 def test_gradle_included_path_wins_over_a_new_name(tmp_path):
