@@ -10,7 +10,7 @@
 ## Steps
 
 {% for step in ctx.steps -%}
-{{ loop.index }}. `{{ step.name }}` `{{ step.cite }}`{% if step.parent %}, {{ step.reached }} {{ step.parent }}{% if step.via %} through `{{ step.via }}`{% endif %}{% if step.how %} {{ step.how }}{% endif %}{% endif %}{% if step.module %} ({{ step.module }}){% endif %}{% if step.summary %}: {{ step.summary }}{% endif %}{% if step.one_of %}{% if not step.summary or step.summary[-1] not in ".!?…" %}.{% endif %} {{ step.choice }}: {% for m in step.one_of %}`{{ m.name }}` `{{ m.cite }}`{{ ", " if not loop.last }}{% endfor %}{% if step.one_of_more %} and {{ step.one_of_more }} more{% endif %}{% endif %}
+{{ loop.index }}. `{{ step.name }}` `{{ step.cite }}`{% if step.parent %}, {{ step.reached }} {{ step.parent }}{% if step.via %} through `{{ step.via }}`{% endif %}{% if step.how %} {{ step.how }}{% endif %}{% endif %}{% if step.module %} ({{ step.module }}){% endif %}{% if step.summary %}: {{ step.summary }}{% endif %}{% if step.one_of %}{% if not step.summary or step.summary[-1] not in ".!?…" %}.{% endif %} {{ step.choice }}: {% for m in step.one_of %}`{{ m.name }}` `{{ m.cite }}`{{ ", " if not loop.last }}{% endfor %}{% if step.one_of_more %} and {{ step.one_of_more }} more{% endif %}{% endif %}{% if step.jobs %}{% if step.one_of or not step.summary or step.summary[-1] not in ".!?…" %}.{% endif %} {{ step.jobs }}{% endif %}
 {% endfor %}
 {% if ctx.exits %}
 ## Other ways it ends

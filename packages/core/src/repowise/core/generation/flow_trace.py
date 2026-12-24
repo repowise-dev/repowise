@@ -119,6 +119,8 @@ class FlowStep:
     relation: str = "calls"
     # Its place by weight among the steps of the same caller, 0 for the heaviest.
     rank: int = 0
+    # Names of the jobs it starts. A worker runs them, so none is a step because of it.
+    jobs: tuple[str, ...] = ()
 
 
 #: ``calls``; ``passes_to``: handed over as a value, for the receiver to run;

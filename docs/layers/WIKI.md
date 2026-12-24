@@ -81,7 +81,8 @@ its caller runs it, such as in a loop or under a condition, and which interface
 method the code names. When several methods can answer a call, the page lists
 them as alternatives of that one step. A function that is passed to another call,
 such as a job or a callback, is a step "handed over as a value", because whoever
-receives it decides when it runs.
+receives it decides when it runs. A step that queues a Celery task ends with the name
+of that job. The job runs separately in a worker, so it is not a step of its own.
 
 Flow pages start at the known entries of the repository: its programs first,
 then HTTP routes, commands, agent tools, background jobs, message consumers and
