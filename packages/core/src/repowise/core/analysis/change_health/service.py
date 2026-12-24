@@ -184,7 +184,7 @@ class ChangeHealthDeltaService:
         """
         if pair is None:
             try:
-                pair = self.source.resolve(request.revspec)
+                pair = self._resolve(request)
             except ValueError as exc:
                 return _unavailable("unsupported_range", str(exc))
         key = self._cache_key(request, pair)
@@ -205,10 +205,18 @@ class ChangeHealthDeltaService:
             waiter.wait(timeout=_WAIT_TIMEOUT_SECONDS)
         return self._compare_uncached(request, pair)
 
+    def _resolve(self, request: DeltaRequest) -> RevisionPair:
+        """Resolve *request*, leaving the patch unread when the answer is "too large"."""
+        if not isinstance(self.source, GitRevisionSource):
+            return self.source.resolve(request.revspec)
+        return self.source.resolve(
+            request.revspec,
+            wants_hunks=lambda changes: _eligible_count(changes, request) <= MAX_CHANGED_FILES,
+        )
+
     def eligible_count(self, request: DeltaRequest, pair: RevisionPair) -> int:
         """Changed files :meth:`compare` would analyse, the main driver of its cost."""
-        eligible, departed, _skipped = _partition(_filter(pair.changes, request))
-        return len(eligible) + len(departed)
+        return _eligible_count(pair.changes, request)
 
     # -- cache --------------------------------------------------------------
 
@@ -548,6 +556,11 @@ class _Sides:
     head_run: RevisionAnalysis
     base_run: RevisionAnalysis
     rename: dict[str, str]
+
+
+def _eligible_count(changes: list[FileChange], request: DeltaRequest) -> int:
+    eligible, departed, _skipped = _partition(_filter(changes, request))
+    return len(eligible) + len(departed)
 
 
 def _partition(

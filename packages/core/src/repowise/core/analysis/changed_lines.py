@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -238,6 +238,13 @@ def working_tree_label(base: str | None = None) -> str:
     return f"{base}...working tree" if base and base != "HEAD" else "working tree"
 
 
+class ChangeTooLargeError(ValueError):
+    """The change touches more files than the caller reads a patch for."""
+
+    def __init__(self, count: int, max_files: int) -> None:
+        super().__init__(f"{count} changed files exceed the {max_files}-file ceiling.")
+
+
 def changed_lines(
     repo_path: str,
     revspec: str | None = None,
@@ -246,6 +253,8 @@ def changed_lines(
     working_tree: bool = False,
     base: str | None = None,
     skip_untracked: tuple[str, ...] = (),
+    max_files: int | None = None,
+    counts: Callable[[str], bool] | None = None,
 ) -> tuple[dict[str, set[int]], str]:
     """Return ``({file: changed_lines}, label)`` for a change.
 
@@ -262,13 +271,28 @@ def changed_lines(
     caller still filters tracked paths. Paths are relative to *repo_path*, as
     the index names them (see :func:`~.git_cli.checkout_relative`).
     *label* is a human string naming what was diffed.
+    With *max_files*, a change touching more files than that (those *counts*
+    accepts) raises :class:`ChangeTooLargeError` before its patch is read.
     Raises ``ValueError`` on an unknown revision so the caller can fail loudly
     rather than silently reporting "no changes".
     """
     if working_tree:
-        changed, label = _working_tree_lines(repo_path, base, skip_untracked)
+        since, label = _working_tree_start(repo_path, base)
+        command, revisions = ["diff"], [since]
     else:
         command, revisions, label = _change_command(repo_path, revspec, staged=staged)
+    if max_files is not None:
+        listing = _diff(repo_path, [*command, "--name-only", "-z", *revisions])
+        paths = [p for f in listing.split("\0") if (p := f.strip("\n"))]
+        if working_tree:
+            paths += untracked_paths(repo_path, skip_untracked)
+        named = checkout_relative(repo_path, dict.fromkeys(paths))
+        count = sum(1 for p in named if counts is None or counts(p))
+        if count > max_files:
+            raise ChangeTooLargeError(count, max_files)
+    if working_tree:
+        changed = _working_tree_lines(repo_path, since, skip_untracked)
+    else:
         diff = _diff(repo_path, [*command, "--unified=0", *DIFF_ARGS, *revisions])
         changed = _parse_unified_diff(diff)
     return checkout_relative(repo_path, changed), label
@@ -330,6 +354,7 @@ def change_set(
     staged: bool = False,
     working_tree: bool = False,
     exclude_patterns: tuple[str, ...] = (),
+    max_files: int | None = None,
 ) -> ChangeSet:
     """The change :func:`changed_lines` reads, with every touched path and its ends.
 
@@ -337,14 +362,15 @@ def change_set(
     files included; its base is ``HEAD``. *exclude_patterns* (gitignore-style)
     drops paths that are not part of the change at all, such as repowise's own
     output. Paths are relative to *repo_path*, as :func:`changed_lines` names
-    them. Raises ``ValueError`` on an unknown revision, as :func:`changed_lines` does.
+    them. Above *max_files* touched paths the patch is not read: every path is
+    there to count, with an empty diff. Raises ``ValueError`` on an unknown
+    revision, as :func:`changed_lines` does.
     """
     if working_tree:
         command, revisions, label = ["diff"], ["HEAD"], working_tree_label()
     else:
         command, revisions, label = _change_command(repo_path, revspec, staged=staged)
     tail = ["--no-renames", *revisions]
-    diffs = parse_unified_diff(_diff(repo_path, [*command, "--unified=0", *DIFF_ARGS, *tail]))
     listing = _diff(repo_path, [*command, "--name-status", "-z", *tail])
     fields = [f.strip("\n") for f in listing.split("\0")]
     files: dict[str, FileDiff] = {}
@@ -357,12 +383,19 @@ def change_set(
         if status.startswith("D"):
             deleted.add(path)
         else:
-            files[path] = diffs.get(path) or FileDiff(path=path)
+            files[path] = FileDiff(path=path)
             if status.startswith("A"):
                 added.add(path)
-    if working_tree:
-        untracked = untracked_diffs(repo_path, exclude_patterns)
-        files.update(untracked)
+    untracked = untracked_paths(repo_path, exclude_patterns) if working_tree else []
+    if max_files is None or len(files) + len(deleted) + len(untracked) <= max_files:
+        diffs = parse_unified_diff(_diff(repo_path, [*command, "--unified=0", *DIFF_ARGS, *tail]))
+        files.update({path: diffs[path] for path in files if path in diffs})
+        if working_tree:
+            new = untracked_diffs(repo_path, exclude_patterns)
+            files.update(new)
+            added.update(new)
+    else:
+        files.update({path: FileDiff(path=path) for path in untracked})
         added.update(untracked)
     # One re-keying for every side: each relative path maps back to git's.
     named = checkout_relative(repo_path, {p: p for p in [*files, *deleted]})
@@ -393,10 +426,8 @@ def _change_ends(
     return sha(f"{revspec}^"), sha(revspec)
 
 
-def _working_tree_lines(
-    repo_path: str, base: str | None, skip_untracked: tuple[str, ...]
-) -> tuple[dict[str, set[int]], str]:
-    """The working-tree half of :func:`changed_lines`: from *base*'s merge-base, else ``HEAD``."""
+def _working_tree_start(repo_path: str, base: str | None) -> tuple[str, str]:
+    """``(revision, label)`` a working-tree diff starts from: *base*'s merge-base, else ``HEAD``."""
     start = _merge_base_or_empty(repo_path, base) if base and base != "HEAD" else ""
     # A branch with no commits of its own forks at HEAD, so its diff is the
     # plain working-tree diff. Asked as that diff, a review that already read
@@ -405,12 +436,19 @@ def _working_tree_lines(
     if start:
         head = _git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], repo_path, check=False)
         since = "HEAD" if start == head.strip() else start
+    return since, working_tree_label(base if start else None)
+
+
+def _working_tree_lines(
+    repo_path: str, since: str, skip_untracked: tuple[str, ...]
+) -> dict[str, set[int]]:
+    """The working-tree half of :func:`changed_lines`."""
     diff = _git(["diff", "--unified=0", *DIFF_ARGS, since], repo_path)
     changed = _parse_unified_diff(diff)
     # New files are part of the work whether or not they are staged yet.
     untracked = untracked_diffs(repo_path, skip_untracked)
     changed.update({p: d.new_lines for p, d in untracked.items() if d.new_lines})
-    return changed, working_tree_label(base if start else None)
+    return changed
 
 
 def _merge_base_or_empty(repo_path: str, base: str) -> str:

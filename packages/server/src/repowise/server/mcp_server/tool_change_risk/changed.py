@@ -63,7 +63,8 @@ async def _changed_with_label(
     files included, and falls back to the plain working tree (label and all)
     when the base does not resolve.
     """
-    from repowise.core.analysis.changed_lines import changed_lines
+    from repowise.core.analysis.change_health.service import MAX_CHANGED_FILES
+    from repowise.core.analysis.changed_lines import ChangeTooLargeError, changed_lines
 
     label = None
     try:
@@ -75,8 +76,12 @@ async def _changed_with_label(
                 working_tree=working_tree,
                 base=base,
                 skip_untracked=exclude_patterns,
+                max_files=MAX_CHANGED_FILES,
+                counts=path_filter(extensions, exclude_patterns, include_paths),
             )
         )
+    except ChangeTooLargeError as exc:
+        return {}, ("too_large", f"Changed lines were not read: {exc}"), label
     except ValueError as exc:
         return {}, ("unknown", f"Could not read changed lines: {exc}"), label
     except (subprocess.SubprocessError, OSError):
@@ -122,7 +127,7 @@ async def _push_change(
         working_tree=working_tree,
         base=base,
     )
-    if found_error is not None and branch is not None:
+    if found_error is not None and found_error[0] != "too_large" and branch is not None:
         # No merge-base with the base (a shallow clone): measure the commit as scored.
         return changed, error, None, revspec
     return found, found_error, label, branch
