@@ -83,18 +83,19 @@ class _File:
     sets: list[tuple[str, _Found]] = field(default_factory=list)
 
 
-def _part_end(content: str, other: re.Match[str]) -> int:
+def _part_end(ctx: ScanContext, other: re.Match[str]) -> int:
     """Where what follows a join or an owned part is about the entity again.
 
-    Given a lambda to configure the part, the call returns the entity's own builder.
-    Without one it returns the part's, up to the end of the statement.
+    ``OwnsOne`` and ``OwnsMany`` return the entity's own builder when given a second lambda,
+    which configures the part. Otherwise the part lasts to the end of the statement, as it
+    does for ``UsingEntity``, whose overloads return one builder or the other.
     """
+    content = ctx.uncommented
     opened = content.find("(", other.end())
     closed = match_paren(content, opened) if opened >= 0 else -1
     if closed < 0:
         return len(content)
-    lambdas = content.count("=>", opened, closed)
-    if lambdas > (other["other"] != "UsingEntity"):
+    if other["other"] != "UsingEntity" and content.count("=>", opened, closed) > 1:
         return closed
     end = content.find(";", closed)
     return end if end >= 0 else len(content)
@@ -134,7 +135,7 @@ def _read_fluent(ctx: ScanContext, out: _File) -> None:
     part_end = 0
     for m in code_matches(ctx, _FLUENT_RE):
         if m["other"]:
-            part_end = max(part_end, _part_end(ctx.content, m))
+            part_end = max(part_end, _part_end(ctx, m))
         elif m["table"]:
             out.named.append(_named(ctx, m, m["schema"]))
             receiver = _RECEIVER_RE.search(ctx.content, max(0, m.start() - 80), m.start())
@@ -149,7 +150,7 @@ def _read_fluent(ctx: ScanContext, out: _File) -> None:
 
 def _read_sets(ctx: ScanContext, out: _File) -> None:
     """The ``DbSet`` properties of the contexts in *ctx*."""
-    types = [(m.start(), m[1]) for m in code_matches(ctx, _TYPE_RE)]
+    types = [(m.start(), m[1]) for m in code_matches(ctx, _TYPE_RE) if not ctx.in_string(m.start())]
     parameters = set(_TYPE_PARAMETER_RE.findall(ctx.content))
     for m in code_matches(ctx, _DBSET_RE):
         holder = bisect(types, (m.start(), "")) - 1

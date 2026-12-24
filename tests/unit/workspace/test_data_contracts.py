@@ -356,14 +356,16 @@ class TestOrmProviders:
                 "issue",
             ),
             (
-                'b.Entity("Domain.IssueCategories", e => { e.ToTable("Issue"); }); // ModelBuilder',
+                "void OnModelCreating(ModelBuilder b) {\n"
+                '  b.Entity("Domain.IssueCategories", e => { e.ToTable("Issue"); }); }',
                 "issue",
             ),
             ('[Table(name: "Issue")] public record struct IssueCategories(int Id);', "issue"),
             (
                 "void Configure(EntityTypeBuilder<IssueCategories> b) {\n"
                 "  b.OwnsOne(i => i.Address);\n"
-                "  b.OwnsOne(i => i.Meta, m => { m.WithOwner(); }).ToTable(nameof(Issue)); }",
+                "  b.OwnsOne(i => i.Meta, m => {\n    // 1) don't index\n    m.WithOwner(); })\n"
+                "    .ToTable(nameof(Issue)); }",
                 "issue",
             ),
         ],
@@ -385,6 +387,7 @@ class TestOrmProviders:
         found = self._efcore_models(
             tmp_path,
             Context="class Db : DbContext {\n"
+            '  void Log() => Write("public interface ready");\n'
             "  public DbSet<IssueCategories> Categories { get; set; }\n"
             "  public DbSet<Request> Requests => Set<Request>();\n}",
             Naming=naming,
@@ -398,12 +401,15 @@ class TestOrmProviders:
             tmp_path,
             Context="DbSet<Post> Posts { get; set; }\n"
             'b.Entity<Post>().HasMany(p => p.Tags).UsingEntity(j => j.ToTable("PostTags"));\n'
+            "b.Entity<Post>().HasMany(p => p.Likes).UsingEntity<Like>(\n"
+            '  l => l.HasOne<User>(), r => r.HasOne<Post>()).ToTable("PostLikes");\n'
             'b.Entity<Post>().OwnsOne(p => p.Meta, m => m.ToTable("PostMeta"));\n'
             'b.Entity<Post>().OwnsOne(p => p.Body).ToTable("PostBody");\n'
             'b.Entity<Post>(); b.Entity(type).ToTable("Any");',
         )
         assert found == {
-            ("Context.cs", t) for t in ("posts", "posttags", "postmeta", "postbody", "any")
+            ("Context.cs", t)
+            for t in ("posts", "posttags", "postmeta", "postlikes", "postbody", "any")
         }
 
     def test_efcore_name_counts_for_the_nearest_context(self, tmp_path: Path) -> None:
@@ -440,7 +446,7 @@ class TestOrmProviders:
             IContext="interface I { DbSet<TEntity> Set<TEntity>() where TEntity : class; }",
             IShop="class A {}\ninterface IShop { DbSet<Order> Orders { get; } }",
             Mock="DbSet<Order> BuildOrders(DbSet<Order> orders) { DbSet<Order> set = orders; }",
-            DbModelSnapshot='class S : ModelSnapshot { void M() { b.ToTable("Old"); } }',
+            DbModelSnapshot='class S : ModelSnapshot { void M(ModelBuilder b) { b.ToTable("Old"); } }',
             ForeignKeys='Create.ForeignKey().FromTable("A").ToTable("B");',
         )
         assert found == set()
