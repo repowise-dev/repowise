@@ -80,6 +80,7 @@ def _workflow(steps: str, *, on: str = "[pull_request]", job: str = "") -> str:
 def test_ci_gives_the_lines_a_contributor_can_type(tmp_path: Path) -> None:
     steps = (
         "      - run: |\n"
+        "          npm install && npm run build\n"
         "          pip install -r requirements.txt\n"
         "          pip install coveralls\n"
         "          # cargo test\n"
@@ -91,7 +92,8 @@ def test_ci_gives_the_lines_a_contributor_can_type(tmp_path: Path) -> None:
         "          pytest --junit=$OUT\n"
         "          cargo test --all \\\n"
         "            --locked\n"
-        "          npm test && npm publish\n"
+        "          npm test && npm publish --tag ci\n"
+        "          pytest & twine upload dist/*\n"
         "          black --version\n"
         "          pytest tests/ &&\n"
         "          npm test\n"
@@ -107,6 +109,7 @@ def test_ci_gives_the_lines_a_contributor_can_type(tmp_path: Path) -> None:
     )
     found = stated_commands(_write(tmp_path, {".github/workflows/ci.yml": _workflow(steps)}))
     assert [c.command for c in found] == [
+        "npm install && npm run build",
         "pip install -r requirements.txt",
         "go test ./...",
         "./gradlew check",
@@ -144,6 +147,12 @@ def test_ci_lines_that_do_not_run_as_written_from_the_root_are_left_out(
     tmp_path: Path, steps: str
 ) -> None:
     assert _commands(tmp_path, {".github/workflows/a.yml": _workflow(steps)}) == []
+
+
+def test_a_step_that_runs_on_a_push_and_on_a_change_is_read(tmp_path: Path) -> None:
+    either = "github.event_name == 'push' || github.event_name == 'pull_request'"
+    steps = f"      - run: make test\n        if: {either}\n"
+    assert _commands(tmp_path, {".github/workflows/a.yml": _workflow(steps)}) == ["make test"]
 
 
 def test_a_ci_command_is_cited_at_the_step_that_runs_it_from_the_root(tmp_path: Path) -> None:
@@ -220,6 +229,7 @@ def test_a_translation_beside_its_english_page_is_not_read_twice() -> None:
         "docs/guide/install.md",
         "docs/guide/install.de.md",
         "docs/guide/install-zh-CN.md",
+        "docs/guide/install-fr.md",
         "docs/guide/install-go.md",
         "docs/en/start.md",
         "docs/zh/start.md",
@@ -236,5 +246,6 @@ def test_a_translation_beside_its_english_page_is_not_read_twice() -> None:
     assert set(paths) - read == {
         "docs/guide/install.de.md",
         "docs/guide/install-zh-CN.md",
+        "docs/guide/install-fr.md",
         "docs/zh/start.md",
     }

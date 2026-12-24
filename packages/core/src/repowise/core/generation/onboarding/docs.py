@@ -66,7 +66,7 @@ _STOP = frozenset(
 
 
 #: After a hyphen two letters are often a word (`add-on`), so a region or a language no word is.
-_LOCALE_SUFFIX = re.compile(r"(.+)[-_](zh|ja|ko|[a-z]{2}[-_][A-Z]{2})")
+_LOCALE_SUFFIX = re.compile(r"(.+)[-_](zh|ja|ko|de|fr|es|pt|ru|pl|tr|vi|[a-z]{2}[-_][A-Z]{2})")
 
 
 def is_readme(path: str) -> bool:

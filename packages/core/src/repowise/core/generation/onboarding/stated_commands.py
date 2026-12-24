@@ -73,8 +73,8 @@ _CI_WORK = re.compile(
     r"|format|verify|typecheck|type-check|mypy|ruff|flake8|pylint|black|eslint|tox|nox)(?![\w=])",
     re.IGNORECASE,
 )
-#: Values and pipes only the CI run has, a line that goes on below, and a look at a version.
-_CI_ONLY = re.compile(r"[$|`]|<<|>>|\\$|\s--version\b")
+#: Values and pipes only the CI run has, a line that goes on below, a look at a version, and what changes the world.
+_CI_ONLY = re.compile(r"[$|`]|<<|>>|\\$|\s--version\b|\b(?:publish|deploy|push|upload)\b")
 #: An install of the project's own dependencies, not of a tool the runner lacks.
 _INSTALLS = re.compile(r"\b(?:install|clean-install)\b(.*)")
 _OWN_INSTALL = re.compile(r"(?:\s+(?:-r|-e|--group|--extra|--with|-c)[ =]\S+|\s+-\S+|\s+\.\S*)*\s*")
@@ -83,7 +83,8 @@ _NOT_ON_CHANGE = re.compile(
     r"event_name\s*==\s*['\"](?!pull_request)|event_name\s*!=\s*['\"]pull_request|github\.ref\b"
     r"|refs/(?:heads|tags)"
 )
-_JOINED = re.compile(r"&&|;")
+_JOINED = re.compile(r"&&?|;")
+_ON_CHANGE = re.compile(r"event_name\s*==\s*['\"]pull_request")
 _LEAVES_ROOT = re.compile(r"(?:^|[;&|(])\s*(?:cd|pushd|Set-Location)\b")
 #: Makefile text kept in a variable, which only looks like rules.
 _MAKE_DEFINE = re.compile(r"^define\b.*?^endef\b", re.MULTILINE | re.DOTALL)
@@ -312,7 +313,11 @@ def _github(config: dict[str, yaml.Node]) -> Iterator[_Shell]:
 
 def _skips_change(scope: dict[str, yaml.Node]) -> bool:
     condition = scope.get("if")
-    return isinstance(condition, yaml.ScalarNode) and bool(_NOT_ON_CHANGE.search(condition.value))
+    if not isinstance(condition, yaml.ScalarNode):
+        return False
+    said = condition.value
+    # `push || pull_request` holds on a change too.
+    return bool(_NOT_ON_CHANGE.search(said)) and not ("||" in said and _ON_CHANGE.search(said))
 
 
 def _elsewhere(scope: dict[str, yaml.Node]) -> bool:
@@ -345,15 +350,16 @@ def _retypable(shell: _Shell) -> Iterator[tuple[int, str]]:
         # An indented line sits in a loop or a condition.
         if inside or continued or line[:1].isspace() or not _CI_TOOL.match(command):
             continue
-        installs = _INSTALLS.search(command)
-        if installs and not _OWN_INSTALL.fullmatch(installs[1]):
-            continue
-        # Each command of the line is a check: `npm test && npm publish` is not.
-        each = [part.strip() for part in _JOINED.split(command)]
-        if _CI_ONLY.search(command) or not all(map(_CI_TOOL.match, each)):
-            continue
-        if all(map(_CI_WORK.search, each)):
+        if not _CI_ONLY.search(command) and all(map(_is_check, _JOINED.split(command))):
             yield number, command
+
+
+def _is_check(command: str) -> bool:
+    """Whether one command builds or checks the project, or installs what it declares."""
+    installs = _INSTALLS.search(command)
+    if installs and not _OWN_INSTALL.fullmatch(installs[1]):
+        return False
+    return bool(_CI_TOOL.match(command.strip()) and _CI_WORK.search(command))
 
 
 def _header_line(text: str, header: str) -> int:
