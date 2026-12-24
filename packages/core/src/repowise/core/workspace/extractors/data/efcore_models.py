@@ -152,42 +152,55 @@ def _holders(ctx: ScanContext, configured: re.Match[str]) -> list[str]:
     return [name for m in (assigned, parameter) if m for name in m.groups() if name]
 
 
-def _statement_start(ctx: ScanContext, at: int) -> int:
-    return max(ctx.uncommented.rfind(c, 0, at) for c in ";{}") + 1
+def _configured(ctx: ScanContext, m: re.Match[str], variables: dict[str, str]) -> str | None:
+    """The entity *m* configures, noted in *variables* under each name its builder goes by.
+
+    None for an owned part, or ``Entity(name)`` with a variable.
+    """
+    name = m["configured"] or m["typed"] or m["quoted"]
+    entity = _last(name) if name else None
+    for holder in _holders(ctx, m):
+        if entity:
+            variables[holder] = entity
+        else:
+            variables.pop(holder, None)
+    return entity
+
+
+def _entity_at(
+    ctx: ScanContext, at: int, variables: dict[str, str], last: tuple[str | None, int]
+) -> str | None:
+    """The entity a ``ToTable`` at *at* is for; *last* is the one named last, and where."""
+    entity, named_at = last
+    start = max(ctx.uncommented.rfind(c, 0, at) for c in ";{}") + 1
+    if named_at >= start:
+        return entity  # the statement says its entity itself
+    first = _FIRST_WORD_RE.match(ctx.uncommented, start)
+    # Calls on a variable, else a chain that goes on after a `}`. A name that is not in
+    # *variables* is some other builder's.
+    return variables.get(first[1]) if first else entity
 
 
 def _read_fluent(ctx: ScanContext, out: _File) -> None:
     """The tables ``ToTable`` names, and the entities they are for."""
     variables: dict[str, str] = {}
-    entity = None
-    entity_at = part_end = 0
+    last: tuple[str | None, int] = (None, 0)
+    part_end = 0
     for m in code_matches(ctx, _FLUENT_RE):
+        in_part = m.start() < part_end
         if m["other"]:
             # A part inside another ends with it.
-            if m.start() >= part_end:
-                part_end = _part_end(ctx, m)
+            part_end = part_end if in_part else _part_end(ctx, m)
         elif m["table"]:
             found = _named(ctx, m)
             out.named.append(found)
-            named = entity
-            # Calls on a variable, unless the statement says its entity itself or goes on
-            # after a `}`. Another name is some other builder's.
-            if entity_at < (start := _statement_start(ctx, m.start())):
-                first = _FIRST_WORD_RE.match(ctx.uncommented, start)
-                named = variables.get(first[1]) if first else entity
-            if named and m.start() >= part_end:
-                out.entities[named].append(found)
+            entity = _entity_at(ctx, m.start(), variables, last)
+            if entity and not in_part:
+                out.entities[entity].append(found)
         else:
-            # An owned part, or `Entity(name)` with a variable, ends the entity before it.
-            configured = m["configured"] or m["typed"] or m["quoted"]
-            entity, entity_at = _last(configured) if configured else None, m.start()
-            if entity:  # also after a part whose end was not found
+            last = (_configured(ctx, m, variables), m.start())
+            if last[0]:  # also after a part whose end was not found
                 part_end = 0
-            for holder in _holders(ctx, m):
-                if entity:
-                    variables[holder] = entity
-                else:
-                    variables.pop(holder, None)
 
 
 def _read_sets(ctx: ScanContext, out: _File) -> None:
