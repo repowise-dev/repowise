@@ -128,12 +128,12 @@ Every suggested follow-up (`get_health`'s `fix_first.lead.next_call`, the refact
 
 ## Guessed calls
 
-Some calls are linked only because the names match: one symbol of the repo has that name, or the receiver's type was found by its name alone. Such a link is a guess, and every tool that shows one says so. The exception is Swift, where calls found by their receiver matched the compiler's in 1,519 of 1,521 cases and carry no mark.
+Some calls are linked only because the names match: one symbol of the repo has that name, or the receiver's type was found by its name alone. Such a link is a guess, and the tools that show one say so. The exception is Swift, where calls found by their receiver matched the compiler's in 1,519 of 1,521 cases and carry no mark.
 
 | Mark | Where |
 |------|-------|
-| `guess: true` | A caller, callee, neighbour, path hop or `callee_bodies` row. A row that reaches its target through a wrapper is a guess when either call is |
-| `matched by name with no import or scope to confirm it` | The same fact in a sentence, or at the end of a `call_path` or `flow_path` hop |
+| `guess: true` | A caller, callee, neighbour, path hop, `callee_bodies` row or test link of the [symbol facts](#symbol-facts). A row that reaches its target through a wrapper is a guess when either call is |
+| `matched by name with no import or scope to confirm it` | The same fact in a sentence, in the `reasons` of an incomplete `references` set, or at the end of a `call_path` hop or of a `flow_path` step between functions. A `flow_path` between files follows imports and calls and carries no mark |
 | `used_by_guessed` | `get_context`: the files of `docs.used_by` whose every use is a guess. They are listed last |
 | `guessed_calls` | `get_context` callers of a file: how many of that file's `calls` and `interface_calls` are guesses |
 | `guessed_hops` | `get_execution_flows`: positions in `trace_via` that are guesses |

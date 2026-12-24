@@ -430,7 +430,7 @@ def action_row(
         ]
     listed, shares = weighted_callers(callers, drivers_json, ROW_CALLERS)
     # A caller the run measured is no guess, whatever joined it.
-    ran = set(weighted_callers(callers, drivers_json, len(callers))[1])
+    ran = weighted_callers(callers, drivers_json, len(callers))[1] if guessed else {}
     verify, basis = row_verify(
         benchmark, workload_name, workload_class, tests.tests, workload_command
     )

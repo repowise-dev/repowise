@@ -317,3 +317,25 @@ async def test_a_caller_through_a_wrapper_is_a_guess_when_either_call_is(
     assert ("guess" in direct) is (inner == "receiver_global")
     assert hop["via_wrapper"] == "pkg/api.py::load"
     assert ("guess" in hop) is marked
+
+
+@pytest.mark.asyncio
+async def test_a_caller_with_a_known_chain_is_shown_by_that_one(session, populated_db):
+    rid = populated_db
+    session.add_all(
+        [
+            _sym(rid, "pkg/core.py::_load_impl", lines=(5, 40), language="python"),
+            _sym(rid, "pkg/a.py::load", lines=(12, 14), language="python"),
+            _sym(rid, "pkg/b.py::load", lines=(12, 14), language="python"),
+            _sym(rid, "app/main.py::run", lines=(3, 20), language="python"),
+            _edge(rid, "pkg/a.py::load", "pkg/core.py::_load_impl", resolution_origin="receiver_global"),
+            _edge(rid, "pkg/b.py::load", "pkg/core.py::_load_impl", resolution_origin="import_scoped"),
+            _edge(rid, "app/main.py::run", "pkg/a.py::load", resolution_origin="import_scoped"),
+            _edge(rid, "app/main.py::run", "pkg/b.py::load", resolution_origin="import_scoped"),
+        ]
+    )
+    await session.flush()
+
+    rows = (await _callers(session, rid, "pkg/core.py::_load_impl"))["callers"]
+    [hop] = [r for r in rows if "via_wrapper" in r]
+    assert (hop["via_wrapper"], hop.get("guess")) == ("pkg/b.py::load", None)

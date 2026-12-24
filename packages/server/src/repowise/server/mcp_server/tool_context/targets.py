@@ -655,8 +655,8 @@ def _nested_under(line: str, depth: int) -> bool:
 async def _symbol_user_files(
     card: CardState, sym: Any, sym_node_id: Any
 ) -> tuple[set[str], set[str], set[str]]:
-    """Files that use the symbol, its same-file callers, and the files whose every use
-    is a guess.
+    """Files that use the symbol, its same-file callers, and those of the two whose
+    every use is a guess.
 
     Keyed on the symbol's node id (a ``calls`` edge targets ``path::Name``;
     the file path would answer "who imports the file"). A positive edge
@@ -684,7 +684,7 @@ async def _symbol_user_files(
     # An id the graph no longer holds still names its file, so fall back to
     # the path half rather than dropping a real user.
     user_files: set[str] = set()
-    known_files: set[str] = set()
+    known: set[str] = set()
     # A same-file caller is a real use, but naming the file already being read
     # spends a capped row; ``callers`` has it at symbol grain. Counted first,
     # by the confidence floor include=["callers"] serves (a recursive call is
@@ -696,14 +696,14 @@ async def _symbol_user_files(
         path = file_path or file_of_symbol(source_node_id)
         user_files.add(path)
         if not is_guess(origin, source_node_id):
-            known_files.add(path)
+            known |= {path, source_node_id}
         if (
             path == sym.file_path
             and source_node_id != sym_node_id
             and (confidence or 0) >= _MIN_CALL_CONFIDENCE
         ):
             same_file_users.add(source_node_id)
-    return user_files, same_file_users, user_files - known_files
+    return user_files, same_file_users, (user_files | same_file_users) - known
 
 
 async def _file_ranks(card: CardState, user_files: set[str]) -> dict[str, float]:
@@ -757,7 +757,9 @@ async def _symbol_used_by(card: CardState, sym: Any, docs: dict[str, Any]) -> No
     # of this language's call graph the resolver actually bound. Same-file
     # users make the zero a fact about other files instead.
     if not docs.get("used_by") and same_file_users and not other_file_users:
-        docs["used_by_basis"] = same_file_basis(len(same_file_users))
+        docs["used_by_basis"] = same_file_basis(
+            len(same_file_users), len(same_file_users & guessed)
+        )
     elif not docs.get("used_by"):
         docs["used_by_basis"] = await call_resolution_basis(
             card.session,

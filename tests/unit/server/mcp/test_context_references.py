@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server.mcp_server import _edit_sites, _meta
 from repowise.server.mcp_server._edit_sites import edit_set_block, reference_edit_set
@@ -2899,4 +2900,4 @@ async def test_a_site_only_a_guess_joins_leaves_the_set_incomplete(session, repo
 
     assert (_USER, 9, "call") in _sites(out)
     assert out["complete"] is False
-    assert out["reasons"] == ["low-confidence call edges"]
+    assert out["reasons"] == [f"a call {GUESS_PHRASE}"]

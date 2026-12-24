@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import pytest
 
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
 from repowise.server.mcp_server._basis import same_file_basis
 from repowise.server.mcp_server.tool_context.targets import _MAX_USED_BY, _resolve_one_target
@@ -236,6 +237,12 @@ async def test_the_symbols_own_file_is_not_listed_as_its_user(
     # The empty list must not then claim no resolved edge reaches the symbol.
     assert docs["used_by"] == []
     assert docs["used_by_basis"] == same_file_basis(1)
+
+    (await session.get(GraphEdge, "ge-self")).resolution_origin = "receiver_global"
+    await session.commit()
+    docs = (await _card(session, repository, "AuthService"))["docs"]
+    assert docs["used_by_basis"] == same_file_basis(1, 1)
+    assert f"1 use (1 {GUESS_PHRASE}), all in this file" in docs["used_by_basis"]["note"]
 
 
 async def test_a_recursive_call_is_not_a_same_file_user(

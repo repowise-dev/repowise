@@ -150,17 +150,24 @@ async def forwarding_wrapper_callers(
     # The target, its direct callers and the wrappers are already accounted
     # for; skipping them is also what keeps a wrapper cycle from re-entering.
     seen = {target.node_id, *caller_ids}
-    picked: list[tuple[GraphEdge, str]] = []
+    chains: list[tuple[GraphEdge, str]] = []
     unreached: list[str] = []
     for wrapper_id in wrappers:
         edges = sorted(inbound[wrapper_id], key=lambda e: (-(e.confidence or 0), e.source_node_id))
         if not edges:
             unreached.append(wrapper_id)
-        for edge in edges:
-            if edge.source_node_id in seen:
-                continue
-            seen.add(edge.source_node_id)
-            picked.append((edge, wrapper_id))
+        chains += [(edge, wrapper_id) for edge in edges]
+
+    def rests_on_guess(chain: tuple[GraphEdge, str]) -> bool:
+        edge, wrapper_id = chain
+        return wrapper_id in guessed or is_guess(edge.resolution_origin, edge.source_node_id)
+
+    # Guesses last, so a caller with a known chain is shown by that one.
+    picked: list[tuple[GraphEdge, str]] = []
+    for chain in sorted(chains, key=rests_on_guess):
+        if chain[0].source_node_id not in seen:
+            seen.add(chain[0].source_node_id)
+            picked.append(chain)
 
     nodes = await get_graph_nodes_by_ids(session, repo_id, [e.source_node_id for e, _ in picked])
     rows: list[dict[str, Any]] = []
@@ -177,7 +184,7 @@ async def forwarding_wrapper_callers(
         }
         if edge.resolution_origin:
             row["via"] = edge.resolution_origin
-        if wrapper_id in guessed or is_guess(edge.resolution_origin, edge.source_node_id):
+        if rests_on_guess((edge, wrapper_id)):
             row["guess"] = True
         if call_line := first_call_line(edge.call_lines_json):
             row["call_line"] = call_line

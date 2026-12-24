@@ -541,7 +541,8 @@ repositories, are the calls the compiler resolved:
 | Java | `receiver_field_global` | 351 of 363 | guess |
 | Java | `receiver_typed_global` | 2,025 of 2,326 | guess |
 
-Every other language and kind had fewer than 200 such calls, and stays a guess.
+Every other language and kind had fewer than 200 such calls, and stays a guess. The share of
+guessed calls beside an empty list counts by kind alone, whatever the language.
 
 Every origin, highest evidence first:
 

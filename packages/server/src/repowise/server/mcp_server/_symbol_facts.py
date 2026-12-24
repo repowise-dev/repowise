@@ -23,8 +23,9 @@ Which caller counts is ``resolution_basis.link_level``'s answer.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,15 +39,13 @@ from repowise.core.ingestion.models import (
 from repowise.core.ingestion.resolution_basis import (
     STRONG_CALL_ORIGINS,
     STRONG_CALL_ORIGINS_BY_LANGUAGE,
+    is_guess,
     link_level,
 )
 from repowise.core.ingestion.symbol_identity import file_of_symbol, module_symbol_id
 from repowise.core.persistence.models import FunctionFact, GraphEdge, GraphNode, HealthFileMetric
 from repowise.server.mcp_server._helpers import node_is_excluded
 from repowise.server.mcp_server._references import symbol_identity
-
-if TYPE_CHECKING:
-    from repowise.core.analysis.function_test_map import MappedTest
 
 #: Test links the card shows, nearest first.
 MAX_TEST_LINKS = 3
@@ -152,57 +151,31 @@ def _test_node(selector: str) -> str:
     return selector if "::" in selector else module_symbol_id(selector)
 
 
-async def _via_symbols(
-    session: AsyncSession,
-    repo_id: str,
-    symbol_id: str,
-    two_hop: list[MappedTest],
-    exclude_spec: Any = None,
-) -> dict[str, str]:
-    """``{selector: X}`` for tests that run *symbol_id* through one function X.
+async def _links_into(
+    session: AsyncSession, repo_id: str, targets: Collection[str], sources: Collection[str] | None
+) -> dict[tuple[str, str], bool]:
+    """``{(source, target): guess}`` over the reliable execution edges the test map walked.
 
-    X is a caller of the symbol the test calls directly, over the same reliable
-    execution edges the test map walked. A test with no such X found is left
-    out rather than shown unlabelled.
+    A pair with one known edge is no guess. *sources* narrows the read when given.
     """
-    if not two_hop:
-        return {}
-    inbound = await session.execute(
-        select(GraphEdge.source_node_id, GraphEdge.edge_type, GraphEdge.resolution_origin).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.target_node_id == symbol_id,
-            GraphEdge.edge_type.in_(sorted(EXECUTION_EDGE_TYPES)),
-        )
+    stmt = select(
+        GraphEdge.source_node_id,
+        GraphEdge.target_node_id,
+        GraphEdge.edge_type,
+        GraphEdge.resolution_origin,
+    ).where(
+        GraphEdge.repository_id == repo_id,
+        GraphEdge.target_node_id.in_(sorted(targets)),
+        GraphEdge.edge_type.in_(sorted(EXECUTION_EDGE_TYPES)),
     )
-    middles = {
-        source
-        for source, edge_type, origin in inbound.all()
-        if source != symbol_id
-        and is_reliable_execution_edge(edge_type, origin)
-        and not node_is_excluded(source, exclude_spec)
-    }
-    if not middles:
-        return {}
-    starts = {_test_node(t.selector): t.selector for t in two_hop}
-    outbound = await session.execute(
-        select(
-            GraphEdge.source_node_id,
-            GraphEdge.target_node_id,
-            GraphEdge.edge_type,
-            GraphEdge.resolution_origin,
-        ).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.source_node_id.in_(sorted(starts)),
-            GraphEdge.target_node_id.in_(sorted(middles)),
-            GraphEdge.edge_type.in_(sorted(EXECUTION_EDGE_TYPES)),
-        )
-    )
-    via: dict[str, str] = {}
-    # Sorted, so the same index always names the same X.
-    for source, target, edge_type, origin in sorted(outbound.all()):
+    if sources is not None:
+        stmt = stmt.where(GraphEdge.source_node_id.in_(sorted(sources)))
+    out: dict[tuple[str, str], bool] = {}
+    for source, target, edge_type, origin in (await session.execute(stmt)).all():
         if is_reliable_execution_edge(edge_type, origin):
-            via.setdefault(starts[source], symbol_identity(target))
-    return via
+            pair = (source, target)
+            out[pair] = out.get(pair, True) and is_guess(origin, source)
+    return out
 
 
 async def _test_links(
@@ -211,26 +184,43 @@ async def _test_links(
     symbol_id: str,
     fact: FunctionFact | None,
     exclude_spec: Any = None,
-) -> list[dict[str, str]]:
-    """Runnable selectors of the tests that call the symbol, or call it through one function."""
+) -> list[dict[str, Any]]:
+    """Runnable selectors of the tests that call the symbol, or call it through one function.
+
+    A two-hop test names that function, a caller of the symbol the test calls directly. One
+    with no such function found is left out rather than shown unlabelled. ``guess`` marks a
+    link that rests on a guessed call.
+    """
     from repowise.core.analysis.function_test_map import decode_tests
 
     mapped = decode_tests(fact.tests_json if fact is not None else None) or ()
     # A test in a file the repo rules exclude is not one to run.
     mapped = [t for t in mapped if not node_is_excluded(t.selector, exclude_spec)]
-    direct = [t for t in mapped if t.hops == 1]
-    links = [{"run": t.selector} for t in direct[:MAX_TEST_LINKS]]
-    if len(links) == MAX_TEST_LINKS:
-        return links
+    if not mapped:
+        return []
+    into = {s: g for (s, _), g in (await _links_into(session, repo_id, [symbol_id], None)).items()}
+
+    def link(selector: str, guess: bool, **via: str) -> dict[str, Any]:
+        return {"run": selector, **via, **({"guess": True} if guess else {})}
+
+    direct = [t.selector for t in mapped if t.hops == 1]
+    links = [link(t, into.get(_test_node(t), False)) for t in direct[:MAX_TEST_LINKS]]
     # Every two-hop test is looked up, so one with no chain found never takes
     # the slot of a later one that has it. At most k=5 are stored.
-    two_hop = [t for t in mapped if t.hops == 2]
-    via = await _via_symbols(session, repo_id, symbol_id, two_hop, exclude_spec)
-    links += [
-        {"run": t.selector, "via": _short_via(via[t.selector], t.selector, symbol_id)}
-        for t in two_hop
-        if t.selector in via
-    ]
+    two_hop = [t.selector for t in mapped if t.hops == 2]
+    middles = {s for s in into if s != symbol_id and not node_is_excluded(s, exclude_spec)}
+    if len(links) == MAX_TEST_LINKS or not two_hop or not middles:
+        return links
+    chains = await _links_into(session, repo_id, middles, {_test_node(t) for t in two_hop})
+    for selector in two_hop:
+        # A known chain first; then sorted, so the same index always names the same function.
+        found = sorted(
+            (guess or into[x], x) for (s, x), guess in chains.items() if s == _test_node(selector)
+        )
+        if found:
+            guess, x = found[0]
+            via = _short_via(symbol_identity(x), selector, symbol_id)
+            links.append(link(selector, guess, via=via))
     return links[:MAX_TEST_LINKS]
 
 
