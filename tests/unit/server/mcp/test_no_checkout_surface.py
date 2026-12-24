@@ -109,11 +109,14 @@ def test_the_no_checkout_list_stays_under_its_byte_ceiling():
     assert _size(listed) <= NO_CHECKOUT_LIST_CEILING, _size(listed)
 
 
-def test_identifiers_wait_for_the_hosted_port():
-    (full,) = tool_definitions(["get_answer"], workspace=False)
-    (lean,) = tool_definitions(["get_answer"], workspace=False, no_checkout=True)
-    assert "identifiers" in full["inputSchema"]["properties"]
-    assert "identifiers" not in lean["inputSchema"]["properties"]
+@pytest.mark.parametrize(
+    ("tool", "argument"), [("get_answer", "identifiers"), ("search_codebase", "scope")]
+)
+def test_an_argument_waits_for_the_hosted_port(tool, argument):
+    (full,) = tool_definitions([tool], workspace=False)
+    (lean,) = tool_definitions([tool], workspace=False, no_checkout=True)
+    assert argument in full["inputSchema"]["properties"]
+    assert argument not in lean["inputSchema"]["properties"]
 
 
 def _named(description: str, arg: str) -> bool:
