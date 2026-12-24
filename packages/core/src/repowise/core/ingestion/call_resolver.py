@@ -2558,7 +2558,10 @@ class CallResolver(
             return True, hit
 
         hit = self._unclassed_receiver_call(file_path, call, caller_id)
-        if hit is None and self._receiver_type_is_external(file_path, call, caller_id):
+        if hit is None and (
+            self._receiver_type_is_external(file_path, call, caller_id)
+            or self._ruby_constant_is_external(file_path, call)
+        ):
             # The method is the external type's: refused, not left to a name match.
             return True, None
         return hit is not None, hit

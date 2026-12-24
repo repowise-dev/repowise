@@ -23,6 +23,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion.call_resolver import CallResolver
 from repowise.core.ingestion.models import FileInfo, ParsedFile
 from repowise.core.ingestion.parser import parse_file
@@ -234,6 +236,73 @@ class Pool
   end
 end
 """
+
+
+RUBY_ROOM = """
+class Room
+  def join(user)
+    user
+  end
+end
+"""
+
+RUBY_STORE = """
+class Store
+  def dump(value)
+    value
+  end
+
+  def save(value)
+    CALL
+  end
+end
+"""
+
+
+def _save_targets(tmp_path: Path, call: str, extra: dict[str, str] | None = None) -> list[str]:
+    sources = {"lib/room.rb": RUBY_ROOM, "lib/store.rb": RUBY_STORE.replace("CALL", call)}
+    files = {path: ("ruby", source) for path, source in (sources | (extra or {})).items()}
+    return _targets_of(_edges(_parse_all(tmp_path, files), tmp_path), "::save")
+
+
+class TestRubyConstantReceiver:
+    """``File.join`` is an outside constant's method, never a same-named repo one."""
+
+    @pytest.mark.parametrize(
+        "call", ["File.join('a', 'b')", "Foo::File.join('a')", "Marshal.dump(value)"]
+    )
+    def test_an_outside_constant_gets_no_bare_name_edge(self, tmp_path: Path, call: str) -> None:
+        assert _save_targets(tmp_path, call) == []
+
+    @pytest.mark.parametrize(
+        "declaration",
+        [
+            "class File\nend\n",
+            "module File\nend\n",
+            "File = Struct.new(:x)\n",
+            "class ::File\n  def shred\n  end\nend\n",
+        ],
+    )
+    def test_a_declared_constant_keeps_the_bare_name(
+        self, tmp_path: Path, declaration: str
+    ) -> None:
+        targets = _save_targets(tmp_path, "File.join('a')", {"lib/file.rb": declaration})
+        assert targets == ["lib/room.rb::Room::join"]
+
+    def test_an_all_caps_constant_keeps_the_bare_name(self, tmp_path: Path) -> None:
+        targets = _save_targets(tmp_path, "LOBBY.join(1)", {"lib/lobby.rb": "LOBBY = Object.new\n"})
+        assert targets == ["lib/room.rb::Room::join"]
+
+    def test_a_type_of_another_language_does_not_declare_it(self, tmp_path: Path) -> None:
+        parsed = _parse_all(
+            tmp_path,
+            {
+                "lib/room.rb": ("ruby", RUBY_ROOM),
+                "lib/store.rb": ("ruby", RUBY_STORE.replace("CALL", "File.join('a')")),
+                "web/file.ts": ("typescript", "export class File {}\n"),
+            },
+        )
+        assert _targets_of(_edges(parsed, tmp_path), "::save") == []
 
 
 class TestReceiverlessTwin:

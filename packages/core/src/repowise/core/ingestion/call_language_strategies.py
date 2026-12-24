@@ -412,6 +412,9 @@ class LanguageStrategiesMixin:
         self._rails_index: Any = None
         self._rails_index_built = False
 
+        # Names Ruby files declare as constants, built on first use.
+        self._ruby_constants: frozenset[str] | None = None
+
         # C/C++ same-target resolution (lazy CppWorkspaceIndex)
         self._cpp_index: Any = None
         self._cpp_index_built = False
@@ -1829,6 +1832,20 @@ class LanguageStrategiesMixin:
         pattern = rf"((?:::)?(?:[A-Z]\w*::)*{receiver})\s*\.\s*{re.escape(call.target_name)}\b"
         m = re.search(pattern, text)
         return m.group(1) if m else (call.receiver_name or "")
+
+    def _ruby_constant_is_external(self, file_path: str, call: CallSite) -> bool:
+        """Is ``File.join``'s receiver a constant no Ruby file of the repo declares?"""
+        receiver = call.receiver_name or ""
+        if not receiver[:1].isupper() or self._language_of(file_path) != "ruby":
+            return False
+        if self._ruby_constants is None:
+            ruby = [s for s in self._symbols_by_id.values() if s.language == "ruby"]
+            # An assigned constant is ``constant`` or ``variable`` by its casing.
+            declared = {s.name for s in ruby if s.kind in ("class", "module", "constant", "variable")}
+            # ``class ::File`` is no symbol of its own; only its methods name it.
+            owners = {s.parent_name.rpartition("::")[2] for s in ruby if s.parent_name}
+            self._ruby_constants = frozenset(declared | owners)
+        return receiver not in self._ruby_constants
 
     def _resolve_ruby_conventional_receiver(
         self,
