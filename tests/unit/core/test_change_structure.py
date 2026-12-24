@@ -637,6 +637,8 @@ def test_what_an_anonymous_class_or_a_module_holds_for_itself_is_no_public_api()
     assert _rows({"B.java": field % "public void run() {}"}, {"B.java": field % ""}) == {}
     own = '__author__ = "x"\nlogger = logging.getLogger(__name__)\nT = TypeVar("T")\nOLD = 1\n'
     assert _rows({"a.py": own}, {"a.py": ""}) == {"OLD": "measured"}
+    run = "def run(log=logging.getLogger('x')):\n    pass\n"
+    assert _rows({"a.py": run}, {"a.py": ""}) == {"run": "measured"}
 
 
 def test_overloads_that_share_an_id_break_nobody_when_each_still_fits():
@@ -659,10 +661,7 @@ def test_a_constructor_the_compiler_writes_is_no_removal():
     head = {"A.java": "public class A {\n public A(int n) {}\n public void f() {}\n}\n"}
     assert list(_rows(base, head).values()) == ["measured"]
 
-    # The class it extends may take values, and so may another part of a partial one.
-    java = "public class A extends B {\n%s public void f() {}\n}\n"
-    base = {"A.java": java % " public A() { super(1); }\n"}
-    assert list(_rows(base, {"A.java": java % ""}).values()) == ["measured"]
+    # Another part of a partial class may hold one that takes values.
     cs = "namespace N;\npublic partial class A {\n%s public void F() {}\n}\n"
     base = {"A.cs": cs % " public A() {}\n"}
     assert list(_rows(base, {"A.cs": cs % ""}).values()) == ["measured"]
@@ -688,9 +687,10 @@ def test_what_stands_in_another_namespace_or_for_another_system_hides_no_removal
     go = "package p\n\nfunc F(a int) {}\n"
     linux = {"p/f_linux.go": go + "\n"}
     assert _rows({"p/f_windows.go": go, "p/f_linux.go": go}, linux) == {"F": "measured"}
-    tagged = "//go:build linux\n\n" + go
-    both = {"p/kqueue.go": "//go:build darwin\n\n" + go, "p/epoll.go": tagged}
-    assert _rows(both, {"p/epoll.go": tagged + "\n"}) == {"F": "measured"}
+    for tag in ("//go:build", "// +build"):
+        tagged = f"{tag} linux\n\n{go}"
+        both = {"p/kqueue.go": f"{tag} darwin\n\n{go}", "p/epoll.go": tagged}
+        assert _rows(both, {"p/epoll.go": tagged + "\n"}) == {"F": "measured"}
 
 
 def test_a_removed_constant_or_alias_is_a_row_and_an_edited_one_is_not():

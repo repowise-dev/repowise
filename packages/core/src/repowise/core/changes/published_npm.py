@@ -41,7 +41,9 @@ _ANY_MODULE = re.compile(r"""\b(?:from|import)\s*["']([^"']+)["']""")
 #: and so does a ``/*`` in a regular expression's class or one that never closes.
 _JS_COMMENT = re.compile(
     r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`"""
-    r"""|(?P<comment>//[^\n]*|(?<![\[\\])/\*.*?\*/)|(?<![\[\\])/\*.*""",
+    # A regular expression's class holding ``/*``, which opens no comment.
+    r"""|\[[^\]\n]*?/\*(?:(?!\*/)[^\]\n])*\]"""
+    r"""|(?P<comment>//[^\n]*|(?<!\\)/\*.*?\*/)|(?<!\\)/\*.*""",
     re.DOTALL,
 )
 _CODE_SUFFIX = re.compile(r"(?:\.d)?\.[mc]?[jt]sx?$")
@@ -400,18 +402,19 @@ class _ScriptFiles(NameFiles):
     def renamed(self, path: str, name: str) -> bool:
         """Whether a file read so far hands on *name* of *path*, itself or
         through other files, under another one or inside an object that may hold it."""
+        onward: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for file, passed in self.passed.items():
+            for target, there, here in passed:
+                if there in (name, ALL):
+                    onward[target].append((file, here))
         at, todo = {path}, [path]
         while todo:
-            source = todo.pop()
-            for file, passed in self.passed.items():
-                for target, there, here in passed:
-                    if target != source or there not in (name, ALL):
-                        continue
-                    if here not in (name, ALL):
-                        return True
-                    if file not in at:
-                        at.add(file)
-                        todo.append(file)
+            for file, here in onward[todo.pop()]:
+                if here not in (name, ALL):
+                    return True
+                if file not in at:
+                    at.add(file)
+                    todo.append(file)
         return False
 
     def _target(self, module: str, importer: str) -> str | None:

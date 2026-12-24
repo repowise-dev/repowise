@@ -177,6 +177,7 @@ def test_a_tree_or_a_barrel_that_cannot_be_read_leaves_the_package_open(npm, mon
         'import * as a from "./a";\nexport class C {\n  get = a.foo;\n}\n',
         'import type { foo } from "./a";\nexport interface C {\n  get: typeof foo;\n}\n',
         'import { foo } from "./a";\nconst g = /[/*]/;\nexport { foo };\n/** doc */\n',
+        'import { foo } from "./a";\nconst g = /[^/*]+/;\nexport { foo };\n/** doc */\n',
         'import { foo } from "./a";\nconst g = `x/*`;\nexport { foo };\n/** doc */\n',
     ],
 )
@@ -299,6 +300,7 @@ _FOO = "def foo():\n    return 1\n\n\ndef keep():\n    return 2\n"
         "import pkg._a as a\nfoo = a.foo\n",
         "import pkg._a\n",
         "from . import _a\nfoo = _a.foo\n",
+        "import os, \\\n    pkg._a as a\nfoo = a.foo\n",
         'import importlib\ndef __getattr__(n):\n    return getattr(importlib.import_module("pkg._a"), n)\n',
         'import lazy_loader as lazy\nlazy.attach(__name__, submod_attrs={"_a": ["foo"]})\n',
     ],

@@ -32,7 +32,7 @@ _FROM_IMPORT = re.compile(
     r"(?:\((?P<many>[^)]*)\)|(?P<one>(?:\\\n|[^\n;])*))",
     re.MULTILINE,
 )
-_IMPORT = re.compile(r"(?:^|[:;])[ \t]*import[ \t]+(?P<modules>[^\n;]+)", re.MULTILINE)
+_IMPORT = re.compile(r"(?:^|[:;])[ \t]*import[ \t]+(?P<modules>(?:\\\n|[^\n;])+)", re.MULTILINE)
 _PY_COMMENT = re.compile(r"#[^\n]*")
 _DUNDER_ALL = re.compile(r"^__all__[^=\n]*=\s*[\[(](?P<names>[^\])]*)[\])](?P<more>[^\n]*)", re.M)
 _DUNDER_ALL_GROWS = re.compile(
@@ -153,7 +153,7 @@ class _PythonFiles(NameFiles):
             for name, here in _items(names):
                 yield from self._taken(importer, m["module"], name, here)
         for m in _IMPORT.finditer(code):
-            for name, here in _items(m["modules"]):
+            for name, here in _items(m["modules"].replace("\\\n", "")):
                 for file in self._within(_dotted(name)):
                     yield file, WHOLE, here if here != name else ANY
         for name in _QUOTED_MODULE.findall(code) if _LAZY.search(code) else ():

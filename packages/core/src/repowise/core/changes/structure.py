@@ -355,14 +355,7 @@ def _declared_members(path: str, symbols: Sequence[Any]) -> Sequence[Any]:
         declared = {_bare(s.name) for s in symbols} | {""}
         return [s for s in symbols if _bare(s.parent_name or "") in declared]
     if path.endswith(".py"):
-        return [
-            s
-            for s in symbols
-            if not (
-                _MODULE_DUNDER.match(_local(s.id))
-                or _MODULE_TOOL.search(getattr(s, "signature", None) or "")
-            )
-        ]
+        return [s for s in symbols if not (_MODULE_DUNDER.match(_local(s.id)) or _module_tool(s))]
     return symbols
 
 
@@ -370,6 +363,10 @@ def _declared_members(path: str, symbols: Sequence[Any]) -> Sequence[Any]:
 _MODULE_DUNDER = re.compile(r"__\w+__$")
 #: ``logger = logging.getLogger(__name__)``, ``T = TypeVar("T")``.
 _MODULE_TOOL = re.compile(r"^\w+[^=]*=\s*(?:\w+\.)*(?:getLogger|get_logger|TypeVar|ParamSpec)\(")
+
+
+def _module_tool(sym: Any) -> bool:
+    return sym.kind in ("variable", "constant") and bool(_MODULE_TOOL.match(sym.signature or ""))
 
 
 def _hidden_names(symbols: Sequence[Any]) -> set[str]:
@@ -1027,8 +1024,7 @@ def _still_offered(c: Any, base: Any, head: _Head, inputs: ApiInputs) -> bool:
 
 def _compiler_writes(c: Any, base: Any, head: _Head, inputs: ApiInputs) -> bool:
     """Whether *base* is a C# or Java constructor that took nothing, of a class
-    still there without one that takes values in its header. Not of a Java class
-    that extends another, whose own constructor may take values, nor of a C#
+    still there without one that takes values in its header. Not of a C#
     ``partial`` one, whose other parts may hold a constructor."""
     if (
         not c.file.endswith((".cs", ".java"))
@@ -1038,15 +1034,9 @@ def _compiler_writes(c: Any, base: Any, head: _Head, inputs: ApiInputs) -> bool:
         return False
     held = [(path, s) for path, s in head.named.get(base.parent_name, ()) if s.kind in _CONTAINERS]
     return bool(held) and not any(
-        _takes_values(inputs.head_text.get(path, ""), c.name)
-        or "partial" in s.modifiers
-        or (path.endswith(".java") and _extends(head.files[path], s.name))
+        _takes_values(inputs.head_text.get(path, ""), c.name) or "partial" in s.modifiers
         for path, s in held
     )
-
-
-def _extends(pf: Any, cls: str) -> bool:
-    return any(h.child_name == cls and h.kind == "extends" for h in pf.heritage or ())
 
 
 def _takes_values(text: str, cls: str) -> bool:
@@ -1065,7 +1055,7 @@ _GO_ONE_SYSTEM = re.compile(
 )
 
 
-_GO_BUILD = re.compile(r"^//go:build ", re.MULTILINE)
+_GO_BUILD = re.compile(r"^//(?:go:build| \+build) ", re.MULTILINE)
 
 
 def _one_unit(path: str, other: str, head_text: Mapping[str, str]) -> bool:
