@@ -342,11 +342,11 @@ def test_a_bold_page_title_links_to_that_page_and_back():
 
 
 def test_stars_in_code_do_not_hide_the_bold_name_after_them():
-    flow = _flow()
-    text = "Pass `**kwargs` and `src/**` to **How app init works**."
+    flow = _flow(title="How a request to /files/*path is handled")
+    text = "Pass `**kwargs` and `src/**` to **How a request to `/files/*path` is handled**."
     home = _make_page("onboarding", "onboarding/how_it_works", text)
     attach_wiki_links_and_backlinks([home, flow])
-    assert _links(home) == [("How app init works", flow.page_id, "page")]
+    assert _links(home) == [(flow.title, flow.page_id, "page")]
 
 
 def test_a_page_named_and_referenced_as_code_gets_a_link_for_each():

@@ -38,7 +38,7 @@ _BACKTICK_REF_RE = re.compile(r"(?<!`)` *([A-Za-z_/.][\w./\-]*?) *`(?!`)")
 
 # A page names another page in bold, by its title. The first branch steps over a
 # code span, whose own ``**`` (a glob, ``**kwargs``) opens no bold.
-_BOLD_REF_RE = re.compile(r"`[^`\n]*`|\*\*([^*\n]+)\*\*")
+_BOLD_REF_RE = re.compile(r"`[^`\n]*`|\*\*((?:[^*`\n]|`[^`\n]*`)+)\*\*")
 
 # Markdown code fence — content inside is verbatim source, not refs.
 _FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
