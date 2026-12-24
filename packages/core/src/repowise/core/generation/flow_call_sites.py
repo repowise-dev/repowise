@@ -43,9 +43,12 @@ _EXPRESSION_ARMS = re.compile(
 _INLINE_ARM = re.compile(r"\b(?:match|switch)\b[^{}]*\{[^}]*(?:=>|->|:)[^}]*$")
 _EXPRESSION_IF = re.compile(r"(?:=|\breturn)\s*if\b.*\{$")
 # A Rust arm or block for the error: ``Err(e) => ..``, ``if let Err(e) = run() {``.
-_ERR_ARM = re.compile(r"Err\([^=]*=>|if\s+let\s+Err\([^{]*\{")
-_EACH = (".forEach(", ".for_each(", ".each(")
-_EACH_BLOCK = re.compile(r"\.each(?:_\w+)?\s*(?:\([^()]*\)\s*)?(?:do\b|\{)[^}]*$")
+_ERR_ARM = re.compile(r"Err\(.*?=>|if\s+let\s+Err\([^{]*\{")
+_EACH = (".forEach(", ".ForEach(", ".for_each(", ".each(", "->each(")
+_EACH_BLOCK = re.compile(r"\.each(?:_\w+)?\s*(?:\([^()]*\)\s*)?(?:do\b|\{)")
+_BLOCK_END = re.compile(r"\}|\bend\b")
+_ELSE_IF = re.compile(r"(?:else\s+if|elif|elsif|elseif)\b")
+_ELSE_ON_LINE = re.compile(r"[;}]\s*else\b")
 _RETURN = re.compile(r"return\s")
 _GUARD_RETURN = re.compile(r"(?:if|elif|else|unless)\b[^#]*[:)]\s*\{?\s*return\s")
 _COMMENT = ("#", "//", "/*", "*")
@@ -57,8 +60,9 @@ _CLOSURE = re.compile(
 _MAX_CALL_LINES = 60
 # A quoted string on one line; not a Rust lifetime (``&'a str``).
 _STRING = re.compile(r"\"(?:\\.|[^\"\\])*\"|(?<![&<\w])'(?:\\.|[^'\\])*'")
+_TEMPLATE = re.compile(r"`(?:\\.|[^`\\])*`")
 # ``//`` after a value is Python's division, so it needs an opening mark before it.
-_LINE_COMMENT = re.compile(r"(?:^|(?<=[(\[{,;)]))\s*//.*|(?:^|(?<=\s))#\s.*")
+_LINE_COMMENT = re.compile(r"(?:^|(?<=[(\[{,;]))\s*//.*|(?:^|(?<=\s))#\s.*")
 _MULTILINE_QUOTES = ('"""', "'''", "`")
 # What can hold a quote mark that opens nothing: strings, comments, a regex literal.
 _TOKEN = re.compile(
@@ -90,19 +94,41 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
-def _inside(text: str, opener: str) -> bool:
-    """Whether the end of *text* is still inside the brackets the last *opener* opens."""
+def _open_brackets(text: str) -> int:
+    return text.count("(") - text.count(")")
+
+
+def _open_block(text: str) -> bool:
+    """Whether *text* ends inside a brace block; braces between brackets hold a value."""
+    depth = blocks = 0
+    for char in text:
+        depth += (char == "(") - (char == ")")
+        if depth == 0:
+            blocks = max(0, blocks + (char == "{") - (char == "}"))
+    return blocks > 0
+
+
+def _hands_closure(text: str, opener: str) -> bool:
+    """Whether *text* ends inside a function handed to the last *opener*.
+
+    ``run().catch(handler())`` calls ``handler`` itself, at once.
+    """
     at = text.rfind(opener)
-    return at >= 0 and text.count("(", at) > text.count(")", at)
+    if at < 0 or _open_brackets(text[at:]) <= 0:
+        return False
+    given = text[at + len(opener) - 1 :]
+    return given == "(" or bool(_CLOSURE.search(given))
 
 
 def _taken_by(text: str) -> str | None:
     """The block of a function handed to a call that *text* leaves open, or a Rust error arm."""
-    if _inside(text, ".catch(") or _ERR_ARM.match(text):
+    arm = _ERR_ARM.match(text)
+    if _hands_closure(text, ".catch(") or (arm and _open_brackets(arm.group()) == 0):
         return "handler"
-    if any(_inside(text, each) for each in _EACH) or _EACH_BLOCK.search(text):
+    if any(_hands_closure(text, each) for each in _EACH):
         return "loop"
-    return None
+    blocks = list(_EACH_BLOCK.finditer(text))
+    return "loop" if blocks and not _BLOCK_END.search(text, blocks[-1].end()) else None
 
 
 def _block_of(text: str) -> str | None:
@@ -118,13 +144,23 @@ def _block_of(text: str) -> str | None:
     return "branch" if _EXPRESSION_IF.search(text) else None
 
 
-def _enclosing(lines: list[str], line: int, def_line: int) -> list[str]:
-    """Kinds of the blocks around *line*, innermost first, up to the definition."""
+def _in_condition(head: str, until: list[str]) -> bool:
+    """Whether the condition *head* opens is still open after the lines *until* the call."""
+    keyword = _ELSE_IF.match(head) or _HEAD.match(head)
+    rest = _code_only(head)[keyword.end() :] if keyword else ""
+    if _open_brackets(rest) <= 0:
+        return False
+    return not _past_condition("\n".join([rest, *map(_code_only, until)]))
+
+
+def _enclosing(lines: list[str], line: int, def_line: int, col: int) -> list[str]:
+    """Kinds of the blocks around the call at *line*, *col*, innermost first, up to the definition."""
     kinds: list[str] = []
     limit = _indent(lines[line - 1])
-    for text in reversed(lines[max(def_line - 1, 0) : line - 1]):
+    for number in range(line - 1, max(def_line, 1) - 1, -1):
         if limit == 0:
             break
+        text = lines[number - 1]
         indent = _indent(text)
         # ``} catch (e) {`` opens a block like any other head.
         stripped = text.strip().lstrip("}").strip()
@@ -139,29 +175,40 @@ def _enclosing(lines: list[str], line: int, def_line: int) -> list[str]:
             break
         limit = indent
         kind = _block_of(stripped)
+        if kind == "branch" and _in_condition(
+            stripped, [*lines[number : line - 1], _code_only(lines[line - 1])[:col]]
+        ):
+            kind = "test" if _ELSE_IF.match(stripped) else None
         if kind:
             kinds.append(kind)
     return kinds
 
 
 def _past_condition(rest: str) -> bool:
-    """Whether *rest*, the text from a block's condition up to a call, has entered the block."""
+    """Whether *rest*, the text from a block's condition up to a call, has entered the block.
+
+    *rest* is blanked by :func:`_code_only`.
+    """
+    if other := _ELSE_ON_LINE.search(rest):
+        body = rest[other.end() :]
+        return _open_block(body) or not re.search(r"[{;]", body)
     rest = rest.lstrip()
+    if re.match(r"[^{]*:\s", rest) and not rest.startswith("("):
+        return True  # ``if ok: call()``
     if rest.startswith("("):  # ``if (x) call();``, ``if (x) { call();``
         close = _signature_end(rest)
         after = rest[close + 1 :].lstrip()
         if not close or not after.startswith("{"):
             return bool(close) and ";" not in after
         rest = after
-    if "{" in rest:
-        return rest.count("{") > rest.count("}")
-    return bool(re.search(r":\s", rest))
+    return _open_block(rest) or bool(re.search(r"\).*:\s", rest))
 
 
 def _same_line(text: str, col: int) -> str | None:
     """The block a call at *col* of its own line sits in: ``if (x) call();``."""
-    before = text[:col].lstrip().lstrip("}").lstrip()
-    if taken := _taken_by(before):
+    before = _code_only(text)[:col].lstrip().lstrip("}").lstrip()
+    # A call right after ``.catch(`` is the argument, not the body of one.
+    if not before.endswith((".catch(", *_EACH)) and (taken := _taken_by(before)):
         return taken
     if _INLINE_ARM.search(before):
         return "arm"
@@ -169,8 +216,9 @@ def _same_line(text: str, col: int) -> str | None:
     kind = _BLOCK_OF.get(head.group(1)) if head else None
     if kind is None or kind == "cleanup":
         return kind
-    if re.match(r"(?:else\s+if|elif|elsif|elseif)\b", before):
-        return kind  # its condition is itself reached only sometimes
+    if other := _ELSE_IF.match(before):
+        # Its condition is itself reached only sometimes.
+        return kind if _past_condition(before[other.end() :]) else "test"
     rest = before[head.end() :]
     if head.group(1) in ("else", "default"):
         return kind
@@ -185,7 +233,7 @@ def _code_only(text: str) -> str:
     def blank(found: re.Match[str]) -> str:
         return " " * len(found.group())
 
-    return _LINE_COMMENT.sub(blank, _STRING.sub(blank, text))
+    return _LINE_COMMENT.sub(blank, _TEMPLATE.sub(blank, _STRING.sub(blank, text)))
 
 
 def _find_call(text: str, names: Collection[str]) -> re.Match[str] | None:
@@ -279,39 +327,50 @@ def call_context(lines: list[str], line: int | None, def_line: int | None, col: 
     if _WITH.match(text):
         return "with"
     here = _same_line(text, col)
-    kinds = ([here] if here else []) + _enclosing(lines, line, def_line or 1)
-    return _context_of(kinds, text.strip())
+    kinds = ([here] if here else []) + _enclosing(lines, line, def_line or 1, col)
+    return _context_of(kinds, text.strip(), here == "branch" or not col)
 
 
-def _context_of(kinds: list[str], stripped: str) -> str:
-    """The context that *kinds*, the blocks around a call from the inside out, amount to."""
+def _context_of(kinds: list[str], stripped: str, in_body: bool) -> str:
+    """The context that *kinds*, the blocks around a call from the inside out, amount to.
+
+    *in_body* is false for a call in the condition that opens its own line, *stripped*.
+    """
     for kind in ("handler", "cleanup", "loop"):
         if kind in kinds:
             return kind
-    inner = next((k for k in kinds if k in ("branch", "arm")), None)
+    inner = next((k for k in kinds if k in ("branch", "arm", "test")), None)
     # A return in a ``case`` is that case's answer, not a way out of the function.
-    if _GUARD_RETURN.match(stripped) or (inner == "branch" and _RETURN.match(stripped)):
+    if (in_body and _GUARD_RETURN.match(stripped)) or (inner == "branch" and _RETURN.match(stripped)):
         return "early_exit"
     return "conditional" if inner else "always"
 
 
-def _deferred_by(lines: list[str], line: int, def_line: int, end: tuple[int, int]) -> int | None:
-    """Line of the ``defer`` that holds the call ending at *end* back until its caller returns.
+def _deferred_by(
+    lines: list[str], line: int, def_line: int, col: int, end: tuple[int, int]
+) -> list[int]:
+    """Lines of the ``defer`` s that hold back the call at *col*..*end*, innermost first.
 
     ``defer a().Save(b())`` holds back ``Save`` alone: Go runs the receiver and
     the arguments at once.
     """
+    held: list[int] = []
+    limit = _indent(lines[line - 1]) + 1
     if re.match(r"\s*defer\s+(?!func\b|\{)", lines[line - 1]):
         rest = _code_only(lines[end[0] - 1])[end[1] :].strip()
-        return line if rest in ("", ";") else None
-    limit = _indent(lines[line - 1]) + 1
+        if rest not in ("", ";") and not rest.startswith("//"):
+            return []
+    elif re.match(r"\s*defer\b", lines[line - 1]):
+        before = _code_only(lines[line - 1])[:col]
+        if "}" in before and before.count("{") == before.count("}"):
+            return []  # ``defer func(v int) { .. }(build())``
     for number in range(line, max(def_line, 1) - 1, -1):
         text = lines[number - 1]
         if text.strip() and _indent(text) < limit:
             if re.match(r"\s*defer\b", text):
-                return number
+                held.append(number)
             limit = _indent(text)
-    return None
+    return held
 
 
 def call_site(
@@ -327,11 +386,11 @@ def call_site(
         col = start.start() if start and at == line else 0
         context = call_context(lines, line, def_line, col)
         end = call_end(lines, at, start)
-        order: tuple[int, ...] = (0, *end)
-        held = _deferred_by(lines, line, def_line or 1, end) if context == "cleanup" else None
-        if held:
-            order = (1, -held, *end)  # the last ``defer`` runs first, its body in order
-        elif context == "cleanup" and re.match(r"\s*defer\b", lines[line - 1]):
+        cleanup = context == "cleanup"
+        held = _deferred_by(lines, line, def_line or 1, col, end) if cleanup else []
+        # The last ``defer`` runs first, and its body in order.
+        order = (*(part for defer in reversed(held) for part in (1, -defer)), 0, *end)
+        if not held and context == "cleanup" and re.match(r"\s*defer\b", lines[line - 1]):
             eager = re.sub(r"defer\s+", "", lines[line - 1], count=1)
             context = call_context([*lines[: line - 1], eager], line, def_line)
         on_base = bool(start and _ON_BASE.search(lines[at - 1][: start.start()]))
@@ -344,6 +403,8 @@ _KEYWORD_BODY = re.compile(
     r"(?:class\s+)?(?:def|procedure|function|constructor|destructor)\b", re.IGNORECASE
 )
 _BODY_FRAME = re.compile(r"(?:begin|end)?[;.]?", re.IGNORECASE)
+# Ruby on one line: ``def noop; end``, ``def area() = width * height``.
+_ONE_LINE_BODY = re.compile(r"def\s+[\w.?!]+\s*(?:[;\s]\s*(.*?)[;\s]*\bend$|=\s*(.+))")
 _COLON_BODY = re.compile(r"(?:static\s+|async\s+)*(?:def|func)\b")
 _TYPE = re.compile(r"\s*[A-Z][\w.\[\], ]*")
 _NO_ANSWER = re.compile(
@@ -376,6 +437,8 @@ def _own_text(text: str, flat: str) -> str | None:
         return text[brace + 1 :].rstrip("} \n")
     if _KEYWORD_BODY.match(flat):
         rest = flat.splitlines()[1:]
+        if not rest and (one := _ONE_LINE_BODY.match(flat)):
+            return one.group(1) or one.group(2) or ""
         return "\n".join(t for t in rest if not _BODY_FRAME.fullmatch(t.strip())) if rest else None
     return flat.partition("=")[2] or None  # ``fun x() = y``
 

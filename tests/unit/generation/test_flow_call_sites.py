@@ -49,6 +49,31 @@ def _context(source: str, call: str = "work(") -> str:
         ("function run() {\n  if (ok) other(); work();\n}", "always"),
         ("function run() {\n  if (ok({a: 1})) work();\n}", "conditional"),
         ("func run() {\n\tif ok { work() }\n}", "conditional"),
+        # Punctuation inside a string ends no block.
+        ("function run() {\n  if (c == '(') { work(); }\n}", "conditional"),
+        ("function run() {\n  if (ok) log(\"a; b\", work());\n}", "conditional"),
+        ("function run() {\n  if (ok) { note(\"}\"); work(); }\n}", "conditional"),
+        ("def run():\n    if ok: cache = {}; work()", "conditional"),
+        ("function run() {\n  if (a) b(); else work();\n}", "conditional"),
+        ("function run() {\n  if (a) { b(); } else work();\n}", "conditional"),
+        ("function run() {\n  if (a) { b(); } else { c(); } work();\n}", "always"),
+        # What a guard tests runs; what it returns does not.
+        ("function run() {\n  if (!work()) return false;\n}", "always"),
+        ("function run() {\n  if (bad) return work();\n}", "early_exit"),
+        ("function run() {\n  if (ok) { return abort(); } work();\n}", "always"),
+        ("function run() {\n  if (\n    ok &&\n    work()\n  ) {\n    other();\n  }\n}", "always"),
+        ("function run() {\n  if (a\n      || b(c)) {\n    work();\n  }\n}", "conditional"),
+        ("def run():\n    if a and (\n        b\n        or work()\n    ):\n        other()", "always"),
+        ("def run():\n    if a and (\n        b\n    ):\n        work()", "conditional"),
+        ("def run():\n    if a:\n        b()\n    elif work(): return 1", "conditional"),
+        ("fn run() {\n    match go() {\n        Err(e) if e.kind() == Gone => work(e),\n    }\n}", "handler"),
+        ("fn run() {\n    if let Err(e) = go(Config {\n        value: work(),\n    }) {\n        log(e);\n    }\n}", "always"),
+        # A call that makes the callback runs at once.
+        ("function run() {\n  p.catch(work());\n}", "always"),
+        ("function run() {\n  items.forEach(work());\n}", "always"),
+        ("function run() {\n  items.forEach(x => (work(x)));\n}", "loop"),
+        ("void Run()\n{\n    items.ForEach(x => work(x));\n}", "loop"),
+        ("def run\n  items.each do |x| save(x) end; work()\nend", "always"),
         # A quote mark in a comment, a string or a regex opens no string.
         ("function run() {\n  // a ` mark\n  for (const v of xs) {\n    work(v);\n  }\n}", "loop"),
         ("function run() {\n  s = s.replace(/`/g, '');\n  if (ok) {\n    work();\n  }\n}", "conditional"),
@@ -86,6 +111,10 @@ def test_the_text_of_a_string_does_not_move_a_call():
 def test_a_comment_does_not_end_a_call():
     assert _order("def run():\n    save(  # )\n        build(),\n    )", {"save": 2, "build": 3}) == ["build", "save"]
     assert _order("def run():\n    save(n // 2, build())", {"save": 2, "build": 2}) == ["build", "save"]
+    halved = "def run():\n    save(size() // 2, build())"
+    assert _order(halved, {"save": 2, "size": 2, "build": 2}) == ["size", "build", "save"]
+    noted = "function run() {\n  log(`item # ${n}`, build());\n}"
+    assert _order(noted, {"log": 2, "build": 2}) == ["build", "log"]
 
 
 def test_a_call_on_the_base_is_told_apart():
@@ -117,6 +146,10 @@ def test_defer_holds_back_the_call_and_not_its_arguments():
     assert _order(noted, {"release": 2, "work": 3}) == ["work", "release"]
     wrapped = ["func run() {", "\tdefer func() { stop() }()", "\twork()", "}"]
     assert call_site(wrapped, [2], 1, ["stop"]).context == "cleanup"
+    given = "func run() {\n\tdefer func(v int) { flush(v) }(build())\n\twork()\n}"
+    assert _order(given, {"flush": 2, "build": 2, "work": 3}) == ["build", "work", "flush"]
+    nested = "func run() {\n\tdefer func() {\n\t\tdefer stop()\n\t\tflush()\n\t}()\n\twork()\n}"
+    assert _order(nested, {"stop": 3, "flush": 4, "work": 6}) == ["work", "flush", "stop"]
 
 
 def test_the_most_direct_of_several_calls_stands_for_the_step():
@@ -145,6 +178,11 @@ def test_the_most_direct_of_several_calls_stands_for_the_step():
         ("procedure TJob.Run;\nbegin\n  DoIt;\nend;", "work"),
         ("procedure Run; virtual; abstract;", "none"),
         ("function save(Order $o): void;", "none"),
+        ("function save() {}", "empty"),
+        ("def noop; end", "empty"),
+        ("def noop() end", "empty"),
+        ("def name; @name; end", "work"),
+        ("def area() = width * height", "work"),
     ],
 )
 def test_what_a_method_does_itself(source, body):
