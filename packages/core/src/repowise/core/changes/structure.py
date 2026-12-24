@@ -611,8 +611,8 @@ def _partial_left(
     source: Any, head_sha: str | None, base: Sequence[Any], head: Sequence[Any]
 ) -> frozenset[str]:
     """The C# ``partial`` classes *base* declares and *head* does not that some
-    file of the head commit still does, namespace included. Blocking (git reads
-    and parsing, only for such a class)."""
+    file of the head commit still does, namespace included (any namespace
+    when too many files declare one). Blocking (git reads and parsing, only for such a class)."""
     from repowise.core.analysis.git_cli import run_git
 
     def parts(parsed: Sequence[Any]) -> dict[str, str]:
@@ -631,13 +631,16 @@ def _partial_left(
         return frozenset()
     # A long list does not fit a command line: any name then, up to the file ceiling.
     names = "|".join(sorted(lost)) if len(lost) <= 200 else "[A-Za-z_][A-Za-z0-9_]*"
-    declares = (
-        rf"partial +(class|struct|interface|record|record +struct) +({names})([^A-Za-z0-9_]|$)"
-    )
-    proc = run_git(["-C", source.repo_path, "grep", "-lzE", declares, head_sha, "--", "*.cs"])
+    kind = "(class|struct|interface|record( +(class|struct))?)"
+    declares = rf"partial +{kind} +({names})([^A-Za-z0-9_]|$)"
+    grep = ["-C", source.repo_path, "grep"]
+    proc = run_git([*grep, "-lzE", declares, head_sha, "--", "*.cs"])
     files = [name.split(":", 1)[1] for name in proc.stdout.split("\0") if ":" in name]
     if len(files) > MAX_PARSED_FILES:
-        return frozenset()
+        # Too many to parse: every class of a name that is still written counts as there.
+        proc = run_git([*grep, "-hoE", declares, head_sha, "--", "*.cs"])
+        written = set(re.findall(r"\w+", proc.stdout))
+        return frozenset(held for held, name in left.items() if name in written)
     return frozenset(left.keys() & parts(parse_files(source.read(head_sha, sorted(files)))).keys())
 
 

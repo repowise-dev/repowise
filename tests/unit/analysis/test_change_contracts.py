@@ -181,6 +181,20 @@ def test_removed_symbol_with_outside_caller_is_breaking():
     assert [c.name for c in impact.breaking] == ["gone"]
 
 
+def test_a_function_that_becomes_a_value_is_removed():
+    base = [_file("app/a.py", [_sym("a", path="app/a.py", sig="a()")])]
+    head = [_file("app/a.py", [_sym("a", path="app/a.py", sig="1", kind="constant")])]
+
+    impact = _compute(
+        base,
+        head,
+        calls=[("app/b.py::main", "app/a.py::a")],
+        removal_only_kinds=frozenset({"constant"}),
+    )
+
+    assert [(c.name, c.change) for c in impact.breaking] == [("a", "removed")]
+
+
 def test_signature_change_reports_the_same_named_method_it_belongs_to():
     # Two classes, both with `login`. Only AuthService's changes, so only that
     # id may be reported -- and against its own callers.

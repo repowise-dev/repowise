@@ -607,7 +607,7 @@ def test_a_csharp_namespace_written_without_its_block_moves_nothing():
     assert _rows({"A.cs": block.replace("N\n", "N.Old\n", 1)}, moved) == {"N.Old.A": "measured"}
 
 
-def test_a_partial_class_with_a_part_the_change_left_alone_is_not_removed(tmp_path):
+def test_a_partial_class_with_a_part_the_change_left_alone_is_not_removed(tmp_path, monkeypatch):
     from repowise.core.analysis.change_health.sources import GitRevisionSource
 
     part = "namespace N;\npublic partial class %s { public void F() {} }\n"
@@ -615,21 +615,25 @@ def test_a_partial_class_with_a_part_the_change_left_alone_is_not_removed(tmp_pa
     _git(tmp_path, "config", "commit.gpgsign", "false")
     # ``B`` lives on in another namespace, which is another class.
     other = (part % "B").replace("N;", "M;")
-    _write(tmp_path, {"A.cs": part % "A", "B.cs": other})
+    record = "namespace N;\npublic partial record class C { }\n"
+    _write(tmp_path, {"A.cs": part % "A", "B.cs": other, "C.cs": record})
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-q", "-m", "feat: seed")
     source = GitRevisionSource(str(tmp_path), hunks=False)
-    lost = {"A.One.cs": part % "A", "B.One.cs": part % "B"}
+    lost = {"A.One.cs": part % "A", "B.One.cs": part % "B", "C.One.cs": record}
     base = st.parse_files({p: t.encode() for p, t in lost.items()})
     head = _git(tmp_path, "rev-parse", "HEAD")
-    assert st._partial_left(source, head, base, []) == {"N.A"}
+    assert st._partial_left(source, head, base, []) == {"N.A", "N.C"}
     assert st._partial_left(None, head, base, base) == frozenset()
     # More names than a command line holds.
     many = "namespace N;\n" + "".join(
         f"public partial class {'L' * 90}{i} {{ }}\n" for i in range(999)
     )
-    base += st.parse_files({"M.cs": many.encode()})
-    assert st._partial_left(source, head, base, []) == {"N.A"}
+    more = [*base, *st.parse_files({"M.cs": many.encode()})]
+    assert st._partial_left(source, head, more, []) == {"N.A", "N.C"}
+    # More files than are parsed: a class of a name still written is not called removed.
+    monkeypatch.setattr(st, "MAX_PARSED_FILES", 0)
+    assert st._partial_left(source, head, more, []) == {"N.A", "N.B", "N.C"}
 
 
 def test_what_an_anonymous_class_or_a_module_holds_for_itself_is_no_public_api():
