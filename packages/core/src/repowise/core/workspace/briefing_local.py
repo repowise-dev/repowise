@@ -321,7 +321,7 @@ _WINDOWS = (*WINDOW_DAYS, SINCE)
 _PARTS = ("overviews", *_WINDOWS)
 _Texts = dict[str, dict[str, Any]]
 #: Text paid for that the file did not take, served from here and written with
-#: the next text that it does.
+#: the next text, or on a read once :data:`RETRY_SECONDS` have passed.
 _UNWRITTEN: dict[Path, _Texts] = {}
 
 
@@ -383,11 +383,10 @@ def _save(root: Path, new: _Texts) -> None:
     try:
         texts = {"version": PROMPT_VERSION, **_with(_load(root), new)}
         _briefings_path(root).parent.mkdir(exist_ok=True)
-        atomic_write_text(_briefings_path(root), json.dumps(texts, ensure_ascii=False))
+        atomic_write_text(_briefings_path(root), json.dumps(texts))
         _UNWRITTEN.pop(root, None)
     except OSError as exc:
         _UNWRITTEN[root] = new
-        _RUNS.failed(_save_key(root))
         logger.warning("workspace_briefing_not_written", error=f"{type(exc).__name__}: {exc}")
 
 
@@ -416,9 +415,16 @@ def _save_key(root: Path) -> tuple[str, ...]:
     return (str(root), "save")
 
 
+async def _saved(root: Path, save: Callable[..., None], *args: Any) -> None:
+    """Run *save* on a thread; text the file did not take waits before the next try."""
+    await asyncio.to_thread(save, root, *args)
+    if root in _UNWRITTEN:
+        _RUNS.failed(_save_key(root))
+
+
 async def _save_again(root: Path) -> None:
     async with _turn(root):
-        await asyncio.to_thread(_save, root, {})
+        await _saved(root, _save, {})
 
 
 async def _write(
@@ -434,7 +440,7 @@ async def _write(
                 return kept
             text = await _ask(primary, built, kept)
             if text is not None and text != kept:
-                await asyncio.to_thread(_keep, root, built, text)
+                await _saved(root, _keep, built, text)
         except Exception:
             _RUNS.failed(_run_key(root, built))
             raise

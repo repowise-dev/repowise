@@ -462,7 +462,7 @@ async def test_a_corrupt_text_file_reads_as_empty_and_is_written_again(ws, monke
     path = ws.root / ".repowise-workspace" / local.BRIEFINGS_FILENAME
     path.write_text(content, encoding="utf-8")
     assert (await ws.read())["overview"] == "Ein Geschäft."
-    assert "Geschäft" in path.read_text(encoding="utf-8")
+    assert list(json.loads(path.read_bytes())["overviews"].values()) == ["Ein Geschäft."]
     assert (await ws.read())["prose_status"] == "ready" and len(provider.systems) == 1
 
 
@@ -601,7 +601,9 @@ async def test_unwritten_text_is_written_after_the_wait_without_another_call(ws,
     local._RUNS.failures.clear()  # as after the wait
     await ws.read()
     await asyncio.gather(*local._RUNS.tasks.values())
-    assert "A shop." in path.read_text(encoding="utf-8") and not local._UNWRITTEN
+    assert (
+        "A shop." in path.read_text(encoding="utf-8") and ws.root.resolve() not in local._UNWRITTEN
+    )
     assert len(provider.systems) == 1
 
 
@@ -713,12 +715,15 @@ async def test_many_since_windows_leave_the_standing_text_in_place(ws, monkeypat
     assert (await ws.read())["prose_status"] == "ready" and len(provider.systems) == 1
 
 
-async def test_a_half_surrogate_in_the_file_is_served_clean(ws, monkeypatch):
-    _use(monkeypatch, _reply())
+async def test_a_half_surrogate_in_the_file_is_served_clean_and_blocks_no_write(ws, monkeypatch):
+    provider = _use(monkeypatch, _reply())
     await ws.read()
     path = ws.root / ".repowise-workspace" / local.BRIEFINGS_FILENAME
     path.write_text(path.read_text("utf-8").replace("A shop.", "A \\ud800 shop."), "utf-8")
     assert (await ws.read())["overview"] == "A ? shop."
+    _link(ws.root, "http", "event")
+    assert (await ws.read())["prose_status"] == "ready"
+    assert len(json.loads(path.read_bytes())["overviews"]) == len(provider.systems) == 2
 
 
 def test_two_event_loops_at_once_each_pay_at_most_once_and_the_text_stays(ws, monkeypatch):
