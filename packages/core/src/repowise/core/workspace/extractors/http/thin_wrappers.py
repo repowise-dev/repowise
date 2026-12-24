@@ -125,7 +125,7 @@ _FUNCTION_RE = re.compile(
 # `const name = (` / `const name = async (` / `const name = function (`, or one bare parameter.
 _ARROW_RE = re.compile(
     r"\b(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*"
-    r"(?:async\s+)?(?:function\b\s*\*?\s*[\w$]*\s*)?(?:(?P<paren>\()|(?P<bare>[A-Za-z_$][\w$]*)\s*=>)"
+    r"(?:async\s+)?(?:function\b\s*\*?\s*[\w$]*\s*)?(?:" + GENERIC_ARGS + r"(?P<paren>\()|(?P<bare>[A-Za-z_$][\w$]*)\s*=>)"
 )
 _OBJECT_RE = re.compile(
     r"\b(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::[^=\n]+)?=\s*\{"
@@ -134,10 +134,12 @@ _OBJECT_RE = re.compile(
 # `key: function (`, `key(`, `async key(`.
 _MEMBER_RE = re.compile(
     r"\s*(?:async\s+)?(?P<key>[A-Za-z_$][\w$]*)\s*(?:"
-    r":\s*(?:async\s+)?(?:function\b\s*\*?\s*[\w$]*\s*)?(?:(?P<paren>\()|(?P<bare>[A-Za-z_$][\w$]*)\s*=>)"
+    r":\s*(?:async\s+)?(?:function\b\s*\*?\s*[\w$]*\s*)?(?:" + GENERIC_ARGS + r"(?P<paren>\()|(?P<bare>[A-Za-z_$][\w$]*)\s*=>)"
     r"|" + GENERIC_ARGS + r"(?P<method>\())"
 )
-_BODY_RE = re.compile(r"\s*(?::[^{};=`]*?)?\s*(?:=>\s*)?(?P<open>\{)?")
+_BODY_RE = re.compile(
+    r"\s*(?::(?:[^{};=`]|\{[^{}]*\}(?=\s*(?:[>\[|&{]|=>)))*)?(?:=>\s*)?(?P<open>\{)?"
+)
 
 
 #: ``(method, url, lead)`` of a request, the method None when it is there and unread.

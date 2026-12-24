@@ -425,6 +425,24 @@ def test_locals_spread_into_each_other_stay_quick(tmp_path: Path) -> None:
     assert _verbs(tmp_path, wrapper, "send('/orders');\n") == []
 
 
+@pytest.mark.parametrize(
+    "head",
+    [
+        "async function send<T>(url: string, options: RequestInit = {}): Promise<T> {",
+        "function send(url: string, options?: Opts): { ok: boolean } {",
+        "const send = async <T>(url: string, options?: Opts): Promise<{ data: T }> => {",
+        "const send = (url: string, options?: Opts): Promise<Response> => {",
+    ],
+)
+def test_a_wrapper_with_a_return_type(tmp_path: Path, head: str) -> None:
+    wrapper = head + "\n  return fetch(`/api${url}`, { ...options });\n}\n"
+    call = "function save() {\n  const opts = { method: 'POST' };\n  send('/orders', opts);\n}\n"
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/a.ts").write_text(wrapper + call, encoding="utf-8")
+    found = [c.contract_id for c in HttpExtractor().extract(tmp_path, "web")]
+    assert found == ["http::POST::/api/orders"]
+
+
 def test_options_spread_into_a_local_first_are_the_callers(tmp_path: Path) -> None:
     wrapper = (
         "function send(url, options = {}) {\n  const config = { ...options, headers };\n"
