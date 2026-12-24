@@ -588,6 +588,12 @@ def _passed_method(
     return _overridden(hole.group("default") or "", passed)
 
 
+def _is_whole_hole(method: str) -> bool:
+    """Whether *method* is what a parameter passed on whole may hold, or not."""
+    hole = _METHOD_HOLE_RE.fullmatch(method)
+    return hole is not None and hole.group("whole") is not None
+
+
 def _own_method(holes: list[str], how: str, verb: str) -> str | None:
     """The method of a call that hands on options naming *holes*.
 
@@ -611,8 +617,9 @@ def _assumed_for(
     names, verb = assumed.group("params").split(","), assumed.group("verb") or ""
     passed = [arg for param, arg in zip(wrapper.params, args, strict=False) if param in names]
     read = [_method(arg, scope, strings, local) for arg in passed]
-    if written := next((m for m in read if m and "${" not in m), None):
-        return written
+    # Options are merged in order, so the last to name a method says it.
+    if said := next((m for m in reversed(read) if m and not _is_whole_hole(m)), None):
+        return said
     # `{ init: { method: 'POST' } }` may still reach the request
     nested = any(not m and METHOD_ENTRY_RE.search(arg) for arg, m in zip(passed, read, strict=True))
     settled = None not in read and not nested
@@ -889,6 +896,20 @@ def _methods_set(file: _File, fn: _Function) -> Iterator[tuple[re.Match[str], st
             yield m, value
 
 
+_URL_TEXT_RE = re.compile(r"\$\{[^{}]*\}|URLSearchParams\([^()]*\)")
+
+
+def _options_among(params: list[str], body: str) -> list[str]:
+    """Those of *params* that may carry a method: an options name the *body* hands on whole."""
+    named = [p for p in params if _OPTIONS_NAME_RE.match(p)]
+    rest = _URL_TEXT_RE.sub("", body)  # `${qs(params)}` is the query
+    # `config.timeout` is a field of its own.
+    field = r"(?![\w$])(?!\??\.(?!method\b)\w)"
+    handed = [p for p in named if re.search(rf"(?<![\w$]){re.escape(p)}{field}", rest)] or named
+    # `params` beside a real `options` is the query too.
+    return [p for p in handed if p not in ("params", "o")] or handed
+
+
 def _assumption(options: list[str], defaults: set[str], named: str) -> str:
     """What to assume of a body that takes its method from *options*, empty for nothing."""
     if len(defaults) > 1:
@@ -911,9 +932,7 @@ def _assumed_method(file: _File, fn: _Function) -> str:
     body = file.content[fn.body_start : fn.body_end]
     used = [p for p in fn.params if re.search(rf"(?:(?<![\w$.])|(?<=\.{{3}})){re.escape(p)}(?![\w$])", body)]
     unread = "?" + ",".join(used)
-    options = [p for p in used if _OPTIONS_NAME_RE.match(p)]
-    # `params` beside a real `options` is the query.
-    options = [p for p in options if p not in ("params", "o")] or options
+    options = _options_among(used, body)
     defaults: set[str] = set()
     for m, value in _methods_set(file, fn):
         read = _named_method(value, body, m.group("into") or "")
