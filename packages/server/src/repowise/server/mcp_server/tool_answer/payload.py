@@ -223,7 +223,7 @@ _ASKS_DEFINITIONS_RE = re.compile(
     r"|(?:which|what|how many|list|show)(?: (?:me|all|the|every))* (?:definition|implementation)s?"
     rf" of {_ONE_NAME}(?: (?:exist|are there))?"
     rf"|(?:which|what) (?:file|module|class|package)(?:s|es)? (?:define|declare|implement)s? {_ONE_NAME}"
-    r")\s*\??\s*",
+    r")(?: in (?:this|the) (?:repo|repository|codebase|project))?\s*\??\s*",
     re.IGNORECASE,
 )
 
