@@ -14,8 +14,8 @@ from repowise.core.generation.flow_call_sites import (
 
 
 def _lines(source: str) -> list[str]:
-    path = "a.py" if source.startswith("def") else "a.ts"
-    return source_lines(path, source.strip("\n").split("\n"))
+    language = "python" if source.startswith("def") else "typescript"
+    return source_lines(language, source.strip("\n").split("\n"))
 
 
 def _context(source: str, call: str = "work(") -> str:
@@ -84,7 +84,9 @@ def _context(source: str, call: str = "work(") -> str:
         ("def run():\n    if a:\n        b()\n    elif work(): return 1", "conditional"),
         ("def run(n):\n    if n // 2: work()", "conditional"),
         ("function run() {\n  if (!ok) return report(\n    work(),\n  );\n}", "conditional"),
+        ("function run(u) {\n  if (/^https?:\\/\\//.test(u)) { work(); }\n}", "conditional"),
         ("function run() {\n  if (a) { if (b) c(); else d(); work(); }\n}", "conditional"),
+        ("func run() {\n    switch state {\n    case .ready:\n        work()\n    }\n}", "conditional"),
         # A name that is a keyword elsewhere opens no block.
         ("def run():\n    select(User).where(\n        work())", "always"),
         ("def run():\n    default = {\n        1: work()}", "always"),

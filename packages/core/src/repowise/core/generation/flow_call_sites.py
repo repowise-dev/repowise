@@ -30,7 +30,7 @@ _BLOCK_OF = {
     **dict.fromkeys(("finally", "ensure", "defer"), "cleanup"),
 }
 # ``select(User)`` and ``default = {`` only look like the head of a block.
-_NOT_A_HEAD = re.compile(r"\s*(?:=(?![=>])|[.,)])")
+_NOT_A_HEAD = re.compile(r"\s*=(?![=>])|[.,)]")
 _CONDITION_GOES_ON = re.compile(r"\W|(?:and|or|is|in|not|instanceof|as)\b")
 _WITH = re.compile(r"\s*(async\s+)?with\b")
 _HEAD = re.compile(r"(?:(?:async|await)\s+|'?\w+:\s+(?=for\b|while\b|loop\b))?([A-Za-z_]+)")
@@ -69,7 +69,7 @@ _MAX_CALL_LINES = 60
 _STRING = re.compile(r"\"(?:\\.|[^\"\\])*\"|(?<![&<\w])'(?:\\.|[^'\\])*'")
 _TEMPLATE = re.compile(r"(?<!\\)`(?:\\.|[^`\\])*`")
 _INTERPOLATION = re.compile(r"(\$\{[^{}]*\})")
-_LINE_COMMENT = re.compile(r"//.*|(?:^|(?<=\s))#\s.*")
+_LINE_COMMENT = re.compile(r"(?<!\\)//.*|(?:^|(?<=\s))#\s.*")
 _MULTILINE_QUOTES = ('"""', "'''", "`")
 # What can hold a quote mark that opens nothing: strings, comments, a regex literal.
 _TOKEN = re.compile(
@@ -257,9 +257,13 @@ def _same_line(text: str, col: int) -> str | None:
     return kind if _past_condition(rest) else None
 
 
-def source_lines(path: str, lines: list[str]) -> list[str]:
-    """*lines* as the readers here take them: ``//`` is a comment, never Python's division."""
-    return [t.replace("//", "/ ") for t in lines] if path.endswith((".py", ".pyi")) else lines
+# Where ``//`` is an operator.
+_SLASHES_COMPUTE = frozenset({"python", "perl", "julia", "lua", "luau"})
+
+
+def source_lines(language: str | None, lines: list[str]) -> list[str]:
+    """*lines* as the readers here take them: ``//`` always starts a comment."""
+    return [t.replace("//", "/ ") for t in lines] if language in _SLASHES_COMPUTE else lines
 
 
 def _code_only(text: str) -> str:

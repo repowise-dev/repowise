@@ -145,9 +145,11 @@ class _Walk:
     source: dict[str, list[str]] = field(default_factory=dict)
 
     def _lines(self, node: str) -> list[str]:
-        path = self.index.attrs(node).get("file_path") or ""
+        attrs = self.index.attrs(node)
+        path = attrs.get("file_path") or ""
         if path not in self.source:
-            self.source[path] = source_lines(path, self.read(path)) if self.read else []
+            lines = self.read(path) if self.read else []
+            self.source[path] = source_lines(attrs.get("language"), lines)
         return self.source[path]
 
     def _site(self, caller: str, callee: str) -> CallSite:
