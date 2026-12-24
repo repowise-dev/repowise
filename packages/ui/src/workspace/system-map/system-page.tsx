@@ -15,7 +15,7 @@ import { claimCommandPaletteShortcut } from "../../lib/command-palette-scope";
 import { fitsMap, isDrawable, startingFilter, type MapFilter } from "./connections";
 import { traceWords } from "./link-words";
 import { NOTE, TEXT_LINK } from "./map-styles";
-import { SYSTEM_PAGE_COPY, type SystemPageCopy } from "./page-copy";
+import { SYSTEM_PAGE_COPY, type GapWhat, type SystemPageCopy } from "./page-copy";
 import { WHOLE_SYSTEM, type SystemPageState } from "./page-state";
 import { NO_GRAPH, buildView } from "./run-view";
 import type { SearchHit, SystemMapRouteLoader } from "./search-index";
@@ -379,28 +379,25 @@ function evidenceWords(view: SystemView, evidence: GraphEvidence | null | undefi
   return reasons.length ? `${evidence.state === "insufficient" ? copy.evidenceInsufficient : copy.evidencePartial}: ${reasons.join("; ")}.` : null;
 }
 
-/** What was not found, in words. */
-function Gaps({ view, evidence, copy }: { view: SystemView; evidence: GraphEvidence | null | undefined; copy: SystemPageCopy }) {
-  const { packagesOnly, namesOrHistory, notFound } = useMemo(() => unlinkedParts(view), [view]);
-  if (namesOnly(view)) return <p className={NOTE}>{copy.namesOnly}</p>;
-  const names = (parts: SystemPart[], limit?: number) => nameList(parts.map((p) => p.id), view, copy, limit);
+/** What was not found: how many of each kind, and their names in words. */
+function gapsIn(view: SystemView, evidence: GraphEvidence | null | undefined, copy: SystemPageCopy): { counts: string[]; lines: string[] } {
   const unplaced = view.parts.filter((p) => p.kind === "unplaced");
+  const { packagesOnly, namesOrHistory, notFound } = unlinkedParts(view);
+  const gaps = Object.entries({ notFound, packagesOnly, namesOrHistory, notPlaced: unplaced } satisfies Record<GapWhat, SystemPart[]>).filter(([, parts]) => parts.length) as [GapWhat, SystemPart[]][];
+  const names = (what: GapWhat, parts: SystemPart[]) => nameList(parts.map((p) => p.id), view, copy, what === "notPlaced" ? UNPLACED_NAMES : undefined);
   const covered = new Set([...(notFound.length ? ["isolated_services"] : []), ...(packagesOnly.length ? ["services_without_runtime_edge"] : [])]);
   const lines = [
-    notFound.length > 0 && copy.notFound(names(notFound)),
-    packagesOnly.length > 0 && copy.packagesOnly(names(packagesOnly)),
-    namesOrHistory.length > 0 && copy.namesOrHistory(names(namesOrHistory)),
-    unplaced.length > 0 && copy.notPlaced(names(unplaced, UNPLACED_NAMES)),
+    ...gaps.map(([what, parts]) => copy[what](names(what, parts))),
     view.parts.some(isOutside) && copy.outsideNote,
     ...noteWords(view, copy),
     evidenceWords(view, evidence, covered, copy),
-  ].filter(Boolean);
-  const counts = [
-    notFound.length > 0 && copy.gap("notFound", notFound.length),
-    packagesOnly.length > 0 && copy.gap("packagesOnly", packagesOnly.length),
-    namesOrHistory.length > 0 && copy.gap("namesOrHistory", namesOrHistory.length),
-    unplaced.length > 0 && copy.gap("notPlaced", unplaced.length),
-  ].filter(Boolean);
+  ].filter((l): l is string => Boolean(l));
+  return { counts: gaps.map(([what, parts]) => copy.gap(what, parts.length)), lines };
+}
+
+function Gaps({ view, evidence, copy }: { view: SystemView; evidence: GraphEvidence | null | undefined; copy: SystemPageCopy }) {
+  const { counts, lines } = useMemo(() => gapsIn(view, evidence, copy), [view, evidence, copy]);
+  if (namesOnly(view)) return <p className={NOTE}>{copy.namesOnly}</p>;
   return (
     <div className="-mt-2 flex flex-col gap-0.5 [overflow-wrap:anywhere]">
       <p className={NOTE}>
@@ -411,7 +408,7 @@ function Gaps({ view, evidence, copy }: { view: SystemView; evidence: GraphEvide
         <details className={NOTE}>
           <summary className="w-fit cursor-pointer rounded-sm hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]">{copy.showMissing}</summary>
           {lines.map((line) => (
-            <p key={String(line)} className="m-0 mt-0.5 pl-4">
+            <p key={line} className="m-0 mt-0.5 pl-4">
               {line}
             </p>
           ))}
