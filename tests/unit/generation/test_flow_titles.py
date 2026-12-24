@@ -94,6 +94,10 @@ def test_a_title_keeps_its_stars_and_underscores_in_markdown() -> None:
         ("Checks {@link UserStore#find} and {@code null}.", "Checks `UserStore.find` and `null`"),
         ("See {@link Store the store}. More.", "See the store"),
         ("One line.<p>Another one.", "One line"),
+        ("@property-read string $name", ""),
+        ("{@inheritdoc}", ""),
+        ("swagger:operation GET /cb oidc cb\n\nHandle the callback. More.", "Handle the callback"),
+        ("Runs the task: go:generate is not used.", "Runs the task: go:generate is not used"),
         ("@property methods are read, not called.", "@property methods are read, not called"),
     ],
 )
