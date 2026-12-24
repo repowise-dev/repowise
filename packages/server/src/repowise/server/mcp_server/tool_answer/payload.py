@@ -223,7 +223,7 @@ _ASKS_DEFINITIONS_RE = re.compile(
     rf"|where(?:'s| is| are| can i find) {_ONE_NAME}(?: (?:defined|declared|implemented|located))?"
     r"|(?:which|what(?: are)?|how many|list|show)(?: (?:me|all|the|every))* (?:definition|implementation)s?"
     rf" of {_ONE_NAME}(?: (?:exist|are there))?"
-    rf"|(?:which|what) (?:file|module|class|package)(?:s|es)? (?:define|declare|implement)s? {_ONE_NAME}"
+    rf"|(?:which|what) (?:file|module|class|package)(?:s|es)? (?:define|declare)s? {_ONE_NAME}"
     r")(?: in (?:this|the) (?:repo|repository|codebase|project))?\s*[.?]?",
     re.IGNORECASE,
 )
@@ -271,7 +271,7 @@ def _union_answer_payload(
     union_truncated = any(b.get("truncated") for b in union_bodies)
     # "Pick the one for your context" answers a question about the definitions.
     # For any other question the caller still has to work it out from them.
-    asks_for_them = _ASKS_DEFINITIONS_RE.fullmatch(question.strip()) is not None
+    asks_for_them = _ASKS_DEFINITIONS_RE.fullmatch(" ".join(question.split())) is not None
     _union_confidence = "high" if asks_for_them and not union_truncated else "medium"
     note = (
         f"{total} definition(s) of {', '.join(names)} exist (exact-name "
