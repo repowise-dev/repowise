@@ -103,8 +103,25 @@ class _PythonFiles(NameFiles):
         self.code = {path: _PY_COMMENT.sub("", text) for path, text in sources.items()}
         self.imports = {path: list(self._imports(path, code)) for path, code in self.code.items()}
         self.known: dict[str, list[Edge]] = {}
+        self.leading = self._leading(private)
+
+    def _leading(self, asked: Iterable[str]) -> set[str]:
+        """The files whose imports can lead to an *asked* one: no other needs its parse."""
+        importers: dict[str, set[str]] = defaultdict(set)
+        for path, taken in self.imports.items():
+            for target, _there, _here in taken:
+                importers[target].add(path)
+        out = set(asked)
+        todo = list(out)
+        while todo:
+            new = importers[todo.pop()] - out
+            out |= new
+            todo += new
+        return out
 
     def edges(self, path: str) -> list[Edge]:
+        if path not in self.leading:
+            return []
         if path not in self.known:
             self.known[path] = [*self.imports.get(path, ()), *self._handed_out(path)]
         return self.known[path]

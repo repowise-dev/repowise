@@ -406,3 +406,18 @@ def test_a_module_handed_on_itself_has_more_than_it_lists():
     ):
         sources = {"pkg/__init__.py": face, "pkg/_a.py": module}
         assert python.python_published(sources, ["pkg/_a.py"]) == {"pkg/_a.py": names}
+
+
+def test_only_modules_that_can_lead_to_an_asked_one_are_parsed(monkeypatch):
+    from repowise.core.changes import structure
+
+    parsed, parse = [], structure.parse_files
+    monkeypatch.setattr(structure, "parse_files", lambda s: parsed.extend(s) or parse(s))
+    sources = {
+        "pkg/__init__.py": "from ._b import B\nfrom ._other import Other\n",
+        "pkg/_b.py": "from ._a import Base\n\n\nclass B(Base):\n    pass\n",
+        "pkg/_a.py": "class Base:\n    pass\n\n\nclass Alone:\n    pass\n",
+        "pkg/_other.py": "class Other:\n    pass\n",
+    }
+    assert python.python_published(sources, ["pkg/_a.py"]) == {"pkg/_a.py": {"Base"}}
+    assert sorted(parsed) == ["pkg/_a.py", "pkg/_b.py"]
