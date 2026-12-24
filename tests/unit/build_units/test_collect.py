@@ -570,6 +570,17 @@ def test_gradle_leaves_a_new_name_two_projects_fit(tmp_path):
     assert _renamed_gradle(tmp_path, settings, ":acme-core") == ()
 
 
+def test_gradle_tries_two_renaming_loops_one_after_the_other(tmp_path):
+    settings = (
+        "rootProject.children.each {it.name=\"acme-${it.name}\"}\n"
+        "rootProject.children.each {it.name=\"${it.name}-lib\"}"
+    )
+    assert _renamed_gradle(tmp_path, settings, ":acme-core-lib") == ("gradle::core",)
+    # With an ``acme-core`` beside ``core``, the name may be either's.
+    both = _renamed_gradle(tmp_path, settings, ":acme-core-lib", extra=", 'acme-core'")
+    assert both == ()
+
+
 def test_gradle_reads_two_projects_that_swap_names(tmp_path):
     settings = "project(':core').name = 'rest'\nproject(':rest').name = 'old'"
     assert _renamed_gradle(tmp_path, settings, ":rest") == ("gradle::core",)

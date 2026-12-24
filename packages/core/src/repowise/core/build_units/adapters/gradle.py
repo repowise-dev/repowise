@@ -65,9 +65,10 @@ _VALUE_PART_RE = re.compile(
 )
 # ``$it.name`` reads the property in Groovy, and is ``$it`` then text in Kotlin.
 _INTERPOLATION_RE = {
-    ".gradle": re.compile(r"\$\{([^}]*)\}|\$([A-Za-z_][\w.]*)"),
-    ".kts": re.compile(r"\$\{([^}]*)\}|\$([A-Za-z_]\w*)"),
+    ".gradle": re.compile(r"\$\{([^}$]*)\}|\$([A-Za-z_][\w.]*)"),
+    ".kts": re.compile(r"\$\{([^}$]*)\}|\$([A-Za-z_]\w*)"),
 }
+_MAX_LOOPS = 6
 _BUILD_SCRIPTS = ("build.gradle.kts", "build.gradle")
 _SETTINGS = ("settings.gradle.kts", "settings.gradle")
 
@@ -115,6 +116,7 @@ def _declared_names(repo: Path) -> tuple[dict[str, str], set[tuple[str, str]]]:
     """``(project path -> its new name, {(text before, text after) a project's own name})``."""
     explicit: dict[str, str] = {}
     patterns: set[tuple[str, str]] = set()
+    loops = 0
     for file in _SETTINGS:
         if not (repo / file).is_file():
             continue
@@ -133,8 +135,13 @@ def _declared_names(repo: Path) -> tuple[dict[str, str], set[tuple[str, str]]]:
                 explicit[path] = name
             elif name.count("\0") == 1 and name != "\0":
                 before, after = name.split("\0")
-                patterns.add((before, after))
-    return explicit, patterns
+                # A loop may rename what one above it already renamed.
+                if loops < _MAX_LOOPS:
+                    patterns |= {(before + b, a + after) for b, a in patterns - {(before, after)}}
+                    patterns.add((before, after))
+                loops += 1
+    # Every loop can double the names a project may have: past a few, none is read.
+    return explicit, patterns if loops <= _MAX_LOOPS else set()
 
 
 def _project_reader(repo: Path, paths: Iterable[str]) -> Callable[[str], str]:
