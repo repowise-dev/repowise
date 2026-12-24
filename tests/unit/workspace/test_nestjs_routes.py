@@ -318,6 +318,18 @@ class TestImportedConstants:
             ("import { K } from 'src/k';\napp.setGlobalPrefix(K.P);\n", "export enum K { P = 'api' }\n"),
             ("import { K } from './k';\nconst p = `${K.A}i`;\napp.setGlobalPrefix(p);\n", "export class K { static readonly A = 'ap'; }\n"),
             ("import K from './k';\napp.setGlobalPrefix(K.P);\n", "const Keys = { P: 'api' };\nexport default Keys;\n"),
+            (
+                "import { PREFIX } from './k';\n// import { PREFIX } from './old';\napp.setGlobalPrefix(PREFIX);\n",
+                "/*\nexport const PREFIX = 'old';\n*/\nexport const PREFIX = 'api'; // was 'v1'\n",
+            ),
+            (
+                "import { PREFIX } from './k';\napp.setGlobalPrefix(PREFIX);\n",
+                "const BASE = 'a';\nexport const PREFIX = BASE\n  + `${'pi'}`;\nfunction f() { const other = 'x'; }\n",
+            ),
+            (
+                "import { K } from './k';\nconsole.log(K['P'], Object.keys(K));\napp.setGlobalPrefix(K.P);\n",
+                "export const K = Object.freeze({\n  // P: 'old',\n  P: 'api',\n  n: 1,\n  f() {},\n});\n",
+            ),
         ],
     )
     def test_a_settled_one_is_read(self, tmp_path: Path, main: str, module: str) -> None:
@@ -334,6 +346,15 @@ class TestImportedConstants:
             "const PREFIX = 'api';\n",  # not exported
             "export * from './x';\nexport * from './y';\n",  # two declare it
             "export { PREFIX } from '@org/config';\n",
+            "export * from './x';\nexport let PREFIX = 'l';\n",  # its own export wins over the star's
+            "export * from './x';\nexport const { PREFIX } = env;\n",
+            "export * from './x';\nexport const Q = 1, PREFIX = env.x;\n",
+            "export * from './x';\nexport function PREFIX() {}\n",
+            "export * from './x';\nexport * as PREFIX from './y';\n",
+            "export const PREFIX = 'api/'\n  + process.env.X;\n",
+            "export const PREFIX = 'api'\n  .concat(x);\n",
+            "export const PREFIX = { a: 'api' }[env];\n",
+            "import { PREFIX } from './x';\nfunction f() { const PREFIX = 'inner'; }\nexport { PREFIX };\n",
         ],
     )
     def test_one_the_source_does_not_settle_is_counted(self, tmp_path: Path, module: str) -> None:
@@ -352,10 +373,38 @@ class TestImportedConstants:
         assert _routes(repo) == set()
         assert _left_out(repo) == 2
 
-    def test_an_object_changed_after_its_literal_is_not_read(self, tmp_path: Path) -> None:
-        main = "import { K } from './k';\napp.setGlobalPrefix(K.prefix);\n"
-        module = "export const K = { prefix: 'api' };\nK.prefix = process.env.PREFIX;\n"
+    @pytest.mark.parametrize(
+        ("main", "module"),
+        [
+            ("", "export const K = { p: 'api' };\nK.p = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\nK['p'] = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\nObject.assign(K, load());\n"),
+            ("", "export const K = { p: 'api', ...over };\n"),
+            ("", "export const K = { p: 'api', [k]: 'x' };\n"),
+            ("", "export const K = { p: 'api' } || x;\n"),
+            ("K.p = process.env.P;\n", "export const K = { p: 'api' };\n"),
+        ],
+    )
+    def test_an_object_something_else_may_set_is_not_read(
+        self, tmp_path: Path, main: str, module: str
+    ) -> None:
+        main = f"import {{ K }} from './k';\n{main}app.setGlobalPrefix(K.p);\n"
         repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
+        assert _routes(repo) == set()
+        assert _left_out(repo) == 2
+
+    @pytest.mark.parametrize(
+        "main",
+        [
+            "function setup(app, P: string) {\n  app.setGlobalPrefix(P);\n}\n",
+            "const setup = P => app.setGlobalPrefix(P);\n",
+            "const [P] = f();\napp.setGlobalPrefix(P);\n",
+            "function setup({ P }) { app.setGlobalPrefix(P); }\n",
+        ],
+    )
+    def test_a_name_the_file_binds_itself_is_not_the_import(self, tmp_path: Path, main: str) -> None:
+        files = {"src/main.ts": "import { P } from './k';\n" + main, "src/k.ts": "export const P = 'api';\n"}
+        repo = _write(tmp_path, {**files, "src/c.controller.ts": _GET})
         assert _routes(repo) == set()
         assert _left_out(repo) == 2
 
@@ -365,7 +414,10 @@ class TestImportedConstants:
             tmp_path,
             {
                 "src/main.ts": "app.enableVersioning();\n",
-                "src/common/index.ts": "export * from './other';\nexport { V } from './v';\nexport * from './routes';\n",
+                "src/common/index.ts": "export * from './other';\nexport { V } from './v';\nexport * from './routes';\n"
+                    "export * from './again';\n",
+                # A second barrel over the same module, and back to the first.
+                "src/common/again.ts": "export * from './routes';\nexport * from './index';\n",
                 "src/common/other.ts": "export const OTHER = 1;\n",
                 "src/common/v.ts": "export enum V { ONE = '1', TWO = '2' }\n",
                 "src/common/routes.ts": "export const ROUTES = { CATS: 'cats' };\n",
