@@ -72,6 +72,8 @@ def _uses(root: Path, files: dict[str, str]) -> set[tuple[str, str]]:
         ("$post->from->save(); $post->delete();", {("posts", "delete")}),
         ("$p = Post::find($id); if (!$p) { $p = new Post; } $p->save();",
          {("posts", "select"), ("posts", "insert"), ("posts", "update")}),
+        ("$p = Post::find($id); $p ??= new Post; $p->save();",
+         {("posts", "select"), ("posts", "insert"), ("posts", "update")}),
         ("$p = Post::find($id); if (!$p) $p = new Post; $p->save();",
          {("posts", "select"), ("posts", "insert"), ("posts", "update")}),
         ("if ($id) { $p = Post::find($id); } else { $p = new Post; } $p->save();",
@@ -199,6 +201,7 @@ def test_a_variable_that_may_hold_two_models_names_neither(tmp_path: Path) -> No
             "$p = Post::find($id) ?? new Person; $p->delete();",
             "if ($id) { $p = Post::first(); } else { $p = Person::first(); } $p->delete();",
             "$p = Post::first(); if ($id) $p = Person::first(); $p->delete();",
+            "$p = Post::first(); $p ??= Person::first(); $p->delete();",
         ]
     ):
         found = _uses(tmp_path / str(i), {**_MODELS, "app/S.php": _QUERY_FILE % code})

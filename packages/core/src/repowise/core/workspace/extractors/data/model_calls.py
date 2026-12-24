@@ -290,6 +290,8 @@ class FileReader:
     event_re: ClassVar[re.Pattern[str]]
     #: The text that ends a statement.
     statement_end: ClassVar[str]
+    #: An assignment that gives a value only to a variable that has none.
+    keeps_re: ClassVar[re.Pattern[str]]
 
     uses: Uses
     #: The variable an assignment just named, where it does, and where its value starts.
@@ -332,8 +334,10 @@ class FileReader:
         """The assignment at *at* gives *name* its *value*."""
         old, block = self._variable(name, at), self._block(at)
         if value is not None and old is not None:
-            # ``if (!$x) $x = ...`` and ``else $x = ...`` open no block.
-            if self.uses.code[max(0, at - 200) : at].rstrip().endswith((")", "else")):
+            # ``if (!$x) $x = ...`` and ``else $x = ...`` open no block, ``$x ??= ...`` has none.
+            code = self.uses.code
+            braceless = code[max(0, at - 200) : at].rstrip().endswith((")", "else"))
+            if braceless or self.keeps_re.match(code, at):
                 value = either(old, value)
             else:
                 before = old.before if old.block == block else old

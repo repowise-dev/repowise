@@ -8,7 +8,8 @@ a model or a query of one. The table is read from the model as Eloquent names it
 Ceilings: a relation (``$user->posts()->delete()``, ``with('posts')``) names no class and
 is not read, nor is a model of a package or code inside a string. A query a function only
 builds reads here. A record a parameter holds is taken for a stored one, and a new one that
-is saved twice is only inserted. A table named by a trait's ``getTable`` is not seen.
+is saved twice is only inserted. A variable given a different model on each branch keeps
+at most the last one. A table named by a trait's ``getTable`` is not seen.
 """
 
 from __future__ import annotations
@@ -357,6 +358,7 @@ class _Reader(FileReader):
 
     event_re = _EVENT_RE
     statement_end = ";"
+    keeps_re = re.compile(r"\$?[\w>-]+\s*\?\?=")
 
     #: The full name of a class the file writes.
     full: Callable[[str], str]
