@@ -164,11 +164,12 @@ def _commit_files(root: Path, files: dict[str, str]) -> None:
 
 
 async def test_a_document_that_names_a_symbol_defined_elsewhere_is_listed(monorepo, tmp_path):
-    _commit_files(tmp_path, {"docs/guide.md": "Call settle_account to settle.\n"})
+    text = "Call settle_account to settle.\n\u8c03\u7528settle_account\u7ed3\u7b97\nunsettle_account\n"
+    _commit_files(tmp_path, {"docs/guide.md": text})
 
     result = await _search("settle_account", scope="docs")
 
-    assert [(r["path"], r["line"]) for r in result["lines"]] == [("docs/guide.md", 1)]
+    assert [r["line"] for r in result["lines"]] == [1, 2]
     assert result["complete"] is True
 
 

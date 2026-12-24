@@ -782,13 +782,15 @@ def _word_bounded(needle: str) -> str:
     """*needle* as a whole word: a bound at an end that is a name character
     or a flag's dash, none before a dot (``.pyi`` ends ``foo.pyi``). After a
     hyphenated needle a hyphen continues the name (``tree-sitter-c`` is not in ``tree-sitter-c-sharp``);
-    before one it may open a flag (``--no-distill-hook``)."""
-    tail_chars = r"\w$\-" if "-" in needle else r"\w$"
+    before one it may open a flag (``--no-distill-hook``). Beside an ASCII name
+    only ASCII letters continue it: prose in a script with no spaces does not."""
+    name_char = "A-Za-z0-9_$" if needle.isascii() else r"\w$"
+    tail_chars = rf"{name_char}\-" if "-" in needle else name_char
     if re.match(r"[\w$]", needle):
-        head = r"(?<![\w$])"
+        head = rf"(?<![{name_char}])"
     else:
         # A flag (``-x``) is not the tail of ``foo-x`` or ``--x``.
-        head = r"(?<![\w$\-])" if needle.startswith("-") else ""
+        head = rf"(?<![{name_char}\-])" if needle.startswith("-") else ""
     tail = rf"(?![{tail_chars}])" if re.search(r"[\w$]$", needle) else ""
     return f"{head}{re.escape(needle)}{tail}"
 
