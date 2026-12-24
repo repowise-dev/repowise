@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -426,7 +427,8 @@ _MAX_LOOSE_SYMBOLS = 3
 def _cut_loose_symbols(response: dict, query: str, names: set[str]) -> None:
     """Keep the closest few similar names once ``lines`` show where a name no
     indexed symbol has (``subprocess.Popen``) is used; ``fuzzy_omitted`` counts
-    the rows left out. A pattern, or a definition among the lines, keeps all.
+    the rows left out. A symbol with the query's last name (``Popen``) always
+    stays. A pattern, or a definition among the lines, keeps all.
     """
     rows, lines = response.get("results") or [], response.get("lines")
     if (
@@ -438,7 +440,12 @@ def _cut_loose_symbols(response: dict, query: str, names: set[str]) -> None:
         or any(line.get("kind") == "definition" for line in lines)
     ):
         return
-    kept, cut = rows[:_MAX_LOOSE_SYMBOLS], rows[_MAX_LOOSE_SYMBOLS:]
+    last = re.split(r"[.:/]", query.strip().lower())[-1]
+    kept, cut = rows[:_MAX_LOOSE_SYMBOLS], []
+    for row in rows[_MAX_LOOSE_SYMBOLS:]:
+        (kept if (row.get("name") or "").lower() == last else cut).append(row)
+    if not cut:
+        return
     response["results"] = kept
     response["fuzzy_omitted"] = len(cut)
     gone = {r.get("path") for r in cut} - {r.get("path") for r in kept}
