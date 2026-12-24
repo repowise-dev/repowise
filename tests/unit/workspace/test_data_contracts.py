@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.contracts import normalize_contract_id
 from repowise.core.workspace.extractors.data import DataExtractor
 from repowise.core.workspace.extractors.data.names import (
@@ -385,7 +387,7 @@ class TestOrmProviders:
         found = self._efcore(
             tmp_path,
             M__1='b.CreateTable(name: "Users");\nb.CreateTable(name: "Plans");\n'
-            'b.CreateTable(name: "Jobs");',
+            'b.CreateTable(name: "Jobs");\nb.CreateTable(name: "Buyers", schema: Schemas.Sales);',
             M__2='b.RenameTable(name: "Users", newName: Names.Accounts);\n'
             'b.RenameTable(name: "Jobs", newName: Names.Tasks, newSchema: "ops");\n'
             'b.RenameTable(name: "Plans", schema: null, newSchema: "billing");',
@@ -398,23 +400,31 @@ class TestOrmProviders:
         )
         assert DataExtractor().extract(tmp_path, "svc") == []
 
-    def test_efcore_migrations_for_sqlite_are_embedded(self, tmp_path: Path) -> None:
-        self._efcore(
-            tmp_path,
-            M__1='b.CreateTable(name: "Tag").Annotation("Sqlite:Autoincrement", true);',
-            M__2='b.CreateTable(name: "BookTag");',
-        )
-        found = DataExtractor().extract(tmp_path, "svc")
-        assert [c.meta.get("embedded") for c in found] == ["sqlite", "sqlite"]
-
-    def test_efcore_migrations_for_several_servers_are_not_embedded(self, tmp_path: Path) -> None:
-        self._efcore(
-            tmp_path,
-            M__1='b.CreateTable(name: "Tag").Annotation("Sqlite:Autoincrement", true)'
-            '.Annotation("SqlServer:Identity", "1, 1");',
-        )
-        (tag,) = DataExtractor().extract(tmp_path, "svc")
-        assert "embedded" not in tag.meta
+    @pytest.mark.parametrize(
+        ("columns", "engine"),
+        [
+            ('b.AddColumn(name: "Id").Annotation("Sqlite:Autoincrement", true);', "sqlite"),
+            ('b.AddColumn(type: "TEXT"); b.AddColumn(type: "INTEGER");', "sqlite"),
+            ('b.AddColumn(type: "TEXT"); b.AddColumn(type: "nvarchar(max)");', None),
+            ('b.AddColumn(type: "text"); b.AddColumn(type: "integer");', None),
+            ('b.X("Sqlite:Autoincrement", true).X("SqlServer:Identity", "1, 1");', None),
+            ('b.AddColumn(type: "TEXT").Annotation("MySql:Identity", 1);', "sqlite"),
+        ],
+        ids=[
+            "annotation",
+            "types",
+            "other types",
+            "postgres types",
+            "two servers",
+            "stray annotation",
+        ],
+    )
+    def test_efcore_migrations_for_sqlite_only_are_embedded(
+        self, tmp_path: Path, columns: str, engine: str | None
+    ) -> None:
+        self._efcore(tmp_path, M__1='b.CreateTable(name: "BookTag");', M__2=columns)
+        (table,) = DataExtractor().extract(tmp_path, "svc")
+        assert table.meta.get("embedded") == engine
 
     def test_activerecord_convention_and_override(self, tmp_path: Path) -> None:
         _write(tmp_path, "app/models/blog_post.rb", "class BlogPost < ApplicationRecord\nend\n")

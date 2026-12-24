@@ -41,6 +41,9 @@ _ARG_RE = re.compile(r'(\w+):\s*(?:"([^"\n]*)"|(?!null\b)[\w.]+)')
 # The provider an annotation is for: `.Annotation("Sqlite:Autoincrement", true)`. One set
 # of migrations may serve several.
 _PROVIDER_RE = re.compile(r'"(Sqlite|SqlServer|Npgsql|MySQL|Oracle):', re.IGNORECASE)
+_COLUMN_TYPE_RE = re.compile(r'\btype:\s*"([^"\n]+)"')
+# The only column types the SQLite provider writes, in this case.
+_SQLITE_TYPES = frozenset({"TEXT", "INTEGER", "REAL", "BLOB"})
 
 
 @dataclass(frozen=True)
@@ -55,10 +58,12 @@ class _Step:
 def _table(args: dict[str, str], name: str, schema: str) -> str | None:
     """The table *args* name, falling back to the old one where a rename keeps a part.
 
-    An argument that is not a string literal reads as ``""``: no table, or no schema.
+    An argument that is not a string literal reads as ``""``, and then the table is unread.
     """
     table = args.get(name, args.get("name", ""))
     qualifier = args.get(schema, args.get("schema"))
+    if qualifier == "":
+        return None
     return normalize_table_name(f"{qualifier}.{table}" if qualifier else table)
 
 
@@ -89,18 +94,30 @@ class _MigrationPass:
 
     def __init__(self) -> None:
         self._files: list[tuple[ScanContext, list[_Step]]] = []
+        # What each context's migrations say of their provider.
+        self._annotated: dict[str, set[str]] = defaultdict(set)
+        self._types: dict[str, set[str]] = defaultdict(set)
 
     def scan(self, ctx: ScanContext) -> None:
+        context = posixpath.dirname(ctx.rel_path)
+        self._annotated[context].update(p.lower() for p in _PROVIDER_RE.findall(ctx.content))
+        self._types[context].update(_COLUMN_TYPE_RE.findall(ctx.content))
         steps = _steps(ctx)
         if steps:
             self._files.append((ctx, steps))
 
+    def _for_sqlite(self, context: str) -> bool:
+        """Whether *context*'s migrations are written for SQLite and no other provider.
+
+        Its column types say so even beside a stray annotation for another provider.
+        """
+        types = self._types[context]
+        return (bool(types) and types <= _SQLITE_TYPES) or self._annotated[context] == {"sqlite"}
+
     def finish(self) -> list[Contract]:
         live: dict[tuple[str, str], Contract | None] = {}
-        providers: dict[str, set[str]] = defaultdict(set)
         for ctx, steps in sorted(self._files, key=lambda f: posixpath.split(f[0].rel_path)):
             context = posixpath.dirname(ctx.rel_path)
-            providers[context].update(p.lower() for p in _PROVIDER_RE.findall(ctx.content))
             for step in steps:
                 if step.removed is not None:
                     live.pop((context, step.removed), None)
@@ -116,7 +133,7 @@ class _MigrationPass:
         out: list[Contract] = []
         for (context, _), contract in live.items():
             if contract is not None:
-                if providers[context] == {"sqlite"}:
+                if self._for_sqlite(context):
                     contract.meta["embedded"] = "sqlite"
                 out.append(contract)
         return out
