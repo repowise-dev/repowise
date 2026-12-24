@@ -230,11 +230,11 @@ def build_dependencies(
         module_groups=selection.module_groups,
         scc_groups=selection.scc_groups,
         repo_wide_ids=repo_wide_ids,
-        flow_pages_of=_flow_dependencies(parsed_files, graph_builder),
+        flow_pages_of=flow_dependencies(parsed_files, graph_builder),
     )
 
 
-def _flow_dependencies(parsed_files: list[Any], graph_builder: Any) -> dict[str, tuple[str, ...]]:
+def flow_dependencies(parsed_files: list[Any], graph_builder: Any) -> dict[str, tuple[str, ...]]:
     """``file -> flow page ids`` from the same selection generation runs.
 
     A graph that cannot be walked costs the flow pages their staleness signal,

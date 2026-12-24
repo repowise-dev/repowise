@@ -86,6 +86,8 @@ def run(tmp_path: Path, monkeypatch):
         file_diffs=[SimpleNamespace(path="b.py", old_path=None)],
         stale_deterministic_ids=set(),
         degraded=[],
+        parsed_files=[],
+        graph_builder=None,
     )
 
 
@@ -109,6 +111,17 @@ def test_a_rename_matches_on_the_old_path(run):
     run.file_diffs = [SimpleNamespace(path="e.py", old_path="d.py")]
     assert stale_targets.stale_flow_pages(run) == 1
     assert asyncio.run(_freshness(run.repo_path))["flow_page:d.py::serve"] == "stale"
+    assert run.stale_deterministic_ids == {"flow_page:d.py::serve"}
+
+
+def test_a_new_file_the_flow_now_reaches_decays_its_page(run, monkeypatch):
+    # The page was written before new.py held a second implementation.
+    monkeypatch.setattr(
+        "repowise.core.generation.scope.flow_dependencies",
+        lambda parsed, graph: {"new.py": ("flow_page:d.py::serve", "flow_page:x.py::unstored")},
+    )
+    run.file_diffs = [SimpleNamespace(path="new.py", old_path=None)]
+    assert stale_targets.stale_flow_pages(run) == 1
     assert run.stale_deterministic_ids == {"flow_page:d.py::serve"}
 
 

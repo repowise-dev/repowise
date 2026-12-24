@@ -1,0 +1,89 @@
+"""How and when a call runs, read from the caller's text."""
+
+from __future__ import annotations
+
+import pytest
+
+from repowise.core.generation.flow_call_sites import UNPLACED, call_context, call_site, has_body
+
+
+def _context(source: str, call: str = "work(") -> str:
+    lines = source.strip("\n").split("\n")
+    line = next(n for n, text in enumerate(lines, 1) if call in text)
+    return call_context(lines, line, 1, lines[line - 1].index(call))
+
+
+@pytest.mark.parametrize(
+    ("source", "context"),
+    [
+        ("void Run()\n{\n    foreach (var x in items)\n    {\n        work(x);\n    }\n}", "loop"),
+        ("void Run()\n{\n    if (ok)\n    {\n        work();\n    }\n}", "conditional"),
+        ("void Run()\n{\n    try\n    {\n        work();\n    }\n    finally\n    {\n    }\n}", "always"),
+        ("void Run()\n{\n    try\n    {\n    }\n    finally\n    {\n        work();\n    }\n}", "cleanup"),
+        ("fn run(m: Mode) {\n    let x = match m {\n        Mode::A => work(),\n        _ => 0,\n    };\n}", "conditional"),
+        ("func run(m string) {\n\tswitch m {\n\tcase \"a\":\n\t\treturn work()\n\t}\n}", "conditional"),
+        ("int run(Mode m) {\n    return switch (m) {\n        case A -> work();\n        default -> 0;\n    };\n}", "conditional"),
+        ("string Run(Mode m)\n{\n    return m switch\n    {\n        Mode.A => work(),\n    };\n}", "conditional"),
+        ("func run() {\n\tdefer work()\n\tother()\n}", "cleanup"),
+        ("function run() {\n  if (work()) {\n    other();\n  }\n}", "always"),
+        ("function run() {\n  if (ok) work();\n}", "conditional"),
+        ("function run() {\n  load().catch((e) => {\n    work(e);\n  });\n}", "handler"),
+        # The words of a query are not blocks of the code around it.
+        ("function run() {\n  return q(`\n    select\n      ${work(x)},\n    from t\n  `);\n}", "always"),
+        ("function run() {\n  if (ok) {\n    q(`\n  select\n    ${work(x)}\n  `);\n  }\n}", "conditional"),
+    ],
+)
+def test_the_block_around_a_call_names_how_it_runs(source, context):
+    assert _context(source) == context
+
+
+def _order(source: str, calls: dict[str, int]) -> list[str]:
+    lines = source.strip("\n").split("\n")
+    return sorted(calls, key=lambda name: call_site(lines, [calls[name]], 1, [name]).order)
+
+
+def test_an_argument_and_a_receiver_run_before_the_call_that_uses_them():
+    assert _order("def run():\n    save(build(x))", {"save": 2, "build": 2}) == ["build", "save"]
+    assert _order("def run():\n    open_db().query(1)", {"query": 2, "open_db": 2}) == ["open_db", "query"]
+    source = "def run():\n    save(\n        build(x),\n    )"
+    assert _order(source, {"save": 2, "build": 3}) == ["build", "save"]
+
+
+def test_a_chain_runs_link_by_link_though_its_links_share_one_recorded_line():
+    source = "func run() {\n\tq := db.New(user(r)).\n\t\tWithFeed(id).\n\t\tWithEntry(id)\n}"
+    calls = {"WithEntry": 2, "WithFeed": 2, "New": 2, "user": 2}
+    assert _order(source, calls) == ["user", "New", "WithFeed", "WithEntry"]
+
+
+def test_a_closure_runs_after_the_call_that_takes_it_has_begun():
+    source = "function run() {\n  cache.get(key(), () => render());\n}"
+    assert _order(source, {"render": 2, "get": 2, "key": 2}) == ["key", "get", "render"]
+
+
+def test_deferred_calls_run_last_and_in_reverse():
+    source = "func run() {\n\tdefer first()\n\tdefer second()\n\twork()\n}"
+    assert _order(source, {"first": 2, "second": 3, "work": 4}) == ["work", "second", "first"]
+
+
+def test_the_most_direct_of_several_calls_stands_for_the_step():
+    lines = ["def run():", "    if early:", "        work()", "    work()"]
+    site = call_site(lines, [3, 4], 1, ["work"])
+    assert (site.line, site.context) == (4, "always")
+    assert call_site(lines, [], 1, ["work"]) == UNPLACED
+
+
+@pytest.mark.parametrize(
+    ("source", "body"),
+    [
+        ("Task Save(Order o);", False),
+        ("def save(self, o: Order) -> None:\n    \"\"\"Store it.\"\"\"\n    raise NotImplementedError", False),
+        ("def save(self): ...", False),
+        ("def save(self):\n    self.db.add(self)", True),
+        ("fn save(&self) {\n    unimplemented!()\n}", False),
+        ("default void save() {\n    log();\n}", True),
+        ("fun name() = \"x\"", True),
+    ],
+)
+def test_a_method_that_only_names_an_operation_has_no_body(source, body):
+    lines = source.split("\n")
+    assert has_body(lines, 1, len(lines)) is body

@@ -76,7 +76,7 @@ from .flow_entries import (
     python_scripts,
     quickstart_entries,
 )
-from .flow_trace import FlowStep, trace
+from .flow_trace import FlowStep, Implementation, trace
 from .models import compute_page_id
 
 __all__ = [
@@ -140,8 +140,9 @@ class FlowPlan:
 
     @property
     def files(self) -> list[str]:
-        """Every file a step lives in, sorted: what makes the page stale."""
-        return sorted({s.path for s in self.steps if s.path})
+        """Every file a step or its alternatives live in, sorted: what makes the page stale."""
+        shown = [m for s in self.steps for m in (s, s.via, *s.one_of) if m]
+        return sorted({m.path for m in shown if m.path})
 
 
 @dataclass
@@ -450,7 +451,21 @@ def _step_weight(index: _CallIndex, node: str) -> float:
 
 
 def _step_maker(index: _CallIndex) -> Any:
-    def make(node: str, depth: int, parent: int, call_line: int | None, **extra: Any) -> FlowStep:
+    def method(node: str) -> Implementation:
+        attrs = index.attrs(node)
+        path = attrs.get("file_path") or _file_of(node)
+        return Implementation(node, _display_name(attrs, node), path, attrs.get("start_line"))
+
+    def make(
+        node: str,
+        depth: int,
+        parent: int,
+        call_line: int | None,
+        *,
+        one_of: Iterable[str] = (),
+        via: str | None = None,
+        **extra: Any,
+    ) -> FlowStep:
         attrs = index.attrs(node)
         start = attrs.get("start_line")
         end = attrs.get("end_line")
@@ -463,6 +478,8 @@ def _step_maker(index: _CallIndex) -> Any:
             depth=depth,
             parent=parent,
             call_line=call_line,
+            one_of=tuple(map(method, one_of)),
+            via=method(via) if via else None,
             **extra,
         )
 

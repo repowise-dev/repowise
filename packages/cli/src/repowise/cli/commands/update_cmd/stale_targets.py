@@ -147,12 +147,13 @@ async def _visible_flow_page_ids(repo_path: object) -> set[str] | None:
 
 
 def stale_flow_pages(run: UpdateRun) -> int:
-    """Decay the flow pages whose traced steps sit in a changed file.
+    """Decay the flow pages a changed file is part of, before or after the change.
 
     A walkthrough cites its steps by line, so any edit to a step's file can move
-    what it points at. The stored page's own ``file_paths`` decide, not this
-    commit's selection: a page whose entry was renamed away still names the
-    files it was written from. A page still in its keyless rendering is
+    what it points at. The stored page's own ``file_paths`` decide first: a page
+    whose entry was renamed away still names the files it was written from.
+    This commit's selection adds the pages that now walk into a changed file,
+    such as a second implementation of an interface a step calls. A page still in its keyless rendering is
     re-rendered in this run from the full graph, which costs nothing; one a
     model wrote is only marked stale, and rewriting it is ``repowise generate
     --stale``, the same opt-in every model-written page takes. Returns how many
@@ -164,9 +165,12 @@ def stale_flow_pages(run: UpdateRun) -> int:
     if not changed:
         return 0
     from repowise.cli.helpers import run_async
+    from repowise.core.generation.scope import flow_dependencies
 
     try:
-        touched, stubs = run_async(_decay_flow_pages(run.repo_path, changed))
+        pages_of = flow_dependencies(run.parsed_files or [], run.graph_builder)
+        now = {page_id for path in changed for page_id in pages_of.get(path, ())}
+        touched, stubs = run_async(_decay_flow_pages(run.repo_path, changed, now))
     except Exception as exc:
         run.degraded.append(f"Flow page staleness: {exc}")
         return 0
@@ -174,8 +178,13 @@ def stale_flow_pages(run: UpdateRun) -> int:
     return touched
 
 
-async def _decay_flow_pages(repo_path: object, changed: set[str]) -> tuple[int, set[str]]:
-    """Mark the flow pages walking through *changed* stale; return (count, keyless ids)."""
+async def _decay_flow_pages(
+    repo_path: object, changed: set[str], now: set[str]
+) -> tuple[int, set[str]]:
+    """Mark the flow pages written from *changed*, and those in *now*, stale.
+
+    Returns (count, keyless ids).
+    """
     import json
 
     from sqlalchemy import select
@@ -200,7 +209,8 @@ async def _decay_flow_pages(repo_path: object, changed: set[str]) -> tuple[int, 
             touched = {
                 (page_id, provider)
                 for page_id, provider, meta in rows
-                if changed.intersection(json.loads(meta or "{}").get("file_paths") or ())
+                if page_id in now
+                or changed.intersection(json.loads(meta or "{}").get("file_paths") or ())
             }
             await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})
             return len(touched), {pid for pid, provider in touched if provider == "template"}

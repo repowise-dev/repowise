@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import networkx as nx
 
+from repowise.core.generation.flow_call_sites import call_context
 from repowise.core.generation.flow_entries import CLI, TOOL, DocSection, Entry, doc_mentions
 from repowise.core.generation.flow_pages import select_flow_plans
-from repowise.core.generation.flow_trace import call_context
 from repowise.core.generation.page_generator.flow import flow_context, ground_flow_citations
 from repowise.core.generation.page_generator.flow_material import (
     build_material,
@@ -304,3 +304,74 @@ def test_the_reuse_subject_ignores_other_walkthroughs_but_follows_the_docs():
     with_doc = build_material(plan, g, _read, (doc,))
     assert _subject(plan, {}, plain) == _subject(plan, {}, build_material(plan, g, _read, ()))
     assert _subject(plan, {}, plain) != _subject(plan, {}, with_doc)
+
+
+# ---------------------------------------------------------------------------
+# Interfaces
+# ---------------------------------------------------------------------------
+
+_INTERFACE = {
+    "app/run.py": ["def run(store):", "    store.save()"],
+    "app/store.py": ["class Store:", "    def save(self): ..."],
+    "app/base.py": ["class Store:", "    def save(self):", "        self.check()"],
+}
+
+
+def _with_implementations(*names: str, base: str = "app/store.py") -> nx.DiGraph:
+    g = nx.DiGraph()
+    _add(g, "app/run.py::run", 1, 2, decorators=['@cli.command("run")'])
+    _add(g, f"{base}::Store::save", 2, 3)
+    _call(g, "app/run.py::run", f"{base}::Store::save", 2)
+    for name in names:
+        node = f"app/{name}.py::{name}::save"
+        _add(g, node, 1, 9)
+        g.add_edge(f"{base}::Store::save", node, edge_type="dispatches_to", confidence=1.0)
+        _wide(g, node, name)
+    return g
+
+
+def _steps(g: nx.DiGraph) -> dict[str, object]:
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    return {s.symbol_id: s for s in plan.steps}
+
+
+def test_a_call_to_an_interface_goes_on_to_its_one_implementation():
+    steps = _steps(_with_implementations("disk"))
+    step = steps["app/disk.py::disk::save"]
+    assert step.via.symbol_id == "app/store.py::Store::save"
+    assert (step.call_line, step.one_of) == (2, ())
+    assert "app/store.py::Store::save" not in steps
+    assert any(s.path.startswith("disk/") for s in steps.values())  # and its work follows
+
+
+def test_several_implementations_are_alternatives_of_one_step():
+    g = _with_implementations("disk", "cloud")
+    _wide(g, "app/run.py::run", "other")
+    steps = _steps(g)
+    step = steps["app/store.py::Store::save"]
+    assert [i.path for i in step.one_of] == ["app/cloud.py", "app/disk.py"]
+    assert not {"app/disk.py::disk::save", "app/cloud.py::cloud::save"} & steps.keys()
+
+
+def test_a_base_method_with_its_own_work_stays_the_step():
+    g = _with_implementations("disk", base="app/base.py")
+    _wide(g, "app/run.py::run", "other")
+    step = _steps(g)["app/base.py::Store::save"]
+    assert step.via is None and [i.path for i in step.one_of] == ["app/disk.py"]
+
+
+def test_the_files_of_the_alternatives_make_the_page_stale():
+    g = _with_implementations("disk", "cloud")
+    _wide(g, "app/run.py::run", "other")
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    assert {"app/disk.py", "app/cloud.py"} <= set(plan.files)
+    (plan,) = select_flow_plans(_with_implementations("disk"), read=lambda p: _INTERFACE.get(p, []))
+    assert {"app/disk.py", "app/store.py"} <= set(plan.files)
+
+
+def test_an_overload_is_answered_by_the_same_overload():
+    from repowise.core.generation.flow_trace import _same_overload
+
+    found = ["a.cs::Ai::Embed#1(Item)", "a.cs::Ai::Embed#1(string)"]
+    assert _same_overload("i.cs::IAi::Embed#1(string)", found) == ("a.cs::Ai::Embed#1(string)",)
+    assert _same_overload("i.cs::IAi::Embed", found) == tuple(found)
