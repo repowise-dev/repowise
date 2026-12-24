@@ -23,6 +23,8 @@ Nothing here writes; :mod:`.collect` keeps the result on the checklist.
 
 from __future__ import annotations
 
+import ast
+import functools
 import re
 import tempfile
 from collections import defaultdict
@@ -921,6 +923,67 @@ def _still_bound(pf: Any, name: str) -> bool:
     )
 
 
+def _still_assigned(path: str, text: str, name: str) -> bool:
+    """Whether the Python or JavaScript *text* gives a value to the module's *name* where
+    the parser keeps no symbol: ``export const f = g``, ``export { f }``, or
+    ``f = other`` inside a module-level ``if`` or ``try``."""
+    from repowise.core.analysis.change_contracts import _language
+
+    if name not in text:
+        return False
+    lang = _language(path)
+    if lang == "python":
+        return name in _branch_names(text)
+    if lang not in ("javascript", "typescript"):
+        return False
+    word = re.escape(name)
+    declared = rf"(?:const|let|var)\s+(?:{word}\b|[{{\[][^=]*?\b{word}\s*[,}}\]=])"
+    text = re.sub(r"^[ \t]*/\*.*?\*/", "", text, flags=re.MULTILINE | re.DOTALL)
+    # Line by line: one pattern over the text would start again at each line.
+    lines = text.splitlines()
+    published = re.compile(rf"\s*(?:export\s+{declared}|(?:module\.)?exports\.{word}\s*=)")
+    if any(map(published.match, lines)):
+        return True
+    listed = re.compile(rf"\b{word}\s*(?:,|$)")
+    local = re.compile(rf"\s*{declared}")
+    return any(map(local.match, lines)) and any(
+        listed.search(names) for names in re.findall(r"(?m)^[ \t]*export\s*\{([^{}]*)\}", text)
+    )
+
+
+#: Python blocks whose body runs at the level they stand on.
+_BRANCHES = (ast.If, ast.Try, ast.With, ast.For, ast.While, ast.ExceptHandler)
+
+_AS_SCRIPT = ("__name__ == '__main__'", "'__main__' == __name__")
+
+
+@functools.lru_cache(maxsize=4)
+def _branch_names(text: str) -> frozenset[str]:
+    """The names a Python module assigns at its own level, its ``if``, ``try``, ``with``
+    and loop bodies included. What only runs as a script does not count."""
+    try:
+        todo: list[ast.AST] = list(ast.parse(text).body)
+    except (SyntaxError, ValueError, RecursionError):
+        return frozenset()
+    names: set[str] = set()
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.Assign | ast.AnnAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if node.value is not None:
+                names |= {
+                    n.id
+                    for target in targets
+                    for n in ast.walk(target)
+                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+                }
+        elif isinstance(node, ast.If) and ast.unparse(node.test) in _AS_SCRIPT:
+            todo += node.orelse
+        elif isinstance(node, _BRANCHES):
+            todo += ast.iter_child_nodes(node)
+    return frozenset(names)
+
+
 def _re_exported(head: _Head, name: str, old: str, skip: str) -> bool:
     """Whether a package face (a barrel: ``__init__.py``, ``index.ts`` ...) of the change,
     in the moved symbol's own package or one above it, binds *name*: a move
@@ -955,7 +1018,9 @@ def _removal(
 ) -> tuple[str, str | None] | None:
     """``(certainty, reason)`` for a public symbol the contract lane reads
     removed, or ``None`` when the old way to reach it still works."""
-    if c.symbol_id in head.ids:  # still declared there, as another kind
+    if c.symbol_id in head.ids:
+        # Still declared there, as another kind. A value may be called too (``partial(f)``),
+        # or be filled later, so a function that became one is not read as gone.
         return None
     if _still_offered(c, base, head, inputs):
         return None
@@ -969,8 +1034,11 @@ def _removal(
             return None
     elif not any(
         path == c.file and s.parent_name is None for path, s in head.named.get(c.name, ())
-    ) and _still_bound(head.files.get(c.file), c.name):
-        return None  # an alias or re-export kept the name, not an overload that takes other calls
+    ) and (
+        _still_bound(head.files.get(c.file), c.name)
+        or _still_assigned(c.file, inputs.head_text.get(c.file) or "", c.name)
+    ):
+        return None  # an alias, a value or re-export kept the name, not an overload that takes other calls
     if c.file in inputs.closed:
         # Nothing outside the repository can import it. Ceiling: an importer
         # inside the repository the change left alone breaks the repository's
@@ -1126,7 +1194,8 @@ def _signature(c: Any, head: _Head, inputs: ApiInputs, bases: Sequence[Any]) -> 
 def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
     """``{kind: api, change, path, symbol, qualified, symbol_id, effect, reason,
     callers, certainty}`` for each public symbol the change removed, or whose
-    signature changed in a way not known to be safe.
+    signature changed in a way not known to be safe. Ceiling: a function that
+    became a value (``f = 3``) is no row, as most such values are still called.
 
     Left out: a member a head-side base class still declares with a
     signature every old call fits, a property that became an attribute, a name an alias or re-export keeps, a member of a

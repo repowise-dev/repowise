@@ -470,6 +470,70 @@ def test_an_alias_that_keeps_the_old_name_is_no_removal():
     assert _api(base, head) == []
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "memo(Inner)",
+        "memo (Inner)",
+        "(React.memo<Props>(Inner))",
+        "forwardRef((p, r) => null)",
+        "debounce(run, 5)",
+        "styled.div`x`",
+        "() => {}",
+        "other",
+        "3",
+    ],
+)
+def test_a_typescript_function_that_became_a_value_is_no_break(value):
+    base = {"a.tsx": "export function Card() {\n  return 1;\n}\n"}
+    listed = f"const Card = {value};\nexport {{\n  Card,\n  type Props,\n}};\n"
+    for head in (f"export const Card = {value};\n", listed):
+        assert _api(base, {"a.tsx": head}) == [], head
+
+
+def test_a_typescript_function_kept_as_a_private_value_is_removed():
+    base = {"a.ts": "export function f() {}\nexport function g() {}\n"}
+    kept = "export function g() {}\nexport { h as fx };\nexport const { f: h } = g;\n// exports.f = 1\n// export { f };\n/*\nexport const f = g;\n*/\n"
+    assert _rows(base, {"a.ts": "const f = g;\n" + kept}) == {"f": "measured"}
+    # A list that names what is no longer there keeps nothing.
+    assert _rows(base, {"a.ts": kept + "export { f };\n"}) == {"f": "measured"}
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "f = lru_cache(_load)\n",
+        "f = partial(g, 1)\n",
+        "f = lambda: 1\n",
+        "f = other\n",
+        "f, h = other, 2\n",
+        "if __name__ != '__main__':\n    f = other\n",
+        "f = None\n\n\ndef init():\n    global f\n    f = g\n",
+        "if FAST:\n    f = fast\nelse:\n    f = slow\n",
+        "try:\n    import x\nexcept E:\n\n    def h():\n        pass\n\n    f: F = other\n",
+    ],
+)
+def test_a_python_function_that_became_a_value_is_no_break(head):
+    assert _api({"a.py": "def f():\n    return 1\n"}, {"a.py": head}) == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "def h():\n    f = 1\n    return f\n",
+        "if X:\n\n    def h():\n        f = 1\n        return f\n",
+        "try:\n\n    class G:\n        f = 1\nexcept E:\n    pass\n",
+        "if X:\n    setup(\n        f=1,\n    )\n",
+        'if __name__ == "__main__":\n    f = g()\n',
+    ],
+)
+def test_another_binding_of_the_name_does_not_keep_a_removed_function(code):
+    head = "def g():\n    return 1\n\n\n" + code
+    assert _rows({"a.py": "def f():\n    return 1\n\n\n" + head}, {"a.py": head}) == {
+        "f": "measured"
+    }
+
+
 def test_a_property_that_became_an_attribute_is_no_removal():
     base = {"db.py": "class Results:\n    @property\n    def columns(self):\n        return []\n"}
     head = {

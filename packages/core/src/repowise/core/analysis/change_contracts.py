@@ -364,12 +364,7 @@ def analyze_contract_impact(
             )
 
         for symbol_id, facts in sorted(base_syms.items()):
-            now = head_syms.get(symbol_id)
-            # A function that became a value is gone as a function.
-            became_value = now is not None and (
-                now.kind in removal_only_kinds and facts.kind not in removal_only_kinds
-            )
-            if now is None or became_value:
+            if symbol_id not in head_syms:
                 changes.append(
                     _with_callers(
                         path,

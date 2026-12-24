@@ -671,6 +671,14 @@ def _passability(params: list[_Param], lang: str | None) -> list[_Param]:
 # ---------------------------------------------------------------------------
 
 
+#: ``Card = memo(Inner)``: what the call returns takes the parameters, not the call's
+#: arguments, so no claim is made, not even on a function written inside the call
+#: (``forwardRef`` adds a parameter of its own). ``f = (a) => ..`` and ``f = function (a) ..`` do state theirs.
+_WRAPPED = re.compile(
+    r"[\w$]+\s*(?::[^=(]*)?=[\s(]*(?!(?:async|function)\b)[A-Za-z_$][\w$.]*\s*[(<]"
+)
+
+
 def classify_signature_change(
     before: str, after: str, language: str | None = None, kind: str | None = None
 ) -> SignatureEffect:
@@ -684,6 +692,9 @@ def classify_signature_change(
     lhs, rhs = _normalize(before, lang), _normalize(after, lang)
     if lhs == rhs:
         return SignatureEffect(EFFECT_NONE, "only whitespace or comments changed")
+
+    if lang in ("javascript", "typescript") and (_WRAPPED.match(lhs) or _WRAPPED.match(rhs)):
+        return SignatureEffect(EFFECT_NONE, "a wrapped function does not state its parameters")
 
     # ``async`` is a real contract: a caller that did not await now gets a
     # coroutine, and one that did now awaits a plain value.
