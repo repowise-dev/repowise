@@ -216,14 +216,15 @@ def _no_answer_payload(note: str, *, repository, t0: float) -> dict:
 # --- Answer-by-union ---------------------------------------------------------
 
 # A whole question the list of definitions answers: where one name is defined, or
-# which definitions of it exist. Not what they do, nor where something else is.
-_ONE_NAME = r"(?:the )?[^\s?]+(?: (?:class|constant|function|method|symbol|type)(?:s|es)?)?"
+# which definitions of it exist. Not what they do, nor where something else is:
+# the union can serve ``run`` for "run.caller", so a dotted name does not count.
+_ONE_NAME = r"(?:the )?[`'\"]?[\w$]+(?:\(\))?[`'\"]?(?: (?:class|constant|function|method|symbol|type)(?:s|es)?)?"
 _ASKS_DEFINITIONS_RE = re.compile(
     rf"(?:where(?:'s| is| are| can i find) {_ONE_NAME}(?: (?:defined|declared|implemented|located))?"
     r"|(?:which|what|how many|list|show)(?: (?:me|all|the|every))* (?:definition|implementation)s?"
     rf" of {_ONE_NAME}(?: (?:exist|are there))?"
     rf"|(?:which|what) (?:file|module|class|package)(?:s|es)? (?:define|declare|implement)s? {_ONE_NAME}"
-    r")(?: in (?:this|the) (?:repo|repository|codebase|project))?\s*\??\s*",
+    r")(?: in (?:this|the) (?:repo|repository|codebase|project))?\s*[.?]?",
     re.IGNORECASE,
 )
 

@@ -164,6 +164,8 @@ def test_a_union_still_answers_a_question_about_its_bodies(tmp_path):
         ("Where is beginArray defined in this repo?", "high"),
         ("where's the beginArray method?", "high"),
         ("Which implementations of beginArray exist?", "high"),
+        ("List the definitions of `beginArray()` in this repo.", "high"),
+        ("Where is beginArray.caller?", "medium"),
         ("Which files declare beginArray?", "high"),
         ("What do the implementations of beginArray do?", "medium"),
         ("Is the definition of beginArray thread safe?", "medium"),
