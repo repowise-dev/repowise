@@ -277,7 +277,10 @@ running and against a function body running. Recall counts the 1,935.
 | Question | Claims | A line ran | A function body ran | Recall |
 |---|---:|---:|---:|---:|
 | "A test calls into this file" (suppresses `untested_hotspot`) | 1,515 | 100% | 97.7% | 76.5% |
-| "A test reaches this file" (the Tests page and a file's page) | 2,191 | 99.9% | 88.3% | 99.9% |
+| A test reaches this file, any chain of imports included | 2,191 | 99.9% | 88.3% | 99.9% |
+
+The second row was measured while every chain of imports counted. The Tests page and a
+file's page now say "cannot tell" where only a longer chain leads to the file.
 
 A second measurement, on a slice with complete per-test attribution (37 test
 files, 159 production files), puts `tests_to_run` at 97.5% precision.

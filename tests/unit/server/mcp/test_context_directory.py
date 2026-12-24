@@ -186,7 +186,7 @@ async def test_files_lists_every_file_with_its_tests(setup_mcp):
             "has_test": True,
             "named_tests": ["tests/test_service.py"],
         },
-        {"path": "src/db/models.py", "has_test": False},
+        {"path": "src/db/models.py", "cannot_tell": True},
     ]
 
 
