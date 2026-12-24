@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 
@@ -41,6 +42,8 @@ _MAX_ENTRIES = 200
 _OWN = This()
 # Arguments of ``Field`` that name the setting a field is read from.
 _SETTING_NAMES = frozenset({"alias", "env", "validation_alias"})
+# What gives a class a constructor with its fields as arguments.
+_DATACLASS_RE = re.compile(r"dataclass|^(attrs?\.|typing\.)?(define|frozen|s|NamedTuple)\b")
 _name = lru_cache(maxsize=4096)(Name)
 _unread = lru_cache(maxsize=128)(Unread)
 
@@ -125,21 +128,55 @@ def _lower(node: ast.AST) -> Expr:
 
 def _conditional(node: ast.IfExp) -> Expr:
     """``a if a else b`` and ``a if a is not None else b`` are ``a or b``."""
-    test, options = node.test, [node.body, node.orelse]
-    match test:
-        case ast.UnaryOp(op=ast.Not(), operand=test):
-            options.reverse()
-        case ast.Compare(left=test, ops=[ast.Is()], comparators=[ast.Constant(value=None)]):
-            options.reverse()
-        case ast.Compare(left=test, ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]):
-            pass
-        case ast.Compare(left=left, ops=[ast.NotEq()], comparators=right):
-            test = ast.Compare(left, [ast.Eq()], right)
-            options.reverse()
+    test, negated = _test(node.test)
+    options = [node.orelse, node.body] if negated else [node.body, node.orelse]
     first, second = map(_expr, options)
     if ast.dump(test) == ast.dump(options[0]):
         return Either((first, second))
     return Choice((first, second), _expr(test))
+
+
+def _test(node: ast.expr) -> tuple[ast.expr, bool]:
+    """The test *node* without ``not``, ``!=`` or a check for None, and whether it is the opposite."""
+    match node:
+        case ast.UnaryOp(op=ast.Not(), operand=test):
+            return test, True
+        case ast.Compare(left=test, ops=[ast.Is()], comparators=[ast.Constant(value=None)]):
+            return test, True
+        case ast.Compare(left=test, ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]):
+            return test, False
+        case ast.Compare(left=left, ops=[ast.NotEq()], comparators=right):
+            return ast.Compare(left, [ast.Eq()], right), True
+    return node, False
+
+
+def _fix(node: ast.AST) -> tuple[ast.Name, Expr] | None:
+    """``if not path.startswith("/"): path = "/" + path``: the name, and the text it always gets."""
+    match node:
+        case ast.If(
+            body=[
+                ast.Assign(targets=[ast.Name() as name]) | ast.AugAssign(target=ast.Name() as name)
+            ] as body,
+            orelse=[],
+        ):
+            test, negated = _test(node.test)
+            given = body[0]
+        case _:
+            return None
+    match test:
+        case ast.Call(func=ast.Attribute(value=ast.Name(id=read), attr="startswith" | "endswith")):
+            if read != name.id:
+                return None
+        case _:
+            return None
+    if isinstance(given, ast.AugAssign):
+        if not isinstance(given.op, ast.Add):
+            return None
+        value: Expr = Joined((_expr(name), _expr(given.value)))
+    else:
+        value = _expr(given.value)
+    options = (_expr(name), value) if negated else (value, _expr(name))
+    return name, Choice(options, _expr(test))
 
 
 def _type(node: ast.expr) -> Expr:
@@ -207,7 +244,8 @@ def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function) -> Non
             _import(node, fn)
         case ast.ClassDef():
             found = Class(node.name, module.path, tuple(_expr(b) for b in node.bases))
-            found.is_dataclass = any("dataclass" in ast.unparse(d) for d in node.decorator_list)
+            made = [ast.unparse(x) for x in (*node.decorator_list, *node.bases)]
+            found.is_dataclass = any(_DATACLASS_RE.search(name) for name in made)
             module.classes[node.name] = found
             found.setting_prefix = _setting_prefix(node, found, module)
             for child in node.body:
@@ -245,6 +283,11 @@ def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function) -> Non
         case _ if isinstance(node, _COMPREHENSIONS):
             targets = [n for g in node.generators for n in ast.walk(g.target)]
             _mark(node, {n.id: f"0{n.id}" for n in targets if isinstance(n, ast.Name)})
+        case ast.If() if (fixed := _fix(node)) is not None:
+            _assign(fixed[0], fixed[1], node.lineno, module, cls, fn)
+            for child in (node.test, node.body[0].value):  # type: ignore[attr-defined]
+                _read(child, module, cls, fn)
+            return
     if (branch := _branch(node)) is not None:
         fn.branches.append(branch)
     for child in ast.iter_child_nodes(node):
@@ -331,9 +374,10 @@ def _ignored(target: ast.expr) -> bool:
 
 def _branch(node: ast.AST) -> Branch | None:
     match node:
-        case ast.If(test=test, body=body, orelse=orelse):
+        case ast.If(body=body, orelse=orelse):
+            test, negated = _test(node.test)
             arms = (_arm(body), *([_arm(orelse)] if orelse else []))
-            return Branch(arms, bool(orelse), _expr(test))
+            return Branch(arms, bool(orelse), _expr(test), negated)
         case ast.Match(cases=cases):
             last = cases[-1]
             rest = isinstance(last.pattern, ast.MatchAs) and last.pattern.pattern is None

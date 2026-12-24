@@ -178,8 +178,9 @@ class Branch:
 
     arms: tuple[Arm, ...]
     total: bool
-    #: What has to hold for the first arm to run.
+    #: What has to hold for the first arm to run, or must not when *negated*.
     test: Expr | None = None
+    negated: bool = False
 
 
 #: The arms a line is in, outermost first: which branch of its function, and which arm of it.

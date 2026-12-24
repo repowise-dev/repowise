@@ -191,6 +191,8 @@ class Values:
                 return self._joined(parts, frame, depth)
             case Choice(options=options, test=test):
                 holds = self._holds(test, frame, depth) if test is not None else None
+                if holds is None and (found := self._with_affix(expr, frame, depth)):
+                    return found
                 if holds is not None:
                     options = options[:1] if holds else options[1:]
                 return self._one_of(((o, frame) for o in options), depth)
@@ -210,7 +212,7 @@ class Values:
             case Member(of=of, name=name):
                 if of == This():
                     live, settled = frame.fn.reaching(f".{name}", frame.line)
-                    if settled:
+                    if settled and not self._is_set_elsewhere(frame.fn, name):
                         at = [(a.value, replace(frame, line=a.line)) for a in live]
                         return self._one_of(at, depth) or [(Hole(name),)]
                 owners = self._of(of, frame, depth)
@@ -298,8 +300,44 @@ class Values:
             return value.call is None
         return isinstance(value, tuple) and value != (UNSETTLED,) and is_unknown(value)
 
-    def _holds(self, test: Expr, frame: Frame, depth: int) -> bool | None:
-        """Whether *test* holds, when the written parts settle it."""
+    @staticmethod
+    def _is_set_elsewhere(fn: Function, name: str) -> bool:
+        """Whether another method, which *fn* may call first, gives the attribute *name* too."""
+        fields = fn.owner.fields.get(name, ()) if fn.owner is not None else ()
+        return any(g.fn is not None and g.fn is not fn and not g.fn.constructs for g in fields)
+
+    def _with_affix(self, choice: Choice, frame: Frame, depth: int) -> list[Value]:
+        """``x if x.startswith("/") else "/" + x``, and ``x[:-1] if x.endswith("/") else x``.
+
+        One text whatever *x* is, not one of two. Empty for any other choice.
+        """
+        match choice:
+            case Choice(
+                options=(yes, no),
+                test=Call(
+                    callee=Member(of=of, name="startswith" | "endswith" as at),
+                    args=(Text(text=text) as affix,),
+                ),
+            ):
+                first = at == "startswith"
+            case _:
+                return []
+        cut = "removeprefix" if first else "removesuffix"
+        bounds = (Text(str(len(text))), _NOTHING) if first else (_NOTHING, Text(str(-len(text))))
+        if yes == of and no == Joined((affix, of) if first else (of, affix)):
+            texts = [trimmed(t, cut, (text,)) for t in self._templates(of, frame, depth)]
+            return [merged((text, *t) if first else (*t, text)) for t in texts]
+        if no == of and isinstance(yes, Call) and yes.name == "slice" and yes.args == bounds:
+            return [trimmed(t, cut, (text,)) for t in self._templates(of, frame, depth)]
+        return []
+
+    def _holds(
+        self, test: Expr, frame: Frame, depth: int, *, by_default: bool = True
+    ) -> bool | None:
+        """Whether *test* holds, when the written parts settle it.
+
+        *by_default*: also when it is the default of a setting that settles it.
+        """
         match test:
             case Call(callee=Member(of=of, name="startswith"), args=(Text(text=text),)):
                 at_start = True
@@ -314,7 +352,7 @@ class Values:
         found = self._templates(of, frame, depth)
         if len(found) != 1 or not found[0]:
             return None
-        written = written_out(found[0])
+        written = written_out(found[0]) if by_default else found[0]
         end = written[0 if at_start else -1]
         if not isinstance(end, str) or (len(end) < len(text) and len(written) > 1):
             return None
@@ -625,21 +663,29 @@ class Values:
         self, fn: Function, args: dict[str, tuple[Expr, Frame]], this: Instance | None, depth: int
     ) -> list[Assigned]:
         """The returns of *fn* that the tests which *args* settle do not rule out."""
-        ruled_out: set[int] = set()
+        left = list(fn.returns)
+        runs: set[tuple[int, int]] = set()  # the arms that are known to be the ones
         for b, branch in enumerate(fn.branches):
-            first = branch.arms[0]
+            start = branch.arms[0].start
             if branch.test is None:
                 continue
-            holds = self._holds(branch.test, Frame(fn, first.start, args, this), depth)
+            at = Frame(fn, start, args, this)
+            holds = self._holds(branch.test, at, depth, by_default=False)
             if holds is None:
                 continue
-            around = tuple(x for x in fn.block(first.start) if x[0] != b)
-            for i, r in enumerate(fn.returns):
-                at = fn.block(r.line)
-                other = (b, 1) in at or (r.line > first.end and first.leaves)
-                if at[: len(around)] == around and ((b, 0) in at if not holds else other):
-                    ruled_out.add(i)
-        return [r for i, r in enumerate(fn.returns) if i not in ruled_out]
+            arm = 0 if holds is not branch.negated else 1
+            runs.add((b, arm))
+            around = {x for x in fn.block(start) if x[0] != b} - runs
+            leaves = arm < len(branch.arms) and branch.arms[arm].leaves
+            for r in list(left):
+                at_return = dict(fn.block(r.line))
+                if around <= at_return.items():
+                    skipped = (
+                        leaves and r.line > start if b not in at_return else at_return[b] != arm
+                    )
+                    if skipped:
+                        left.remove(r)
+        return left
 
     def _method(self, this: Instance, fn: Function) -> Function | None:
         """What *this* has in the place of *fn*, a method its class or a base of it declares.

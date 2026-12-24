@@ -10,7 +10,7 @@ from collections.abc import Hashable, Iterable, Iterator
 from itertools import combinations
 from typing import TYPE_CHECKING
 
-from .expressions import Expr, Function, Member, Name, This, within
+from .expressions import Choice, Expr, Function, Member, Name, This, within
 
 if TYPE_CHECKING:
     from .project import Project
@@ -23,34 +23,42 @@ _MAX_STEPS = 6
 
 def go_together(project: Project, values: Iterable[tuple[Expr, Frame]]) -> bool:
     """Whether two of *values* come from one loop, branch, assignment or parameter."""
-    sources = [set(_sources(project, expr, frame, _MAX_STEPS)) for expr, frame in values]
+    sources = [set(_sources(project, expr, frame, _MAX_STEPS, set())) for expr, frame in values]
     return any(a & b for a, b in combinations(sources, 2))
 
 
-def _sources(project: Project, expr: Expr, frame: Frame, steps: int) -> Iterator[Hashable]:
-    """The places that choose what *expr* is, read in *frame*."""
+def _sources(
+    project: Project, expr: Expr, frame: Frame, steps: int, seen: set[Hashable]
+) -> Iterator[Hashable]:
+    """The places that choose what *expr* is, read in *frame*, but for the names in *seen*."""
     for found in within(expr) if steps > 0 else ():
-        if isinstance(found, Name):
-            yield from _of_name(project, found.name, frame, steps)
+        if isinstance(found, Choice) and found.test is not None:
+            yield from _sources(project, found.test, frame, steps, seen)
+        elif isinstance(found, Name) and (frame.fn, found.name, frame.line) not in seen:
+            seen.add((frame.fn, found.name, frame.line))
+            yield from _of_name(project, found.name, frame, steps, seen)
         elif isinstance(found, Member) and isinstance(found.of, This):
             owner = frame.fn.owner
             for given in owner.fields.get(found.name, ()) if owner is not None else ():
                 if given.fn is not None:
-                    yield from _at(given.fn, given.line, 0)
+                    yield from _at(project, frame.at(given.fn, given.line), 0, steps, seen)
 
 
-def _of_name(project: Project, name: str, frame: Frame, steps: int) -> Iterator[Hashable]:
+def _of_name(
+    project: Project, name: str, frame: Frame, steps: int, seen: set[Hashable]
+) -> Iterator[Hashable]:
     fn: Function | None = frame.fn
     while fn is not None:
         line = frame.line if fn is frame.fn else _END
         live, settled = fn.reaching(name, line)
         for given in live:
-            yield from _at(fn, given.line, line)
-            yield from _sources(project, given.value, frame.at(fn, given.line), steps - 1)
+            at = frame.at(fn, given.line)
+            yield from _at(project, at, line, steps, seen)
+            yield from _sources(project, given.value, at, steps - 1, seen)
         if settled:
             return
         if fn is frame.fn and name in frame.args:
-            yield from _sources(project, *frame.args[name], steps - 1)
+            yield from _sources(project, *frame.args[name], steps - 1, seen)
             return
         if name in fn.params:
             yield fn, name
@@ -66,8 +74,17 @@ def _top(project: Project, fn: Function) -> Function | None:
     return module.top if module is not None else None
 
 
-def _at(fn: Function, line: int, read: int) -> Iterator[Hashable]:
-    """An assignment on *line* of *fn*, and the branches it is in that the reader on *read* is not."""
-    yield fn, line
-    here = fn.block(read)
-    yield from ((fn, "branch", b) for b, a in fn.block(line) if (b, a) not in here)
+def _at(
+    project: Project, at: Frame, read: int, steps: int, seen: set[Hashable]
+) -> Iterator[Hashable]:
+    """The assignment at *at*, the branches it is in that the reader on *read* is not, and what
+    their tests ask."""
+    fn, here = at.fn, at.fn.block(read)
+    yield fn, at.line
+    for b, a in fn.block(at.line):
+        if (b, a) not in here:
+            yield fn, "branch", b
+            branch = fn.branches[b]
+            if branch.test is not None:
+                start = at.at(fn, branch.arms[0].start)
+                yield from _sources(project, branch.test, start, steps - 1, seen)

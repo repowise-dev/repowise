@@ -534,6 +534,7 @@ class Members(Users):
     "app/edits.py": """
 import os
 from dataclasses import dataclass
+from typing import NamedTuple
 from urllib.parse import quote, urljoin
 
 import httpx
@@ -616,6 +617,86 @@ def chosen_apart(prod, new):
     path = "/new" if new else "/old"
     requests.get(base + path)  # -> GET /v2/new|/v2/old|/v1/new|/v1/old
     send(base, path)  # -> GET /v2/new|/v2/old|/v1/new|/v1/old
+
+
+def fetch(path):
+    if not path.startswith("/"):
+        path = "/" + path
+    requests.get(API + path)
+
+
+def fetch_from(base, path):
+    base = base[:-1] if base.endswith("/") else base
+    if not base.endswith("/api"):
+        base += "/api"
+    requests.get(f"{base}/{path if not path.startswith('/') else path[1:]}")
+
+
+def slashes():
+    fetch("users/one")  # -> GET /v2/users/one
+    fetch("/users/two")  # -> GET /v2/users/two
+    fetch_from(API + "/", "/three/x")  # -> GET /v2/api/three/x
+    fetch_from("http://h/api", "four/x")  # -> GET /api/four/x
+
+
+def one_condition_twice(prod):
+    host = "http://a.example.com" if prod else "http://b.example.com"
+    prefix = "/v1" if prod else "/v2"
+    requests.get(host + prefix + "/x")  # -> ?
+
+
+def client_and_path(prod):
+    if prod:
+        base, path = "http://a.example.com/v1", "/a"
+    else:
+        base, path = "http://b.example.com/v2", "/b"
+    httpx.Client(base_url=base).get(path)  # -> ?
+
+
+def one_of_three(version):
+    if version != 1:
+        if version == 2:
+            return API + "/two"
+    else:
+        return API + "/one"
+    return API + "/more"
+
+
+def versions(prefix):
+    requests.get(one_of_three(1))  # -> GET /v2/one
+    requests.get(one_of_three(2))  # -> GET /v2/two
+    requests.get("http://h.example.com" + prefix + "/x")  # -> ?
+
+
+def by_default(path):
+    if SETTING.startswith("http://orders"):
+        return SETTING + path
+    return SETTING + "/api" + path
+
+
+def either_way():
+    requests.get(by_default("/z"))  # -> GET /root/z|/root/api/z
+
+
+class Pair(NamedTuple):
+    url: str = "http://localhost/v1"
+
+
+def paired():
+    requests.get(Pair("http://orders/v5").url + "/x")  # -> GET /x
+
+
+class Reloaded:
+    def __init__(self):
+        self.base = "http://localhost/v1"
+
+    def load(self):
+        self.base = "http://localhost/v2"
+
+    def go(self):
+        self.base = "http://localhost/v3"
+        self.load()
+        requests.get(self.base + "/q")  # -> GET /v1/q|/v2/q|/v3/q
 
 
 def scheme_apart(url):

@@ -30,6 +30,7 @@ from ..http.paths import (
     strip_leading_base_expr,
 )
 from ..http.python_libraries import PYTHON_HTTP_LIBRARIES
+from .choices import go_together
 from .expressions import Call, Class, Expr, Function, Member, Name, Text, This
 from .project import Project, load_stored_calls
 from .templates import (
@@ -56,7 +57,7 @@ _VERB_FIRST = frozenset({"request", "stream", "build_request"})
 HOPS_KEY = "hops"
 _MAX_HOPS = 9
 # Requests one library call is followed into, the nearest callers first.
-_MAX_REQUESTS = 5000
+_MAX_REQUESTS = 1000
 # Values a call's arguments can have together before the request counts as unknown.
 _MAX_OPTIONS = 16
 # What a library can send a request to: an ``http`` URL, or one that opens with an unknown part.
@@ -64,6 +65,8 @@ _MAX_OPTIONS = 16
 _URL_RE = re.compile(r"https?://|\$\{", re.IGNORECASE)
 # ``base + "https://x"``, which only the arm for a relative URL would write.
 _ABSOLUTE_AFTER_BASE_RE = re.compile(r"[^?]+https?://", re.IGNORECASE)
+# ``http://h${prefix}/x``: the unknown part is the start of the path, not of the host.
+_GLUED_HOST_RE = re.compile(r"https?://[^/${}]*\w\$\{", re.IGNORECASE)
 _QUERY_NAME_RE = re.compile(r"^(q|qs|args|suffix|search|filters?)$|query|param", re.IGNORECASE)
 _HOLE_RE = re.compile(r"\$\{([^}]*)\}")
 _GLUED_RE = re.compile(r"(?<=[^/])(?:\$\{[^}]*\})+$")
@@ -153,6 +156,8 @@ class _Sink(NamedTuple):
     verb: Expr
     url: Expr
     base: Template = ()
+    #: Where the base is written.
+    base_at: tuple[Expr, Frame] | None = None
 
 
 class _Request(NamedTuple):
@@ -267,8 +272,12 @@ class _Resolver:
         elif isinstance(call.callee, Member):
             for client in self._values.read(call.callee.of, Frame(fn, call.lines[0])):
                 if isinstance(client, Client):
-                    for text in self._bases(client):
-                        yield _Sink(f"{client.dotted}.{call.name}", verb, url, text)
+                    symbol = f"{client.dotted}.{call.name}"
+                    bases, base = self._bases(client), None
+                    if client.call is not None and client.frame is not None and len(bases) > 1:
+                        base = (client.call.keywords["base_url"], client.frame)
+                    for text in bases:
+                        yield _Sink(symbol, verb, url, text, base)
 
     def _called(self, fn: Function, call: Call) -> str:
         """The name *call*'s function has where it is defined: ``from requests import get as fetch``."""
@@ -302,8 +311,12 @@ class _Resolver:
     def _written(self, fn: Function, call: Call) -> Iterator[tuple[_Sink, _Request]]:
         frame = Frame(fn, call.lines[0])
         for sink in self._sinks(fn, call):
+            urls = self._values.texts(sink.url, frame)
+            both = [sink.base_at, (sink.url, frame)] if sink.base_at is not None else []
+            if both and len(urls) > 1 and go_together(self._project, both):
+                urls = [(UNSETTLED,)]
             for verb in self._values.texts(sink.verb, frame):
-                for url in self._values.texts(sink.url, frame):
+                for url in urls:
                     joins = sink.symbol.startswith("aiohttp.")
                     start = _Request(verb, sink.base, url, fn, call, fn.owner, joins)
                     for request in self._climb(start):
@@ -445,6 +458,8 @@ class _Resolver:
         url, path = _url(request.url), request.fn.path
         setting, base = _default_base(request.url)
         if UNSETTLED in request.url or not _URL_RE.match(url) or re.search(r"\s", url):
+            return None
+        if _GLUED_HOST_RE.match(url):
             return None
         if _ABSOLUTE_AFTER_BASE_RE.match(url) or _adds_an_unknown(url):
             return None
