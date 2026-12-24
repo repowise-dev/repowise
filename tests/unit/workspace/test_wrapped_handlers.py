@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.workspace.extractors.http.wrapped import wrapped_names
-from repowise.core.workspace.route_handlers import HANDLER_WRAPS_KEY
+from repowise.core.workspace.origins import HANDLER_WRAPS_KEY
 
 from .test_route_handlers import _routes
 
@@ -26,6 +26,9 @@ from .test_route_handlers import _routes
         ("wrap(controllers['x'].list)", ()),
         ("wrap(Service{}.List)", ()),
         ("wrap({ handler: list })", ()),
+        ("route({ handler: list }, onError)", ()),
+        ("compose([auth, list], onError)", ()),
+        ("wrap({ window: 60, strict: true }, list)", ("list",)),
         ("wrap((req, res) => list(req))", ()),
         ("wrap(func(c echo.Context) error { return nil }, list)", ()),
         # What answers is the last call, which this does not read.
@@ -56,6 +59,9 @@ def test_the_names_a_wrapper_is_given(code: str, names: tuple[str, ...]) -> None
         # leaves the answer to what comes after it.
         ("wrap(users.connect())", None),
         ("wrap(users.auth)", None),
+        # Neither a handler nor a wrapper of one: options read from the request.
+        ("graph(users.options)", None),
+        ("wrap(users.show)", ("users.show", "users.js::show")),
         ("express.static('public')", None),
     ],
 )
@@ -68,6 +74,8 @@ def test_a_wrapped_node_handler(
         "app.js": f"{app}const app = express();\napp.get('/x', {handler});\n",
         "users.js": "export function list(req, res) {}\nexport function auth(req, res, next) { next(); }\n"
         "export function connect() { return new Db(); }\n"
+        "export function options(req) { return {}; }\n"
+        "export async function show(ctx) { /* never calls next() */ }\n"
         "export function make() { return (req, res) => {}; }\nexport class Tour {}\n",
         "factory.js": "export const getAll = (Model) => (req, res) => {};\n",
     }
@@ -103,3 +111,31 @@ def test_a_wrapped_go_handler(tmp_path: Path) -> None:
     assert routes["/three"].symbol_id == "a.go::App::Login"
     # A store, a converter and middleware before the handler.
     assert {routes[p].symbol_id for p in ("/four", "/five", "/six")} == {None}
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        "require(isAdmin, Users)",  # a variable may hold the handler
+        "keyed(currentUser)",
+        "ListUsers(getDB)",
+        "wrap(ctx.Trim)",  # the receiver is not what it takes
+        "Conv()",
+        "Middleware()",
+    ],
+)
+def test_a_go_function_that_is_no_handler(tmp_path: Path, handler: str) -> None:
+    files = {
+        "go.mod": "module x\n",
+        "a.go": 'package main\n\nimport "net/http"\n\ntype Context struct{}\n\n'
+        "func (c *Context) Trim(s string) string { return s }\n\n"
+        "var Users = http.HandlerFunc(nil)\n\n"
+        "func isAdmin(r *http.Request) bool { return true }\n\n"
+        'func currentUser(r *http.Request) string { return "" }\n\n'
+        "func getDB(r *http.Request) *DB { return nil }\n\n"
+        "func Conv() func(string) string { return nil }\n\n"
+        "func Middleware() func(http.Handler) http.Handler { return nil }\n\n"
+        "func routes(mux *http.ServeMux, ctx *Context) {\n"
+        f'\tmux.Handle("/x", {handler})\n}}\n',
+    }
+    assert [r.symbol_id for r in _routes(tmp_path, files).values()] == [None]

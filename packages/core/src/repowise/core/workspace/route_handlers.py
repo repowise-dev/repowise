@@ -26,13 +26,12 @@ from repowise.core.ingestion.framework_routes_js import (
 )
 from repowise.core.ingestion.js_exports import DEFAULT, JsExports, JsScopes, Ref, js_exports
 from repowise.core.ingestion.source_mask import mask_source
+from repowise.core.workspace.origins import HANDLER_WRAPS_KEY
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
     from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
-#: ``meta`` key: the names a wrapped handler was given, until one is settled as the handler.
-HANDLER_WRAPS_KEY = "handler_wraps"
 #: Node routers, whose route is a call that takes the handler (``app.get('/x', h)``).
 NODE_ROUTERS = frozenset({"express", "hono", "koa", "elysia"})
 #: Frameworks whose route is an annotation, attribute or decorator on its
@@ -68,9 +67,21 @@ _MADE_FROM_REQUIRE_RE = re.compile(
     r"\b(?:const|let|var)\s+(?:([\w$]+)\s*=\s*require\s*\([^()\n]*\)\s*(?:\(|\.\s*[\w$]+\s*[.(])"
     r"|\{([^{}]*)\}\s*=\s*require\s*\([^()\n]*\)\s*[.(])"
 )
-#: What a Go handler takes, in any of the routers read, and what a function making one returns.
+#: What a Go handler takes, in any of the routers read or behind an adapter
+#: (``json(func(ctx context.Context, ...) error)``), and what one returns.
 _GO_REQUEST_RE = re.compile(r"\b(?:Context|\w*Ctx|ResponseWriter|Request)\b")
-_GO_HANDLER_RE = re.compile(r"\bHandler(?:Func)?\b|\bfunc\(")
+_GO_ANSWER_RE = re.compile(r"$|.*[Ee]rror\b")
+#: What a Go function making a handler returns.
+_GO_HANDLER_RE = re.compile(
+    r"(?:\w+\.)?Handler(?:Func)?$|func\([^()]*\b(?:Context|\w*Ctx|ResponseWriter|Request)\b"
+)
+#: ``const Read = "read"``, ``Read Scope = Scope("read")``, and a bare name under an ``iota``.
+_GO_LITERAL_RE = re.compile(
+    r"\s*(?:const\s+|var\s+)?\w+(?:\s*(?://.*)?$|[^=\n]*=\s*(?:[\w.]+\()?(?:[\"`\d-]|(?:iota|true|false)\b))"
+)
+_GO_RECEIVER_RE = re.compile(r"^func \([^()]*\) ")
+#: A Node handler's parameters: a request and more, or the one context Koa and Hono pass.
+_NODE_REQUEST_RE = re.compile(r"[^(]*?\((?:[^(),]+,[^()]*|\s*(?:ctx|context|c)\b[^(),]*)\)")
 #: ``next()``, with no error, is Node middleware: what answers comes after it.
 _PASSES_ON_RE = re.compile(r"\bnext\s*\(\s*\)")
 #: ``return (req, res) => ...``, ``() => async function ...``
@@ -129,8 +140,11 @@ class RouteHandlers:
             return None  # a JavaScript constant may hold a function (``const list = wrap(...)``)
         found = {name: self.named(route, name.removesuffix("()")) for name in wraps}
         functions = [n for n, s in found.items() if s is not None and s.kind in _CALLABLE_KINDS]
-        if None in found.values() or len(functions) != 1:
-            return None
+        if len(functions) != 1 or not all(
+            s is not None and (name in functions or self._is_literal(s))
+            for name, s in found.items()
+        ):
+            return None  # a Go variable may hold a handler (``var Users = http.HandlerFunc(...)``)
         (name,) = functions
         symbol = found[name]
         if symbol is None or not self._answers(symbol, made=name.endswith("()"), node=node):
@@ -139,6 +153,12 @@ class RouteHandlers:
         route.meta["handler"] = name.removesuffix("()")
         return symbol
 
+    def _is_literal(self, symbol: IndexedSymbol) -> bool:
+        """Whether *symbol*, a Go package name, is declared as a string, number or flag."""
+        lines = (self._text(symbol.file_path) or "").split("\n", symbol.start_line)
+        declared = lines[symbol.start_line - 1] if len(lines) >= symbol.start_line else ""
+        return bool(_GO_LITERAL_RE.match(declared))
+
     def _answers(self, symbol: IndexedSymbol, *, made: bool, node: bool) -> bool:
         """Whether *symbol* looks like a handler, or with *made* like what returns one.
 
@@ -146,11 +166,13 @@ class RouteHandlers:
         passes the request on.
         """
         if not node:
-            takes, _, returns = symbol.signature.partition(" -> ")
-            return bool(_GO_HANDLER_RE.search(returns) if made else _GO_REQUEST_RE.search(takes))
-        lines = (self._text(symbol.file_path) or "").split("\n")
-        body = "\n".join(lines[symbol.start_line - 1 : symbol.end_line])
-        return not _PASSES_ON_RE.search(body) and (not made or bool(_RETURNS_RE.search(body)))
+            takes, _, returns = _GO_RECEIVER_RE.sub("", symbol.signature).partition(" -> ")
+            if made:
+                return bool(_GO_HANDLER_RE.match(returns.strip()))
+            return bool(_GO_REQUEST_RE.search(takes) and _GO_ANSWER_RE.match(returns))
+        body = self._js.body(symbol)
+        looks = _RETURNS_RE.search(body) if made else _NODE_REQUEST_RE.match(body)
+        return bool(looks) and not _PASSES_ON_RE.search(body)
 
     def _sits_on(self, route: Contract, framework: str | None, symbol: IndexedSymbol) -> bool:
         """Whether *symbol*, the one at *route*'s line, is what the registration is written on."""
@@ -455,6 +477,11 @@ class _JsModules:
             if s.kind == "class" and s.start_line <= line <= s.end_line:
                 return s.name
         return None
+
+    def body(self, symbol: IndexedSymbol) -> str:
+        """The lines of *symbol*, comments blanked."""
+        lines = self._source(symbol.file_path).split("\n")
+        return "\n".join(lines[symbol.start_line - 1 : symbol.end_line])
 
     def _source(self, file_path: str) -> str:
         """*file_path*'s text, its comments blanked."""

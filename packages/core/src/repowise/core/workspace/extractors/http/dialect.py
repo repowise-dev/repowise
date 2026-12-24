@@ -12,8 +12,7 @@ import re
 from collections.abc import Collection
 from typing import TYPE_CHECKING
 
-from repowise.core.workspace.origins import ContractOrigin
-from repowise.core.workspace.route_handlers import HANDLER_WRAPS_KEY
+from repowise.core.workspace.origins import HANDLER_WRAPS_KEY, ContractOrigin
 
 from ..dialect import build_contract
 from ..langs import JS_TS

@@ -136,11 +136,12 @@ left out, and the per-repo count is `http_routes_unresolved`.
   variable, or a local a constructor returned.
 - A handler that is a call in a Node or Go route (`adminOnly(hasID(a.List))`) is the one
   function or method among the names it is given, when each other name is settled as
-  something else (`auth.PermRead`). A Node call given more than one name is not
+  a constant (`auth.PermRead`). A Node call given more than one name is not
   settled. A call given no name (`login()`) stands for the function that makes the
   handler, and one given a model or a schema (`factory.getAll(Tour)`) for nothing.
-  Either has to look the part: a Go function takes a request (or returns a handler),
-  and a Node function that calls `next()` passes the request on.
+  Either has to look the part: a Go function takes a request and returns nothing or an
+  error (or returns a handler), and a Node function takes a request and a response or
+  one context, and does not call `next()`, which passes the request on.
 - Any other name must settle on one symbol of the file, then of the repo.
 
 When the source does not settle it, the route stays unbound: an inline handler, an
