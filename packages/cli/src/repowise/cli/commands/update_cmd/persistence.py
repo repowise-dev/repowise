@@ -213,7 +213,9 @@ def prune_orphan_vectors(repo_path: Path) -> int:
         log.debug("orphan_vector_prune_failed", error=str(exc))
         return 0
     if pruned:
-        console.print(f"[dim]Vector store: pruned [bold]{pruned}[/bold] orphaned vector(s)[/dim]")
+        console.print(
+            f"[dim]Vector store: pruned [bold]{pruned}[/bold] orphaned vector(s)[/dim]"
+        )
     return pruned
 
 

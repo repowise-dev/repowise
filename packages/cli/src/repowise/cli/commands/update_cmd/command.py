@@ -1245,7 +1245,7 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     run.scanner_changed = security_scanner_changed(state)
     if run.scanner_changed:
         console.print(
-            "[yellow]Security scanner changed since this index was scanned; rescanning.[/yellow]"
+            "[yellow]Security scanner changed since this index was scanned; " "rescanning.[/yellow]"
         )
     # Pages stale for reasons no commit explains; read only when git is current.
     if run.git_is_current:
@@ -1946,7 +1946,11 @@ def _working_tree_only(run: UpdateRun) -> bool:
         and run.head
         and run.head == run.base_ref
         and run.index_ahead is None
-        and not (run.config.health_changed or run.full_generation or rework_pending(run))
+        and not (
+            run.config.health_changed
+            or run.full_generation
+            or rework_pending(run)
+        )
     )
 
 
@@ -2142,7 +2146,9 @@ def _analyze_changes(run: UpdateRun) -> None:
     run.persisted_git_meta = {} if run.working_tree_only else run.git_meta_map
     # The pages that count history repo-wide are among those of a full render.
     run.render_git_meta = (
-        repo_wide_git_meta(run.repo_path, run.git_meta_map, run.git_decay_map, run.exclude_patterns)
+        repo_wide_git_meta(
+            run.repo_path, run.git_meta_map, run.git_decay_map, run.exclude_patterns
+        )
         if run.full_generation or run.renderer_changed
         else with_stored_git_meta(run.repo_path, run.git_meta_map, run.affected.regenerate)
     )
