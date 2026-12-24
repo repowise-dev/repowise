@@ -21,8 +21,6 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-import networkx as nx
-
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.analysis.execution_roles import seed_roles
 from repowise.core.build_units.services import NO_SERVICES, RepoServices, services_of_build
@@ -342,6 +340,8 @@ def _a_page_loads(graph: Any, path: str) -> bool:
 
 def _import_circles(graph: Any, paths: Collection[str]) -> dict[str, _Circle]:
     """The import circle of each of *paths* that is in one."""
+    import networkx as nx  # here: the server imports this module at start-up
+
     imports = nx.DiGraph(
         (source, target)
         for source, target, kind in graph.edges(data="edge_type")
