@@ -10,7 +10,7 @@ from repowise.core.persistence.models import Repository
 from repowise.server.deps import get_db_session
 from repowise.server.routers.graph._common import with_repo
 from repowise.server.schemas import DependencyPathResponse
-from repowise.server.services.graph_views import load_code_graph
+from repowise.server.services.graph_views import load_code_graph, shortest_dependency_path
 
 router = APIRouter()
 
@@ -51,7 +51,7 @@ async def dependency_path(
         raise HTTPException(status_code=404, detail=f"Target node '{target}' not found in graph")
 
     try:
-        path = nx.shortest_path(graph, source, target)
+        found = shortest_dependency_path(graph, source, target)
     except nx.NetworkXNoPath:
         from repowise.server.mcp_server import _build_visual_context
 
@@ -65,7 +65,7 @@ async def dependency_path(
         }
 
     return {
-        "path": path,
-        "distance": len(path) - 1,
-        "explanation": f"Shortest path from {source} to {target} has {len(path) - 1} hops",
+        "path": found.nodes,
+        "distance": len(found.nodes) - 1,
+        "explanation": found.explanation,
     }

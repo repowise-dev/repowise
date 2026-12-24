@@ -249,3 +249,64 @@ async def test_a_cold_burst_of_requests_builds_the_graph_once(
 
     assert builds == [repo["id"]]
     assert all(g is graphs[0] for g in graphs)
+
+
+def _call(repo_id: str, src: str, tgt: str, origin: str) -> GraphEdge:
+    return GraphEdge(
+        repository_id=repo_id,
+        source_node_id=src,
+        target_node_id=tgt,
+        imported_names_json="[]",
+        edge_type="calls",
+        resolution_origin=origin,
+    )
+
+
+async def _path(client: AsyncClient, repo: dict, src: str, tgt: str) -> dict:
+    resp = await client.get(f"/api/graph/{repo['id']}/path", params={"from": src, "to": tgt})
+    assert resp.status_code == 200
+    return resp.json()
+
+
+@pytest.mark.asyncio
+async def test_a_path_names_its_guessed_call(client: AsyncClient, app, tmp_path: Path) -> None:
+    repo = await _repo(client, app, tmp_path, exclude=None)
+    async with get_session(app.state.session_factory) as session:
+        session.add(_call(repo["id"], _C, _A, "receiver_global"))
+
+    body = await _path(client, repo, _C, _B)
+
+    assert body["path"] == [_C, _A, _B]
+    assert f"{_C} -> {_A}" in body["explanation"]
+    assert f"{_A} -> {_B}" not in body["explanation"]
+
+
+@pytest.mark.asyncio
+async def test_a_guess_beside_an_import_of_the_same_file_is_no_guess(
+    client: AsyncClient, app, tmp_path: Path
+) -> None:
+    repo = await _repo(client, app, tmp_path, exclude=None)
+    async with get_session(app.state.session_factory) as session:
+        session.add(_call(repo["id"], _A, _B, "receiver_global"))
+
+    body = await _path(client, repo, _A, _B)
+
+    assert body["path"] == [_A, _B]
+    assert "uess" not in body["explanation"]
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_carries_no_claim_is_no_hop(
+    client: AsyncClient, app, tmp_path: Path
+) -> None:
+    repo = await _repo(client, app, tmp_path, exclude=None)
+    async with get_session(app.state.session_factory) as session:
+        for name in ("web/x.ts", "web/y.ts"):
+            session.add(
+                GraphNode(
+                    repository_id=repo["id"], node_id=name, node_type="file", language="typescript"
+                )
+            )
+        session.add(_call(repo["id"], "web/x.ts", "web/y.ts", "global_unique"))
+
+    assert (await _path(client, repo, "web/x.ts", "web/y.ts"))["path"] == []

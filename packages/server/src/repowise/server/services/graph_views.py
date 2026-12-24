@@ -14,6 +14,7 @@ import asyncio
 import json
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any
 
 from sqlalchemy import Row, select
@@ -23,6 +24,7 @@ from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGE
 from repowise.core.exclusion import node_is_excluded, spec_key
 from repowise.core.ids import is_external
 from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES, NON_CODE_EDGE_TYPES
+from repowise.core.ingestion.resolution_basis import link_level, supports_claim
 from repowise.core.persistence import crud
 from repowise.core.persistence.index_cache import IndexStampCache
 from repowise.core.persistence.models import GraphEdge, GraphNode
@@ -77,6 +79,7 @@ _EDGE_COLUMNS = (
     GraphEdge.imported_names_json,
     GraphEdge.edge_type,
     GraphEdge.confidence,
+    GraphEdge.resolution_origin,
 )
 
 
@@ -237,8 +240,10 @@ class CodeGraph:
     """The repository's code graph after the exclude rules: read-only, shared.
 
     ``graph`` holds every surviving node and one arc per surviving code edge
-    pair (``edge_type`` is the last row's). ``edges`` keeps every row, parallel
-    edge types included, as :data:`_EDGE_COLUMNS` rows.
+    pair (``edge_type`` is the last row's, ``guess`` says that no row of the pair
+    is more than a name match). ``edges`` keeps every row, parallel edge types
+    included, as :data:`_EDGE_COLUMNS` rows. A call that cannot carry a claim
+    (``supports_claim``) is in neither.
     """
 
     graph: Any
@@ -293,20 +298,58 @@ async def _build_code_graph(session: AsyncSession, repo_id: str, exclude_spec: A
             )
         )
     ).all()
-    if excluded:
-        edge_rows = [
-            e
-            for e in edge_rows
-            if e.source_node_id not in excluded and e.target_node_id not in excluded
-        ]
+    edge_rows = [
+        e
+        for e in edge_rows
+        if e.source_node_id not in excluded
+        and e.target_node_id not in excluded
+        and (e.edge_type != "calls" or supports_claim(e.resolution_origin, e.source_node_id))
+    ]
 
     graph = nx.DiGraph()
     # Every indexed node, not just edge endpoints: a file whose only edges were
     # temporal is still indexed and must not read as "not found".
     graph.add_nodes_from(nodes)
     for e in edge_rows:
-        graph.add_edge(e.source_node_id, e.target_node_id, edge_type=e.edge_type)
+        guess = e.edge_type == "calls" and link_level(e.resolution_origin) == "guess"
+        known = graph.get_edge_data(e.source_node_id, e.target_node_id)
+        graph.add_edge(
+            e.source_node_id,
+            e.target_node_id,
+            edge_type=e.edge_type,
+            guess=guess and (known is None or known["guess"]),
+        )
     return CodeGraph(graph, nodes, edge_rows)
+
+
+@dataclass(frozen=True)
+class DependencyPath:
+    """A path through the code graph, and the positions of its guessed hops."""
+
+    nodes: list[str]
+    guessed_hops: list[int]
+
+    @property
+    def explanation(self) -> str:
+        nodes = self.nodes
+        text = f"Shortest path from {nodes[0]} to {nodes[-1]} has {len(nodes) - 1} hops"
+        if self.guessed_hops:
+            links = ", ".join(f"{nodes[i]} -> {nodes[i + 1]}" for i in self.guessed_hops)
+            text += f". Guessed, matched by name with no import or scope to confirm it: {links}"
+        return text
+
+
+def shortest_dependency_path(graph: Any, source: str, target: str) -> DependencyPath:
+    """The shortest path of a :class:`CodeGraph` graph, with its guessed hops named.
+
+    Not routed around a guess: the way around is often a detour through a base
+    class that hides a direct call. Raises ``networkx.NetworkXNoPath``.
+    """
+    import networkx as nx
+
+    path = nx.shortest_path(graph, source, target)
+    guessed = [i for i, (u, v) in enumerate(pairwise(path)) if graph[u][v]["guess"]]
+    return DependencyPath(path, guessed)
 
 
 async def build_architecture_graph(

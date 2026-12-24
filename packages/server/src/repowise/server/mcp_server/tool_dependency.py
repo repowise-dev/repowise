@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+from itertools import pairwise
 from typing import Any
 
 from sqlalchemy import select
@@ -60,7 +61,7 @@ async def get_dependency_path(source: str, target: str, repo: str | None = None)
             "explanation": "networkx not available for path queries",
         }
 
-    from repowise.server.services.graph_views import load_code_graph
+    from repowise.server.services.graph_views import load_code_graph, shortest_dependency_path
 
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
@@ -83,7 +84,7 @@ async def get_dependency_path(source: str, target: str, repo: str | None = None)
         }
 
     try:
-        path = nx.shortest_path(graph, source, target)
+        found = shortest_dependency_path(graph, source, target)
     except nx.NetworkXNoPath:
         result_data: dict[str, Any] = {
             "path": [],
@@ -116,19 +117,18 @@ async def get_dependency_path(source: str, target: str, repo: str | None = None)
                         break
         return result_data
 
-    # Build path with relationships
-    path_with_info = []
-    for i, node in enumerate(path):
-        relationship = ""
-        if i < len(path) - 1:
-            next_node = path[i + 1]
-            relationship = graph[node][next_node].get("edge_type", "imports")
-        path_with_info.append({"node": node, "relationship": relationship})
+    path = found.nodes
+    hops: list[dict[str, Any]] = [
+        {"node": node, "relationship": graph[node][after].get("edge_type", "imports")}
+        for node, after in pairwise(path)
+    ]
+    for i in found.guessed_hops:
+        hops[i]["guess"] = True
 
     return {
-        "path": path_with_info,
+        "path": [*hops, {"node": path[-1], "relationship": ""}],
         "distance": len(path) - 1,
-        "explanation": f"Shortest path from {source} to {target} has {len(path) - 1} hops",
+        "explanation": found.explanation,
     }
 
 
@@ -143,13 +143,16 @@ def _build_visual_context(
     node_meta = {n.node_id: n for n in nodes}
     context: dict[str, Any] = {}
 
+    from repowise.server.services.graph_views import shortest_dependency_path
+
     # --- Reverse path check ---
     try:
-        rev_path = nx.shortest_path(graph, target, source)
+        reverse = shortest_dependency_path(graph, target, source)
         context["reverse_path"] = {
             "exists": True,
-            "path": rev_path,
-            "distance": len(rev_path) - 1,
+            "path": reverse.nodes,
+            **({"guessed_hops": reverse.guessed_hops} if reverse.guessed_hops else {}),
+            "distance": len(reverse.nodes) - 1,
             "note": f"A path exists in the reverse direction ({target} -> {source}). "
             "The dependency flows the other way.",
         }
@@ -210,7 +213,7 @@ def _build_visual_context(
         # Find nodes that have edges crossing these two communities
         bridge_nodes = []
         nodes_by_community: dict[int, set[str]] = {}
-        for n in nodes: 
+        for n in nodes:
             if has_community(n.community_id):
                 nodes_by_community.setdefault(n.community_id, set()).add(n.node_id)
 

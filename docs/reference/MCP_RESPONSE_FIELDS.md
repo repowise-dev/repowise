@@ -765,7 +765,7 @@ A `package_dependency` row appears only when the dependent's imports reach the f
 
 ### `get_dependency_path`
 
-The path, or else nearest common ancestors, shared neighbours, community analysis and bridge suggestions.
+The path, or else nearest common ancestors, shared neighbours, community analysis and bridge suggestions. A hop whose call was matched by name, with no import or scope to confirm it, has `guess: true`, and `explanation` names it.
 
 ### `get_execution_flows`
 
