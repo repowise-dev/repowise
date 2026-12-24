@@ -97,6 +97,7 @@ def test_a_title_keeps_its_stars_and_underscores_in_markdown() -> None:
         ("See {@link #add(int, int) the sum}.", "See the sum"),
         ("Use {@code if (a) { b(); }} here.", "Use `if (a) { b(); }` here"),
         ("Reads :file:`.env` once.", "Reads `.env` once"),
+        ("Calls :meth:`app.url_for <flask.Flask.url_for>`.", "Calls `app.url_for`"),
         ("@internal\nLoads it.", "Loads it"),
         ("@remarks The thing does X.", "The thing does X"),
         ("\\brief Opens it.\n\\param x a file", "Opens it"),
