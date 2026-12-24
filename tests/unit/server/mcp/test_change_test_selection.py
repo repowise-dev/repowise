@@ -815,7 +815,7 @@ def test_an_agents_list_ends_with_tests_counted_apart_where_it_has_room(tmp_path
     assert got["tests_to_run"] == [suite[i] for i in (0, 3, 4, 1, 2)]
     assert got["total"] == 1 and got["truncated"] is False
     assert got["broadcast_total"] == 2 and got["import_closure_total"] == 2
-    assert got["summary"].endswith(" The list ends with 4 of these.")
+    assert got["summary"].endswith(" The list ends with 4 of the tests that must still run.")
     assert "showing" not in got["summary"]
     none_reached = block(4, 0)
     assert none_reached["tests_to_run"] == [suite[i] for i in (2, 3, 0, 1)]
@@ -834,7 +834,9 @@ def test_an_agents_list_ends_with_tests_counted_apart_where_it_has_room(tmp_path
     share = block(12)
     assert share["run_all"] is True and len(set(share["tests_to_run"])) == 10
     assert share["summary"].startswith("Run these 10 first")
-    assert block(12, gap=True)["status"] == "degraded"
+    stale = block(12, gap=True)
+    assert stale["status"] == "degraded" and len(set(stale["tests_to_run"])) == 10
+    assert "run the whole suite" in stale["summary"]
 
 
 def test_get_risk_counts_the_broadcast_and_import_closure_apart(tmp_path) -> None:
@@ -1061,6 +1063,25 @@ def test_a_selector_too_long_for_the_head_is_listed_as_its_file() -> None:
     )
     direct = ["tests/test_login.py::test_login_rejects_a_wrong_password"]
     assert agent_head(selection, list(suite), direct, 10) == (list(suite), [])
+
+
+def test_a_file_listed_whole_stands_for_its_tests() -> None:
+    from repowise.core.analysis.test_selection import Selection
+    from repowise.server.mcp_server._test_selection import agent_head
+
+    suite = ("tests/test_b.py::t1", "tests/test_a.py::t2", "tests/test_a.py::t3", "tests/test_b.py::t4")
+    selection = Selection(
+        run_all=False,
+        reasons=(),
+        tests=suite,
+        test_files=("tests/test_a.py", "tests/test_b.py"),
+        basis={"src/a.py": "coverage"},
+        why=dict.fromkeys(("tests/test_a.py", "tests/test_b.py"), "src/a.py changed (coverage)"),
+    )
+    direct = ["tests/test_b.py::t1", f"tests/test_a.py::test_{'long_' * 30}"]
+    head, rest = agent_head(selection, list(suite), direct, 2)
+    assert head == ["tests/test_b.py::t1", "tests/test_a.py"]
+    assert rest == ["tests/test_b.py::t4"]
 
 
 def test_edited_tests_leave_room_for_a_direct_test_with_a_long_path() -> None:

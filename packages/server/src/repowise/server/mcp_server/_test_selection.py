@@ -470,7 +470,7 @@ def selection_block(
             selection, len(run_list), always, len(shown), len(broadcast), len(closure), share, order
         )
         if filled:
-            summary += f" The list ends with {len(filled)} of these."
+            summary += f" The list ends with {len(filled)} of the tests that must still run."
     shown = [*shown, *filled]
     block: dict[str, Any] = {
         "status": status,
@@ -550,8 +550,7 @@ def agent_head(
     listed: nothing links it to this change, so listing it would read as a test
     of the changed code (``always_run_total`` counts them). After its first
     entry the head takes no more characters than the first *limit* reached tests
-    would, so the response does not grow: a selector that does not fit is listed
-    as its file.
+    would: a selector that does not fit is listed as its file.
     """
     reached = [t for t in run_list if of_the_change(selection, t)]
     edited = [t for t in reached if t.split("::", 1)[0] in selection.basis]
@@ -582,7 +581,10 @@ def agent_head(
         head.append(test)
         files.add(path)
     listed = set(head)
-    rest = [t for t in run_list if t not in listed and t not in files]
+    # A test whose file is listed whole is listed with it.
+    rest = [
+        t for t in run_list if t not in files and listed.isdisjoint((t, t.split("::", 1)[0]))
+    ]
     return head, rest
 
 
