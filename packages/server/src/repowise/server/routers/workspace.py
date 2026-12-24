@@ -724,6 +724,18 @@ def _missing_route_action(
     rows = [u for u in (diagnostics or {}).get("unmatched_consumers", []) if u.get("missing_route")]
     if not rows:
         return None
+    n = len(rows)
+    return WorkspaceCrossRepoAction(
+        kind="missing_route",
+        title=f"Check {n} call{'' if n == 1 else 's'} with no route",
+        impact=" ".join([*_missing_routes_said(rows, contracts), *_missing_route_uses_said(rows)]),
+        count=n,
+        repos=sorted({repo for u in rows for repo in (u["repo"], u["missing_route"]["repo"])}),
+    )
+
+
+def _missing_routes_said(rows: list[dict], contracts: list[dict]) -> list[str]:
+    """What each repository calls, and the repository and commit that have no route for it."""
     paths = reads.unmatched_paths(contracts)
     # A row is one file, so a call two files make counts twice and is named once.
     asked: dict[tuple[str, str, str], Counter[str]] = {}
@@ -735,34 +747,38 @@ def _missing_route_action(
         asked.setdefault(key, Counter())[f"`{method} {path}`"] += 1
     said = []
     for (caller, target, commit), calls in asked.items():
-        named = [
-            call if files == 1 else f"{call} in {files} files"
-            for call, files in list(calls.items())[:MISSING_ROUTES_NAMED]
-        ]
-        if more := sum(list(calls.values())[MISSING_ROUTES_NAMED:]):
-            named.append(f"{more} more")
-        listed = " and ".join(filter(None, [", ".join(named[:-1]), named[-1]]))
         at = f", read at commit {commit}" if commit else ""
-        said.append(f"`{caller}` calls {listed}. No route in `{target}` fits{at}.")
+        said.append(f"`{caller}` calls {_calls_listed(calls)}. No route in `{target}` fits{at}.")
+    return said
+
+
+def _calls_listed(calls: Counter[str]) -> str:
+    """The first few calls by name, and how many more there are."""
+    named = [
+        call if files == 1 else f"{call} in {files} files"
+        for call, files in list(calls.items())[:MISSING_ROUTES_NAMED]
+    ]
+    if more := sum(list(calls.values())[MISSING_ROUTES_NAMED:]):
+        named.append(f"{more} more")
+    return " and ".join(filter(None, [", ".join(named[:-1]), named[-1]]))
+
+
+def _missing_route_uses_said(rows: list[dict]) -> list[str]:
+    """What is proven of the use of the functions that make the calls."""
     n = len(rows)
     usage = Counter(u["missing_route"].get("usage") for u in rows)
 
     def which(count: int) -> str:
         return f"{count} of them" if count < n else "it" if n == 1 else "them"
 
+    said = []
     if unused := usage["unused"]:
         end = "it is probably a leftover" if unused == 1 else "they are probably leftovers"
         said.append(f"Nothing in this workspace uses {which(unused)}, so {end}.")
     if used := usage["used"]:
         end = "it" if used == 1 else "they"
         said.append(f"Code outside tests uses {which(used)}, so {end} may fail for users.")
-    return WorkspaceCrossRepoAction(
-        kind="missing_route",
-        title=f"Check {n} call{'' if n == 1 else 's'} with no route",
-        impact=" ".join(said),
-        count=n,
-        repos=sorted({repo for caller, target, _ in asked for repo in (caller, target)}),
-    )
+    return said
 
 
 def _lead_work(horizon: dict) -> list[dict]:
