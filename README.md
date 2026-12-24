@@ -179,8 +179,8 @@ For your own cloud, air-gapped networks, SSO or audit evidence, see
 
 - **Agents:** nine agents wired end to end, including Claude Code, Codex, Cursor, VS Code and
   Copilot CLI. Any other MCP client takes one snippet. [Agents](https://github.com/repowise-dev/repowise/blob/main/docs/agent/INTEGRATIONS.md)
-- **Languages:** 31 parsed in full, from Python, TypeScript, Java, Go, Rust, C# and C++ to
-  COBOL. [Languages](https://github.com/repowise-dev/repowise/blob/main/docs/layers/LANGUAGE_SUPPORT.md)
+- **Languages:** 45 in all. 31 parsed in full, from Python, TypeScript, Java, Go, Rust, C# and C++ to
+  COBOL. 6 more get an import graph and 8 get git history. [Languages](https://github.com/repowise-dev/repowise/blob/main/docs/layers/LANGUAGE_SUPPORT.md)
 - **Editor:** risk, health and callers inside [VS Code](https://github.com/repowise-dev/repowise/blob/main/docs/agent/VSCODE.md).
 - **Git and CI:** GitHub, GitLab, Bitbucket and any host you can clone from.
   [Git hosts](https://github.com/repowise-dev/repowise/blob/main/docs/start/GIT_HOSTS.md)
