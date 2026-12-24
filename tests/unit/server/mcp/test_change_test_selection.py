@@ -783,6 +783,29 @@ def test_the_broadcast_and_import_closure_are_counted_apart_from_the_headline(tm
     assert "import_closure_total" not in full
 
 
+def test_an_agents_list_fills_its_empty_places_with_the_tests_counted_apart(tmp_path) -> None:
+    from repowise.server.mcp_server._budget import OmissionCollector
+    from repowise.server.mcp_server._test_selection import selection_block
+
+    collector = OmissionCollector("get_change_risk", store_path=tmp_path / "omissions.db")
+
+    def block(limit, **more):
+        return selection_block(
+            {}, _spread(**more), collector, limit=limit, label="impacted_tests", direct=()
+        )
+
+    got = block(4)
+    # The reached test, the import-closure one, then as many of a conftest's as fit.
+    assert got["tests_to_run"] == [f"tests/test_{i}.py" for i in range(4)]
+    assert got["total"] == 1 and got["truncated"] is False
+    assert got["broadcast_total"] == 3 and got["import_closure_total"] == 1
+    assert got["summary"].endswith(" The last 3 listed are such tests.")
+    assert block(1)["tests_to_run"] == ["tests/test_0.py"]
+    assert "The last" not in block(1)["summary"]
+    # Under run-all nothing is counted apart, so nothing fills.
+    assert "The last" not in block(10, run_all=True)["summary"]
+
+
 def test_get_risk_counts_the_broadcast_and_import_closure_apart(tmp_path) -> None:
     from repowise.server.mcp_server._budget import OmissionCollector
     from repowise.server.mcp_server.tool_risk.directives import ChangeTests, _tests_to_run

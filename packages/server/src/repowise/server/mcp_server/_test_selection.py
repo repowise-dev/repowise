@@ -16,7 +16,7 @@ import hashlib
 import subprocess
 import threading
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import astuple, dataclass
 from functools import partial
 from pathlib import Path
@@ -412,12 +412,14 @@ def selection_block(
     With *direct* (an agent's block, see :func:`agent_head`) the listed head
     leads with the tests the change edits and those that call a changed
     function, never lists a test that runs with every subset, and ``summary``
-    leaves the run-all reason to ``reasons``. Without it the head is the run
-    list itself, which the Review page and ``repowise risk`` turn into the
-    command to run.
+    leaves the run-all reason to ``reasons``. Places the head leaves empty name
+    tests counted apart, the import-closure ones first. Without it the head is
+    the run list itself, which the Review page and ``repowise risk`` turn into
+    the command to run.
     """
     # In run order (``test_ranking``).
     run_list, broadcast, closure = split_apart(selection)
+    filled: list[str] = []
     for key, tests in zip(APART_KEYS, (broadcast, closure), strict=True):
         if tests:
             collector.add(f"{label}.{key.removesuffix('_total')}_tests ({len(tests)})", tests)
@@ -426,6 +428,7 @@ def selection_block(
         rest = run_list[limit:]
     else:
         shown, rest = agent_head(selection, run_list, direct, limit)
+        filled = _apart_head(shown, (*closure, *broadcast), limit)
     held, suite = suite_share(selection)
     broad = covers_most_of_suite(selection)
     degraded = broad and not selection.run_all and bool(result.get("index_gap"))
@@ -456,11 +459,14 @@ def selection_block(
             "run the whole suite, or `repowise update` to narrow it."
         )
     elif run_all and direct is not None:
-        summary = _agent_run_all_summary(len(shown))
+        summary = _agent_run_all_summary(len(shown) + len(filled))
     else:
         summary = _summary(
             selection, len(run_list), always, len(shown), len(broadcast), len(closure), share, order
         )
+        if filled:
+            summary += f" The last {len(filled)} listed are such tests."
+    shown = [*shown, *filled]
     block: dict[str, Any] = {
         "status": status,
         "run_all": run_all,
@@ -573,6 +579,13 @@ def agent_head(
     listed = set(head)
     rest = [t for t in run_list if t not in listed and t not in files]
     return head, rest
+
+
+def _apart_head(shown: Sequence[str], apart: Iterable[str], limit: int) -> list[str]:
+    """The files of the *apart* tests that fill the places *shown* leaves empty."""
+    listed = {t.split("::", 1)[0] for t in shown}
+    files = dict.fromkeys(t.split("::", 1)[0] for t in apart)
+    return [f for f in files if f not in listed][: max(0, limit - len(shown))]
 
 
 #: After the tests listed under run-all.
