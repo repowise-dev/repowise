@@ -164,7 +164,7 @@ def _commit_files(root: Path, files: dict[str, str]) -> None:
 
 
 async def test_a_document_that_names_a_symbol_defined_elsewhere_is_listed(monorepo, tmp_path):
-    text = "Call settle_account to settle.\n\u8c03\u7528settle_account\u7ed3\u7b97\nunsettle_account\nsettle_account\u00e9\n"
+    text = "Use settle_account as the entry.\n\u8c03\u7528settle_account\u7ed3\u7b97\nunsettle_account\nsettle_account\u00e9\n"
     _commit_files(tmp_path, {"docs/guide.md": text})
 
     result = await _search("settle_account", scope="docs")
@@ -190,19 +190,28 @@ async def test_another_symbol_of_the_name_in_the_scope_is_listed_whole(monorepo,
     assert {r["line"] for r in result["lines"]} == {1, 3}
 
 
-@pytest.mark.parametrize("before", ["", "a_name_that_fills_the_line, " * 6])
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        (
+            "packages/ui/own.py",
+            "from api.ledger import settle_account as g\ndef settle_account():\n    return g()\n",
+        ),
+        (
+            "packages/ui/own.js",
+            "const { settle_account: g } = require('../api');\nfunction settle_account() {\n  g(); }\n",
+        ),
+    ],
+)
 async def test_a_file_with_its_own_symbol_may_import_the_other_under_another_name(
-    monorepo, tmp_path, before
+    monorepo, tmp_path, path, text
 ):
-    text = f"from api.ledger import {before}settle_account as g\ndef settle_account():\n    return g()\n"
-    _commit_files(tmp_path, {"packages/ui/own.py": text})
+    _commit_files(tmp_path, {path: text})
 
     result = await _search("settle_account", scope="packages/ui")
 
     assert {r["line"] for r in result["lines"]} == {1, 2}
-    assert result["reasons"] == [
-        "imported as another name: uses under another name are not searched"
-    ]
+    assert result["reasons"] == [f"an unscanned file names it: {path}"]
 
 
 async def test_a_name_many_symbols_share_may_be_used_under_another(monorepo, session, tmp_path):
