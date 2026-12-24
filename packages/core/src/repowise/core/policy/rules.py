@@ -395,15 +395,16 @@ def _stands_for(name: str, known: list[Mapping[str, Any]]) -> tuple[str, Renamin
         # An entry that keeps its earlier meaning is what the rule was written with.
         moved = Renaming.from_dict(holder.get("renaming"))
         return name, moved if moved and not moved.kept else None
-    if not holder and (at := [r for r in named if str(r.get("root", "")).lower() == name]):
-        return str(at[0]["name"]).lower(), None
+    at = next((r for r in named if str(r.get("root", "")).lower() == name), None)
+    if at and not holder:
+        return str(at["name"]).lower(), None
     recorded = _with_name(name, "meant_by", named, holder)
     was = recorded or _with_name(name, "former", named, holder)
     # With several and no holder the name covers nothing, and the check says that.
     if not was or (len(was) > 1 and not holder):
         return name, None
-    renaming = _renaming(was, holder, kept=not holder or bool(recorded))
-    return (str(was[0]["name"]).lower() if renaming.kept else name), renaming
+    kept = bool(recorded) or not holder
+    return (str(was[0]["name"]).lower() if kept else name), _renaming(was, holder, kept=kept)
 
 
 def _renaming(
