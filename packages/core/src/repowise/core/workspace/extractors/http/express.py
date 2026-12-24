@@ -477,7 +477,7 @@ def _reexports(ctx: ScanContext, f: _File, out: dict[str, str]) -> None:
         add_mounts(out, declare_mount(_REEXPORT + _key(module, bound[1]), _key(f.module, exported)))
 
 
-def _exported_locals(content: str) -> dict[str, tuple[str, str | None]]:
+def _exported_locals(content: str, *, commonjs: bool = True) -> dict[str, tuple[str, str | None]]:
     """``exported name -> (local name, module spec)`` for the names the file exports by name.
 
     ``module.exports = { user }`` and ``export { user }`` export ``user`` as
@@ -486,11 +486,13 @@ def _exported_locals(content: str) -> dict[str, tuple[str, str | None]]:
     The spec is None for those; ``export { router as user } from './user'`` names
     ``router`` of ``./user``, not a local, so its spec is ``./user``. An entry
     whose value is not a bare name (``{ user: makeRouter() }``) is left out.
+    With *commonjs* false, only the ``export`` lists are read.
     """
     out: dict[str, tuple[str, str | None]] = {}
     for m in _EXPORT_LIST_RE.finditer(content):
-        out.update(_export_list_entries(m.group(1), m.group(2)))
-    for m in _EXPORTS_ASSIGN_RE.finditer(content):
+        if commonjs or m.group(0).startswith("export"):
+            out.update(_export_list_entries(m.group(1), m.group(2)))
+    for m in _EXPORTS_ASSIGN_RE.finditer(content) if commonjs else ():
         out[m.group(1)] = (m.group(2), None)
     return out
 

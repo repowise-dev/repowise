@@ -45,6 +45,7 @@ ELSEWHERE = {"base_stripped": True, "base_token": "RAG_API_URL"}
         ("/files/{param}", "/{param}/files/{param}", {"host": "rag_api"}),  # unmapped host
         ("/health", "/health", {"host": "rag_api"}),  # exact pass, generic path
         ("/health", "/health", {"base_stripped": True, "base_token": "env.API_URL || window.location.origin"}),
+        ("/health", "/health", {**ELSEWHERE, "base_token": "env.API ?? window.location.origin"}),
     ],
 )
 def test_a_call_whose_base_points_elsewhere_takes_no_weak_link(consumer_path, provider_path, meta) -> None:

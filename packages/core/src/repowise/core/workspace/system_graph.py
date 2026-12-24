@@ -37,6 +37,7 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -171,7 +172,7 @@ class SystemNode:
     is_orphan_provider: bool = False  # exposes providers nobody consumes
     is_orphan_consumer: bool = False  # consumes contracts that never matched
     is_isolated: bool = False  # participates in no edges
-    #: What it provides, by contract type, each contract once (:func:`_provided_id`).
+    #: What it provides, by contract type, each contract once (:func:`provided_id`).
     provides: dict[str, int] = field(default_factory=dict)
     #: Id of the :class:`.grouping.ServiceGroup` this service belongs to; None
     #: when ungrouped, which every node is on an estate too small to group.
@@ -217,7 +218,7 @@ class SystemNode:
             is_isolated=data.get("is_isolated", False),
             provides=data.get("provides", {}),
             group=data.get("group"),
-            former=data.get("former"),
+            former=_names(data.get("former"), f"former of {data['id']}"),
         )
 
 
@@ -280,6 +281,23 @@ class SystemEdge:
         )
 
 
+def _names(value: Any, field_name: str) -> list[str] | None:
+    """A stored list of names; None, which is "not known", when it cannot be read.
+
+    One that raised later would fail every build, and the file would never be replaced.
+    """
+    if value is None or (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+        return value
+    _warn_unread(field_name)
+    return None
+
+
+@cache
+def _warn_unread(field_name: str) -> None:
+    """Once per process: one update loads the graph several times."""
+    _log.warning("The stored system graph has a value that cannot be read: %s", field_name)
+
+
 @dataclass
 class SystemGraph:
     """The versioned cross-repo structure: nodes, typed edges, diagnostics."""
@@ -327,6 +345,10 @@ class SystemGraph:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SystemGraph:
+        undated = data.get("undated", {})
+        if not isinstance(undated, dict):
+            _warn_unread("undated")
+            undated = {}
         return cls(
             version=data.get("version", 1),
             generated_at=data.get("generated_at", ""),
@@ -337,7 +359,7 @@ class SystemGraph:
             groups=[ServiceGroup.from_dict(g) for g in data.get("groups", [])],
             unlinked=[SystemNode.from_dict(n) for n in data.get("unlinked", [])],
             gone=[SystemNode.from_dict(n) for n in data.get("gone", [])],
-            undated=data.get("undated", {}),
+            undated={r: _names(paths, f"undated of {r}") for r, paths in undated.items()},
         )
 
     def adjacency(
@@ -423,7 +445,7 @@ def services_from_nodes(nodes: Iterable[dict[str, Any]]) -> dict[str, RepoServic
     }
 
 
-def _provided_id(contract: Contract) -> str | None:
+def provided_id(contract: Contract) -> str | None:
     """What a provider counts as in :attr:`SystemNode.provides`, None for nothing.
 
     A gRPC service counts once, where a server registers it (``Service/*``). The
@@ -481,7 +503,7 @@ class _GraphBuilder:
         node = self._nodes[nid]
         if contract.role == "provider":
             node.provider_count += 1
-            if provided := _provided_id(contract):
+            if provided := provided_id(contract):
                 by_type = self._provided.setdefault(nid, {})
                 by_type.setdefault(contract.contract_type, set()).add(provided)
         elif contract.role == "consumer":
@@ -680,7 +702,10 @@ def load_system_graph(workspace_root: Path) -> SystemGraph | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return SystemGraph.from_dict(data)
+        graph = SystemGraph.from_dict(data)
+        # Without it nothing says what kind of names these are, so it is no earlier graph.
+        graph.version = int(graph.version)
+        return graph
     except Exception:
         _log.warning("Failed to load system graph from %s", path, exc_info=True)
         return None

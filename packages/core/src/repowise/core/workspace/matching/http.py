@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 from repowise.core.workspace.contracts import ContractLink, normalize_contract_id
 from repowise.core.workspace.extractors.http.paths import LOCALHOST_HOSTS, normalize_http_path
+from repowise.core.workspace.extractors.strings import fallback_operands
 from repowise.core.workspace.origins import (
     ORIGIN_CONFIDENCE,
     ContractOrigin,
@@ -578,7 +579,7 @@ def aims_elsewhere(consumer: Contract) -> bool:
         return False
     host = meta.get("host")
     # ``${env.API_URL || location.origin}``: the configured name comes first.
-    token = re.split(r"\|\||\?\?", meta.get("base_token") or "")[0].strip().lower()
+    token = fallback_operands(meta.get("base_token") or "")[0].lower()
     if token and not _PAGE_ORIGIN_RE.search(token):
         return True
     return bool(host) and host not in LOCALHOST_HOSTS

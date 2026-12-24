@@ -13,7 +13,8 @@ const PLAIN = (Object.keys(SYSTEM_PAGE_COPY) as (keyof SystemPageCopy)[]).filter
 );
 const REASONS = new Set(["no_provider", "external_host", "internal_only", "unlinked", "ambiguous_provider"]);
 const PROVIDED = new Set(["http", "grpc", "socket", "topic", "data"]);
-const KINDS = new Set(["service", "frontend", "worker", "library", "external"]);
+const KINDS = new Set(["service", "frontend", "worker", "library", "external", "app", "job", "client", "gateway", "topic", "store", "outside", "unplaced"]);
+const RELATIONS = new Set(["publishes", "delivers", "writes", "reads", "uses"]);
 const UNITS = new Set(["http", "grpc", "grpc_service", "socket", "event", "db"]);
 
 /** The system page's words from the catalog. */
@@ -25,6 +26,9 @@ export function useSystemPageCopy(): SystemPageCopy {
       routeCallers: (consumer, others) => (others > 0 ? t("routeCallers", { consumer, others }) : t("routeCaller", { consumer })),
       routeProvider: (provider) => t("routeProvider", { provider }),
       routeFile: (ends, file) => t("routeFile", { ends, file }),
+      relation: (kind) => t(`relation.${RELATIONS.has(kind) ? kind : "uses"}`),
+      ships: (names) => t("ships", { names }),
+      notPlaced: (names) => t("notPlaced", { names }),
       ends: (kind) => {
         const of = kind === "event" || kind === "db" ? kind : "calls";
         return [t(`ends.${of}.consumer`), t(`ends.${of}.provider`)];
@@ -35,18 +39,16 @@ export function useSystemPageCopy(): SystemPageCopy {
       moreNames: (n) => t("moreNames", { n }),
       showAll: (n) => t("showAll", { n }),
       showMore: (n) => t("showMore", { n }),
-      usedByCount: (systems, parts) => t("usedByCount", { systems, parts }),
-      usesCount: (systems, parts) => t("usesCount", { systems, parts }),
-      usedByParts: (parts) => t("usedByParts", { parts }),
-      usesParts: (parts) => t("usesParts", { parts }),
-      neighbourCount: (parts, links) => t("neighbourCount", { parts, links }),
+      usedByCount: (n) => t("usedByCount", { n }),
+      usesCount: (n) => t("usesCount", { n }),
+      neighbourCount: (links) => t("neighbourCount", { links }),
       systemSize: (parts, repos) => t("systemSize", { parts, repos }),
       inRepo: (repo) => t("inRepo", { repo }),
       provided: (type, n) => t(`provided.${PROVIDED.has(type) ? type : "other"}`, { n }),
       notFound: (names) => t("notFound", { names }),
       nothingRead: (repos) => t("nothingRead", { repos }),
       packagesOnly: (names) => t("packagesOnly", { names }),
-      gone: (id) => t("gone", { id }),
+      likely: (what) => t("likely", { what }),
       importsFrom: (names) => t("importsFrom", { names }),
       importedBy: (names) => t("importedBy", { names }),
       unmatchedReason: (reason, n) => t(`unmatchedReason.${REASONS.has(reason) ? reason : "other"}`, { n }),
