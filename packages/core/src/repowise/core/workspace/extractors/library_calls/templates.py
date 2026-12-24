@@ -122,18 +122,28 @@ def written_out(template: Template) -> Template:
 
 
 def _edited(piece: Hole | Param, operation: str, *args: Any) -> Template:
-    """*piece* after *operation* of :data:`_EDITS`.
-
-    A parameter keeps it for the text its caller passes. A setting whose path it
-    changes is its default from here on: a deployed value would come without the change.
-    """
+    """*piece* after *operation* of :data:`_EDITS`."""
     if piece == UNSETTLED:
         return (piece,)
     unset = _EDITS[operation](piece.unset, *args) if piece.unset is not None else None
     if isinstance(piece, Param):
-        written = all(isinstance(x, str) for a in args if isinstance(a, tuple) for x in a)
-        edits = (*piece.edits, (operation, args))
-        return (replace(piece, unset=unset, edits=edits),) if written else (UNSETTLED,)
+        return _edited_param(piece, unset, (operation, args))
+    return _edited_hole(piece, unset, (operation, args))
+
+
+def _edited_param(piece: Param, unset: Template | None, edit: Edit) -> Template:
+    """*piece*, which keeps *edit* for the text its caller passes."""
+    written = all(isinstance(x, str) for a in edit[1] if isinstance(a, tuple) for x in a)
+    return (replace(piece, unset=unset, edits=(*piece.edits, edit)),) if written else (UNSETTLED,)
+
+
+def _edited_hole(piece: Hole, unset: Template | None, edit: Edit) -> Template:
+    """*piece* after *edit*, which makes *unset* of its default.
+
+    A setting whose path it changes is its default from here on: a deployed value
+    would come without the change.
+    """
+    operation, args = edit
     if operation == "host":
         return (replace(piece, unset=unset, host_only=True),)
     if not is_setting(piece.name):
@@ -158,22 +168,30 @@ def quoted(template: Template, safe: str) -> Template:
 def sliced(template: Template, start: int, stop: int | None) -> Template:
     """``template[start:stop]``, where the cut falls inside the written ends."""
     if len(template) == 1:
-        piece = template[0]
-        if isinstance(piece, str):
-            return merged((piece[start:stop],))
-        return _edited(piece, "slice", start, stop)
+        return _sliced_piece(template[0], start, stop)
     if start and stop is not None:
         return sliced(sliced(template, start, None), 0, stop) if stop < 0 < start else (UNSETTLED,)
     if not template or not (start or stop):
         return template if stop is None else ()
-    end = template[0 if start else -1]
     if start < 0 or (stop or 0) > 0:
         return (UNSETTLED,)
+    return _without_end(template, start, stop)
+
+
+def _without_end(template: Template, start: int, stop: int | None) -> Template:
+    """*template* without its first *start* characters, or without its last *-stop*."""
+    end = template[0 if start else -1]
     if isinstance(end, str) and len(end) < abs(start or stop or 0):
         return (UNSETTLED,)
     # An unknown end stays unknown, so ``base[:-1]`` is still a base.
-    cut = sliced((end,), start, stop)
+    cut = _sliced_piece(end, start, stop)
     return merged((*cut, *template[1:]) if start else (*template[:-1], *cut))
+
+
+def _sliced_piece(piece: str | Hole | Param, start: int, stop: int | None) -> Template:
+    if isinstance(piece, str):
+        return merged((piece[start:stop],))
+    return _edited(piece, "slice", start, stop)
 
 
 def slots(call: Call, text: str) -> Iterator[Expr]:

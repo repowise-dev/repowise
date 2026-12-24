@@ -263,25 +263,22 @@ class _Resolver:
 
     def _sinks(self, fn: Function, call: Call) -> Iterator[_Sink]:
         """*call* as a request, once for each client and base its receiver can have."""
-        name = self._called(fn, call)
-        at = 1 if name in _VERB_FIRST else 0
-        url = call.keywords.get("url") or (call.args[at] if len(call.args) > at else None)
-        if url is None or name not in VERBS | _VERB_FIRST:
+        verb, url = _verb_and_url(call, self._called(fn, call))
+        if verb is None or url is None:
             return
-        verb: Expr = Text(name)
-        if at:
-            verb = call.keywords.get("method") or (call.args[0] if call.args else Text("*"))
         if (symbol := self._library_function(fn, call)) is not None:
             yield _Sink(symbol, verb, url)
         elif isinstance(call.callee, Member):
             for client in self._values.read(call.callee.of, Frame(fn, call.lines[0])):
                 if isinstance(client, Client):
-                    symbol = f"{client.dotted}.{call.name}"
-                    bases, base = self._bases(client), None
-                    if client.call is not None and client.frame is not None and len(bases) > 1:
-                        base = (client.call.keywords["base_url"], client.frame)
-                    for text in bases:
-                        yield _Sink(symbol, verb, url, text, base)
+                    yield from self._client_sinks(client, f"{client.dotted}.{call.name}", verb, url)
+
+    def _client_sinks(self, client: Client, symbol: str, verb: Expr, url: Expr) -> Iterator[_Sink]:
+        bases, base = self._bases(client), None
+        if client.call is not None and client.frame is not None and len(bases) > 1:
+            base = (client.call.keywords["base_url"], client.frame)
+        for text in bases:
+            yield _Sink(symbol, verb, url, text, base)
 
     def _called(self, fn: Function, call: Call) -> str:
         """The name *call*'s function has where it is defined: ``from requests import get as fetch``."""
@@ -489,6 +486,15 @@ class _Resolver:
         if isinstance(request.url[0], Hole) and request.url[0].host_only:
             meta[HOST_ONLY_KEY] = True
         return replace(contract, meta=meta)
+
+
+def _verb_and_url(call: Call, name: str) -> tuple[Expr | None, Expr | None]:
+    """The arguments of *call* that say what it requests, if *name* is a request function's."""
+    at = 1 if name in _VERB_FIRST else 0
+    url = call.keywords.get("url") or (call.args[at] if len(call.args) > at else None)
+    if at:
+        return call.keywords.get("method") or (call.args[0] if call.args else Text("*")), url
+    return Text(name) if name in VERBS else None, url
 
 
 def _well_slashed(found: list[_Found]) -> list[_Found]:
