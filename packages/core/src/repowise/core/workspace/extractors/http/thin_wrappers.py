@@ -594,6 +594,14 @@ def _is_whole_hole(method: str) -> bool:
     return hole is not None and hole.group("whole") is not None
 
 
+def _all_read(passed: list[str], read: list[str | None]) -> bool:
+    """Whether the options *passed* show all the methods they hold, as *read* from them."""
+    if None in read:
+        return False
+    # `{ init: { method: 'POST' } }` may still reach the request
+    return not any(not m and METHOD_ENTRY_RE.search(a) for a, m in zip(passed, read, strict=True))
+
+
 def _own_method(holes: list[str], how: str, verb: str) -> str | None:
     """The method of a call that hands on options naming *holes*.
 
@@ -620,9 +628,7 @@ def _assumed_for(
     # Options are merged in order, so the last to name a method says it.
     if said := next((m for m in reversed(read) if m and not _is_whole_hole(m)), None):
         return said
-    # `{ init: { method: 'POST' } }` may still reach the request
-    nested = any(not m and METHOD_ENTRY_RE.search(arg) for arg, m in zip(passed, read, strict=True))
-    settled = None not in read and not nested
+    settled = _all_read(passed, read)
     named = assumed.group("how") == "||"
     if (settled or named) and (holes := [m for m in read if m and verb]):
         return _own_method(holes, assumed.group("how"), verb)
