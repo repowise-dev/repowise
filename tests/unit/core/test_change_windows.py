@@ -716,6 +716,6 @@ async def test_a_compare_that_failed_is_made_again_after_its_wait(store, monkeyp
         patch.setattr(interface, "compare_window", broken)
         out = await _brief(factory, repo_id, r)
     assert "could not be read" in out["coverage"]["api_reason"]
-    monkeypatch.setattr(interface, "RETRY_SECONDS", 0)
+    interface._RUNS.failures.clear()
     out = await _brief(factory, repo_id, r)
     assert [b["symbol"] for b in out["might_break"]] == ["two"]

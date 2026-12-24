@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -27,6 +26,7 @@ from typing import Any
 import structlog
 
 from repowise.core.changes import structure as st
+from repowise.core.single_flight import SingleFlight
 
 logger = structlog.get_logger(__name__)
 
@@ -322,26 +322,21 @@ def _patches(
 # -- kept between requests ------------------------------------------------------------
 
 
-#: Seconds before a compare that failed is made again: long enough that a page
-#: polling for it does not repeat it, and never stored, as git may recover.
-RETRY_SECONDS = 600
-_FAILED: dict[tuple[str, str], float] = {}
+#: Failed compares: not stored, as git may recover, and not repeated by a page
+#: that polls for one.
+_RUNS: SingleFlight[None] = SingleFlight("window_interface_failed")
 
 
 def failed(repo_id: str, ends: Ends) -> None:
-    """Remember that the compare of *ends* failed, forgetting ones past their wait."""
-    now = time.monotonic()
-    for k in [k for k, at in _FAILED.items() if now - at >= RETRY_SECONDS]:
-        del _FAILED[k]
-    _FAILED[repo_id, ends.key] = now
+    """Remember that the compare of *ends* failed, so it waits before the next try."""
+    _RUNS.failed((repo_id, ends.key))
 
 
 async def kept(session: Any, repo_id: str, ends: Ends, version: int) -> Interface | None:
     """The compare of *ends* a request already made, or ``None``."""
     from repowise.core.persistence.crud import get_change_shapes
 
-    at = _FAILED.get((repo_id, ends.key))
-    if at is not None and time.monotonic() - at < RETRY_SECONDS:
+    if _RUNS.cooling((repo_id, ends.key)):
         return Interface(reason="the window's two ends could not be read")
     data = (await get_change_shapes(session, repo_id, [ends.key], version)).get(ends.key)
     if data is None:
