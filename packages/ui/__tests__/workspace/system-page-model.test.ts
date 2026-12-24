@@ -32,7 +32,7 @@ describe("system view", () => {
   );
 
   it("names the repository where a bare name would not say which part it is", () => {
-    expect(view.parts.map((p) => p.label)).toEqual(["alone", "bill / api", "lib", "shop / api", "shop / jobs"]);
+    expect(view.parts.map((p) => p.label)).toEqual(["alone", "bill / api", "jobs", "lib", "shop / api"]);
   });
 
   it("gives every part and system a label of its own, and shows the stored name", () => {
@@ -44,14 +44,14 @@ describe("system view", () => {
         [{ id: "linked:1", label: "api" }, { id: "linked:2", label: "api" }, { id: "g3", label: "Shop" }],
       ),
     );
-    expect(parts.map((p) => p.label)).toEqual(["a / api", "b / api", "c / api", "c / x/api", "d / src", "d / web"]);
+    expect(parts.map((p) => p.label)).toEqual(["a / api", "b / api", "c / api", "c / x/api", "src", "web"]);
     expect(parts.find((p) => p.id === "d::cart/src")!.name).toBe("src");
     // The linked systems go by their most used part.
     expect(systems.map((x) => x.label)).toEqual(["Shop", "b / api", "c / api"]);
   });
 
   it("folds the call kinds of a pair and leaves packages and co-changes out of the links", () => {
-    expect(view.links.map((l) => [l.id, l.edges.length])).toEqual([
+    expect(view.links.map((l) => [l.id, l.facts.length])).toEqual([
       ["shop::api->bill::api:calls", 2],
       ["shop::jobs->bill::api:messages", 1],
     ]);
@@ -73,7 +73,7 @@ describe("system view", () => {
   it("folds neighbours by system, and opens the part when only one is involved", () => {
     const usedBy = neighbours(view, new Set(["bill::api"]), "usedBy");
     expect(usedBy).toMatchObject({ rows: [{ open: { system: "g1" }, label: "Shop", parts: 2 }], parts: 2 });
-    expect(neighbourWords(usedBy.rows[0]!, SYSTEM_PAGE_COPY)).toBe("2 parts, 2 connections");
+    expect(neighbourWords(usedBy.rows[0]!, SYSTEM_PAGE_COPY)).toBe("2 connections");
     const uses = neighbours(view, new Set(["shop::api", "shop::jobs"]), "uses");
     expect(uses.rows).toMatchObject([{ open: { part: "bill::api" }, label: "bill / api", parts: 1 }]);
     // One connection says what it carries instead of counting itself.
@@ -91,7 +91,7 @@ describe("system view", () => {
     const cut = { ...edge("a", "b", "http", 90), contract_refs: Array.from({ length: 50 }, (_, i) => `r${i}`) };
     // Repeats fill the stored list too, so few distinct routes can still be a part of them.
     const repeats = { ...cut, contract_refs: Array.from({ length: 50 }, (_, i) => `r${i % 8}`) };
-    const words = (e: SystemEdge) => linkWords({ id: "", user: "a", provider: "b", role: "calls", edges: [e] }, SYSTEM_PAGE_COPY);
+    const words = (e: SystemEdge) => linkWords(buildSystemView(graph([node("a"), node("b")], [e])).links[0]!, SYSTEM_PAGE_COPY);
     expect(words(some)).toBe("2 routes");
     const grpc = { ...edge("a", "b", "grpc"), contract_refs: null, ref_count: 1 };
     expect(words(grpc)).toBe("1 gRPC method");
@@ -131,9 +131,20 @@ describe("system layout", () => {
     const x = (id: string) => layout.boxes.get(id)!.x;
     for (const l of layout.lines) {
       const { from, to } = shop.find((s) => s.id === l.id)!;
-      expect(l.reversed ? x(to) < x(from) : x(from) < x(to)).toBe(true);
+      expect(l.startArrow ? x(to) < x(from) : x(from) < x(to)).toBe(true);
     }
-    expect(layout.lines.filter((l) => l.reversed).map((l) => l.id)).toHaveLength(1);
+    expect(layout.lines.filter((l) => l.startArrow).map((l) => l.id)).toHaveLength(1);
+  });
+
+  it("leaves room for an arrowhead only at the ends that carry one", () => {
+    const ends = (arrows: NonNullable<LayoutLine["arrows"]>) => {
+      const { boxes, lines } = layoutSystem(["app", "db"], [{ ...line("app", "db"), arrows }], 1100)!;
+      const points = lines[0]!.path.match(/-?[\d.]+/g)!.map(Number);
+      return [points[0]! - boxes.get("app")!.x - BOX_WIDTH, boxes.get("db")!.x - points.at(-2)!].map((gap) => gap > 0);
+    };
+    expect(ends("to")).toEqual([false, true]);
+    expect(ends("both")).toEqual([true, true]);
+    expect(ends("none")).toEqual([false, false]);
   });
 
   it("keeps boxes apart and lines out of the boxes they pass", () => {
@@ -151,6 +162,17 @@ describe("system layout", () => {
         expect(inside, `${l.id} through ${id}`).toEqual([]);
       }
     }
+  });
+
+  it("widens the boxes for a long name only as far as the columns leave room", () => {
+    const short = [line("app", "db")];
+    expect(layoutSystem(["app", "db"], short, 1100, 100)!.boxWidth).toBe(BOX_WIDTH);
+    expect(layoutSystem(["app", "db"], short, 1100, 220)!.boxWidth).toBe(220);
+    expect(layoutSystem(["app", "db"], short, 1100, 900)!.boxWidth).toBe(240);
+    const tight = layoutSystem(["app", "db"], short, 460, 900)!;
+    expect(tight.boxWidth).toBeGreaterThan(BOX_WIDTH);
+    expect(tight.boxWidth).toBeLessThan(240);
+    expect(tight.width).toBeLessThanOrEqual(460);
   });
 
   it("stays inside the room it was given, and says so when it cannot", () => {
@@ -192,7 +214,7 @@ describe("system page URL", () => {
 
 describe("search", () => {
   const nodes = ["carts", "catalogue", "front-end"].map((id) => node(id));
-  const index = buildSearchIndex({ nodes, groups: [] });
+  const index = buildSearchIndex({ nodes }, buildSystemView(graph(nodes, [])));
 
   it("leaves near spellings out when a name holds the words as typed", () => {
     expect(searchMap(index, "cart").map((h) => h.id)).toEqual(["carts"]);

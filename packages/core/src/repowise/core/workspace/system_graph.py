@@ -172,7 +172,7 @@ class SystemNode:
     is_orphan_provider: bool = False  # exposes providers nobody consumes
     is_orphan_consumer: bool = False  # consumes contracts that never matched
     is_isolated: bool = False  # participates in no edges
-    #: What it provides, by contract type, each contract once (:func:`_provided_id`).
+    #: What it provides, by contract type, each contract once (:func:`provided_id`).
     provides: dict[str, int] = field(default_factory=dict)
     #: Id of the :class:`.grouping.ServiceGroup` this service belongs to; None
     #: when ungrouped, which every node is on an estate too small to group.
@@ -445,7 +445,7 @@ def services_from_nodes(nodes: Iterable[dict[str, Any]]) -> dict[str, RepoServic
     }
 
 
-def _provided_id(contract: Contract) -> str | None:
+def provided_id(contract: Contract) -> str | None:
     """What a provider counts as in :attr:`SystemNode.provides`, None for nothing.
 
     A gRPC service counts once, where a server registers it (``Service/*``). The
@@ -503,7 +503,7 @@ class _GraphBuilder:
         node = self._nodes[nid]
         if contract.role == "provider":
             node.provider_count += 1
-            if provided := _provided_id(contract):
+            if provided := provided_id(contract):
                 by_type = self._provided.setdefault(nid, {})
                 by_type.setdefault(contract.contract_type, set()).add(provided)
         elif contract.role == "consumer":
