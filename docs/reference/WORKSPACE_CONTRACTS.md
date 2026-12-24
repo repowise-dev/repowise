@@ -131,7 +131,7 @@ Not read: ECS and Terraform task definitions, Kubernetes manifests outside the f
 
 ## Contracts over REST
 
-`GET /api/workspace/contracts` lists contracts and links, filterable by `contract_type`, `repo` and `role`. Each contract carries its line, symbol id and the extractor's `meta`. Each link carries both symbol ids and both service boundaries. The request/response `schema` is left off the list. Fetch it with `GET /api/workspace/contracts/detail?repo=<alias>&file=<path>&id=<contract-id>`, which returns one contract with its schema, links and unmatched reason. All three parameters are required, since a contract id alone is not unique across repos.
+`GET /api/workspace/contracts` lists contracts and links, filterable by `contract_type`, `repo` and `role`. Each contract carries its line, symbol id and the extractor's `meta`. Each link carries both symbol ids and the service of each end. The request/response `schema` is left off the list. Fetch it with `GET /api/workspace/contracts/detail?repo=<alias>&file=<path>&id=<contract-id>`, which returns one contract with its schema, links and unmatched reason. All three parameters are required, since a contract id alone is not unique across repos.
 
 ## Package matching
 

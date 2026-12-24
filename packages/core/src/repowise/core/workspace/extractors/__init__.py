@@ -1,5 +1,5 @@
 """Contract extractors: HTTP routes, gRPC services, sockets, message topics,
-MassTransit message types, database tables, service boundaries."""
+MassTransit message types, database tables."""
 
 from __future__ import annotations
 

@@ -492,15 +492,15 @@ meaning is easy to get wrong:
   every metric and view, and kept in the knowledge-graph export.
 
 **Call resolution** is handled by the `CallResolver` module (`ingestion/call_resolver.py`),
-which runs after the static import graph is built. Every edge it emits is stamped
-with a `ResolutionOrigin`, a closed vocabulary of 36 values in
+which runs after the static import graph is built. Every call edge is stamped
+with a `ResolutionOrigin`, a closed vocabulary of 37 values in
 `ingestion/models.py`, each carrying exactly one confidence, so the origin
 distribution and the confidence histogram are two views of the same data. The
-span runs from `same_file` and `self_scope` at 0.95, through import- and
+span runs from `pascal_property_accessor` at 1.0 and `same_file` and `self_scope` at 0.95, through import- and
 package-scoped origins at 0.88–0.90, down to `global_unique` at 0.50, a
 repo-wide name match, which the source comments label as a guess.
 
-Eight of the 36 are **receiver-typing** origins: they resolve a call on a
+Eighteen of the 37 are **receiver-typing** origins: they resolve a call on a
 variable by reading the variable's declaration (a local, a parameter, or
 an enclosing class's field), then resolving the method on that type. Registered for
 Java, Go and Swift.

@@ -64,10 +64,11 @@ async def run_cross_repo_hooks(
     timings = PhaseTimingRecorder()
     owed = analysis_config_changed(ws_config, workspace_root)
 
-    # One read connection per repo serves all five phases; the HTTP and code
-    # extractors read it, so nothing is opened when both are off. Deferred:
-    # extraction opens only the repos it re-extracts and the packages they
-    # import, so a run with one repo changed loads one repo's symbols.
+    # The symbol indexes contract extraction reads, one connection per repo, opened
+    # only when HTTP or code contracts are on. The services phase opens each
+    # member's store on its own. Deferred: extraction opens only the repos it
+    # re-extracts and the packages they import, so a run with one repo changed
+    # loads one repo's symbols.
     contracts = ws_config.contracts
     workspace_index = (
         await open_workspace_index(ws_config, workspace_root, deferred=True)

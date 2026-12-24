@@ -515,10 +515,18 @@ How far a link can be trusted is a second question with one owner:
 by hand and were right) or `unmeasured` (everything else, a `NULL` origin included). The
 level says how a link was found; what to do with it is each reader's own policy.
 
+A statement about the code (a changed function's callers, what a benchmark measures,
+which files are neighbours) follows `supports_claim(origin, caller)` beside it. A
+guess may stand there, and a change's callers count guesses apart. One kind may not, because
+most of its links were wrong when read: `global_unique` from TypeScript, JavaScript or a component file
+(`.svelte`, `.vue`), where the name usually belongs to a library the graph does not hold.
+Dead code keeps every guess as a use, and so does the choice of what to run again.
+
 The tiers, highest evidence first:
 
 | Confidence | Origins | Evidence |
 |:---:|---|---|
+| 1.0 | `pascal_property_accessor` | A Pascal property names the method in its `read` or `write` clause |
 | 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
 | 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript, JavaScript) the types of the receiver and the arguments say what the call runs |
 | 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |

@@ -206,12 +206,18 @@ def _alias_targets() -> dict[str, tuple[str, set[str]]]:
     return found
 
 
+def _add_edge_origin(node: ast.Call) -> tuple[ast.expr | None, ast.expr | None]:
+    """The ``(resolution_origin, confidence)`` an ``add_edge`` call passes."""
+    kwargs = {kw.arg: kw.value for kw in node.keywords}
+    return kwargs.get("resolution_origin"), kwargs.get("confidence")
+
+
 def _resolved_call_origins() -> dict[str, set[float]]:
     """Map origin literal -> confidences it is constructed with, from the AST.
 
     Reads the ``ResolvedCall(caller, callee, <confidence>, line, <origin>)``
-    construction sites rather than the ``add_edge`` call, because the edge
-    passes a variable and the literal only ever exists at the resolver.
+    construction sites, where the resolver writes the literal, and an
+    ``add_edge`` that writes its own literal without the resolver.
     """
     found: dict[str, set[float]] = {}
     for src in _parsed():
@@ -221,15 +227,18 @@ def _resolved_call_origins() -> dict[str, set[float]]:
                 continue
             func = node.func
             name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            if name != "ResolvedCall":
+            if name == "add_edge":
+                origin, confidence = _add_edge_origin(node)
+            elif name == "ResolvedCall":
+                origin = next(
+                    (kw.value for kw in node.keywords if kw.arg == "origin"),
+                    node.args[4] if len(node.args) > 4 else None,
+                )
+                confidence = node.args[2] if len(node.args) > 2 else None
+            else:
                 continue
-            origin = next(
-                (kw.value for kw in node.keywords if kw.arg == "origin"),
-                node.args[4] if len(node.args) > 4 else None,
-            )
             if origin is None or not _is_str_constant(origin):
                 continue
-            confidence = node.args[2] if len(node.args) > 2 else None
             confs = found.setdefault(origin.value, set())  # type: ignore[attr-defined]
             if isinstance(confidence, ast.Constant) and isinstance(confidence.value, int | float):
                 confs.add(float(confidence.value))

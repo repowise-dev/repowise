@@ -259,12 +259,15 @@ async def _extract(
     excludes: list[str],
     services: RepoServices,
 ) -> tuple[ContractStore, bool]:
-    """One full read of *repo_path*, matched within itself, and whether wiki.db
-    was read; nothing written."""
+    """The contracts of all of *repo_path*, matched within itself, and whether
+    wiki.db was read. The caller writes them; this saves what each file held
+    (``route_reads.pkl``, ``call_reads.pkl``, ``probe_hits.pkl``) for the next run."""
     from .contracts import _extract_one_repo, _RepoExtraction, link_contracts
     from .extractors import build_message_type_index
     from .extractors.base import make_exclude_predicate
+    from .extractors.http.file_reads import CallReads, RouteReads
     from .extractors.masstransit import MessageTypeIndex
+    from .network_probe import ProbeHits
     from .repo_index import WorkspaceIndex, open_repo_index
     from .service_names import build_service_name_map, service_names_fingerprint
 
@@ -290,6 +293,11 @@ async def _extract(
     try:
         from .code_api import CodeSurface
 
+        # What each file held when it was last read: the route table's read
+        # (:mod:`.repo_routes`) left the routes, the previous run here the calls.
+        cache_dir = repo_path / ".repowise"
+        route_reads, call_reads = RouteReads(cache_dir), CallReads(cache_dir)
+        probe_hits = ProbeHits(cache_dir)
         extraction = _RepoExtraction(
             contract_config=contract_config,
             exclude=exclude,
@@ -297,11 +305,16 @@ async def _extract(
             message_types=message_types,
             services_by_repo={alias: services},
             workspace_index=workspace_index,
+            route_reads=route_reads,
+            call_reads=call_reads,
+            probe_hits=probe_hits,
         )
         contracts, stats = await _extract_one_repo(extraction, alias, repo_path)
     finally:
         await workspace_index.close()
 
+    for kept in (route_reads, call_reads, probe_hits):
+        await asyncio.to_thread(kept.save)
     names = await asyncio.to_thread(build_service_name_map, repos, None)
     matched = link_contracts(contracts, contract_config.service_bases, names)
     store = ContractStore(

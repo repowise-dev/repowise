@@ -26,3 +26,8 @@ def test_guards():
     assert not keep_projected_edge("a.py", "b.ts", "calls", 0.9, "same_file")
     # The floor is scoped to ``calls``; nothing else carries a confidence tail.
     assert keep_projected_edge("a.py", "b.py", "extends", 0.2, None)
+
+
+def test_a_call_that_cannot_carry_a_claim_joins_no_files():
+    assert not keep_projected_edge("a.tsx", "b.tsx", "calls", 0.5, "global_unique")
+    assert keep_projected_edge("a.rb", "b.rb", "calls", 0.5, "global_unique")

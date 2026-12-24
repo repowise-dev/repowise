@@ -5,6 +5,7 @@
  */
 
 import type { ServiceLinkEntry, ServiceLinksBetween } from "@repowise-dev/types/workspace";
+import { parseContractId } from "../contract-facts";
 import { edgeKindStyle } from "./edge-kinds";
 
 /** A contract a host can route to. */
@@ -25,9 +26,15 @@ export interface LinksBetweenOptions {
 /** The host's loader: one page of rows between `a` and `b`. */
 export type LoadLinksBetween = (a: string, b: string, opts: LinksBetweenOptions) => Promise<ServiceLinksBetween>;
 
+/** "GET /carts/{id}": the contract as a reader names it, not its stored id. */
+export function routeName(contractId: string): string {
+  const { method, label } = parseContractId(contractId);
+  return method ? `${method === "*" ? "ANY" : method} ${label}` : label;
+}
+
 /** A row's one-line name: the route, the package, or the file pair. */
 export function routeTitle(row: ServiceLinkEntry): string {
-  if (row.link) return row.link.contract_id;
+  if (row.link) return routeName(row.link.contract_id);
   if (row.package_dep) {
     const d = row.package_dep;
     return d.requested_version ? `${d.target_package} ${d.requested_version}` : d.target_package;
