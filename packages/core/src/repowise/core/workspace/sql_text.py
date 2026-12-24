@@ -22,7 +22,7 @@ import re
 #: A value the code puts into the text: this package's hole, ``${x}``, ``{x}``,
 #: ``#{x}``, ``%s``, ``%[1]s``, ``$1``, ``$name``, ``:name``, ``@name``, ``?``.
 _VALUE = r"(?:repowise_hole|[$#]?\{[^{}]*\}?|%\(?\w+\)?s?|%\[\d+\]\w|[$:@]\w+|\?)"
-_WORD = r'(?:""[^"]+""|\\"[^"\\]+\\"|"[^"]+"|%\[\d+\]\w|`[^`]+`|\[[^\]]+\]|[^\s(),;."`\[\]]+)'
+_WORD = r'(?:[$#]?\{\{?[^{}]*\}\}?|""[^"]+""|\\"[^"\\]+\\"|"[^"]+"|%\[\d+\]\w|`[^`]+`|\[[^\]]+\]|[^\s(),;."`\[\]]+)'
 _TABLE = rf"(?:{_WORD}(?:\.{_WORD})*)"
 _COMMENTS_RE = re.compile(r"--[^\n]*(?:\n|$)|/\*.*?\*/", re.DOTALL)
 _VERB_RE = re.compile(r"[\s(]*(SELECT|INSERT|UPDATE|DELETE)\b\s*", re.IGNORECASE)
@@ -59,10 +59,12 @@ _INTO_RE = re.compile(
     r"|OVERRIDING|EXEC(?:UTE)?|PARTITION|FORMAT|SETTINGS|ON\s+(?:CONFLICT|DUPLICATE))\b)",
     re.IGNORECASE,
 )  # fmt: skip
-#: A select item no statement writes: bare words in a row, with no ``AS``.
-_SENTENCE_RE = re.compile(r"[A-Za-z']+(?:\s+[A-Za-z']+)+")
+#: A select item no statement writes: bare words in a row, with no ``AS``. An item
+#: may go on after three of them ("the operating system / protocol").
+_SENTENCE_RE = re.compile(r"[A-Za-z']+\s+[A-Za-z']+(?:\s+[A-Za-z']+(?:\s[\s\S]*)?)?")
 _ITEM_WORDS_RE = re.compile(
-    r"\b(?:AS|CASE|NOT|IS|NULL|OVER|INTERVAL|INTO|DIV|MOD|COLLATE)\b", re.IGNORECASE
+    r"\b(?:AS|CASE|NOT|IS|NULL|OVER|INTERVAL|INTO|DIV|MOD|COLLATE|LIKE|BETWEEN|AT\s+TIME)\b",
+    re.IGNORECASE,
 )
 _QUANTIFIER_RE = re.compile(
     r"\s*(?:(?:DISTINCT|ALL|TOP\s*\(?\s*\S+?\s*\)?|SQL_\w+|STRAIGHT_JOIN)\s+)+", re.IGNORECASE

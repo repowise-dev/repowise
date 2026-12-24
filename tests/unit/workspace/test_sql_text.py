@@ -25,6 +25,8 @@ select name, id from users u where u.x is null
 select u.name from users u
 SELECT COUNT(m) FROM FetchJob m
 select m from Job m
+SELECT * FROM {row['name']} LIMIT 1
+select created at time zone 'utc' from users
 SELECT now()
 select distinct name from users order by name
 SELECT c.id, alias FROM carts c LEFT JOIN users u ON u.id = c.owner_id
@@ -68,6 +70,7 @@ select an item from the menu
 Select an item from the menu (or type one)
 Select the id from users
 Select file from disk
+select the operating system / protocol to use from the device
 Select files from disk, then upload them
 Insert into
 Insert into the table
