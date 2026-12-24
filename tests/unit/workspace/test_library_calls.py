@@ -945,6 +945,7 @@ import httpx
 import requests
 
 from app.config import API
+from elsewhere import fetch
 
 
 def load(path):
@@ -989,6 +990,12 @@ def of_a_name_used_again_inside(pool, jobs):
     first = First()
     first.fetch("/outside")  # -> GET /v2/outside
     return [pool.submit(first.fetch, "/inside") for first in jobs]
+
+
+def of_a_package(pool):
+    first = First()
+    first.fetch("/of-ours")  # -> GET /v2/of-ours
+    pool.submit(fetch, "/of-theirs")
 
 
 def beside_another_load(pool, text):

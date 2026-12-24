@@ -176,7 +176,7 @@ class Project:
             return False
         of = call.callee.of if isinstance(call.callee, Member) else None
         if of is None:
-            return call.name not in fn.params and call.name not in fn.assigned
+            return self._is_named(reached[0], fn, call.name)
         if isinstance(of, Unread) or len(self._receivers(fn, call.name)) != 1:
             return False
         if reached[0].owner is None:  # `module.load`
@@ -184,6 +184,18 @@ class Project:
         if not isinstance(of, Name):
             return True
         return len(fn.assigned.get(of.name, ())) + (of.name in fn.params) < 2
+
+    def _is_named(self, reached: Function, fn: Function, name: str) -> bool:
+        """Whether a plain *name* in *fn* is a function of the repo, as *reached* is."""
+        at: Function | None = fn
+        while at is not None:
+            if name in at.params or name in at.assigned:
+                return False
+            at = at.outer
+        if taken := self.taken(fn, name):
+            return self.imported(fn.path, taken[0]) is not None
+        is_method = reached.owner is not None and reached.owner.methods.get(name) is reached
+        return reached.path == fn.path and not is_method
 
     def _receivers(self, fn: Function, name: str) -> set[str]:
         """What stands in front of ``.name`` in the text of *fn*."""
