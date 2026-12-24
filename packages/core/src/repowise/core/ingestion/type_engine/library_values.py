@@ -213,8 +213,10 @@ def _type_called(outside: Sequence[str], member: str) -> str | None:
 
 def is_type(name: str) -> bool:
     """Whether a library's *name* can be a type: by its case, for nobody read it. A
-    constant of a class (``Color.RED``) is none. ``Color.Red`` may be a nested class, so a
-    reader of an expression asks :meth:`LibraryValues._names` as well."""
+    constant of a class (``Color.RED``) is none. ``Color.Red`` may be a nested class like
+    ``Knex.QueryBuilder``: :meth:`LibraryValues._names` refuses it where the expression shows
+    that it is read, not written as a type. Ceiling: read in a loop, an object literal or a
+    default value it still passes. To close that, a type value would have to say which it is."""
     around, _, last = name.rpartition(".")
     last = last.lstrip("_")
     if name.startswith(NO_IMPORT):
