@@ -3,10 +3,12 @@
 Sibling of :mod:`repowise.core.test_paths`, and there for the same reason: one
 traversal, so callers asking the same question cannot get different answers.
 
-Two predicates, deliberately not one. :func:`is_example_path` covers code that
+Three predicates, deliberately not one. :func:`is_example_path` covers code that
 demonstrates or measures the system; :func:`is_support_path` adds documentation
 sites. A docs tree is not a module of the system the way an example crate is,
 so callers meaning "written to illustrate the subject" want the former.
+:func:`is_example_project_path` is for choosing entry points: it does not take
+an application whose package is named ``com.example`` for a sample.
 """
 
 from __future__ import annotations
@@ -149,8 +151,8 @@ def is_example_project_path(path: str) -> bool:
 
     :func:`is_example_path`, except that a JVM package named after examples
     (``src/main/java/com/example/``, the default of the project generators) is
-    the application itself. Use it to decide what starts or runs in the system.
-    Use :func:`is_example_path` to group files or judge findings.
+    the application itself. Use it to choose or rank entry points, and
+    :func:`is_example_path` to group files or judge findings.
 
     Only that layout is read so. A plain ``src/`` proves nothing: .NET and
     TypeScript repos keep real samples in ``src/examples/``.

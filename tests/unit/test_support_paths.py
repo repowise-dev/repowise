@@ -100,6 +100,7 @@ def test_a_jvm_package_named_after_examples_is_not_an_example_project(path: str)
         "examples/quickstart/main.go",
         "examples/shop/src/main/java/com/shop/Cart.java",
         "aeron-samples/src/main/java/io/aeron/samples/Ping.java",
+        "src/examples/java/com/acme/Demo.java",
         "benchmark/run.py",
         # A plain ``src/`` is no proof: these repos keep their samples in it.
         "src/examples/WpfApp/MainWindow.xaml.cs",
