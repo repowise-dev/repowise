@@ -70,7 +70,7 @@ def test_a_page_that_is_not_there_is_not_named() -> None:
         "It opens. Full walkthrough: **How `lens open` shows a file**.\n\n"
         "## Close\n\nIt closes. Full walkthrough: **How `lens close` ends**.\n\n"
         "## Where to read next\n\n- **Rendering** draws.\n- **Saving** saves.\n  And more.\n"
-        "- **Storage:** stores.\n- **`src/x.py`** is a file.\n"
+        "- **Storage:** stores.\n- **`src/x.py`** is a file.\n- **`./src/y.py`** is one too.\n"
     )
     page += "- **Rendering** again.\n"
     in_code = "- **`lens close`** closes.\n"
