@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Container, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import TypeVar
@@ -169,7 +169,15 @@ def join_config_path(base: _P, ref: str) -> _P:
     return base.joinpath(*parts)
 
 
-_URL_HOST_RE = re.compile(r"^[a-z][a-z0-9+.-]*://(?:[^@/]*@)?([A-Za-z0-9][^/:?#]*)", re.IGNORECASE)
+_URL_HOST_RE = re.compile(r"^[a-z][a-z0-9+.-]*://(?:[^/]*@)?([A-Za-z0-9][^/:?#@]*)", re.IGNORECASE)
+#: The longest configuration value that is read once others are filled in.
+MAX_VALUE = 4096
+# The same with nothing in it that is not understood: a password with a ``/`` in it, or a
+# host that is none, would leave the user where the host is.
+_WHOLE_ADDRESS_RE = re.compile(
+    r"[a-z][a-z0-9+.-]*://(?:[^/]*@)?(?!.*@)([a-z0-9][\w.-]*)(?::\d+)?(?:,[\w.-]+(?::\d+)?)*(?:[/?#]|$)",
+    re.IGNORECASE,
+)
 _HOST_PORT_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_.-]*):\d+/?$")
 _BARE_HOST_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_.-]*)$")
 # A bare word is an address only under a key that says so: ``CART_HOST: cart``
@@ -265,6 +273,21 @@ def host_of(key: str, value: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
+def host_beside_secrets(key: str, value: str, known: Container[str]) -> str | None:
+    """:func:`host_of` for a value from a file that also holds secrets, None when in doubt.
+
+    ``ADMIN=robin:2024`` has the form of an address, so without a scheme the key has to say
+    it is one, or the host has to be in *known*.
+    """
+    if len(value) > MAX_VALUE:  # the pattern is slow on a very long one
+        return None
+    if "://" in value:
+        m = _WHOLE_ADDRESS_RE.match(value.strip().strip("'\""))
+        return m.group(1).lower() if m else None
+    host = host_of(key, value)
+    return host if host in known or _ADDRESS_KEY_RE.search(key) else None
+
+
 def local_name(address: str) -> str:
     """``localhost:5120`` for any address with that port, ``""`` for one with none."""
     try:
@@ -341,6 +364,7 @@ __all__ = [
     "EXACT",
     "HOST",
     "LOCAL",
+    "MAX_VALUE",
     "PARTIAL",
     "PORT",
     "PREFIX",
@@ -354,6 +378,7 @@ __all__ = [
     "address_target",
     "config_hosts",
     "env_claims",
+    "host_beside_secrets",
     "host_of",
     "image_name",
     "join_config_path",

@@ -12,25 +12,31 @@ http://catalogue:8080``) makes its key a reference to that host. A
 ``${VAR-default}`` or ``${VAR:-default}`` reads as its default, the value
 compose uses when nothing sets the variable.
 
-Every service is also a :class:`.base.Workload`. What it builds, its image and its
-ports may use the ``.env`` file beside the compose file, as compose itself does; no
-other value of that file is read into a workload, as it may be a secret.
+Every service is also a :class:`.base.Workload`, filled from the ``.env`` file beside
+the compose file as compose itself does: ``${KEY}``, or a key given with no value. What
+it builds, its image and its ports take the file as it is on disk. Its ``environment``
+takes the file as committed, so every checkout gives the same connections, and keeps only
+hosts (:func:`.base.host_beside_secrets`), as the file may hold secrets. The claims above
+are made from the compose file alone: :mod:`.env_file` makes those of ``.env``.
 """
 
 from __future__ import annotations
 
 import re
+import subprocess
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
 from .base import (
+    MAX_VALUE,
     Claim,
     ServiceNameSource,
     SourceFile,
     Workload,
     config_hosts,
     env_claims,
+    host_beside_secrets,
     image_name,
     join_config_path,
     port_numbers,
@@ -39,9 +45,14 @@ from .base import (
 from .env_file import env_values
 from .yaml_docs import load_yaml_docs
 
+# A default may hold a variable whose own default holds one: ``${A:-${B:-${C}}}``.
+_DEFAULT = r"[^{}]*"
+for _ in range(2):
+    _DEFAULT = rf"(?:[^{{}}]|\$\{{{_DEFAULT}\}})*"
 # ``$$`` is a literal dollar, so it is matched first and kept.
-_VARIABLE_RE = re.compile(r"\$\$|\$\{(\w+)(:?[-?][^{}]*)?\}|\$(\w+)")
-#: The parts of a service filled in from ``.env``.
+_VARIABLE_RE = re.compile(rf"\$\$|\$\{{(\w+)(?:(:?[-?])({_DEFAULT}))?\}}|\$(\w+)")
+_NAME_RE = re.compile(r"\$\{?(\w+)")
+#: The parts of a service filled in from ``.env``, besides its ``environment``.
 _FROM_ENV = frozenset({"build", "image", "ports", "expose"})
 
 
@@ -82,6 +93,30 @@ def _environment(env: Any) -> Iterator[tuple[str, str]]:
                 yield key, value
 
 
+def _unset(env: Any) -> Iterator[str]:
+    """The keys *env* gives no value: compose takes them from its own environment."""
+    if isinstance(env, dict):
+        yield from (str(key) for key, value in env.items() if value is None)
+    elif isinstance(env, list):
+        yield from (item for item in env if isinstance(item, str) and "=" not in item)
+
+
+def _hosts(env: Any, values: dict[str, str], services: frozenset[str]) -> Iterator[tuple[str, str]]:
+    """``(key, host)`` of each address in *env*, *values* filled in."""
+    for key, written in _environment(env):
+        filled = _with_env(written, values, defaults=True)
+        if filled == _with_env(written, {}, defaults=True):
+            yield from config_hosts([(key, with_defaults(filled))])
+        # A host the compose file spells itself is no secret, whatever its port is.
+        elif host := host_beside_secrets(
+            key, filled, services | {written.partition(":")[0].lower()}
+        ):
+            yield key, host
+    for key in _unset(env):
+        if host := host_beside_secrets(key, values.get(key, ""), services):
+            yield key, host
+
+
 def _service_claims(svc: str, conf: dict[str, Any], base: Path) -> Iterator[Claim]:
     names = {svc.lower()}
     for key in ("container_name", "hostname"):
@@ -115,34 +150,85 @@ def _ports(conf: dict[str, Any]) -> tuple[tuple[int, ...], tuple[int, ...]]:
     return port_numbers(inside), port_numbers(outside)
 
 
-def _with_env(value: Any, env: dict[str, str], depth: int = 2) -> Any:
+def _with_env(value: Any, env: dict[str, str], *, defaults: bool = False, depth: int = 2) -> Any:
     """*value* with the ``${KEY}`` of *env* filled in, down to a port's own fields.
 
-    An unset key stays, and so does an empty one with a default for that (``:-``).
+    Once, as compose does: a ``$`` in what is filled in is no variable. An unset key stays,
+    and so does an empty one with a default for that (``:-``); with *defaults* its default
+    is filled in.
     """
 
     def fill(m: re.Match[str]) -> str:
-        found = env.get(m.group(1) or m.group(3) or "")
-        return m.group() if found is None or (not found and ":" in (m.group(2) or "")[:1]) else found
+        found, rule = env.get(m.group(1) or m.group(4) or ""), m.group(2) or ""
+        if found or (found is not None and not rule.startswith(":")):
+            return found
+        if not rule.endswith("-"):
+            return m.group()
+        default = _VARIABLE_RE.sub(fill, m.group(3))
+        return default if defaults else f"${{{m.group(1)}{rule}{default}}}"
 
     if isinstance(value, str):
-        return _VARIABLE_RE.sub(fill, value)
+        size = len(value) + sum(len(env.get(name, "")) for name in _NAME_RE.findall(value))
+        # Values made of each other can grow without end.
+        return value if size > MAX_VALUE else _VARIABLE_RE.sub(fill, value)
     if depth and isinstance(value, dict):
-        return {k: _with_env(v, env, depth - 1) for k, v in value.items()}
+        return {k: _with_env(v, env, depth=depth - 1) for k, v in value.items()}
     if depth and isinstance(value, list):
-        return [_with_env(v, env, depth - 1) for v in value]
+        return [_with_env(v, env, depth=depth - 1) for v in value]
     return value
 
 
-def _dotenv(folder: Path) -> dict[str, str]:
+def _dotenv(text: str, asked: set[str]) -> dict[str, str]:
+    """What the ``.env`` holding *text* sets the names in *asked* to."""
+    values: dict[str, str] = {}
+    for key, value in env_values(text):
+        value = value.strip()
+        quote = value[:1] if value[:1] in ("'", '"') else ""
+        if quote and (len(value) < 2 or value[-1] != quote):
+            values.pop(key, None)  # ends on another line, or was cut at a ``#``
+            continue
+        value = value[len(quote) : len(value) - len(quote)]
+        # A value may use the ones above it, but for one in single quotes.
+        values[key] = value if quote == "'" else _with_env(value, values, defaults=True)
+    return {key: values[key] for key in asked & values.keys()}
+
+
+def _on_disk(path: Path) -> str:
     try:
-        text = (folder / ".env").read_text(encoding="utf-8-sig", errors="replace")
+        return path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
-        return {}
-    return {key: value.strip().strip("'\"") for key, value in env_values(text)}
+        return ""
 
 
-def _workload(svc: str, conf: dict[str, Any], base: Path) -> Workload | None:
+def _committed(path: Path) -> str:
+    """The file at *path* as committed, there or not: as on disk with no git repo.
+
+    An edit to a ``.env`` that is not committed starts no update.
+    """
+    from repowise.core.analysis.git_cli import run_git
+
+    if not any((folder / ".git").exists() for folder in path.absolute().parents):
+        return _on_disk(path)
+    try:
+        shown = run_git(["show", f"HEAD:./{path.name}"], path.parent)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return shown.stdout.removeprefix("\ufeff") if shown.returncode == 0 else ""
+
+
+def _asked(services: list[dict[Any, Any]]) -> set[str]:
+    """The names the environments of *services* take from a ``.env``."""
+    names: set[str] = set()
+    for conf in (c for group in services for c in group.values() if isinstance(c, dict)):
+        env = conf.get("environment")
+        names.update(_unset(env))
+        names.update(name for _, value in _environment(env) for name in _NAME_RE.findall(value))
+    return names
+
+
+def _workload(
+    svc: str, conf: dict[str, Any], base: Path, values: dict[str, str], services: frozenset[str]
+) -> Workload | None:
     build, image = conf.get("build"), conf.get("image")
     at = _build_dir(build, base) if build is not None else None
     if at is None and not isinstance(image, str):
@@ -164,21 +250,25 @@ def _workload(svc: str, conf: dict[str, Any], base: Path) -> Workload | None:
         command=" ".join(map(str, words)),
         ports=ports,
         host_ports=host_ports,
-        hosts=config_hosts((k, with_defaults(v)) for k, v in _environment(conf.get("environment"))),
+        hosts=tuple(_hosts(conf.get("environment"), values, services)),
     )
 
 
 def read(file: SourceFile) -> Iterable[Claim | Workload]:
-    env = _dotenv(file.path.parent) if "$" in file.text else {}
-    for doc in load_yaml_docs(file.text):
-        services = doc.get("services") if isinstance(doc, dict) else None
-        if not isinstance(services, dict):
-            continue
+    docs = [doc.get("services") for doc in load_yaml_docs(file.text) if isinstance(doc, dict)]
+    stacks = [services for services in docs if isinstance(services, dict)]
+    dotenv = file.path.parent / ".env"
+    named, asked = set(_NAME_RE.findall(file.text)), _asked(stacks)
+    env = _dotenv(_on_disk(dotenv), named) if named else {}
+    shared = _dotenv(_committed(dotenv), asked) if asked else {}
+    for services in stacks:
+        called = frozenset(str(name).lower() for name in services)
         for svc, conf in services.items():
             if isinstance(svc, str) and isinstance(conf, dict):
                 yield from _service_claims(svc, conf, file.path.parent)
                 filled = {k: _with_env(v, env) if k in _FROM_ENV else v for k, v in conf.items()}
-                if (workload := _workload(svc, filled, file.path.parent)) is not None:
+                workload = _workload(svc, filled, file.path.parent, shared, called)
+                if workload is not None:
                     yield workload
 
 

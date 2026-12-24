@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+import tracemalloc
 from pathlib import Path
+
+from pytest import LogCaptureFixture
 
 from repowise.core.build_units.services import RepoServices
 from repowise.core.workspace.deployed import Deployment, declared_ports, deployed_units
-from repowise.core.workspace.service_names import ServiceNameMap, build_service_name_map
+from repowise.core.workspace.service_names import (
+    DeployedWorkload,
+    ServiceNameMap,
+    build_service_name_map,
+)
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -131,6 +140,164 @@ def test_a_value_from_a_variable_is_not_known(tmp_path: Path) -> None:
     [api] = _deployment(tmp_path / "set", {**files, ".env": env}).units
     assert (api.folder, api.ports) == ("api", (7000, 9000))
     assert api.workloads[0].command == "run --token ${TOKEN}"
+
+
+_WEB = {
+    "web/web.py": "x = 1\n",
+    "web/Dockerfile": "FROM python\nCMD web\n",
+}
+
+
+def _hosts(root: Path, environment: str, env: str) -> dict[str, str]:
+    """What the one program ``web`` with *environment* is told, beside a ``.env`` of *env*."""
+    compose = f"services:\n  web:\n    build: web\n    environment:\n{environment}"
+    [unit] = _deployment(root, {**_WEB, "compose.yml": compose, ".env": env}).units
+    return dict(unit.workloads[0].hosts)
+
+
+def test_compose_fills_the_environment_from_the_env_file_beside_it(tmp_path: Path) -> None:
+    env = (
+        'PRICE_PORT=80\nPRICE_ADDR=prices:${PRICE_PORT}\nSTOCK="stock"\nEMPTY=\n'
+        "LATER_ADDR=${LAST}:80\nLAST=last\nNOT_ASKED_ADDR=other:80\n"
+        "LITERAL_ADDR='${STOCK}:80'\nOWN_ADDR=${NOWHERE:-own}:80\n"
+        "BROKERS=Web:9092\nEXTRA=extra\n"
+    )
+    as_list = (
+        "      - PRICE_ADDR\n"
+        "      - STOCK_URL=http://${STOCK}:9000/v1\n"
+        "      - PLAIN_URL=http://$STOCK/v1\n"
+        "      - SET_URL=${STOCK:-unused}\n"
+        "      - DEFAULT_URL=http://${EMPTY:-spare}\n"
+        "      - UNSET_URL=http://${NOWHERE}\n"
+        "      - LATER_ADDR\n"
+        "      - LITERAL_ADDR\n"
+        "      - OWN_ADDR\n"
+        "      - NESTED_URL=http://${EXTRA:-${STOCK}}\n"
+        "      - QUOTED_URL='http://${STOCK}'\n"
+        "      - CACHE=cache:${PRICE_PORT:-6379}\n"
+        "      - DOCS_URL=mongodb://${STOCK:-a}@m1:1,m2:2/docs\n"
+        "      - BROKERS\n"
+        "      - NOWHERE\n"
+    )
+    expected = {
+        "PRICE_ADDR": "prices",
+        "STOCK_URL": "stock",
+        "PLAIN_URL": "stock",
+        "SET_URL": "stock",
+        "DEFAULT_URL": "spare",
+        "OWN_ADDR": "own",
+        "NESTED_URL": "extra",
+        "QUOTED_URL": "stock",
+        "CACHE": "cache",
+        "DOCS_URL": "m1",
+        "BROKERS": "web",
+    }
+    assert _hosts(tmp_path / "list", as_list, env) == expected
+    as_map = (
+        as_list.replace("- ", "")
+        .replace("=", ": ")
+        .replace("ADDR\n", "ADDR:\n")
+        .replace("BROKERS\n", "BROKERS:\n")
+    )
+    assert _hosts(tmp_path / "map", as_map.replace("NOWHERE\n", "NOWHERE:\n"), env) == expected
+    # What the compose file sets wins over the file beside it.
+    assert _hosts(tmp_path / "own", "      PRICE_ADDR: here:80\n", env) == {"PRICE_ADDR": "here"}
+
+
+def test_compose_fills_a_value_once(tmp_path: Path) -> None:
+    # In single quotes a ``$`` is no variable, not even once the value is filled in.
+    env = "CART_HOST=cart\nADDR='http://$CART_HOST:8080'\nREST='${NOWHERE:-cart}'\nEMPTY=\n"
+    asked = (
+        "      - RAW_URL=${ADDR}\n"
+        "      - REST_URL=http://${REST}\n"
+        "      - SPARE_URL=${NOWHERE:-$ADDR}\n"
+        "      - DEEP_URL=http://${NOWHERE:-${EMPTY:-${CART_HOST}}}:80\n"
+        "      - SET_URL=http://${CART_HOST:-${EMPTY:-${NOWHERE:-other}}}:80\n"
+        "      - UNSET_URL=http://${NOWHERE:-${NOWHERE:-spare}}:80\n"
+        "      - EMPTY_URL=http://${EMPTY-other}:80\n"
+        "      - DOLLAR_URL=http://$${CART_HOST}:80\n"
+    )
+    expected = {"DEEP_URL": "cart", "SET_URL": "cart", "UNSET_URL": "spare"}
+    assert _hosts(tmp_path, asked, env) == expected
+
+
+def test_no_secret_of_an_env_file_is_kept(tmp_path: Path) -> None:
+    env = (
+        "DB_USER=robin\nDB_PASSWORD=hunter\nODD_PASSWORD=hun/ter@x\n"
+        "ADMIN_PASSWORD=hunter:2024\nAPI_KEY=hunter:7\n"
+        "HOOK_URL=https://robin:hunter@hooks.acme.io/hunter?key=hunter\n"
+        "SPLIT_URL=postgres://robin:hun/ter@db:5432/shop\n"
+        "AT_URL=postgres://robin:hun@ter@db:5432/shop\n"
+        "BASIC_AUTH=robin:12345\nAPIKEY=hunter:1\n"
+        "TOKEN_URL=https://hunter/x@db/shop\n"
+        'CUT_URL="postgres://robin:hunter #x@db/shop"\nBARE_URL=postgres://robin:hun #x@db\n'
+        "SOCKET_URL=postgresql://robin:hunter@/shop?host=/var/run\n"
+        "V6_URL=http://robin:hunter@[::1]/\nODD_HOST_URL=http://robin:hunter@_db:1/x\n"
+        "UNASKED_URL=http://hunter:80\n"
+    )
+    asked = (
+        "      - DB_PASSWORD\n      - ADMIN_PASSWORD\n      - API_KEY\n"
+        "      - HOOK_URL\n      - SPLIT_URL\n      - AT_URL\n"
+        "      - BASIC_AUTH\n      - APIKEY\n      - TOKEN_URL\n      - CUT_URL\n      - BARE_URL\n"
+        "      - SOCKET_URL\n      - V6_URL\n      - ODD_HOST_URL\n"
+        "      - DATABASE_URL=postgres://${DB_USER}:${DB_PASSWORD}@db/shop\n"
+        "      - ODD_URL=postgres://${DB_USER}:${ODD_PASSWORD}@db/shop\n"
+    )
+    assert _hosts(tmp_path, asked, env) == {
+        "HOOK_URL": "hooks.acme.io",
+        "AT_URL": "db",
+        "DATABASE_URL": "db",
+    }
+    stored = json.dumps(build_service_name_map({"shop": tmp_path / "shop"}).to_dict())
+    assert not [word for word in ("hunter", "robin", "hun", "ter@") if word in stored]
+
+
+def test_values_made_of_each_other_do_not_grow_without_end(tmp_path: Path) -> None:
+    rows = ["A0=xxxxxxxxxx", *(f"A{n}=$A{n - 1}$A{n - 1}" for n in range(1, 60))]
+    asked = "      - A_URL=http://web/$A59\n"
+    assert _hosts(tmp_path, asked, "\n".join(rows)) == {"A_URL": "web"}
+    rows = [f"A={'x' * 100_000}", f"A59={'$A' * 50_000}"]
+    tracemalloc.start()
+    assert _hosts(tmp_path, asked, "\n".join(rows)) == {"A_URL": "web"}
+    assert tracemalloc.get_traced_memory()[1] < 20_000_000
+    tracemalloc.stop()
+
+
+def test_only_a_committed_env_file_gives_hosts(tmp_path: Path, caplog: LogCaptureFixture) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path / "shop", check=True, capture_output=True)
+
+    def web(env: str) -> DeployedWorkload:
+        [unit] = _deployment(tmp_path, {**_WEB, "compose.yml": compose, ".env": env}).units
+        return unit.workloads[0]
+
+    compose = (
+        "services:\n  web:\n    build: web\n    image: 'org/web:${TAG}'\n    ports: ['${PORT}:80']\n"
+        "    environment: [PRICE_ADDR, DB_PASSWORD, 'DB_URL=postgres://robin:${DB_PASSWORD}@db/x']\n"
+    )
+    env = "TAG=7\nPORT=9000\nPRICE_ADDR=prices:80\nDB_PASSWORD=hunter\nUNUSED_ADDR=unused:1\n"
+    (tmp_path / "shop").mkdir()
+    git("init", "-q")
+    caplog.set_level("DEBUG")
+    # Not tracked: its ports and image as ever, and nothing else of it.
+    found = web(env)
+    assert (found.image, found.host_ports) == ("org/web:7", (9000,))
+    assert found.hosts == ()
+    stored = json.dumps(build_service_name_map({"shop": tmp_path / "shop"}).to_dict())
+    for word in ("hunter", "prices", "unused", "robin"):
+        assert word not in stored + caplog.text
+
+    git("add", ".env")
+    git("-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "env")
+    # An edit gives its port at once, its host when it is committed.
+    found = web(env.replace("prices", "mine").replace("9000", "9001"))
+    assert found.host_ports == (9001,)
+    assert dict(found.hosts) == {"PRICE_ADDR": "prices", "DB_URL": "db"}
+    # Missing here only, it gives its hosts as in any other checkout.
+    (tmp_path / "shop/.env").rename(tmp_path / "moved")
+    [unit] = _deployment(tmp_path, {}).units
+    assert unit.workloads[0].host_ports == ()
+    assert unit.workloads[0].hosts == found.hosts
 
 
 def test_a_folder_with_no_code_builds_the_code_above_it(tmp_path: Path) -> None:
