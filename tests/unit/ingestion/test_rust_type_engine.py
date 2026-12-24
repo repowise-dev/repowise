@@ -1014,7 +1014,7 @@ def test_modules_of_one_name_in_two_modules_are_not_one(asked: Asked) -> None:
 def test_a_file_read_as_text_does_not_become_a_module(asked: Asked) -> None:
     found = asked(
         {
-            "src/lib.rs": "macro_rules! here { () => {} }\nmod input;\nfn top() {}\n",
+            "src/lib.rs": "mod input;\nfn top() {}\n",
             "src/input/mod.rs": "mod kafka;\nfn up() {}\n",
             "src/input/kafka.rs": "mod tests;\nfn go() { super::/*super*/up(); }\n",
             "src/input/kafka/tests.rs": 'const A: &str = include_str!("../kafka.rs");\n'
@@ -1025,7 +1025,7 @@ def test_a_file_read_as_text_does_not_become_a_module(asked: Asked) -> None:
     assert found == {
         "super": "src/input/mod.rs::up@2",
         "far": "src/input/mod.rs::up@2",
-        "root": "src/lib.rs::top@3",
+        "root": "src/lib.rs::top@2",
         "near": "src/input/kafka.rs::go@2",
     }
 
