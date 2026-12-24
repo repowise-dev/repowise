@@ -130,15 +130,20 @@ with `ScanContext.note_unresolved`, summed into `topic_names_unresolved`.
 - A name in a Go route is a function of the file's package or of an imported one, or
   a method of the type its value has: a receiver's field, a parameter, a package
   variable, or a local a constructor returned.
+- A handler that is a call in a Node or Go route (`adminOnly(hasID(a.List))`) is the one
+  function or method among the names it is given, when each other name is settled as
+  something else (`auth.PermRead`). A Node call given more than one name is not
+  settled. A call given no name (`login()`) stands for the function that makes the
+  handler, and one given a model or a schema (`factory.getAll(Tour)`) for nothing.
 - Any other name must settle on one symbol of the file, then of the repo.
 
-When the source does not settle it, the route stays unbound: an inline handler, a
-call that returns one (`wrap(list)`), an interface, a Node call holding both a
-written function and a named last argument, or one function that ends the Node
-routes of five files or more (`readUsers, respond`), which only sends what the step
-before it found. `meta.registered_in` then names the symbol around the registration,
-when there is one, and `meta.handler_lines` holds the lines of a handler written
-inside a Node router call.
+When the source does not settle it, the route stays unbound: an inline handler, an
+interface, a Node call holding both a written function and a named last argument, or
+one function that ends the Node routes of five files or more (`readUsers, respond`),
+which only sends what the step before it found. `meta.handler_wraps` then keeps the
+names a wrapped handler is given, `meta.registered_in` names the symbol around the
+registration, when there is one, and `meta.handler_lines` holds the lines of a
+handler written inside a Node router call.
 
 An imported name is read in files other than the route's own, so binding runs over the
 whole repo on every read and is never part of the rows `extractors/http/file_reads.py`
