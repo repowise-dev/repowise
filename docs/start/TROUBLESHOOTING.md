@@ -153,8 +153,9 @@ mining, `repowise ask` and dashboard chat.
 `generate`, `update` and the MCP server load it. `repowise init` saves the key
 it ran with there unless you pass `--no-save-key`.
 
-**Will `--yes` spend money?** Only if a key is available and you did not pass
-`--no-prose`. `repowise init --yes --no-prose` never calls a model.
+**Will `--yes` spend money?** Only if you chose a model: `--provider`,
+`--model`, `--prose` or a configured provider. A key that is only set in the
+environment is named, not used. `repowise init --yes --no-prose` never calls a model.
 
 **The dashboard shows no repositories.** The API and the dashboard must use
 the same database. Check `REPOWISE_DB_URL` on the API and `REPOWISE_API_URL`

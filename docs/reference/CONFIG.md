@@ -1320,6 +1320,8 @@ model and base URL the same way; first match wins:
 4. `REPOWISE_PROVIDER` / `REPOWISE_MODEL` and the provider's `*_BASE_URL` variable
 5. API key env vars: `ANTHROPIC_API_KEY` → `OPENAI_API_KEY` → `OPENROUTER_API_KEY` → `OLLAMA_BASE_URL` → `GEMINI_API_KEY` → `DEEPSEEK_API_KEY` → `KIMI_API_KEY` → `EDENAI_API_KEY`
 
+- `init` uses a provider from step 5 only with `--prose`. `update --full` does
+  the same with `--yes` or no terminal, where `--provider` turns the model on.
 - A model picked in the web UI is written to the repo's `config.yaml`, so the
   CLI uses it too.
 - A first index writes `provider` and `model` to the repo's `config.yaml` only

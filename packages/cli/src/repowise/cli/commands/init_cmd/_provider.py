@@ -8,7 +8,13 @@ from typing import Any
 import click
 
 from repowise.cli.errors import reasoned_error
-from repowise.cli.helpers import console, resolve_explicit_provider_or_prompt, run_async
+from repowise.cli.helpers import (
+    console,
+    resolve_explicit_provider_or_prompt,
+    run_async,
+    unchosen_provider,
+    unused_key_note,
+)
 from repowise.cli.providers import resolve_embedder_choice, template_run_embedder
 from repowise.cli.ui import MODEL, OK, VALUE, WARN
 from repowise.cli.ui.glyphs import glyph
@@ -37,6 +43,19 @@ def announce_index_only(run: InitRun) -> None:
             console.print("Building documentation from code [dim](no model, no spend).[/dim]")
 
 
+def _leave_found_key(run: InitRun, provider: str) -> None:
+    """Go on without the model *provider*'s key could reach: nobody chose it."""
+    run.no_provider = True
+    run.unused_provider = provider
+    run.keep_written_docs = run.prior_docs_mode == "llm"
+    if run.keep_written_docs:
+        mode, command = "documentation kept as written", "repowise update"
+    else:
+        mode, command = BUILT_FROM_CODE, MODEL_COMMAND
+    console.print(f"[bold]repowise init[/bold] · {mode} · {run.repo_path}")
+    console.print(f"  {unused_key_note(provider, run.repo_path, command)}", soft_wrap=True)
+
+
 def _resolve_or_fall_back(run: InitRun) -> None:
     """Resolve the docs provider, or fall back to the template wiki when none is set.
 
@@ -44,9 +63,16 @@ def _resolve_or_fall_back(run: InitRun) -> None:
     OpenAI-compatible adapter, its endpoint) here when stdin is a real
     terminal. Auto-detection and scripted runs remain non-interactive: a --yes
     run with no key lands in the template wiki rather than in a question or a
-    crash.
+    crash. So does a run that only found a key: the plan screen is where a
+    person picks a model, and every run that reaches here without a pick, a
+    flag or a saved provider had nobody to ask.
     """
     opts = run.opts
+    if not opts.asked_for_model:
+        found = unchosen_provider(run.repo_path, opts.provider_name, opts.model)
+        if found is not None:
+            _leave_found_key(run, found)
+            return
     try:
         run.provider = resolve_explicit_provider_or_prompt(
             opts.provider_name,
@@ -101,7 +127,12 @@ def note_subscription_cli(run: InitRun) -> None:
 
 
 def _wants_subscription_note(run: InitRun) -> bool:
-    """A scripted run nobody picked a provider for, and no model writes."""
+    """A scripted run nobody picked a provider for, and no model writes.
+
+    Not when a found key was already named: one way to add a model is enough.
+    """
+    if run.unused_provider is not None:
+        return False
     chosen = run.is_interactive or run.opts.provider_name or run.config.get("provider")
     return not chosen and bool(run.opts.index_only or run.no_provider)
 

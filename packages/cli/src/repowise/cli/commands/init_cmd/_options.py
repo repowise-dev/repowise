@@ -73,6 +73,11 @@ class InitOptions:
         """Whether the caller explicitly approved paid LLM spend via ``--yes``."""
         return self.yes if self.spend_approved is None else self.spend_approved
 
+    @property
+    def asked_for_model(self) -> bool:
+        """Whether ``--prose`` (or its old spelling) asked for a model by itself."""
+        return self.prose is True or self.docs_opt == "llm"
+
 
 @dataclass
 class InitRun:
@@ -113,6 +118,10 @@ class InitRun:
     # template renderer. Treated exactly like ``--index-only`` from the
     # generation phase onward.
     no_provider: bool = False
+    # The provider whose key was found but not used, as nobody chose a model.
+    unused_provider: str | None = None
+    # That run leaves the documentation a model already wrote as it is.
+    keep_written_docs: bool = False
     total_phases: int = 4
     result: Any = None
     # Built before indexing (decision mining calls the model) and reused by

@@ -676,24 +676,30 @@ _DOCS_SCOPE_KEYS = ("content_provenance", "file_pages", "provider", "search")
 
 
 def keep_prior_documentation(
-    state: dict[str, Any], prior_state: dict[str, Any], run_mode: str
+    state: dict[str, Any], prior_state: dict[str, Any], run_mode: str, *, kept: bool = False
 ) -> None:
-    """Restore the documentation stamps a fast run would otherwise clear from *state*.
+    """Restore the documentation stamps a run that wrote no pages would clear from *state*.
 
     Fast mode writes and removes no pages, so over an index that has them the
     pages stay and so must what state says about them. The git tier stays
-    this run's: fast re-indexed git at the essential tier.
+    this run's: fast re-indexed git at the essential tier. *kept* is a standard
+    run that left model-written pages alone.
     """
     from repowise.core.docs_mode import resolve_docs_mode
 
     prior_mode = resolve_docs_mode(prior_state)
-    if run_mode != "fast" or prior_mode == "none":
+    if not (kept or run_mode == "fast") or prior_mode == "none":
         return
     state.update(docs_mode_state_fields(prior_mode))
     state["total_pages"] = prior_state.get("total_pages", 0)
     for key in ("provider", "model"):
         if prior_state.get(key):
             state[key] = prior_state[key]
+    if kept:
+        # The pages still describe the older commit, so an update starts there.
+        state["last_docs_commit"] = prior_state.get("last_docs_commit") or prior_state.get(
+            "last_sync_commit"
+        )
     _restore_docs_scope(state["index_scope"], prior_state, prior_mode)
 
 
