@@ -169,10 +169,7 @@ def _spots(root: str, line: Sequence[_Landing], rows: Sequence[Any]) -> list[int
 def _holds(root: str, commit: str, sha: str) -> bool:
     from repowise.core.analysis.git_cli import run_git
 
-    code = run_git(["-C", root, "merge-base", "--is-ancestor", sha, commit]).returncode
-    if code not in (0, 1):
-        raise ValueError("git merge-base failed")
-    return code == 0
+    return run_git(["-C", root, "merge-base", "--is-ancestor", sha, commit]).returncode == 0
 
 
 def missing_history(root: str, ends: Ends, rows: Sequence[Any]) -> str | None:
