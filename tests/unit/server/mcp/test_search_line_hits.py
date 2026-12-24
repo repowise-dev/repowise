@@ -228,16 +228,16 @@ def test_fuzzy_results_beside_literal_lines_keep_a_short_label():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("query", "kept"),
+    ("query", "symbol_kind", "kept"),
     [
-        ("connect", 3),  # used, never defined
-        (r"connect\(", 5),  # a pattern
-        ("run", 5),  # defined, and hidden here by the kind filter
-        ("nowhere", 5),  # no line to read instead
+        ("connect", None, 3),  # used, never defined
+        (r"connect\(", None, 5),  # a pattern
+        ("nowhere", None, 5),  # no line to read instead
+        ("run", "class", 5),  # defined, and hidden by the kind filter
     ],
 )
 async def test_similar_names_are_cut_only_beside_the_lines_of_an_undefined_name(
-    tree, setup_mcp, session, query, kept
+    tree, setup_mcp, session, query, symbol_kind, kept
 ):
     stem = "connect" if query.startswith("connect") else query
     symbols = [(f"lib/m{i}.py", f"{stem}_{i}", "class", 1) for i in range(5)]
@@ -258,7 +258,7 @@ async def test_similar_names_are_cut_only_beside_the_lines_of_an_undefined_name(
     )
     await session.commit()
 
-    out = await search_codebase(query, mode="symbol", symbol_kind="class")
+    out = await search_codebase(query, mode="symbol", symbol_kind=symbol_kind)
 
     assert len(out["results"]) == kept
     assert out.get("fuzzy_omitted", 0) == 5 - kept

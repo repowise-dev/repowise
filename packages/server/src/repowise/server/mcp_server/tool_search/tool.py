@@ -382,10 +382,11 @@ async def _search(
         structured = await _structured_search(
             query, limit, page_type, kind, symbol_kind, repo, resolved_mode, grep_hint, names, fed
         )
-        _pkg._lead_candidates(structured, issue, limit)
         await attach_line_hits(structured, query, resolved_mode, names, repo, fed)
-        if resolved_mode == "symbol" and query.strip().lower() not in names:
-            _cut_loose_symbols(structured, query)
+        # A kind filter can hide the symbol the query names, so it cuts nothing.
+        if resolved_mode == "symbol" and not (kind or symbol_kind):
+            _cut_loose_symbols(structured, query, names)
+        _pkg._lead_candidates(structured, issue, limit)
         attach_ignored_arguments(structured, ignored)
         if fed is None and resolved_mode == "symbol" and kind is None:
             await _pkg.attach_directory_hit(structured, query, repo, limit)
@@ -422,7 +423,7 @@ async def _search(
 _MAX_LOOSE_SYMBOLS = 3
 
 
-def _cut_loose_symbols(response: dict, query: str) -> None:
+def _cut_loose_symbols(response: dict, query: str, names: set[str]) -> None:
     """Keep the closest few similar names once ``lines`` show where a name no
     indexed symbol has (``subprocess.Popen``) is used; ``fuzzy_omitted`` counts
     the rows left out. A pattern, or a definition among the lines, keeps all.
@@ -432,6 +433,7 @@ def _cut_loose_symbols(response: dict, query: str) -> None:
         not lines
         or len(rows) <= _MAX_LOOSE_SYMBOLS
         or response.get("exact_match") is not False
+        or query.strip().lower() in names
         or query_pattern(query)
         or any(line.get("kind") == "definition" for line in lines)
     ):
