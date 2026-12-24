@@ -1,0 +1,148 @@
+"""The commands Getting Started may print are the ones the repository states."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repowise.core.generation.onboarding.docs import doc_sections, is_dev_doc, is_user_doc
+from repowise.core.generation.onboarding.stated_commands import stated_commands
+
+
+def _write(root: Path, files: dict[str, str]) -> Path:
+    for name, text in files.items():
+        file = root / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+    return root
+
+
+def _commands(root: Path, files: dict[str, str]) -> list[str]:
+    return [c.command for c in stated_commands(_write(root, files))]
+
+
+def test_a_makefile_gives_its_task_targets_with_their_lines(tmp_path: Path) -> None:
+    makefile = (
+        ".PHONY: test\n"
+        "build-arm:\n\tgo build\n"
+        "build-amd64:\n\tgo build\n"
+        "build:\n\tgo build\n"
+        "test: build\n\tgo test ./...\n"
+        "obscure:\n\ttrue\n"
+        "$(OUT)/test:\n\ttrue\n"
+    )
+    found = stated_commands(_write(tmp_path, {"Makefile": makefile}))
+    # The plainest two of a family, and nothing a contributor would not run.
+    assert [c.command for c in found] == ["make build", "make build-arm", "make test"]
+    assert found[-1].cite == "Makefile:8"
+
+
+def test_a_just_recipe_that_needs_an_argument_is_not_a_command(tmp_path: Path) -> None:
+    justfile = "test *options:\n  pytest\nlint path:\n  ruff\nserve port='8000':\n  run\nx := 'test'\n"
+    assert _commands(tmp_path, {"justfile": justfile}) == ["just serve", "just test"]
+
+
+def test_tox_and_pyproject_give_their_named_tasks(tmp_path: Path) -> None:
+    files = {
+        "tox.ini": "[tox]\nenvlist = py\n[testenv]\ncommands = pytest\n[testenv:lint]\n"
+        "commands = ruff\n[testenv:py311]\ndeps = x\n",
+        "pyproject.toml": '[tool.poe.tasks]\ntest = "pytest"\n_test_hidden = "x"\n'
+        '[tool.hatch.envs.default.scripts]\nlint = "ruff"\n',
+    }
+    assert _commands(tmp_path, files) == ["tox", "tox -e lint", "poe test", "hatch run lint"]
+
+
+def _workflow(steps: str, *, on: str = "[pull_request]", job: str = "") -> str:
+    return f"on: {on}\njobs:\n  a:\n    runs-on: x\n{job}    steps:\n{steps}"
+
+
+def test_ci_gives_the_lines_a_contributor_can_type(tmp_path: Path) -> None:
+    steps = (
+        "      - run: |\n"
+        "          pip install -r requirements.txt\n"
+        "          pip install coveralls\n"
+        "          # cargo test\n"
+        "          echo go test\n"
+        "          for d in a b; do\n"
+        "            go test ./$d\n"
+        "            go build ./...\n"
+        "          done\n"
+        "          pytest --junit=$OUT\n"
+        "          cargo test --all \\\n"
+        "            --locked\n"
+        "          go test ./...\n"
+        "      - run: npm test\n"
+        "        working-directory: web\n"
+        "      - run: |\n"
+        "          cd web\n"
+        "          npm run build\n"
+        "      - run: ./gradlew build ${{ matrix.args }}\n"
+        "      - run: ./gradlew check\n"
+    )
+    found = stated_commands(_write(tmp_path, {".github/workflows/ci.yml": _workflow(steps)}))
+    assert [c.command for c in found] == [
+        "pip install -r requirements.txt",
+        "go test ./...",
+        "./gradlew check",
+    ]
+    lines = (tmp_path / ".github/workflows/ci.yml").read_text(encoding="utf-8").splitlines()
+    assert all(c.command in lines[c.line - 1] for c in found)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _workflow("      - run: npm test\n", on="[release]"),
+        _workflow("      - run: npm test\n", job="    defaults:\n      run:\n        working-directory: w\n"),
+        "on: [pull_request\n  nope",
+        "- just\n- a list\n",
+        "on: pull_request\njobs:\n  a: none\n  b:\n    steps: none\n",
+    ],
+)
+def test_ci_that_does_not_check_a_change_from_the_root_gives_nothing(
+    tmp_path: Path, text: str
+) -> None:
+    assert _commands(tmp_path, {".github/workflows/a.yml": text}) == []
+
+
+def test_gitlab_ci_scripts_are_read(tmp_path: Path) -> None:
+    text = "stages: [test]\ntest:\n  script:\n    - bundle install\n    - bundle exec rake test\n"
+    assert _commands(tmp_path, {".gitlab-ci.yml": text}) == [
+        "bundle install",
+        "bundle exec rake test",
+    ]
+
+
+def test_no_files_and_no_checkout_state_nothing(tmp_path: Path) -> None:
+    assert stated_commands(tmp_path) == []
+    assert stated_commands(None) == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["docs/users-guide/intro.rst", "docs/user_guide/a.md", "docs/setup.md", "docs/tutorials/a.md"],
+)
+def test_user_documentation_goes_by_many_names(path: str) -> None:
+    assert is_user_doc(path)
+    assert not is_dev_doc(path)
+
+
+def test_documentation_about_the_repository_itself_is_not_for_its_users() -> None:
+    assert is_dev_doc("docs/dev/setup.md")
+    assert not is_user_doc("docs/reference/api.md")
+
+
+def test_a_translation_beside_its_english_page_is_not_read_twice() -> None:
+    body = b"# Install\n\nRun it.\n"
+    paths = [
+        "docs/guide/install.md",
+        "docs/guide/install.de.md",
+        "docs/en/start.md",
+        "docs/zh/start.md",
+        # A two-letter folder is a language only beside an English one.
+        "docs/guide/go/install.md",
+        "docs/guide/notes.fr.md",
+    ]
+    read = {s.path for s in doc_sections(dict.fromkeys(paths, body))}
+    assert read == {p for p in paths if p not in ("docs/guide/install.de.md", "docs/zh/start.md")}

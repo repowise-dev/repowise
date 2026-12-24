@@ -27,10 +27,22 @@ from ..flow_entries import DocSection, doc_files, split_sections
 #: A file larger than this is not a page of prose (a generated reference dump).
 _MAX_DOC_BYTES = 200_000
 
-#: Directories whose documents are written for people using the project.
+#: Directories whose documents are written for people using the project, with
+#: ``_`` read as ``-``.
 USER_DOC_DIRS = frozenset(
-    {"start", "getting-started", "getting_started", "guide", "guides", "reference", "usage"}
+    {"start", "getting-started", "get-started", "quickstart", "quick-start", "intro",
+     "introduction", "install", "installation", "guide", "guides", "user-guide", "user-guides",
+     "users-guide", "userguide", "user", "users", "user-docs", "manual", "usage", "using",
+     "tutorial", "tutorials", "how-to", "how-tos", "howto"}
 )
+#: What the name of such a document starts with.
+_USER_DOC_NAMES = (
+    "quickstart", "quick-start", "getting", "get-started", "install", "setup", "tutorial",
+    "usage", "using", "user-guide", "users-guide", "userguide", "manual", "first-steps", "intro",
+)
+_DEV_DOC_DIRS = frozenset({"dev", "contributor", "contributors", "internals"})
+#: A language tag: ``de``, ``zh-CN``, ``pt_BR``.
+_LOCALE = re.compile(r"[a-z]{2}(?:[-_][a-z]{2,4})?", re.IGNORECASE)
 _DOC_ROOTS = frozenset({"docs", "doc", "documentation"})
 _SKIP_SEGMENTS = frozenset({"node_modules", "tests", "test", "fixtures", "vendor"})
 _README_NAMES = frozenset({"readme.md", "readme.rst"})
@@ -63,19 +75,52 @@ def is_doc_path(path: str) -> bool:
 
 def is_user_doc(path: str) -> bool:
     """A document written for someone using the project, not developing it."""
-    parts = path.lower().split("/")
-    name = parts[-1]
+    *folders, name = path.lower().replace("_", "-").split("/")
     return (
         is_readme(path)
-        or bool(set(parts[:-1]) & (USER_DOC_DIRS - {"reference"}))
-        or name.startswith(("quickstart", "quick-start", "quick_start", "getting", "install", "tutorial"))
+        or not USER_DOC_DIRS.isdisjoint(folders)
+        or name.startswith(_USER_DOC_NAMES)
     )
 
 
 def is_dev_doc(path: str) -> bool:
     """A document about working on the repository itself."""
     low = path.lower()
-    return any(k in low for k in ("contributing", "develop", "hacking", "local_dev"))
+    return any(k in low for k in ("contributing", "develop", "hacking", "local_dev")) or (
+        not _DEV_DOC_DIRS.isdisjoint(low.split("/")[:-1])
+    )
+
+
+def _translations(paths: Iterable[str]) -> set[str]:
+    """The *paths* that repeat an English document in another language.
+
+    ``guide.de.md`` beside ``guide.md``, and ``docs/zh/guide.md`` where ``docs/en``
+    exists. Repeating one install section in four languages would fill a page's
+    material with one section's worth of facts.
+    """
+    every = set(paths)
+    folders = {"/".join(p.split("/")[:i]) for p in every for i in range(1, p.count("/") + 1)}
+    out = set()
+    for path in every:
+        folder, _, name = path.rpartition("/")
+        at = f"{folder}/" if folder else ""
+        stem, _, ext = name.rpartition(".")
+        base, _, tag = stem.rpartition(".")
+        if base and not tag.lower().startswith("en") and _LOCALE.fullmatch(tag) and (
+            f"{at}{base}.{ext}" in every or f"{at}{base}.en.{ext}" in every
+        ):
+            out.add(path)
+            continue
+        parts = folder.split("/")
+        for i, part in enumerate(parts):
+            above = "/".join(parts[:i]) + "/" if i else ""
+            if (
+                _LOCALE.fullmatch(part)
+                and not part.lower().startswith("en")
+                and any(f"{above}{en}" in folders for en in ("en", "en-US", "en_US"))
+            ):
+                out.add(path)
+    return out
 
 
 def _wanted(path: str) -> bool:
@@ -117,8 +162,9 @@ def _read_small(file: Path) -> bytes | None:
 def doc_sections(source_map: Mapping[str, bytes]) -> list[DocSection]:
     """Every documentation section in *source_map*, in path order."""
     out: list[DocSection] = []
-    for path in sorted(source_map):
-        if _wanted(path):
+    wanted = {path for path in source_map if _wanted(path)}
+    for path in sorted(wanted - _translations(wanted)):
+        if source_map[path]:
             text = source_map[path].decode("utf-8", errors="replace")
             out.extend(split_sections(path, text.splitlines()))
     return out
