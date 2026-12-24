@@ -558,3 +558,81 @@ async def test_opening_another_window_leaves_a_windows_ranking_as_it_was(store, 
     assert again["coverage"] == first["coverage"]
     assert again["ranked"] == first["ranked"]
     assert again["shape"] == first["shape"]
+
+
+# -- what the window did to the public interface ----------------------------------------
+
+
+def _write(r: _Repo, files: dict[str, str], message: str, *, at: int) -> str:
+    for path, text in files.items():
+        file = r.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, "utf-8")
+    r.git("add", "-A", at=at)
+    r.git("commit", "-q", "-m", message, at=at)
+    return r.git("rev-parse", "HEAD")
+
+
+@pytest.mark.asyncio
+async def test_what_might_break_is_the_difference_between_the_windows_two_ends(store):
+    r, factory, repo_id = store
+    day = 86_400
+    base = "def keep():\n    pass\n\n\ndef old():\n    pass\n\n\ndef back():\n    pass\n"
+    _write(r, {"src/api.py": base, "src/other.py": "x = 1\n"}, "feat: api (#1)", at=T0 - 20 * day)
+    born = base + "\n\ndef brief():\n    pass\n"
+    _write(r, {"src/api.py": born.replace("def back", "def gone")}, "feat: brief (#2)", at=T0 - 3 * day)
+    gone = base.replace("def old():\n    pass\n\n\n", "")
+    _write(r, {"src/api.py": gone}, "refactor: drop (#3)", at=T0 - 2 * day)
+    # Newer changes to the file, and elsewhere, that broke nothing.
+    _write(r, {"src/api.py": gone + "\n\nLATER = 1\n"}, "feat: later (#4)", at=T0 - day)
+    _write(r, {"src/other.py": "x = 2\n"}, "fix: other (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+
+    out = await _brief(factory, repo_id, r)
+    # ``brief`` was born and removed inside the window, ``back`` was removed
+    # and restored: neither breaks a reader who was on its first commit.
+    assert [(b["symbol"], b["change_id"], b["certainty"]) for b in out["might_break"]] == [
+        ("old", "pr-3", "measured")
+    ]
+    assert out["coverage"]["complete"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_break_inside_a_merged_branch_is_named_by_the_change_that_carried_it(store):
+    r, factory, repo_id = store
+    two = "def one():\n    pass\n\n\ndef two():\n    pass\n"
+    _write(r, {"src/api.py": two}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    r.git("checkout", "-q", "-b", "release", at=T0)
+    _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    r.git("checkout", "-q", "main", at=T0)
+    r.commit("src/main.py", "feat: main (#7)", at=T0 + 60)
+    r.merge("release", "Merge branch 'release'", at=T0 + 7_200)
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(factory, repo_id, r)
+    assert [(b["symbol"], b["change_id"]) for b in out["might_break"]] == [("two", "pr-5")]
+
+
+@pytest.mark.asyncio
+async def test_a_window_from_the_first_commit_breaks_nobody(store, tmp_path):
+    from types import SimpleNamespace
+
+    from repowise.core.changes import interface
+
+    r, _factory, _repo_id = store
+    head = r.commit("src/a.py", "feat: a (#1)", at=T0)
+    first = r.git("rev-parse", "HEAD^")
+
+    def rows(root: Path) -> list:
+        shas = r.git("rev-list", "HEAD").split() if root == r.root else [head]
+        return [SimpleNamespace(head_sha=s, merged_at=None) for s in shas]
+
+    ends = interface.window_ends(str(r.root), rows(r.root))
+    assert ends == interface.Ends("", head)
+    assert (await interface.compare_window(None, "r", r.root, ends, [])).rows == []
+    assert interface.window_ends(str(r.root), rows(r.root)[:1]) == interface.Ends(first, head)
+    # A shallow clone's first commit is only where its history was cut.
+    cut = tmp_path / "cut"
+    r.git("clone", "-q", "--depth", "1", r.root.as_uri(), str(cut))
+    ends = interface.window_ends(str(cut), rows(cut))
+    found = await interface.compare_window(None, "r", cut, ends, [])
+    assert found.rows is None and "history starts inside" in found.reason

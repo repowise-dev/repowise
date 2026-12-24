@@ -40,8 +40,9 @@ from repowise.core.changes.ranking import (
     OUTSIDE,
     RankedComponent,
     WindowFacts,
-    fill_shapes,
+    fill_facts,
     rank_components,
+    stored_files,
     window_facts,
 )
 from repowise.core.changes.structure import MEASURED
@@ -59,7 +60,7 @@ SINCE = "since"
 DEPTHS = ("plain", "technical")
 
 #: Bumped when the prompt or the material changes; older briefings are written again.
-PROMPT_VERSION = 3
+PROMPT_VERSION = 4
 OPERATION = "change_briefing"
 MAX_TOKENS = 3_000
 
@@ -351,10 +352,13 @@ def _fact_rows(facts: WindowFacts, fact: str) -> list[dict[str, Any]]:
     out = []
     for ch in facts.changes:
         for row in getattr(ch.shape, fact, None) or []:
-            where = row.get("path") or row.get("manifest") or row.get("from") or ""
-            component = facts.component_of.get(where) or row.get("from_component") or OUTSIDE
-            out.append({"change_id": ch.change_id, "component": component, **row})
+            out.append({"change_id": ch.change_id, "component": _component(facts, row), **row})
     return out
+
+
+def _component(facts: WindowFacts, row: Mapping[str, Any]) -> str:
+    where = row.get("path") or row.get("manifest") or row.get("from") or ""
+    return facts.component_of.get(where) or row.get("from_component") or OUTSIDE
 
 
 def qualified(symbol_id: str | None) -> str | None:
@@ -365,50 +369,46 @@ def qualified(symbol_id: str | None) -> str | None:
 
 
 def break_rows(facts: WindowFacts, refs: Mapping[str, Any] = {}) -> list[dict[str, Any]]:
-    """Every might-break row of the window, measured ones first, each with its
-    certainty, its qualified name and its change's forge ref."""
+    """Every row of the window's interface compare, measured ones first, each
+    with its component, its certainty, its qualified name and the forge ref of
+    the change behind it."""
     rows = [
         {
             **r,
+            "component": _component(facts, r),
             "qualified": r.get("qualified") or qualified(r.get("symbol_id")),
             "certainty": certainty(r),
             "ref": refs.get(r["change_id"]),
         }
-        for r in _fact_rows(facts, "api")
+        for r in (facts.interface.rows if facts.interface else None) or ()
     ]
     return sorted(rows, key=lambda r: r["certainty"] != MEASURED)
 
 
 def coverage(facts: WindowFacts) -> dict[str, Any]:
-    """How much of the window was measured. ``api_checked`` counts production
-    changes whose interface comparison ran: a change read but skipped (over the
-    parse ceiling) or whose read failed was not checked. ``api_partial`` counts
-    checked changes with a file parsed on one side only, so not compared.
-    ``complete`` only when every production change was checked in full."""
+    """How much of the window was measured. The interface is compared once for
+    the whole window, so ``api_checked`` is every production change or none.
+    ``api_partial`` counts those with a file that parsed at one end only, so
+    was not compared. ``structure_pending`` counts what a later read adds, the
+    compare included. ``complete`` only when every production file was compared."""
     cov = facts.coverage
     eligible = [c for c in facts.changes if any(v > 0 for v in c.lines.values())]
-    ran = [
-        c.shape
-        for c in eligible
-        if c.shape is not None and not c.shape.failed and c.shape.api is not None
-    ]
-    checked = len(ran)
-    # ``api_partial`` is set by the structure read once it keeps why a file was
-    # not compared; a shape kept before that reads as compared in full.
-    partial = sum(bool(getattr(s, "api_partial", False)) for s in ran)
+    found = facts.interface
+    compared = found is not None and found.rows is not None
+    checked = len(eligible) if compared else 0
+    unparsed = set(found.unparsed) if found else set()
+    files = {r.change_id: stored_files(r) for r in facts.rows} if unparsed else {}
+    partial = sum(any(f["path"] in unparsed for f in files[c.change_id]) for c in eligible if files)
     return {
         "changes": cov.changes,
         "structure_read": cov.structure_read,
-        "structure_pending": cov.structure_pending,
+        "structure_pending": max(cov.structure_pending, int(facts.unread)),
         "structure_failed": cov.structure_failed,
         "summaries": cov.summaries,
         "api_eligible": len(eligible),
         "api_checked": checked,
         "api_partial": partial,
-        "complete": checked == len(eligible)
-        and not partial
-        and not cov.structure_pending
-        and not cov.structure_failed,
+        "complete": compared and not unparsed,
     }
 
 
@@ -1134,7 +1134,7 @@ async def window_briefing(
     For a caller that writes the prose elsewhere: an indexer building this
     right after an update (it has the checkout the structure reads need),
     then :func:`prose_from` at send time. Structure read here is kept, as a
-    request would keep it, unless an index is running (:func:`fill_shapes`):
+    request would keep it, unless an index is running (:func:`fill_facts`):
     then ``coverage.structure_pending`` stays above 0, :func:`prose_from`
     writes nothing for it, and ``window.cursor`` is ``None`` (the store is
     mid-rewrite, so no reader's place may move to it).
@@ -1143,9 +1143,9 @@ async def window_briefing(
 
     root = Path(repo_root)
     window, facts, _, _ = await _read(factory, repo_id, root, req, prose=False)
-    if facts is not None and facts.pending:
+    if facts is not None and facts.unread:
         async with get_session(factory) as session:
-            await fill_shapes(session, repo_id, root, facts.pending)
+            await fill_facts(session, repo_id, root, facts)
         window, facts, _, _ = await _read(factory, repo_id, root, req, prose=False)
     if window is None or facts is None or not facts.rows:
         return None
@@ -1201,9 +1201,9 @@ async def _complete(
     from repowise.core.persistence.database import get_session
 
     window, facts, key, kept = await _read(factory, repo_id, root, req, prose)
-    if facts is not None and facts.pending:
+    if facts is not None and facts.unread:
         async with get_session(factory) as session:
-            await fill_shapes(session, repo_id, root, facts.pending)
+            await fill_facts(session, repo_id, root, facts)
         window, facts, key, kept = await _read(factory, repo_id, root, req, prose)
     if key is None or facts is None or window is None:
         return None
@@ -1229,7 +1229,7 @@ def _may_write(repo_id: str, facts: WindowFacts, root: Path, key: str) -> bool:
     beside a running index; prose written while change summaries are still
     being written would be over titles, and written again once they land; a
     failed call waits out :data:`~repowise.core.single_flight.RETRY_SECONDS`."""
-    if facts.pending or not prose_wanted(root) or prose_held(root):
+    if facts.unread or not prose_wanted(root) or prose_held(root):
         return False
     return not _RUNS.cooling((repo_id, key))
 
@@ -1323,7 +1323,7 @@ def _status(
     if not wanted:
         return "off"
     # Still running, or waiting out a running index or summary run (and the structure it kept from being kept).
-    if (task is not None and not task.done()) or facts.pending or prose_held(root):
+    if (task is not None and not task.done()) or facts.unread or prose_held(root):
         return "writing"
     return "failed"
 
@@ -1395,7 +1395,7 @@ def _start(
 ) -> asyncio.Task[_Done] | None:
     """The task reading what is still to read and writing the prose; ``None``
     when nothing is left to do."""
-    if not facts.rows or not (facts.pending or prose):
+    if not facts.rows or not (facts.unread or prose):
         return None
     # Structure-only work (an agent's view) is its own task, shared by agents:
     # it must never wait on a reader's model call whose prose it throws away.

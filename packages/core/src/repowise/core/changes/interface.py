@@ -186,14 +186,12 @@ def _touched_lines(root: str, ends: Ends, paths: Sequence[str]) -> list[tuple[st
     line added or removed between *ends*, newest commit first."""
     from repowise.core.analysis.git_cli import run_git
 
-    args = ["log", "--first-parent", "--diff-merges=first-parent", "--no-renames", "-p", "-U0"]
-    spec = f"{ends.base}..{ends.head}"
+    git = ["-C", root, "--literal-pathspecs", "-c", "core.quotePath=false", "log"]
+    walk = ["--first-parent", "--diff-merges=first-parent", "--no-renames", f"--format={_COMMIT}%H"]
+    patch = ["-p", "-U0", "--no-ext-diff", "--no-color"]
     # Paths on stdin: a wide window names more than a Windows command line holds.
-    proc = run_git(
-        ["-C", root, "--literal-pathspecs", "-c", "core.quotePath=false", *args]
-        + ["--no-ext-diff", "--no-color", f"--format={_COMMIT}%H", "--stdin"],
-        input="\n".join([spec, "--", *paths]) + "\n",
-    )
+    wanted = "\n".join([f"{ends.base}..{ends.head}", "--", *paths]) + "\n"
+    proc = run_git([*git, *walk, *patch, "--stdin"], input=wanted)
     if proc.returncode != 0:
         logger.debug("window_blame_failed", error=(proc.stderr or "").strip()[:200])
         return []
