@@ -15,7 +15,9 @@ TEST_ITEM_KINDS = frozenset({"function_item", "mod_item", "impl_item"})
 # A cfg predicate that combines others: ``all(test, unix)``.
 _CFG_GROUP_RE = re.compile(r"(all|any)\((.*)\)$")
 #: A feature that turns test support on: ``any(test, feature = "test-util")``.
-_TEST_FEATURE_RE = re.compile(r'feature="[^"]*test[^"]*"$')
+_TEST_FEATURE_RE = re.compile(
+    r'feature="(?:[^"]*[-_])?test(?:s|ing|utils?)?(?:[-_][^"]*)?"$'  # not "testnet"
+)
 
 _ATTR_RE = re.compile(r"#(?=\[)")
 _NEXT_ATTR_RE = re.compile(r"\s*#(?=\[)")
@@ -31,7 +33,7 @@ _NOT_CODE_RE = re.compile(
     r"""//[^\n]*"""
     r"""|/\*(?:[^*/]|\*(?!/)|/(?!\*)|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))*(?:\*/|\Z)"""
     r"""|\b[bc]?r(#*)".*?(?:"\1|\Z)"""
-    r"""|"(?:\\.|[^"\\])*(?:"|\Z)"""
+    r"""|"(?:\\.|[^"\\])*(?:"|\\?\Z)"""
     r"""|'(?:\\.[^'\n]*|[^\\'])'""",
     re.DOTALL,
 )

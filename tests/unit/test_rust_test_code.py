@@ -28,6 +28,7 @@ from repowise.core.rust_test_code import rust_test_line_ranges
         ("#[cfg(not(any(test, unix)))]\nmod live {}\n", []),
         ('#[cfg(any(test, feature = "mock"))]\nmod live {}\n', []),
         ('#[cfg(any(test, feature = "test-util"))]\nmod support {}\n', [(1, 2)]),
+        ('#[cfg(any(test, feature = "testnet"))]\nmod live {}\n', []),
         ("#[cfg(any(all(test, unix), test))]\nmod t {}\n", [(1, 2)]),
         ("/* /* */ #[cfg(test)] mod a { */\nfn live() {}\n", []),
         ("m! { #[test] fn a(1) -> 2 }\nfn live() {}\n", [(1, 1)]),
