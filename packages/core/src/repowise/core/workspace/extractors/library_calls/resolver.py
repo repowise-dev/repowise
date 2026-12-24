@@ -332,12 +332,14 @@ class _Resolver:
     def _takers(self, fn: Function, call: Call) -> Iterator[tuple[str, Function]]:
         """The parameters *call* gives a library function, with whose they are."""
         given = [*call.args, *call.keywords.values()]
-        if not any(isinstance(x, (Member, Call)) for x in given):
+        if not any(isinstance(x, (Member, Call, Name)) for x in given):
             return
         frame = Frame(fn, call.lines[0])
         for taker in self._project.callees(fn, call):
             for name, value in taker.bind(call).items():
-                if isinstance(value, (Member, Call)) and self._values.senders(value, frame):
+                if isinstance(value, (Member, Call, Name)) and any(
+                    starts_with(sender) for sender in self._values.senders(value, frame)
+                ):
                     yield name, taker
 
     # -- Which calls -------------------------------------------------------

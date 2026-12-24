@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
 
-from .expressions import Call, Expr, Function, Member, Module, Name
+from .expressions import Call, Expr, Function, Member, Module, Name, Unread
 from .python_reader import read_python
 
 if TYPE_CHECKING:
@@ -129,6 +129,7 @@ class Project:
         self._functions: dict[str, Function] = {}
         self._callees: dict[Call, list[Function]] = {}
         self._config: dict[str, list[tuple[Function, Expr]]] = {}
+        self._named_on: dict[tuple[Function, str], set[str]] = {}
 
     # -- Files and functions -----------------------------------------------
 
@@ -171,17 +172,29 @@ class Project:
         The index has no line for such a name: another ``x.load`` anywhere in *fn* may be the
         one it stands for.
         """
-        lines = self.sources[fn.path].split("\n")[max(fn.start - 1, 0) : fn.end or None]
-        name = re.escape(call.name)
-        owners = set(re.findall(rf"([\w.]*)\s*\.\s*{name}\b", "\n".join(lines)))
-        if len(reached) != 1 or len(owners) != isinstance(call.callee, Member):
+        if len(reached) != 1:
             return False
         of = call.callee.of if isinstance(call.callee, Member) else None
-        if not isinstance(of, Name):
-            return of is None or reached[0].owner is not None
+        if of is None:
+            return call.name not in fn.params and call.name not in fn.assigned
+        if isinstance(of, Unread) or len(self._receivers(fn, call.name)) != 1:
+            return False
         if reached[0].owner is None:  # `module.load`
-            return self.taken(fn, of.name) is not None
+            return isinstance(of, Name) and self.taken(fn, of.name) is not None
+        if not isinstance(of, Name):
+            return True
         return len(fn.assigned.get(of.name, ())) + (of.name in fn.params) < 2
+
+    def _receivers(self, fn: Function, name: str) -> set[str]:
+        """What stands in front of ``.name`` in the text of *fn*."""
+        if (fn, name) not in self._named_on:
+            lines = self.sources[fn.path].split("\n")[max(fn.start - 1, 0) : fn.end or None]
+            text = "\n".join(lines)
+            self._named_on[fn, name] = {
+                re.split(r"[^\w.]", text[max(m.start() - 100, 0) : m.start()].rstrip())[-1]
+                for m in re.finditer(rf"\.\s*{re.escape(name)}\b", text)
+            }
+        return self._named_on[fn, name]
 
     def callers(self, fn: Function) -> Iterator[tuple[Function, Call]]:
         """Each call that reaches *fn*, with the function it is written in."""

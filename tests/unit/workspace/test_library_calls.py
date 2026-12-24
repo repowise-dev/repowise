@@ -939,6 +939,8 @@ async def elsewhere(pool):
     pool.submit(_load, "post", url=API + "/pool")  # -> POST /v2/pool
 """,
     "app/held_twice.py": """
+import json
+
 import httpx
 import requests
 
@@ -957,7 +959,7 @@ def called_and_handed(pool):
 
 def of_another_object(pool, cache):
     # `cache` has a `load` of its own.
-    pool.submit(load, "/in-order")
+    pool.submit(load, "/in-order")  # -> GET /v2/in-order
     pool.submit(cache.load, "/unknown")
 
 
@@ -981,6 +983,17 @@ def of_a_name_used_twice(pool, jobs):
     first.fetch("/again")  # -> GET /v2/again
     for first in jobs:
         pool.submit(first.fetch, "/looped")
+
+
+def of_a_name_used_again_inside(pool, jobs):
+    first = First()
+    first.fetch("/outside")  # -> GET /v2/outside
+    return [pool.submit(first.fetch, "/inside") for first in jobs]
+
+
+def beside_another_load(pool, text):
+    json.loads(text), json.load(text)
+    pool.submit(load, "/beside")  # -> GET /v2/beside
 
 
 class First:
@@ -1011,6 +1024,15 @@ def with_either_library():
     _send(httpx.post, API + "/either")  # -> POST /v2/either
     _send(requests.get, API + "/r")  # -> GET /v2/r
     _pass_on(httpx.put, API + "/deep")  # -> PUT /v2/deep
+
+
+def with_a_variable():
+    send = requests.patch
+    _in_turn(send, API + "/in-turn")  # -> PATCH /v2/in-turn
+
+
+def _in_turn(send, url):
+    return send(url)
 
 
 def _by_name(name, url):
