@@ -294,9 +294,12 @@ class SystemGraph:
     groups: list[ServiceGroup] = field(default_factory=list)
     #: Services no link reaches now that an earlier graph had, for their earlier names.
     unlinked: list[SystemNode] = field(default_factory=list)
+    #: Services that are not there now, kept for the day they are again.
+    gone: list[SystemNode] = field(default_factory=list)
     #: The services of each repo that may be older than the first graph with package
     #: names, so what they were called before is not known. Any other service is newer.
-    undated: dict[str, list[str]] = field(default_factory=dict)
+    #: None for a repo that could not be read yet.
+    undated: dict[str, list[str] | None] = field(default_factory=dict)
 
     @property
     def known_nodes(self) -> list[SystemNode]:
@@ -316,6 +319,8 @@ class SystemGraph:
             data["groups"] = [g.to_dict() for g in self.groups]
         if self.unlinked:
             data["unlinked"] = [n.to_dict() for n in self.unlinked]
+        if self.gone:
+            data["gone"] = [n.to_dict() for n in self.gone]
         if self.undated:
             data["undated"] = self.undated
         return data
@@ -331,6 +336,7 @@ class SystemGraph:
             diagnostics=ExtractionDiagnostics.from_dict(data.get("diagnostics", {})),
             groups=[ServiceGroup.from_dict(g) for g in data.get("groups", [])],
             unlinked=[SystemNode.from_dict(n) for n in data.get("unlinked", [])],
+            gone=[SystemNode.from_dict(n) for n in data.get("gone", [])],
             undated=data.get("undated", {}),
         )
 
@@ -695,20 +701,40 @@ def _keep_former_names(
 
     One of *repos* that is not in *loaded* could not be read, and keeps its services.
     """
-    dated = last.undated if last and last.version >= _PACKAGE_NAMES else {}
-    graph.undated = _undated(dated, repos, loaded)
+    graph.undated = _undated(last.undated if last else {}, repos, loaded)
     if last is None:
         return
-    before = {n.id: n for n in last.known_nodes}
+    before = {n.id: n for n in [*last.known_nodes, *last.gone]}
     linked = {n.id for n in graph.nodes}
-    away = [n for n in before.values() if n.id not in linked and n.service_path and n.repo in repos]
-    graph.unlinked = [now for was in away if (now := _unlinked(was, loaded.get(was.repo)))]
+    for was in before.values():
+        if was.id not in linked and was.service_path:
+            now = _unlinked(was, loaded.get(was.repo)) if was.repo in repos else None
+            (graph.unlinked if now else graph.gone).append(now or was)
     for node in graph.known_nodes:
         if was := before.get(node.id):
             node.former = _former(node, was, last.version)
-        elif node.service_path and node.repo in dated:
-            # One added since then never had another name.
-            node.former = None if node.service_path in dated[node.repo] else []
+        elif node.service_path and node.service_path not in _older(graph, node):
+            node.former = []  # it never had another name
+
+
+def _undated(
+    dated: Mapping[str, list[str] | None],
+    repos: Collection[str],
+    loaded: Mapping[str, RepoServices],
+) -> dict[str, list[str] | None]:
+    """:attr:`SystemGraph.undated` after a build: set when a repo is first read, then kept."""
+    out = dict(dated)
+    for repo in repos:
+        if dated and repo not in dated:
+            out[repo] = []  # it joined the workspace later, so all of it is new
+        elif out.get(repo) is None:
+            out[repo] = [*loaded[repo].paths] if repo in loaded else None
+    return out
+
+
+def _older(graph: SystemGraph, node: SystemNode) -> Collection[str | None]:
+    paths = graph.undated.get(node.repo)
+    return (node.service_path,) if paths is None else paths
 
 
 def _former(node: SystemNode, was: SystemNode, version: int) -> list[str] | None:
@@ -717,20 +743,6 @@ def _former(node: SystemNode, was: SystemNode, version: int) -> list[str] | None
     if was.former is None and was.name == node.name and version >= _PACKAGE_NAMES:
         return None
     return [n for n in dict.fromkeys([*(was.former or ()), was.name]) if n != node.name]
-
-
-def _undated(
-    dated: Mapping[str, list[str]], repos: Collection[str], loaded: Mapping[str, RepoServices]
-) -> dict[str, list[str]]:
-    """:attr:`SystemGraph.undated` after a build. A repo starts with all its services and only
-    loses some, so a later one is known to be new."""
-    out: dict[str, list[str]] = {}
-    for repo in repos:
-        paths = loaded[repo].paths if repo in loaded else dated.get(repo)
-        if paths is not None:
-            older = set(dated.get(repo, paths))
-            out[repo] = [p for p in paths if p in older]
-    return out
 
 
 def _unlinked(was: SystemNode, services: RepoServices | None) -> SystemNode | None:

@@ -216,7 +216,7 @@ def _unit_names(
     out = {root: services[root] for root in named if root in services}
     if "" in named:
         whole = package_slug(repo_name) or "repo"
-        out[""] = root_name(whole, out.values())
+        out[""] = root_name(whole, services.values())
     rest = {root: name for root, name in named.items() if root not in out}
     return out | assign_names(rest, taken=[OUTSIDE_UNITS, *out.values()])
 

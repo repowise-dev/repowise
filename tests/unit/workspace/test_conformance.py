@@ -7,6 +7,7 @@ exception must suppress an otherwise-denied edge.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -635,10 +636,18 @@ def test_a_service_that_loses_its_links_keeps_its_earlier_name() -> None:
     back = _moved_api(None, None)
     _keep_former_names(back, SystemGraph.from_dict(unread.to_dict()), here, here)
     assert "api" in next(n for n in back.nodes if n.service_path == "apps/api").former
-    # A folder that is no service any more is forgotten.
+    # A folder that is no service any more has no node, and its name back when it returns.
     gone = _graph([], [])
     _keep_former_names(gone, first, here, {"novu": RepoServices(("libs/internal-sdk",))})
     assert [n.id for n in gone.unlinked] == ["novu::libs/internal-sdk"]
+    for update in range(2):
+        again = _moved_api(None, None) if update else _graph([], [])
+        paths = here if update else {"novu": RepoServices(("libs/internal-sdk",))}
+        _keep_former_names(again, SystemGraph.from_dict(gone.to_dict()), here, paths)
+        gone = again
+    (said,) = rule_matchers(again, rules).renamed
+    assert "'api' meant 'api-service' (apps/api)" in said.sentence()
+    assert again.gone == []
 
 
 def test_a_service_added_after_the_names_changed_has_no_earlier_name():
@@ -665,6 +674,18 @@ def test_a_service_added_after_the_names_changed_has_no_earlier_name():
     (said,) = rule_matchers(third, [rule]).renamed
     assert "'api*' is now called 'legacy' (api-old)" in said.sentence()
     assert third.undated == {"shop": ["api-old", "cache", "db"]}
+
+    # A repo that joins later is new as a whole. One no update could read yet may not be.
+    tools = SystemNode("tools::api-old", "tools", "api-old", "mock")
+    later = {**added, "tools": RepoServices(("api-old",))}
+    joined = _graph([tools], [])
+    _keep_former_names(joined, third, ["shop", "tools"], later)
+    assert tools.former == []
+    unread = _graph([], [])
+    _keep_former_names(unread, None, ["shop", "tools"], added)
+    read = _graph([replace(tools, former=None)], [])
+    _keep_former_names(read, SystemGraph.from_dict(unread.to_dict()), ["shop", "tools"], later)
+    assert read.nodes[0].former is None
 
 
 def test_a_repo_the_update_did_not_read_holds_every_name_back():

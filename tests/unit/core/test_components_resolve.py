@@ -78,6 +78,13 @@ def test_a_repo_wide_component_answers_to_the_name_its_folder_gave_it():
     assert next(c for c in comps if c.root == ".").former == ("my-app",)
 
 
+def test_the_repo_s_own_component_gives_way_to_any_service_with_its_name():
+    services = {"docker/shop": "shop", "web": "web"}  # a Dockerfile folder is no unit
+    files = ["web/a.ts", "web/c.ts", "b.ts", "docker/shop/run.sh"]
+    comps = derive_from_build_units([("", ""), ("web", "web")], files, "shop", services)
+    assert sorted(c.name for c in comps) == ["shop-root", "web"]
+
+
 def test_a_module_page_matching_no_file_does_not_divide_the_repo():
     # The structural wiki's "root" module names root-level files, not a directory.
     files = ["service.go", "transport.go", "cmd/svc/main.go", "test/unit.py"]
