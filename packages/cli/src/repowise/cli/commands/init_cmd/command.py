@@ -247,7 +247,7 @@ def _check_folder_coverage(
         "code (--no-prose). Only the subsystem (concept) pages differ; every other "
         "page is built from code either way. Default: built from code, unless a "
         "provider is chosen with --provider, on the plan screen or in the config. "
-        "An API key found in the environment is used only with --prose. "
+        "An API key that is only found in the environment is named, not used. "
         "--no-prose makes no model calls, whatever keys are set: it "
         "skips the written subsystem pages and model decision extraction from PRs, "
         "commit history and code comments. Run repowise generate later to add both. "
