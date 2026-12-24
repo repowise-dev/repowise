@@ -29,7 +29,12 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from repowise.core.build_units.model import BuildUnit, build_file_languages, path_language
+from repowise.core.build_units.model import (
+    BuildUnit,
+    BuildUnitIndex,
+    build_file_languages,
+    path_language,
+)
 from repowise.core.code_origin import NON_SERVING_ORIGINS, path_origin
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.support_paths import is_example_path
@@ -49,11 +54,13 @@ class RepoServices:
     """Every service path of one repo, and which one a file belongs to.
 
     ``names`` holds a display name for a service whose path does not end in
-    one (a service named by its manifest).
+    one (a service named by its manifest). ``manifests`` is the package manifest
+    of each service that has one, with ``""`` for a package at the repo root.
     """
 
     paths: tuple[str, ...] = ()
     names: Mapping[str, str] = field(default_factory=dict)
+    manifests: Mapping[str, str] = field(default_factory=dict, compare=False)
     _folders: frozenset[str] = field(init=False, repr=False, compare=False)
     _manifests: Mapping[str, tuple[tuple[str, frozenset[str]], ...]] = field(
         init=False, repr=False, compare=False
@@ -124,19 +131,24 @@ def services_from_units(
     packages = [u for u in units if not build_file_languages(u) and _serves(u.root)]
     paths: set[str] = set()
     names: dict[str, str] = {}
+    manifests: dict[str, str] = {}
     by_root: dict[str, list[BuildUnit]] = {}
     for unit in packages:
         by_root.setdefault(unit.root, []).append(unit)
     for root, at_root in by_root.items():
         if root:
             paths.add(root)
-        for unit in _secondary(at_root, owned_files) if len(at_root) > 1 else ():
+        first, secondary = _first_and_others(at_root, owned_files)
+        for unit in secondary:
             paths.add(unit.manifest)
             names[unit.manifest] = short_package_name(unit.name)
+            manifests[unit.manifest] = unit.manifest
+        manifests[root] = first.manifest
     folders = {root for root in by_root if root}
     paths.update(d for d in dockerfile_folders(files) if not _inside(d, folders))
     shown = Counter(names.get(p) or posixpath.basename(p) for p in paths)
-    return RepoServices(tuple(paths), {p: n if shown[n] == 1 else p for p, n in names.items()})
+    names = {p: n if shown[n] == 1 else p for p, n in names.items()}
+    return RepoServices(tuple(paths), names, manifests)
 
 
 def short_package_name(package: str) -> str:
@@ -145,6 +157,16 @@ def short_package_name(package: str) -> str:
     if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]):
         parts.pop()
     return parts[-1]
+
+
+def services_of_index(index: BuildUnitIndex, files: Iterable[str]) -> RepoServices:
+    """The services among the units a build just collected, before they are stored."""
+    shared = shared_root_units(index.units.values())
+    owned: dict[str, list[str]] = {}
+    for path, unit_ids in index.file_owners.items() if shared else ():
+        for unit_id in shared.intersection(unit_ids):
+            owned.setdefault(unit_id, []).append(path)
+    return services_from_units(index.units.values(), owned, files)
 
 
 def shared_root_units(units: Iterable[BuildUnit]) -> set[str]:
@@ -156,27 +178,33 @@ def shared_root_units(units: Iterable[BuildUnit]) -> set[str]:
     return {uid for ids in by_root.values() if len(ids) > 1 for uid in ids}
 
 
-def _secondary(
+def _first_and_others(
     at_root: list[BuildUnit], owned_files: Mapping[str, Iterable[str]]
-) -> list[BuildUnit]:
-    """The units at one root that need a name of their own: all but the first with code.
+) -> tuple[BuildUnit, list[BuildUnit]]:
+    """The first unit with code at one root, and the others that need a name of their own.
 
     Units building the same languages are one program (a Maven and a Gradle
     build of it), and one with no shipped code in its languages is build tooling.
     """
+    ordered = sorted(at_root, key=lambda u: (u.manifest, u.id))
+    first = ordered[0]
+    if len(ordered) == 1:
+        return first, []
     taken: set[str] = set()
     out: list[BuildUnit] = []
-    for unit in sorted(at_root, key=lambda u: (u.manifest, u.id)):
+    for unit in ordered:
         languages = REGISTRY.package_manifest_languages(unit.manifest)
         if not any(
             path_language(path) in languages and _ships(path)
             for path in owned_files.get(unit.id, ())
         ):
             continue
-        if taken and taken.isdisjoint(languages):
+        if not taken:
+            first = unit
+        elif taken.isdisjoint(languages):
             out.append(unit)
         taken |= languages
-    return out
+    return first, out
 
 
 def dockerfile_folders(files: Iterable[str]) -> set[str]:
@@ -334,6 +362,7 @@ __all__ = [
     "load_libraries",
     "load_repo_services",
     "services_from_units",
+    "services_of_index",
     "shared_root_units",
     "short_package_name",
 ]

@@ -1,92 +1,65 @@
 """Assign files to C4 containers.
 
-A directory holding a package manifest (the language registry's
-``is_package_manifest``) is a container root, even when the manifest declares
-no external dependencies, so a package like ``packages/core`` is its own
-container instead of dissolving into the repo-root catch-all. Manifests under
-test or example trees are fixtures and samples, not the system's containers, so
-they are dropped and their files fold into the nearest remaining ancestor
-container (or into none, when no ancestor exists). With no manifest at all, the
-top-level directories holding production files stand in.
+A container is a service of the repository (:mod:`repowise.core.build_units.services`):
+a package its build declares, or a folder deployed from a Dockerfile. A package
+at the repository root holds what no service below it does, and without one those
+files are in no container. With no package at all, the top-level directories
+holding production files stand in for what no deployed folder holds.
 """
 
 from __future__ import annotations
 
-from collections import defaultdict
+import posixpath
 from collections.abc import Iterable
 from pathlib import Path
 
-from repowise.core.ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
+from repowise.core.build_units.services import RepoServices
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.workspace_members import manifest_package_name
 from repowise.core.support_paths import is_test_or_example_path
 
 
-def manifest_roots(manifests: Iterable[str]) -> dict[str, list[str]]:
-    """``{container root: its manifests}``, fixture and sample manifests dropped."""
-    roots: dict[str, list[str]] = defaultdict(list)
-    for path in sorted(manifests):
-        if not is_test_or_example_path(path):
-            roots[path.rsplit("/", 1)[0] if "/" in path else ""].append(path)
-    return roots
-
-
-def assign_containers(
-    manifests: Iterable[str], file_paths: Iterable[str]
-) -> tuple[dict[str, str], dict[str, list[str]]]:
-    """Map each file to its container root, and each root to its manifests.
-
-    *manifests* may be a superset of the manifest files: any path in
-    *file_paths* that is a manifest counts too. Files no root claims are left
-    out of the map. The root ``""`` is the repository root.
-    """
+def assign_containers(services: RepoServices, file_paths: Iterable[str]) -> dict[str, str]:
+    """Map each file in a container to the container's path, ``""`` for the repository root."""
     paths = list(file_paths)
-    present = set(paths)
-    roots = manifest_roots(
-        m
-        for m in {*manifests, *filter(_LANG_REGISTRY.is_package_manifest, paths)}
-        if not _is_package_module(m, present)
-    )
-    candidates = set(roots) or _top_level_dirs(p for p in paths if not is_test_or_example_path(p))
-    # Longest first so nested manifests win over their parents.
-    ordered = sorted(candidates, key=len, reverse=True)
+    stand_ins: set[str] = set()
+    if not services.manifests:
+        stand_ins = {_top_level(p) for p in paths if not is_test_or_example_path(p)}
+    outside = "" if "" in services.manifests or "" in stand_ins else None
     owner: dict[str, str] = {}
     for path in paths:
-        root = _match_container(path, ordered)
-        if root is not None:
-            owner[path] = root
-    return owner, roots
+        top = _top_level(path)
+        container = services.service_of(path) or (top if top in stand_ins else outside)
+        if container is not None:
+            owner[path] = container
+    return owner
 
 
-def container_name(repo_root: Path | None, manifests: Iterable[str]) -> str | None:
-    """The first package name the root's manifests declare, read from the checkout."""
-    # Ceiling: needs the checkout on disk; persisting names at index time lifts it.
-    if repo_root is None or not repo_root.is_dir():
-        return None
-    for manifest in manifests:
+def container_name(
+    repo_root: Path | None, services: RepoServices, container: str, repo_name: str
+) -> str | None:
+    """The package name the container's manifest declares, read from the checkout.
+
+    A second package in a folder goes by its manifest when both have one name.
+    """
+    name = _declared_name(repo_root, services, container)
+    if name and REGISTRY.is_package_manifest(container):
+        folder = posixpath.dirname(container)
+        if name == (_declared_name(repo_root, services, folder) or folder or repo_name):
+            return container
+    return name
+
+
+def _declared_name(repo_root: Path | None, services: RepoServices, container: str) -> str | None:
+    # Ceiling: needs the checkout on disk. Without it only a package that shares
+    # its folder has a name; persisting them all at index time lifts it.
+    manifest = services.manifests.get(container)
+    if manifest is not None and repo_root is not None and repo_root.is_dir():
         name = manifest_package_name(repo_root / manifest)
         if name:
             return name
-    return None
+    return services.names.get(container)
 
 
-def _is_package_module(path: str, present: set[str]) -> bool:
-    """A ``setup.py`` beside an ``__init__.py`` is a module named setup (a
-    ``routers/setup.py`` route file, say), not a manifest: a project root that
-    holds a setup.py is not itself an importable package. The repository root
-    is exempt, since an old flat layout keeps both there."""
-    directory, _, base = path.rpartition("/")
-    return bool(directory) and base.lower() == "setup.py" and f"{directory}/__init__.py" in present
-
-
-def _top_level_dirs(paths: Iterable[str]) -> set[str]:
-    return {path.split("/", 1)[0] if "/" in path else "" for path in paths}
-
-
-def _match_container(file_path: str, sorted_roots: list[str]) -> str | None:
-    """Return the deepest container root containing ``file_path``."""
-    for root in sorted_roots:
-        if not root:
-            return root  # root manifest catches everything that isn't claimed
-        if file_path == root or file_path.startswith(root + "/"):
-            return root
-    return None
+def _top_level(path: str) -> str:
+    return path.split("/", 1)[0] if "/" in path else ""

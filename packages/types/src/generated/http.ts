@@ -6825,6 +6825,10 @@ export interface WorkspaceExtractionDiagnostics {
   openapi?: WorkspaceOpenApiCoverage;
 }
 
+export interface WorkspaceFirstCallsResponse {
+  first_calls: Record<string, string>;
+}
+
 export interface WorkspaceGraphEdge {
   source: string;
   target: string;

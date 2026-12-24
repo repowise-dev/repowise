@@ -324,7 +324,7 @@ Every MCP tool, its parameters and its response fields are in [MCP_TOOLS.md](../
 | Job status | `pending`, `running`, `completed`, `failed`, `paused` |
 | Decision status | `proposed`, `active`, `deprecated`, `superseded` |
 | Decision source | `cli`, `session`, `agent`, `adr`, `pr`, `pr_review`, `git_archaeology`, `conventions`, `inline_marker`, `comment` |
-| Dead-code kind | `unreachable_file`, `unused_export`, `unused_internal`, `zombie_package` |
+| Dead-code kind | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package` |
 | Dead-code status | `open`, `acknowledged`, `resolved`, `false_positive` |
 | Security severity | `high`, `med`, `low` |
 | Security kind | See [SECURITY.md](../layers/SECURITY.md) |
