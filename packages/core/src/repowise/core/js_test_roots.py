@@ -191,7 +191,7 @@ def _bounded_regex(regex: str) -> bool:
         return False
     repeats = len(re.findall(r"[*+{]", body))
     choices = body.count("|") + body.count("?")
-    return (repeats <= 1 and choices <= 6) or (repeats == 2 and choices <= 1 and len(body) <= 60)
+    return (repeats <= 1 and choices <= 6) or (repeats == 2 and choices <= 1 and len(regex) <= 60)
 
 
 def _bounded_glob(glob: str) -> bool:
