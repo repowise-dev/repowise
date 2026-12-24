@@ -330,6 +330,16 @@ async def test_symbol_target_names_the_consuming_symbol(workspace_state):
 
 
 @pytest.mark.asyncio
+async def test_symbol_target_names_each_calling_function_of_a_file(workspace_state):
+    callers = ["Shop.java::Shop::a", "Shop.java::Shop::b"]
+    [link] = _state._cross_repo_enricher.contract_links
+    link.update(contract_type="code", consumer_symbol_id=None, consumer_symbol_ids=callers)
+    [block] = (await get_blast_radius(["routes.py::get_users"]))["symbol_targets"]
+    assert [c["symbol_ids"] for c in block["consumers"]] == [callers]
+    assert block["consumer_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_unknown_symbol_id_stays_unresolved(workspace_state):
     """A symbol-shaped string bound to no contract is not silently absorbed."""
     result = await get_blast_radius(["routes.py::no_such_handler"])

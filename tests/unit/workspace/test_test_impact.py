@@ -13,6 +13,7 @@ cannot be followed becomes an ``unresolved`` row saying why.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -675,6 +676,16 @@ async def test_two_links_in_one_file_each_get_only_their_own_symbols_tests(
         "tests/api.test.ts": [BOUND.contract_id],
         "tests/list.test.ts": ["http::GET::/users"],
     }
+
+
+async def test_a_link_that_lists_its_callers_enters_at_each_of_them(
+    workspace: WorkspaceIndex,
+) -> None:
+    link = replace(
+        UNBOUND, consumer_file="src/api.ts", consumer_symbol_ids=["src/api.ts::getUser", "src/api.ts::listUsers"]
+    )
+    result = await analyze_workspace_test_impact(workspace, [link], CHANGED, include_measured=False)
+    assert {rec.test_file for rec in result.recommendations} == {"tests/api.test.ts", "tests/list.test.ts"}
 
 
 async def test_a_caller_supplies_its_own_reads_over_an_index_built_from_rows() -> None:

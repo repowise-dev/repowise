@@ -389,6 +389,25 @@ def test_impact_resolves_service_node_id_from_consumer_service():
     assert consumer.service == "apps/store"
 
 
+@pytest.mark.parametrize(
+    ("ctype", "callers", "impacted"),
+    [
+        ("code", [(None, ["b", "a"])], ["a", "b"]),
+        ("http", [("b", []), ("a", [])], ["b"]),
+    ],
+)
+def test_each_function_of_a_file_that_calls_a_removed_export_is_a_consumer(
+    ctype, callers, impacted
+):
+    cid = f"{ctype}::lib::Client.charge"
+    links = [
+        replace(_link(cid, ctype), consumer_symbol_id=f, consumer_symbol_ids=ids)
+        for f, ids in callers
+    ]
+    report = detect_breaking_changes(_store([_provider(cid, ctype)], links), _store())
+    assert [c.symbol_id for c in report.changes[0].impacted_consumers] == impacted
+
+
 def test_report_rollups_count_breaking_and_impact():
     prev = _store(
         [_provider("http::GET::/a"), _provider("http::GET::/b")],

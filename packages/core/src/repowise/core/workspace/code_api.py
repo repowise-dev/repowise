@@ -27,6 +27,10 @@ Java files provide names. An import states no module, so a class that two module
 hold gets no consumer, and ``code_ambiguous_export`` counts each of its names,
 not the class. ``docs/reference/WORKSPACE_CONTRACTS.md`` lists the limits.
 
+**A Java call is a consumer too**, of the member its stored row names. The row
+holds no arguments, so a call that selects an overload only a supertype declares
+is read as the type's own method of that name.
+
 **Package identity is the manifest's declared name, and only that.** It is the
 one of this repo's several package notions that can be joined to an
 ``external:<pkg>`` node id, since that id is whatever the importing source
@@ -42,7 +46,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.analysis.published_packages import BuildFacts, jvm_published
@@ -74,8 +78,8 @@ _log = logging.getLogger("repowise.workspace.code_api")
 #: ``Contract.contract_type`` for everything this module produces.
 CODE_CONTRACT_TYPE = "code"
 
-#: Both sides are index-resolved, not regex-matched — the manifest and the
-#: import edge each name their half outright.
+#: Both sides are index-resolved, not regex-matched — the manifest names one
+#: half outright, the import edge or the stored call the other.
 _ORIGIN = ContractOrigin.PACKAGE_EXPORT
 
 #: Manifest basenames handled here, mapped to the ecosystem they declare.
@@ -716,6 +720,23 @@ def build_code_surface(
     java_names = _java_import_names(surface, by_name, workspace_index)
 
     # -- consumers ---------------------------------------------------------
+    def consumer(repo: str, package: PublishedPackage, exported: str, file_path: str) -> Contract:
+        return Contract(
+            repo=repo,
+            contract_id=contract_id_for(package.name, exported),
+            contract_type=CODE_CONTRACT_TYPE,
+            role="consumer",
+            file_path=file_path,
+            symbol_name=f"{package.name}:{exported}",
+            confidence=origin_confidence(_ORIGIN),
+            origin=_ORIGIN,
+            meta={
+                "package": package.name,
+                "ecosystem": package.ecosystem,
+                EXTRACTION_LAYER_KEY: LAYER_INDEX,
+            },
+        )
+
     for alias in repo_paths if consumers is None else [a for a in repo_paths if a in consumers]:
         index = workspace_index.get(alias)
         if index is None:
@@ -723,36 +744,48 @@ def build_code_surface(
         rows = surface.by_repo.setdefault(alias, [])
         stats = surface.stats.setdefault(alias, {})
         seen_pairs: set[tuple[str, str, str]] = set()
+        unknown: set[str] = set()  # files whose calls into a Java package are not stored
         for edge in index.external_import_edges():
             package, names, exports = _reached(edge, by_import, surface.members, java_names)
             if package is None:
                 continue
             if package.repo == alias or exclude(edge.source_file):
                 continue
+            if package.ecosystem == "maven" and (
+                not index.calls_complete or not edge.source_file.endswith(".java")
+            ):
+                unknown.add(edge.source_file)
             for name in names:
                 for exported in _consumed_exports(name, exports):
                     key = (package.name, exported, edge.source_file)
                     if key in seen_pairs:
                         continue
                     seen_pairs.add(key)
-                    rows.append(
-                        Contract(
-                            repo=alias,
-                            contract_id=contract_id_for(package.name, exported),
-                            contract_type=CODE_CONTRACT_TYPE,
-                            role="consumer",
-                            file_path=edge.source_file,
-                            symbol_name=f"{package.name}:{exported}",
-                            confidence=origin_confidence(_ORIGIN),
-                            origin=_ORIGIN,
-                            meta={
-                        "package": package.name,
-                        "ecosystem": package.ecosystem,
-                        EXTRACTION_LAYER_KEY: LAYER_INDEX,
-                    },
-                        )
-                    )
+                    rows.append(consumer(alias, package, exported, edge.source_file))
         stats["code_consumer_imports"] = len(seen_pairs)
+        if unknown:
+            stats["code_calls_unknown"] = len(unknown)
+        called: dict[tuple[str, str, int], Contract] = {}
+        for call in index.java_calls():
+            found = java_names.get(call.module)
+            if found is None or exclude(call.file_path):
+                continue
+            package, exports = found
+            exported = f"{call.module}.{call.symbol_path}"
+            if call.kind == "new":
+                # A class with no constructor has the default one, which no index holds.
+                exported = f"{call.module}.{call.module.rpartition('.')[2]}"
+                exported = exported if exported in exports else call.module
+            if exported not in exports:
+                stats["code_unresolved_calls"] = stats.get("code_unresolved_calls", 0) + 1
+                continue
+            row = consumer(alias, package, exported, call.file_path)
+            called[exported, call.caller_symbol_id, call.line] = replace(
+                row, line=call.line, symbol_id=call.caller_symbol_id
+            )
+        rows.extend(called.values())
+        if called:
+            stats["code_consumer_calls"] = len(called)
 
     _log.debug(
         "Code-API surface: %d package(s), %d contract(s)",

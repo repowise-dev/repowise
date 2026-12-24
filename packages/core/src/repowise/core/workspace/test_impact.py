@@ -5,10 +5,10 @@ with each consumer repo's test reachability, to answer "given a change in
 provider repo X, which tests in consumer repos Y and Z should I run?".
 
 The join enters the consumer's call graph at the contract's
-``consumer_symbol_id`` instead of at the consumer file, so a test that reaches
-an unrelated symbol in the same file is not recommended. A link that cannot be
-followed is reported as an unresolved row with a reason, never dropped: an
-empty answer always says which state produced it.
+``consumer_symbol_id``, or at each of its ``consumer_symbol_ids``, instead of at
+the consumer file, so a test that reaches an unrelated symbol in the same file is
+not recommended. A link that cannot be followed is reported as an unresolved row
+with a reason, never dropped: an empty answer always says which state produced it.
 """
 
 from __future__ import annotations
@@ -228,6 +228,7 @@ async def _analyze_consumer(
 ) -> _ConsumerOutcome:
     """Resolve one consumer repo, sequentially on the one session it holds."""
     out = _ConsumerOutcome()
+    links = [replace(lk, consumer_symbol_id=s) for lk in links for s in lk.callers()]
     by_file: dict[str, list[ContractLink]] = defaultdict(list)
     for link in links:
         by_file[_norm(link.consumer_file)].append(link)

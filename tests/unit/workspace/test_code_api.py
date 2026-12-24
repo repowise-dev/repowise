@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.external_systems import maven_model
+from repowise.core.persistence import crud
 from repowise.core.workspace.breaking_change import detect_breaking_changes
 from repowise.core.workspace.code_api import (
     CODE_CONTRACT_TYPE,
@@ -29,7 +31,7 @@ from repowise.core.workspace.code_api import (
     find_published_packages,
 )
 from repowise.core.workspace.config import ContractConfig, RepoEntry, WorkspaceConfig
-from repowise.core.workspace.contracts import ContractStore, run_contract_extraction
+from repowise.core.workspace.contracts import ContractLink, ContractStore, run_contract_extraction
 from repowise.core.workspace.extractors.base import make_exclude_predicate
 from repowise.core.workspace.repo_index import WorkspaceIndex
 
@@ -558,8 +560,8 @@ def _java(module: str, name: str, body: str) -> dict[str, str]:
     return {path: f"package {package};\n{body}\n"}
 
 
-async def _jvm_index(repo: Path, alias: str):
-    """The index of *repo*, with the import edges a real graph build writes."""
+async def _jvm_index(repo: Path, alias: str, *, stamped: bool = True):
+    """The index of *repo*, with the import edges and call rows a real graph build writes."""
     builder = GraphBuilder(repo)
     for info in FileTraverser(repo).traverse():
         builder.add_file(ASTParser().parse_file(info, (repo / info.path).read_bytes()))
@@ -568,7 +570,25 @@ async def _jvm_index(repo: Path, alias: str):
         for source, target, data in builder.build().edges(data=True)
         if data.get("edge_type") == "imports" and target.startswith("external:")
     ]
-    return await make_repo_index(repo, _parse(repo), alias=alias, external_edges=edges)
+    return await make_repo_index(
+        repo,
+        _parse(repo),
+        alias=alias,
+        external_edges=edges,
+        call_sites=builder.external_call_sites or {},
+        calls_complete=stamped,
+    )
+
+
+async def _jvm_surface(root: Path, *aliases: str, unstamped: str = ""):
+    """The code surface of the repos *aliases* of *root*; the call rows of *unstamped* have no stamp."""
+    indexes = {a: await _jvm_index(root / a, a, stamped=a != unstamped) for a in aliases}
+    try:
+        await (workspace := WorkspaceIndex(indexes)).load_java_calls()
+        return build_code_surface({a: root / a for a in indexes}, workspace, make_exclude_predicate())
+    finally:
+        for index in indexes.values():
+            await index.close()
 
 
 #: A class of the module `core`, and the names of it another package can use.
@@ -670,19 +690,7 @@ def jvm_surface(tmp_path_factory: pytest.TempPathFactory):
     for n, target in enumerate(JAVA_IMPORTS):
         _write(root / "app", _java("", f"com.shop.U{n}", f"import {target};\nclass U{n} {{}}"))
 
-    async def build():
-        indexes = {alias: await _jvm_index(root / alias, alias) for alias in ("lib", "twin", "app")}
-        try:
-            return build_code_surface(
-                {alias: root / alias for alias in indexes},
-                WorkspaceIndex(indexes),
-                make_exclude_predicate(),
-            )
-        finally:
-            for index in indexes.values():
-                await index.close()
-
-    return asyncio.run(build())
+    return asyncio.run(_jvm_surface(root, "lib", "twin", "app"))
 
 
 class TestJvmModules:
@@ -799,3 +807,98 @@ class TestJvmModules:
         monkeypatch.setattr(maven_model, "parse_with_lines", lambda p: parsed.append(p) or real(p))
         find_published_packages("r", tmp_path)
         assert sorted(parsed) == [tmp_path.resolve() / "b/pom.xml", tmp_path.resolve() / "pom.xml"]
+
+    def test_only_a_file_that_imports_a_java_module_has_unknown_calls(self, jvm_surface):
+        assert jvm_surface.stats["app"]["code_calls_unknown"] == 1
+
+
+#: The classes of the repo `billing`.
+BILLING = {
+    "com.acme.billing.Sender": "public class Sender { public void ping() {} }",
+    "com.acme.billing.Client": (
+        "public class Client extends Sender {\n public void charge(String id) {} public static Client create() { return null; }"
+        " public static class Builder { public Client build() { return null; } } }"
+    ),
+    "com.acme.billing.Point": "public record Point(int x) implements Comparable<Point> { public int compareTo(Point p) { return 0; } }",
+    "com.acme.billing.Twin": "public class Twin { public void x() {} }",
+}
+#: The body of a method of the repo `orders`, and the exports its calls consume.
+JAVA_CALLS = {
+    'Client.create(); Client c = new Client(); c.charge("a"); Client.Builder b = null; b.build();': {
+        "Client.create", "Client", "Client.charge", "Client.Builder.build"
+    },
+    "Point p = new Point(1); p.compareTo(p);": {"Point.Point", "Point.compareTo"},
+    "Client c = null; c.ping(); c.toString(); Twin t = null; t.x();": set(),
+}
+
+
+@pytest.fixture(scope="module")
+def jvm_calls(tmp_path_factory: pytest.TempPathFactory):
+    """`billing` and `twin` publish `Twin`; each body of `orders` is a file of its own; the calls of `legacy` have no stamp."""
+    root = tmp_path_factory.mktemp("calls")
+    billing = {f: t for n, body in BILLING.items() for f, t in _java("", n, body).items()}
+    twin = _java("", "com.acme.billing.Twin", BILLING["com.acme.billing.Twin"])
+    _write(root / "billing", {"pom.xml": _pom("client", DEPLOYS), **billing})
+    _write(root / "twin", {"pom.xml": _pom("twin", DEPLOYS), **twin})
+    _write(
+        root / "orders",
+        {
+            **_java("", "com.shop.Twice", 'import com.acme.billing.Client;\nclass Twice {\n void a(Client c) { c.create(); Client.create(); }\n void b(Client c) { c.charge("1");\n c.charge("2"); } }'),
+            "src/test/java/com/shop/ShopTest.java": 'package com.shop;\nimport com.acme.billing.Client;\nclass ShopTest {\n void t(Client c) { c.charge("a"); c.ping(); } }\n',
+        },
+    )
+    for n, body in enumerate(JAVA_CALLS):
+        _write(root / "orders", _java("", f"com.shop.C{n}", f"import com.acme.billing.*;\nclass C{n} {{\n void run() {{ {body} }} }}"))
+    _write(root / "legacy", _java("", "com.shop.Old", 'import com.acme.billing.Client;\nclass Old { void a(Client c) { c.charge("x"); } }'))
+
+    return asyncio.run(_jvm_surface(root, "billing", "twin", "orders", "legacy", unstamped="legacy"))
+
+
+class TestJvmCalls:
+    """A Java call into a published package consumes the export it runs, at its line, in its function."""
+
+    @pytest.mark.parametrize("body", JAVA_CALLS)
+    def test_a_call_consumes_the_export_it_runs(self, jvm_calls, body: str):
+        file = f"src/main/java/com/shop/C{list(JAVA_CALLS).index(body)}.java"
+        called = [c for c in jvm_calls.for_repo("orders") if c.file_path == file and c.line]
+        assert {c.contract_id for c in called} == {
+            f"code::com.acme:client::com.acme.billing.{n}" for n in JAVA_CALLS[body]
+        }
+
+    def test_each_calling_function_and_line_is_one_consumer(self, jvm_calls):
+        file = "src/main/java/com/shop/Twice.java"
+        called = [c for c in jvm_calls.for_repo("orders") if c.file_path == file and c.line]
+        assert sorted((c.line, c.symbol_id) for c in called) == [(4, f"{file}::Twice::a"), (5, f"{file}::Twice::b"), (6, f"{file}::Twice::b")]
+        meta = {"package": "com.acme:client", "ecosystem": "maven", "extraction_layer": "index"}
+        assert all(c.origin == "package_export" and c.meta == meta for c in called)
+
+    def test_the_calls_that_consume_and_the_calls_that_cannot_are_counted(self, jvm_calls):
+        orders, legacy = jvm_calls.stats["orders"], jvm_calls.stats["legacy"]
+        assert (orders["code_consumer_calls"], orders["code_unresolved_calls"]) == (9, 2)
+        assert "code_consumer_calls" not in legacy
+        assert legacy["code_calls_unknown"] == 1
+
+    async def test_a_repo_whose_calls_cannot_be_read_keeps_them_unknown(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ):
+        monkeypatch.setattr(crud, "list_external_call_sites", AsyncMock(side_effect=OSError))
+        _write(tmp_path / "lib", {"pom.xml": _pom("client", DEPLOYS), **_java("", "com.acme.Client", f"public class Client {{ {CHARGE} }}")})
+        _write(tmp_path / "app", _java("", "com.shop.Shop", "import com.acme.Client;\nclass Shop {}"))
+        _write(tmp_path / "web", {"index.ts": "export function go() {}\n"})
+        surface = await _jvm_surface(tmp_path, "lib", "app", "web")
+        assert surface.stats["app"]["code_calls_unknown"] == 1
+        assert sorted(r.args[0] for r in caplog.records if "Java calls" in r.msg) == ["app", "lib"]
+
+    async def test_the_link_of_a_file_lists_each_function_that_calls_the_method(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        lib, app = tmp_path / "lib", tmp_path / "app"
+        shop = 'import com.acme.Client;\nclass Shop { void a(Client c) { c.charge("x"); }\n void b(Client c) { c.charge("y");\n c.charge("z"); } }'
+        _write(lib, {"pom.xml": _pom("client", DEPLOYS), **_java("", "com.acme.Client", f"public class Client {{ {CHARGE} }}")})
+        _write(app, _java("", "com.shop.Shop", shop))
+        store = await _extract_both(tmp_path, await _jvm_index(lib, "lib"), await _jvm_index(app, "app"), monkeypatch)
+
+        file = "src/main/java/com/shop/Shop.java"
+        [link] = [x for x in store.contract_links if x.contract_id.endswith(".charge")]
+        assert (link.consumer_symbol_id, link.consumer_symbol_ids) == (None, [f"{file}::Shop::a", f"{file}::Shop::b"])
+        assert ContractLink.from_dict(link.to_dict()) == link
