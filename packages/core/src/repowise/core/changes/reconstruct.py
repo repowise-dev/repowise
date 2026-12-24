@@ -141,7 +141,11 @@ def _body_title(body: str) -> str | None:
     for i, line in enumerate(lines):
         if line in ("Conflicts:", "# Conflicts:"):
             return None  # git's conflict list, kept when a merge commit is not edited
-        if line and not line.startswith(_GITLAB_MERGE_REF) and not _is_trailer(line, 0 < final <= i):
+        if (
+            line
+            and not line.startswith(_GITLAB_MERGE_REF)
+            and not _is_trailer(line, 0 < final <= i)
+        ):
             return line
     return None
 
@@ -383,7 +387,7 @@ def reconstruct_changes(
     # first holder of a repeated identity keeps the plain id.
     for header, numstat_lines in reversed(records):
         builder.landed(header, _folded_files(numstat_lines))
-    builder.out.sort(key=lambda c: (c.merged_at or datetime.min.replace(tzinfo=UTC)), reverse=True)
+    builder.out.sort(key=lambda c: c.merged_at or datetime.min.replace(tzinfo=UTC), reverse=True)
     return builder.out
 
 
@@ -503,7 +507,9 @@ class _Builder:
             # to December's window, not to a window the reader already saw.
             self._emit(node, k, v, r, commits, stats.get(node.sha, []), landed=merge.ts)
         if rest:
-            self._emit(merge, kind, value, ref, rest, _merged_files(*(stats.get(s, []) for s in rest)))
+            self._emit(
+                merge, kind, value, ref, rest, _merged_files(*(stats.get(s, []) for s in rest))
+            )
 
     def _identity(self, commit: _Commit) -> tuple[str, str, str | None]:
         return change_identity(

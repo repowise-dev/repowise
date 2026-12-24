@@ -376,9 +376,7 @@ async def fill_shapes(
     return len(shapes)
 
 
-async def fill_facts(
-    session: Any, repo_id: str, repo_root: Path | str, facts: WindowFacts
-) -> None:
+async def fill_facts(session: Any, repo_id: str, repo_root: Path | str, facts: WindowFacts) -> None:
     """Read and keep what *facts* still lacks: the pending shapes, and the
     interface compare of the window's two ends. No compare is made while an
     index runs, as none is kept then (:func:`fill_shapes`)."""
@@ -388,9 +386,7 @@ async def fill_facts(
     if facts.interface is not None or facts.ends is None or _run_active(Path(repo_root)):
         return
     try:
-        found = await iface.compare_window(
-            session, repo_id, repo_root, facts.ends, facts.rows
-        )
+        found = await iface.compare_window(session, repo_id, repo_root, facts.ends, facts.rows)
     except Exception as exc:
         logger.debug("window_interface_failed", error=f"{type(exc).__name__}: {exc}")
         iface.failed(repo_id, facts.ends)

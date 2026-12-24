@@ -110,10 +110,7 @@ def npm_entry_files(package_dir: str, manifest: Mapping[str, Any], files: set[st
     if (own_paths or not keys) and any(_plain_script(package_dir, t, files) for t in first):
         return None
     if not (keys or main or any(manifest.get(k) for k in _PUBLISH_KEYS)):
-        found = _index_files(package_dir, files)
-        if not found and _is_library(package_dir, manifest, files):
-            return None
-        return {".": found} if found else {}
+        return _index_entry(package_dir, manifest, files)
     out: dict[str, set[str]] = {}
     for key, targets in _code_targets(keys, main, manifest):
         loaded = _entry_sources(package_dir, key, targets, files)
@@ -137,11 +134,15 @@ def _code_targets(
             yield key, code
 
 
-def _is_library(package_dir: str, manifest: Mapping[str, Any], files: set[str]) -> bool:
-    """Whether a package that names no entry says elsewhere it is no app."""
-    return any(k in manifest for k in _LIBRARY_KEYS) or any(
+def _index_entry(package_dir: str, manifest: Mapping[str, Any], files: set[str]) -> Entries:
+    """The entry of a package that names none: its ``index``. Without one it is
+    an app, unless it says elsewhere that it is not."""
+    if found := _index_files(package_dir, files):
+        return {".": found}
+    library = any(k in manifest for k in _LIBRARY_KEYS) or any(
         posixpath.join(package_dir, name) in files for name in _PUBLISHES
     )
+    return None if library else {}
 
 
 def _published_as_another(manifest: Mapping[str, Any]) -> bool:
