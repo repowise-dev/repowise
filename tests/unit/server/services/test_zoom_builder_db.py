@@ -17,6 +17,7 @@ from repowise.core.persistence.models import KnowledgeGraphProjectMeta
 from repowise.server.services.c4_builder.containers import detect_containers
 from repowise.server.services.zoom_builder import build_zoom_map
 from repowise.server.services.zoom_builder.tree import file_id
+from tests.unit._build_units import store_units_at
 
 
 async def _seed(session, checkout):
@@ -37,6 +38,7 @@ async def _seed(session, checkout):
         {"node_id": path, "node_type": "file", "language": lang, "symbol_count": 1}
         for path, lang in files.items()
     ]
+    await store_units_at(session, repo.id, files)
     nodes.append({"node_id": "external:sqlalchemy.orm", "node_type": "file", "language": "python"})
     await batch_upsert_graph_nodes(session, repo.id, nodes)
     edges = [
@@ -95,7 +97,7 @@ async def test_build_zoom_map_serves_containers_externals_and_technologies(async
     assert "Python" in zoom.nodes[zoom.root_id].technologies
 
 
-async def _seed_services(session, checkout, declared_in):
+async def _seed_services(session, checkout, manifests):
     """Two services and a shared folder; none of the manifests is an indexed file."""
     repo = await upsert_repository(session, name="shop", local_path=str(checkout))
     files = ("src/cart/main.go", "src/cart/store/db.go", "src/mail/main.go", "tools/gen.go")
@@ -107,28 +109,14 @@ async def _seed_services(session, checkout, declared_in):
             for path in files
         ],
     )
-    await bulk_upsert_external_systems(
-        session,
-        repo.id,
-        [
-            {
-                "name": "google.golang.org/grpc",
-                "display_name": "gRPC",
-                "ecosystem": "go",
-                "category": "library",
-                "declared_in": path,
-                "is_dev_dep": False,
-            }
-            for path in declared_in
-        ],
-    )
+    await store_units_at(session, repo.id, manifests)
     await session.commit()
     return repo
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("declared_in", "expected"),
+    ("manifests", "expected"),
     [
         # Each service has its own; ``tools`` belongs to none.
         (["src/cart/go.mod", "src/mail/go.mod"], {"src/cart": 2, "src/mail": 1}),
@@ -139,10 +127,10 @@ async def _seed_services(session, checkout, declared_in):
     ],
 )
 async def test_containers_match_the_container_diagram(
-    async_session, tmp_path, declared_in, expected
+    async_session, tmp_path, manifests, expected
 ):
-    repo = await _seed_services(async_session, tmp_path, declared_in)
+    repo = await _seed_services(async_session, tmp_path, manifests)
     zoom = await build_zoom_map(async_session, repo.id)
-    diagram = await detect_containers(async_session, repo.id)
+    diagram, _, _ = await detect_containers(async_session, repo.id)
     assert {c.path: c.file_count for c in zoom.containers} == expected
     assert {c.path: c.file_count for c in diagram} == expected
