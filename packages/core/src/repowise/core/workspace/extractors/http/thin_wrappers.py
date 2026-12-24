@@ -588,6 +588,17 @@ def _passed_method(
     return _overridden(hole.group("default") or "", passed)
 
 
+def _own_method(holes: list[str], how: str, verb: str) -> str | None:
+    """The method of a call that hands on options naming *holes*.
+
+    The enclosing function's own options are for its callers to say: any of several.
+    """
+    own = [_METHOD_HOLE_RE.fullmatch(m) for m in holes]
+    if all(m is not None and m.group("whole") for m in own):
+        return f"?{','.join(m.group('param') for m in own if m)}{how}{verb}"
+    return holes[0] if len(holes) == 1 else None
+
+
 def _assumed_for(
     assumed: re.Match[str],
     wrapper: Wrapper,
@@ -605,11 +616,7 @@ def _assumed_for(
     # `{ init: { method: 'POST' } }` may still reach the request
     settled = None not in read and not any(METHOD_ENTRY_RE.search(arg) for arg in passed)
     if settled and (holes := [m for m in read if m and verb]):
-        # The enclosing function's own options, for its callers to say: any of several.
-        own = [_METHOD_HOLE_RE.fullmatch(m) for m in holes]
-        if all(m is not None and m.group("whole") for m in own):
-            return f"?{','.join(m.group('param') for m in own if m)}{assumed.group('how')}{verb}"
-        return holes[0] if len(holes) == 1 else None
+        return _own_method(holes, assumed.group("how"), verb)
     return verb or None if settled or assumed.group("how") == "||" else None
 
 
@@ -866,6 +873,30 @@ def _is_outright(code: str, fn: _Function, at: int) -> bool:
     return before.count("{") == before.count("}") and not re.split(r"[;{}\n]", before)[-1].strip()
 
 
+def _methods_set(file: _File, fn: _Function) -> Iterator[tuple[re.Match[str], str]]:
+    """Each place the body of *fn* gives a ``method``, with the value it gives."""
+    for m in _METHOD_SET_RE.finditer(file.content, fn.body_start, fn.body_end):
+        if not m.group(1) and m.group(4) is None and "method" not in file.code[m.start() : m.end()]:
+            continue  # the text of a log line
+        if m.group("short"):
+            yield m, "method"
+            continue
+        value = file.content[m.end() : _expression_end(file.code, m.end())].strip()
+        value = value.split("\n")[0] if m.group("into") else value
+        if value != "string":  # a type
+            yield m, value
+
+
+def _assumption(options: list[str], defaults: set[str], named: str) -> str:
+    """What to assume of a body that takes its method from *options*, empty for nothing."""
+    if len(defaults) > 1:
+        return ""
+    if not options:
+        return named
+    default = next(iter(defaults), named) or "GET"
+    return f"?{','.join(dict.fromkeys(options))}{'||' if default == named else '??'}{default}"
+
+
 def _assumed_method(file: _File, fn: _Function) -> str:
     """The method of a wrapper whose request does not show it, read from the rest of its body.
 
@@ -880,16 +911,7 @@ def _assumed_method(file: _File, fn: _Function) -> str:
     unread = "?" + ",".join(used)
     options = [p for p in used if _OPTIONS_NAME_RE.match(p)]
     defaults: set[str] = set()
-    for m in _METHOD_SET_RE.finditer(file.content, fn.body_start, fn.body_end):
-        if not m.group(1) and m.group(4) is None and "method" not in file.code[m.start() : m.end()]:
-            continue  # the text of a log line
-        if m.group("short"):
-            value = "method"
-        else:
-            value = file.content[m.end() : _expression_end(file.code, m.end())].strip()
-            value = value.split("\n")[0] if m.group("into") else value
-        if value == "string":
-            continue  # a type
+    for m, value in _methods_set(file, fn):
         read = _named_method(value, body, m.group("into") or "")
         if read is None:
             return unread
@@ -899,12 +921,7 @@ def _assumed_method(file: _File, fn: _Function) -> str:
             defaults |= verbs
         elif verbs if source else not verbs <= {"GET", named}:
             return "?" if m.group("into") and _is_outright(file.code, fn, m.start()) else unread
-    if len(defaults) > 1:
-        return unread
-    if not options:
-        return named or unread
-    default = next(iter(defaults), named) or "GET"
-    return f"?{','.join(dict.fromkeys(options))}{'||' if default == named else '??'}{default}"
+    return _assumption(options, defaults, named) or unread
 
 
 def _module_path(rel_path: str) -> str:
@@ -1212,6 +1229,20 @@ def thin_wrapper_calls(ctx: ScanContext) -> ThinCalls:
     return out
 
 
+def _settled_method(method: str, url: str, lead: str | None, scope: tuple[str, ...]) -> str | None:
+    """The verb of a call making this request, or None for a layer passing its own parameters on."""
+    if (assumed := _ASSUMED_RE.fullmatch(method)) is not None:
+        method = assumed.group("verb") or ""  # what the enclosing function's callers may change
+    hole = _METHOD_HOLE_RE.fullmatch(method)
+    if hole and not (hole.group("whole") or hole.group("default")):
+        return None
+    if _is_callers_path((method, url, _scope_lead(lead, scope))):
+        return None  # its callers are the calls
+    if hole:  # a route of its own, whose caller may pass more options
+        method = hole.group("default") or ""
+    return method or "GET"
+
+
 def _read_call(
     ctx: ScanContext, file: _File, offset: int, callee: str, args: list[str], out: ThinCalls
 ) -> None:
@@ -1229,18 +1260,9 @@ def _read_call(
     if method is None:
         out.unread.add(offset)
         return
-    if (assumed := _ASSUMED_RE.fullmatch(method)) is not None:
-        method = assumed.group("verb") or ""  # what the enclosing function's callers may change
-    hole = _METHOD_HOLE_RE.fullmatch(method)
-    if (hole and not (hole.group("whole") or hole.group("default"))) or (
-        _is_callers_path((method, url, _scope_lead(lead, scope)))
-    ):
-        return  # a layer passing its own parameters on: its callers are the calls
-    if hole:  # a route of its own, whose caller may pass more options
-        method = hole.group("default") or ""
-    if not is_rooted_url(url):
-        return  # a relative path on a base this file does not show
-    method = method or "GET"
+    method = _settled_method(method, url, lead, scope)
+    if method is None or not is_rooted_url(url):
+        return  # a layer, or a relative path on a base this file does not show
     contract = build_consumer_contract(
         ctx,
         method=method,
