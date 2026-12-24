@@ -129,7 +129,8 @@ callers. Only production files count, by their `code_origin`.
   every old call fits, a property that became an attribute, a name an alias, import or export
   still binds, and each member of a removed class, since the class's own row says it. Nor is a
   name the class still offers under another overload, one now in another file of its C#
-  namespace or Go package, a C# `partial` class with another part left, or an empty constructor the compiler now writes.
+  namespace or Go package, a C# `partial` class with another part left, or an empty constructor
+  the compiler now writes.
 - A removed constant, variable or type alias counts. An edited one does not.
 - A Java or Kotlin annotation, a C# attribute and the `?` on a C# reference type are no part of a
   signature. A struct or enum outside the framework's common ones is read as a reference type.
@@ -138,8 +139,14 @@ callers. Only production files count, by their `code_origin`.
   script publishes), Go `internal/` packages, members of a hidden class or a function body, and
   a name in a private Python module (`pkg/_client.py`) that no public module imports. In a
   published npm package only what its entry files export counts (`main`, `module`, `types`,
-  `exports`, followed through re-exports). An app, whose manifest names no entry and has no `index`, exports nothing. When an entry names no source file, all count. A changed
+  `exports`, followed through re-exports), with the base classes and types those declarations
+  name. An app, whose manifest names no entry and has no `index`, exports nothing. A changed
   signature in a private package with production callers outside the change still shows.
+- All names count when a package cannot be read to the end: an entry or import that leads to no
+  file, `./*` in `exports`, or no `exports` at all beside a `main` that is a plain script. A main
+  bundle named after no source file is read as the package's `index`. Two breaks are missed: in a
+  type a function returns without naming it, and for a consumer that imports a path inside a
+  package's build.
 - `certainty` is `measured`, or `uncertain` for a symbol that moved to another file (only the
   old import path breaks), a signature whose effect is unknown, a framework-registered handler
   (a route or a CLI command, whose contract is the route, not the Python signature) and an
