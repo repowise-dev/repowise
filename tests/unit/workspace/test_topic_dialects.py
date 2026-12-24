@@ -682,6 +682,130 @@ class TestAws:
     def test_send_message_without_a_queue_url_is_not_sqs(self, tmp_path: Path) -> None:
         assert _extract(tmp_path, "bot.ts", "bot.sendMessage(chatId, 'hello');\n") == []
 
+    def test_dotnet_sqs_request_and_string_forms_read_a_const(self, tmp_path: Path) -> None:
+        src = (
+            "using Amazon.SQS;\n"
+            "using Amazon.SQS.Model;\n"
+            "class Orders {\n"
+            '    const string OrdersQueue = "https://sqs.eu-west-1.amazonaws.com/123456789012/orders";\n'
+            "    async Task Send(IAmazonSQS sqs, string body) {\n"
+            "        await sqs.SendMessageAsync(new SendMessageRequest"
+            " { QueueUrl = OrdersQueue, MessageBody = body });\n"
+            "        await sqs.SendMessageBatchAsync(new SendMessageBatchRequest"
+            " { QueueUrl = OrdersQueue });\n"
+            "        await sqs.SendMessageAsync(OrdersQueue, body);\n"
+            "    }\n"
+            "    async Task Poll(IAmazonSQS sqs) {\n"
+            "        await sqs.ReceiveMessageAsync(new ReceiveMessageRequest"
+            " { QueueUrl = OrdersQueue });\n"
+            "        await sqs.ReceiveMessageAsync(OrdersQueue);\n"
+            "    }\n"
+            "}\n"
+        )
+        rows = _extract(tmp_path, "Orders.cs", src)
+        assert {(c.role, c.contract_id, c.meta["broker"], c.meta["kind"]) for c in rows} == {
+            ("provider", "topic::orders", "sqs", "queue"),
+            ("consumer", "topic::orders", "sqs", "queue"),
+        }
+
+    def test_dotnet_sns_request_and_string_forms_read_a_const(self, tmp_path: Path) -> None:
+        src = (
+            "using Amazon.SimpleNotificationService;\n"
+            "using Amazon.SimpleNotificationService.Model;\n"
+            "class Orders {\n"
+            '    private static readonly string OrdersTopic = "arn:aws:sns:eu-west-1:123456789012:orders";\n'
+            "    async Task Send(IAmazonSimpleNotificationService sns, string body) {\n"
+            "        await sns.PublishAsync(new PublishRequest"
+            " { TopicArn = OrdersTopic, Message = body });\n"
+            "        await sns.PublishAsync(OrdersTopic, body);\n"
+            "    }\n"
+            "    async Task Listen(IAmazonSimpleNotificationService sns) {\n"
+            "        await sns.SubscribeAsync(new SubscribeRequest"
+            ' { TopicArn = OrdersTopic, Protocol = "sqs", Endpoint = queueArn });\n'
+            '        await sns.SubscribeAsync(OrdersTopic, "sqs", queueArn);\n'
+            "    }\n"
+            "}\n"
+        )
+        rows = _extract(tmp_path, "Orders.cs", src)
+        assert {(c.role, c.contract_id, c.meta["broker"], c.meta["kind"]) for c in rows} == {
+            ("provider", "topic::orders", "sns", "topic"),
+            ("consumer", "topic::orders", "sns", "topic"),
+        }
+
+    def test_dotnet_a_const_name_declared_twice_is_skipped(self, tmp_path: Path) -> None:
+        src = (
+            "using Amazon.SQS;\n"
+            "class A {\n"
+            '    const string OrdersQueue = "https://sqs.eu-west-1.amazonaws.com/123/orders";\n'
+            "}\n"
+            "class B {\n"
+            '    const string OrdersQueue = "https://sqs.eu-west-1.amazonaws.com/123/refunds";\n'
+            "    async Task Send(IAmazonSQS sqs, string body) {\n"
+            "        await sqs.SendMessageAsync(OrdersQueue, body);\n"
+            "    }\n"
+            "}\n"
+        )
+        assert _extract(tmp_path, "Orders.cs", src) == []
+
+    def test_dotnet_a_configuration_value_is_skipped(self, tmp_path: Path) -> None:
+        src = (
+            "using Amazon.SQS;\n"
+            "using Amazon.SQS.Model;\n"
+            "using Amazon.SimpleNotificationService;\n"
+            "class Orders {\n"
+            "    async Task Send(IAmazonSQS sqs, IAmazonSimpleNotificationService sns) {\n"
+            "        await sqs.SendMessageAsync(new SendMessageRequest"
+            ' { QueueUrl = config["Sqs:OrdersUrl"], MessageBody = body });\n'
+            "        await sqs.SendMessageAsync(settings.QueueUrl, body);\n"
+            "        await sns.PublishAsync(settings.TopicArn, body);\n"
+            "    }\n"
+            "}\n"
+        )
+        assert _extract(tmp_path, "Orders.cs", src) == []
+
+    def test_dotnet_a_commented_out_call_is_not_read(self, tmp_path: Path) -> None:
+        src = (
+            "using Amazon.SQS;\n"
+            "class Orders {\n"
+            "    async Task Poll(IAmazonSQS sqs) {\n"
+            '        // await sqs.SendMessageAsync("https://sqs.x/123/orders", body);\n'
+            '        await sqs.ReceiveMessageAsync("https://sqs.x/123/orders");\n'
+            "    }\n"
+            "}\n"
+        )
+        rows = _extract(tmp_path, "Orders.cs", src)
+        assert [(c.role, c.contract_id) for c in rows] == [("consumer", "topic::orders")]
+
+    def test_dotnet_another_librarys_publish_and_send_are_not_aws(self, tmp_path: Path) -> None:
+        src = (
+            "using Amazon.SQS;\n"
+            "using Amazon.SimpleNotificationService;\n"
+            "class Orders {\n"
+            "    async Task Send(IAmazonSimpleNotificationService sns) {\n"
+            '        await bus.PublishAsync("orders", message);\n'
+            '        await chat.SendMessageAsync("orders", message);\n'
+            '        await sns.PublishAsync("arn:aws:sns:eu-west-1:123:orders", message);\n'
+            "    }\n"
+            "}\n"
+        )
+        rows = _extract(tmp_path, "Orders.cs", src)
+        assert [(c.role, c.contract_id, c.meta["broker"]) for c in rows] == [
+            ("provider", "topic::orders", "sns")
+        ]
+
+    def test_dotnet_calls_without_the_aws_import_are_not_read(self, tmp_path: Path) -> None:
+        src = (
+            "class Orders {\n"
+            "    async Task Send(dynamic sqs) {\n"
+            '        await sqs.SendMessageAsync("https://sqs.x/123/orders", body);\n'
+            "        await sqs.SendMessageAsync(new SendMessageRequest"
+            ' { QueueUrl = "https://sqs.x/123/orders" });\n'
+            "    }\n"
+            "}\n"
+        )
+        assert _extract(tmp_path, "Orders.cs", src) == []
+
+
 
 class TestRedis:
     _IMPORT = "import Redis from 'ioredis';\n"
