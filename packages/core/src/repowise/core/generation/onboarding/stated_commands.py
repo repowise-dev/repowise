@@ -193,7 +193,7 @@ def _pyproject(root: Path) -> list[StatedCommand]:
     name, text = _root_file(root, "pyproject.toml")
     try:
         tool = tomllib.loads(text).get("tool", {}) if "[tool." in text else {}
-    except tomllib.TOMLDecodeError:
+    except (ValueError, RecursionError):  # bad TOML, a number or a nesting past the limits
         return []
     tables = [
         ("poe", "poe.tasks"),
@@ -323,16 +323,20 @@ def _lines(node: yaml.Node | None) -> _Shell:
     return [(first, node.value)] if node.end_mark.line == node.start_mark.line else []
 
 
+#: A command that ends so takes the next line with it.
+_GOES_ON = ("\\", "&&", "||", "|")
+
+
 def _retypable(shell: _Shell) -> Iterator[tuple[int, str]]:
     """The lines of *shell* a contributor can type as they stand."""
     continued = False
     for number, line in shell:
         command = line.strip()
-        inside, continued = continued, command.endswith("\\")
+        inside, continued = continued, command.endswith(_GOES_ON)
         if _LEAVES_ROOT.search(command) or "<<" in command:
             return  # what follows runs from there, or is text for a program
         # An indented line sits in a loop or a condition.
-        if inside or line[:1].isspace() or not _CI_TOOL.match(command):
+        if inside or continued or line[:1].isspace() or not _CI_TOOL.match(command):
             continue
         installs = _INSTALLS.search(command)
         if installs and not _OWN_INSTALL.fullmatch(installs[1]):

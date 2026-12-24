@@ -91,6 +91,8 @@ def test_ci_gives_the_lines_a_contributor_can_type(tmp_path: Path) -> None:
         "          pytest --junit=$OUT\n"
         "          cargo test --all \\\n"
         "            --locked\n"
+        "          pytest tests/ &&\n"
+        "          npm test\n"
         "          go test ./...\n"
         "      - run: npm test\n"
         "        working-directory: web\n"
@@ -160,6 +162,12 @@ def test_a_ci_command_is_cited_at_the_step_that_runs_it_from_the_root(tmp_path: 
 )
 def test_a_malformed_ci_file_states_nothing(tmp_path: Path, text: str) -> None:
     assert _commands(tmp_path, {".github/workflows/a.yml": text, ".gitlab-ci.yml": text}) == []
+
+
+@pytest.mark.parametrize("value", ["", "9" * 5000, "[" * 3000 + "]" * 3000])
+def test_a_pyproject_that_cannot_be_read_states_nothing(tmp_path: Path, value: str) -> None:
+    text = f"[tool.poe.tasks]\ntest = 'pytest'\n[tool.x]\na = {value}\n"
+    assert _commands(tmp_path, {"pyproject.toml": text}) == []
 
 
 def test_a_gitlab_job_that_does_not_check_a_change_is_left_out(tmp_path: Path) -> None:
