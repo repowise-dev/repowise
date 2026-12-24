@@ -24,6 +24,10 @@ class WorkspaceRepoEntry(BaseModel):
     # Per-repo stats (populated from each repo's wiki.db)
     repo_id: str | None = None
     file_count: int = 0
+    top_language: str = "unknown"  # the most common one
+    # Whether a model wrote the repo's overview page. False: it was made from
+    # code alone. None: no overview page, or stats from before this field.
+    overview_written: bool | None = None
     symbol_count: int = 0
     page_count: int = 0
     # Pages whose freshness status is fresh, out of ``page_count``.
@@ -35,6 +39,9 @@ class WorkspaceRepoEntry(BaseModel):
     # metrics. Nullable rather than 0.0 so the UI can tell "not measured"
     # apart from "measured as zero".
     health_score: float | None = None
+    # The same score seven days ago, when asked for; None when the two do
+    # not compare.
+    health_week_ago: float | None = None
     # Lifecycle status — surfaced so the web UI can render "needs index"
     # or "missing directory" affordances instead of silently dropping the
     # repo from the sidebar.

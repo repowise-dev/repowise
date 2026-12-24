@@ -6761,7 +6761,7 @@ export interface WorkspaceContractsResponse {
 }
 
 export interface WorkspaceCrossRepoAction {
-  kind: "breaking_contract";
+  kind: "breaking_contract" | "changed_contract";
   title: string;
   impact: string;
   count: number;
@@ -7041,6 +7041,7 @@ export interface WorkspaceRepoActions {
   status: "available" | "unavailable";
   reason?: string;
   horizons?: Record<string, ActionHorizon>;
+  owners?: Record<string, string>;
 }
 
 export interface WorkspaceRepoDiagnostics {
@@ -7063,12 +7064,15 @@ export interface WorkspaceRepoEntry {
   last_commit_at_index?: string | null;
   repo_id?: string | null;
   file_count?: number;
+  top_language?: string;
+  overview_written?: boolean | null;
   symbol_count?: number;
   page_count?: number;
   fresh_page_count?: number;
   doc_coverage_pct?: number;
   hotspot_count?: number;
   health_score?: number | null;
+  health_week_ago?: number | null;
   status?: string;
   docs_enabled?: boolean;
   docs_skip_reason?: string | null;
