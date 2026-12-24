@@ -275,12 +275,21 @@ def walkthrough_digest(rows: Sequence[Walkthrough]) -> str:
     return hashlib.sha256(repr(list(rows)).encode()).hexdigest()[:16]
 
 
+def _called(plan: FlowPlan) -> list[str]:
+    """The steps the entry reaches by calls alone, which is how the prompt reads them."""
+    reached: dict[int, str] = {}
+    for at, step in enumerate(plan.steps):
+        if at == 0 or (step.relation == "calls" and step.parent in reached):
+            reached[at] = step.symbol_id
+    return list(reached.values())
+
+
 def _flows(plans: Sequence[FlowPlan], layers: dict[str, str]) -> list[FlowTrace]:
     """The same operations as symbol ids, for the prompt written without walkthroughs."""
     return [
         FlowTrace(
             entry_point=plan.entry_id,
-            hops=[s.symbol_id for s in plan.steps[:_TRACE_DISPLAY_HOPS]],
+            hops=_called(plan)[:_TRACE_DISPLAY_HOPS],
             score=plan.score,
             lifecycle_breadth=len(
                 {

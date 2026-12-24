@@ -10,18 +10,29 @@ from __future__ import annotations
 
 import re
 
-from .flow_call_sites import CallSite, call_context, code_only
+from .flow_call_sites import _STRING, _TEMPLATE, CallSite, call_context, code_only
 
 # What a name is read off: ``self.``, ``Error::``, ``&``.
 _RECEIVER = re.compile(r"(?:[\w$.&@?*]|::)*$")
 _AFTER = re.compile(r"\s*(?:\.bind\(|[,)\]}]|$)")
 # ``Run:`` in a literal, ``key=`` in an argument list; never ``==`` or ``::``.
 _KEY = re.compile(r"(?:\w\s*(?<![=!<>])=|[\w\"']\s*(?<!:):)$")
+_CALLEE = re.compile(r"(?:[\w$!]|\w<[^()=]*>)$")  # ``submit``, ``useMemo<Row>``
 _NO_CALL = re.compile(
-    r"(?<![.\w])(?:if|elif|while|for|switch|match|return|and|or|not|in|is|def|fn|func|function|catch|typeof)$"
+    r"(?<![.\w])(?:if|elif|while|for|switch|match|case|return|yield|await|async|and|or|not|in|is"
+    r"|let|const|var|import|def|fn|func|function|catch|typeof)$"
+)
+# ``def run``, ``function run<T>``, ``func (s *Server) run``: a parameter list follows.
+_DEFINED = re.compile(
+    r"(?<![.\w])(?:def|fn|func|fun|function\*?)\s+(?:\([^()]*\)\s*)?[\w$.]+\s*(?:<[^()]*>|\[[^()]*\])?$"
 )
 _ACCESSOR = re.compile(r"\s*(?:(?:public|private|protected|static|override)\s+)*(?:get|set)\s+\w")
 _PROPERTY = re.compile(r"\s*@(?:\w+\.)*(?:cached_)?property\b")
+# Text that runs over lines, after what can hold its marks without opening one.
+_BLOCK_TEXT = re.compile(
+    rf"(?P<block>(\"\"\"|''')[\s\S]*?\2|/\*[\s\S]*?\*/)|{_STRING.pattern}|{_TEMPLATE.pattern}"
+    r"|(?<!\\)//[^\n]*|(?<!\S)#\s[^\n]*"
+)
 _REACH = 60
 
 
@@ -29,22 +40,40 @@ def is_read(lines: list[str], start: int | None) -> bool:
     """Whether the method at *start* is a property: naming it reads a value."""
     if not start or start > len(lines):
         return False
-    if _ACCESSOR.match(lines[start - 1]):
-        return True
-    for text in reversed(lines[max(start - 4, 0) : start]):
+    above = start - 1
+    while above and lines[above - 1].lstrip().startswith("@"):
+        above -= 1
+    for text in lines[above:]:  # its decorators, then the method itself
+        if not text.lstrip().startswith("@"):
+            return bool(_ACCESSOR.match(text))
         if _PROPERTY.match(text):
             return True
-        if text.strip() and not text.lstrip().startswith(("@", "def ", "async def ")):
-            return False
     return False
 
 
-def _bracket(text: str, at: int, keyed: bool) -> bool | None:
-    """Whether the bracket at *at* takes arguments; ``None`` for a plain literal around the value."""
+def body_code(lines: list[str], start: int | None, end: int | None) -> list[str]:
+    """The lines of the function at *start*..*end* without their strings and comments."""
+
+    def blank(found: re.Match[str]) -> str:
+        text = found.group()
+        return re.sub(r"[^\n]", " ", text) if found.group("block") else text
+
+    if not start:
+        return []
+    text = "\n".join(lines[start - 1 : max(end or start, start)])
+    return [code_only(t) for t in _BLOCK_TEXT.sub(blank, text).split("\n")]
+
+
+def _bracket(text: str, at: int, keyed: bool, opens: bool) -> bool | None:
+    """Whether the bracket at *at* takes arguments; ``None`` for a plain literal around the value.
+
+    *opens* says that *text* is the line the function around it starts on.
+    """
     before = text[:at].rstrip()
-    named = bool(re.search(r"[\w$>!]$", before)) and not _NO_CALL.search(before)
+    named = bool(_CALLEE.search(before)) and not _NO_CALL.search(before)
     if text[at] == "(":
-        return named
+        own = opens and not re.search(r"[=(@]", before)  # ``public Task run(``
+        return named and not own and not _DEFINED.search(before)
     if text[at] == "{" and named:
         return keyed  # Go's ``Command{Run: serve}``
     if text[at] == "[" and (named or _NO_CALL.search(before)):
@@ -52,11 +81,11 @@ def _bracket(text: str, at: int, keyed: bool) -> bool | None:
     return None
 
 
-def _argument(lines: list[str], line: int, col: int, first: int) -> bool:
-    """Whether the value at *col* of *line* sits in the brackets of a call or a typed literal."""
+def _argument(code: list[str], row: int, col: int) -> bool:
+    """Whether the value at *col* of *row* sits in the brackets of a call or a typed literal."""
     depth, keyed = 0, None
-    for number in range(line, max(first, line - _REACH) - 1, -1):
-        text = lines[number - 1][:col] if number == line else lines[number - 1]
+    for number in range(row, max(-1, row - _REACH - 1), -1):
+        text = code[number][:col] if number == row else code[number]
         if keyed is None and text.strip():
             keyed = _KEY.search(text.rstrip())
             if not keyed and text.rstrip()[-1] not in "(,[{":
@@ -67,32 +96,28 @@ def _argument(lines: list[str], line: int, col: int, first: int) -> bool:
             elif text[at] in "([{" and depth:
                 depth -= 1
             elif text[at] in "([{":
-                takes = _bracket(text, at, bool(keyed))
+                takes = _bracket(text, at, bool(keyed), number == 0)
                 if takes is not None:
                     return takes
     return False
 
 
-def given_site(
-    lines: list[str], start: int | None, end: int | None, name: str
-) -> CallSite | None:
-    """Where the function at *start*..*end* first hands *name* to a call; ``None`` when it does not."""
-    if not start or not name or start > len(lines):
+def given_site(lines: list[str], code: list[str], start: int, name: str) -> CallSite | None:
+    """Where the function at *start* first hands *name* to a call; ``None`` when it does not.
+
+    *code* is its text from :func:`body_code`.
+    """
+    if not name:
         return None
     word = re.compile(rf"(?<![\w$]){re.escape(name)}(?!\w)")
-    code: list[str] | None = None
-    last = min(end or start, len(lines))
-    for number in range(start, last + 1):
-        if name not in lines[number - 1]:
-            continue
-        code = code or [*lines[: start - 1], *map(code_only, lines[start - 1 : last])]
-        text = code[number - 1]
+    for row, text in enumerate(code):
         for found in word.finditer(text):
             col = found.start() - len(_RECEIVER.search(text[: found.start()]).group())
             after = text[found.end() :]
-            if not after.strip() and number < last:
-                after = code[number]
-            if after.strip() and _AFTER.match(after) and _argument(code, number, col, start):
-                context = call_context(lines, number, start, found.start())
-                return CallSite(number, context, (0, number, found.end()), relation="passes_to")
+            if not after.strip() and row + 1 < len(code):
+                after = code[row + 1]
+            if after.strip() and _AFTER.match(after) and _argument(code, row, col):
+                line = start + row
+                context = call_context(lines, line, start, found.start())
+                return CallSite(line, context, (0, line, found.end()), relation="passes_to")
     return None

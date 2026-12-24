@@ -155,6 +155,7 @@ def flow_context(
         "steps": rows,
         "at_step_limit": len(rows) >= MAX_STEPS,
         "enters_class": any(r["relation"] == "has_method" for r in rows),
+        "hands_over": any(r["relation"] == "passes_to" for r in rows),
         "exits": [
             r
             for r in rows

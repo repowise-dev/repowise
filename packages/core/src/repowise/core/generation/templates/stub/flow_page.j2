@@ -3,7 +3,7 @@
     them; what a model adds is the explanation of why each step is there. -#}
 # {{ ctx.title }}
 
-{% if ctx.kind != "Function" %}{{ ctx.kind }} `{{ ctx.public }}` starts{% else %}This operation starts{% endif %} in {% if ctx.public == ctx.steps[0].name and ctx.kind != "Function" %}`{{ ctx.steps[0].path }}`{% else %}`{{ ctx.steps[0].name }}` (`{{ ctx.steps[0].path }}`){% endif %}. {% if ctx.steps | length == 1 %}It is a single step.{% else %}The {{ ctx.steps | length }} steps below are {% if ctx.enters_class %}the methods of the class and the calls that carry them.{% else %}the calls that carry it, in the order the code makes them.{% endif %}{% endif %}{% if ctx.at_step_limit %} The list holds at most {{ ctx.steps | length }} steps, so smaller calls can be missing.{% endif %}
+{% if ctx.kind != "Function" %}{{ ctx.kind }} `{{ ctx.public }}` starts{% else %}This operation starts{% endif %} in {% if ctx.public == ctx.steps[0].name and ctx.kind != "Function" %}`{{ ctx.steps[0].path }}`{% else %}`{{ ctx.steps[0].name }}` (`{{ ctx.steps[0].path }}`){% endif %}. {% if ctx.steps | length == 1 %}It is a single step.{% else %}The {{ ctx.steps | length }} steps below are {% if ctx.enters_class %}methods of the class and the calls that carry them.{% elif ctx.hands_over %}the calls that carry it and the functions it hands over, in the order the code names them.{% else %}the calls that carry it, in the order the code makes them.{% endif %}{% endif %}{% if ctx.at_step_limit %} The list holds at most {{ ctx.steps | length }} steps, so smaller calls can be missing.{% endif %}
 
 <!-- flow-diagram -->
 

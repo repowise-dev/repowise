@@ -9,16 +9,16 @@ import networkx as nx
 import pytest
 
 from repowise.core import generation
-from repowise.core.generation.flow_given import given_site, is_read
+from repowise.core.generation.flow_given import body_code, given_site, is_read
 from repowise.core.generation.flow_pages import FlowPlan, _CallIndex, trace_steps
 from repowise.core.generation.flow_trace import FlowStep
-from repowise.core.generation.onboarding.subkinds.how_it_works import _first_calls
+from repowise.core.generation.onboarding.subkinds.how_it_works import _called, _first_calls
 from repowise.core.generation.page_generator.flow import flow_context, flow_diagram
 
 
 def _site(source: str, name: str = "work"):
     lines = source.split("\n")
-    return given_site(lines, 1, len(lines), name)
+    return given_site(lines, body_code(lines, 1, len(lines)), 1, name)
 
 
 @pytest.mark.parametrize(
@@ -34,6 +34,8 @@ def _site(source: str, name: str = "work"):
         "function run() {\n  emitter.on('x', this.work.bind(this));\n}",
         "func run() {\n\tcmd := &cobra.Command{Use: \"x\", RunE: work}\n}",
         "fn run() {\n    rows.map(Row::work)\n}",
+        "function run() {\n  useCallback<Row>(work);\n}",
+        "const run = memo(work);",
     ],
 )
 def test_an_argument_of_a_call_is_handed_over(source):
@@ -53,6 +55,16 @@ def test_an_argument_of_a_call_is_handed_over(source):
         "def run():\n    work.delay(order)",
         "def run():\n    return table[work]",
         "def run():\n    submit(workers, rework)",
+        "def run(items, work):\n    pass",
+        "def run(items, cb=work):\n    pass",
+        "public async Task run(Order work) {\n}",
+        "def run():\n    def inner(items, work):\n        pass",
+        "func run() {}\nfunc (s *Server) other(work, x int) {}",
+        "function run() {\n  const { a } = await import (work);\n}",
+        "function run() {\n  return (x) => (work);\n}",
+        "function run() {\n  return size > (work);\n}",
+        'def run():\n    """Calls\n    submit(work)\n    """',
+        "function run() {\n  /* old:\n  submit(work)\n  */\n}",
     ],
 )
 def test_a_name_elsewhere_is_not_handed_over(source):
@@ -69,7 +81,14 @@ def test_a_property_is_a_value_and_not_a_function_handed_over():
     assert is_read(["class A {", "  get url() {"], 2)
     assert is_read(["@property", "def url(self):"], 2)
     assert is_read(["@property", "def url(self):"], 1)
+    assert is_read(["@property", "@cache", "def url(self):"], 3)
     assert not is_read(["def other(self): ...", "def url(self):"], 2)
+    assert not is_read(["@property", "def other(self): ...", "def url(self):"], 3)
+    assert not is_read(["  get url() { return 1; }", "  save() {"], 2)
+
+
+def test_text_that_only_looks_like_a_block_comment_hides_nothing():
+    assert _site("function run() {\n  glob('src/**/*.ts');\n  submit(work);\n  glob('*/x');\n}")
 
 
 _SOURCES = {
@@ -178,6 +197,7 @@ def test_a_function_handed_over_is_never_said_to_be_called():
     )
     assert "`load` `app.py:2-3`, called by step 1\n" in page
     assert "`work` `app.py:3-4`, handed over as a value by step 1 in a loop" in page
+    assert "the calls that carry it and the functions it hands over" in page
     assert "Other ways it ends" not in page
     assert "S1 --> S2" in diagram and "S1 -.-> S3" in diagram
     assert first == "load"
@@ -211,3 +231,35 @@ def test_the_base_of_a_class_is_not_a_step_it_calls():
                file_path="base.py", start_line=1, end_line=2)
     g.add_edge("client.py::Client", "base.py::Base", edge_type="extends", confidence=0.9)
     assert "Base" not in _steps(g, "client.py::Client")
+
+
+def test_a_function_that_is_called_later_moves_to_its_caller():
+    g = _graph()
+    g.add_edge("app.py::run", "app.py::load", edge_type="calls", confidence=1.0, call_lines=[2])
+    g.add_edge("app.py::run", "app.py::work", edge_type="references", confidence=0.93)
+    g.add_edge("app.py::load", "app.py::work", edge_type="calls", confidence=1.0, call_lines=[21])
+    out = {n: sum(1 for _ in g.successors(n)) for n in g}
+    steps, _ = trace_steps(_CallIndex(g, out), "app.py::run", lambda path: _SOURCES.get(path, []))
+    assert [(s.name, s.relation, s.parent) for s in steps] == [
+        ("run", "calls", -1), ("load", "calls", 0), ("work", "calls", 1), ("deep", "calls", 2),
+    ]
+
+
+def test_a_constant_that_compares_names_nothing():
+    g = _graph(alias="constant")
+    g.add_edge("app.py::run", "app.py::alias", edge_type="calls", confidence=1.0, call_lines=[2])
+    g.add_edge("app.py::alias", "app.py::work", edge_type="references", confidence=0.93)
+    lines = ["def run():", "    alias()", "", "", "alias = other == work"]
+    out = {n: sum(1 for _ in g.successors(n)) for n in g}
+    steps, _ = trace_steps(_CallIndex(g, out), "app.py::run", lambda path: lines)
+    assert [s.name for s in steps] == ["run", "alias"]
+
+
+def test_how_it_works_follows_calls_alone():
+    rows = [
+        FlowStep(name, name, "app.py", 1, 2, 1, parent, 1, relation=relation)
+        for name, relation, parent in [
+            ("run", "calls", -1), ("work", "passes_to", 0), ("under", "calls", 1), ("load", "calls", 0),
+        ]
+    ]
+    assert _called(FlowPlan("run", "Run", tuple(rows), 1, 1.0)) == ["run", "load"]
