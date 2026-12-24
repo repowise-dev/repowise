@@ -311,8 +311,7 @@ async def test_fixture_manifest_not_container(async_session):
     # Fixture and sample files fold into the nearest remaining container.
     assert by_path[""].file_count == 6
     assert by_path["packages/core"].file_count == 3
-    # With no readable manifest a container is named by its relative path.
-    assert by_path["packages/core"].name == "packages/core"
+    assert by_path["packages/core"].name == "core"
     assert by_path[""].name == "shop"
 
 
@@ -341,7 +340,7 @@ async def test_container_named_from_manifest(async_session, tmp_path):
     ]
     repo = await _seed_nodes_and_edges(async_session, str(tmp_path), nodes)
     names = {c.path: c.name for c in (await c4_builder.build_l2(async_session, repo.id)).containers}
-    assert names == {"": "shop-root", "packages/core": "@shop/core"}
+    assert names == {"": "shop", "packages/core": "core"}
 
 
 async def _seed_two_containers_with_edges(session, edges):

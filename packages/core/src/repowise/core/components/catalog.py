@@ -27,6 +27,8 @@ from typing import Any
 
 import yaml
 
+from repowise.core.empty_matchers import Renaming
+
 COMPONENTS_FILE = ".repowise/components.yaml"
 CATALOG_INFO_FILE = "catalog-info.yaml"
 #: Read in this order; on a duplicate kind and name the earlier file wins.
@@ -105,6 +107,10 @@ class Component:
     #: Directory a derived component covers (``"."`` for the whole repo); files
     #: go to the deepest one.
     root: str | None = None
+    #: What earlier releases called a derived one.
+    former: tuple[str, ...] = ()
+    #: Of a declared one: what it was written for, when another component has its name now.
+    renaming: Renaming | None = None
 
     @property
     def declared(self) -> bool:

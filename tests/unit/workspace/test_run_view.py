@@ -10,7 +10,12 @@ from typing import Any
 import pytest
 
 from repowise.core.build_units.services import RepoServices
-from repowise.core.workspace.config import WORKSPACE_DATA_DIR, RepoEntry, WorkspaceConfig
+from repowise.core.workspace.config import (
+    WORKSPACE_DATA_DIR,
+    ManualContractLink,
+    RepoEntry,
+    WorkspaceConfig,
+)
 from repowise.core.workspace.contracts import Contract, ContractLink, ContractStore
 from repowise.core.workspace.repo_contracts import run_repo_contract_extraction
 from repowise.core.workspace.repo_index import load_libraries_by_repo, load_services_by_repo
@@ -19,6 +24,7 @@ from repowise.core.workspace.run_view import (
     RUN_VIEW_VERSION,
     build_run_view,
     load_run_view,
+    readable_run_view,
     services_first,
     visible_run_view,
     write_run_view,
@@ -413,7 +419,24 @@ def test_code_in_the_folder_of_an_image_is_given_to_it_as_a_guess(tmp_path: Path
     }
     sent = _contract("shop", "tools", "topic::jobs", "provider", topic="jobs")
     view = _view(tmp_path, files, {"shop": RepoServices(("tools",))}, [sent])
-    assert _edges(view)[("web", "publishes", "jobs")]["level"] == "guess"
+    assert _edges(view)[("shop", "publishes", "jobs")]["level"] == "guess"
+
+
+def test_the_one_program_of_a_service_has_the_name_of_the_service(tmp_path: Path) -> None:
+    """The system map calls it that. Two programs of one service keep their deploy names."""
+    files = {
+        "shop/cart/src/main.go": "package main\n",
+        "shop/pay/main.go": "package main\n",
+        "shop/compose.yml": (
+            "services:\n  basket: {build: cart/src}\n"
+            "  pay-api: {build: pay, command: serve}\n  pay-jobs: {build: pay, command: work}\n"
+        ),
+    }
+    services = RepoServices(("cart/src", "pay"), packages={"cart/src": "github.com/acme/cart"})
+    view = _view(tmp_path, files, {"shop": services})
+    nodes = {n["name"]: n for n in view["nodes"]}
+    assert set(nodes) == {"cart", "pay-api", "pay-jobs"}
+    assert [e["says"] for e in nodes["cart"]["evidence"]] == ["basket builds cart/src"]
 
 
 def test_a_program_picked_from_several_on_one_folder_is_a_guess(tmp_path: Path) -> None:
@@ -600,7 +623,7 @@ def test_what_a_hidden_repo_deploys_is_not_shown_by_name(tmp_path: Path) -> None
         ),
     }
     view = _view(tmp_path, files, {"a": RepoServices(), "b": RepoServices()})
-    assert ("web", "uses", "ledger") in _edges(view)
+    assert ("b", "uses", "ledger") in _edges(view)
     seen = visible_run_view(view, ["b"])
     assert {(n["kind"], n["repo"] or n["repos"][0]) for n in seen["nodes"]} == {
         ("app", "b"),
@@ -659,6 +682,22 @@ def test_a_program_needs_every_repo_it_was_read_from(tmp_path: Path) -> None:
     assert visible_run_view(view, ["cart"])["nodes"] == []
 
 
+def test_a_repo_that_could_not_be_read_keeps_the_last_names_of_its_services(tmp_path: Path) -> None:
+    files = {
+        "shop/cart/src/main.go": "package main\n",
+        "shop/cart/src/Dockerfile": "FROM scratch\nCOPY main.go /\nCMD cart\n",
+        "shop/compose.yml": "services:\n  cart: {build: cart/src}\n",
+    }
+    _write(tmp_path, files)
+    contract = _contract("shop", "cart/src", "http::GET::/cart", "provider")
+    last = {"shop": RepoServices(("cart/src",), {"cart/src": "cartservice"})}
+    repos = {"shop": tmp_path / "shop"}
+    names = build_service_name_map(repos, tmp_path)
+    store = ContractStore(contracts=[contract], service_names=names.to_dict())
+    view = asyncio.run(write_run_view(store, {}, repos, tmp_path, last))
+    assert view is not None and set(_nodes(view)) == {"cartservice"}
+
+
 def test_a_view_is_stored_and_a_failed_build_removes_the_old_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -666,11 +705,14 @@ def test_a_view_is_stored_and_a_failed_build_removes_the_old_one(
     repos = {"shop": tmp_path / "shop"}
     view = asyncio.run(write_run_view(ContractStore(), services, repos, tmp_path))
     assert view is not None and load_run_view(tmp_path) == view
+    # A caller that stores the view itself gets the same check without a folder.
+    assert readable_run_view(view) == view
+    assert readable_run_view({**view, "version": RUN_VIEW_VERSION + 1}) is None
 
     def fail(*_: object) -> None:
         raise RuntimeError
 
-    monkeypatch.setattr("repowise.core.workspace.run_view.build_run_view", fail)
+    monkeypatch.setattr("repowise.core.workspace.run_view.member.build_run_view", fail)
     assert asyncio.run(write_run_view(ContractStore(), services, repos, tmp_path)) is None
     assert load_run_view(tmp_path) is None
 
@@ -736,6 +778,62 @@ def test_a_repo_s_own_view_is_kept_beside_its_contracts(tmp_path: Path) -> None:
     assert view is not None and set(_nodes(view)) == {"orders", "web"}
 
 
+def test_a_socket_message_goes_from_its_sender_to_its_receiver(tmp_path: Path) -> None:
+    server = """import { Server } from 'socket.io';
+const io = new Server(3000);
+io.of('/orders').emit('shipped', order);
+"""
+    client = """import { io } from 'socket.io-client';
+const socket = io('https://h/orders');
+socket.on('shipped', show);
+const updates = new WebSocket(`wss://${host}/ws/updates`);
+"""
+    endpoint = '@app.websocket("/ws/updates")\nasync def updates(): ...\n'
+    names = ("api", "live", "web")
+    _write(tmp_path, {"api/s.ts": server, "live/ws.py": endpoint, "web/c.ts": client})
+    for name in names:
+        _write(tmp_path / name, {".git/HEAD": ""})
+        asyncio.run(store_units(tmp_path / name))
+    programs = "".join(f"  {n}: {{build: {n}}}\n" for n in names)
+    _write(tmp_path, {"compose.yml": f"services:\n{programs}"})
+    config = WorkspaceConfig(repos=[RepoEntry(path=n, alias=n) for n in names])
+    asyncio.run(run_cross_repo_hooks(config, tmp_path, list(names)))
+    view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
+    assert view is not None
+    edges = _edges(view)
+    # The client opens the socket at an endpoint, and is sent the message.
+    assert set(edges) == {("api", "calls", "web"), ("web", "calls", "live")}
+    message = edges["api", "calls", "web"]
+    sent_by, sent_to = message["source"], message["target"]
+    [sent] = message["evidence"]
+    assert (sent["repo"], sent["file"], sent["says"]) == ("api", "s.ts", "sends /orders#shipped")
+    [opened] = edges["web", "calls", "live"]["evidence"]
+    assert (opened["repo"], opened["says"]) == ("web", "calls /ws/updates")
+    assert view["services_first"]["connections"] == 2
+
+    # A request between the same two programs is an edge of its own.
+    _write(tmp_path, {"web/r.py": '@app.get("/ping")\ndef ping(): ...\n'})
+    _write(tmp_path, {"api/r.js": "await fetch('http://web:80/ping');\n"})
+    asyncio.run(run_cross_repo_hooks(config, tmp_path, list(names)))
+    view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
+    assert view is not None
+    both = [e for e in view["edges"] if (e["source"], e["target"]) == (sent_by, sent_to)]
+    assert {e["protocol"]: e["evidence"][0]["says"] for e in both} == {
+        "http": "calls GET /ping",
+        "socket": "sends /orders#shipped",
+    }
+    assert len({e["id"] for e in both}) == 2
+    assert view["services_first"]["connections"] == 2
+
+    # A link written by hand names no file, and the message still goes the same way.
+    config.contracts.manual_links = [
+        ManualContractLink("web", "api", "socket", "socket::/Orders#Shipped", "consumer")
+    ]
+    asyncio.run(run_cross_repo_hooks(config, tmp_path, list(names)))
+    view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
+    assert view is not None and set(_edges(view)) == set(edges)
+
+
 def test_a_workspace_update_stores_the_view(tmp_path: Path) -> None:
     for name in ("api", "web"):
         _write(tmp_path / name, {"main.go": "package main\n", ".git/HEAD": ""})
@@ -792,7 +890,7 @@ def test_an_up_to_date_workspace_without_the_view_is_given_one(
     if left == "a failed build":
         update()
         with monkeypatch.context() as broken:
-            broken.setattr("repowise.core.workspace.run_view.build_run_view", None)
+            broken.setattr("repowise.core.workspace.run_view.member.build_run_view", None)
             update()
         assert not stored.exists()
     elif left == "an older version":

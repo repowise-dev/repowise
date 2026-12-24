@@ -337,7 +337,8 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 | `lines` | Identifier, literal, alternation or regex query: `{path, line, kind, text}`, definitions first, max 50. An `a\|b` query serves one group per alternative |
 | `matched_as` | `alternation` or `regex`: how a grep-shaped query was read |
 | `unmatched` | Alternatives with no line. With `complete: true` they occur nowhere |
-| `complete`, `reasons` | Whether `lines` is every match, and why not |
+| `complete`, `reasons` | Whether `lines` is every match (in `scope`, when one is given), and why not |
+| `scope_note`, `scope_suggestions` | The prefixes of `scope` no indexed file lives under. With none left nothing is searched, `note` says so and the suggestions are the nearest directories. A scoped search that finds nothing names where it looked |
 
 | Row | Fields |
 |-----|--------|
@@ -760,7 +761,7 @@ A `package_dependency` row appears only when the dependent's imports reach the f
 
 ### `get_conformance`
 
-`violations` (`source`, `target`, `rule_source` / `rule_target`, `edge_kind`), `cycles` (`nodes`, `length`), `violation_count`, `cycle_count`, `total_cycles`, `total_capped` (`total_cycles` is "at least"), `rules_evaluated`, `empty_matchers` (`where`, `matcher`, `suggestion`: rule names that match no service, only when there are any). A report that never ran says so, not zero counts.
+`violations` (`source`, `target`, `rule_source` / `rule_target`, `edge_kind`), `cycles` (`nodes`, `length`), `violation_count`, `cycle_count`, `total_cycles`, `total_capped` (`total_cycles` is "at least"), `rules_evaluated`, `empty_matchers` (`where`, `matcher`, `suggestion`: rule names that match no service, only when there are any), `renamed_matchers` (`where`, `matcher`, `suggestion`, `covers`, `message`: rules that use a name a service had before, `suggestion` is its name now. `covers` is `earlier` when the rule keeps to that service. When nothing stored says which service the name means, it is `both` for a rule that forbids and `neither` for one that allows). A report that never ran says so, not zero counts.
 
 ### `get_dependency_path`
 

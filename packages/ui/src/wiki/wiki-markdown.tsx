@@ -26,6 +26,12 @@ import {
  */
 type WikiLinkLookup = (anchor: string) => { href: string; kind: WikiLinkKind } | null;
 
+/** The two ways prose points at a page: a code reference, or its name in bold. */
+interface WikiLinkLookups {
+  code: WikiLinkLookup;
+  name: WikiLinkLookup;
+}
+
 type WikiLinkComponent = React.ElementType<{
   href: string;
   className?: string;
@@ -117,7 +123,7 @@ function ClientCodeBlock({ code, language }: { code: string; language: string })
 }
 
 function buildComponents(
-  resolveLink: WikiLinkLookup | null,
+  resolve: WikiLinkLookups | null,
   LinkComponent: WikiLinkComponent,
   pathIndex: PathIndex,
   buildPathHref: ((pageId: string) => string) | undefined,
@@ -199,7 +205,7 @@ function buildComponents(
     const anchor = text.trim();
     // The interlinker's own resolutions win — it can resolve symbols and page
     // titles, which the path index deliberately does not attempt.
-    const linked = resolveLink ? resolveLink(anchor) : null;
+    const linked = resolve?.code(anchor) ?? null;
     const viaPath = linked ? null : resolvePath(pathIndex, anchor);
     const href = linked?.href ?? (viaPath ? buildPathHref?.(viaPath.pageId) : undefined);
 
@@ -275,11 +281,25 @@ function buildComponents(
       {children}
     </a>
   ),
-  strong: ({ children }) => (
-    <strong className="font-semibold text-[var(--color-text-primary)]">
-      {children}
-    </strong>
-  ),
+  strong: ({ children }) => {
+    const name = extractText(children).trim();
+    const linked = resolve?.name(name);
+    return (
+      <strong className="font-semibold text-[var(--color-text-primary)]">
+        {linked ? (
+          // The name as text: a code span in it could be a link of its own.
+          <Link
+            href={linked.href}
+            className="underline decoration-[var(--color-border-hover)] underline-offset-2 transition-colors hover:text-[var(--color-accent-primary)] hover:decoration-current"
+          >
+            {name}
+          </Link>
+        ) : (
+          children
+        )}
+      </strong>
+    );
+  },
   };
 }
 
@@ -303,8 +323,8 @@ interface WikiMarkdownProps {
   content: string;
   /**
    * Resolved forward links for this page (``page.metadata.wiki_links``).
-   * When provided alongside ``buildHref``, inline backtick refs that match
-   * a link anchor render as clickable internal links.
+   * When provided alongside ``buildHref``, inline backtick refs and bold page
+   * names that match a link anchor render as clickable internal links.
    */
   wikiLinks?: WikiLinkRef[];
   /** Maps a resolved ``{ pageId, kind }`` to an in-app href. */
@@ -332,21 +352,23 @@ export function WikiMarkdown({
   const pathIndex = useMemo(() => buildPathIndex(pages ?? []), [pages]);
 
   const components = useMemo(() => {
-    let resolveLink: WikiLinkLookup | null = null;
+    let resolve: WikiLinkLookups | null = null;
     if (wikiLinks && wikiLinks.length > 0 && buildHref) {
-      const index = buildAnchorIndex(wikiLinks);
-      resolveLink = (anchor) => {
-        const hit = index.get(anchor);
-        if (!hit) return null;
-        return { href: buildHref(hit.pageId, hit.kind), kind: hit.kind };
+      const lookup = (names: boolean): WikiLinkLookup => {
+        const index = buildAnchorIndex(wikiLinks, { names });
+        return (anchor) => {
+          const hit = index.get(anchor);
+          return hit ? { href: buildHref(hit.pageId, hit.kind), kind: hit.kind } : null;
+        };
       };
+      resolve = { code: lookup(false), name: lookup(true) };
     }
     // Path hits are always file-kind by construction.
     const buildPathHref = buildHref
       ? (pageId: string) => buildHref(pageId, "file")
       : undefined;
     const renderers = buildComponents(
-      resolveLink,
+      resolve,
       LinkComponent,
       pathIndex,
       buildPathHref,

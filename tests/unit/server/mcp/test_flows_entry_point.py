@@ -14,7 +14,7 @@ from repowise.core.workspace.contracts import (
     write_contract_store,
 )
 from repowise.core.workspace.repo_contracts import repo_contracts_path
-from repowise.server.mcp_server import _state
+from repowise.server.mcp_server import _state, embed
 from repowise.server.mcp_server._enrichment import CrossRepoEnricher
 
 _SYMBOL_ID = "src/auth/service.py::AuthService"
@@ -120,6 +120,27 @@ async def test_effects_leave_a_stored_file_unread_once_the_setting_is_off(symbol
 
     assert not block["rows"]
     assert "contracts.in_repo is off" in block["not_read"]["requests_and_messages"]
+
+
+async def test_effects_read_the_contracts_a_host_passed(symbol_node, tmp_path):
+    # The host's rows win over a file in the checkout, for the block only.
+    path = repo_contracts_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_contract_store(ContractStore(repo_provenance={"r": {INDEXED_KEY: "1"}}), path)
+
+    with embed.serving(None, contracts=_store("test-repo").to_dict()):
+        block = await _effects()
+
+    assert [row["ref"] for row in block["rows"]] == ["http::GET::/users"]
+    assert "requests_and_messages" not in block["not_read"]
+    assert not (await _effects())["rows"]
+
+
+async def test_a_host_without_contracts_is_not_told_the_setting_is_off(symbol_node):
+    with embed.serving(None, contracts={}):
+        block = await _effects()
+
+    assert "given no contracts" in block["not_read"]["requests_and_messages"]
 
 
 async def test_effects_read_the_repos_own_contracts(symbol_node, tmp_path):
