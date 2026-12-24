@@ -31,6 +31,7 @@ import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
+from repowise.core.workspace.contract_places import add_place
 from repowise.core.workspace.origins import ContractOrigin
 from repowise.core.workspace.sql_text import opens_statement, reads_as_sql
 
@@ -778,7 +779,7 @@ class SqlStringsDialect:
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         out: list[Contract] = []
-        seen: set[str] = set()
+        seen: dict[str, Contract | None] = {}
         for literal, line in self._sql_literals(ctx.content, ctx.suffix):
             for table_raw, verb in self._tables_in(literal):
                 if (
@@ -789,8 +790,9 @@ class SqlStringsDialect:
                     continue
                 key = table_raw.lower()
                 if key in seen:
+                    if (first := seen[key]) is not None:
+                        add_place(first, verb, line)
                     continue
-                seen.add(key)
                 contract = build_table_consumer(
                     ctx,
                     table_raw=table_raw,
@@ -799,6 +801,7 @@ class SqlStringsDialect:
                     line=line,
                     origin=ContractOrigin.SQL_STRING,
                 )
+                seen[key] = contract
                 if contract is not None:
                     out.append(contract)
         return out

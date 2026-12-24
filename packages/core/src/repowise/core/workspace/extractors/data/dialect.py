@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
+from repowise.core.workspace.contract_places import add_place
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import line_at
@@ -221,15 +222,19 @@ def build_table_consumer(
 def dedup_consumers(
     ctx: ScanContext, client: str, found: list[tuple[str, str, int]]
 ) -> list[Contract]:
-    """One consumer per table and verb in *found*, ``(raw_table, verb, line)``."""
+    """One consumer per table and verb in *found*, ``(raw_table, verb, line)``.
+
+    A later use is a place of the first one's row."""
     out: list[Contract] = []
-    seen: set[tuple[str, str]] = set()
+    seen: dict[tuple[str, str], Contract | None] = {}
     for raw, verb, line in found:
         key = (raw.lower(), verb)
         if key in seen:
+            if (first := seen[key]) is not None:
+                add_place(first, verb, line)
             continue
-        seen.add(key)
         contract = build_table_consumer(ctx, table_raw=raw, verb=verb, client=client, line=line)
+        seen[key] = contract
         if contract is not None:
             out.append(contract)
     return out
