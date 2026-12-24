@@ -151,6 +151,8 @@ def _attach_health(
     directive = _directive(delta, payload.get("impacted_tests"))
     if action := _patch_coverage_action(payload.get("patch_coverage")):
         directive["next_actions"].append(action)
+    if not diagnostics:
+        _count_unmeasured_files((payload.get("impacted_tests") or {}).get("line_coverage") or {})
     if payload.get("patch_coverage") and not diagnostics:
         payload["patch_coverage"] = _compact_patch_coverage(payload["patch_coverage"])
     ordered = {"directive": directive, "health_delta": block}
@@ -164,6 +166,15 @@ def _attach_health(
         ordered[key] = value
     payload.clear()
     payload.update(ordered)
+
+
+def _count_unmeasured_files(line_coverage: dict) -> None:
+    """Files with no coverage data as a count: they name nothing to act on.
+
+    ``include=["diagnostics"]`` keeps the list.
+    """
+    if unmeasured := line_coverage.pop("no_coverage_data", None):
+        line_coverage["no_coverage_data_total"] = len(unmeasured)
 
 
 def _gated(block: dict) -> bool:

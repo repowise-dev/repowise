@@ -409,11 +409,12 @@ def selection_block(
     ``import_closure_total`` when there are any and stored for recovery.
     *detail* adds ``why`` and ``basis_by_file``.
 
-    With *direct* (an agent's head, see :func:`agent_head`) the listed head
-    leads with the selectors of tests that call a changed function themselves
-    and never lists a test that runs with every subset. Without it the head is
-    the run list itself, which the Review page and ``repowise risk`` turn into
-    the command to run.
+    With *direct* (an agent's block, see :func:`agent_head`) the listed head
+    leads with the tests the change edits and those that call a changed
+    function, never lists a test that runs with every subset, and ``summary``
+    leaves the run-all reason to ``reasons``. Without it the head is the run
+    list itself, which the Review page and ``repowise risk`` turn into the
+    command to run.
     """
     # In run order (``test_ranking``).
     run_list, broadcast, closure = split_apart(selection)
@@ -435,6 +436,8 @@ def selection_block(
     if rest and not (broad and (run_all or degraded)):
         collector.add(f"{label}.tests_to_run not listed ({len(rest)})", rest)
     reasons = [share] if share else list(selection.reasons)
+    if run_all and not reasons:
+        reasons = [_first_reason(selection)]
     if len(reasons) > _REASONS_LIMIT:
         collector.add(
             f"{label}.reasons beyond cap={_REASONS_LIMIT} "
@@ -444,6 +447,20 @@ def selection_block(
     basis_rows = sorted(selection.basis.items())
     always = sum(not selected_by_change(selection, t) for t in selection.test_files)
     status = "run_all" if run_all else "degraded" if degraded else "selected"
+    ours = direct or any(t.split("::", 1)[0] in selection.basis for t in shown)
+    order = AGENT_ORDER if direct is not None and ours else ORDER
+    if degraded:
+        summary = (
+            f"the index predates files changed outside this change, so {held} of "
+            f"{suite} test files were selected{order if shown else ''}; "
+            "run the whole suite, or `repowise update` to narrow it."
+        )
+    elif run_all and direct is not None:
+        summary = _agent_run_all_summary(len(shown))
+    else:
+        summary = _summary(
+            selection, len(run_list), always, len(shown), len(broadcast), len(closure), share, order
+        )
     block: dict[str, Any] = {
         "status": status,
         "run_all": run_all,
@@ -456,15 +473,7 @@ def selection_block(
         "total": len(run_list),
         "truncated": bool(rest),
         "always_run_total": always,
-        "summary": (
-            f"the index predates files changed outside this change, so {held} of "
-            f"{suite} test files were selected{ORDER if shown else ''}; "
-            "run the whole suite, or `repowise update` to narrow it."
-            if degraded
-            else _summary(
-                selection, len(run_list), always, len(shown), len(broadcast), len(closure), share
-            )
-        ),
+        "summary": summary,
     }
     for key, tests in zip(APART_KEYS, (broadcast, closure), strict=True):
         if tests:
@@ -523,24 +532,42 @@ def agent_head(
 ) -> tuple[list[str], list[str]]:
     """``(listed head, run-list entries it leaves out)`` for an agent.
 
-    *direct* selectors lead, then the tests the change reaches or edits; a file
-    whose selector is listed is not listed again. Any other test that runs
-    with every subset is never listed: nothing links it to this change, so
-    listing it would read as a test of the changed code (``always_run_total`` counts them). The head
-    takes no more characters than the first *limit* reached tests would, since
-    a test id is longer than its file and the head must not grow the response.
+    The tests the change edits lead, in at most half the head and leaving room
+    for the first of the *direct* selectors that follow; the other tests the
+    change reaches come last. A file already listed, whole or by a selector, is
+    not listed again. Any other test that runs with every subset is never
+    listed: nothing links it to this change, so listing it would read as a test
+    of the changed code (``always_run_total`` counts them). After its first
+    entry the head takes no more characters than the first *limit* reached tests
+    would, so the response does not grow: a selector that does not fit is listed
+    as its file.
     """
     reached = [t for t in run_list if of_the_change(selection, t)]
+    edited = [t for t in reached if t.split("::", 1)[0] in selection.basis]
     budget = sum(len(t) for t in reached[:limit])
+    # The first edited test always leads; the next ones up to half the room, while
+    # the first direct test's file still fits after them.
+    kept_free = len(direct[0].split("::", 1)[0]) if direct else 0
+    leading: list[str] = []
+    used = 0
+    for test in edited[: limit // 2]:
+        used += len(test)
+        if leading and used > min(budget // 2, budget - kept_free):
+            break
+        leading.append(test)
     head: list[str] = []
     files: set[str] = set()
-    for test in dict.fromkeys([*direct, *reached]):
+    for test in dict.fromkeys([*leading, *direct, *edited, *reached]):
         path = test.split("::", 1)[0]
-        if test == path and path in files:
+        if path in head or (test == path and path in files):
             continue
-        budget -= len(test)
-        if len(head) == limit or (head and budget < 0):
+        if len(head) == limit:
             break
+        if head and len(test) > budget:
+            test = path
+            if path in files or len(path) > budget:
+                continue
+        budget -= len(test)
         head.append(test)
         files.add(path)
     listed = set(head)
@@ -548,8 +575,12 @@ def agent_head(
     return head, rest
 
 
+#: After the tests listed under run-all.
+THEN_THE_REST = "then every other test, here or in CI."
 NO_TESTS = "No test needs to run for this change."
 ORDER = ", listed likeliest to fail first"
+#: The order :func:`agent_head` lists in.
+AGENT_ORDER = ", edited and direct tests first"
 
 
 def _first_reason(selection: Selection) -> str:
@@ -566,6 +597,13 @@ def _run_all_summary(lead: str, listed: int) -> str:
     return f"Run every test: {lead}{named}"
 
 
+def _agent_run_all_summary(listed: int) -> str:
+    """The run-all verdict without its reason, which ``reasons`` states beside it."""
+    if not listed:
+        return "Run every test: see reasons."
+    return f"Run these {listed} first, {THEN_THE_REST}"
+
+
 def _summary(
     selection: Selection,
     total: int,
@@ -574,6 +612,7 @@ def _summary(
     broadcast: int = 0,
     closure: int = 0,
     share: str | None = None,
+    order: str = ORDER,
 ) -> str:
     if selection.run_all or share:
         return _run_all_summary(share or _first_reason(selection), listed)
@@ -588,8 +627,8 @@ def _summary(
     rule = (
         f", {always} of them because they run with every subset (not listed)" if always else ""
     )
-    # ``tests_to_run`` is in run order; said here, or an agent reads it as alphabetical.
-    shown += ORDER if listed else ""
+    # The order of ``tests_to_run``; said here, or an agent reads it as alphabetical.
+    shown += order if listed else ""
     if known and held == len(known):
         return f"{total} test(s) to run for this change, every test file there is{rule}{shown}."
     if spread:

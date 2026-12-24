@@ -322,8 +322,8 @@ change, a candidate, not proof.
   ([payload](../architecture/test-intelligence.md#the-impacted_tests-payload)).
   Its `line_coverage` holds `untested_changes` (the strong signal: in the map,
   but nothing covers the touched lines), `stale_test_candidates` (covered lines
-  whose guarding test is absent from the diff) and `no_coverage_data` (not in
-  the map).
+  whose guarding test is absent from the diff) and `no_coverage_data_total`, the number of
+  files not in the map (`include=["diagnostics"]` lists them as `no_coverage_data`).
 - **Self-check before a push:** `get_change_risk` without a `revspec` measures
   `patch_coverage` over what a push would bring (the working tree with
   untracked files, or `HEAD`) from the merge-base with CI's branch. Uncommitted

@@ -212,17 +212,17 @@ reaches stays unknown, since C++ calls resolve less often than the tests run the
     "untested_changes": [{"source_file": "...", "uncovered_lines": [...]}],
     "stale_test_candidates": [...],
     "covered": [...],
-    "no_coverage_data": [...]
+    "no_coverage_data_total": 3
   },
-  "summary": "23 test(s) to run for this change (9 of 412 test files); showing first 10; the rest can be skipped."
+  "summary": "23 test(s) to run for this change (9 of 412 test files); showing 10, edited and direct tests first; the rest can be skipped."
 }
 ```
 
 Statuses other than `selected` carry `run_all: true`: `run_all` (`reasons` says why;
 `tests_to_run` is what to run first), `no_index`, `unknown` (git or index read failed),
 `config_invalid` (`tests.*` does not parse), `timeout` (over 30 seconds;
-`repowise impacted-tests` gives the same answer), `busy` (a selection is still running),
-`no_source_line_changes`.
+`repowise impacted-tests` gives the same answer), `busy` (a selection is still running).
+A change that only deletes lines, or edits only docs, is `selected` like any other.
 
 ## Matching changed lines
 

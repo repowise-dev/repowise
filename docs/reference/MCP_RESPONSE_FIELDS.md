@@ -433,7 +433,7 @@ In workspace mode the directive adds `will_break_consumers`, `missing_cross_repo
 | `in_repo_contracts` | Unless `contracts.in_repo` is off, when the change stops serving a route callers in this repo call: one line naming the route and up to 3 callers. `include=["findings"]` adds `in_repo_breaks` |
 | `status` | `"nothing_to_score"` on an empty diff |
 
-- **`next_actions`** names only what the diff needs: inspect a finding at `path:line`, run the selected tests, cover changed lines.
+- **`next_actions`** names only what the diff needs: inspect a finding at `path:line`, run the selected tests, cover changed lines. With `run_all`, it points to `impacted_tests`, which holds the tests to run first and why every test must run.
 - **`include=["scales"]`** adds each field's unit and the `review_priority` tercile (`Below-typical`, `Typical`, `Above-typical diff size`).
 - **`include=["diagnostics"]`** adds the raw `score` (0 to 10), `fallback_band`, `risk_authority`, `score_measures`, `score_unit`, `baseline_sample_size`, `features`, `drivers`, fix-history `density` and `percentile`, and `health_delta.analyzer`, `.base`, `.head`, `.limits`.
 - **`include=["findings"]`** lists every finding with its expand call as `inspect`, and `health_delta.changed_symbols` (up to 50, with `changed_symbols_total`): `path`, `symbol`, `change` (`added`, `edited`, `deleted`, `moved`), `lines`, `moved_from`. `evidence` adds the evidence checklist. `tests` adds `impacted_tests.why` and `basis_by_file`.
@@ -463,15 +463,15 @@ The `repowise impacted-tests` selection over every touched path.
 |-------|---------|
 | `status` | `selected`, `run_all`, `degraded`, or a nothing-selected reason |
 | `run_all`, `reasons`, `reasons_total` | No subset can be vouched for, or the selection covers most of the suite. Up to 3 reasons |
-| `tests_to_run`, `total`, `truncated` | Max 10: tests that call an edited function directly first, then the rest in [run order](CLI_REFERENCE.md#repowise-impacted-tests-revspec). Tests that run with every subset are counted in `total` and `always_run_total`, never listed |
+| `tests_to_run`, `total`, `truncated` | Max 10: tests the change edits first (at most five ahead of the next group), then tests that call an edited function directly, then the rest in [run order](CLI_REFERENCE.md#repowise-impacted-tests-revspec). Tests that run with every subset are counted in `total` and `always_run_total`, never listed |
 | `broadcast_total`, `import_closure_total` | Left out of the list and `total`, still run |
 | `tests_to_run_kind` | `test_id` when a coverage node id is listed, else `test_file` |
 | `basis` | `measured`, `inferred` or `none` |
 | `why`, `basis_by_file` | `include=["tests"]`: per-file reason and evidence (`coverage`, `changed-test`, `call-graph`, `import-graph`, `conftest`, `full-run`, `no-tests-needed`, ...) |
-| `map_present`, `line_coverage` | With a coverage map. `line_coverage` buckets changed lines as `untested_changes`, `stale_test_candidates`, `covered`, `no_coverage_data` |
+| `map_present`, `line_coverage` | With a coverage map. `line_coverage` buckets changed lines as `untested_changes`, `stale_test_candidates`, `covered`, and counts files with no data in `no_coverage_data_total` (absent at zero). `include=["diagnostics"]` lists them as `no_coverage_data` instead |
 
-- **Nothing-selected statuses:** `no_index`, `unknown`, `config_invalid`, `timeout` (over 30 seconds), `busy`, `no_source_line_changes`. Each sets `run_all`, and `repowise impacted-tests` gives the answer.
-- **`degraded`:** the index lags the change and the selection holds over half the tests. The directive asks for every test.
+- **Nothing-selected statuses:** `no_index`, `unknown`, `config_invalid`, `timeout` (over 30 seconds), `busy`. Each sets `run_all`, and `repowise impacted-tests` gives the answer.
+- **`degraded`:** the index lags the change and the selection holds over half the tests. The directive asks for the listed tests first, then every other one.
 - Build a per-test map with `pytest --cov=<package> --cov-context=test` (pytest-cov) and `repowise coverage add`.
 
 ### patch_coverage
