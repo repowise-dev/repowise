@@ -28,24 +28,31 @@ from .published_names import (
 #: ``from <module> import a, b as c`` or the parenthesised form, at any indent
 #: (a guarded or ``TYPE_CHECKING`` import publishes a name too).
 _FROM_IMPORT = re.compile(
-    r"(?:^|[:;])[ \t]*from[ \t]+(?P<module>[.\w]+)[ \t]+import[ \t]*"
+    r"(?:^|[:;])[ \t]*from[ \t]+(?P<module>[.\w]+)(?:[ \t]|\\\n)+import(?:[ \t]|\\\n)*"
     r"(?:\((?P<many>[^)]*)\)|(?P<one>(?:\\\n|[^\n;])*))",
     re.MULTILINE,
 )
 _IMPORT = re.compile(r"(?:^|[:;])[ \t]*import[ \t]+(?P<modules>[^\n;]+)", re.MULTILINE)
 _PY_COMMENT = re.compile(r"#[^\n]*")
 _DUNDER_ALL = re.compile(r"^__all__[^=\n]*=\s*[\[(](?P<names>[^\])]*)[\])](?P<more>[^\n]*)", re.M)
-_DUNDER_ALL_GROWS = re.compile(r"^__all__\s*(?:\+=|\.)|^[ \t]+__all__\b", re.MULTILINE)
+_DUNDER_ALL_GROWS = re.compile(
+    r"""^__all__\s*(?:\+=|\.)|^[ \t]+__all__\b|["']__all__\b""", re.MULTILINE
+)
 _ANY_DUNDER_ALL = re.compile(r"__all__[^=\n]*=\s*[\[(]([^\])]*)[\])]")
 _QUOTED = re.compile(r"""["'](\w+)["']""")
 #: A module that imports by name while it runs, and the names it may mean.
-_LAZY = re.compile(r"^def __getattr__|\bimport_module\b|\blazy_loader\b", re.MULTILINE)
+_LAZY = re.compile(
+    r"^def __getattr__|\bimport_module\b|\blazy_loader\b|\b__import__\b", re.MULTILINE
+)
 _QUOTED_MODULE = re.compile(r"""["']([.\w]+)["']""")
 #: Lines that may import from a private or a relative module, for ``git grep -E``.
 _PRIVATE_IMPORT_LINE = (
     r"(^|[:;])[[:space:]]*(from|import)[[:space:]](.*[^A-Za-z0-9])?_[A-Za-z0-9]"
     r"|(^|[:;])[[:space:]]*from[[:space:]]+[.]"
-    r"|^def __getattr__|import_module|lazy_loader"
+    r"|^def __getattr__|import_module|lazy_loader|__import__"
+    # An import over several lines, which holds the private name on a later one.
+    r"|(from|import)[[:space:]].*\\[[:space:]]*$"
+    r"|^[[:space:]]*([A-Za-z0-9_ ]+,)*[[:space:]]*_[A-Za-z0-9][A-Za-z0-9_, ]*[)]?[[:space:]]*(#.*)?$"
 )
 _PY_SUFFIXES = (".py", ".pyi")
 
@@ -92,6 +99,7 @@ class _PythonFiles(NameFiles):
             parts = _module_parts(path)
             for i in range(len(parts)):
                 self.targets[parts[i:]].add(path)
+        self.private = set().union(*self.targets.values())
         self.code = {path: _PY_COMMENT.sub("", text) for path, text in sources.items()}
         self.imports = {path: list(self._imports(path, code)) for path, code in self.code.items()}
         self.known: dict[str, list[Edge]] = {}
@@ -112,8 +120,21 @@ class _PythonFiles(NameFiles):
         imported = defaultdict(list)
         for target, there, here in self.imports[path]:
             imported[here].append((target, there))
-        code = _IMPORT.sub(blank, _FROM_IMPORT.sub(blank, self.code[path]))
-        return handed_out(path, parsed[0], code, imported)
+        # An import in a class body is one of its fields, and stays.
+        held = {
+            n
+            for s in parsed[0].symbols or ()
+            if s.kind == "class"
+            for n in range(s.start_line, s.end_line + 1)
+        }
+        text = self.code[path]
+
+        def kept(m: re.Match[str]) -> str:
+            return m[0] if m.string.count("\n", 0, m.start()) + 1 in held else blank(m)
+
+        return handed_out(
+            path, parsed[0], _IMPORT.sub(kept, _FROM_IMPORT.sub(kept, text)), imported
+        )
 
     def listed(self, path: str) -> list[str] | None:
         """The names ``__all__`` lists; ``None`` without one, or when code adds to it."""
@@ -130,7 +151,7 @@ class _PythonFiles(NameFiles):
         for m in _FROM_IMPORT.finditer(code):
             names = (m["many"] if m["many"] is not None else m["one"]).replace("\\\n", "")
             for name, here in _items(names):
-                yield from self._taken(importer, _dotted(m["module"]), name, here)
+                yield from self._taken(importer, m["module"], name, here)
         for m in _IMPORT.finditer(code):
             for name, here in _items(m["modules"]):
                 for file in self._within(_dotted(name)):
@@ -139,16 +160,24 @@ class _PythonFiles(NameFiles):
             for file in self.targets.get(_dotted(name), ()):
                 yield file, ALL, ANY
 
-    def _taken(
-        self, importer: str, module: tuple[str, ...], name: str, here: str
-    ) -> Iterable[Edge]:
-        """What ``from module import name as here`` brings *importer*."""
-        for file in self.targets.get(module, ()) if module else ():
+    def _taken(self, importer: str, written: str, name: str, here: str) -> Iterable[Edge]:
+        """What ``from written import name as here`` brings *importer*."""
+        module = _dotted(written)
+        for file in self.targets.get(module, ()) if module else self._around(importer, written):
             if file != importer:
                 yield file, name, here
         # ``from ._internal import models``: the module itself, so all of it.
         for file in self.targets.get((*module, name), ()):
             yield file, ALL, here
+
+    def _around(self, importer: str, dots: str) -> list[str]:
+        """The private package ``from . import a`` names in *importer*, one more
+        up for each further dot."""
+        folder = PurePosixPath(importer)
+        for _dot in dots:
+            folder = folder.parent
+        found = (str(folder / f"__init__{suffix}") for suffix in _PY_SUFFIXES)
+        return [file for file in found if file in self.private]
 
     def _within(self, module: tuple[str, ...]) -> Iterable[str]:
         """The files ``import a._b.c`` loads: the module's and each package's around it."""
@@ -188,6 +217,7 @@ def read_python_published(source: Any, sha: str, private: Sequence[str]) -> Publ
     if len(raw) < len(wanted):
         return {}
     try:
-        return python_published({p: b.decode("utf-8", "replace") for p, b in raw.items()}, private)
+        sources = {p: b.decode("utf-8", "replace") for p, b in raw.items()}
+        return python_published({p: s.replace("\r\n", "\n") for p, s in sources.items()}, private)
     except UnreadError:
         return {}

@@ -335,6 +335,8 @@ def public_ids(parsed: Iterable[Any]) -> frozenset[str]:
         # An old-style JavaScript class is a function whose members are public.
         script = path.endswith(JS_SUFFIXES)
         bodies = {_local(s.id) for s in symbols if s.kind in _CALLABLES and not script}
+        # Kotlin's ``fun Job()`` beside ``interface Job`` shares its id.
+        bodies -= {_local(s.id) for s in symbols if s.kind in _CONTAINERS}
         out.update(
             s.id
             for s in _declared_members(path, symbols)
@@ -347,17 +349,27 @@ def public_ids(parsed: Iterable[Any]) -> frozenset[str]:
 
 def _declared_members(path: str, symbols: Sequence[Any]) -> Sequence[Any]:
     """*symbols* without what no caller can name: a member of what a Java or C#
-    file never declares (an anonymous class's), and a Python module's dunders."""
+    file never declares (an anonymous class's), and what a Python module says of
+    itself or keeps for its own use."""
     if path.endswith((".java", ".cs")):
         declared = {_bare(s.name) for s in symbols} | {""}
         return [s for s in symbols if _bare(s.parent_name or "") in declared]
     if path.endswith(".py"):
-        return [s for s in symbols if not _MODULE_DUNDER.match(_local(s.id))]
+        return [
+            s
+            for s in symbols
+            if not (
+                _MODULE_DUNDER.match(_local(s.id))
+                or _MODULE_TOOL.search(getattr(s, "signature", None) or "")
+            )
+        ]
     return symbols
 
 
 #: ``__author__``, a module's ``__getattr__``: what a module says of itself, no API.
 _MODULE_DUNDER = re.compile(r"__\w+__$")
+#: ``logger = logging.getLogger(__name__)``, ``T = TypeVar("T")``.
+_MODULE_TOOL = re.compile(r"^\w+[^=]*=\s*(?:\w+\.)*(?:getLogger|get_logger|TypeVar|ParamSpec)\(")
 
 
 def _hidden_names(symbols: Sequence[Any]) -> set[str]:
@@ -620,12 +632,13 @@ def _partial_left(
     lost = {name for held, name in left.items() if held not in still}
     if not lost or not head_sha or not getattr(source, "repo_path", None):
         return frozenset()
-    names = "|".join(sorted(lost))
+    # A long list does not fit a command line: any name then, up to the file ceiling.
+    names = "|".join(sorted(lost)) if len(lost) <= 200 else "[A-Za-z_][A-Za-z0-9_]*"
     declares = (
         rf"partial +(class|struct|interface|record|record +struct) +({names})([^A-Za-z0-9_]|$)"
     )
-    proc = run_git(["-C", source.repo_path, "grep", "-l", "-E", declares, head_sha, "--", "*.cs"])
-    files = [line.split(":", 1)[1] for line in proc.stdout.splitlines() if ":" in line]
+    proc = run_git(["-C", source.repo_path, "grep", "-lzE", declares, head_sha, "--", "*.cs"])
+    files = [name.split(":", 1)[1] for name in proc.stdout.split("\0") if ":" in name]
     if len(files) > MAX_PARSED_FILES:
         return frozenset()
     return frozenset(left.keys() & parts(parse_files(source.read(head_sha, sorted(files)))).keys())
@@ -731,8 +744,6 @@ class _Head:
     #: ``{local id: files}`` of symbols the head side declares and the base side did not.
     new: dict[str, set[str]]
     by_id: dict[str, Any]
-    #: ``{(file, class name)}`` the head side declares.
-    classes: frozenset[tuple[str, str]]
     #: ``{name: (file, symbol)}`` of everything the head side declares.
     named: dict[str, list[tuple[str, Any]]]
     #: What holds each C# symbol of either side, by the symbol's ``id()``.
@@ -757,12 +768,6 @@ def _head_view(inputs: ApiInputs) -> _Head:
             base = _bare(h.parent_name)
             bases[(path, h.child_name)].append(base)
             by_name[h.child_name].append(base)
-    classes = frozenset(
-        (path, s.name)
-        for path, pf in files.items()
-        for s in pf.symbols or ()
-        if s.kind in _CONTAINERS
-    )
     named: dict[str, list[tuple[str, Any]]] = defaultdict(list)
     for path, pf in files.items():
         for s in pf.symbols or ():
@@ -771,9 +776,7 @@ def _head_view(inputs: ApiInputs) -> _Head:
     for pf in (*inputs.base_parsed, *inputs.head_parsed):
         if pf.file_info.path.endswith(".cs"):
             holders |= _cs_holders(pf)
-    return _Head(
-        files, frozenset(by_id), members, bases, by_name, new, by_id, classes, named, holders
-    )
+    return _Head(files, frozenset(by_id), members, bases, by_name, new, by_id, named, holders)
 
 
 def _cs_holders(pf: Any) -> dict[int, str]:
@@ -1010,7 +1013,8 @@ def _still_offered(c: Any, base: Any, head: _Head, inputs: ApiInputs) -> bool:
     same = [
         s
         for path, s in head.named.get(c.name, ())
-        if (path == c.file or _one_unit(path, c.file)) and held_by(s) == held_by(base)
+        if (path == c.file or _one_unit(path, c.file, inputs.head_text))
+        and held_by(s) == held_by(base)
     ]
     if base.kind in _CONTAINERS:
         return _in_holder(base, head.holders) in inputs.partial or any(
@@ -1023,17 +1027,26 @@ def _still_offered(c: Any, base: Any, head: _Head, inputs: ApiInputs) -> bool:
 
 def _compiler_writes(c: Any, base: Any, head: _Head, inputs: ApiInputs) -> bool:
     """Whether *base* is a C# or Java constructor that took nothing, of a class
-    still there without one that takes values in its header."""
+    still there without one that takes values in its header. Not of a Java class
+    that extends another, whose own constructor may take values, nor of a C#
+    ``partial`` one, whose other parts may hold a constructor."""
     if (
         not c.file.endswith((".cs", ".java"))
         or c.name != _bare(base.parent_name or "")
         or re.search(r"\(\s*\)", base.signature or "") is None
     ):
         return False
-    held = [path for path, cls in head.classes if cls == base.parent_name]
+    held = [(path, s) for path, s in head.named.get(base.parent_name, ()) if s.kind in _CONTAINERS]
     return bool(held) and not any(
-        _takes_values(inputs.head_text.get(path, ""), c.name) for path in held
+        _takes_values(inputs.head_text.get(path, ""), c.name)
+        or "partial" in s.modifiers
+        or (path.endswith(".java") and _extends(head.files[path], s.name))
+        for path, s in held
     )
+
+
+def _extends(pf: Any, cls: str) -> bool:
+    return any(h.child_name == cls and h.kind == "extends" for h in pf.heritage or ())
 
 
 def _takes_values(text: str, cls: str) -> bool:
@@ -1052,17 +1065,24 @@ _GO_ONE_SYSTEM = re.compile(
 )
 
 
-def _one_unit(path: str, other: str) -> bool:
+_GO_BUILD = re.compile(r"^//go:build ", re.MULTILINE)
+
+
+def _one_unit(path: str, other: str, head_text: Mapping[str, str]) -> bool:
     """Whether two files declare into one namespace, so callers name neither:
     any two C# files, two Go files of one folder that build for every system
-    (``f_linux.go`` stands in for ``f_windows.go`` nowhere)."""
+    (``f_linux.go`` stands in for ``f_windows.go`` nowhere, nor does a file
+    under ``//go:build``)."""
     if path.endswith(".cs") and other.endswith(".cs"):
         return True
     both_go = path.endswith(".go") and other.endswith(".go")
     return (
         both_go
         and path.rpartition("/")[0] == other.rpartition("/")[0]
-        and not (_GO_ONE_SYSTEM.search(path) or _GO_ONE_SYSTEM.search(other))
+        and not any(
+            _GO_ONE_SYSTEM.search(p) or _GO_BUILD.search(head_text.get(p, ""))
+            for p in (path, other)
+        )
     )
 
 

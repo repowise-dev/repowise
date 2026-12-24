@@ -624,12 +624,19 @@ def test_a_partial_class_with_a_part_the_change_left_alone_is_not_removed(tmp_pa
     head = _git(tmp_path, "rev-parse", "HEAD")
     assert st._partial_left(source, head, base, []) == {"N.A"}
     assert st._partial_left(None, head, base, base) == frozenset()
+    # More names than a command line holds.
+    many = "namespace N;\n" + "".join(
+        f"public partial class {'L' * 90}{i} {{ }}\n" for i in range(999)
+    )
+    base += st.parse_files({"M.cs": many.encode()})
+    assert st._partial_left(source, head, base, []) == {"N.A"}
 
 
 def test_what_an_anonymous_class_or_a_module_holds_for_itself_is_no_public_api():
     field = "public class B {\n public static final Runnable R = new Runnable() { %s };\n}\n"
     assert _rows({"B.java": field % "public void run() {}"}, {"B.java": field % ""}) == {}
-    assert _rows({"a.py": '__author__ = "x"\nOLD = 1\n'}, {"a.py": ""}) == {"OLD": "measured"}
+    own = '__author__ = "x"\nlogger = logging.getLogger(__name__)\nT = TypeVar("T")\nOLD = 1\n'
+    assert _rows({"a.py": own}, {"a.py": ""}) == {"OLD": "measured"}
 
 
 def test_overloads_that_share_an_id_break_nobody_when_each_still_fits():
@@ -652,6 +659,20 @@ def test_a_constructor_the_compiler_writes_is_no_removal():
     head = {"A.java": "public class A {\n public A(int n) {}\n public void f() {}\n}\n"}
     assert list(_rows(base, head).values()) == ["measured"]
 
+    # The class it extends may take values, and so may another part of a partial one.
+    java = "public class A extends B {\n%s public void f() {}\n}\n"
+    base = {"A.java": java % " public A() { super(1); }\n"}
+    assert list(_rows(base, {"A.java": java % ""}).values()) == ["measured"]
+    cs = "namespace N;\npublic partial class A {\n%s public void F() {}\n}\n"
+    base = {"A.cs": cs % " public A() {}\n"}
+    assert list(_rows(base, {"A.cs": cs % ""}).values()) == ["measured"]
+
+
+def test_a_kotlin_function_named_like_an_interface_hides_none_of_its_members():
+    job = "package p\n\ninterface Job {\n fun cancel()\n%s}\n\nfun Job(x: Int): Job = TODO()\n"
+    rows = _rows({"A.kt": job % " fun join()\n"}, {"A.kt": job % ""})
+    assert rows == {"Job.join": "measured"}
+
 
 def test_a_primary_constructor_leaves_no_empty_one():
     base = {"A.cs": "namespace N;\npublic class A { public A() {} public void F() {} }\n"}
@@ -667,6 +688,9 @@ def test_what_stands_in_another_namespace_or_for_another_system_hides_no_removal
     go = "package p\n\nfunc F(a int) {}\n"
     linux = {"p/f_linux.go": go + "\n"}
     assert _rows({"p/f_windows.go": go, "p/f_linux.go": go}, linux) == {"F": "measured"}
+    tagged = "//go:build linux\n\n" + go
+    both = {"p/kqueue.go": "//go:build darwin\n\n" + go, "p/epoll.go": tagged}
+    assert _rows(both, {"p/epoll.go": tagged + "\n"}) == {"F": "measured"}
 
 
 def test_a_removed_constant_or_alias_is_a_row_and_an_edited_one_is_not():

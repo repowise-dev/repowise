@@ -38,6 +38,7 @@ from repowise.core.analysis.signature_effect import (
 def test_annotations_and_nullable_hints_are_no_change(before, after, language, effect):
     assert classify_signature_change(before, after, language, "method").effect == effect
 
+
 BREAKS = {EFFECT_BREAKING, EFFECT_UNKNOWN}
 
 
@@ -462,6 +463,13 @@ def test_parameter_renames_follow_whether_callers_can_name_them(before, after, l
         ("void f(Map<K, V> m)", "void f(Map<? extends K, ? extends V> m)", EFFECT_COMPATIBLE),
         ("void f(Map<? extends K, V> m)", "void f(Map<K, V> m)", EFFECT_BREAKING),
         ("void f(Map<K, V> m)", "void f(Map<? extends K, W> m)", EFFECT_BREAKING),
+        # One bound turned round, another added: ``Map<Integer, V>`` no longer fits.
+        ("void f(Map<? extends K, V> m)", "void f(Map<? super K, ? extends V> m)", EFFECT_BREAKING),
+        (
+            "void f(Map<? extends K, V> m)",
+            "void f(Map<? extends K, ? super V> m)",
+            EFFECT_COMPATIBLE,
+        ),
         ("void f(List<List<K>> m)", "void f(List<List<? extends K>> m)", EFFECT_BREAKING),
     ],
 )

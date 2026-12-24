@@ -858,25 +858,26 @@ def _compare_type(old: str, new: str, lang: str | None, subject: str | None, not
 _WILDCARD = re.compile(r"\? (?:extends|super) ")
 
 
-def _outer_wildcards(text: str) -> tuple[str, int]:
-    """A Java type without the wildcards of its own type arguments, and how many
-    there were. One deeper down stays: ``List<List<String>>`` is no
-    ``List<List<? extends String>>``."""
-    out, count = text, 0
-    for m in reversed(list(_WILDCARD.finditer(text))):
+def _outer_wildcards(text: str) -> tuple[str, dict[int, str]]:
+    """A Java type without the wildcards of its own type arguments, and ``{where
+    one stood in it: the wildcard}``. One deeper down stays:
+    ``List<List<String>>`` is no ``List<List<? extends String>>``."""
+    out, last, found = "", 0, {}
+    for m in _WILDCARD.finditer(text):
         before = text[: m.start()]
         if before.count("<") - before.count(">") == 1:
-            out, count = out[: m.start()] + out[m.end() :], count + 1
-    return out, count
+            out += text[last : m.start()]
+            found[len(out)], last = m.group(), m.end()
+    return out + text[last:], found
 
 
 def _widens(narrow: str, wide: str, lang: str | None) -> bool:
     """Whether every member of the union *narrow* is a member of the union
-    *wide*, or Java's *wide* is *narrow* with wildcards for its type arguments."""
+    *wide*, or Java's *wide* is *narrow* with more wildcards for its type arguments."""
     if lang == "java":
         (bare, had), (same, has) = _outer_wildcards(narrow), _outer_wildcards(wide)
         if bare == same:
-            return has > had
+            return len(has) > len(had) and had.items() <= has.items()
     lhs, rhs = _split(narrow, lang, seps="|"), _split(wide, lang, seps="|")
     return lhs is not None and rhs is not None and set(lhs) < set(rhs)
 

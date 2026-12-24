@@ -37,9 +37,12 @@ _LOADS = re.compile(
 )
 #: Every module a file names in an import or export of any form.
 _ANY_MODULE = re.compile(r"""\b(?:from|import)\s*["']([^"']+)["']""")
-#: A string or a comment; the comment goes, the string (``"http://x"``) stays.
+#: A string or a comment; the comment goes, the string (``"http://x"``) stays,
+#: and so does a ``/*`` in a regular expression's class or one that never closes.
 _JS_COMMENT = re.compile(
-    r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|(?P<comment>//[^\n]*|/\*.*?\*/)""", re.DOTALL
+    r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`"""
+    r"""|(?P<comment>//[^\n]*|(?<![\[\\])/\*.*?\*/)|(?<![\[\\])/\*.*""",
+    re.DOTALL,
 )
 _CODE_SUFFIX = re.compile(r"(?:\.d)?\.[mc]?[jt]sx?$")
 _ASSET = re.compile(
@@ -55,6 +58,22 @@ _PUBLISH_KEYS = ("files", "bin", "publishConfig")
 _DEPENDENCY_KEYS = (
     "dependencies", "devDependencies", "peerDependencies", "optionalDependencies",
 )  # fmt: skip
+#: Files that say a package without an entry is a library or a workspace, and no app.
+_PUBLISHES = (
+    "ng-package.json",
+    "deno.json",
+    "deno.jsonc",
+    "jsr.json",
+    "pnpm-workspace.yaml",
+    "lerna.json",
+)
+#: Keys that say the same.
+_LIBRARY_KEYS = ("peerDependencies", "sideEffects", "workspaces", "schematics")
+_NODE_SUBPATHS = frozenset((
+    "assert/strict", "dns/promises", "fs/promises", "inspector/promises", "path/posix",
+    "path/win32", "readline/promises", "stream/consumers", "stream/promises", "stream/web",
+    "timers/promises", "util/types",
+))  # fmt: skip
 _NODE_MODULES = frozenset((
     "assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants",
     "crypto", "dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2",
@@ -79,7 +98,9 @@ def npm_entry_files(package_dir: str, manifest: Mapping[str, Any], files: set[st
     falls back to is not there.
 
     Ceiling: a bundle named after nothing in the source reads as the package's
-    ``index`` for its main entry, and leaves the whole package open for a subpath.
+    ``index`` for its main entry, and leaves the whole package open for a
+    subpath. The targets of one key are taken to show one API, so a target that
+    leads nowhere counts only when the key's others do too.
     """
     if not manifest or _published_as_another(manifest):
         return None
@@ -90,6 +111,8 @@ def npm_entry_files(package_dir: str, manifest: Mapping[str, Any], files: set[st
         return None
     if not (keys or main or any(manifest.get(k) for k in _PUBLISH_KEYS)):
         found = _index_files(package_dir, files)
+        if not found and _is_library(package_dir, manifest, files):
+            return None
         return {".": found} if found else {}
     out: dict[str, set[str]] = {}
     for key, targets in _code_targets(keys, main, manifest):
@@ -112,6 +135,13 @@ def _code_targets(
         code = [t for t in targets if not _ASSET.search(t)]
         if code or not targets:
             yield key, code
+
+
+def _is_library(package_dir: str, manifest: Mapping[str, Any], files: set[str]) -> bool:
+    """Whether a package that names no entry says elsewhere it is no app."""
+    return any(k in manifest for k in _LIBRARY_KEYS) or any(
+        posixpath.join(package_dir, name) in files for name in _PUBLISHES
+    )
 
 
 def _published_as_another(manifest: Mapping[str, Any]) -> bool:
@@ -150,7 +180,7 @@ def _typed_paths(versions: Any) -> Iterable[tuple[str, list[str]]]:
     declarations again for older compilers, and may name its subpaths there only."""
     for paths in versions.values() if isinstance(versions, dict) else ():
         for path, targets in paths.items() if isinstance(paths, dict) else ():
-            listed = [t for t in targets if isinstance(t, str)]
+            listed = [t for t in targets if isinstance(t, str)] if isinstance(targets, list) else []
             if path == ".":
                 yield ".", listed
             elif "*" not in path:  # with one it only renames paths inside the build
@@ -233,7 +263,8 @@ def npm_still_offered(
 ) -> set[tuple[str, str]]:
     """Those of *gone* (``{path: names it declared at the first of shas}``), as
     ``(path, name)``, that every entry of the package exporting one still
-    exports, under its own name, at the second, wherever it is declared now.
+    exports, under its own name, at the second, wherever it is declared now
+    (an export of a name its file no longer has offers nothing).
     Blocking (git reads and parsing)."""
     before, after = (
         _package(source, sha, package_dir, manifest, _tree(source, sha))
@@ -245,12 +276,12 @@ def npm_still_offered(
     try:
         for key, entries in before[1].items():
             shown = follow([(e, ALL, ALL) for e in entries], before[0])
-            was = _offered(before[0], entries)
-            now = _offered(after[0], after[1].get(key, ()))
+            now = after[1].get(key, ())
             for path, name in list(kept):
                 if path not in shown or (shown[path] is not None and name not in shown[path]):
                     continue
-                if name not in was & now or before[0].renamed(path, name):
+                offered = _offers(before[0], entries, name) and _offers(after[0], now, name)
+                if not offered or before[0].renamed(path, name):
                     kept.discard((path, name))
     except UnreadError:
         return set()
@@ -304,18 +335,24 @@ def _with_folders(
     return entries
 
 
-def _offered(files: _ScriptFiles, entries: Iterable[str]) -> set[str]:
-    """Every name *entries* export, wherever it is declared."""
-    seen: set[str] = set()
-    out: set[str] = set()
-    todo = set(entries)
+def _offers(files: _ScriptFiles, entries: Iterable[str], name: str) -> bool:
+    """Whether *entries* export *name* and it leads to a declaration."""
+    seen: set[tuple[str, str]] = set()
+    todo = [(entry, name) for entry in entries]
     while todo:
-        files.load(todo)
-        seen |= todo
-        out |= {n for file in todo for n in files.names[file]}
-        stars = {t for f in todo for t, there, here in files.passed[f] if there == here == ALL}
-        todo = stars - seen
-    return out
+        files.load({file for file, _name in todo})
+        batch, todo = [at for at in todo if at not in seen], []
+        seen |= set(batch)
+        for file, wanted in batch:
+            passed = files.passed[file]
+            by_name = [(t, there) for t, there, here in passed if here == wanted]
+            if any(there == ALL or target == file for target, there in by_name):
+                return True  # a whole module, or a declaration here under another name
+            if wanted in files.names[file] and not by_name:
+                return True
+            stars = [t for t, there, here in passed if there == here == ALL]
+            todo += by_name or [(target, wanted) for target in stars]
+    return False
 
 
 class _ScriptFiles(NameFiles):
@@ -332,13 +369,11 @@ class _ScriptFiles(NameFiles):
         self.source, self.sha, self.tree = source, sha, tree
         self.scope = SimpleNamespace(path_set=tree, has_sfc_files=False)
         #: ``{an import of the package by its own name: its file}``.
-        self.own = {
-            f"{manifest.get('name')}{key.removeprefix('.')}": min(found)
-            for key, found in entries.items()
-        }
+        name = str(manifest.get("name"))
+        self.own = {f"{name}{key.removeprefix('.')}": min(found) for key, found in entries.items()}
         #: Packages from outside this one.
-        self.external = {n for k in _DEPENDENCY_KEYS for n in manifest.get(k) or ()}
-        self.external.discard(manifest.get("name"))
+        listed = [manifest.get(k) for k in _DEPENDENCY_KEYS]
+        self.external = {n for names in listed if isinstance(names, dict) for n in names} - {name}
         #: ``{file: what it exports of other files, or of its own under another name}``.
         self.passed: dict[str, list[Edge]] = {}
         self.known: dict[str, list[Edge]] = {}
@@ -375,8 +410,7 @@ class _ScriptFiles(NameFiles):
         package that is not found; ``None`` for another package or an asset."""
         from repowise.core.ingestion.resolvers.typescript import _resolve_relative
 
-        if _ASSET.search(module):
-            return None
+        asset = _ASSET.search(module) is not None
         if module in self.own:
             return self.own[module]
         if module.startswith("."):
@@ -384,12 +418,17 @@ class _ScriptFiles(NameFiles):
             stem = posixpath.normpath(stem)
             typed = (f"{s}{d}" for s in (stem, f"{stem}/index") for d in _DECLARATIONS)
             hit = _resolve_relative(module, importer, self.scope)
+            if asset:  # ``./to.json`` may be ``to.json.ts``
+                return hit if hit and _CODE_SUFFIX.search(hit) else None
             return hit or next((t for t in typed if t in self.tree), UNREAD)
+        if asset:
+            return None
         parts = module.removeprefix("node:").split("/")
         name = "/".join(parts[:2]) if module.startswith("@") else parts[0]
         types = f"@types/{name.removeprefix('@').replace('/', '__')}"
         outside = module.startswith("node:") or not self.external.isdisjoint((name, types))
-        return None if outside or name in _NODE_MODULES else UNREAD
+        node = module in _NODE_MODULES or module in _NODE_SUBPATHS
+        return None if outside or node else UNREAD
 
     def _read(self, path: str, parsed: Any, text: str) -> None:
         code = _uncommented(text)
@@ -397,7 +436,7 @@ class _ScriptFiles(NameFiles):
         shown = _exported_as(code, aliases)
         own = {s.name for s in parsed.symbols or () if s.parent_name is None}
         names = {*(parsed.exports or ()), *aliases}
-        names |= {n for m in _EXPORT_LIST.finditer(code) for n in _listed(m[1]).values()}
+        names |= {n for m in _EXPORT_LIST.finditer(code) for _local, n in _listed(m[1])}
         passed: list[Edge] = [(path, a, n) for a in own for n in shown(a) if n != a]
         imported: dict[str, list[tuple[str, str]]] = defaultdict(list)
         imports = parsed.imports or ()
@@ -448,13 +487,13 @@ def _exported_as(code: str, aliases: Mapping[str, str]) -> Any:
     for exported, local in aliases.items():
         names[local].append(exported)
     for m in _EXPORT_LIST.finditer(code):
-        for local, exported in _listed(m[1]).items():
+        for local, exported in _listed(m[1]):
             if exported not in names[local]:
                 names[local].append(exported)
     return lambda local: names.get(local, [])
 
 
-def _listed(names: str) -> dict[str, str]:
-    """``{name here: exported name}`` of an export list's ``a, type b as c``."""
+def _listed(names: str) -> list[tuple[str, str]]:
+    """``(name here, exported name)`` of an export list's ``a, type b as c``."""
     items = [item.replace("type ", " ").split() for item in names.split(",")]
-    return {words[0]: words[-1] for words in items if words}
+    return [(words[0], words[-1]) for words in items if words]

@@ -169,6 +169,57 @@ def test_a_tree_or_a_barrel_that_cannot_be_read_leaves_the_package_open(npm, mon
     assert npm({"src/index.ts": ""}) == "open"
 
 
+@pytest.mark.parametrize(
+    "between",
+    [
+        'import { foo } from "./a";\nexport { foo, foo as bar };\n',
+        'import { foo } from "./a";\nexport class C {\n  static get = foo;\n}\n',
+        'import * as a from "./a";\nexport class C {\n  get = a.foo;\n}\n',
+        'import type { foo } from "./a";\nexport interface C {\n  get: typeof foo;\n}\n',
+        'import { foo } from "./a";\nconst g = /[/*]/;\nexport { foo };\n/** doc */\n',
+        'import { foo } from "./a";\nconst g = `x/*`;\nexport { foo };\n/** doc */\n',
+    ],
+)
+def test_every_way_a_file_hands_a_name_on_publishes_it(npm, between):
+    published = npm({"src/index.ts": 'export * from "./b";\n', "src/b.ts": between})
+    assert published is None or "foo" in published
+
+
+def test_a_module_named_like_an_asset_or_a_node_module_is_no_dead_end(npm):
+    index = {"src/index.ts": 'export * from "./to.json";\n'}
+    assert npm(index, path="src/to.json.ts") is None
+    # A path of the project's own, which only its compiler options explain.
+    assert npm({"src/index.ts": 'export * from "util/a";\n'}, path="src/util/a.ts") == "open"
+    assert npm({"src/index.ts": 'import "fs/promises";\nimport "./x.css";\n'}) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("manifest", "files"),
+    [
+        ({"peerDependencies": {"@angular/core": "19"}}, {}),
+        ({}, {"ng-package.json": "{}"}),
+        ({"workspaces": ["packages/*"]}, {}),
+    ],
+)
+def test_a_library_that_names_no_entry_is_no_app(npm, manifest, files):
+    assert npm({}, manifest={"name": "web"}) == frozenset()
+    assert npm(files, manifest={"name": "web", **manifest}) == "open"
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        {"dependencies": True},
+        {"dependencies": [{}]},
+        {"name": ["x"]},
+        {"typesVersions": {"*": {"a": None, "b": 5}}},
+    ],
+)
+def test_a_manifest_of_odd_values_is_read_all_the_same(npm, odd):
+    index = {"src/index.ts": 'export { foo } from "./a";\n'}
+    assert npm(index, manifest={**_MAIN, **odd}) in ({"foo"}, "open")
+
+
 def test_a_long_barrel_is_read_a_round_at_a_time(npm, monkeypatch):
     reads = []
     read = _Source.read
@@ -202,6 +253,10 @@ def test_a_name_counts_as_kept_only_where_each_entry_still_exports_it(offered):
     before = {"src/index.ts": index, "src/a.ts": foo, "src/b.ts": "export const z = 1;\n"}
     moved = {**before, "src/a.ts": 'export * from "./c";\n', "src/c.ts": foo}
     assert offered(before, moved, two) == {("src/a.ts", "foo")}
+    # An export whose name is gone offers nothing.
+    dangling = {**before, "src/index.ts": 'export { foo } from "./a";\n'}
+    assert offered(dangling, {**dangling, "src/a.ts": "export const y = 1;\n"}, two) == set()
+    assert offered(dangling, moved, two) == {("src/a.ts", "foo")}
     # The other entry's ``foo`` is another one.
     other = {**before, "src/a.ts": "export const y = 1;\n", "src/b.ts": foo}
     assert offered(before, other, two) == set()
@@ -235,6 +290,9 @@ def test_a_private_module_handed_on_whole_publishes_every_name(face):
         ("pkg/__init__.py", "try: from ._a import foo\nexcept ImportError: foo = None\n"),
         ("pkg/__init__.pyi", "from ._a import foo as foo\n"),
         ("pkg/__init__.py", '__all__ = ["foo"]\n'),
+        ("pkg/__init__.py", "from ._a \\\n    import foo\n"),
+        ("pkg/b.py", "class Client:\n    from ._a import foo\n"),
+        ("pkg/b.py", "from ._a import foo as f\n\n\nclass Client:\n    get = staticmethod(f)\n"),
     ],
 )
 def test_a_name_a_public_module_imports_or_lists_is_published(path, face):
@@ -243,7 +301,13 @@ def test_a_name_a_public_module_imports_or_lists_is_published(path, face):
 
 
 @pytest.mark.parametrize(
-    "listed", ['__all__ = ["*"]\n', '__all__ = ["keep"] + _more\n', "__all__ = [*_names]\n"]
+    "listed",
+    [
+        '__all__ = ["*"]\n',
+        '__all__ = ["keep"] + _more\n',
+        "__all__ = [*_names]\n",
+        '__all__ = ["keep"]\nglobals()["__all__"].append("foo")\n',
+    ],
 )
 def test_a_list_that_is_not_plain_publishes_every_name(listed):
     sources = {"pkg/__init__.py": "from ._a import *\n", "pkg/_a.py": listed + _FOO}
@@ -261,3 +325,47 @@ def test_a_public_class_publishes_the_private_ones_it_builds_on():
     }
     got = python.python_published(sources, ["pkg/_client.py", "pkg/_base.py"])
     assert got == {"pkg/_client.py": {"Client", "Local"}, "pkg/_base.py": {"Base"}}
+
+
+def test_a_private_class_publishes_what_its_body_takes_and_its_own_package_holds():
+    sources = {
+        "pkg/__init__.py": "from ._core.client import Client\n",
+        "pkg/_core/__init__.py": "class Base:\n    pass\n",
+        "pkg/_core/client.py": (
+            "from . import Base\nfrom .._a import foo, keep as k\n\n\nclass Client(Base):\n"
+            "    from .._a import other\n    get = foo\n\n    def send(self):\n        return k()\n"
+        ),
+        "pkg/_a.py": _FOO,
+    }
+    got = python.python_published(sources, ["pkg/_core/__init__.py", "pkg/_a.py"])
+    assert got == {"pkg/_core/__init__.py": {"Base"}, "pkg/_a.py": {"foo", "other"}}
+
+
+def test_a_private_import_over_several_lines_is_found_in_git(tmp_path):
+    from repowise.core.analysis.change_health.sources import GitRevisionSource
+    from repowise.core.analysis.git_cli import run_git
+
+    faces = {
+        "a": "from pkg import (\r\n    b,\r\n    _a,\r\n)\r\nfoo = _a.foo\r\n",
+        "b": "from pkg import \\\n    _b\n",
+    }
+    git = [
+        "-C",
+        str(tmp_path),
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "-c",
+        "core.autocrlf=false",
+    ]
+    (tmp_path / "pkg").mkdir()
+    for name, face in faces.items():
+        (tmp_path / "pkg" / f"{name}.py").write_bytes(face.encode())
+        (tmp_path / "pkg" / f"_{name}.py").write_text(_FOO)
+    run_git([*git, "init", "-q"])
+    run_git([*git, "add", "."])
+    run_git([*git, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "seed"])
+    source = GitRevisionSource(str(tmp_path), hunks=False)
+    private = ["pkg/_a.py", "pkg/_b.py"]
+    assert python.read_python_published(source, "HEAD", private) == dict.fromkeys(private)

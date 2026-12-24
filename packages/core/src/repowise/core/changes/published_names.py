@@ -13,7 +13,8 @@ each language passes a name on is read by :mod:`.published_python` and
 Only a package read to the end hides a name: one file, import or entry that
 cannot be read leaves every name published. Read at one commit, from git.
 
-Ceilings: a type a function returns without naming it is not followed, and a
+Ceilings: what a function returns without naming a type is not followed, a
+module Python imports by a name put together while it runs is not seen, and a
 package that lists no ``exports`` can also be imported by a path into its build,
 which counts only where the build is the source itself.
 """
@@ -66,6 +67,7 @@ def follow(starts: Iterable[Edge], files: NameFiles) -> dict[str, set[str] | Non
     """Every name *starts* publish, through the files that pass names on."""
     out: dict[str, set[str] | None] = {}
     seen: set[tuple[str, str]] = set()
+    by_name: dict[str, dict[str, list[Edge]]] = {}
     todo = list(starts)
     while todo:
         files.load({file for file, _there, _here in todo})
@@ -77,15 +79,26 @@ def follow(starts: Iterable[Edge], files: NameFiles) -> dict[str, set[str] | Non
             if name == ALL and (names := files.listed(file)) is not None:
                 todo += [(file, n, n) for n in names]
                 continue
-            had = out.get(file, set())
+            had = out.setdefault(file, set())
             if had is None:
                 continue
-            out[file] = None if name == ALL else had | {name}
-            for target, there, here in files.edges(file):
-                if name == ALL or here in (name, ANY):
-                    todo.append((target, there, here))
-                elif here == ALL:
-                    todo.append((target, name, name))
+            if name == ALL:
+                out[file] = None
+                todo += files.edges(file)
+                continue
+            had.add(name)
+            if file not in by_name:
+                by_name[file] = _by_name(files.edges(file))
+            edges = by_name[file]
+            todo += [*edges.get(name, ()), *edges.get(ANY, ())]
+            todo += [(target, name, name) for target, _there, _all in edges.get(ALL, ())]
+    return out
+
+
+def _by_name(edges: Iterable[Edge]) -> dict[str, list[Edge]]:
+    out: dict[str, list[Edge]] = defaultdict(list)
+    for edge in edges:
+        out[edge[2]].append(edge)
     return out
 
 
@@ -104,8 +117,8 @@ def handed_out(
     path: str, parsed: Any, code: str, imported: Mapping[str, Sequence[tuple[str, str]]]
 ) -> Iterable[Edge]:
     """What a published name of *path* gives a consumer beside itself: every
-    name in its signature and every type named anywhere in it (a base class, a
-    field, an object it creates), declared here or *imported* (``{name here:
+    name in its signature or in a class body outside its methods, and every type
+    named anywhere in it (a base class, an object it creates), declared here or *imported* (``{name here:
     [(file, the name there)]}``). What stands outside any function or class
     (``export default { a }``, ``b = _a.b``) belongs to every name.
 
@@ -137,10 +150,25 @@ def _named_by(parsed: Any, code: str) -> dict[str, set[str]]:
             continue
         span = slice(s.start_line - 1, s.end_line)
         named[s.name] |= set(_TYPE_NAME.findall("\n".join(lines[span])))
+        if s.kind in _CONTAINERS:
+            named[s.name] |= set(_NAME.findall("\n".join(_fields(s, symbols, lines))))
         if s.end_line > s.start_line or not _STATEMENT_AFTER.search("".join(lines[span])):
             lines[span] = [""] * len(lines[span])
     named[ANY] |= set(_NAME.findall("\n".join(lines)))
     return named
+
+
+def _fields(cls: Any, symbols: Iterable[Any], lines: list[str]) -> list[str]:
+    """The lines of *cls* that stand in none of its methods."""
+    from repowise.core.changes.structure import _CALLABLES
+
+    inner = {
+        n
+        for s in symbols
+        if s.parent_name == cls.name and s.kind in _CALLABLES
+        for n in range(s.start_line, s.end_line + 1)
+    }
+    return [lines[n - 1] for n in range(cls.start_line, cls.end_line + 1) if n not in inner]
 
 
 def without(text: str, statements: Iterable[str]) -> str:
