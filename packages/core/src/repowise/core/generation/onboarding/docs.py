@@ -133,7 +133,8 @@ def _translations(paths: Iterable[str]) -> set[str]:
     return out
 
 
-def _wanted(path: str) -> bool:
+def is_source_doc(path: str) -> bool:
+    """Whether :func:`doc_sources` reads the file at *path*."""
     low = path.lower()
     if not low.endswith((".md", ".rst")) or not is_doc_path(path):
         return False
@@ -151,11 +152,11 @@ def doc_sources(repo_path: Path | None, source_map: Mapping[str, bytes]) -> dict
     alone. The files on disk are the ones :func:`flow_entries.doc_files` finds,
     the same set the walkthrough pages quote.
     """
-    docs = {p: b for p, b in source_map.items() if _wanted(p)}
+    docs = {p: b for p, b in source_map.items() if is_source_doc(p)}
     if repo_path is None or not repo_path.is_dir():
         return docs
     for rel in doc_files(repo_path):
-        if rel not in docs and _wanted(rel):
+        if rel not in docs and is_source_doc(rel):
             data = _read_small(repo_path / rel)
             if data is not None:
                 docs[rel] = data
@@ -172,7 +173,7 @@ def _read_small(file: Path) -> bytes | None:
 def doc_sections(source_map: Mapping[str, bytes]) -> list[DocSection]:
     """Every documentation section in *source_map*, in path order."""
     out: list[DocSection] = []
-    wanted = {path for path in source_map if _wanted(path)}
+    wanted = {path for path in source_map if is_source_doc(path)}
     for path in sorted(wanted - _translations(wanted)):
         if source_map[path]:
             text = source_map[path].decode("utf-8", errors="replace")
