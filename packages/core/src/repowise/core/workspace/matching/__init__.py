@@ -62,6 +62,9 @@ class TypeMatcher:
     #: service when one declares its id, and links to no other: a relative
     #: ``fetch`` reaches its own origin (a Next.js route handler in front of an API).
     own_service_first: Callable[[Contract], bool] | None = None
+    #: A consumer this returns True for is left to a later pass when only other repos
+    #: declare its id: its own repo serves it under a longer name.
+    own_repo_later: Callable[[MatchState, Contract], bool] | None = None
     #: Narrows the providers of an id to those likelier to run it.
     prefer: Callable[[list[Contract]], list[Contract]] | None = None
 
@@ -72,6 +75,7 @@ MATCHERS: dict[str, TypeMatcher] = {
         accepts=http.accepts,
         one_provider_repo=True,
         own_service_first=http.reaches_own_origin,
+        own_repo_later=http.own_repo_mounts,
         passes=(
             http.gateway_pass,
             http.base_resolved_pass,
@@ -134,6 +138,13 @@ def _exact_pass(state: MatchState) -> None:
             servers = rules.prefer(servers)
         if rules.one_provider_repo:
             servers = own_repo_first(servers, consumer)
+            if (
+                rules.own_repo_later is not None
+                and servers
+                and all(p.repo != consumer.repo for p in servers)
+                and rules.own_repo_later(state, consumer)
+            ):
+                continue
             if spans_repos(servers):
                 state.refuse(consumer)
                 continue

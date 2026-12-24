@@ -799,6 +799,46 @@ def _one_repo_strategy(providers: list[Contract]) -> LinkStrategy:
     return LinkStrategy.AMBIGUOUS_PATH
 
 
+def own_repo_mounts(state: MatchState, consumer: Contract) -> bool:
+    """Whether one route of *consumer*'s own repo serves it once mount and version prefixes are off.
+
+    A call through a client wrapper names neither host nor base, so its path may lack the
+    prefix the wrapper adds (``/auth/login`` for ``/api/v1/auth/login``). Another repo that
+    declares the shorter path word for word is then weaker evidence, and the call is left to
+    :func:`candidate_pass`. Two such routes do not say which one it calls, so they change
+    nothing. A native ``fetch`` writes the whole path, so it is not asked, and neither is a
+    call its own service already serves.
+    """
+    if (
+        not is_relative(consumer)
+        or reaches_own_origin(consumer)
+        or consumer.meta.get("target_repo")
+        or state.is_matched(consumer)
+    ):
+        return False
+    split = _split_http_id(normalize_contract_id(consumer.contract_id))
+    if split is None or _is_static_asset_path(split[1]):
+        return False
+    own = [
+        p
+        for p in _mount_index(state).get(_candidate_http_path(split[1]), ())
+        if p.repo == consumer.repo and _method_fits(split[0], p)
+    ]
+    return len(own) == 1 and not internal(own[0], consumer) and accepts(own[0], consumer)
+
+
+def _mount_index(state: MatchState) -> dict[str, list[Contract]]:
+    """The HTTP providers by path, mount and version prefixes off, read once per run."""
+    if state.http_mounts is None:
+        state.http_mounts = defaultdict(list)
+        for key, providers in state.provider_index.items():
+            split = _split_http_id(key)
+            core = _candidate_http_path(split[1]) if split is not None else "/"
+            if core != "/":  # else nothing concrete left to match on
+                state.http_mounts[core].extend(providers)
+    return state.http_mounts
+
+
 def candidate_pass(state: MatchState) -> None:
     """Retry unmatched consumers after collapsing mount/version/base prefixes on both sides.
 
@@ -807,16 +847,7 @@ def candidate_pass(state: MatchState) -> None:
     retried: with the host open, a path that only meets a route once rewritten
     is no evidence (an SDK's ``${baseURL}/files`` is not ``/{id}/files``).
     """
-    candidate_index: dict[str, list[Contract]] = defaultdict(list)
-    for key, providers in state.provider_index.items():
-        split = _split_http_id(key)
-        if split is None:
-            continue
-        core = _candidate_http_path(split[1])
-        if core in ("", "/"):
-            continue  # nothing concrete left to match on
-        candidate_index[core].extend(providers)
-
+    candidate_index = _mount_index(state)
     for consumer in state.unmatched("http"):
         split = _split_http_id(normalize_contract_id(consumer.contract_id))
         if split is None or aims_elsewhere(consumer):
@@ -1015,6 +1046,7 @@ __all__ = [
     "gateway_route_links",
     "is_deferred",
     "is_relative",
+    "own_repo_mounts",
     "reaches_own_origin",
     "segment_pass",
     "service_pass",

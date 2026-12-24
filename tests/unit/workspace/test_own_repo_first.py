@@ -8,6 +8,7 @@ from repowise.core.workspace.contracts import Contract
 from repowise.core.workspace.diagnostics import UnmatchedReason, build_diagnostics
 from repowise.core.workspace.matching import annotate_consumer_targets, run_matching
 from repowise.core.workspace.matching.common import AMBIGUOUS_PROVIDER
+from repowise.core.workspace.origins import LinkStrategy
 
 
 def _c(repo: str, service: str, role: str, contract_id: str, **meta) -> Contract:
@@ -62,6 +63,59 @@ def test_a_route_of_the_own_repo_wins(called: str, served: str, meta: dict) -> N
     ]
     assert _links(contracts) == {("a/web/consumer.go", "a/cart/provider.go")}
     assert AMBIGUOUS_PROVIDER not in contracts[2].meta
+
+
+_OTHER = ("a/web/consumer.go", "b/orders/provider.go")
+
+
+def _orders(*own: tuple[str, str], **meta) -> list[Contract]:
+    """``web`` in *a* calls ``/orders``: *b* serves it word for word, *a* serves *own*."""
+    return [
+        _c("b", "orders", "provider", "http::GET::/orders"),
+        *(_c("a", service, "provider", f"http::GET::{path}") for service, path in own),
+        _c("a", "web", "consumer", "http::GET::/orders", **meta),
+    ]
+
+
+def test_the_own_repo_wins_with_a_mount_prefix_the_call_does_not_show() -> None:
+    """Pins the known risk: a call meant for *b*'s ``/orders`` would read the same."""
+    contracts = _orders(("orders", "/api/orders"))
+    assert _links(contracts) == {("a/web/consumer.go", "a/orders/provider.go")}
+    (link,) = run_matching(contracts).links
+    assert link.strategy is LinkStrategy.PREFIX_STRIPPED
+
+
+@pytest.mark.parametrize(
+    "own",
+    [
+        [("orders", "/api/v1/orders"), ("billing", "/api/v1/orders")],
+        [("orders", "/api/v1/orders"), ("web", "/api/v1/orders")],
+        [("web", "/api/v1/orders")],
+        [("orders", "/shop/orders")],
+    ],
+    ids=["two services", "another service and its own", "its own service", "not a mount prefix"],
+)
+def test_the_exact_route_wins_without_one_prefixed_route_elsewhere_in_the_repo(own: list) -> None:
+    assert _links(_orders(*own)) == {_OTHER}
+
+
+@pytest.mark.parametrize(
+    ("meta", "bases"),
+    [
+        ({"client": "fetch"}, None),
+        ({"base_token": "API_URL"}, None),
+        ({"host": "orders-api"}, {"orders-api": "b"}),
+    ],
+    ids=["native fetch", "unread base", "mapped host"],
+)
+def test_a_call_that_says_where_it_goes_keeps_the_exact_route(meta: dict, bases) -> None:
+    assert _links(_orders(("orders", "/api/orders"), **meta), bases) == {_OTHER}
+
+
+def test_a_call_its_own_service_serves_is_not_moved_to_a_prefixed_route() -> None:
+    contracts = _orders(("web", "/orders"), ("orders", "/api/orders"))
+    before = _links([c for c in contracts if c.contract_id != "http::GET::/api/orders"])
+    assert _links(contracts) == before
 
 
 def test_a_mapped_target_beats_the_own_repo() -> None:
