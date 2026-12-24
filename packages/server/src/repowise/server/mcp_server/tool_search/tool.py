@@ -424,26 +424,30 @@ async def _search(
 _MAX_LOOSE_SYMBOLS = 3
 
 
+def _lines_answer_undefined_name(response: dict, query: str, names: set[str]) -> bool:
+    """Whether ``lines`` show uses of a name that no indexed symbol has
+    (``subprocess.Popen``). A pattern, or a definition among the lines, is not that."""
+    lines = response.get("lines")
+    if not lines or response.get("exact_match") is not False:
+        return False
+    if query.strip().lower() in names or query_pattern(query):
+        return False
+    return all(line.get("kind") != "definition" for line in lines)
+
+
 def _cut_loose_symbols(response: dict, query: str, names: set[str]) -> None:
-    """Keep the closest few similar names once ``lines`` show where a name no
-    indexed symbol has (``subprocess.Popen``) is used; ``fuzzy_omitted`` counts
-    the rows left out. A symbol with the query's last name (``Popen``) always
-    stays. A pattern, or a definition among the lines, keeps all.
+    """Keep the closest few similar names once ``lines`` answer an undefined
+    name; ``fuzzy_omitted`` counts the rows left out. A symbol with the query's
+    last name (``Popen``) always stays.
     """
-    rows, lines = response.get("results") or [], response.get("lines")
-    if (
-        not lines
-        or len(rows) <= _MAX_LOOSE_SYMBOLS
-        or response.get("exact_match") is not False
-        or query.strip().lower() in names
-        or query_pattern(query)
-        or any(line.get("kind") == "definition" for line in lines)
-    ):
+    rows = response.get("results") or []
+    if not _lines_answer_undefined_name(response, query, names):
         return
-    last = (re.findall(r"\w+", query.lower()) or [""])[-1]
+    last = (re.findall(r"[\w$]+", query.lower()) or [""])[-1]
     kept, cut = rows[:_MAX_LOOSE_SYMBOLS], []
     for row in rows[_MAX_LOOSE_SYMBOLS:]:
-        (kept if (row.get("name") or "").lower() == last else cut).append(row)
+        name = (row.get("name") or "").lower().rstrip("?!=")  # Ruby's ``save!``
+        (kept if name == last else cut).append(row)
     if not cut:
         return
     response["results"] = kept
