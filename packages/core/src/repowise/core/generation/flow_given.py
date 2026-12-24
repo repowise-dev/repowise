@@ -39,6 +39,19 @@ def is_read(lines: list[str], start: int | None) -> bool:
     return False
 
 
+def _bracket(text: str, at: int, keyed: bool) -> bool | None:
+    """Whether the bracket at *at* takes arguments; ``None`` for a plain literal around the value."""
+    before = text[:at].rstrip()
+    named = bool(re.search(r"[\w$>!]$", before)) and not _NO_CALL.search(before)
+    if text[at] == "(":
+        return named
+    if text[at] == "{" and named:
+        return keyed  # Go's ``Command{Run: serve}``
+    if text[at] == "[" and (named or _NO_CALL.search(before)):
+        return False  # ``table[name]``, ``x in [a, b]``
+    return None
+
+
 def _argument(lines: list[str], line: int, col: int, first: int) -> bool:
     """Whether the value at *col* of *line* sits in the brackets of a call or a typed literal."""
     depth, keyed = 0, None
@@ -51,20 +64,12 @@ def _argument(lines: list[str], line: int, col: int, first: int) -> bool:
         for at in range(len(text) - 1, -1, -1):
             if text[at] in ")]}":
                 depth += 1
-            elif text[at] in "([{":
+            elif text[at] in "([{" and depth:
                 depth -= 1
-                if depth >= 0:
-                    continue
-                depth, before = 0, text[:at].rstrip()
-                named = bool(re.search(r"[\w$>!]$", before)) and not _NO_CALL.search(before)
-                if text[at] == "(":
-                    return named
-                if text[at] == "{" and named and keyed:
-                    return True  # Go's ``Command{Run: serve}``
-                if text[at] == "[" and (named or _NO_CALL.search(before)):
-                    return False  # ``table[name]``, ``x in [a, b]``
-                if text[at] == "{" and named:
-                    return False
+            elif text[at] in "([{":
+                takes = _bracket(text, at, bool(keyed))
+                if takes is not None:
+                    return takes
     return False
 
 
