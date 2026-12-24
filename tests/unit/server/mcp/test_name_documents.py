@@ -248,6 +248,13 @@ async def test_hybrid_retrieve_fuses_the_leg(setup_mcp, session):
     assert _answer_pipeline.retrieval_legs().get("names") == "ok"
 
 
+class _Rows:
+    """A session whose every query finds no rows."""
+
+    async def execute(self, _query):
+        return SimpleNamespace(all=list)
+
+
 @pytest.fixture
 def sealed_dir(tmp_path, monkeypatch):
     """Where the served index keeps its sealed copies, signed with a key of the test's own."""
@@ -292,7 +299,6 @@ async def test_a_build_outliving_its_caller_is_sealed_when_it_completes(
     async with asyncio.timeout(10):
         while not sealed.exists():
             await asyncio.sleep(0.01)
-    await asyncio.gather(*list(_graph_files._PENDING_STORES))
 
     # What a new process starts with: it loads the sealed copy, builds nothing.
     _graph_files.reset_cache()
@@ -301,24 +307,67 @@ async def test_a_build_outliving_its_caller_is_sealed_when_it_completes(
     assert calls == [1]
 
 
+def test_a_process_that_ends_before_its_build_still_seals_it(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    from repowise.server.mcp_server import _name_documents
+
+    may_finish, stored = threading.Event(), []
+
+    def held(paths, rows):
+        may_finish.wait(10)
+        return "index"
+
+    async def no_index(session, repo_id, name, build):
+        return await build()
+
+    async def one_answer():
+        question = asyncio.create_task(_name_documents._name_doc_index(_Rows(), "r1"))
+        while not _name_documents._BUILDS:
+            await asyncio.sleep(0.01)
+        question.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await question
+        threading.Timer(0.05, may_finish.set).start()
+
+    async def repo(_session):
+        return None
+
+    async def paths(_session, _repo_id):
+        return ()
+
+    monkeypatch.setattr(_name_documents, "_BUILDS", {})
+    monkeypatch.setattr(_name_documents, "_get_repo", repo)
+    monkeypatch.setattr(_name_documents, "index_state_key", lambda _repo: "k")
+    monkeypatch.setattr(_name_documents, "graph_file_paths", paths)
+    monkeypatch.setattr(_name_documents, "per_index", no_index)
+    monkeypatch.setattr(_name_documents, "_stored_path", lambda *_: tmp_path / "sealed")
+    monkeypatch.setattr(_name_documents, "build_name_index", held)
+    monkeypatch.setattr(_name_documents, "_store", lambda *a: stored.append(a[-1]))
+    asyncio.run(one_answer())
+    assert stored == ["index"]
+
+
 @pytest.mark.asyncio
-async def test_a_normal_cold_build_is_sealed_once(ctx, sealed_dir, monkeypatch):
+async def test_a_normal_cold_build_is_sealed_once(ctx, repo_id, sealed_dir, monkeypatch):
     import asyncio
 
+    from repowise.core import cache_seal
     from repowise.server.mcp_server import _graph_files
 
     stored = []
-    real = _graph_files._store
+    real = cache_seal.dump_sealed_pickle
 
-    def spy(path, repo_id, name, key, value):
-        stored.append(name)
-        real(path, repo_id, name, key, value)
+    def spy(path, value, **kw):
+        stored.append(path.name)
+        real(path, value, **kw)
 
-    monkeypatch.setattr(_graph_files, "_store", spy)
+    monkeypatch.setattr(cache_seal, "dump_sealed_pickle", spy)
     await name_document_pages(ctx, _QUESTION, max_files=8)
     await asyncio.gather(*list(_graph_files._PENDING_STORES))
 
-    assert stored.count("name_documents") == 1
+    assert stored.count(f"{repo_id}.name_documents") == 1
 
 
 @pytest.mark.asyncio

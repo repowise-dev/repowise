@@ -34,7 +34,9 @@ from repowise.core.persistence.crud.tombstoned_pages import deleted_file_paths
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import WikiSymbol
 from repowise.server.mcp_server._graph_files import (
-    _store_soon,
+    _MISS,
+    _load_stored,
+    _store,
     _stored_path,
     graph_file_paths,
     per_index,
@@ -76,12 +78,12 @@ _SIGNATURE_CHARS = 300
 # Graph nodes that name a framework or package (``framework:nextjs``), not a file.
 _SYNTHETIC = re.compile(r"^[\w.-]+:")
 
+# The index's name in the per-index cache and beside the index on disk.
+_INDEX_NAME = "name_documents"
+
 # repo_id -> (index state key, build task) for a build whose caller timed out
 # before it finished; the next question takes it over.
 _BUILDS: dict[str, tuple[str, asyncio.Future]] = {}
-# id(entry) -> number of callers currently awaiting that build; when 0 at
-# completion time, every caller timed out and _on_done seals the index itself.
-_WAITERS: dict[int, int] = {}
 
 _SPLIT = re.compile(r"[^A-Za-z0-9]+")
 
@@ -191,13 +193,25 @@ async def _name_doc_index(session: Any, repo_id: str) -> _NameDocIndex:
     # Read before ``per_index`` takes its lock, since that lock is not reentrant.
     repository = await _get_repo(session)
     key = index_state_key(repository)
-    stored_at = _stored_path(repository, repo_id, "name_documents")
+    stored_at = _stored_path(repository, repo_id, _INDEX_NAME)
     paths = [p for p in await graph_file_paths(session, repo_id) if not _SYNTHETIC.match(p)]
+
+    def build_and_seal(rows: list[tuple]) -> _NameDocIndex:
+        value = build_name_index(paths, rows)
+        # On the worker thread, so a build its caller did not wait for is kept
+        # too, even when the process ends right after its answer.
+        if stored_at is not None:
+            _store(stored_at, repo_id, _INDEX_NAME, key, value)
+        return value
 
     async def build() -> _NameDocIndex:
         loop = asyncio.get_running_loop()
         running = _BUILDS.get(repo_id)
         if running is None or running[0] != key or running[1].get_loop() is not loop:
+            if stored_at is not None:
+                stored = await asyncio.to_thread(_load_stored, stored_at, repo_id, _INDEX_NAME, key)
+                if stored is not _MISS:
+                    return stored
             # Only the heads the documents keep are read: a docstring's tail
             # would sit in memory for the whole build.
             res = await session.execute(
@@ -213,25 +227,14 @@ async def _name_doc_index(session: Any, repo_id: str) -> _NameDocIndex:
             # About 3 s on a 120k-symbol index, so off the loop. Shielded and
             # kept: a question that times out leaves the build running, and the
             # next question takes its result instead of starting another.
-            task = asyncio.ensure_future(asyncio.to_thread(build_name_index, paths, rows))
+            task = asyncio.ensure_future(asyncio.to_thread(build_and_seal, rows))
             running = _BUILDS[repo_id] = (key, task)
             entry = running
-
-            def _on_done(t: asyncio.Future[_NameDocIndex]) -> None:
-                waiters = _WAITERS.pop(id(entry), 0)
-                if t.cancelled() or t.exception() is not None:
-                    # A build that fails with nobody waiting is dropped so the
-                    # next question builds again rather than taking the error.
-                    _drop_build(repo_id, entry)
-                    return
-                if stored_at is not None and waiters == 0:
-                    # Every caller timed out before per_index could persist it;
-                    # seal the finished build now so the next process loads it.
-                    _store_soon(stored_at, repo_id, "name_documents", key, t.result())
-
-            task.add_done_callback(_on_done)
-        entry_id = id(running)
-        _WAITERS[entry_id] = _WAITERS.get(entry_id, 0) + 1
+            # A build that fails with nobody waiting is dropped too, so the
+            # next question builds again rather than taking over the error.
+            task.add_done_callback(
+                lambda t: t.cancelled() or t.exception() is None or _drop_build(repo_id, entry)
+            )
         try:
             value = await asyncio.shield(running[1])
         except asyncio.CancelledError:
@@ -240,17 +243,12 @@ async def _name_doc_index(session: Any, repo_id: str) -> _NameDocIndex:
             # A failed build is not kept: the next question builds again.
             _drop_build(repo_id, running)
             raise
-        finally:
-            remaining = _WAITERS.get(entry_id, 0) - 1
-            if remaining > 0:
-                _WAITERS[entry_id] = remaining
-            else:
-                _WAITERS.pop(entry_id, None)
         # Handed to the cache now; only a build nobody waited out stays here.
         _drop_build(repo_id, running)
         return value
 
-    return await per_index(session, repo_id, "name_documents", build, persist=True)
+    # Not ``persist``: the build seals its own copy.
+    return await per_index(session, repo_id, _INDEX_NAME, build)
 
 
 def _drop_build(repo_id: str, entry: tuple[str, asyncio.Future]) -> None:
