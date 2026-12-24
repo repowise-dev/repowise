@@ -65,10 +65,20 @@ def _context(source: str, call: str = "work(") -> str:
         ("function run() {\n  if (a\n      || b(c)) {\n    work();\n  }\n}", "conditional"),
         ("def run():\n    if a and (\n        b\n        or work()\n    ):\n        other()", "always"),
         ("def run():\n    if a and (\n        b\n    ):\n        work()", "conditional"),
+        ("function run() {\n  if (a &&\n      b) {\n    if (c) {\n      x();\n    } else {\n      y();\n    }\n    work();\n  }\n}", "conditional"),
+        ("fn run() {\n    if (a\n        || b)\n        && c\n    {\n        x();\n        work();\n    }\n}", "conditional"),
+        ("function run() {\n  if (a && // old (see\n      b) {\n    x();\n    work();\n  }\n}", "conditional"),
+        ("def run\n  if valid?(a,\n            b)\n    work()\n  end\nend", "conditional"),
+        ("function run() {\n  if (a) && f(b) { x(); work(); }\n}", "conditional"),
         ("def run():\n    if a:\n        b()\n    elif work(): return 1", "conditional"),
         ("fn run() {\n    match go() {\n        Err(e) if e.kind() == Gone => work(e),\n    }\n}", "handler"),
         ("fn run() {\n    if let Err(e) = go(Config {\n        value: work(),\n    }) {\n        log(e);\n    }\n}", "always"),
-        # A call that makes the callback runs at once.
+        ("fn run() {\n    if let Err(e) = send(Msg { id }, format!(\"{x}\")) {\n        work(e);\n    }\n}", "handler"),
+        # A method given by name runs once per item; a call that makes the callback runs at once.
+        ("void run() {\n  items.forEach(x->work(x));\n}", "loop"),
+        ("function run() {\n  p.catch( // recover (once\n    e => work(e)\n  );\n}", "handler"),
+        ("def run\n  rows.each { |r| r.end; work(r) }\nend", "loop"),
+        ("def run\n  rows.each do |(start, end)| work(start) end\nend", "loop"),
         ("function run() {\n  p.catch(work());\n}", "always"),
         ("function run() {\n  items.forEach(work());\n}", "always"),
         ("function run() {\n  items.forEach(x => (work(x)));\n}", "loop"),
@@ -82,6 +92,11 @@ def _context(source: str, call: str = "work(") -> str:
 )
 def test_the_block_around_a_call_names_how_it_runs(source, context):
     assert _context(source) == context
+
+
+def test_a_method_given_by_name_runs_as_the_callback():
+    assert _context("void run() {\n  items.forEach(this::work);\n}", "work)") == "loop"
+    assert _context("function run() {\n  load().catch(work);\n}", "work)") == "handler"
 
 
 def _order(source: str, calls: dict[str, int]) -> list[str]:
@@ -113,6 +128,8 @@ def test_a_comment_does_not_end_a_call():
     assert _order("def run():\n    save(n // 2, build())", {"save": 2, "build": 2}) == ["build", "save"]
     halved = "def run():\n    save(size() // 2, build())"
     assert _order(halved, {"save": 2, "size": 2, "build": 2}) == ["size", "build", "save"]
+    noted = "function run() {\n  publish(\n    base() // => first\n      + delta()\n  );\n}"
+    assert _order(noted, {"publish": 2, "base": 3, "delta": 4}) == ["base", "delta", "publish"]
     noted = "function run() {\n  log(`item # ${n}`, build());\n}"
     assert _order(noted, {"log": 2, "build": 2}) == ["build", "log"]
 

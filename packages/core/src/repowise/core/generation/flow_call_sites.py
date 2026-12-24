@@ -43,10 +43,11 @@ _EXPRESSION_ARMS = re.compile(
 _INLINE_ARM = re.compile(r"\b(?:match|switch)\b[^{}]*\{[^}]*(?:=>|->|:)[^}]*$")
 _EXPRESSION_IF = re.compile(r"(?:=|\breturn)\s*if\b.*\{$")
 # A Rust arm or block for the error: ``Err(e) => ..``, ``if let Err(e) = run() {``.
-_ERR_ARM = re.compile(r"Err\(.*?=>|if\s+let\s+Err\([^{]*\{")
+_ERR_ARM = re.compile(r"Err\(.*?=>")
+_IF_ERR = re.compile(r"if\s+let\s+Err\(")
 _EACH = (".forEach(", ".ForEach(", ".for_each(", ".each(", "->each(")
 _EACH_BLOCK = re.compile(r"\.each(?:_\w+)?\s*(?:\([^()]*\)\s*)?(?:do\b|\{)")
-_BLOCK_END = re.compile(r"\}|\bend\b")
+_BLOCK_END = re.compile(r"\}|(?<!\.)\bend\b(?!\s*[,)|=])")
 _ELSE_IF = re.compile(r"(?:else\s+if|elif|elsif|elseif)\b")
 _ELSE_ON_LINE = re.compile(r"[;}]\s*else\b")
 _RETURN = re.compile(r"return\s")
@@ -57,12 +58,15 @@ _COMMENT = ("#", "//", "/*", "*")
 _CLOSURE = re.compile(
     r"=>|\bfunction\b|\blambda\b|\bfunc\s*\(|\s->\s|->\s*\{|(?<=[(,])\s*(?:move\s*)?\|"
 )
+# Java's ``x->work(x)``; elsewhere ``->`` without spaces reads a member.
+_TIGHT_LAMBDA = re.compile(r"\(\s*(?:\w+|\([^()]*\))->")
+_CALLED = re.compile(r"\w+\s*(?:<[^()]*>)?\s*\(")
 _MAX_CALL_LINES = 60
 # A quoted string on one line; not a Rust lifetime (``&'a str``).
 _STRING = re.compile(r"\"(?:\\.|[^\"\\])*\"|(?<![&<\w])'(?:\\.|[^'\\])*'")
 _TEMPLATE = re.compile(r"`(?:\\.|[^`\\])*`")
-# ``//`` after a value is Python's division, so it needs an opening mark before it.
-_LINE_COMMENT = re.compile(r"(?:^|(?<=[(\[{,;]))\s*//.*|(?:^|(?<=\s))#\s.*")
+_INTERPOLATION = re.compile(r"(\$\{[^{}]*\})")
+_LINE_COMMENT = re.compile(r"//.*|(?:^|(?<=\s))#\s.*")
 _MULTILINE_QUOTES = ('"""', "'''", "`")
 # What can hold a quote mark that opens nothing: strings, comments, a regex literal.
 _TOKEN = re.compile(
@@ -108,24 +112,29 @@ def _open_block(text: str) -> bool:
     return blocks > 0
 
 
-def _hands_closure(text: str, opener: str) -> bool:
-    """Whether *text* ends inside a function handed to the last *opener*.
+def _hands_closure(text: str, opener: str, called: bool) -> bool:
+    """Whether *text* ends inside a function handed to the last *opener*, or right at one.
 
-    ``run().catch(handler())`` calls ``handler`` itself, at once.
+    ``run().catch(handler())`` calls ``handler`` itself at once, so what follows
+    *text* counts only when it is not *called*: ``each(this::save)``.
     """
     at = text.rfind(opener)
     if at < 0 or _open_brackets(text[at:]) <= 0:
         return False
     given = text[at + len(opener) - 1 :]
-    return given == "(" or bool(_CLOSURE.search(given))
+    return not called or bool(_CLOSURE.search(given) or _TIGHT_LAMBDA.match(given))
 
 
-def _taken_by(text: str) -> str | None:
-    """The block of a function handed to a call that *text* leaves open, or a Rust error arm."""
-    arm = _ERR_ARM.match(text)
-    if _hands_closure(text, ".catch(") or (arm and _open_brackets(arm.group()) == 0):
+def _taken_by(text: str, called: bool = False) -> str | None:
+    """The block of a function handed to a call that *text* leaves open, or a Rust error arm.
+
+    *text* is blanked by :func:`_code_only`.
+    """
+    if _ERR_ARM.match(text) or (_IF_ERR.match(text) and _open_block(text)):
         return "handler"
-    if any(_hands_closure(text, each) for each in _EACH):
+    if _hands_closure(text, ".catch(", called):
+        return "handler"
+    if any(_hands_closure(text, each, called) for each in _EACH):
         return "loop"
     blocks = list(_EACH_BLOCK.finditer(text))
     return "loop" if blocks and not _BLOCK_END.search(text, blocks[-1].end()) else None
@@ -133,7 +142,7 @@ def _taken_by(text: str) -> str | None:
 
 def _block_of(text: str) -> str | None:
     """The kind of block a line opens, when its call sits deeper than the line."""
-    if taken := _taken_by(text):
+    if taken := _taken_by(_code_only(text)):
         return taken
     head = _HEAD.match(text)
     kind = _BLOCK_OF.get(head.group(1)) if head else None
@@ -147,10 +156,12 @@ def _block_of(text: str) -> str | None:
 def _in_condition(head: str, until: list[str]) -> bool:
     """Whether the condition *head* opens is still open after the lines *until* the call."""
     keyword = _ELSE_IF.match(head) or _HEAD.match(head)
-    rest = _code_only(head)[keyword.end() :] if keyword else ""
-    if _open_brackets(rest) <= 0:
-        return False
-    return not _past_condition("\n".join([rest, *map(_code_only, until)]))
+    depth = _open_brackets(_code_only(head)[keyword.end() :]) if keyword else 0
+    for text in until:
+        if depth <= 0:
+            return False
+        depth += _open_brackets(_code_only(text))
+    return depth > 0
 
 
 def _enclosing(lines: list[str], line: int, def_line: int, col: int) -> list[str]:
@@ -169,7 +180,7 @@ def _enclosing(lines: list[str], line: int, def_line: int, col: int) -> list[str
         if stripped == "{":  # the head is above, at the brace's own indent
             limit = indent + 1
             continue
-        if stripped.startswith((")", "]")) and not _taken_by(stripped):
+        if stripped.startswith((")", "]")) and not _taken_by(_code_only(stripped)):
             continue
         if _SCOPE.match(stripped):
             break
@@ -199,16 +210,15 @@ def _past_condition(rest: str) -> bool:
         close = _signature_end(rest)
         after = rest[close + 1 :].lstrip()
         if not close or not after.startswith("{"):
-            return bool(close) and ";" not in after
+            return bool(close) and (_open_block(after) or ";" not in after)
         rest = after
-    return _open_block(rest) or bool(re.search(r"\).*:\s", rest))
+    return _open_block(rest)
 
 
 def _same_line(text: str, col: int) -> str | None:
     """The block a call at *col* of its own line sits in: ``if (x) call();``."""
     before = _code_only(text)[:col].lstrip().lstrip("}").lstrip()
-    # A call right after ``.catch(`` is the argument, not the body of one.
-    if not before.endswith((".catch(", *_EACH)) and (taken := _taken_by(before)):
+    if taken := _taken_by(before, called=bool(_CALLED.match(text, col))):
         return taken
     if _INLINE_ARM.search(before):
         return "arm"
@@ -233,7 +243,16 @@ def _code_only(text: str) -> str:
     def blank(found: re.Match[str]) -> str:
         return " " * len(found.group())
 
-    return _LINE_COMMENT.sub(blank, _TEMPLATE.sub(blank, _STRING.sub(blank, text)))
+    def template(found: re.Match[str]) -> str:
+        parts = _INTERPOLATION.split(found.group())
+        return "".join(p if i % 2 else " " * len(p) for i, p in enumerate(parts))
+
+    def comment(found: re.Match[str]) -> str:
+        # Python's division ``save(n // 2, x)`` closes a bracket opened before it.
+        division = found.group().startswith("//") and _open_brackets(found.group()) < 0
+        return found.group() if division else blank(found)
+
+    return _LINE_COMMENT.sub(comment, _TEMPLATE.sub(template, _STRING.sub(blank, text)))
 
 
 def _find_call(text: str, names: Collection[str]) -> re.Match[str] | None:
@@ -403,8 +422,7 @@ _KEYWORD_BODY = re.compile(
     r"(?:class\s+)?(?:def|procedure|function|constructor|destructor)\b", re.IGNORECASE
 )
 _BODY_FRAME = re.compile(r"(?:begin|end)?[;.]?", re.IGNORECASE)
-# Ruby on one line: ``def noop; end``, ``def area() = width * height``.
-_ONE_LINE_BODY = re.compile(r"def\s+[\w.?!]+\s*(?:[;\s]\s*(.*?)[;\s]*\bend$|=\s*(.+))")
+_RUBY_NAME = re.compile(r"def\s+[\w.?!]+\s*")
 _COLON_BODY = re.compile(r"(?:static\s+|async\s+)*(?:def|func)\b")
 _TYPE = re.compile(r"\s*[A-Z][\w.\[\], ]*")
 _NO_ANSWER = re.compile(
@@ -437,8 +455,12 @@ def _own_text(text: str, flat: str) -> str | None:
         return text[brace + 1 :].rstrip("} \n")
     if _KEYWORD_BODY.match(flat):
         rest = flat.splitlines()[1:]
-        if not rest and (one := _ONE_LINE_BODY.match(flat)):
-            return one.group(1) or one.group(2) or ""
+        if not rest and (name := _RUBY_NAME.match(flat)):
+            # ``def noop; end``, ``def area() = width * height``
+            one = flat[name.end() :].strip()
+            if one.startswith("="):
+                return one[1:]
+            return one[:-3].strip("; ") if re.search(r"\bend$", one) else None
         return "\n".join(t for t in rest if not _BODY_FRAME.fullmatch(t.strip())) if rest else None
     return flat.partition("=")[2] or None  # ``fun x() = y``
 
