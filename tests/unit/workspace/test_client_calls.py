@@ -840,3 +840,19 @@ def test_a_base_on_an_unknown_host_keeps_its_own_name(tmp_path: Path) -> None:
     (tmp_path / "a.js").write_text(source, encoding="utf-8")
     [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
     assert (call.contract_id, call.meta["base_token"]) == ("http::GET::/api/x", "USERS_URL")
+
+
+@pytest.mark.parametrize(
+    ("options", "found"),
+    [
+        ("init", ["http::GET::/api/orders"]),  # handed on whole, naming no method
+        ("on ? { method: 'POST' } : undefined", []),
+    ],
+)
+def test_a_fetch_whose_options_name_no_method_is_a_get(
+    tmp_path: Path, options: str, found: list[str]
+) -> None:
+    source = f"export const send = (on, init) => fetch('/api/orders', {options});\n"
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    calls = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert [c.contract_id for c in calls] == found

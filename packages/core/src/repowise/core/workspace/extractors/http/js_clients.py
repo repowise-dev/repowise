@@ -276,19 +276,31 @@ _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 
 def fetch_methods(content: str, start: int) -> list[str | None]:
     """The verbs the options of the ``fetch`` at *start* name, ``[None]`` when they name none
-    and ``[""]`` when the file does not settle the one they name."""
+    and ``[""]`` when the file does not settle the one they name.
+
+    Options handed on whole (``(init) => fetch("/api/orders", init)``) name none: a GET unless
+    a caller says otherwise, as for a wrapper with a route of its own.
+    """
     args = call_arguments(content, content.index("(", start)) or []
     options = [TS_CAST_RE.sub("", a).strip() for a in args[1:2]]
     if options and options[0].isidentifier():  # `const init = { method: 'POST' }`
         options = [TS_CAST_RE.sub("", js_local_value(content, options[0], start) or options[0])]
     value = next(iter(select_argument(options, Arg(keys=("method",)))), None)
-    if value is None:
-        entries = split_top_level(options[0].strip()[1:-1], ",") if options else []
-        if "method" not in (e.strip() for e in entries):
-            written = not options or options[0].startswith("{")
-            # `on ? { method: 'POST' } : undefined`
-            return [None] if written or METHOD_ENTRY_RE.search(options[0]) is None else [""]
-        value = "method"  # the shorthand entry
+    if value is None and not _has_shorthand_method(options):
+        written = not options or options[0].startswith("{")
+        # `on ? { method: 'POST' } : undefined`
+        return [None] if written or METHOD_ENTRY_RE.search(options[0]) is None else [""]
+    return _verbs_of(content, value or "method", start)
+
+
+def _has_shorthand_method(options: list[str]) -> bool:
+    """Whether the options object holds ``method`` with no value (``{ method, body }``)."""
+    entries = split_top_level(options[0].strip()[1:-1], ",") if options else []
+    return any(e.strip() == "method" for e in entries)
+
+
+def _verbs_of(content: str, value: str, start: int) -> list[str | None]:
+    """The verbs a ``method`` entry's *value* gives the call at *start*, ``[""]`` when unsettled."""
     value = TS_CAST_RE.sub("", _BLOCK_COMMENT_RE.sub("", value)).strip()
     if value.isidentifier():
         value = js_local_value(content, value, start) or value
