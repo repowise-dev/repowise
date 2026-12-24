@@ -147,7 +147,7 @@ def _drop_dead_names(
     content: str, prompt: str, titles: Collection[str], dropped: Counter[str]
 ) -> str:
     def plain(name: str) -> str:
-        return name.replace("`", "").strip(" .,:;")
+        return name.replace("`", "").strip(" .,:;").casefold()
 
     live = {plain(title) for title in titles}
     # The prompt names a page in bold or as the heading of what it says of it.

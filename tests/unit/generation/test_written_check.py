@@ -68,7 +68,7 @@ def test_a_page_that_is_not_there_is_not_named() -> None:
         "## Where to read next\n\n- **Rendering** draws.\n- **Saving** saves.\n  And more.\n"
         "- **Storage:** stores.\n- **`src/x.py`** is a file.\n"
     )
-    assert _check(page, ("Storage",)) == page.replace(
+    assert _check(page, ("storage",)) == page.replace(
         " Full walkthrough: **How `lens close` ends**.", ""
     ).replace("- **Saving** saves.\n  And more.\n", "")
 
