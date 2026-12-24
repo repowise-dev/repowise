@@ -132,7 +132,7 @@ export default async function ContractsPage({ searchParams }: Props) {
     },
     {
       label: t("ribbon.unmatched"),
-      value: diagnostics?.unmatched_counts ? formatNumber(diagnostics.unmatched_counts.total) : "",
+      value: diagnostics ? formatNumber(diagnostics.unmatched_counts?.total ?? 0) : "",
       sub: unmatchedReasonSub(t, diagnostics),
       hint: diagnostics ? unmatchedHint(tLinks, diagnostics) : undefined,
     },
