@@ -639,7 +639,7 @@ class TestWorkspaceDiagnostics:
         self._setup(tmp_path)
         result = runner.invoke(cli, ["workspace", "diagnostics", str(tmp_path)])
         assert result.exit_code == 0, result.output
-        assert "1 cross-repo link(s) matched" in result.output
+        assert "1 link(s) matched" in result.output
         assert "orphan provider" in result.output
         assert "http::GET::/orphan" in result.output
 
@@ -732,7 +732,7 @@ class TestWorkspaceDiagnosticsReport:
         assert "stamped not-a-date" in out
         assert "Covers gone, which is no longer in" in out
         assert "http:30/0" in out
-        assert "4 cross-repo link(s) matched from 30 provider(s) and 12 consumer(s)" in out
+        assert "4 link(s) matched from 30 provider(s) and 12 consumer(s)" in out
         assert "2 weak (low-confidence) link(s)" in out
         assert "Extraction coverage" in out
         assert "Providers   30 (20 index, 10 regex)" in out

@@ -23,6 +23,7 @@ from typing import Any
 
 from repowise.core.workspace.code_api import CODE_CONTRACT_TYPE
 from repowise.core.workspace.contracts import (
+    ROUTES_UNRESOLVED_STAT,
     TOPIC_KIND_BINDING,
     TOPIC_NAMES_UNRESOLVED_STAT,
     Contract,
@@ -371,6 +372,9 @@ class ExtractionDiagnostics:
     #: Per repo, files using a messaging SDK that produced no topic contract
     #: (:data:`.network_probe.MESSAGE_PROBE_ROWS`). None when no repo was probed.
     unrecognised_message_files: dict[str, int] | None = None
+    #: Per repo, routes located whose full path the source does not settle (an
+    #: app prefix read from the environment), so left out. Absent when none.
+    http_routes_unresolved: dict[str, int] = field(default_factory=dict)
 
     @property
     def unrecognised_message_file_count(self) -> int | None:
@@ -482,6 +486,7 @@ class ExtractionDiagnostics:
             "topic_names_unresolved": self.topic_names_unresolved,
             "unrecognised_message_files": self.unrecognised_message_files,
             "unrecognised_message_file_count": self.unrecognised_message_file_count,
+            "http_routes_unresolved": self.http_routes_unresolved,
         }
 
     @classmethod
@@ -561,6 +566,7 @@ class ExtractionDiagnostics:
             http_consumers_linked=data.get("http_consumers_linked"),
             topic_names_unresolved=data.get("topic_names_unresolved", 0),
             unrecognised_message_files=data.get("unrecognised_message_files"),
+            http_routes_unresolved=data.get("http_routes_unresolved") or {},
         )
 
 
@@ -762,6 +768,7 @@ def build_diagnostics(
             s.get(TOPIC_NAMES_UNRESOLVED_STAT, 0) for s in stats_by_repo.values()
         ),
         unrecognised_message_files=_probe_counts(stats_by_repo, UNRECOGNISED_MESSAGE_FILES_STAT),
+        http_routes_unresolved=_probe_counts(stats_by_repo, ROUTES_UNRESOLVED_STAT) or {},
     )
 
 
@@ -867,7 +874,7 @@ def _orphan_providers(
 
 
 def _probe_counts(stats_by_repo: dict[str, dict[str, int]], key: str) -> dict[str, int] | None:
-    """A probe's per-repo counts under *key*, or None when no repo carries one."""
+    """The per-repo counts under *key*, or None when no repo carries one."""
     counts = {
         repo: stats[key] for repo, stats in sorted(stats_by_repo.items()) if key in stats
     }

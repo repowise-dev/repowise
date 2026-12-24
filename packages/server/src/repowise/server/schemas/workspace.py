@@ -493,6 +493,8 @@ class WorkspaceExtractionDiagnostics(BaseModel):
     #: ``None`` on an artifact written before the count existed.
     unrecognised_message_files: dict[str, int] | None = None
     unrecognised_message_file_count: int | None = None
+    #: Per repo, routes located whose full path the source does not settle.
+    http_routes_unresolved: dict[str, int] = {}
 
     symbol_identity: dict[str, WorkspaceSymbolIdentity] = {}
     schema_coverage: WorkspaceSchemaCoverage = WorkspaceSchemaCoverage()

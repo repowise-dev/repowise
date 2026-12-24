@@ -16,6 +16,7 @@ from typing import Any
 from repowise.core.ingestion.external_systems.io_kind import classify_io_kind
 from repowise.core.persistence.crud.external_call_sites import external_call_sites_complete
 from repowise.core.persistence.crud.statement_sites import stored_sites_fingerprint
+from repowise.core.workspace.config import in_repo_contracts_on
 from repowise.core.workspace.contracts import INDEXED_KEY, read_contract_store
 from repowise.core.workspace.effects import EntryEffects, ReachedEffect, entry_effects
 from repowise.core.workspace.repo_contracts import repo_contracts_path
@@ -59,15 +60,14 @@ async def _stored_contracts(ctx: Any) -> tuple[ContractsFor, str | None]:
                 return [row for row in rows if row.get("repo") == ctx.alias]
 
             return in_workspace, None
-    store = None
-    if ctx.path is not None:
-        path = repo_contracts_path(Path(ctx.path))
-        store = await asyncio.to_thread(read_contract_store, path)
-    if store is None:
+    if ctx.path is None or not await asyncio.to_thread(in_repo_contracts_on, ctx.path):
         return (
             _nothing,
-            "no contracts stored: contracts.in_repo is off and no workspace holds this repo",
+            "no contracts stored: contracts.in_repo is off here and no workspace has any for this repo",
         )
+    store = await asyncio.to_thread(read_contract_store, repo_contracts_path(Path(ctx.path)))
+    if store is None:
+        return _nothing, "no contracts stored yet: `repowise update` reads them"
     if not any(stamp.get(INDEXED_KEY) for stamp in store.repo_provenance.values()):
         return _nothing, _UNBOUND
     by_symbol: dict[str, list[dict[str, Any]]] = defaultdict(list)

@@ -4,8 +4,8 @@ Each row is one route a framework registers in the repo: method, path
 template, framework, where it is registered, and the function that handles it.
 The routes come from the HTTP contract extractor's provider pass (the same
 dialects, mounts and ``code_origin`` rule as ``contracts.in_repo``), so this
-adds no route recognition of its own. Contracts stay opt-in: this reads HTTP
-providers only, matches nothing and writes no ``contracts.json``.
+adds no route recognition of its own. This reads HTTP providers only, matches
+nothing and writes no ``contracts.json``.
 
 The handler is the one the contract is bound to (:mod:`.route_handlers`): the
 function the registration names (``ArticleFeed``, ``user.list``) or the one a
@@ -186,15 +186,14 @@ async def read_routes(
 def _reads_for_contracts(repo_path: Path, *, reuse: bool) -> RouteReads | None:
     """Where this read leaves each file's routes, when the repo's contracts will read them next.
     With *reuse*, a file whose routes still stand is not read here either."""
-    from repowise.core.settings.writers import current
-
+    from .config import in_repo_contracts_on
     from .extractors.http.file_reads import RouteReads
 
-    try:
-        wanted = bool(current(repo_path, "contracts.in_repo").value)
-    except Exception:
-        return None  # a broken config is reported by the command that owns it
-    return RouteReads(repo_path / ".repowise", reuse=reuse) if wanted else None
+    return (
+        RouteReads(repo_path / ".repowise", reuse=reuse)
+        if in_repo_contracts_on(repo_path)
+        else None
+    )
 
 
 async def refresh_route_table(

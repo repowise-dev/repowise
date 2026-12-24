@@ -111,7 +111,9 @@ and `network_probe.count_unrecognised_call_files` counts the files that call out
 with no consumer contract read from them. It runs again over `MESSAGE_PROBE_ROWS`
 for files on a messaging SDK with no topic contract, kept apart from the HTTP
 figure. A topic dialect that locates a call but cannot settle its name records it
-with `ScanContext.note_unresolved`, summed into `topic_names_unresolved`.
+with `ScanContext.note_unresolved`, summed into `topic_names_unresolved`. A route
+dialect does the same for a route whose served path it cannot settle: the route is
+left out, and the per-repo count is `http_routes_unresolved`.
 
 #### Route handlers
 
@@ -277,6 +279,7 @@ with named reasons. Each rule is one function in `_RULES`:
 | `services_without_runtime_edge` (linked only by a `package` edge) | `partial` |
 | `isolated_services` | `partial` |
 | `repos_without_contracts` (read, yielded nothing) | `partial` |
+| `routes_left_out` (located, served path not settled) | `partial` |
 
 The state is the worst any reason implies; no reason is `measured`. What each output
 does with it:
@@ -521,7 +524,7 @@ A type counts as a message only when declared at the top level of a non-generic 
 - A Fastify, Koa or hapi plugin mounted at two different prefixes is left out. A Go group handed to a package-level register function (`articles.Register(v1.Group("/articles"))`) serves that function's routes under the group, at both prefixes when registered under two. A group from `g.Use(mw)` serves under `g`. Once indexed, a Go register function called only where another copy is imported (a duplicate router package nothing mounts) registers no routes.
 - An Express router handed to a module's exported function (`require('./routes/users')(api)`) serves that function's routes under the router's mount. A function handed routers at two prefixes keeps its in-function paths.
 - Laravel `routes/api.php` serves under `/api` unless `bootstrap/app.php` (`apiPrefix`) or a route provider says otherwise. `Route::resource` / `apiResource` expand into their routes.
-- NestJS: `setGlobalPrefix` (minus its `exclude` list), then URI versioning (`enableVersioning`, `@Version`), then the `@Controller` prefix.
+- NestJS: `setGlobalPrefix` (minus its `exclude` list), then URI versioning (`enableVersioning`, `@Version`), then the `@Controller` prefix. Each may be a constant of the file or one it imports by a relative path (`js_constants.py`). When one is not settled, such as a prefix read from the environment, the app's routes are left out and counted.
 - ASP.NET: a controller with no `[Route]` serves under its nearest base class's (in any file), and `[controller]`, `[action]` and `[area]` are replaced per action. Azure Functions `[HttpTrigger]` routes default to the function name when no `Route` is set.
 - Javalin: `app.get`, v7 `config.routes` and `ApiBuilder` paths. Feign `@FeignClient` with Spring MVC annotations reads its `name` as the host.
 - Client bases: an axios, ky, got or ofetch instance's `baseURL` / `prefixUrl`, also from another file. Angular `HttpClient` on any receiver typed or injected as `HttpClient`, with `environment.apiUrl` folded from `src/environments/` (an interceptor's base is not read). Node `request` with a URL or options object in a local, and a base from a required `module.exports = { ... }` module, a member that reads one environment variable taking the variable (`commonjs.py` states when it does not). C# `HttpClient` takes the `BaseAddress` its typed (`AddHttpClient<T>`), named (`CreateClient("name")`) or Refit (`AddRefitClient<T>`, `RestService.For<T>`) registration sets in the same repo, none when a type is registered twice with different bases. C# also reads URLs in locals and `const` / `readonly` fields, `new Uri(base, path)` and `CombineUri`, and wrapper methods whose body sends a string parameter. Apache HttpClient reads a base passed to a helper's constructor in another file.
