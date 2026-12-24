@@ -38,10 +38,10 @@ def _wide(g: nx.DiGraph, root: str, prefix: str, n: int = 14) -> None:
         _call(g, root, node, 50 + i)
 
 
-def _declared_plans(g: nx.DiGraph, docs=(), **names) -> list:
+def _declared_plans(g: nx.DiGraph, docs=(), read=lambda _path: [], **names) -> list:
     """The plans of the entries *g*'s decorators declare."""
-    entries = declared_entries(g, lambda _path: [], **names)
-    return select_flow_plans(g, entries=entries, docs=docs)
+    entries = declared_entries(g, read, **names)
+    return select_flow_plans(g, entries=entries, docs=docs, read=read)
 
 
 # ---------------------------------------------------------------------------
@@ -223,7 +223,7 @@ def test_call_context_reads_the_enclosing_block():
 
 def test_every_step_gets_an_excerpt_with_its_call_sites():
     g = _traced_graph()
-    (plan,) = select_flow_plans(g, entries=declared_entries(g, _read), read=_read)
+    (plan,) = _declared_plans(g, read=_read)
     material = build_material(plan, g, _read, ())
     root = material.excerpts[0]
     assert "    9         build(data)" in root  # the window around a traced call
@@ -343,7 +343,7 @@ def _with_implementations(*names: str, base: str = "app/store.py") -> nx.DiGraph
 
 
 def _steps(g: nx.DiGraph) -> dict[str, object]:
-    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: _INTERFACE.get(path, []))
     return {s.symbol_id: s for s in plan.steps}
 
 
@@ -369,7 +369,7 @@ def test_an_implementation_that_does_nothing_is_still_an_alternative():
     g = _with_implementations("disk", "null")
     _wide(g, "app/run.py::run", "other")
     source = {**_INTERFACE, "app/null.py": ["def save(self):", "    pass"]}
-    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: source.get(path, []))
     step = next(s for s in plan.steps if s.symbol_id == "app/store.py::Store::save")
     assert [i.path for i in step.one_of] == ["app/disk.py", "app/null.py"]
 
@@ -384,7 +384,7 @@ def test_a_direct_call_wins_over_one_through_the_interface_in_any_edge_order():
         for callee, line in ordered:
             _call(g, "app/run.py::run", callee, line)
         g.nodes["app/disk.py::disk::save"]["name"] = "save"
-        (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+        (plan,) = _declared_plans(g, read=lambda path: source.get(path, []))
         step = next(s for s in plan.steps if s.path == "app/disk.py")
         seen.add((step.call_line, step.context, step.via))
     assert seen == {(4, "always", None)}
@@ -406,7 +406,7 @@ def test_a_step_names_the_interface_only_when_its_own_caller_does():
     _call(g, "app/first.py::first", "app/store.py::Store::save", 9)
     _call(g, "app/second.py::second", "app/disk.py::disk::save", 4)
     source = {**_INTERFACE, "app/second.py": ["def second(disk):", "", "", "    disk.save()"]}
-    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: source.get(path, []))
     step = next(s for s in plan.steps if s.path == "app/disk.py")
     assert (plan.steps[step.parent].name, step.via) == ("second", None)
 
@@ -422,7 +422,7 @@ def test_a_call_to_super_runs_the_base_and_no_override():
     g = _with_implementations("disk", "cloud", base="app/base.py")
     _wide(g, "app/run.py::run", "other")
     source = {**_INTERFACE, "app/run.py": ["def run(self):", "    super().save()"]}
-    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: source.get(path, []))
     step = next(s for s in plan.steps if s.symbol_id == "app/base.py::Store::save")
     assert step.one_of == () and step.via is None
 
@@ -444,9 +444,9 @@ def test_a_call_to_super_keeps_no_override_of_another_call():
 def test_the_files_of_the_alternatives_make_the_page_stale():
     g = _with_implementations("disk", "cloud")
     _wide(g, "app/run.py::run", "other")
-    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: _INTERFACE.get(path, []))
     assert {"app/disk.py", "app/cloud.py"} <= set(plan.files)
-    (plan,) = select_flow_plans(_with_implementations("disk"), read=lambda p: _INTERFACE.get(p, []))
+    (plan,) = _declared_plans(_with_implementations("disk"), read=lambda p: _INTERFACE.get(p, []))
     assert {"app/disk.py", "app/store.py"} <= set(plan.files)
 
 
