@@ -82,7 +82,7 @@ A class that another module of its repo also holds, or that two repos publish, g
 
 ## Service names
 
-A consumer that names its target (`http://catalogue:8080/...`, `${CATALOGUE_URL}/...`) is resolved to a repo in this order: a `contracts.service_bases` entry, a repo alias (also as the leading label of `<name>.svc.cluster.local`), then the service-name map the workspace reads from its own config. A host the map places links with strategy `service_mapped`. When no route in that repo serves the path, the call becomes a `host_only` service-level edge. The consumer's `meta` records `target_via` (the source) and `target_evidence` (the file).
+A consumer that names its target (`http://catalogue:8080/...`, `${CATALOGUE_URL}/...`) is resolved to a repo in this order: a `contracts.service_bases` entry, a repo alias (also as the leading label of `<name>.svc.cluster.local`), then the service-name map the workspace reads from its own config. A host whose end is set at run time (`http://user${domain}/cards`) is resolved the same way when `user` is exactly such a name. A host the map places links with strategy `service_mapped`. When no route in that repo serves the path, the call becomes a `host_only` service-level edge. The consumer's `meta` records `target_via` (the source) and `target_evidence` (the file).
 
 | Source | Files read | Name | Repo |
 |---|---|---|---|
