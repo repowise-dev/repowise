@@ -86,6 +86,10 @@ _FILES = {
     "web/ping.ts": (
         "import axios from 'axios';\nimport { ping } from './endpoints';\naxios.get(ping());\n"
     ),
+    "web/Orders.vue": (
+        "<template><a @click=\"fetch('/open')\">é</a></template>\n"
+        "<script setup>\nimport { API } from '@/config';\nfetch(`${API}/list`);\n</script>\n"
+    ),
     # A base imported through a path alias and a re-export.
     "tsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["./web/*"]}}}',
     "web/env.ts": "export const API = '/base/v1';\n",
@@ -225,6 +229,8 @@ def _move(rel: str, to: str) -> Callable[[Path], object]:
         _move("web/endpoints.ts", "web/urls.ts"),
         # A base two files away, and what the import of it leads to.
         _swap("web/env.ts", "/base/v1", "/base/v2"),
+        _swap("web/Orders.vue", "/list", "/all"),
+        _drop("web/Orders.vue"),
         _swap("web/config.ts", "./env", "../other/config"),
         _swap("tsconfig.json", "./web/*", "./other/*"),
         _drop("tsconfig.json"),
@@ -526,10 +532,11 @@ def test_the_store_is_dropped_when_code_behind_a_route_changes() -> None:
     imported = set().union(*(_imports(p) for p in read))
     imported |= {p.relative_to(_CORE).as_posix() for p in read}
     #: The walk, its settings and a file listing: they decide which files are
-    #: read, never what one says. An import is compared as the file it leads to.
+    #: read, never what one says. An import is compared as the file it leads to, and a
+    #: component as the script taken out of it.
     elsewhere = {
         "fs_walk.py", "ingestion/traverser.py", "workspace/config.py",
-        "analysis/import_drift.py", "ingestion/models.py",
+        "analysis/import_drift.py", "ingestion/models.py", "ingestion/sfc_source.py",
     }  # fmt: skip
     missing = {
         m

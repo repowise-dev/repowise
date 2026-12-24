@@ -819,3 +819,61 @@ def test_a_base_on_an_unknown_host_keeps_its_own_name(tmp_path: Path) -> None:
     (tmp_path / "a.js").write_text(source, encoding="utf-8")
     [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
     assert (call.contract_id, call.meta["base_token"]) == ("http::GET::/api/x", "USERS_URL")
+
+
+@pytest.mark.parametrize(
+    ("source", "found"),
+    [
+        ("$.ajax({ url: '/orders', type: 'DELETE', data });", ["DELETE::/orders"]),
+        ("$.ajax({ url: '/orders/' + id, method: 'PUT' });", ["PUT::/orders/{param}"]),
+        ("jQuery.ajax('/orders', { method: 'POST' });", ["POST::/orders"]),
+        ("$.ajax({ url: `/orders/${id}` });", ["GET::/orders/{param}"]),
+        ("$.ajax({ url: '/orders', type: id ? 'PUT' : 'POST' });", ["POST::/orders", "PUT::/orders"]),
+        ("$.get('/orders', done);", ["GET::/orders"]),
+        ("$.getJSON('/orders');", ["GET::/orders"]),
+        ("$.post('/orders', body);", ["POST::/orders"]),
+        ("$.ajax({ url: '/orders', type: verb });", []),
+        ("$.ajax('/orders', { method: verb });", []),
+        ("$.ajax(options);", []),
+        ("$.ajax({ url: url(), type: 'GET' });", []),
+        ("$cache.get('/orders');", []),
+    ],
+)
+def test_jquery_calls(tmp_path: Path, source: str, found: list[str]) -> None:
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    calls = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert sorted(calls) == [f"http::{f}" for f in found]
+
+
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [
+        (
+            "a.vue",
+            "<template>\n  <p>é fetch('/text')</p>\n</template>\n"
+            "<script setup lang=\"ts\">\nawait fetch('/orders', { method: 'PUT' });\n</script>\n"
+            "<style>/* fetch('/style') */</style>\n",
+        ),
+        (
+            "a.svelte",
+            "<p>é fetch('/text')</p>\n{#if open}<b>x</b>{/if}\n\n<script>\n"
+            "  fetch('/orders', { method: 'PUT' });\n</script>\n",
+        ),
+    ],
+)
+def test_the_script_of_a_component_is_read(tmp_path: Path, name: str, source: str) -> None:
+    (tmp_path / name).write_text(source, encoding="utf-8")
+    calls = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert [(c.contract_id, c.line) for c in calls] == [("http::PUT::/orders", 5)]
+
+
+def test_a_component_calls_a_wrapper_it_imports(tmp_path: Path) -> None:
+    (tmp_path / "api.ts").write_text(
+        "export const send = (p, o) => fetch(`/api${p}`, { ...o });\n", encoding="utf-8"
+    )
+    (tmp_path / "a.vue").write_text(
+        "<script>\nimport { send } from './api';\nsend('/orders', { method: 'POST' });\n</script>\n",
+        encoding="utf-8",
+    )
+    calls = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert [(c.file_path, c.contract_id) for c in calls] == [("a.vue", "http::POST::/api/orders")]

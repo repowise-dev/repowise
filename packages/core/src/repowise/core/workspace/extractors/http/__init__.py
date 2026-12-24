@@ -14,6 +14,7 @@ the one gate and comment check every contract type shares.
 
 from __future__ import annotations
 
+import os
 from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -22,7 +23,7 @@ from repowise.core.analysis.import_drift import import_resolver
 
 from ..base import ScanContext, select_files
 from ..dialect import ContractDialect, run_dialect, union_extensions
-from ..langs import PYTHON
+from ..langs import JS_COMPONENTS, PYTHON
 from .aiohttp_web import AiohttpWebDialect
 from .apex_callouts import ApexCalloutsDialect
 from .apex_rest import ApexRestDialect
@@ -171,6 +172,11 @@ def _mounts_in(
     return collect(ctx) if reads is None else reads.mounts(ctx, world, collect)
 
 
+def _is_component(rel_path: str) -> bool:
+    """Whether *rel_path* is a component (``.vue``), which calls routes and serves none."""
+    return os.path.splitext(rel_path)[1].lower() in JS_COMPONENTS
+
+
 class HttpExtractor:
     """Extract HTTP route contracts from source files via registered dialects."""
 
@@ -225,9 +231,10 @@ class HttpExtractor:
         per_file: list[dict[str, str]] = []
         for rel_path, suffix, content in scanned:
             ctx = context(rel_path, suffix, content)
-            found = _mounts_in(ctx, world, self.provider_dialects, route_reads)
-            route_maps += found
-            per_file += found
+            if not _is_component(rel_path):
+                found = _mounts_in(ctx, world, self.provider_dialects, route_reads)
+                route_maps += found
+                per_file += found
             per_file += _mounts_in(ctx, world, self.consumer_dialects, call_reads)
         mounts = merge_mount_maps(per_file)
         world.set_mounts(mounts, merge_mount_maps(route_maps))
@@ -236,7 +243,9 @@ class HttpExtractor:
         for rel_path, suffix, content in scanned:
             ctx = context(rel_path, suffix, content, mounts, repo_index)
             from_parse, declared = (
-                self._file_routes(ctx)
+                ([], [])
+                if _is_component(rel_path)
+                else self._file_routes(ctx)
                 if route_reads is None
                 else route_reads.rows(ctx, world, self._file_routes)
             )

@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..calls import FileStrings, receiver_name
-from ..langs import JS_EXTENSION_RE, JS_TS
+from ..langs import JS_COMPONENTS, JS_EXTENSION_RE, JS_TS
 from ..strings import (
     ENV_READ_RE,
     JS_SYNTAX,
@@ -271,19 +271,55 @@ _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 def _fetch_methods(content: str, start: int) -> list[str | None]:
     """The verbs the options of the ``fetch`` at *start* name, ``[None]`` when they name none."""
     args = call_arguments(content, content.index("(", start))
-    options = [TS_CAST_RE.sub("", a) for a in args[1:2]]
-    value = next(iter(select_argument(options, Arg(keys=("method",)))), None)
+    return _option_methods(content, start, args[1:2], ("method",))
+
+
+def _option_methods(
+    content: str, start: int, args: list[str], keys: tuple[str, ...]
+) -> list[str | None]:
+    options = [TS_CAST_RE.sub("", a) for a in args]
+    value = next(iter(select_argument(options, Arg(keys=keys))), None)
     if value is None:
         entries = split_top_level(options[0].strip()[1:-1], ",") if options else []
-        if "method" not in (e.strip() for e in entries):
+        value = next((e.strip() for e in entries if e.strip() in keys), None)  # the shorthand
+        if value is None:
             return [None]
-        value = "method"  # the shorthand entry
     value = TS_CAST_RE.sub("", value).strip()
     if value.isidentifier():
         value = js_local_value(content, value, start) or value
     both = _TWO_WAY_RE.fullmatch(value)
     verbs = [method_from_argument(v) for v in (both.groups() if both else (value,))]
     return [*dict.fromkeys(verbs)] if all(verbs) else [""]
+
+
+_JQUERY_RE = re.compile(r"(?<![\w$.])(?:\$|jQuery)\s*\.\s*(ajax|get|getJSON|post)\s*\(")
+
+
+def jquery_calls(content: str) -> Iterator[ClientCallMatch]:
+    """``$.ajax({ url, type })``, ``$.ajax(url, { method })``, ``$.get(url)``, ``$.getJSON(url)``
+    and ``$.post(url)``."""
+    if "$." not in content and "jQuery" not in content:
+        return
+    for m in _JQUERY_RE.finditer(content):
+        args = call_arguments(content, m.end() - 1)
+        if not args:
+            continue
+        verb = m.group(1)
+        url, options = args[0].strip(), args[1:2]
+        if url.startswith("{"):
+            options = args[:1]
+            url = next(iter(select_argument(options, Arg(keys=("url",)))), "").strip()
+        methods: list[str | None] = ["POST" if verb == "post" else "GET"]
+        if verb == "ajax":
+            methods = _option_methods(content, m.start(), options, ("type", "method"))
+        for method in methods if url else ():
+            yield ClientCallMatch(
+                client="jquery",
+                url=url,
+                offset=m.start(),
+                callee=verb,
+                method="GET" if method is None else method,
+            )
 
 
 def _options_method(content: str, paren: int) -> str | None:
@@ -367,6 +403,8 @@ def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallM
             continue
         if clients and _receiver(content, head.start(1)) in clients:
             continue  # `http.post(url, { method })`, a client's own verb
+        if callee == "ajax" and _receiver(content, head.start(1)) in ("$", "jQuery"):
+            continue  # read by `jquery_calls`
         # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
         method = _method_after(content, m.start(), last_key)
         # Require an HTTP signal: an HTTP-ish callee name or a method option.
@@ -503,7 +541,7 @@ def with_bases(ctx: ScanContext, matches: list[ClientCallMatch]) -> list[ClientC
             ctx.note_unresolved(m.offset)
             continue
         unquoted = m.url[1:-1] if len(m.url) >= 2 and m.url[0] in "'\"`" else m.url
-        if not is_rooted_url(unquoted) and not prefix:
+        if m.client == "wrapper" and not is_rooted_url(unquoted) and not prefix:
             continue
         if settled or prefix:
             m = replace(m, compose=partial(_compose, settled, prefix))
@@ -697,12 +735,12 @@ def wrapper_mounts(ctx: ScanContext) -> dict[str, str]:
 
 class JsClientsDialect:
     name = "js-clients"
-    extensions = JS_TS
+    extensions = JS_TS | frozenset(JS_COMPONENTS)
     # Next to no JS file lacks one of these: the URL literal a fetch or a
     # wrapper reads, the import a client library or an imported instance needs,
     # or the export an environment module is. Recorded as the dialect's
     # ceiling: this gate is the extension, near enough.
-    requires = ("fetch", "'/", '"/', "`/", "${", "http", "axios", "import", "require", "export")
+    requires = ("fetch", "'/", '"/', "`/", "${", ".ajax", "http", "axios", "import", "require", "export")
 
     def collect_mounts(self, ctx: ScanContext) -> dict[str, str]:
         return (
@@ -726,6 +764,7 @@ class JsClientsDialect:
             if m.offset not in thin.answered
             and _callee(content, m.offset, m.offset + 5) not in clients
         ]
+        fetches += jquery_calls(content)
         for m in fetches:
             if m.method == "":
                 ctx.note_unresolved(m.offset)
