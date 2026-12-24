@@ -907,12 +907,14 @@ def test_response_models_name_every_builder_field():
 
     from repowise.server.schemas import (
         ZoomContainerResponse,
+        ZoomEntryFileResponse,
         ZoomExternalResponse,
         ZoomMetricsResponse,
         ZoomRelationResponse,
     )
     from repowise.server.services.zoom_builder.models import (
         ZoomContainer,
+        ZoomEntryFile,
         ZoomExternal,
         ZoomMetrics,
         ZoomRelation,
@@ -920,6 +922,7 @@ def test_response_models_name_every_builder_field():
 
     for data, model in (
         (ZoomContainer, ZoomContainerResponse),
+        (ZoomEntryFile, ZoomEntryFileResponse),
         (ZoomExternal, ZoomExternalResponse),
         (ZoomMetrics, ZoomMetricsResponse),
         (ZoomRelation, ZoomRelationResponse),

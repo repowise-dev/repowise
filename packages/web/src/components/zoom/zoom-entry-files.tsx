@@ -1,5 +1,6 @@
 /** The entry files the box counts, each a link: its walkthrough, else its file page. */
 
+import { BookOpen } from "lucide-react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
@@ -20,9 +21,11 @@ export function ZoomEntryFiles({ node, repoId }: { node: ZoomNode; repoId: strin
           <Link
             href={page ? pageHref(repoId, page) : fileEntityPath(`/repos/${repoId}`, path)}
             title={page ? t("openWalkthrough", { path }) : path}
+            aria-label={page ? t("openWalkthrough", { path }) : undefined}
             className="block break-all font-mono text-[11px] text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
           >
             {path.startsWith(inside) ? path.slice(inside.length) : path}
+            {page && <BookOpen aria-hidden className="ml-1 inline h-3 w-3" />}
           </Link>
         </li>
       ))}

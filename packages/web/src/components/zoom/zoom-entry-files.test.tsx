@@ -31,7 +31,7 @@ describe("ZoomEntryFiles", () => {
         5,
       ),
     );
-    expect(screen.getByRole("link", { name: "main.py" }).getAttribute("href")).toBe(
+    expect(screen.getByRole("link", { name: /walkthrough that starts in src\/api\/main\.py/ }).getAttribute("href")).toBe(
       `/repos/r1/docs?page=${encodeURIComponent(page)}`,
     );
     expect(screen.getByRole("link", { name: "jobs/tick.py" }).getAttribute("href")).toBe(
