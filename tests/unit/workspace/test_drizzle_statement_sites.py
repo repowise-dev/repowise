@@ -153,3 +153,50 @@ def test_checkout_with_drizzle_and_incremental_changes(tmp_path: Path) -> None:
     assert not _touches(tmp_path, ["plain.ts"], inputs)
     (tmp_path / "more.ts").write_text("export const x = pgTable('x', {});\n")
     assert _touches(tmp_path, ["more.ts"], {})
+
+
+def test_select_distinct_queries_are_linked() -> None:
+    texts = {
+        "src/schema.ts": SCHEMA,
+        "src/orders.ts": (
+            "import { ordersTable } from './schema';\n"
+            "export function distinctIds(db) { return db.selectDistinct().from(ordersTable); }\n"
+            "export function distinctOn(db) { return db.selectDistinctOn([ordersTable.id]).from(ordersTable); }\n"
+        ),
+    }
+    sites = read_sites(texts)
+    assert [(s.verb, s.name) for s in sites] == [("select", "orders"), ("select", "orders")]
+
+
+def test_module_match_respects_path_segment_boundary() -> None:
+    texts = {
+        "src/xdb/index.ts": "export const ordersTable = pgTable('orders', {});\n",
+        "src/orders.ts": (
+            "import { ordersTable } from '@/db';\n"
+            "export function remove(db) { return db.delete(ordersTable); }\n"
+        ),
+    }
+    assert read_sites(texts) == []
+
+
+def test_renamed_object_pattern_shadows_table_import() -> None:
+    texts = {
+        "src/schema.ts": SCHEMA,
+        "src/orders.ts": (
+            "import { ordersTable } from './schema';\n"
+            "export const f = ({ id: ordersTable }) => db.delete(ordersTable);\n"
+        ),
+    }
+    assert read_sites(texts) == []
+
+
+def test_star_reexport_does_not_forward_default_export() -> None:
+    texts = {
+        "src/orders.ts": "export default pgTable('orders', {});\n",
+        "src/index.ts": "export * from './orders';\n",
+        "src/q.ts": (
+            "import orders from './index';\n"
+            "export function remove(db) { return db.delete(orders); }\n"
+        ),
+    }
+    assert read_sites(texts) == []

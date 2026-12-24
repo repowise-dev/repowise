@@ -111,7 +111,7 @@ def _pattern_names(node: Any, file: _File) -> set[str]:
             node.named_children[0] if node.named_children else None
         )
         return _pattern_names(left, file)
-    if kind == "pair":
+    if kind in {"pair", "pair_pattern"}:
         return _pattern_names(node.child_by_field_name("value"), file)
     if kind in {
         "object_pattern",
@@ -169,7 +169,11 @@ def _has_select_call(node: Any, file: _File) -> bool:
         member = _call_member(node, file)
         if member is not None:
             obj, prop = member
-            return True if prop == "select" else _has_select_call(obj, file)
+            return (
+                True
+                if prop in {"select", "selectDistinct", "selectDistinctOn"}
+                else _has_select_call(obj, file)
+            )
     return False
 
 
@@ -266,7 +270,10 @@ class _Reader:
         return [
             p
             for p in self.texts
-            if _stem(p).endswith((f"/{rest}", f"{rest}/index")) or _stem(p) == rest
+            if _stem(p).endswith((f"/{rest}", f"/{rest}/index")) or _stem(p) in (
+                rest,
+                f"{rest}/index",
+            )
         ]
 
     def _import_refs(self, file: _File, local: str) -> list[tuple[str, str | None, bool]]:
@@ -376,7 +383,7 @@ class _Reader:
                         if not other:
                             out |= tables
                 continue
-            if source is not None and not any(
+            if source is not None and name != "default" and not any(
                 c.type == "namespace_export" for c in stmt.named_children
             ):
                 spec = _string(source, file)
