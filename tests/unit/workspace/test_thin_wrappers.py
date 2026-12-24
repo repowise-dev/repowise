@@ -235,6 +235,24 @@ def test_an_exported_setting_that_no_code_settles_keeps_its_name(
     assert _tokens(_write(tmp_path, files)) == {("src/a.ts", "/orders", "host")}
 
 
+@pytest.mark.parametrize(
+    "use",
+    [
+        "const f = host => axios.get(`${host}/orders`);\n",
+        "function f(host: string) {\n  axios.get(`${host}/orders`);\n}\n",
+        "function f() {\n  const host = pick();\n  axios.get(`${host}/orders`);\n}\n",
+        "function f() {\n  const { host } = pick();\n  axios.get(`${host}/orders`);\n}\n",
+    ],
+)
+def test_an_imported_name_bound_again_is_not_the_import(tmp_path: Path, use: str) -> None:
+    files = {
+        "package.json": "{}",
+        "src/config.ts": "export const E = '/api/v1';\n",
+        "src/a.ts": "import axios from 'axios';\nimport { E as host } from './config';\n" + use,
+    }
+    assert _tokens(_write(tmp_path, files)) == {("src/a.ts", "/orders", "host")}
+
+
 def test_the_resolver_is_built_once_and_only_where_a_file_asks(tmp_path: Path) -> None:
     relative = {
         "src/a.ts": "import axios from 'axios';\nimport { f } from './b';\naxios.get('/x');\n",

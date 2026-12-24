@@ -31,9 +31,8 @@ Ceilings: a path built conditionally (``slug ? `${r}/${slug}` : r``) is no
 template, so that wrapper is not read. A class method is left to the readers of
 ``this.http`` clients. An import is followed to the file the graph build resolves it to.
 ``export default X``, ``export *`` and a CommonJS export carry no setting, and an ``export let``
-or ``export var`` that the file sets again carries nothing. ``import type { E }`` settles ``E`` as a value import does. An imported constant is
-read with no scope: ``${API}`` in a template is the import also where a parameter or a local ``API`` holds,
-so a wrapper whose own parameter has that name (``API => fetch(`${API}/x`)``) is not read.
+or ``export var`` that the file sets again carries nothing. ``import type { E }`` settles ``E`` as a value import does. An imported constant whose
+name the file also gives to a parameter or a local is not read anywhere in it.
 A call that passes its options in a name the function does not set once is not read, as
 the method may be among them.
 """
@@ -63,6 +62,7 @@ from ..strings import (
     fallback_operands,
     js_local_value,
     match_paren,
+    rebound_names,
     select_argument,
     setting_text,
     split_top_level,
@@ -708,7 +708,10 @@ def _imported_constant(mounts: Mapping[str, str], key: str) -> str | None:
 def _imported_constants(ctx: ScanContext) -> dict[str, str]:
     if _ANY not in ctx.mounts:
         return {}
-    return {n: t for n, key in _import_keys(ctx) if (t := _imported_constant(ctx.mounts, key))}
+    found = {n: t for n, key in _import_keys(ctx) if (t := _imported_constant(ctx.mounts, key))}
+    # A name the file also gives to a parameter or a local may mean that one.
+    bound = rebound_names(ctx.content, once=0) if found else ()
+    return {n: t for n, t in found.items() if n not in bound}
 
 
 def _imported(ctx: ScanContext, strings: FileStrings) -> dict[str, Wrapper]:
