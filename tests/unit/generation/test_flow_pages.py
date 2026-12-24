@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import networkx as nx
 
 from repowise.core.generation.cascade import build_page_dependencies, expand_cascade
+from repowise.core.generation.context_assembler import ContextAssembler
 from repowise.core.generation.flow_pages import (
     flow_page_limit,
     flow_pages_of_files,
     select_flow_plans,
 )
+from repowise.core.generation.flow_trace import MAX_STEPS
+from repowise.core.generation.models import GenerationConfig
+from repowise.core.generation.page_generator import PageGenerator
 from repowise.core.generation.page_generator.flow import (
     embed_flow_diagram,
     flow_context,
     flow_diagram,
 )
+from repowise.core.providers.llm.template import TemplateProvider
 
 
 def _graph(calls: dict[str, list[str]], *, tests: tuple[str, ...] = ()) -> nx.DiGraph:
@@ -157,3 +164,27 @@ def test_flow_dependencies_map_each_step_file_to_its_page():
     builder = SimpleNamespace(graph=lambda: g, _parsed_files={})
     deps = _flow_dependencies([], builder)
     assert deps["store/write.py"] == ("flow_page:cli/run.py::run_command",)
+
+
+def _stub_page_text(calls: dict[str, list[str]]) -> tuple[str, int]:
+    """The keyless page of the one flow in *calls*, and how many steps it has."""
+    config = GenerationConfig(deterministic=True)
+    gen = PageGenerator(TemplateProvider(), ContextAssembler(config), config)
+    g = _graph(calls)
+    (plan,) = select_flow_plans(g)
+    page = asyncio.run(gen.generate_flow_page(plan, graph=g, modules={}, source_map={}))
+    return page.content, len(plan.steps)
+
+
+def test_the_page_says_when_its_step_list_stops_at_the_limit():
+    text, _ = _stub_page_text(_CALLS)
+    assert "The list stops at" not in text
+
+    # One stage with more to call than a page lists.
+    many = [f"extra/m{n}.py::work_{n}" for n in range(30)]
+    calls = {"cli/run.py::run_command": ["engine/a.py::one", "store/b.py::two", "util/c.py::three"]}
+    for i, stage in enumerate(calls["cli/run.py::run_command"]):
+        calls[stage] = many[i * 10 : i * 10 + 8]
+    text, steps = _stub_page_text(calls)
+    assert steps == MAX_STEPS
+    assert f"The list stops at {MAX_STEPS} steps, so smaller calls are left out." in text

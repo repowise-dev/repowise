@@ -9,8 +9,10 @@ import pytest
 from repowise.core.generation.interlinking import (
     LinkIndex,
     attach_wiki_links_and_backlinks,
+    stored_titles,
 )
 from repowise.core.generation.models import GeneratedPage
+from repowise.core.generation.page_generator import PriorPage
 
 
 def _make_page(
@@ -321,3 +323,75 @@ def test_a_link_to_a_document_opens_its_first_section():
     index = LinkIndex.build(sections)
     for ref in ("guide.md", "docs/guide.md"):
         assert index.resolve(ref, "src/a.py") == "document_section:docs/guide.md#part-0"
+
+
+# -- names of pages, written in bold -------------------------------------------
+
+
+def _flow(path: str = "cli.py::init", title: str = "How app init works") -> GeneratedPage:
+    return _make_page("flow_page", path, title=title)
+
+
+def _links(page: GeneratedPage) -> list[tuple[str, str, str]]:
+    return [(w["anchor"], w["target_page_id"], w["kind"]) for w in page.metadata["wiki_links"]]
+
+
+def test_a_bold_page_title_links_to_that_page_and_back():
+    flow = _flow(title="How `app init` works")
+    flow.title = "How app init works"
+    home = _make_page("onboarding", "onboarding/how_it_works", "Full: **How `app init` works**. **Bold**.")
+    attach_wiki_links_and_backlinks([home, flow])
+    assert _links(home) == [("How app init works", flow.page_id, "page")]
+    assert [b["source_page_id"] for b in flow.metadata["backlinks"]] == [home.page_id]
+
+
+def test_a_page_named_and_referenced_as_code_gets_a_link_for_each():
+    module = _make_page("module_page", "src/api", title="Public API")
+    home = _make_page("onboarding", "onboarding/how_it_works", "**Public API** is in `src/api`.")
+    attach_wiki_links_and_backlinks([home, module])
+    assert _links(home) == [
+        ("Public API", module.page_id, "page"),
+        ("src/api", module.page_id, "file"),
+    ]
+    assert len(module.metadata["backlinks"]) == 1
+
+
+def test_bold_words_that_are_not_names_of_wiki_pages_get_no_link():
+    doc = _make_page("document_section", "README.md", "**Core** does the work.", title="Privacy")
+    core = _make_page("module_page", "core", "**Privacy** matters. **Twin**.", title="Core")
+    twins = [_make_page("module_page", path, title="Twin") for path in ("a", "b")]
+    attach_wiki_links_and_backlinks([doc, core, *twins])
+    assert _links(doc) == []  # the repository's own prose
+    assert _links(core) == []  # a document heading, and a name two pages share
+
+
+def test_an_update_links_the_names_of_pages_it_did_not_write():
+    home = _make_page("onboarding", "onboarding/how_it_works", "**How app init works**, **Core**")
+    core = _make_page("module_page", "src/core", title="Core")
+    stored = {
+        "flow_page:cli.py::init": "How app init works",
+        # The page whose name this run gave to another one.
+        "module_page:core": "Core",
+    }
+    attach_wiki_links_and_backlinks([home, core], prior_titles=stored)
+    assert _links(home) == [
+        ("How app init works", "flow_page:cli.py::init", "page"),
+        ("Core", core.page_id, "page"),
+    ]
+
+
+def test_a_removed_page_is_not_linked_to():
+    def stored(title: str, status: str) -> PriorPage:
+        return PriorPage("h", "m", "", title=title, freshness_status=status)
+
+    prior = {
+        "flow_page:a.py::gone": stored("How gone works", "tombstone"),
+        "file_page:src/gone.py": stored("File: src/gone.py", "tombstone"),
+        "file_page:src/kept.py": stored("File: src/kept.py", "stale"),
+    }
+    home = _make_page(
+        "onboarding", "onboarding/how_it_works", "**How gone works** `src/gone.py` `src/kept.py`"
+    )
+    live = stored_titles(prior)
+    attach_wiki_links_and_backlinks([home], prior_page_ids=live, prior_titles=live)
+    assert _links(home) == [("src/kept.py", "file_page:src/kept.py", "file")]
