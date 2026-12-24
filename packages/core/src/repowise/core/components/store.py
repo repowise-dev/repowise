@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from repowise.core.components.catalog import Catalog, Component, read_catalog
 from repowise.core.components.ownership import Activity, assess_component, build_activity
 from repowise.core.components.resolve import (
+    REPO_ROOT,
     ResolvedComponents,
     derive_from_build_units,
     derive_from_directories,
@@ -110,7 +111,13 @@ async def _earlier_meanings(
     from repowise.core.persistence.models import ComponentSnapshot, SnapshotRun
 
     now = {c.name.lower(): c for c in derived}
-    moved = {f.lower() for c in derived for f in c.former if now.get(f.lower(), c) is not c}
+    moved = {
+        name
+        for c in derived
+        for name in map(str.lower, c.former)
+        # The repo-wide component has always had the repo's name.
+        if (holder := now.get(name, c)) is not c and holder.root != REPO_ROOT
+    }
     if not moved:
         return {}
     sources = {c.source for c in declared}
@@ -120,7 +127,6 @@ async def _earlier_meanings(
         shapes = [([], source) for source in {comp.source, *sources}]
         for paths, source in [*shapes, ([f"{comp.root}/**"], "service")]:
             by_definition[component_definition(paths, comp.root, source)] = comp.name
-    present = [d for d, name in by_definition.items() if name.lower() in moved]
     rows = await session.execute(
         select(ComponentSnapshot.component, ComponentSnapshot.facts_json)
         .join(SnapshotRun, SnapshotRun.id == ComponentSnapshot.run_id)
@@ -128,7 +134,14 @@ async def _earlier_meanings(
             SnapshotRun.repository_id == repository_id,
             func.lower(ComponentSnapshot.component).in_(sorted(moved)),
             # What the name means now is in every newer run, and would fill the limit.
-            *(~ComponentSnapshot.facts_json.contains(d) for d in present),
+            *(
+                ~(
+                    (func.lower(ComponentSnapshot.component) == name.lower())
+                    & ComponentSnapshot.facts_json.contains(definition)
+                )
+                for definition, name in by_definition.items()
+                if name.lower() in moved
+            ),
         )
         .order_by(SnapshotRun.taken_at.desc())
         .limit(_MEANING_ROWS)

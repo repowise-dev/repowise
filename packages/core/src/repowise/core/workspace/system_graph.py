@@ -34,7 +34,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -667,18 +667,19 @@ def load_system_graph(workspace_root: Path) -> SystemGraph | None:
 
 
 def _keep_former_names(
-    graph: SystemGraph, last: SystemGraph, services_by_repo: Mapping[str, RepoServices]
+    graph: SystemGraph,
+    last: SystemGraph,
+    repos: Collection[str],
+    loaded: Mapping[str, RepoServices],
 ) -> None:
-    """Note on each service what *last* called it, for the rules written with that name."""
+    """Note on each service what *last* called it, for the rules written with that name.
+
+    One of *repos* that is not in *loaded* could not be read, and keeps its services.
+    """
     before = {n.id: n for n in [*last.nodes, *last.unlinked]}
     linked = {n.id for n in graph.nodes}
-    graph.unlinked = [
-        SystemNode(n.id, n.repo, n.service_path, services.name_of(n.service_path, n.repo))
-        for n in before.values()
-        if n.id not in linked
-        and (services := services_by_repo.get(n.repo))
-        and n.service_path in services.paths
-    ]
+    away = [n for n in before.values() if n.id not in linked and n.service_path and n.repo in repos]
+    graph.unlinked = [now for was in away if (now := _unlinked(was, loaded.get(was.repo)))]
     for node in [*graph.nodes, *graph.unlinked]:
         if (was := before.get(node.id)) is None:
             continue
@@ -686,6 +687,16 @@ def _keep_former_names(
         if was.former is not None or was.name != node.name or last.version < _PACKAGE_NAMES:
             names = dict.fromkeys([*(was.former or ()), was.name])
             node.former = [n for n in names if n != node.name]
+
+
+def _unlinked(was: SystemNode, services: RepoServices | None) -> SystemNode | None:
+    """*was* as a node with no links, None when its folder is no service any more."""
+    name = was.name
+    if services is not None:
+        if was.service_path not in services.paths:
+            return None
+        name = services.name_of(was.service_path, was.repo)
+    return SystemNode(was.id, was.repo, was.service_path, name)
 
 
 def earlier_service_names(graph: SystemGraph, repo: str) -> dict[str, str]:
@@ -718,6 +729,7 @@ async def run_system_graph_build(
         services_by_repo = await load_services_by_repo(_indexed_repo_paths(ws_config, workspace_root))
     aliases = [r.alias for r in ws_config.repos]
     last = load_system_graph(workspace_root)
+    loaded = services_by_repo
     services_by_repo = services_or_last(
         services_by_repo,
         aliases,
@@ -739,7 +751,7 @@ async def run_system_graph_build(
     )
 
     if last:
-        _keep_former_names(graph, last, services_by_repo)
+        _keep_former_names(graph, last, aliases, loaded)
     out_path = save_system_graph(graph, workspace_root)
     _log.info(
         "System graph built: %d nodes, %d edges, %d unmatched consumers → %s",

@@ -154,6 +154,13 @@ def test_entries_for_both_names_that_moved_keep_their_files(flip: bool) -> None:
     assert found.files == {"api": [_API], "internal-sdk": [_SDK]}
 
 
+def test_the_repo_wide_component_has_always_had_the_name_of_the_repo() -> None:
+    root = Component(name="api", source="build-unit", root=".")
+    found = resolve_components([Component(name="api")], [root, _MOVED[0]], [_API, "main.go"])
+    assert found.files == {"api": ["main.go"], "api-service": [_API]}
+    assert found.get("api").renaming is None
+
+
 def test_an_entry_that_could_be_either_says_so() -> None:
     found = resolve_components([Component(name="api")], _MOVED, [_API, _SDK])
     assert found.files == {"api": [_SDK], "api-service": [_API]}
@@ -161,10 +168,11 @@ def test_an_entry_that_could_be_either_says_so() -> None:
 
 
 @pytest.mark.parametrize("was", ["service", "build-unit"])
-def test_a_snapshot_says_what_a_moved_name_meant(tmp_path: Path, was: str) -> None:
+@pytest.mark.parametrize("renamed", ["api-service", "sdk"])  # `sdk`: the two swap names
+def test_a_snapshot_says_what_a_moved_name_meant(tmp_path: Path, was: str, renamed: str) -> None:
     """0.65 stored a workspace's components as services, and a repo's own as build units."""
     repo = tmp_path / "novu"
-    for folder, module in {"apps/api": "x.io/api-service", "libs/sdk": "x.io/api"}.items():
+    for folder, module in {"apps/api": f"x.io/{renamed}", "libs/sdk": "x.io/api"}.items():
         (repo / folder).mkdir(parents=True)
         (repo / folder / "go.mod").write_text(f"module {module}\n")
         (repo / folder / "main.go").write_text("package main\n")
@@ -197,7 +205,7 @@ def test_a_snapshot_says_what_a_moved_name_meant(tmp_path: Path, was: str) -> No
     assert asyncio.run(meant([("api", now)])) == {}
     before = component_definition(paths, "apps/api", was)
     # The run after the upgrade gives the name to the SDK. The one before still counts.
-    assert asyncio.run(meant([("api", before), ("api", now)])) == {"api": "api-service"}
+    assert asyncio.run(meant([("api", before), ("api", now)])) == {"api": renamed}
 
 
 @pytest.mark.parametrize("version", [2, 3])

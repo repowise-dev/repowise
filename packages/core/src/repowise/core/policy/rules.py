@@ -414,6 +414,8 @@ def _with_name(
     name: str, key: str, rows: list[Mapping[str, Any]], holder: Mapping[str, Any] | None
 ) -> list[Mapping[str, Any]]:
     """The *rows* but *holder* that list *name* under *key*."""
+    if holder and holder.get("root") == ".":
+        return []  # the repo-wide component has always had the repo's name
     return [
         r for r in rows if r is not holder and name in {str(v).lower() for v in r.get(key) or ()}
     ]

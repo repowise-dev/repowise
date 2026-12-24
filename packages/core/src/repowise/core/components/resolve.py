@@ -416,17 +416,29 @@ def _merge(
     merged: list[Component] = []
     for comp in declared:
         twin = left.pop(comp.name.lower(), None)
-        if twin and comp.name.lower() in moved:
-            was, recorded = moved[comp.name.lower()]
-            aside = _folder_name(twin, {*left, *names})
-            if comp.name.lower() in elsewhere:
-                left[aside.lower()] = replace(twin, name=aside)
-                twin = left.pop(was.name.lower(), None) if not comp.paths else None
-            if not comp.paths:
-                had = ((was.name, was.root or ""),)
-                comp = replace(comp, renaming=Renaming(had, (aside,), kept=recorded))
+        if twin and (was := moved.get(comp.name.lower())):
+            comp, twin = _after_move(comp, twin, *was, left, names)
         merged.append(comp if comp.paths else _rooted(comp, twin, derived, left, names - elsewhere))
     return merged, sorted(left.values(), key=lambda c: c.name.lower())
+
+
+def _after_move(
+    comp: Component,
+    twin: Component,
+    was: Component,
+    recorded: bool,
+    left: dict[str, Component],
+    names: Collection[str],
+) -> tuple[Component, Component | None]:
+    """*comp* and its twin, when *twin* only took the name and *was* had it before."""
+    if not comp.paths:
+        had, folder = ((was.name, was.root or ""),), folder_names(twin.root or "")[0]
+        comp = replace(comp, renaming=Renaming(had, (folder,), kept=recorded))
+        if not recorded:
+            return comp, twin
+    aside = _folder_name(twin, {*left, *names})
+    left[aside.lower()] = replace(twin, name=aside)
+    return comp, None if comp.paths else left.pop(was.name.lower(), None)
 
 
 def _rooted(
@@ -450,8 +462,8 @@ def _written_for(
     whether that is recorded."""
     name = comp.name.lower()
     others = [c for c in derived if c.name.lower() != name]
-    if len(others) == len(derived):
-        return None
+    if not any(c.name.lower() == name and c.root != REPO_ROOT for c in derived):
+        return None  # nobody has it now, or the repo-wide one, which always had
     recorded = next((c for c in others if c.name.lower() == meant.get(name, "").lower()), None)
     was = recorded or formerly(others, name)
     return (was, recorded is not None) if was else None

@@ -578,10 +578,10 @@ def test_a_graph_keeps_the_names_of_the_ones_before_it() -> None:
     first = _graph([_novu("apps/api", "api"), _novu("libs/dal", "dal")], [])
     first.version = 2  # up to 0.65 a service had its folder's name
     second = _graph([_novu("apps/api", "api-service"), _novu("libs/dal", "dal")], [])
-    _keep_former_names(second, first, {})
+    _keep_former_names(second, first, (), {})
     assert [n.former for n in second.nodes] == [["api"], []]
     third = _graph([_novu("apps/api", "gateway"), _novu("libs/new", "new")], [])
-    _keep_former_names(third, SystemGraph.from_dict(second.to_dict()), {})
+    _keep_former_names(third, SystemGraph.from_dict(second.to_dict()), (), {})
     assert [n.former for n in third.nodes] == [["api", "api-service"], None]
 
 
@@ -592,15 +592,17 @@ def test_a_service_that_loses_its_links_keeps_its_earlier_name() -> None:
     rules = [ConformanceRule(source="api", target="dal")]
     alone = _moved_api(None, None)
     alone.nodes = [n for n in alone.nodes if n.service_path != "apps/api"]
-    _keep_former_names(alone, first, here)
+    _keep_former_names(alone, first, here, here)
     assert [(n.id, n.former) for n in alone.unlinked] == [("novu::apps/api", ["api"])]
     assert check_conformance(alone, rules) == []
+    unread = _graph([], [])
+    _keep_former_names(unread, alone, here, {})  # an index that did not load
     back = _moved_api(None, None)
-    _keep_former_names(back, SystemGraph.from_dict(alone.to_dict()), here)
+    _keep_former_names(back, SystemGraph.from_dict(unread.to_dict()), here, here)
     assert "api" in next(n for n in back.nodes if n.service_path == "apps/api").former
     # A folder that is no service any more is forgotten.
     gone = _graph([], [])
-    _keep_former_names(gone, first, {"novu": RepoServices(("libs/internal-sdk",))})
+    _keep_former_names(gone, first, here, {"novu": RepoServices(("libs/internal-sdk",))})
     assert [n.id for n in gone.unlinked] == ["novu::libs/internal-sdk"]
 
 

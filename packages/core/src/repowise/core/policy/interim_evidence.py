@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -99,7 +99,8 @@ def _known_components(
             **({"root": c.root} if c.root else {}),
             **({"former": list(c.former)} if c.former else {}),
             **({"declared": True} if c.declared else {}),
-            **({"renaming": asdict(c.renaming)} if c.renaming else {}),
+            # A rule can name a folder, a catalog entry can't.
+            **({"renaming": asdict(replace(c.renaming, now=(c.root,)))} if c.renaming else {}),
         }
         for c in components
     ]
