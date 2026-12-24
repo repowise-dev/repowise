@@ -244,7 +244,9 @@ class RepoIndex:
             for held in self._by_file.values()
             for s in held
         )
-        externals = sorted({(e.source_file, e.external_name) for e in self._externals})
+        externals = sorted(
+            (e.source_file, e.external_name, sorted(e.imported_names)) for e in self._externals
+        )
         return hashlib.sha256(repr((symbols, externals)).encode()).hexdigest()
 
     @property

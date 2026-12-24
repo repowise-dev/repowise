@@ -252,9 +252,14 @@ async def _stored_if_unmoved(
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.crud.http_routes import list_http_routes
     from repowise.core.persistence.database import has_db_store, resolve_db_url
-    from repowise.core.workspace.repo_routes import HeldRoutes, routes_fingerprint, update_skips
+    from repowise.core.workspace.repo_routes import (
+        HeldRoutes,
+        routes_fingerprint,
+        routes_relevant,
+        update_skips,
+    )
 
-    if not has_db_store(repo_path):
+    if routes_relevant(changed_paths) or not has_db_store(repo_path):
         return None
     engine = create_engine(resolve_db_url(repo_path))
     try:
