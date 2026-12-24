@@ -2,7 +2,8 @@
 
 The last argument answers the request, after any middleware. It names a function
 (``listUsers``, ``users.list``) or is one written there, which has no symbol of
-its own, so its lines are what a reader joins calls on.
+its own, so its lines are what a reader joins calls on. A call holding both a
+written function and a named last one does not say which is the handler.
 """
 
 from __future__ import annotations
@@ -65,12 +66,15 @@ def written_handler(ctx: ScanContext, paren: int) -> WrittenHandler:
     if close < 0:
         return WrittenHandler()
     inner = code[paren + 1 : close].rstrip().removesuffix(",").rstrip()
-    last = split_top_level(inner, ",")[-1]
+    *before, last = split_top_level(inner, ",")
     end = paren + 1 + len(inner)
     start = end - len(last.lstrip())
     last = last.strip()
     if _NAME_RE.fullmatch(last):
-        return WrittenHandler(name=last)
+        # ``get('/x', async (req, res, next) => {...}, respond)``: a function written in
+        # the call may do the work and the named one only send it, or the other way round.
+        written = any(_is_function(argument.strip()) for argument in before)
+        return WrittenHandler() if written else WrittenHandler(name=last)
     if not _is_function(last):
         return WrittenHandler()
     return WrittenHandler(lines=(line_at(ctx.content, start), line_at(ctx.content, end - 1)))

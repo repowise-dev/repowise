@@ -37,6 +37,7 @@ _CALL_REF_RE = re.compile(r"\s*(?P<name>[\w$]+)\s*\(")
 _IMPORT_RE = re.compile(
     r"""\bimport\s+(?:type\s+)?(?P<clause>[\w$\s,{}]+?)\s+from\s+['"](?P<spec>[^'"]+)['"]"""
 )
+_NAMESPACE_IMPORT_RE = re.compile(r"""\bimport\s+\*\s+as\s+([\w$]+)\s+from\s+['"]([^'"]+)['"]""")
 _REQUIRE_RE = re.compile(
     r"""\b(?:const|let|var)\s+(?P<lhs>[\w$]+|\{[^}]*\})\s*=\s*require\s*\(\s*['"](?P<spec>[^'"]+)['"]\s*\)"""
     r"""(?:\s*\.\s*(?P<member>[\w$]+))?"""
@@ -266,6 +267,14 @@ def js_imports(content: str) -> dict[str, tuple[str, str]]:
             named = _AS_RE.match(part.strip())
             if named:
                 out[named.group("rename") or named.group("name")] = (spec, named.group("name"))
+    return out
+
+
+def js_bindings(content: str) -> dict[str, tuple[str, str]]:
+    """:func:`js_imports`, with a namespace import (``import * as users``) read
+    like a whole-module ``require``."""
+    out = {m.group(1): (m.group(2), "default") for m in _NAMESPACE_IMPORT_RE.finditer(content)}
+    out.update(js_imports(content))
     return out
 
 

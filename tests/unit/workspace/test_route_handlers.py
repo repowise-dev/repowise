@@ -1,0 +1,213 @@
+"""One rule says which function handles a route, for contracts and for the route table."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repowise.core.ingestion import ASTParser, FileTraverser
+from repowise.core.workspace.contracts import Contract, bind_symbol_ids
+from repowise.core.workspace.extractors.http import HttpExtractor
+from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
+from repowise.core.workspace.repo_routes import routes_from_contracts
+
+
+def _routes(root: Path, files: dict[str, str]) -> dict[str, Contract]:
+    """``path -> route`` of *files*, written below *root*, parsed and bound."""
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    parser = ASTParser()
+    symbols = [
+        IndexedSymbol(
+            symbol_id=s.id,
+            name=s.name,
+            qualified_name=s.qualified_name,
+            kind=s.kind,
+            signature=s.signature,
+            file_path=info.path,
+            start_line=s.start_line,
+            end_line=s.end_line,
+            visibility=s.visibility,
+            language=s.language,
+        )
+        for info in FileTraverser(root).traverse()
+        for s in parser.parse_file(info, Path(info.abs_path).read_bytes()).symbols
+    ]
+    contracts = [c for c in HttpExtractor().extract(root, "api") if c.role == "provider"]
+    bind_symbol_ids(contracts, RepoIndex.from_symbols("api", symbols, repo_id="api"), root=root)
+    rows = {r.path: r.handler_symbol_id for r in routes_from_contracts(contracts)}
+    found = {c.meta["path"]: c for c in contracts}
+    assert rows == {path: c.symbol_id for path, c in found.items()}  # the table says the same
+    return found
+
+
+def _handlers(root: Path, files: dict[str, str]) -> dict[str, str | None]:
+    return {path: c.symbol_id for path, c in _routes(root, files).items()}
+
+
+_LIST = "export function list(req, res) {}\n"
+_APP = "import express from 'express';\nconst app = express();\n"
+
+
+@pytest.mark.parametrize(
+    ("app", "users", "handler"),
+    [
+        ("import { list } from './users';\napp.get('/x', list);\n", _LIST, "users.js::list"),
+        ("import { list as all } from './users';\napp.get('/x', all);\n", _LIST, "users.js::list"),
+        (
+            "import * as users from './users';\napp.get('/x', users.list);\n",
+            _LIST,
+            "users.js::list",
+        ),
+        (
+            "import list from './users';\napp.get('/x', list);\n",
+            "function list(req, res) {}\nexport default list;\n",
+            "users.js::list",
+        ),
+        (
+            "import users from './users';\napp.get('/x', users.list);\n",
+            "const users = { list(req, res) {} };\nexport default users;\n",
+            "users.js::users::list",
+        ),
+        (
+            "import users from './users';\napp.get('/x', users.list);\n",
+            "class Users { list(req, res) {} }\nexport default new Users();\n",
+            "users.js::Users::list",
+        ),
+        (
+            "import { Users } from './users';\nconst users = new Users();\napp.get('/x', users.list);\n",
+            "export class Users { list(req, res) {} }\nexport class Other { list(req, res) {} }\n",
+            "users.js::Users::list",
+        ),
+        # A commented-out import names nothing.
+        ("// import { list } from './users';\napp.get('/x', list);\n", _LIST, None),
+        # An alias is resolved by settings this does not read.
+        ("import { list } from '@/users';\napp.get('/x', list);\n", _LIST, None),
+        # Which of the two a route sees is not settled.
+        (
+            "import { Users } from './users';\nlet users = new Users();\nusers = other;\n"
+            "app.get('/x', users.list);\n",
+            "export class Users { list(req, res) {} }\n",
+            None,
+        ),
+        # The module's own `list` is a method of a class it does not export as itself.
+        (
+            "import users from './users';\napp.get('/x', users.list);\n",
+            "class Rows { list() {} }\nexport function open() {}\n",
+            None,
+        ),
+        # The written function does the work, `list` only answers (or the other way round).
+        (
+            "import { list } from './users';\napp.get('/x', async (req, res, next) => next(), list);\n",
+            _LIST,
+            None,
+        ),
+    ],
+)
+def test_a_node_handler_is_followed_through_its_import(
+    tmp_path: Path, app: str, users: str, handler: str | None
+) -> None:
+    files = {
+        "app.js": _APP + app,
+        "users.js": users,
+        "admin.js": "export function list(req, res) {}\n",
+    }
+    assert _handlers(tmp_path, files) == {"/x": handler}
+
+
+def test_a_node_handler_is_followed_through_a_barrel(tmp_path: Path) -> None:
+    files = {
+        "app.js": "const app = require('express')();\nconst controllers = require('./controllers');\n"
+        "app.get('/a', controllers.users.list);\napp.get('/b', controllers.missing.login);\n",
+        "controllers/index.js": "const Controllers = module.exports;\n"
+        "Controllers.users = require('./users');\n"
+        "Controllers.login = function (req, res) {};\n",
+        "controllers/users.js": "const users = module.exports;\nusers.list = function (req, res) {};\n",
+    }
+    # `login` is the barrel's own function, not one of `controllers.missing`.
+    assert _handlers(tmp_path, files) == {"/a": "controllers/users.js::users::list", "/b": None}
+
+
+def test_a_node_handler_on_this_is_a_method_of_the_class_around(tmp_path: Path) -> None:
+    files = {
+        "a.js": "export class Files {\n  router() {\n    const router = express.Router();\n"
+        "    router.get('/x', this.show);\n  }\n  show(req, res) {}\n}\n"
+        "export class Other {\n  show() {}\n}\n"
+    }
+    assert _handlers(tmp_path, files) == {"/x": "a.js::Files::show"}
+
+
+_GO_USERS = (
+    "package users\n\ntype API struct{}\n\nfunc New(n int) (*API, error) { return &API{}, nil }\n\n"
+    "func (a *API) List(c *gin.Context) {}\n"
+)
+_GO_OTHER = "package other\n\ntype API struct{}\n\nfunc (a *API) List(c *gin.Context) {}\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "handler"),
+    [
+        (
+            "type Router struct {\n\tusers *users.API\n}\n\n"
+            'func (r *Router) Add(g *gin.Engine) {\n\tg.GET("/x", r.users.List)\n}\n',
+            "users/api.go::API::List",
+        ),
+        (
+            'func Add(g *gin.Engine) {\n\tapi, err := users.New(1)\n\tg.GET("/x", api.List)\n}\n',
+            "users/api.go::API::List",
+        ),
+        (
+            'func Add(g *gin.Engine, api *users.API) {\n\tg.GET("/x", api.List)\n}\n',
+            "users/api.go::API::List",
+        ),
+        # An interface: which type is behind it is not written here.
+        (
+            "type Lister interface{ List(c *gin.Context) }\n\n"
+            'func Add(g *gin.Engine, api Lister) {\n\tg.GET("/x", api.List)\n}\n',
+            None,
+        ),
+        # The second result, and a method's result, are not typed.
+        (
+            'func Add(g *gin.Engine) {\n\t_, api := users.New(1)\n\tg.GET("/x", api.List)\n}\n',
+            None,
+        ),
+        # A local named like the package is not the package.
+        ('func Add(g *gin.Engine, users Set) {\n\tg.GET("/x", users.New)\n}\n', None),
+    ],
+)
+def test_a_go_handler_is_the_method_of_the_type_its_value_has(
+    tmp_path: Path, body: str, handler: str | None
+) -> None:
+    files = {
+        "go.mod": "module example.com/app\n",
+        "main.go": 'package main\n\nimport (\n\t"example.com/app/users"\n'
+        f'\t"github.com/gin-gonic/gin"\n)\n\n{body}',
+        "users/api.go": _GO_USERS,
+        "other/api.go": _GO_OTHER,
+    }
+    assert _handlers(tmp_path, files) == {"/x": handler}
+
+
+def test_a_route_no_handler_is_found_for_says_who_registers_it(tmp_path: Path) -> None:
+    files = {
+        "app.py": "from aiohttp import web\n\nroutes = web.RouteTableDef()\n\n\n"
+        '@routes.get("/a")\nasync def show(request):\n    pass\n\n\n'
+        "def setup(app):\n    app.router.add_get('/b', unknown)\n\n\nasync def last(request):\n    pass\n",
+    }
+    found = _routes(tmp_path, files)
+    assert found["/a"].symbol_id == "app.py::show"
+    assert (found["/b"].symbol_id, found["/b"].meta["registered_in"]) == (None, "app.py::setup")
+
+
+def test_a_handlers_file_is_read_as_the_index_walked_it(tmp_path: Path) -> None:
+    """The checkout may have moved on since; the texts handed over are what counts."""
+    files = {"a.js": _APP + "import { list } from './b';\napp.get('/x', list);\n", "b.js": _LIST}
+    (row,) = _routes(tmp_path, files).values()
+    symbol = IndexedSymbol("b.js::list", "list", "list", "function", "", "b.js", 1, 1, "public")
+    index = RepoIndex.from_symbols("api", [symbol], repo_id="api")
+    for texts, expected in ((files, "b.js::list"), ({"a.js": "", "b.js": ""}, None)):
+        row.symbol_id = None
+        bind_symbol_ids([row], index, root=tmp_path, texts=texts)
+        assert row.symbol_id == expected
