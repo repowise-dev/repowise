@@ -67,9 +67,10 @@ def run_starts(
     with the walkthroughs of *plans*.
 
     A run that holds no routes cannot say what starts the code, and a list
-    without them would read as if the routes were gone. When an entry of the
-    stored list has left the index, the page's numbers are wrong too, also for
-    one it does not name: then the stored list speaks, without what is gone.
+    without them would read as if the routes were gone. The list of the last
+    run that did speaks then, without what has left the index since. A list
+    that was cut when it was stored knows less than the page, so the page's
+    groups stand as long as nothing left.
     """
     from repowise.core.entries.collect import entries_of_run
 
@@ -81,15 +82,14 @@ def run_starts(
         for g in page_metadata.get(STARTS_KEY) or ()
     ]
     graph = graph_builder.graph() if groups else {}
-    # Asked too when there is a stored list: it may be cut before a file the page names.
     named = all(s.file in graph for g in groups for s in g.starts)
     stored = getattr(graph_builder, "stored_entries", None)
-    if stored is None:
-        return _linked(groups, plans) if named else []
-    left = _still_there(stored, graph_builder, parsed_files)
-    if groups and named and len(left.entries) == len(stored.entries):
-        return _linked(groups, plans)
-    return start_groups(left, plans)
+    if stored is not None:
+        left = _still_there(stored, graph_builder, parsed_files)
+        cut = len(stored.entries) < sum(stored.counts.values())
+        if not (cut and groups and named and len(left.entries) == len(stored.entries)):
+            return start_groups(left, plans)
+    return _linked(groups, plans) if named else []
 
 
 def _still_there(listed: EntryList, graph_builder: Any, parsed_files: Sequence[Any]) -> EntryList:

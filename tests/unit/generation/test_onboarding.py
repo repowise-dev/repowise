@@ -1584,3 +1584,49 @@ def test_a_tombstoned_page_is_not_a_next_link_target() -> None:
     contexts = {SLOT_GETTING_STARTED: object()}
     assert SLOT_HOW_IT_WORKS in _present_slots(gen("fresh"), [started, how], contexts)
     assert SLOT_HOW_IT_WORKS not in _present_slots(gen("tombstone"), [started, how], contexts)
+
+
+def _getting_started(files: dict[str, bytes], tmp_path: Path | None = None) -> tuple[Any, str]:
+    spec = onboarding.get_spec(SLOT_GETTING_STARTED)
+    sig = replace(_signals(files=[_file("a.py")], source_map=files), repo_path=tmp_path)
+    ctx = spec.build_context(sig)
+    if ctx is None:
+        return None, ""
+    template = _jinja_env().get_template("onboarding/getting_started.j2")
+    return ctx, template.render(ctx=ctx, slot=spec.slot, word_budget=None)
+
+
+def test_getting_started_always_reads_the_top_of_the_readme(tmp_path: Path) -> None:
+    """A README with no install heading still says what the project is and how to run it."""
+    plain = b"# Lens\n\nA tiny image viewer.\n\n    lens photo.png\n"
+    (tmp_path / "Makefile").write_text("test:\n\tpytest\n", encoding="utf-8")
+    ctx, prompt = _getting_started({"README.md": plain}, tmp_path)
+    assert ctx.user_docs == []
+    assert [s.cite for s in ctx.introduction] == ["README.md:1-5"]
+    assert "lens photo.png" in prompt
+    assert "`make test` `Makefile:1`" in prompt
+    # Nothing to say about these, so the prompt names neither.
+    assert "Contributor documentation (" not in prompt
+    assert "None written" not in prompt
+    assert "about 250 to 500 words" in prompt
+    # That is enough for a page on its own; a README that shows nothing to type is not.
+    alone = {name: _getting_started({"README.md": text}, tmp_path / "empty")[0]
+             for name, text in (("shown", plain), ("bare", b"# Lens\n\nA viewer.\n"))}
+    assert alone["shown"] is not None and alone["bare"] is None
+
+
+def test_getting_started_quotes_a_readme_section_once() -> None:
+    readme = b"# Lens\n\nA viewer.\n\n## Install\n\nRun `pip install lens`.\n"
+    ctx, prompt = _getting_started({"README.md": readme})
+    assert [s.heading for s in ctx.introduction] == ["Lens"]
+    assert [s.heading for s in ctx.user_docs] == ["Install"]
+    assert prompt.count("pip install lens") == 1
+
+
+def test_getting_started_is_told_again_when_a_command_changes() -> None:
+    def subject(readme: bytes) -> str:
+        return _getting_started({"README.md": readme})[0].subject()
+
+    first = subject(b"# Lens\n\n## Install\n\nRun `pip install lens`.\n")
+    assert subject(b"# Lens\n\n## Install\n\nJust run `pip install lens`.\n") == first
+    assert subject(b"# Lens\n\n## Install\n\nRun `uv add lens`.\n") != first

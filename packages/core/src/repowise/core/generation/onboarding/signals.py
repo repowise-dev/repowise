@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from repowise.core.code_origin import path_origin
@@ -59,6 +60,8 @@ class OnboardingSignals:
     # Top-level parts with their own page's description. Empty unless an
     # emitted subkind declared it needs them (a store read on a scoped run).
     parts: tuple[Any, ...] = ()
+    # The checkout, when there is one: the build files and CI the index leaves out.
+    repo_path: Path | None = None
     # ``code_origin`` of each parsed file as the health pass stores it. Empty
     # when the run has no checkout; a file without one falls back on its path.
     origins: Mapping[str, str] = field(default_factory=dict)
