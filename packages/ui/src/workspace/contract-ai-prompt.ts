@@ -137,13 +137,13 @@ const UNCALLED_PROVIDER: ContractState = {
   ],
 };
 
-/** What to do about a call that matched no provider, by the matcher's reason. */
 const MISSING_ROUTE_TASKS = [
   "Confirm that the repository named above still has no such route, on its newest commit and on any branch that belongs to this work.",
   "Where nothing uses the calling function, remove it with the call.",
   "Where it is used, look in that repository's history for what replaced the route and fix the call. If the route has yet to be added, say so.",
 ];
 
+/** What to do about a call that matched no provider, by the matcher's reason. */
 function unmatchedTasks(reason: string | null, host: string | null): string[] {
   if (reason === "external_host") {
     return [
@@ -296,7 +296,9 @@ export function buildUnmatchedConsumersAiPrompt({
     `## ${calls} that ${n === 1 ? "resolves" : "resolve"} to no provider: ${copy.title.toLowerCase()}`,
     "",
     bulletList([
-      `Reason recorded by the matcher: \`${reason}\`. ${copy.meaning}`,
+      reason === MISSING_ROUTE
+        ? copy.meaning
+        : `Reason recorded by the matcher: \`${reason}\`. ${copy.meaning}`,
       "Source: repowise workspace contract extraction and matching.",
     ]),
     "",

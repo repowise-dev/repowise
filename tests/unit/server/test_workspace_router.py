@@ -1658,7 +1658,7 @@ class TestMissingRouteStep:
                 "title": "Check 1 call with no route",
                 "impact": (
                     "frontend calls GET /teams. No route in backend fits, read at commit 0123456."
-                    " Nothing uses it, so it is probably a leftover."
+                    " Nothing in this workspace uses it, so it is probably a leftover."
                 ),
                 "count": 1,
                 "repos": ["backend", "frontend"],
@@ -1673,8 +1673,8 @@ class TestMissingRouteStep:
         assert step["title"] == "Check 5 calls with no route"
         assert step["impact"] == (
             "frontend calls GET /r0, GET /r1, GET /r2 and 2 more. No route in backend fits,"
-            " read at commit 0123456. Nothing uses 2 of them, so they are probably leftovers."
-            " Code outside tests uses 1 of them, so it may fail for users."
+            " read at commit 0123456. Nothing in this workspace uses 2 of them, so they are"
+            " probably leftovers. Code outside tests uses 1 of them, so it may fail for users."
         )
 
 

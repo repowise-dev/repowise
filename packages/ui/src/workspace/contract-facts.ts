@@ -322,7 +322,7 @@ export function unmatchedGroup(
 export interface UnmatchedReasonCopy {
   /** Heading for one consumer in this state. */
   title: string;
-  /** Short label for counts: "54 no provider found". */
+  /** Short label for counts: "54 could not be matched". */
   short: string;
   /** One line for a group of consumers in this state. */
   meaning: string;

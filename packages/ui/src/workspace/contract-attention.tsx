@@ -106,7 +106,7 @@ export const ContractAttention = memo(function ContractAttention({
                 ? "Only calls to outside hosts are unmatched"
                 : `${formatNumber(unmatchedTotal)} ${unmatchedTotal === 1 ? "consumer matches" : "consumers match"} no provider`
             }
-            body="Grouped by the reason the matcher recorded. Calls to outside hosts have their own group and are not in this count. Open a row for the call site and the next step."
+            body="Calls to outside hosts have their own group and are not in this count. Open a row for the call site and the next step."
           />
           <div className="flex flex-col">
             {groups.map((g) => (
@@ -118,7 +118,7 @@ export const ContractAttention = memo(function ContractAttention({
                 onPrompt={() =>
                   setPrompt({
                     title: "AI prompt for these calls",
-                    description: `${g.count} client ${g.count === 1 ? "call" : "calls"} recorded as ${unmatchedReasonCopy(g.reason).short}, with what to verify for each.`,
+                    description: `${g.count} client ${g.count === 1 ? "call" : "calls"}: ${unmatchedReasonCopy(g.reason).short}, with what to verify for each.`,
                     build: (flavor) =>
                       buildUnmatchedConsumersAiPrompt({ reason: g.reason, rows: g.rows, flavor }),
                   })

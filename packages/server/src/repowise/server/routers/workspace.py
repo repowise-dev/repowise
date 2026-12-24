@@ -738,7 +738,7 @@ def _missing_route_action(diagnostics: dict | None) -> WorkspaceCrossRepoAction 
 
     if unused := usage["unused"]:
         end = "it is probably a leftover" if unused == 1 else "they are probably leftovers"
-        said.append(f"Nothing uses {which(unused)}, so {end}.")
+        said.append(f"Nothing in this workspace uses {which(unused)}, so {end}.")
     if used := usage["used"]:
         end = "it" if used == 1 else "they"
         said.append(f"Code outside tests uses {which(used)}, so {end} may fail for users.")
