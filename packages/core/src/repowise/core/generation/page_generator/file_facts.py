@@ -64,6 +64,14 @@ _DOC_TAG_RE = re.compile(
     r"|:(?:param|type|returns?|rtype|raises?)\b[^:\n]*:)",
     re.IGNORECASE | re.MULTILINE,
 )
+# A first tag whose message says something about the function, after the type a return names:
+# ``@returns {number} days left``, ``@return array<string, int> plays by song``.
+_MESSAGE_TAG_RE = re.compile(
+    r"\A\s*[@\\](?:(?P<deprecated>deprecated)\b(?!-)\s*|(?P<throws>throws)\b(?!-)\s*"
+    r"|(?P<returns>returns?)\b(?!-)\s*(?:\{(?:[^{}]|\{[^{}]*\})*\}"
+    r"|(?:[\w\\|?]+<(?:[^<>\n]|<(?:[^<>\n]|<[^<>\n]*>)*>)*>)+|array\{[^@]*\})?)",
+    re.IGNORECASE,
+)
 # A comment line written for a tool: ``swagger:route GET /x``, ``go:generate ..``, ``pylint: ..``.
 _TOOL_LINE_RE = re.compile(r"(?m)^[ \t]*(?:(?:swagger|go|nolint):\S|(?:pylint|eslint|noqa):).*$")
 # A code span is matched first, so a tag inside one stays.
@@ -79,13 +87,23 @@ def _link_text(match: re.Match[str]) -> str:
 
 
 def first_sentence(text: object, limit: int = _SYMBOL_DOC_LIMIT) -> str:
-    """The first sentence of a docstring's prose, without markup, tool lines and ``@param`` blocks."""
+    """The first sentence of a docstring's prose, without markup, tool lines and ``@param`` blocks.
+
+    A docstring that opens with ``@deprecated Use save.`` has that message for its first sentence.
+    """
     prose = _LEADING_TAGS_RE.sub("", str(text or ""))
+    label = ""
+    if tag := _MESSAGE_TAG_RE.match(prose):
+        label = f"{str(tag.lastgroup).capitalize()}: "
+        prose = prose[tag.end() :]
     prose = _TOOL_LINE_RE.sub("", _DOC_TAG_RE.split(prose, maxsplit=1)[0])
     prose = _LINK_TAG_RE.sub(_link_text, prose)
     prose = _CODE_TAG_RE.sub(lambda m: f"`{m.group(1).strip()}`", prose)
     prose = _BREAK_TAG_RE.sub(lambda m: m.group(1) or " ", prose)
-    return opening(as_markdown(prose), limit)
+    sentence = opening(as_markdown(prose), limit - len(label))
+    if label and " " not in sentence:
+        return ""  # ``@return string``: a type, not a message
+    return label + sentence
 
 
 def opening(markdown: str, limit: int = _SYMBOL_DOC_LIMIT) -> str:
@@ -95,6 +113,8 @@ def opening(markdown: str, limit: int = _SYMBOL_DOC_LIMIT) -> str:
     flat = " ".join(paragraph.split())
     sentence = _SENTENCE_END_RE.split(flat, 1)[0]
     line = oneline(sentence, limit)
+    if line != sentence and sentence[len(line) - 1 :][:1].strip():  # cut inside a word
+        line = f"{line.rpartition(' ')[0].rstrip(' ,;:') or line[:-1]}…"
     # A cut through a code span would leave it open and swallow the rest of
     # the line into code.
     if line.count("`") % 2:

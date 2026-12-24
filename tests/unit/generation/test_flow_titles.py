@@ -114,9 +114,36 @@ def test_a_title_keeps_its_stars_and_underscores_in_markdown() -> None:
         ("swagger:operation GET /cb oidc cb\n\nHandle the callback. More.", "Handle the callback"),
         ("Runs the task: go:generate is not used.", "Runs the task: go:generate is not used"),
         ("@property methods are read, not called.", "@property methods are read, not called"),
+        ("@deprecated Use Store.save instead. It locks.", "Deprecated: Use Store.save instead"),
+        ("@deprecated\n@param x a file", ""),
+        ("Saves it.\n@deprecated Use Store.save instead.", "Saves it"),
+        ("@returns {Promise<(Date|null)>} Expiry date", "Returns: Expiry date"),
+        ("@return array<string, int> plays by song", "Returns: plays by song"),
+        ("@return list<string> those where a > b", "Returns: those where a > b"),
+        ("@deprecated List<A> is slow, use Set<A> now", "Deprecated: List<A> is slow, use Set<A> now"),
+        ("@return null|array<array-key, Event>|list<int>", ""),
+        ("@return array{\nid: string,\n}", ""),
+        ("@return string", ""),
+        ("@throws BusyError if the slot is taken", "Throws: BusyError if the slot is taken"),
     ],
 )
 def test_the_first_sentence_reads_as_prose(doc: str, shown: str) -> None:
     from repowise.core.generation.page_generator.file_facts import first_sentence
 
     assert first_sentence(doc).rstrip(".") == shown
+
+
+def test_a_long_first_sentence_is_cut_at_a_word() -> None:
+    from repowise.core.generation.page_generator.file_facts import first_sentence
+
+    assert first_sentence("Runs the postprocessing functions", 22) == "Runs the…"
+    assert first_sentence("Runs the postprocessing functions", 25) == "Runs the postprocessing…"
+    assert first_sentence("Runs, the postprocessing", 9) == "Runs…"
+    assert first_sentence("postprocessing", 6) == "postp…"
+
+
+@pytest.mark.parametrize("doc", ["@deprecated Use Store.save instead.", "@returns the path to go to."])
+def test_the_message_of_a_tag_is_no_title(doc: str) -> None:
+    from repowise.core.generation.flow_titles import doc_line
+
+    assert doc_line({"name": "save", "docstring": doc}) == ""
