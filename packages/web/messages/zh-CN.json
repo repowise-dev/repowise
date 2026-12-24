@@ -3577,6 +3577,8 @@
       "tables": "数据表名称",
       "history": "共同变更"
     },
+    "gapComma": "，",
+    "gapCounts": "{gaps}。",
     "gap": {
       "notFound": "{n, number} 个部分没有连接",
       "packagesOnly": "{n, number} 个仅通过软件包关联",

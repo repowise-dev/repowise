@@ -3764,6 +3764,8 @@
       "tables": "a table name",
       "history": "shared history"
     },
+    "gapComma": ", ",
+    "gapCounts": "{gaps}.",
     "gap": {
       "notFound": "{n, plural, one {# part} other {# parts}} without a connection",
       "packagesOnly": "{n, number} linked only as packages",

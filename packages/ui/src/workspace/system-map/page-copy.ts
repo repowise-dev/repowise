@@ -207,6 +207,7 @@ export const SYSTEM_PAGE_COPY = {
   notEverything: "Not everything is found.",
   missingLine: "A missing line is a gap in what was read, not proof that two parts never talk.",
   gap: (what: GapWhat, n: number) => GAP[what](n),
+  gapCounts: (gaps: readonly string[]) => `${gaps.join(", ")}.`,
   showMissing: "Show what is missing",
   notFound: (names: string) => `No connection found yet for ${names}.`,
   nothingRead: (repos: string) => `nothing that calls or is called was found in ${repos}`,

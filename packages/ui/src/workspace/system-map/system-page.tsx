@@ -403,7 +403,7 @@ function Gaps({ view, evidence, copy }: { view: SystemView; evidence: GraphEvide
       <p className={NOTE}>
         <strong className="font-semibold text-[var(--color-text-primary)]">{copy.notEverything}</strong> {copy.missingLine}
       </p>
-      {counts.length > 0 && <p className={NOTE}>{`${counts.join(", ")}.`}</p>}
+      {counts.length > 0 && <p className={NOTE}>{copy.gapCounts(counts)}</p>}
       {lines.length > 0 && (
         <details className={NOTE}>
           <summary className="w-fit cursor-pointer rounded-sm hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]">{copy.showMissing}</summary>

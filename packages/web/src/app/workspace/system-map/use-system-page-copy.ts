@@ -41,6 +41,7 @@ export function useSystemPageCopy(): SystemPageCopy {
       role: (role) => t(`role.${role}`),
       linkedBy: (role) => t(`linkedBy.${role}`),
       gap: (what, n) => t(`gap.${what}`, { n }),
+      gapCounts: (gaps) => t("gapCounts", { gaps: gaps.join(t("gapComma")) }),
       showUnlinked: (n) => t("showUnlinked", { n }),
       bandOutside: (n) => t("bandOutside", { n }),
       bandShared: (n, by) => (by.length ? t("bandSharedBy", { n, roles: listed(by) }) : t("bandShared", { n })),
