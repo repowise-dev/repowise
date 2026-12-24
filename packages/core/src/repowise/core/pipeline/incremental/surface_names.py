@@ -437,16 +437,32 @@ def rust_module_reason(surface_edits: Mapping[str, tuple[Any | None, Any | None]
 
 
 def _rust_modules(parsed: Any) -> Counter[tuple]:
-    """The modules a Rust file declares, inline or in a file of their own."""
+    """The modules a Rust file declares, inline or in a file of their own, and in what."""
     from repowise.core.ingestion.call_receiver_typing.rust_scope import declared_module
+    from repowise.core.ingestion.type_engine.facts import unpack_header
 
-    held = Counter(
-        ("file", name, imp.module_path)
+    held: Counter[tuple] = Counter(
+        ("import", name, imp.module_path)
         for imp in parsed.imports
         if (name := declared_module(imp)) is not None
     )
+    if parsed.flow is None:
+        return held
+    header = unpack_header(parsed.flow)
+
+    def around(number: int | None) -> tuple[str, ...]:
+        if number is None:
+            return ()
+        info = header.types[number]
+        return (*around(info.outer), info.name)
+
+    scopes = [((), header.members)]
+    scopes += [(around(at), t.members) for at, t in enumerate(header.types)]
     held.update(
-        ("inline", sym.parent_name, sym.name) for sym in parsed.symbols if sym.kind == "module"
+        (*names, member.name, member.mods)
+        for names, members in scopes
+        for member in members
+        if member.kind in ("mod", "module")
     )
     return held
 

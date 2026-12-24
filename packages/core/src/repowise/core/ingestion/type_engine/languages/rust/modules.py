@@ -71,6 +71,8 @@ class Modules:
     def __init__(self, index: Index, crates: Crates) -> None:
         self._index = index
         self._crates = crates
+        # Kept without who asked: an update after an edit that moves a module reads all
+        # Rust files again (``rust_module_reason``).
         self._parents: dict[str, Scope | None] = {}
         self._twins: dict[str, tuple[str, ...]] = {}
 

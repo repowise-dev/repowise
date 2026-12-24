@@ -182,6 +182,22 @@ def test_an_edit_to_the_modules_of_a_crate_rebuilds(case: str, tmp_path: Path) -
     assert not wrong
 
 
+def test_a_module_moved_between_inline_modules_rebuilds(tmp_path: Path) -> None:
+    lib = "pub mod one { %s }\npub mod two { %s }\npub mod user;\n"
+    use = "pub fn user() -> i32 { crate::one::x::on() + crate::two::x::on() }\n"
+    start = {
+        "Cargo.toml": _REPO["Cargo.toml"],
+        "src/lib.rs": lib % ("pub mod x;", ""),
+        "src/one/x.rs": "pub fn on() -> i32 { 1 }\n",
+        "src/two/x.rs": "pub fn on() -> i32 { 2 }\n",
+        "src/user.rs": use,
+    }
+    repo = PatchedRepo(tmp_path, start)
+    plan, wrong, _ = repo.update({**start, "src/lib.rs": lib % ("", "pub mod x;")})
+    assert plan.reason == "src/lib.rs: the modules it declares changed"
+    assert not wrong
+
+
 _BUILDS = _files("""
 === Cargo.toml
 [package]
