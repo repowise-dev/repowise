@@ -117,9 +117,7 @@ def test_a_missing_extra_names_the_install(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_the_extra_is_named_where_it_installs_fastembed() -> None:
-    # The extra holds fastembed on 3.11 and 3.12 only; newer Pythons install it directly.
-    expected = '"repowise[local-embed]"' if sys.version_info < (3, 13) else "fastembed"
-    assert _install() == expected
+    assert _install() == '"repowise[local-embed]"'
 
 
 def test_doctor_warns_when_the_repo_embedder_cannot_be_imported(
@@ -291,7 +289,7 @@ def test_reindex_with_an_unavailable_embedder_exits_1_without_aborting(
     out = Console(record=True, width=400)
     monkeypatch.setattr(reindex_cmd, "console", out)
     if cause == "missing package":
-        monkeypatch.setitem(sys.modules, "fastembed", None)  # Python 3.13+: the extra is empty
+        monkeypatch.setitem(sys.modules, "fastembed", None)
     else:
         request.getfixturevalue("offline_fastembed")
 
