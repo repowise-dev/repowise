@@ -462,6 +462,7 @@ def test_what_only_builds_ends_or_tests_is_no_running_program(tmp_path: Path) ->
                 "  tables: {image: 'shop:dev', command: make tables}\n"
                 "  db-migrate: {image: 'shop:dev', command: migrate}\n"
                 "  setup-worker: {image: 'shop:dev', command: work}\n"
+                "  server-migrate: {image: 'shop:dev', command: migrate server}\n"
                 "  setup: {image: 'shop:dev', command: wizard, ports: ['80']}\n"
                 "  api-tests: {image: 'shop:dev', command: rspec}\n"
                 "  graphs: {build: grafana}\n"
@@ -476,6 +477,7 @@ def test_what_only_builds_ends_or_tests_is_no_running_program(tmp_path: Path) ->
     )
     assert [(u.folder, u.name, u.once) for u in found.units if u.kind == "app"] == [
         ("", "db-migrate", True),
+        ("", "server-migrate", True),
         ("", "setup", False),
         ("", "setup-worker", False),
         ("", "tables", True),

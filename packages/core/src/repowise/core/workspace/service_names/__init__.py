@@ -116,7 +116,7 @@ _EDITOR_FOLDER = ".devcontainer"
 _TEST_STACK_RE = re.compile(r"(?:^|[-_.])(?:e2e|tests?)(?:[-_.]|$)", re.IGNORECASE)
 #: ``db-migrate``, ``seed``: a program that ends, whatever starts it. ``setup-worker`` stays up.
 _ONCE_RE = re.compile(
-    r"^(?!.*(?:api|server|worker))"
+    r"^(?!.*(?:server|worker)$)"
     r"(?:.*[-_.])?(?:init|migrat(?:e|ion|ions|or)|seed(?:er)?|setup)(?:[-_.]|$)"
 )
 _MAX_BYTES = 512_000
