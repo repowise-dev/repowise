@@ -808,6 +808,9 @@ def _derive_wrappers(ctx: ScanContext, file: _File) -> None:
             method, url, lead = found.pop() if len(found) == 1 else (None, "", None)
             if lead is not None:
                 method = _assumed_method(file, fn) if method is None else method
+                named = method_from_callee(fn.name, default="")
+                if named and method.startswith("?"):  # `apiGet = (url, o) => request(url, o)`
+                    method = method.replace("??GET", f"||{named}")
                 file.wrappers[name] = Wrapper(fn.params, method, url, lead)
                 added = True
         if not added:

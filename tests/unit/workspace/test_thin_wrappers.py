@@ -499,6 +499,8 @@ _BUILDS = "const %s = (url, data) => fetch(`/v1${url}`, build('DELETE', data));\
         (_HANDS_ON.replace("(url, ", "(url, config, "), "request", ", { page: 1 }", ["GET"]),
         (_LAYERED % ("request", "request"), "send", ", { page: 1 }, init", ["POST"]),
         (_LAYERED % ("request", "request"), "send", "", ["GET"]),
+        (_LAYERED % ("request", "request"), "send", ", {}, opts", []),
+        (_LAYERED % ("request", "request"), "apiGet", ", {}, opts", ["GET"]),
         (_LAYERED % ("apiPost", "apiPost"), "send", ", form", ["POST"]),
         ("const %s = (o) => request('/orders', o, { method: 'PUT' });\n" + _TWO % "request", "send", "", ["PUT"]),
         ("const %s = (url, options) => request(url, options);\n" + _HANDS_ON % "request", "send", ", init", ["POST"]),
