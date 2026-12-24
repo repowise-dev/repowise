@@ -143,17 +143,15 @@ async def test_uses_in_the_scope_are_listed_for_a_name_defined_outside_it(monore
     assert result["reasons"] == ["unindexed edits name it: packages/ui/view.py"]
 
 
-async def test_reading_the_scope_leaves_the_uses_under_another_name_unsettled(monorepo, tmp_path):
+async def test_reading_the_scope_settles_no_doubt_of_the_edit_set(monorepo, tmp_path):
     renamed = "renamed on import or export: packages/ui/view.py"
     read = "member: calls through untyped receivers are not scanned"
-    stale = "stale: 1 graph call lines no longer name it"
-    served = ([], [renamed, read, stale])
-    names = ["settle_account"]
+    served = ([], [renamed, read])
 
     with searching_in("packages/ui"):
-        _rows, reasons = await _in_scope_lines(served, tmp_path, names, names)
+        _rows, reasons = await _in_scope_lines(served, tmp_path, ["settle_account"])
 
-    assert reasons == [renamed, stale]
+    assert reasons == [renamed, read]
 
 
 def _commit_files(root: Path, files: dict[str, str]) -> None:
@@ -190,6 +188,21 @@ async def test_another_symbol_of_the_name_in_the_scope_is_listed_whole(monorepo,
     result = await _search("settle_account", scope="packages/ui")
 
     assert {r["line"] for r in result["lines"]} == {1, 3}
+
+
+@pytest.mark.parametrize("before", ["", "a_name_that_fills_the_line, " * 6])
+async def test_a_file_with_its_own_symbol_may_import_the_other_under_another_name(
+    monorepo, tmp_path, before
+):
+    text = f"from api.ledger import {before}settle_account as g\ndef settle_account():\n    return g()\n"
+    _commit_files(tmp_path, {"packages/ui/own.py": text})
+
+    result = await _search("settle_account", scope="packages/ui")
+
+    assert {r["line"] for r in result["lines"]} == {1, 2}
+    assert result["reasons"] == [
+        "imported as another name: uses under another name are not searched"
+    ]
 
 
 async def test_a_name_many_symbols_share_may_be_used_under_another(monorepo, session, tmp_path):

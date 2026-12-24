@@ -1912,15 +1912,6 @@ async def _dispatch_kin(
     return bases, overrides
 
 
-#: The reasons that doubt only lines spelling the name, which a read of every file for
-#: the name settles. The rest may hide a use under another name.
-SPELLED_LINE_REASONS = (
-    "member: calls through untyped receivers",
-    "another class defines its own member",
-    "may be called through a module object",
-)
-
-
 def _dispatch_reasons(bases: list[str], overrides: list[str]) -> list[str]:
     """Why a method that answers for a base method, or is overridden, has sites
     the name scan cannot attribute: calls written against the base type, and
