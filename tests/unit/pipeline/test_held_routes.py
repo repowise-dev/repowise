@@ -21,10 +21,12 @@ from sqlalchemy import select
 from repowise.cli.helpers import save_state
 from repowise.cli.main import cli
 from repowise.core.code_origin import _linguist_rules
+from repowise.core.ingestion import ASTParser
 from repowise.core.persistence.crud import list_http_routes, stored_routes_fingerprint
 from repowise.core.persistence.models import Repository
 from repowise.core.pipeline import held_routes, run_pipeline
 from repowise.core.pipeline.full_index import index_repo_full
+from repowise.core.pipeline.phases import ingestion
 from repowise.core.update_lock import release_update_lock
 from repowise.core.workspace import repo_routes
 from repowise.core.workspace.config import WORKSPACE_CONFIG_FILENAME
@@ -204,6 +206,26 @@ def _update(repo: Path, message: str = "edit") -> None:
     release_update_lock(repo)  # held until the process exits
 
 
+def _never_parse(monkeypatch, path: str) -> list[str]:
+    """Make *path* fail to parse; returns the paths refused so far."""
+    real = ASTParser.parse_file
+    refused: list[str] = []
+
+    def parse(self: ASTParser, info: Any, *args: Any, **kwargs: Any) -> Any:
+        if info.path == path:
+            refused.append(path)
+            raise ValueError("cannot parse")
+        return real(self, info, *args, **kwargs)
+
+    def no_pool(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("no worker processes")
+
+    monkeypatch.setattr(ASTParser, "parse_file", parse)
+    # A worker process would not see the patch above; without a pool files parse here.
+    monkeypatch.setattr(ingestion, "run_with_deadline", no_pool)
+    return refused
+
+
 def _paths(routes: list[repo_routes.Route]) -> set[str]:
     return {r.path for r in routes}
 
@@ -356,7 +378,7 @@ def test_held_routes_stay_in_the_run_that_read_them(repo: Path) -> None:
     assert builder.held_routes is None
 
 
-def test_a_run_that_cannot_promise_the_stored_rows_holds_none(repo: Path, monkeypatch) -> None:
+def test_a_resumed_a_test_and_a_failed_run_hold_none_and_say_why(repo: Path, monkeypatch) -> None:
     runs = []
     real = held_routes.hold_routes_of_run
 
@@ -367,34 +389,54 @@ def test_a_run_that_cannot_promise_the_stored_rows_holds_none(repo: Path, monkey
     monkeypatch.setattr(held_routes, "hold_routes_of_run", kept)
     asyncio.run(run_pipeline(repo))
     (run,) = runs
-    assert run.graph_builder.held_routes is not None
-    for change in (
-        {"skip_index": True},  # resumed: the graph is the store's
-        {"test_run": True},
-        {"parsed_files": run.parsed_files[:-1]},
-    ):
-        run.graph_builder.held_routes = None
-        asyncio.run(real(dataclasses.replace(run, **change)))
-        assert run.graph_builder.held_routes is None, change
-
     builder = run.graph_builder
-    builder.traversed_file_paths = {info.path for info in run.file_infos}
+    assert builder.held_routes is not None
+    assert builder.routes_not_held is None
+    for change, reason in (({"skip_index": True}, "resumed run"), ({"test_run": True}, "test run")):
+        builder.held_routes = builder.routes_not_held = None
+        asyncio.run(real(dataclasses.replace(run, **change)))
+        assert (builder.held_routes, builder.routes_not_held) == (None, reason)
+    builder.routes_not_held = builder.build_units = None
+    asyncio.run(real(run))
+    assert builder.held_routes is None
+    assert "no build units" in builder.routes_not_held
 
-    def update(parsed_files: list[Any]) -> Any:
-        builder.held_routes = None
-        asyncio.run(
-            held_routes.hold_routes_of_update(repo, [], builder, parsed_files, run.source_map)
-        )
-        return builder.held_routes
 
-    assert update(run.parsed_files) is not None
-    assert update(run.parsed_files[:-1]) is None
-    ungrammared = dataclasses.replace(run.parsed_files[0], grammar_missing=True)
-    assert update([ungrammared, *run.parsed_files[1:]]) is None
-    builder.build_units = dataclasses.replace(
-        builder.build_units, failed_ecosystems=frozenset({"npm"})
-    )
-    assert update(run.parsed_files) is None
+@pytest.mark.parametrize(
+    "path", ["web/handlers.js", "api/app.py", "system/skills.go", "plugin/skills.go"]
+)
+def test_a_file_that_never_parses_does_not_stop_the_early_read(
+    repo: Path, reads, monkeypatch, path: str
+) -> None:
+    """Its routes are the ones the stored index gives, on the full index and on updates."""
+    refused = _never_parse(monkeypatch, path)
+    _index(repo)
+    assert refused
+    assert reads == [True]
+    assert _stored(repo) == _reread(repo)
+    reads.clear()
+    _write(repo, {"api/more.py": FILES["api/app.py"].replace("/users", "/more")})
+    _update(repo)
+    assert reads == [True]
+    updated = _stored(repo)
+    assert "/more" in _paths(updated)
+    assert updated == _reread(repo)
+
+
+def test_a_file_that_stops_parsing_keeps_the_rows_its_stored_symbols_give(
+    repo: Path, reads, monkeypatch
+) -> None:
+    _index(repo)
+    reads.clear()
+    refused = _never_parse(monkeypatch, "api/app.py")
+    _write(repo, {"api/app.py": FILES["api/app.py"].replace("/users", "/people")})
+    _update(repo)
+    assert refused
+    # Read early for the pages, then against the symbols the store kept.
+    assert reads == [True, False]
+    updated = _stored(repo)
+    assert "/people" in _paths(updated)
+    assert updated == _reread(repo)
 
 
 @pytest.mark.parametrize("contracts", ["on", "off", "workspace member"])

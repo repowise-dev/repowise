@@ -25,7 +25,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -80,6 +80,10 @@ class HeldRoutes:
     reads: RouteReads | None = None
     #: False when an update found nothing that can move a route, and these are the stored rows.
     fresh: bool = True
+    #: Walked files the run holds no parse of. The store keeps the rows an earlier parse gave them.
+    unparsed: frozenset[str] = frozenset()
+    #: False when the run's graph lacks edges the store keeps, which the Go mount check reads.
+    graph_whole: bool = True
 
 
 def routes_from_contracts(contracts: Iterable[Contract]) -> list[Route]:
@@ -219,23 +223,35 @@ async def update_skips(
     return stored == fingerprint and not routes_relevant(changed_paths)
 
 
-async def _handlers_stored(session: Any, repo_id: str, routes: Iterable[Route]) -> bool:
-    """Whether every handler *routes* name has its symbol row."""
+async def _read_as_stored(session: Any, repo_id: str, read: HeldRoutes) -> bool:
+    """Whether *read* saw the symbols and edges the store holds: each handler it
+    names has its row, and no file it had no parse of has rows from an earlier one."""
+    from repowise.core.persistence.models import WikiSymbol
+
+    if not read.graph_whole:
+        return False
+    handlers = {r.handler_symbol_id for r in read.routes if r.handler_symbol_id}
+    if await _present(session, repo_id, WikiSymbol.symbol_id, handlers) != handlers:
+        return False
+    return not await _present(session, repo_id, WikiSymbol.file_path, read.unparsed)
+
+
+async def _present(session: Any, repo_id: str, column: Any, values: Collection[str]) -> set[str]:
+    """Those of *values* some symbol row holds in *column*."""
     from sqlalchemy import select
 
     from repowise.core.persistence.models import WikiSymbol
 
-    wanted = sorted({r.handler_symbol_id for r in routes if r.handler_symbol_id})
+    wanted, found = sorted(values), set()
     for i in range(0, len(wanted), 400):
-        batch = wanted[i : i + 400]
-        found = await session.scalars(
-            select(WikiSymbol.symbol_id).where(
-                WikiSymbol.repository_id == repo_id, WikiSymbol.symbol_id.in_(batch)
+        found.update(
+            await session.scalars(
+                select(column).where(
+                    WikiSymbol.repository_id == repo_id, column.in_(wanted[i : i + 400])
+                )
             )
         )
-        if set(batch) - set(found):
-            return False
-    return True
+    return found
 
 
 async def _stored_services(session: Any, repo_id: str) -> RepoServices:
@@ -291,8 +307,8 @@ async def refresh_route_table(
     next update reads again (None too). The write is one savepoint: a database
     error leaves the rows as they were and is the caller's. *held* is
     :func:`read_routes`'s. *read* is what this run already read, from the files and
-    symbols it stores: its rows are written with no second read, unless the services
-    or excludes they were read with, or a handler they name, are not the stored ones.
+    symbols it stores: its rows are written with no second read, unless the services,
+    excludes, symbols or edges they were read with are not the stored ones.
     """
     from repowise.core.persistence.crud.http_routes import (
         replace_http_routes,
@@ -308,7 +324,7 @@ async def refresh_route_table(
         if (
             read is None
             or read.fingerprint != fingerprint
-            or not await _handlers_stored(session, repo_id, read.routes)
+            or not await _read_as_stored(session, repo_id, read)
         ):
             read = await _read_stored_index(
                 session, repo_id, repo_path, services, fingerprint, changed_paths, held

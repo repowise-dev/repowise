@@ -5,14 +5,18 @@ code origins), so its rows are the ones a read of the stored index gives, and
 the route table writes them as they are (``refresh_route_table(read=...)``).
 They stay on ``GraphBuilder.held_routes`` and never leave the run.
 
-Nothing is held when that cannot be promised: a resumed or cut-down run, a file
-that failed to parse, a build file whose reader failed, or a read that failed. The
-route table is then read from the store, and pages are planned without routes.
+A file that failed to parse, or a build file whose reader failed, leaves out
+only its own symbols and services. When the store kept earlier rows for one, the
+route table step sees the difference and reads the routes again.
+
+Nothing is held on a resumed or test run, without build units, or when the read
+failed. ``GraphBuilder.routes_not_held`` says why, the route table is read from
+the store, and pages are planned without routes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -119,6 +123,8 @@ def _run_index(
 
 def _services(graph_builder: Any) -> RepoServices:
     """The services ``load_repo_services`` will read once the run is stored."""
+    if getattr(graph_builder, "build_units", None) is None:
+        raise ValueError("no build units were read")
     from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
     from repowise.core.build_units.services import services_of_index
 
@@ -135,6 +141,7 @@ async def _read(
     repo_path: Path,
     graph_builder: Any,
     parsed_files: list[Any],
+    walked: Collection[str],
     source_map: Mapping[str, bytes],
     held: HeldFiles | None,
     traversal_stats: Any,
@@ -160,32 +167,32 @@ async def _read(
     # Taken first, so a config edited during the read is caught when the rows are stored.
     fingerprint = routes_fingerprint(repo_path, services)
     routes = await read_routes(repo_path, index, held, services, reads)
-    return HeldRoutes(tuple(routes), fingerprint, reads)
-
-
-def _stored_whole(graph_builder: Any, parsed_files: list[Any], walked: Iterable[str]) -> bool:
-    """Whether the store will hold just what this run read. It keeps earlier rows
-    of a file that failed to parse and of an ecosystem whose reader failed."""
-    units = getattr(graph_builder, "build_units", None)
-    return (
-        units is not None
-        and not units.failed_ecosystems
-        and getattr(graph_builder, "synthetic_edges_complete", True)
-        and {
-            pf.file_info.path for pf in parsed_files if not getattr(pf, "grammar_missing", False)
-        }.issuperset(walked)
+    return HeldRoutes(
+        tuple(routes),
+        fingerprint,
+        reads,
+        unparsed=_unparsed(parsed_files, walked),
+        graph_whole=getattr(graph_builder, "synthetic_edges_complete", True)
+        or not any(path.endswith(".go") for path in walked),
     )
+
+
+def _unparsed(parsed_files: list[Any], walked: Iterable[str]) -> frozenset[str]:
+    """The *walked* files whose symbols this run does not have."""
+    parsed = {pf.file_info.path for pf in parsed_files if not getattr(pf, "grammar_missing", False)}
+    return frozenset(walked) - parsed
+
+
+def _hold_none(graph_builder: Any, reason: str) -> None:
+    graph_builder.routes_not_held = reason
+    logger.warning("routes_not_held", reason=reason)
 
 
 async def hold_routes_of_run(run: Any) -> None:
     """Read the routes of a full index (:class:`~._run.state.PipelineRun`) once it is analysed."""
     builder = run.graph_builder
-    if (
-        run.skip_index
-        or run.test_run
-        or not _stored_whole(builder, run.parsed_files, (info.path for info in run.file_infos))
-    ):
-        return
+    if run.skip_index or run.test_run:
+        return _hold_none(builder, "resumed run" if run.skip_index else "test run")
     from .held_files import held_by_run
 
     try:
@@ -193,6 +200,7 @@ async def hold_routes_of_run(run: Any) -> None:
             Path(run.repo_path),
             builder,
             run.parsed_files,
+            [info.path for info in run.file_infos],
             run.source_map,
             held_by_run(run),
             run.traversal_stats,
@@ -200,7 +208,7 @@ async def hold_routes_of_run(run: Any) -> None:
             reuse=False,
         )
     except Exception as exc:
-        logger.warning("routes_not_held", error=repr(exc))
+        _hold_none(builder, repr(exc))
 
 
 async def hold_routes_of_update(
@@ -218,9 +226,6 @@ async def hold_routes_of_update(
     from .held_files import held_by_build
     from .incremental.routes import moved_paths
 
-    walked = getattr(graph_builder, "traversed_file_paths", None) or ()
-    if not _stored_whole(graph_builder, parsed_files, walked):
-        return
     try:
         repo_path = Path(repo_path)
         services = _services(graph_builder)
@@ -229,6 +234,7 @@ async def hold_routes_of_update(
             repo_path,
             graph_builder,
             parsed_files,
+            getattr(graph_builder, "traversed_file_paths", None) or (),
             source_map,
             held_by_build(graph_builder, source_map),
             graph_builder.traversal_stats,
@@ -236,7 +242,7 @@ async def hold_routes_of_update(
             reuse=True,
         )
     except Exception as exc:
-        logger.warning("routes_not_held", error=repr(exc))
+        _hold_none(graph_builder, repr(exc))
 
 
 async def _stored_if_unmoved(

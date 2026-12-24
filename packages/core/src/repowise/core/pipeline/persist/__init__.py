@@ -372,6 +372,7 @@ async def persist_pipeline_result(
         graph_nodes=result.graph_builder.graph().number_of_nodes(),
         symbols=symbol_count,
         git_files=len(result.git_metadata_list),
+        routes_not_held=getattr(result.graph_builder, "routes_not_held", None),
     )
     await apply_index_persistence(
         session,
