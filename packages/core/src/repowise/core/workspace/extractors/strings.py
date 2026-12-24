@@ -1431,8 +1431,9 @@ def resolve_argument(
     """``(values, refused)`` for *arg*: each selected value resolved to plain text.
 
     A value that does not resolve, or resolves to a template with a hole in
-    it, is dropped and ``refused`` is set, so a caller can tell "the call did
-    not say" from "the call said something this file cannot settle".
+    it or a Spring expression (``#{...}``, evaluated at startup), is dropped
+    and ``refused`` is set, so a caller can tell "the call did not say" from
+    "the call said something this file cannot settle".
     *normalize* maps the resolved text first (a queue URL to its last
     segment, a parameter to ``{param}``), so a hole it removes is no hole.
     """
@@ -1440,6 +1441,8 @@ def resolve_argument(
     refused = False
     for raw in select_argument(args, arg):
         text = resolve_string(raw, syntax, constants)
+        if text is not None and "#{" in text:
+            text = None  # before *normalize*, which turns `chat#${id}` into `chat#{param}`
         if text is not None and normalize is not None:
             text = normalize(text)
         if text is None or "${" in text:
