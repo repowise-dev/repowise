@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 import subprocess
 from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -254,6 +255,21 @@ def _workload(
     )
 
 
+def _run_to_the_end(services: dict[Any, Any]) -> set[str]:
+    """The services another one waits for to finish, such as a migration: they run once.
+
+    Ceiling: a wait stated in another compose file (an override) is not seen.
+    """
+    waits = [conf.get("depends_on") for conf in services.values() if isinstance(conf, dict)]
+    return {
+        name
+        for wait in waits
+        if isinstance(wait, dict)
+        for name, how in wait.items()
+        if isinstance(how, dict) and how.get("condition") == "service_completed_successfully"
+    }
+
+
 def read(file: SourceFile) -> Iterable[Claim | Workload]:
     docs = [doc.get("services") for doc in load_yaml_docs(file.text) if isinstance(doc, dict)]
     stacks = [services for services in docs if isinstance(services, dict)]
@@ -263,13 +279,14 @@ def read(file: SourceFile) -> Iterable[Claim | Workload]:
     shared = _dotenv(_committed(dotenv), asked) if asked else {}
     for services in stacks:
         called = frozenset(str(name).lower() for name in services)
+        once = _run_to_the_end(services)
         for svc, conf in services.items():
             if isinstance(svc, str) and isinstance(conf, dict):
                 yield from _service_claims(svc, conf, file.path.parent)
                 filled = {k: _with_env(v, env) if k in _FROM_ENV else v for k, v in conf.items()}
                 workload = _workload(svc, filled, file.path.parent, shared, called)
                 if workload is not None:
-                    yield workload
+                    yield replace(workload, once=svc in once)
 
 
 SOURCE = ServiceNameSource(

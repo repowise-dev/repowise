@@ -550,6 +550,32 @@ def test_a_link_with_one_end_left_out_leaves_no_program_behind(tmp_path: Path) -
     assert set(_nodes(view)) == {"a", "b"}
 
 
+@pytest.mark.parametrize("beside", ["", "  worker: {build: ., command: work, environment: *db}\n"])
+def test_a_migration_is_no_program_of_the_system(tmp_path: Path, beside: str) -> None:
+    files = {
+        "shop/app.py": "x = 1\n",
+        "shop/Dockerfile": "FROM python\nCMD serve\n",
+        "shop/compose.yml": (
+            "services:\n"
+            "  migrate: {build: ., command: migrate, environment: &db {DB_HOST: db}}\n"
+            "  api:\n"
+            "    build: .\n"
+            "    environment: *db\n"
+            "    depends_on: {migrate: {condition: service_completed_successfully}}\n"
+            "  db: {image: postgres}\n" + beside
+        ),
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices()})
+    names = {n["name"] for n in view["nodes"] if n["kind"] != "store"}
+    if beside:
+        assert names == {"api", "worker"}
+        assert view["services_first"]["show"] is True
+    else:
+        # The one program left goes by its service's name, and one program is no system.
+        assert names == {"shop"}
+        assert view["services_first"]["show"] is False
+
+
 @pytest.mark.parametrize(("command", "running"), [("serve", 1), ("", 2)])
 def test_copies_of_one_command_count_once(command: str, running: int) -> None:
     nodes = [

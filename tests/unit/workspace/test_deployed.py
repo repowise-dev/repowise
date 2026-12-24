@@ -385,6 +385,32 @@ def test_platform_files_and_a_job_that_ends(tmp_path: Path) -> None:
     ]
 
 
+def test_a_compose_service_another_waits_for_to_finish_runs_once(tmp_path: Path) -> None:
+    waits = (
+        "{migrate: {condition: service_completed_successfully}, db: {condition: service_healthy}}"
+    )
+    found = _deployment(
+        tmp_path,
+        {
+            "app.py": "x = 1\n",
+            "Dockerfile": "FROM python\nCMD serve\n",
+            "compose.yml": (
+                "services:\n"
+                "  migrate: {build: ., command: migrate, depends_on: [db]}\n"
+                f"  api: {{build: ., depends_on: {waits}}}\n"
+                "  worker: {build: ., command: work, depends_on: [api]}\n"
+                "  db: {image: postgres}\n"
+                "  odd: null\n"
+            ),
+        },
+    )
+    assert [(u.name, u.once) for u in found.units] == [
+        ("api", False),
+        ("migrate", True),
+        ("worker", False),
+    ]
+
+
 def test_a_job_and_a_start_nobody_matches_are_kept(tmp_path: Path) -> None:
     pod = "spec: {containers: [{name: c, image: org/shop, args: [clean]}]}"
     found = _deployment(
