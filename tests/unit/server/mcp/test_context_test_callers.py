@@ -65,8 +65,46 @@ async def test_many_test_callers_become_a_count_beside_production_ones(setup_mcp
     assert [c["symbol_id"] for c in reply["callers"]] == [VIEW, *_tests(5)]
     assert (reply["callers_total"], reply["callers_in_tests"]) == (13, 12)
     assert reply["_callers_note"].startswith(
-        "Showing 6 of 13 callers: those outside tests by confidence, then 5 of the 12 in tests."
+        "Showing 6 of 13 callers: those outside tests by confidence, tests last (12 in all)."
     )
+
+
+@pytest.mark.asyncio
+async def test_a_caller_the_cap_had_cut_takes_the_room_of_a_test(setup_mcp, session, monkeypatch):
+    from repowise.server.mcp_server.tool_context import call_graph
+
+    monkeypatch.setattr(call_graph, "_SYMBOL_NEIGHBOR_LIMIT", 13)
+    example = "examples/quickstart.py::run"
+    reply = await _callers(session, [*_tests(12), VIEW, example])
+
+    assert [c["symbol_id"] for c in reply["callers"]] == [VIEW, example, *_tests(5)]
+
+
+@pytest.mark.asyncio
+async def test_callers_of_a_wrapper_follow_only_a_listed_wrapper(setup_mcp, session):
+    # Both wrappers forward to the class and share its name in part, one is a test helper.
+    helper, factory = "tests/zz_helpers.py::make_store", "app/factory.py::make_store"
+    repo = (await session.execute(select(Repository))).scalars().first()
+    for caller, wrapper in (("tests/a.py::uses", helper), ("app/main.py::boot", factory)):
+        session.add(
+            GraphEdge(
+                id=f"tc_{caller}",
+                repository_id=repo.id,
+                source_node_id=caller,
+                target_node_id=wrapper,
+                edge_type="calls",
+                confidence=0.9,
+                created_at=_NOW,
+            )
+        )
+    reply = await _callers(session, [*_tests(12), helper, factory])
+
+    rows = [(c["symbol_id"], c.get("via_wrapper")) for c in reply["callers"]]
+    assert rows == [
+        (factory, None),
+        *((t, None) for t in _tests(5)),
+        ("app/main.py::boot", factory),
+    ]
 
 
 @pytest.mark.asyncio

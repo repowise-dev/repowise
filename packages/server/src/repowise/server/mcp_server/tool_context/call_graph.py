@@ -466,7 +466,7 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
     direct = [r["symbol_id"] for r in emitted]
     cut = total > len(emitted)
     if direction == "in":
-        emitted = await _few_tests(run, rows, emitted)
+        emitted = await _few_tests(run, rows, emitted, limit)
     visible = cap_collection(
         result_data,
         key,
@@ -496,7 +496,13 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
             known_nodes=run.node_map,
             exclude_spec=run.exclude_spec,
         )
-        hop = filter_dicts_by_key(hop, "file", run.exclude_spec)
+        # A wrapper left out of the list (a test helper) takes its callers with it.
+        shown = {r["symbol_id"] for r in visible}
+        hop = [
+            h
+            for h in filter_dicts_by_key(hop, "file", run.exclude_spec)
+            if h["via_wrapper"] in shown
+        ]
         if hop:
             result_data[key] = visible + hop
     await attach_call_text(run.repo_root, result_data[key], run.node.node_id)
@@ -525,10 +531,11 @@ async def _row_origins(run: _CallGraphRun, rows: list[dict[str, Any]]) -> dict[s
 
 
 async def _few_tests(
-    run: _CallGraphRun, rows: list[dict[str, Any]], emitted: list[dict[str, Any]]
+    run: _CallGraphRun, rows: list[dict[str, Any]], emitted: list[dict[str, Any]], limit: int
 ) -> list[dict[str, Any]]:
     """*emitted* with at most ``_TEST_ROW_CAP`` test callers, last, where production code
-    calls the symbol too. ``callers_in_tests`` then counts every one in *rows*."""
+    calls the symbol too. ``callers_in_tests`` then counts every one in *rows*, and rows
+    outside tests that the cap had cut take the room (interface rows keep theirs)."""
     if len(emitted) <= _ALL_TEST_ROWS + 1:
         return emitted
     origins = await _row_origins(run, rows)
@@ -538,8 +545,14 @@ async def _few_tests(
     }:
         return emitted
     run.result_data["callers_in_tests"] = sum(origins[r.get("file") or ""] == "test" for r in rows)
-    others = [r for r in emitted if origins[r.get("file") or ""] != "test"]
-    return others + tests[:_TEST_ROW_CAP]
+    listed = {id(r) for r in emitted}
+    others = [
+        r
+        for r in rows
+        if origins[r.get("file") or ""] != "test"
+        and (id(r) in listed or r.get("via") != VIA_INTERFACE)
+    ]
+    return (others + tests[:_TEST_ROW_CAP])[:limit]
 
 
 def _with_indirect_callers(
@@ -571,7 +584,7 @@ def _callers_order(run: _CallGraphRun, shown: int, total: int) -> str:
             f"then up to {_INTERFACE_ROW_CAP} reaching it through an interface (via: interface)"
         )
     if in_tests := run.result_data.get("callers_in_tests"):
-        parts.append(f"then {_TEST_ROW_CAP} of the {in_tests} in tests")
+        parts.append(f"tests last ({in_tests} in all)")
         if len(parts) == 1:
             return f"{shown} of {total} callers: those outside tests by confidence, {parts[0]}"
     if not parts:
