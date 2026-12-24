@@ -180,15 +180,17 @@ class Values:
     def __init__(self, project: Project) -> None:
         self._project = project
         self._steps = 0
+        self._gave_up = False  # whether the value at hand took too many of them
         # Attribute values being read: `self.url += "/x"` reads the ones before it.
         self._open: set[int] = set()
         self._overridden: dict[tuple[Class, str], bool] = {}
+        self._handed: dict[tuple[Function, str], bool] = {}
         # A file that a class of another one extends -> each of its classes -> what extends it.
         self._extended: dict[str, dict[Class, list[Class]]] = {}
 
     def read(self, expr: Expr, frame: Frame) -> list[Value]:
         """The values *expr* can have in *frame*, each once."""
-        self._steps = 0
+        self._steps, self._gave_up = 0, False
         self._open.clear()
         return self._of(expr, frame, 0)
 
@@ -211,6 +213,7 @@ class Values:
     def _of(self, expr: Expr, frame: Frame, depth: int) -> list[Value]:
         self._steps += 1
         if depth > _MAX_DEPTH or self._steps > _MAX_STEPS:
+            self._gave_up = True
             return [(UNSETTLED,)]
         found = dict.fromkeys(islice(self._read(expr, frame, depth + 1), _MAX_STEPS))
         # In a path, one unknown value is as good as another.
@@ -410,7 +413,7 @@ class Values:
         owners = self._of(of, frame, depth)
         tables = [t for t in owners if isinstance(t, Container)]
         if not tables:
-            return [(Hole(name),)]
+            return [(UNSETTLED if self._is_built_address(owners, name) else Hole(name),)]
         found = self._templates(key, frame, depth)
         if any(self._is_param(t) and self._is_written_by_callers(t[0]) for t in found):
             return [(UNSETTLED,)]
@@ -421,6 +424,54 @@ class Values:
             for x in self._entries(t, keys, depth)
             for v in self._of(x, t.frame, depth)
         ]
+
+    def _is_built_address(self, records: list[Value], key: str) -> bool:
+        """Whether *key* is an address that code of this repo writes into one of *records*.
+
+        It may have a path of its own, which would be lost: ``f"{repo['url']}/forks"``. A key
+        like ``base_url`` says that it has none.
+        """
+        if key != "url":
+            return False
+        for record in records:
+            match record:
+                case Container(frame=frame):
+                    entries = self._entries(record, [key], 0)
+                    texts = [t for x in entries for t in self._templates(x, frame, 0)]
+                    # One unknown value alone is passed on, not written here.
+                    if any(t == (UNSETTLED,) or not is_unknown(t) for t in texts):
+                        return True
+                case (Param(own=False) as param,) if self._is_handed_an_address(param, key):
+                    return True
+        # Such as a method that a subclass has its own of. A value only too long to read says nothing.
+        return (UNSETTLED,) in records and not self._gave_up
+
+    def _is_handed_an_address(self, param: Param, key: str) -> bool:
+        """:meth:`_is_built_address` of what the callers give *param*, however far up."""
+        at = (param.fn, param.name)
+        if at not in self._handed:
+            self._handed[at] = False  # for a function that calls itself
+            before = self._steps, self._gave_up
+            for fn in self._declared(param.fn):
+                for caller, call in self._project.callers(fn):
+                    given = fn.bind(call).get(param.name)
+                    self._steps, self._gave_up = 0, False
+                    if given is not None and self._is_built_address(
+                        self._of(given, Frame(caller, call.lines[0]), 0), key
+                    ):
+                        self._handed[at] = True
+            self._steps, self._gave_up = before
+        return self._handed[at]
+
+    def _declared(self, fn: Function) -> list[Function]:
+        """*fn*, and the methods of the classes above that it stands in for."""
+        out, classes = [fn], [fn.owner] if fn.owner is not None else []
+        for cls in classes:  # grows by the bases of each
+            if len(classes) < _MAX_DEPTH:
+                classes += [c for c in self._bases(cls) if c not in classes]
+            if fn.name in cls.methods and cls.methods[fn.name] is not fn:
+                out.append(cls.methods[fn.name])
+        return out
 
     def _is_written_by_callers(self, param: Param) -> bool:
         """Whether a call writes a text for *param*: each call then picks an entry of its own.
@@ -533,6 +584,7 @@ class Values:
     def forget(self) -> None:
         """Drop what is kept between reads: one that failed may have left half of it."""
         self._overridden.clear()
+        self._handed.clear()
         self._extended.clear()
 
     def _is_overridden(self, cls: Class, name: str) -> bool:
@@ -782,9 +834,13 @@ class Values:
 
     def _looked_up(self, call: Call, of: Expr, frame: Frame, depth: int) -> list[Value]:
         """``table.get(key, other)`` and ``table.values()``."""
-        tables = [t for t in self._of(of, frame, depth) if isinstance(t, Container)]
+        owners = self._of(of, frame, depth)
+        tables = [t for t in owners if isinstance(t, Container)]
         if not tables:
-            return []
+            built = any(
+                self._is_built_address(owners, k.text) for k in call.args[:1] if isinstance(k, Text)
+            )
+            return [(UNSETTLED,)] if built else []
         if call.name == "values":
             return [
                 Container(Table(tuple((None, value) for _, value in t.table.entries)), t.frame)

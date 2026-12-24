@@ -819,6 +819,37 @@ def handed():
     _retry(print, API + "/printed")  # -> ?
 
 
+class Host:
+    def record(self, name):
+        return {"url": self.address(name), "name": name}
+
+    def address(self, name):
+        return f"https://{name}/api"
+
+    def fork(self):
+        self.send(self.record("a"))
+
+    def send(self, repo):
+        raise NotImplementedError
+
+
+class Mirror(Host):
+    def address(self, name):
+        return f"https://{name}/mirror/v2"
+
+    def send(self, repo):
+        requests.post(f"{repo['url']}/forks")  # -> ?
+        requests.post(repo.get("url") + "/forks")  # -> ?
+
+
+def of_a_record(row):
+    requests.get(f"{row['url']}/rows")  # -> GET /rows
+    requests.get(row["base_url"] + "/rows")  # -> GET /rows
+
+
+def of_records():
+    of_a_record({"url": load(), "base_url": load()})
+
 class Api:
     def request(self, method, path):
         send = getattr(requests, method.lower())
