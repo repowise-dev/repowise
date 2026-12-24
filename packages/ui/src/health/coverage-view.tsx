@@ -643,7 +643,9 @@ function CoverageGap({
                 description={
                   allReached
                     ? "The graph found a test that reaches every file the coverage report didn't name."
-                    : "The graph found no file it can say has no test."
+                    : map.files_not_reached > 0
+                      ? "None among the files listed here."
+                      : "The graph found no file it can say has no test."
                 }
               />
             ) : (

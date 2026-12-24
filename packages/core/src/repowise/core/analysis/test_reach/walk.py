@@ -533,6 +533,8 @@ def tier_walk(
     hubs: Collection[str] = frozenset(),
     rank: bool = True,
     groups: Mapping[str, Collection[str]] | None = None,
+    masks: Mapping[str, Collection[str]] | None = None,
+    mocked: dict[str, set[str]] | None = None,
 ) -> Walk[dict[str, ReachedBy]]:
     """The call walk, the import walk for what it left, then (*helpers*) the helper and package hops.
 
@@ -550,7 +552,12 @@ def tier_walk(
     caller wanting every importer too runs the import walk itself
     (``test_collection._tier_picks``). Ceiling: *hubs* and *helpers* still
     treat a label as a file.
+
+    With *masks* (``{test: files it replaces}``), a test that replaces the
+    target is no answer: it goes to *mocked*, and a target left with none is
+    asked of the next tier.
     """
+    mocked = {} if mocked is None else mocked
     seeds = sorted({t for t in targets if t})
     if not seeds or not test_files:
         return {}
@@ -576,15 +583,17 @@ def tier_walk(
                 transitive=tagged.get(seed, ()),
                 rank=rank,
             )
+        out = _unmasked(out, masks, mocked)
     unanswered = [seed for seed in seeds if seed not in out]
     if unanswered and import_depth >= 1:
         found, entries = yield from import_walk(unanswered, test_files, import_depth, groups)
+        imported: dict[str, ReachedBy] = {}
         for seed, tests in found.items():
             file = file_of_symbol(seed)
             by_test = {t: frozenset(via) for t, via in entries[seed].items()}
             # A test importing the target itself, not a file on the way to it.
             direct = {t for t, via in by_test.items() if file in via}
-            out[seed] = capped(
+            imported[seed] = capped(
                 seed,
                 tests,
                 "import-graph",
@@ -594,15 +603,12 @@ def tier_walk(
                 entries=by_test,
                 rank=rank,
             )
-    unanswered = [seed for seed in seeds if seed not in out]
-    if unanswered and helpers:
-        out |= yield from helper_walk(unanswered, test_files, rank=rank)
+        out |= _unmasked(imported, masks, mocked)
+    for hop in (helper_walk, package_walk, use_walk) if helpers else ():
         unanswered = [seed for seed in seeds if seed not in out]
-        if unanswered:
-            out |= yield from package_walk(unanswered, test_files, rank=rank)
-        unanswered = [seed for seed in seeds if seed not in out]
-        if unanswered:
-            out |= yield from use_walk(unanswered, test_files, rank=rank)
+        if not unanswered:
+            break
+        out |= _unmasked((yield from hop(unanswered, test_files, rank=rank)), masks, mocked)
     return out
 
 
@@ -757,19 +763,15 @@ def states_walk(
         elif not test_files:
             rows[path] = ReachRow("no_signal")
     rest = [p for p in rest if p not in rows]
-    found = _unmasked(
-        (yield from tier_walk(rest, test_files, helpers=True, rank=rank)), masks, mocked
+    found = yield from tier_walk(
+        rest, test_files, helpers=True, rank=rank, masks=masks, mocked=mocked
     )
-    for path in [p for p in rest if p in mocked and p not in found]:
-        # A nearer tier held only replacing tests, which hid a test further out that runs it.
-        running = {t for t in test_files if path not in (masks or {}).get(t, ())}
-        found |= yield from tier_walk([path], running, helpers=True, rank=rank)
     if named and (unnamed := [p for p in rest if p not in found]):
         found |= _unmasked(dict(named(unnamed)), masks, mocked)
     left = [p for p in rest if p not in found and chain_says_nothing(p)]
     chained = set((yield Need("chained", tuple(left)))) if left else set()
     # Where some test replaces the file, it matters which tests the chain starts at.
-    replaceable = chained.intersection(*[set().union(*masks.values())]) if masks else set()
+    replaceable = chained & set().union(*masks.values()) if masks else set()
     chained -= replaceable
     exact = yield from closure_walk(sorted(replaceable), test_files)
     chained |= _unmasked(exact, masks, mocked).keys()

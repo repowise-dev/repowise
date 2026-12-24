@@ -13,8 +13,9 @@ any ratio built from it would be a coverage figure the data cannot support.
 
 Both inferred routes share one definition of "a test reaches this file":
 :func:`any_tests_reaching` (call graph, then import graph, then a test-only
-helper or package entry file, then the whole import closure). The Tests tab and
-the file page can therefore never disagree about a file. A walk that fails answers
+helper or package entry file, then a test named for it). A file only the longer
+import closure connects to a test is ``cannot_tell``. The Tests tab and the file
+page can therefore never disagree about a file. A walk that fails answers
 ``basis: "unavailable"``, never ``"none"``.
 """
 

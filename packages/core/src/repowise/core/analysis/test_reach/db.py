@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 from collections.abc import Collection, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
@@ -49,6 +50,7 @@ from .model import (
 from .walk import call_walk, helper_walk, states_walk, tier_walk
 
 _T = TypeVar("_T")
+_log = logging.getLogger(__name__)
 
 
 async def drive(
@@ -186,10 +188,14 @@ async def warm_test_reach(session: AsyncSession, repo_id: str) -> None:
     """Read what every :func:`any_tests_reaching` shares, before several run on *session* at once.
 
     The first read of the masks opens a savepoint, which a second task using
-    the same session at that moment breaks.
+    the same session at that moment breaks. Never raises: a read that fails
+    here fails again where it is needed, and is answered there.
     """
-    await cached_test_masks(session, repo_id)
-    await _cached_chained_files(session, repo_id)
+    try:
+        await cached_test_masks(session, repo_id)
+        await _cached_chained_files(session, repo_id)
+    except Exception:
+        _log.debug("warming the test reach of %s failed", repo_id, exc_info=True)
 
 
 async def cached_hub_files(session: AsyncSession, repo_id: str) -> frozenset[str]:
@@ -363,8 +369,9 @@ async def any_tests_reaching(
     ``mocked_only`` rows of :func:`reach_states_from_db`,
     masked by :func:`cached_test_masks`: the call and import tiers
     :func:`tests_reaching_by_tier` runs at its defaults (so the two never
-    disagree about a file it answers), the helper and barrel hop, a test named
-    for the file, then the whole import closure, so absence is a claim.
+    disagree about a file it answers), the helper and barrel hop, and a test
+    named for the file. The whole import closure then only says ``cannot_tell``,
+    so absence is a claim.
     Cached per index state.
     """
     seeds = tuple(sorted(set(targets)))

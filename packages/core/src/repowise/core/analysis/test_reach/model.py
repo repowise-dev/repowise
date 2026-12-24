@@ -68,9 +68,8 @@ ReachState = Literal[
 ]
 
 # A chain of Java imports from a test to a file runs nothing: a class loads when
-# something uses it, and measured against the coverage of public repositories
-# such a file is one no test runs. C# loads the same way, but there tests did run
-# more than a quarter of those files, through code a framework starts.
+# something uses it. C# loads the same way, but a framework there often starts
+# the code, so the chain stays an open question.
 _LAZILY_LOADED = (".java",)
 
 
@@ -395,14 +394,20 @@ def _subject_names(path: str) -> list[str]:
 def tests_named_for(
     paths: Iterable[str], test_files: Collection[str], indexed_files: Collection[str] = ()
 ) -> dict[str, ReachedBy]:
-    """:func:`tests_matching_by_name`, each path also tried without its dispatch-role prefix."""
+    """:func:`tests_matching_by_name`, each path also tried without its dispatch-role prefix.
+
+    The stripped names are matched apart from the real ones, against those of the
+    whole index, so the answer for a path never depends on what else was asked.
+    """
     subjects = {p: _subject_names(p) for p in paths}
-    named = tests_matching_by_name(
-        sorted({n for names in subjects.values() for n in names}), test_files, indexed_files
-    )
+    named = tests_matching_by_name(sorted(subjects), test_files, indexed_files)
+    if stripped := {n for names in subjects.values() for n in names[1:]}:
+        everywhere = {n for p in indexed_files for n in _subject_names(p)}
+        aliased = tests_matching_by_name(sorted(stripped), test_files, everywhere)
     out: dict[str, ReachedBy] = {}
     for path, names in subjects.items():
-        tests = tuple(dict.fromkeys(t for n in names if n in named for t in (named[n].all_tests or named[n].tests)))
+        hits = [named.get(path), *(aliased.get(n) for n in names[1:])]
+        tests = tuple(dict.fromkeys(t for hit in hits if hit for t in hit.all_tests or hit.tests))
         if tests:
             out[path] = ReachedBy(
                 list(tests[:MAX_TESTS_PER_TARGET]), "name-match", len(tests), tests

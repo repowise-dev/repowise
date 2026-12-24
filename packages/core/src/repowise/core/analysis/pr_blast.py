@@ -190,7 +190,8 @@ def judge_file_tests(
     named = tests_named_for(candidates, test_files, indexed_files)
     rows: dict[str, FileTests] = {}
     for p in candidates:
-        by_name = tuple(named[p].tests) if p in named else ()
+        # The graph's rule has already weighed the names of a file it cannot answer for.
+        by_name = tuple(named[p].tests) if p in named and p not in unknown else ()
         evidence = (tuple(covered.get(p, ())), tuple(reached.get(p, ())), by_name)
         silent = "cannot_tell" if p in unknown else "untested"
         rows[p] = FileTests("tested" if any(evidence) else silent, *evidence)
@@ -241,13 +242,13 @@ async def _code_file_tests(
     from repowise.core.persistence.crud import covered_source_files
 
     covered = await covered_source_files(session, repo_id, set(candidates))
-    # The answer the Tests page gives. Degrades to "no signal" and never
+    # The answer the Tests page gives. Degrades to "cannot tell" and never
     # raises: a failed walk must not turn into a false accusation.
     try:
         found = await any_tests_reaching(session, repo_id, candidates)
+        unknown = {p for p, row in found.items() if row.state == "cannot_tell"}
     except Exception:
-        found = {}
-    unknown = {p for p, row in found.items() if row.state == "cannot_tell"}
+        found, unknown = {}, set(candidates)
     reached = {
         p: row.reached.tests if row.reached else row.mocked_by
         for p, row in found.items()
