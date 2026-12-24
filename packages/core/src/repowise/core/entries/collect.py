@@ -311,7 +311,7 @@ def _import_cycles(graph: Any) -> dict[str, set[str]]:
     imports = nx.DiGraph(
         (source, target)
         for source, target, kind in graph.edges(data="edge_type")
-        if kind == "imports"
+        if kind == "imports" and not target.startswith("external:")
     )
     return {
         path: files
