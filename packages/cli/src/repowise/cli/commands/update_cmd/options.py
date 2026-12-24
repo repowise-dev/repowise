@@ -57,6 +57,7 @@ class UpdateRun:
     # None when the index has no commit to diff from and diffs content instead.
     base_ref: str | None = field(init=False, repr=False)
     defer_docs: bool = False
+    dry_run: bool = False
     head: str | None = None
     # The workspace whose lock this run took (#5341), released when run_update returns.
     workspace_lock_root: Path | None = None
