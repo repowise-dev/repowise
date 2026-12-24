@@ -2,8 +2,10 @@
 
 Captures ``dependencies``, ``devDependencies``, ``peerDependencies``, and
 ``optionalDependencies``. A dep pinned by a local protocol (``workspace:``,
-``link:``, ``file:``) is first-party; named workspace members are dropped
-repo-wide by the extractor.
+``link:``, ``portal:``, ``file:``) is first-party; named workspace members are
+dropped repo-wide by the extractor. A ``catalog:`` dep takes its version from
+the workspace's catalog: ``pnpm-workspace.yaml``, Yarn's ``.yarnrc.yml`` or, for
+Bun, the root ``package.json``.
 """
 
 from __future__ import annotations
@@ -11,12 +13,20 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import structlog
+
 from ..declared_versions import DeclaredVersion, json_key_line
+from ..resolvers.pnpm_workspace import PNPM_WORKSPACE_FILENAME
 from .base import ExternalSystemRecord
 from .classifier import classify, display_name_for
 from .io_kind import classify_io_kind
 
+log = structlog.get_logger(__name__)
+
+_YARN_CONFIG = ".yarnrc.yml"
+
 filenames: tuple[str, ...] = ("package.json",)
+version_inputs: tuple[str, ...] = (PNPM_WORKSPACE_FILENAME, _YARN_CONFIG)
 ecosystem: str = "npm"
 
 _DEP_FIELDS: tuple[tuple[str, bool], ...] = (
@@ -26,8 +36,30 @@ _DEP_FIELDS: tuple[tuple[str, bool], ...] = (
     ("optionalDependencies", False),
 )
 
+# ``{catalog name: {package: version}}`` of a folder, empty when it declares none.
+_Catalogs = dict[str, dict[str, object]]
+_DEFAULT_CATALOG = "default"
+
 
 def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
+    return parse_many([manifest_path], repo_root)
+
+
+def parse_many(manifest_paths: list[Path], repo_root: Path) -> list[ExternalSystemRecord]:
+    """Declared packages of several manifests, each folder's catalogs read once."""
+    cache: dict[Path, _Catalogs] = {}
+    records: list[ExternalSystemRecord] = []
+    for path in manifest_paths:
+        try:
+            records.extend(_parse(path, repo_root, cache))
+        except Exception as exc:  # one unreadable file must not lose the others' packages
+            log.warning("npm manifest skipped", path=str(path), error=str(exc))
+    return records
+
+
+def _parse(
+    manifest_path: Path, repo_root: Path, cache: dict[Path, _Catalogs]
+) -> list[ExternalSystemRecord]:
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -49,6 +81,8 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
                 continue
             seen.add(name)
             version = _normalize_version(raw_version)
+            if version is not None and version.startswith(_CATALOG_PROTOCOL):
+                version = _catalog_version(name, version, manifest_path.parent, repo_root, cache)
             package = _alias_package(version)
             if package == name:
                 package = None
@@ -68,8 +102,60 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
     return records
 
 
-_LOCAL_PROTOCOLS = ("workspace:", "link:", "file:")
+_LOCAL_PROTOCOLS = ("workspace:", "link:", "portal:", "file:")
 _ALIAS_PROTOCOL = "npm:"
+_CATALOG_PROTOCOL = "catalog:"
+
+
+def _catalog_version(
+    name: str, version: str, directory: Path, repo_root: Path, cache: dict[Path, _Catalogs]
+) -> str:
+    """The version the nearest catalog at or above *directory* gives *name*.
+
+    *version* is ``catalog:`` for the default catalog or ``catalog:<name>``; it is
+    returned as written when no catalog has the package.
+    """
+    catalog = version[len(_CATALOG_PROTOCOL) :].strip() or _DEFAULT_CATALOG
+    for folder in (directory, *directory.parents):
+        if folder not in cache:
+            cache[folder] = _read_catalogs(folder)
+        if cache[folder]:
+            return _normalize_version(cache[folder].get(catalog, {}).get(name)) or version
+        if folder == repo_root:
+            break
+    return version
+
+
+def _read_catalogs(folder: Path) -> _Catalogs:
+    import yaml
+
+    for filename in (PNPM_WORKSPACE_FILENAME, _YARN_CONFIG):
+        try:
+            text = (folder / filename).read_text(encoding="utf-8")
+            # BaseLoader keeps an unquoted ``3.10`` as written instead of the number 3.1.
+            found = _catalogs(yaml.load(text, Loader=yaml.BaseLoader))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            continue
+        if found:
+            return found
+    try:
+        data = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    # Bun reads them beside ``workspaces`` or inside its object form.
+    workspaces = data.get("workspaces") if isinstance(data, dict) else None
+    return _catalogs(workspaces) or _catalogs(data)
+
+
+def _catalogs(data: object) -> _Catalogs:
+    """The ``catalog`` and ``catalogs`` tables of a parsed file."""
+    if not isinstance(data, dict):
+        return {}
+    named = data.get("catalogs")
+    tables = dict(named) if isinstance(named, dict) else {}
+    if isinstance(data.get("catalog"), dict):
+        tables[_DEFAULT_CATALOG] = data["catalog"]
+    return {str(name): table for name, table in tables.items() if isinstance(table, dict)}
 
 
 def _alias_package(version: str | None) -> str | None:
