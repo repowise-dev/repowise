@@ -120,6 +120,18 @@ def test_a_block_that_shows_a_fence_is_one_block(block: str) -> None:
     assert _check(f"Before.\n\n{block}") == f"Before.\n\n{block}"
 
 
+def test_a_reading_list_that_shows_commands_is_checked() -> None:
+    def item(name: str, command: str) -> str:
+        return f"- **{name}** tells how.\n  ```sh\n{command}  ```\n"
+
+    kept = "## Next\n\n" + item("Parsing", "  npm ci\n") + item("Storage", "  npm test\n")
+    titles = ("Parsing", "Storage")
+    assert _check(kept + item("Old", "  npm start\n"), titles) == kept
+    # The blank line ends the item within its block: taking it out would leave half a block.
+    cut = kept + item("Old", "  npm start\n\n  npm stop\n")
+    assert _check(cut, titles) == cut
+
+
 def test_a_stored_page_this_run_removes_is_no_page_to_read() -> None:
     stored = {
         "flow_page:cli-open": ("How `lens open` works", "fresh"),

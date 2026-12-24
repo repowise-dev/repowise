@@ -175,7 +175,8 @@ def _drop_dead_names(
     code = _code_spans(content)
 
     def outside(match: re.Match[str]) -> bool:
-        return not any(a < match.end() and match.start() < b for a, b in code)
+        """Whether *match* starts outside a code block and holds none in part."""
+        return not any(a <= match.start() < b or a < match.end() < b for a, b in code)
 
     def named(match: re.Match[str]) -> bool:
         return plain(match[1]) in live
