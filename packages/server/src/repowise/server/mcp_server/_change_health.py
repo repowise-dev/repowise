@@ -108,7 +108,7 @@ def _render_action(action: ReviewAction, inspected: int, run_all: bool) -> str |
             return f"Run impacted_tests.tests_to_run first, {THEN_THE_REST}"
         return f"Run: {' '.join(action.targets[:_TESTS_SHOWN])}"
     if action.kind == "run_tests" and run_all:
-        return "Run every test: impacted_tests says why."
+        return "Run every test: see impacted_tests."
     return action.explanation
 
 

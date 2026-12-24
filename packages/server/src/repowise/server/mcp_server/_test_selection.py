@@ -436,6 +436,8 @@ def selection_block(
     if rest and not (broad and (run_all or degraded)):
         collector.add(f"{label}.tests_to_run not listed ({len(rest)})", rest)
     reasons = [share] if share else list(selection.reasons)
+    if run_all and not reasons:
+        reasons = [_first_reason(selection)]
     if len(reasons) > _REASONS_LIMIT:
         collector.add(
             f"{label}.reasons beyond cap={_REASONS_LIMIT} "

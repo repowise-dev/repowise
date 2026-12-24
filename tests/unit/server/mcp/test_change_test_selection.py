@@ -377,7 +377,7 @@ async def test_a_manifest_change_runs_everything_on_both_tools(engine, tmp_path,
     assert it["status"] == "run_all"
     assert it["reasons"][0].startswith("package.json changed:")
     assert it["tests_to_run"] == []
-    assert result["directive"]["next_actions"][-1] == "Run every test: impacted_tests says why."
+    assert result["directive"]["next_actions"][-1] == "Run every test: see impacted_tests."
     assert result["impacted_tests"]["reasons"][0].startswith("package.json")
 
     directive = await _risk_directive(monkeypatch, repo, factory, ["package.json"])
@@ -1072,6 +1072,26 @@ def test_a_lagging_index_names_the_first_tests_and_keeps_its_reason_in_the_summa
     assert _render_actions(decided, run_all=True) == [
         "Run impacted_tests.tests_to_run first, then every other test, here or in CI."
     ]
+    # With no test to name, the block still says why: a lagging index only in its summary.
+    decided = review_directive(
+        ChangeHealthDelta("available", "", None, None, "", None),
+        _test_evidence({**block, "tests_to_run": []}),
+    )
+    assert _render_actions(decided, run_all=True) == ["Run every test: see impacted_tests."]
+
+
+def test_running_every_test_always_has_a_reason(tmp_path) -> None:
+    from repowise.core.analysis.test_selection import Selection
+    from repowise.server.mcp_server._budget import OmissionCollector
+    from repowise.server.mcp_server._test_selection import selection_block
+
+    collector = OmissionCollector("get_change_risk", store_path=tmp_path / "omissions.db")
+    silent = Selection(run_all=True, reasons=())
+    block = selection_block({}, silent, collector, limit=10, label="impacted_tests", direct=[])
+    assert (block["reasons"], block["summary"]) == (
+        ["the selection could not vouch"],
+        "Run every test: see reasons.",
+    )
 
 
 def test_get_risk_never_lists_a_rule_selected_test(tmp_path) -> None:

@@ -298,7 +298,7 @@ def test_directive_says_to_run_every_test_and_where_the_reason_is():
 
     tests = {"run_all": True, "reasons": ["uv.lock changed."], "tests_to_run": []}
     assert directive(_clean_delta(), tests)["next_actions"] == [
-        "Run every test: impacted_tests says why."
+        "Run every test: see impacted_tests."
     ]
 
 
