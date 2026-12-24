@@ -89,7 +89,7 @@ def run(tmp_path: Path, monkeypatch):
         stale_deterministic_ids=set(),
         degraded=[],
         parsed_files=[],
-        graph_builder=SimpleNamespace(graph=nx.DiGraph),
+        graph_builder=SimpleNamespace(graph=nx.DiGraph, held_routes=None),
     )
 
 
@@ -136,6 +136,7 @@ def test_a_new_file_the_flow_now_reaches_decays_its_page(run, monkeypatch):
     )
     monkeypatch.setattr("repowise.core.generation.flow_titles.titled", lambda plans, kept: plans)
     monkeypatch.setattr(_HOW_IT_WORKS + ".walkthroughs", lambda plans, graph: [])
+    monkeypatch.setattr("repowise.core.generation.onboarding.starts.run_starts", lambda *_: [])
     run.file_diffs = [SimpleNamespace(path="new.py", old_path=None)]
     assert stale_targets.stale_flow_pages(run) == 1
     assert run.stale_deterministic_ids == {"flow_page:d.py::serve"}
@@ -158,7 +159,7 @@ def test_a_change_no_flow_walks_through_touches_nothing(run):
 
 
 def test_a_selection_that_raises_still_decays_by_file(run):
-    run.graph_builder = SimpleNamespace(graph=None)
+    run.graph_builder = SimpleNamespace(graph=None, held_routes=None)
     assert stale_targets.stale_flow_pages(run) == 2
     assert run.stale_deterministic_ids == {"flow_page:a.py::run"}
     assert [entry.split(":")[0] for entry in run.degraded] == ["Flow page selection"]
