@@ -375,6 +375,22 @@ export interface RepoDiagnostics {
   topic_names_unresolved?: number;
 }
 
+/** Who uses the function that makes a call with no route; `unknown` when none is proven. */
+export type RouteCallerUsage = "unused" | "used" | "tests_only" | "unknown";
+
+/** What is known of an HTTP call that surely has no route in the repo that should serve it. */
+export interface MissingRoute {
+  repo: string;
+  /** The commit that repo's routes were read at. */
+  commit: string | null;
+  line: number | null;
+  /** The function that makes the call. */
+  function: string | null;
+  usage: RouteCallerUsage;
+  /** Files outside tests that use the function. */
+  used_in: string[];
+}
+
 export interface UnmatchedConsumer {
   repo: string;
   file_path: string;
@@ -383,6 +399,8 @@ export interface UnmatchedConsumer {
   reason: UnmatchedReason;
   /** Places in the file that make this same call. */
   sites?: number;
+  /** Set only when the call surely has no route; absent, it is only unmatched. */
+  missing_route?: MissingRoute | null;
 }
 
 /** Consumers that matched no provider; calls to outside hosts are counted apart. */

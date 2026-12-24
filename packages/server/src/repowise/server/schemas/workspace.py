@@ -400,6 +400,20 @@ class WorkspaceRepoDiagnostics(BaseModel):
     topic_names_unresolved: int = 0
 
 
+class WorkspaceMissingRoute(BaseModel):
+    """What is known of an HTTP call that surely has no route in the repo that should serve it."""
+
+    repo: str
+    #: The commit that repo's routes were read at.
+    commit: str | None = None
+    line: int | None = None
+    #: The function that makes the call.
+    function: str | None = None
+    usage: str = "unknown"  # unused | used | tests_only | unknown
+    #: Files outside tests that use the function.
+    used_in: list[str] = []
+
+
 class WorkspaceUnmatchedConsumer(BaseModel):
     repo: str
     file_path: str
@@ -408,6 +422,8 @@ class WorkspaceUnmatchedConsumer(BaseModel):
     reason: str  # no_provider | internal_only | unlinked | external_host | ambiguous_provider
     #: Places in the file that make this same call.
     sites: int = 1
+    #: Set only when the call surely has no route; absent, it is only unmatched.
+    missing_route: WorkspaceMissingRoute | None = None
 
 
 class WorkspaceUnmatchedCounts(BaseModel):

@@ -19,7 +19,7 @@ import re
 from repowise.core.analysis.attention import AREA_ORDER, ATTENTION_ITEM_TYPES
 from repowise.core.analysis.execution_flows import FLOW_TERMINATION_VALUES
 from repowise.core.ingestion.models import HERITAGE_KIND_VALUES, RESOLUTION_ORIGIN_VALUES
-from repowise.core.workspace.diagnostics import UNMATCHED_REASON_VALUES
+from repowise.core.workspace.diagnostics import ROUTE_CALLER_USAGE_VALUES, UNMATCHED_REASON_VALUES
 from repowise.core.workspace.origins import ContractOrigin, LinkStrategy
 from repowise.core.workspace.system_graph import _MATCH_TYPE_RANK, EDGE_KINDS
 
@@ -45,6 +45,10 @@ def test_flow_termination_union_matches_python() -> None:
 
 def test_unmatched_reason_union_matches_python() -> None:
     assert _union_members("UnmatchedReason", "workspace.ts") == set(UNMATCHED_REASON_VALUES)
+
+
+def test_route_caller_usage_union_matches_python() -> None:
+    assert _union_members("RouteCallerUsage", "workspace.ts") == set(ROUTE_CALLER_USAGE_VALUES)
 
 
 def _assert_mirror(declared: set[str], owned: set[str], what: str, edit: str) -> None:
