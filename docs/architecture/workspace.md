@@ -132,12 +132,13 @@ with `ScanContext.note_unresolved`, summed into `topic_names_unresolved`.
   variable, or a local a constructor returned.
 - Any other name must settle on one symbol of the file, then of the repo.
 
-When the source does not settle it, the route stays unbound: an inline handler, a call
-that returns one (`wrap(list)`), an interface, a Node call holding both a written
-function and a named last argument, or one function that ends the Node routes of five
-files or more (`readUsers, respond`), which only sends what the step before it found. `meta.registered_in` then names the symbol around
-the registration, when there is one, and `meta.handler_lines` holds the lines of a
-handler written inside a Node router call.
+When the source does not settle it, the route stays unbound: an inline handler, a
+call that returns one (`wrap(list)`), an interface, a Node call holding both a
+written function and a named last argument, or one function that ends the Node
+routes of five files or more (`readUsers, respond`), which only sends what the step
+before it found. `meta.registered_in` then names the symbol around the registration,
+when there is one, and `meta.handler_lines` holds the lines of a handler written
+inside a Node router call.
 
 An imported name is read in files other than the route's own, so binding runs over the
 whole repo on every read and is never part of the rows `extractors/http/file_reads.py`

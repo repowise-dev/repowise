@@ -178,6 +178,20 @@ class _Lines:
         return self._starts[min(line, len(self._starts)) - 1]
 
 
+#: The parameters of an arrow function whose body is an expression.
+_BARE_ARROW_RE = re.compile(r"\(([^()]*)\)\s*(?::[^=(){};]{1,200})?=>(?!\s*\{)")
+
+
+def _stays_open(code: str) -> bool:
+    """Whether the expression *code* starts is still going on at its end."""
+    depth = 0
+    for c in code:
+        depth += (c in "([{") - (c in ")]}")
+        if depth < 0 or (depth == 0 and c in ";,"):
+            return False
+    return True
+
+
 class JsScopes:
     """The blocks of one module, for asking which names a function hides."""
 
@@ -195,7 +209,14 @@ class JsScopes:
     def is_parameter(self, line: int, name: str) -> bool:
         """Whether a function around the use of *name* on *line* takes it as a parameter."""
         used = re.compile(rf"(?<![\w$.]){re.escape(name)}\s*(?=[,)=:?}}\]]|=>)")
-        return any(used.search(self._parameters(b[0])) for b in self._around(line, name))
+        if any(used.search(self._parameters(b[0])) for b in self._around(line, name)):
+            return True
+        # `(app, list) => app.get('/x', list)`: a body with no block of its own.
+        at = self._use(line, name)
+        return any(
+            used.search(m[1] + ")") and _stays_open(self._code[m.end() : at])
+            for m in _BARE_ARROW_RE.finditer(self._code, max(0, at - 2000), at)
+        )
 
     def is_local(self, line: int, name: str) -> bool:
         """Whether a block around the use of *name* on *line* declares it, other than
@@ -215,10 +236,18 @@ class JsScopes:
 
     def _around(self, line: int, name: str) -> list[tuple[int, int]]:
         """The blocks around the use of *name* as an argument on or below *line*."""
-        start = self._lines.start(line)
-        used = re.compile(rf"[(,]\s*{re.escape(name)}\b").search(self._code, start)
-        at = used.end() if used else start
+        at = self._use(line, name)
         return [b for b in self._blocks if b[0] < at <= b[1]]
+
+    def _use(self, line: int, name: str) -> int:
+        """Where *name* is an argument: the last time on *line*, past any parameter
+        list there, else the first time below it."""
+        start = self._lines.start(line)
+        argument = re.compile(rf"[(,]\s*{re.escape(name)}\b")
+        end = self._code.find("\n", start)
+        on_line = list(argument.finditer(self._code, start, end if end >= 0 else len(self._code)))
+        used = on_line[-1] if on_line else argument.search(self._code, start)
+        return used.end() if used else start
 
     def _parameters(self, brace: int) -> str:
         """The parameter list of the function whose body opens at *brace*, else empty."""

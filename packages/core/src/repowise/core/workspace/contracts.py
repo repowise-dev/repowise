@@ -142,7 +142,8 @@ SERVICES_FP_KEY = "services_fp"
 # Version 21 keeps a ``.proto`` service whose options hold ``/*`` in a string,
 # reads a Go ``NewXClient(`` as gRPC only for an ``XService`` or in a file that
 # imports gRPC or a generated package, and names the queue of a two-argument Spring
-# ``convertAndSend``.
+# ``convertAndSend``. An HTTP route is bound to the function that serves it
+# (:mod:`.route_handlers`), not to the one registering it.
 CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.

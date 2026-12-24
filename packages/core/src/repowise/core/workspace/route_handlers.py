@@ -58,6 +58,12 @@ _QUALIFIER_RE = re.compile(r"::|\.")
 _JS_FUNCTION_KINDS = frozenset({"function", "variable", "constant"})
 #: What a member of a module or object can be.
 _JS_MEMBER_KINDS = _JS_FUNCTION_KINDS | {"method"}
+#: What is a function whatever it holds, unlike a constant.
+_CALLABLE_KINDS = frozenset({"function", "method"})
+#: ``const users = require('./users').create(db)``: not the module, nor its member.
+_MADE_FROM_REQUIRE_RE = re.compile(
+    r"\b(?:const|let|var)\s+([\w$]+)\s*=\s*require\s*\([^()\n]*\)(?:\s*\.\s*[\w$]+)?\s*[.(]"
+)
 #: ``(file, object or class in it)``; None for the module itself.
 _JsValue = tuple[str, str | None]
 #: Barrels re-export a few levels deep; a longer chain is a cycle.
@@ -91,9 +97,8 @@ class RouteHandlers:
         at_line = self._index.declared_symbol_at(route.file_path, route.line)
         if at_line is None:
             return None
-        if expr:
-            # Several controllers have a ``findAll``; the one the route sits on is it.
-            return at_line if framework in _DECLARATIVE and names(at_line, expr) else None
+        if expr and not names(at_line, expr):
+            return None  # several have the name, and the one the route sits on is none of them
         return at_line if self._sits_on(route, framework, at_line) else None
 
     def _sits_on(self, route: Contract, framework: str | None, symbol: IndexedSymbol) -> bool:
@@ -232,12 +237,17 @@ class _JsModules:
             ]
             if written:
                 return written[0] if len(written) == 1 else None
-        if len(ref.name) == 1:
-            return self._function(file_path, ref.name[0], depth + 1)
         if not ref.name:
             return None
-        value = self._value(file_path, ref.name[0], depth + 1)
-        return self._path(value, list(ref.name[1:]), depth + 1)
+        if len(ref.name) == 1:
+            found = self._function(file_path, ref.name[0], depth + 1)
+        else:
+            value = self._value(file_path, ref.name[0], depth + 1)
+            found = self._path(value, list(ref.name[1:]), depth + 1)
+        # ``exports.list = factory.list(Tour)``: a call given a model or a schema makes
+        # the handler. Only one given a function wraps it.
+        made = ref.line is not None and found is not None
+        return None if made and found.kind not in _CALLABLE_KINDS else found
 
     def _export(self, file_path: str, name: str, depth: int = 0) -> tuple[str, Ref] | None:
         """What *file_path* exports as *name*, and the file that says so, past re-exports."""
@@ -317,7 +327,11 @@ class _JsModules:
 
     def _imports(self, file_path: str) -> dict[str, tuple[str, str]]:
         if file_path not in self._bindings:
-            self._bindings[file_path] = js_bindings(self._source(file_path))
+            source = self._source(file_path)
+            bindings = js_bindings(source)
+            for made in _MADE_FROM_REQUIRE_RE.finditer(source):
+                bindings.pop(made[1], None)
+            self._bindings[file_path] = bindings
         return self._bindings[file_path]
 
     def _imported(self, file_path: str, name: str) -> tuple[str, str] | None:
