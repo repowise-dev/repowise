@@ -25,12 +25,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import PurePosixPath
 
-from ....code_origin import code_origin
 from ....ingestion.git_indexer._constants import (
     HOTSPOT_HIGH_COMMITS_90D,
     HOTSPOT_MIN_COMMITS_90D,
 )
-from ....support_paths import is_doc_or_config_path
 from ..registry import SubkindSpec, register
 from ..signals import OnboardingSignals
 from ..slots import SLOT_ACTIVE_LANDSCAPE, SLOT_TITLES
@@ -149,29 +147,16 @@ def _dead_code_in(hot_files: list[HotFile], signals: OnboardingSignals) -> list[
     return found[:_MAX_DEAD_CODE]
 
 
-def _is_own_code(path: str, signals: OnboardingSignals, tests: dict[str, bool]) -> bool:
-    """Whether *path* is code this repository ships, by its origin as the health pass reads it."""
-    return not is_doc_or_config_path(path) and (
-        code_origin(
-            path,
-            signals.source_map.get(path),
-            is_test=tests.get(path),
-            project=signals.repo_name,
-            repo_root=signals.repo_path,
-        )
-        == "production"
-    )
-
-
 def _build(signals: OnboardingSignals) -> ActiveLandscapeContext | None:
     tests = {pf.file_info.path: bool(pf.file_info.is_test) for pf in signals.parsed_files}
-    # Indexed files only. Git keeps rows for files the index leaves out (generated,
-    # excluded), which an update does not load.
-    history = {path: meta for path, meta in (signals.git_meta_map or {}).items() if path in tests}
+    history = signals.git_meta_map or {}
+    # Indexed files only: git also has rows for the generated and excluded ones.
     git_meta_map = {
         path: meta
         for path, meta in history.items()
-        if not meta.get("history_only") and _is_own_code(path, signals, tests)
+        if path in tests
+        and not meta.get("history_only")
+        and signals.ships(path, is_test=tests[path])
     }
     hot_all = _hot_files(git_meta_map)
     total_commits_90d = sum(h.commit_count_90d for h in hot_all)

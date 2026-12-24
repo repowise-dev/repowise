@@ -14,7 +14,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.code_origin import code_origin
 from repowise.core.ingestion.models import ParsedFile, RepoStructure
+from repowise.core.support_paths import is_doc_or_config_path
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,19 @@ class OnboardingSignals:
     # What a user types or calls (``surface.Surfaces``), read once per run.
     # ``None`` when the run did not build it; subkinds treat that as empty.
     surfaces: Any = None
+
+    def ships(self, path: str, *, is_test: bool | None = None) -> bool:
+        """Whether *path* is code this repository ships, by its origin as the health pass reads it."""
+        return not is_doc_or_config_path(path) and (
+            code_origin(
+                path,
+                self.source_map.get(path),
+                is_test=is_test,
+                project=self.repo_name,
+                repo_root=self.repo_path,
+            )
+            == "production"
+        )
 
 
 def file_layer_map(signals: OnboardingSignals) -> dict[str, str]:

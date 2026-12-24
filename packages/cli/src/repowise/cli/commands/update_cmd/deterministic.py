@@ -194,7 +194,7 @@ def regenerate_deterministic_page_ids(
     """
     if counting := page_ids & _history_page_ids():
         git_meta_map, page_ids = _with_repo_wide_git(
-            repo_path, git_meta_map, parsed_files, page_ids, counting, degraded
+            repo_path, git_meta_map, page_ids, counting, degraded
         )
     if not page_ids:
         return []
@@ -265,7 +265,6 @@ def _history_page_ids() -> set[str]:
 def _with_repo_wide_git(
     repo_path: Path,
     git_meta_map: dict,
-    parsed_files: list,
     page_ids: set[str],
     counting: set[str],
     degraded: list[str],
@@ -273,12 +272,22 @@ def _with_repo_wide_git(
     """Every file's git row, for the pages of *counting*, which count history repo-wide.
 
     An update indexes git for its changed files only. Without the stored rows the
-    page would be built from that slice. Unreadable: those pages stay stale for
-    the next run.
+    page would be built from that slice. Hotspots are ranked again over all of
+    them, as a full index does: a fresh row has no rank yet. Unreadable: those
+    pages stay stale for the next run.
     """
-    full = with_stored_git_meta(repo_path, git_meta_map, [pf.file_info.path for pf in parsed_files])
+    from repowise.core.ingestion.git_indexer import compute_percentiles
+
+    full = with_stored_git_meta(repo_path, git_meta_map, None)
     if full is not None:
-        return full, page_ids
+        # Copies: the caller's rows are stored after this.
+        rows = {
+            path: {**meta, "file_path": path, "is_hotspot": False}
+            for path, meta in full.items()
+            if path in git_meta_map or (repo_path / path).exists()
+        }
+        compute_percentiles(list(rows.values()))
+        return rows, page_ids
     degraded.append("Onboarding page refresh: stored git history unreadable")
     return git_meta_map, page_ids - counting
 
@@ -654,22 +663,24 @@ async def _load_symbol_complexity(repo_path: Path) -> dict[str, int]:
         await engine.dispose()
 
 
-def with_stored_git_meta(repo_path: Path, git_meta_map: dict, paths: list[str]) -> dict | None:
-    """*git_meta_map* plus the stored git rows of the *paths* it lacks.
+def with_stored_git_meta(
+    repo_path: Path, git_meta_map: dict, paths: list[str] | None
+) -> dict | None:
+    """*git_meta_map* plus the stored git rows of the *paths* it lacks (``None``: every file's).
 
     An update re-indexes git for the changed files only, but re-renders their
     neighbours too. Without their stored rows those pages lose every
     history-driven section. Fresh rows win over stored ones. ``None`` when the
     store could not be read: rendering then would strip history it holds.
     """
-    missing = [p for p in dict.fromkeys(paths) if p not in git_meta_map]
-    if not missing:
+    missing = None if paths is None else [p for p in dict.fromkeys(paths) if p not in git_meta_map]
+    if missing == []:
         return git_meta_map
     stored = run_async(_load_git_meta(repo_path, missing))
     return None if stored is None else {**stored, **git_meta_map}
 
 
-async def _load_git_meta(repo_path: Path, paths: list[str]) -> dict[str, dict] | None:
+async def _load_git_meta(repo_path: Path, paths: list[str] | None) -> dict[str, dict] | None:
     from sqlalchemy.exc import SQLAlchemyError
 
     from repowise.cli.helpers import get_db_url_for_repo

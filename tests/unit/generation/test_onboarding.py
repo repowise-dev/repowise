@@ -22,7 +22,7 @@ import networkx as nx
 import pytest
 from structlog.testing import capture_logs
 
-from repowise.core.entries.model import CLI, FUNCTION, ROUTE
+from repowise.core.entries.model import API, CLI, FUNCTION, ROUTE
 from repowise.core.generation import onboarding
 from repowise.core.generation.context.token_budget import estimate_tokens
 from repowise.core.generation.context_assembler import ContextAssembler
@@ -38,6 +38,7 @@ from repowise.core.generation.onboarding.slots import (
     SLOT_HOW_IT_WORKS,
     target_path,
 )
+from repowise.core.generation.onboarding.surface import Surface, Surfaces
 from repowise.core.generation.page_generator import PageGenerator
 from repowise.core.generation.page_generator.core import PriorPage
 from repowise.core.ingestion.models import (
@@ -696,6 +697,14 @@ def test_a_program_whose_first_operation_is_a_command_is_a_cli_with_a_server() -
     assert kind(serve, build)[0] == "service"
     # A command that starts the server says the repository is one.
     assert kind(replace(build, public="tool serve"), serve)[0] == "service"
+    # A main operation that other code calls says library, server parts or not.
+    call = _plan(["pkg/client.py::call", "core/run.py::run"], kind=API, public="Client.call")
+    sig = _signals(
+        files=[routes], external_systems=({"name": "uvicorn", "ecosystem": "pypi"},), plans=(call,)
+    )
+    assert spec.build_context(sig).archetype == "service"
+    named = Surfaces(api=[Surface("Client", "", "pkg/client.py:1-9")])
+    assert spec.build_context(replace(sig, surfaces=named)).archetype == "library"
     # The same with no framework or declared operation read from the code.
     alone = spec.build_context(_signals(files=[_file("cli/build.py")], plans=(build, serve)))
     assert alone.archetype == "cli"
@@ -1454,7 +1463,6 @@ def test_an_application_with_entry_points_is_not_a_library() -> None:
     ]
     sig = replace(sig, repo_structure=replace(sig.repo_structure, packages=packages))
     assert _classify_archetype(sig)[0] != "library"
-    from repowise.core.generation.onboarding.surface import Surfaces
 
     assert _classify_archetype(replace(sig, surfaces=Surfaces(programs=["tool"])))[0] == "cli"
 
@@ -1507,8 +1515,8 @@ def test_active_landscape_leaves_out_generated_code_and_counts_the_unchanged() -
     git_meta["src/new_but_quiet.py"] = {"commit_count_90d": 0, "is_stable": False}
     git_meta["assets/logo.svg"] = {"commit_count_90d": 0, "history_only": True}
     git_meta["docs/quiet.md"] = {"commit_count_90d": 0, "last_commit_at": "2026-06-01"}
-    # Git has a row for a file the index left out; an update does not load it.
-    not_indexed = {"src/generated/api.py": {"commit_count_90d": 50, "last_commit_at": "2026-07-01"}}
+    # Git has a row for a file the index left out.
+    not_indexed = {"src/generated/api.py": {"commit_count_90d": 50}}
     ctx = spec.build_context(
         _signals(
             files=[_file(p) for p in git_meta],

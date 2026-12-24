@@ -94,6 +94,33 @@ def test_neighbour_pages_get_their_stored_git_rows(tmp_path: Path) -> None:
     assert set(fresh) == {"a.py"}
 
 
+def test_a_page_that_counts_history_gets_every_row_ranked_again(tmp_path: Path) -> None:
+    """As a full index ranks them: a fresh row has no hotspot flag, a stored one may be out of date."""
+    from repowise.cli.commands.update_cmd.deterministic import _with_repo_wide_git
+
+    def row(path: str, score: float, *, hot: bool) -> dict:
+        return {
+            "file_path": path,
+            "commit_count_90d": 9,
+            "temporal_hotspot_score": score,
+            "is_hotspot": hot,
+        }
+
+    names = [f"f{i}.py" for i in range(8)]
+    for name in names:
+        (tmp_path / name).touch()
+    stored = [row(name, float(i), hot=i >= 6) for i, name in enumerate(names)]
+    _seed(tmp_path, git_rows=[*stored, row("deleted.py", 99.0, hot=True)], pages=[])
+    fresh = {"f0.py": row("f0.py", 50.0, hot=False)}
+
+    rows, ids = _with_repo_wide_git(tmp_path, fresh, {"p"}, {"p"}, [])
+
+    assert ids == {"p"}
+    assert set(rows) == set(names)
+    assert {path for path, meta in rows.items() if meta["is_hotspot"]} == {"f0.py", "f7.py"}
+    assert not fresh["f0.py"]["is_hotspot"]
+
+
 def test_no_store_read_when_every_path_is_fresh(tmp_path: Path) -> None:
     fresh = {"a.py": {"commit_count_total": 4}}
     # No .repowise here: a read would fail; the map comes back as given.

@@ -26,10 +26,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from repowise.core.entries.model import CLI, ROUTE
+from repowise.core.entries.model import API, CLI, ROUTE
 from repowise.core.ingestion.languages.registry import REGISTRY
 
-from ....code_origin import path_origin
 from ....support_paths import is_example_project_path
 from ...entry_points import orientation_entry_points
 from ...flow_titles import doc_line, in_markdown
@@ -77,7 +76,7 @@ _SERVICE_FRAMEWORK_HINTS: frozenset[str] = frozenset(
         "spring-webmvc",
     }
 )
-#: Last word of a command that starts a server, which is then what the program is.
+#: Last word of a command that starts a server.
 _SERVER_COMMANDS = frozenset({"serve", "server", "runserver", "start"})
 _CLI_FRAMEWORK_HINTS: frozenset[str] = frozenset(
     {
@@ -179,7 +178,7 @@ def _serves(signals: OnboardingSignals) -> str:
         for pf in signals.parsed_files
         if pf.file_info.is_api_contract
         and pf.file_info.language in code
-        and path_origin(pf.file_info.path) == "production"
+        and signals.ships(pf.file_info.path, is_test=pf.file_info.is_test)
     )
     return f"answers HTTP requests, in {n} file{'' if n == 1 else 's'}" if n else ""
 
@@ -207,13 +206,17 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
 
     command = next((p.public for p in signals.flow_plans[:1] if p.kind == CLI), "")
     route = next((p.public for p in signals.flow_plans if p.kind == ROUTE), "")
+    if command.rpartition(" ")[2] in _SERVER_COMMANDS and (service_hits or serves or route):
+        command = ""  # it starts the server, which is what the program is
     main_operation = f"its main operation is the command `{command}`"
 
-    if service_hits or serves or app_mains:
+    api = (signals.surfaces or Surfaces()).api
+    # Its main operation is a call other code makes: a library, server parts or not.
+    called = bool(api) and any(p.kind == API for p in signals.flow_plans[:1])
+    if not called and (service_hits or serves or app_mains):
         web = bool(service_hits or serves)
         # A server beside a program whose main operation is a command comes second.
-        serving_command = command.rpartition(" ")[2] in _SERVER_COMMANDS
-        if command and not (web and (app_mains or serving_command)):
+        if command and not (web and app_mains):
             evidence.append(main_operation)
             if serves:
                 evidence.append(f"also {serves}")
@@ -233,7 +236,6 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
 
     # A top-level package whose re-exported names the user documentation
     # calls is a library first, even when it also ships a command.
-    api = (signals.surfaces or Surfaces()).api
     if api:
         evidence.append(f"documented public names: {', '.join(a.name for a in api[:3])}")
         return "library", evidence
