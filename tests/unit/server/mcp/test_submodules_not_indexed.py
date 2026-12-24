@@ -60,8 +60,9 @@ def test_a_wholesale_settings_replace_keeps_the_list() -> None:
     assert keep_analysis_ran(old, {"exclude_patterns": []}) == {
         "exclude_patterns": [],
         UNINDEXED_SUBMODULES_KEY: [LIBFOO],
+        "tech_stack": [],
     }
-    assert keep_analysis_ran('{"tech_stack": []}', {"a": 1}) == {"a": 1}
+    assert keep_analysis_ran('{"tech_stack": []}', {"a": 1}) == {"a": 1, "tech_stack": []}
 
 
 @pytest.mark.parametrize(

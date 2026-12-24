@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from tree_sitter import Node
 
+from ..lang_helpers import swift
 from .helpers import node_text
 
 
@@ -39,6 +40,9 @@ def build_signature(
     ):
         return member
 
+    if language == "swift" and node_type in swift.CALLABLE_NODES:
+        keyword = "" if node_type == "subscript_declaration" else "function "
+        return f"{keyword}{name}{swift.parameter_list(def_node)}{_ret(('return_type',))}"
     if node_type == "function_definition":
         # C/C++ share this node name with Python but expose the declared type
         # through ``type`` rather than ``return_type``.
@@ -82,6 +86,17 @@ def build_signature(
         if params_text:
             base += params_text
         return base
+    if node_type == "extension_declaration":
+        found_on = False
+        extended = ""
+        for child in def_node.children:
+            if child.type == "on":
+                found_on = True
+                continue
+            if found_on and child.type not in ("extension_body", ";"):
+                extended = node_text(child, src).strip()
+                break
+        return f"extension {name} on {extended}" if extended else f"extension {name}"
     if node_type == "interface_declaration":
         return f"interface {name}"
     if node_type == "annotation_type_declaration":

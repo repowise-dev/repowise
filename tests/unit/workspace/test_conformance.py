@@ -7,9 +7,13 @@ exception must suppress an otherwise-denied edge.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
+from repowise.core.build_units.services import RepoServices
 from repowise.core.workspace.config import (
     ConformanceConfig,
     ConformanceRule,
@@ -23,12 +27,18 @@ from repowise.core.workspace.conformance import (
     check_conformance,
     compile_matcher,
     load_conformance_report,
+    rule_matchers,
     run_conformance_check,
     save_conformance_report,
     tags_by_repo_from_config,
 )
 from repowise.core.workspace.cycles import detect_cycles
-from repowise.core.workspace.system_graph import SystemEdge, SystemGraph, SystemNode
+from repowise.core.workspace.system_graph import (
+    SystemEdge,
+    SystemGraph,
+    SystemNode,
+    _keep_former_names,
+)
 
 # ---------------------------------------------------------------------------
 # Fixture builders
@@ -456,3 +466,331 @@ def test_a_capped_count_with_only_long_cycles_still_lists_one():
         cycles, total, capped = detect_cycles(g)
     assert (total, capped) == (1, True)
     assert [c.length for c in cycles] == [7]
+
+
+# ---------------------------------------------------------------------------
+# Matchers that cover nothing
+# ---------------------------------------------------------------------------
+
+
+def _shop() -> SystemGraph:
+    return _graph([_node("shop::web", name="web"), _node("shop::db", name="db")], [])
+
+
+def test_a_rule_side_that_covers_no_service_is_named_with_its_closest_name():
+    rules = [
+        ConformanceRule(source="web", target="db"),
+        ConformanceRule(source="*", target="shop::webb"),
+        ConformanceRule(source="tag:uii", target="legacy-*", allow=True),
+    ]
+    report = build_conformance_report(_shop(), rules, {"shop": ["ui", "store"]})
+    assert report.matchers == {
+        "empty_matchers": [
+            {"where": "Rule * !-> shop::webb", "matcher": "shop::webb", "suggestion": "shop::web"},
+            {"where": "Rule tag:uii -> legacy-*", "matcher": "tag:uii", "suggestion": "tag:ui"},
+            {"where": "Rule tag:uii -> legacy-*", "matcher": "legacy-*", "suggestion": None},
+        ],
+        "matchers_not_checked": None,
+        "renamed_matchers": [],
+    }
+    # A warning only: nothing is violated.
+    assert not report.has_findings
+    assert ConformanceReport.from_dict(report.to_dict()).matchers == report.matchers
+
+
+def test_a_rule_under_the_folder_name_still_covers_the_service():
+    """Services were named by their folder up to 0.65."""
+    cart = SystemNode(id="shop::cart/src", repo="shop", service_path="cart/src", name="cart")
+    graph = _graph(
+        [cart, _node("shop::web", name="web"), _node("shop::db", name="db")],
+        [_edge("shop::cart/src", "shop::db"), _edge("shop::web", "shop::db")],
+    )
+    rules = [ConformanceRule(source="src", target="db")]
+    report = build_conformance_report(graph, rules, {"shop": []})
+    assert [v.source_name for v in report.violations] == ["cart"]
+    assert report.matchers["empty_matchers"] == []
+    assert report.matchers["renamed_matchers"] == [
+        {
+            "where": "Rule src !-> db",
+            "matcher": "src",
+            "suggestion": "cart",
+            "covers": "earlier",
+            "message": "Rule src !-> db: 'src' is now called 'cart' (cart/src). "
+            "It still covers that. Write the new name.",
+        }
+    ]
+    # An exception written that way still holds too.
+    exception = ConformanceRule(source="src", target="db", allow=True)
+    rules = [ConformanceRule(source="*", target="db"), exception]
+    assert [v.source for v in check_conformance(graph, rules)] == ["shop::web"]
+
+
+def _novu(folder: str, name: str, former: list[str] | None = None) -> SystemNode:
+    node = SystemNode(id=f"novu::{folder}", repo="novu", service_path=folder, name=name)
+    node.former = former
+    return node
+
+
+def _moved_api(api_was: list[str] | None, sdk_was: list[str] | None) -> SystemGraph:
+    """The name `api` has moved from ``apps/api`` to the package `@novu/api`, an SDK."""
+    nodes = [
+        _novu("apps/api", "api-service", api_was),
+        _novu("libs/internal-sdk", "api", sdk_was),
+        _novu("libs/dal", "dal", []),
+    ]
+    edges = [_edge(n.id, "novu::libs/dal") for n in nodes[:2]]
+    return _graph(nodes, edges)
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_a_name_that_moved_keeps_what_it_meant_before(allow: bool) -> None:
+    graph = _moved_api(["api"], ["internal-sdk"])
+    rules = [ConformanceRule(source="api", target="dal", allow=allow)]
+    if allow:
+        rules.insert(0, ConformanceRule(source="*", target="dal"))
+    covered = "novu::libs/internal-sdk" if allow else "novu::apps/api"
+    assert [v.source for v in check_conformance(graph, rules)] == [covered]
+    [renamed] = rule_matchers(graph, rules, {"novu": []}).to_dict()["renamed_matchers"]
+    assert (renamed["suggestion"], renamed["covers"]) == ("api-service", "earlier")
+    assert renamed["message"].endswith(
+        "'api' meant 'api-service' (apps/api) before the names changed, and it still covers "
+        "that. The name now belongs to 'novu::libs/internal-sdk'. Write 'api-service' for the "
+        "first, or 'novu::libs/internal-sdk' for the other."
+    )
+
+
+def test_a_name_that_moved_could_be_either_when_nothing_was_stored() -> None:
+    graph = _moved_api(None, None)
+    rules = [ConformanceRule(source="api", target="dal")]
+    covered = [v.source for v in check_conformance(graph, rules)]
+    assert covered == ["novu::apps/api", "novu::libs/internal-sdk"]
+    [renamed] = rule_matchers(graph, rules, {"novu": []}).renamed
+    assert not renamed.renaming.kept
+    assert "could be either 'api-service' (apps/api)" in renamed.sentence()
+
+
+@pytest.mark.parametrize("text", ["api-service", "novu::libs/internal-sdk", "*", "novu", "dal"])
+def test_a_name_that_can_mean_one_thing_is_not_questioned(text: str) -> None:
+    rules = [ConformanceRule(source=text, target="dal")]
+    for graph in (_moved_api(["api"], ["internal-sdk"]), _moved_api(None, None)):
+        assert rule_matchers(graph, rules, {"novu": []}).renamed == ()
+
+
+def test_a_graph_keeps_the_names_of_the_ones_before_it() -> None:
+    first = _graph([_novu("apps/api", "api"), _novu("libs/dal", "dal")], [])
+    first.version = 2  # up to 0.65 a service had its folder's name
+    second = _graph([_novu("apps/api", "api-service"), _novu("libs/dal", "dal")], [])
+    _keep_former_names(second, first, (), {})
+    assert [n.former for n in second.nodes] == [["api"], []]
+    third = _graph([_novu("apps/api", "gateway"), _novu("libs/new", "new")], [])
+    _keep_former_names(third, SystemGraph.from_dict(second.to_dict()), (), {})
+    assert [n.former for n in third.nodes] == [["api", "api-service"], None]
+
+
+def test_a_name_nothing_stored_explains_is_read_strictly() -> None:
+    graph = _moved_api(None, None)  # as in a clean CI checkout
+    sdk = "novu::libs/internal-sdk"
+    graph.edges = [_edge("novu::apps/api", "novu::libs/dal")]
+    forbids = ConformanceRule(source="api", target="dal")
+    report = build_conformance_report(graph, [forbids], {})
+    assert [v.source for v in report.violations] == ["novu::apps/api"]
+    (said,) = report.to_dict()["renamed_matchers"]
+    assert said["covers"] == "both"
+    assert "It covers both until you write which one." in said["message"]
+    assert f"Write 'api-service' for the first, or '{sdk}' for the other." in said["message"]
+
+    # An exception that could be for either excuses neither.
+    anyone = ConformanceRule(source="*", target="dal")
+    excuses = ConformanceRule(source="api", target="dal", allow=True)
+    graph.edges.append(_edge(sdk, "novu::libs/dal"))
+    report = build_conformance_report(graph, [anyone, excuses], {})
+    assert len(report.violations) == 2
+    assert "It covers neither until" in report.to_dict()["renamed_matchers"][0]["message"]
+
+    # The full name ends it, for either service.
+    for name, covered in (("api-service", "novu::apps/api"), (sdk, sdk)):
+        rule = ConformanceRule(source=name, target="dal")
+        report = build_conformance_report(graph, [rule], {})
+        assert [v.source for v in report.violations] == [covered]
+        assert report.to_dict()["renamed_matchers"] == []
+
+    # So does a stored graph that says what the name meant.
+    known = _moved_api(["api"], ["internal-sdk"])
+    known.edges = graph.edges
+    assert [v.source for v in check_conformance(known, [forbids])] == ["novu::apps/api"]
+    assert [v.source for v in check_conformance(known, [anyone, excuses])] == [sdk]
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_a_repo_s_alias_always_covers_the_repo(allow: bool) -> None:
+    web = SystemNode("web", "web", None, "web")
+    dashboard = SystemNode("shop::apps/web", "shop", "apps/web", "dashboard")
+    db = SystemNode("db", "db", None, "db")
+    graph = _graph([web, dashboard, db], [_edge("web", "db"), _edge("shop::apps/web", "db")])
+    rules = [ConformanceRule(source="web", target="db", allow=allow)]
+    if allow:
+        rules.append(ConformanceRule(source="*", target="db"))
+    # Only the folder is in doubt: forbidden with the repo, and not excused with it.
+    found = [v.source for v in check_conformance(graph, rules)]
+    assert found == (["shop::apps/web"] if allow else ["shop::apps/web", "web"])
+    (said,) = rule_matchers(graph, rules).renamed
+    assert said.sentence().endswith(
+        "It covers 'web' either way, so keep this rule and add one for 'dashboard'."
+    )
+    assert said.renaming.covers == ("neither" if allow else "both")
+
+
+@pytest.mark.parametrize("former", [None, ("web",)])
+def test_the_message_never_says_to_drop_a_repo_the_name_covers(former) -> None:
+    nodes = [
+        SystemNode("web", "web", None, "web"),
+        SystemNode("shop::apps/web", "shop", "apps/web", "dashboard", former=former),
+        SystemNode("shop::x", "shop", "x", "web", former=former and ("x",)),
+    ]
+    rules = [ConformanceRule(source="web", target="*")]
+    (said,) = rule_matchers(_graph(nodes, []), rules).renamed
+    assert "It covers 'web' either way, so keep this rule" in said.sentence()
+    assert said.renaming.now == ("shop::x",)
+
+
+def test_a_repo_of_several_services_is_named_by_its_alias() -> None:
+    nodes = [SystemNode(f"web::{n}", "web", n, n) for n in "abcd"]
+    nodes.append(SystemNode("shop::apps/web", "shop", "apps/web", "dashboard"))
+    (said,) = rule_matchers(
+        _graph(nodes, []), [ConformanceRule(source="web", target="*")]
+    ).renamed
+    assert said.renaming.always == ("web",)
+
+
+def test_a_pattern_says_which_services_new_names_brought_in(tmp_path: Path) -> None:
+    last = _graph([_novu("apps/api", "api"), _novu("libs/sdk", "sdk"), _novu("libs/dal", "dal")], [])
+    now = _graph(
+        [_novu("apps/api", "api-service"), _novu("libs/sdk", "api"), _novu("libs/dal", "dal")], []
+    )
+    config = WorkspaceConfig(repos=[RepoEntry(path="novu", alias="novu")])
+    config.conformance.rules = [
+        ConformanceRule(source="ap*", target="s*"),
+        ConformanceRule(source="ap?", target="dal"),
+        ConformanceRule(source="novu::*", target="*"),
+        ConformanceRule(source="api", target="dal"),
+    ]
+
+    def notes(before: SystemGraph) -> list[str] | None:
+        run_conformance_check(config, tmp_path, now, last=before)
+        stored = load_conformance_report(tmp_path)
+        assert stored is not None and stored.matchers is not None
+        return stored.matchers.get("pattern_changes")
+
+    _keep_former_names(now, last, (), {})
+    # `ap?` and `s*` keep the service they had, and the check says so.
+    assert notes(last) == [
+        "The pattern 'ap*' in a rule now also covers novu::libs/sdk ('sdk' to 'api'), as service "
+        "names changed. Write an id to name one service."
+    ]
+    renamed = rule_matchers(now, config.conformance.rules, {"novu": []}).renamed
+    assert {(r.text, r.renaming.kept) for r in renamed} == {
+        ("s*", True),
+        ("ap?", True),
+        ("api", True),
+    }
+    # Said once: the next update has the names already.
+    assert notes(now) is None
+
+
+def test_a_service_that_loses_its_links_keeps_its_earlier_name() -> None:
+    first = _moved_api(["api"], ["internal-sdk"])
+    names = {"apps/api": "api-service", "libs/internal-sdk": "api"}
+    here = {"novu": RepoServices(tuple(names), names)}
+    rules = [ConformanceRule(source="api", target="dal")]
+    alone = _moved_api(None, None)
+    alone.nodes = [n for n in alone.nodes if n.service_path != "apps/api"]
+    _keep_former_names(alone, first, here, here)
+    assert [(n.id, n.former) for n in alone.unlinked] == [("novu::apps/api", ["api"])]
+    assert check_conformance(alone, rules) == []
+    unread = _graph([], [])
+    _keep_former_names(unread, alone, here, {})  # an index that did not load
+    back = _moved_api(None, None)
+    _keep_former_names(back, SystemGraph.from_dict(unread.to_dict()), here, here)
+    assert "api" in next(n for n in back.nodes if n.service_path == "apps/api").former
+    # A folder that is no service any more has no node, and its name back when it returns.
+    gone = _graph([], [])
+    _keep_former_names(gone, first, here, {"novu": RepoServices(("libs/internal-sdk",))})
+    assert [n.id for n in gone.unlinked] == ["novu::libs/internal-sdk"]
+    not_read = _graph([], [])
+    _keep_former_names(not_read, gone, here, {})
+    assert "novu::apps/api" in [n.id for n in not_read.gone]
+    for update in range(2):
+        again = _moved_api(None, None) if update else _graph([], [])
+        paths = here if update else {"novu": RepoServices(("libs/internal-sdk",))}
+        _keep_former_names(again, SystemGraph.from_dict(gone.to_dict()), here, paths)
+        gone = again
+    (said,) = rule_matchers(again, rules).renamed
+    assert "'api' meant 'api-service' (apps/api)" in said.sentence()
+    assert again.gone == []
+
+
+def test_a_service_added_after_the_names_changed_has_no_earlier_name():
+    paths = {"shop": RepoServices(("api-old", "db", "cache"))}
+    db = SystemNode("shop::db", "shop", "db", "db")
+    first = _graph([SystemNode("shop::api-old", "shop", "api-old", "api-old"), db], [])
+    first.version = 2
+    second = _graph([SystemNode("shop::api-old", "shop", "api-old", "legacy"), db], [])
+    _keep_former_names(second, first, ["shop"], paths)
+    added = {"shop": RepoServices(("api-old", "db", "cache", "gw", "tools/api-old"))}
+    new = [
+        SystemNode("shop::gw", "shop", "gw", "api-gateway"),
+        SystemNode("shop::tools/api-old", "shop", "tools/api-old", "mock"),
+        SystemNode("shop::cache", "shop", "cache", "redis"),
+    ]
+    edges = [_edge(n.id, "shop::db") for n in new]
+    third = _graph([*[SystemNode.from_dict(n.to_dict()) for n in second.nodes], *new], edges)
+    _keep_former_names(third, SystemGraph.from_dict(second.to_dict()), ["shop"], added)
+    # Not linked until now, but there when the names changed: nobody knows.
+    assert [n.former for n in new] == [[], [], None]
+
+    rule = ConformanceRule(source="api*", target="db")
+    assert [v.source for v in check_conformance(third, [rule])] == ["shop::gw"]
+    (said,) = rule_matchers(third, [rule]).renamed
+    assert "'api*' is now called 'legacy' (api-old)" in said.sentence()
+    assert third.undated == {"shop": ["api-old", "cache", "db"]}
+
+    # A repo that joins later is new as a whole. One no update could read yet may not be.
+    tools = SystemNode("tools::api-old", "tools", "api-old", "mock")
+    later = {**added, "tools": RepoServices(("api-old",))}
+    joined = _graph([tools], [])
+    _keep_former_names(joined, third, ["shop", "tools"], later)
+    assert tools.former == []
+    unread = _graph([], [])
+    _keep_former_names(unread, None, ["shop", "tools"], added)
+    read = _graph([replace(tools, former=None)], [])
+    _keep_former_names(read, SystemGraph.from_dict(unread.to_dict()), ["shop", "tools"], later)
+    assert read.nodes[0].former is None
+
+
+def test_a_repo_the_update_did_not_read_holds_every_name_back():
+    rules = [ConformanceRule(source="invoices", target="db")]
+    check = rule_matchers(_shop(), rules, {"shop": [], "billing": []})
+    assert check.empty == ()
+    assert check.not_checked == "the last workspace update did not read billing"
+
+    read = _shop()
+    read.repo_provenance = {"billing": {"head": "abc"}}
+    billing = [ConformanceRule(source="billing", target="db")]
+    named = rule_matchers(read, billing, {"shop": [], "billing": []})
+    assert named.empty == ()  # it exists, and no link was found for it
+
+
+def test_a_tag_of_a_repo_with_no_link_is_not_empty():
+    graph = _shop()
+    graph.repo_provenance = {"vault": {"head": "abc"}}
+    rules = [ConformanceRule(source="web", target="tag:storage")]
+    assert rule_matchers(graph, rules, {"shop": [], "vault": ["storage"]}).lines() == []
+
+
+def test_a_graph_with_no_service_names_no_matcher():
+    check = rule_matchers(_graph([], []), [ConformanceRule(source="web", target="db")])
+    assert (check.empty, check.not_checked) == ((), "no service in the system graph is known")
+
+
+def test_a_report_from_before_the_matcher_check_says_nothing_about_it():
+    assert ConformanceReport.from_dict({"generated_at": "2026-01-01"}).matchers is None

@@ -113,7 +113,9 @@ JVM_PACKAGE_COORDINATES: dict[str, _T] = {
     "org.springframework.test": ("org.springframework:spring-test",),
     "org.springframework.transaction": ("org.springframework:spring-tx",),
     "org.springframework.web": ("org.springframework:spring-web",),
+    "org.springframework.web.reactive": ("org.springframework:spring-webflux",),
     "org.springframework.web.servlet": ("org.springframework:spring-webmvc",),
+    "org.springframework.web.socket": ("org.springframework:spring-websocket",),
     "org.springframework.data.jpa": ("org.springframework.data:spring-data-jpa",),
     # Jakarta / javax
     "jakarta.annotation": ("jakarta.annotation:jakarta.annotation-api",),

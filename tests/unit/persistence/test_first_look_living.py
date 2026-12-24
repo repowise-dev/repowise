@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import dataclasses
 
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from repowise.core.analysis.health.grading import format_score
 from repowise.core.persistence.models import (
     DocDriftFinding,
     GitCommitFile,
+    HealthFileMetric,
     PerformanceOpportunity,
 )
 from repowise.core.report.first_look.living import build_living
@@ -152,3 +153,48 @@ async def test_a_models_summary_goes_when_the_health_figure_moved(async_session,
     moved = {**report.repo, "headline_facts": [{"id": "defect_accuracy", "hits": 99, "k": 99}]}
     write_report_file(tmp_path, dataclasses.replace(report, repo=moved, prose=prose))
     assert (await build_living(async_session, rid, tmp_path)).report.prose["summary"] != "Model summary."
+
+
+async def test_an_item_whose_file_left_production_is_neither_carried_nor_resolved(
+    async_session, tmp_path
+) -> None:
+    """A file the index now reads as a copied library takes its baseline items with it,
+    though their rows are still open: the sections list production code only."""
+    rid = await _seed(async_session)
+    first = (await build_living(async_session, rid, tmp_path, store_missing=True)).to_json()
+    perf = _rule(first, "io_in_loop")
+    assert perf["locations"][0]["path"] == "src/repo.py"
+    await async_session.execute(
+        update(HealthFileMetric)
+        .where(HealthFileMetric.repository_id == rid, HealthFileMetric.file_path == "src/repo.py")
+        .values(code_origin="vendored")
+    )
+    await async_session.commit()
+
+    data = (await build_living(async_session, rid, tmp_path)).to_json()
+    assert perf["id"] not in _items(data)
+    assert perf["id"] not in {i["id"] for i in data["baseline"]["resolved"]}
+
+
+async def test_a_cycle_leaves_when_any_member_left_production_but_security_stays(
+    async_session, tmp_path
+) -> None:
+    rid = await _seed(async_session)
+    first = (await build_living(async_session, rid, tmp_path, store_missing=True)).to_json()
+    cycle, secret = _rule(first, "import_cycle"), _rule(first, "hardcoded_password")
+    await mark_item(async_session, rid, secret["id"], "done")
+    await async_session.execute(
+        update(HealthFileMetric)
+        .where(
+            HealthFileMetric.repository_id == rid,
+            HealthFileMetric.file_path.in_(["web/b.ts", "src/settings.py"]),
+        )
+        .values(code_origin="vendored")
+    )
+    await async_session.commit()
+
+    data = (await build_living(async_session, rid, tmp_path)).to_json()
+    assert cycle["id"] not in _items(data)
+    assert cycle["id"] not in {i["id"] for i in data["baseline"]["resolved"]}
+    # Security lists every origin, so the answered secret is still read.
+    assert _items(data)[secret["id"]]["status"] == "done"

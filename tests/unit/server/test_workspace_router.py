@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
+from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import MagicMock, patch
@@ -17,7 +18,7 @@ from httpx import ASGITransport, AsyncClient
 
 from repowise.core.workspace.cross_repo import MAX_EDGES, MAX_EDGES_PER_REPO_PAIR
 from repowise.core.workspace.diagnostics import ExtractionDiagnostics
-from repowise.core.workspace.repo_stats import query_repo_stats, query_top_language
+from repowise.core.workspace.repo_stats import health_before, query_repo_stats
 from repowise.core.workspace.test_impact import (
     UnresolvedLink,
     WorkspaceTestImpactResult,
@@ -245,10 +246,12 @@ def _create_workspace_repo_db(
                 id TEXT PRIMARY KEY,
                 node_type TEXT NOT NULL DEFAULT 'file',
                 language TEXT,
-                symbol_count INTEGER DEFAULT 0
+                symbol_count INTEGER DEFAULT 0,
+                is_test BOOLEAN NOT NULL DEFAULT 0
             );
             CREATE TABLE wiki_pages (
-                id TEXT PRIMARY KEY, confidence REAL, freshness_status TEXT
+                id TEXT PRIMARY KEY, confidence REAL, freshness_status TEXT,
+                page_type TEXT, provider_name TEXT
             );
             CREATE TABLE wiki_symbols (id TEXT PRIMARY KEY);
             CREATE TABLE git_metadata (
@@ -348,6 +351,36 @@ class TestGetWorkspace:
         assert backend["doc_coverage_pct"] == 70.0
 
     @pytest.mark.asyncio
+    async def test_repo_entry_says_whether_the_index_is_behind_its_checkout(
+        self, tmp_path: Path
+    ) -> None:
+        """Behind, current and unknown are three answers, never two."""
+        indexed, moved = "a" * 40, "b" * 40
+        _create_workspace_repo_db(tmp_path, "backend")
+        _create_workspace_repo_db(tmp_path, "frontend")
+        for alias, head in (("backend", moved), ("frontend", indexed)):
+            _write_json(
+                tmp_path / alias / ".repowise" / "state.json", {"last_sync_commit": indexed}
+            )
+            (tmp_path / alias / ".git").mkdir()
+            (tmp_path / alias / ".git" / "HEAD").write_text(head + "\n", encoding="utf-8")
+        app = _make_workspace_app(ws_config=_make_ws_config(), workspace_root=str(tmp_path))
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            repos = {r["alias"]: r for r in (await c.get("/api/workspace")).json()["repos"]}
+        assert repos["backend"]["index_behind"] is True
+        assert (repos["backend"]["indexed_commit"], repos["backend"]["live_head"]) == (
+            indexed[:12],
+            moved[:12],
+        )
+        assert repos["frontend"]["index_behind"] is False
+
+        # No checkout to compare against: unknown, not current.
+        (tmp_path / "frontend" / ".git" / "HEAD").unlink()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            repos = {r["alias"]: r for r in (await c.get("/api/workspace")).json()["repos"]}
+        assert repos["frontend"]["index_behind"] is None
+
+    @pytest.mark.asyncio
     async def test_member_stats_are_read_again_only_after_the_index_moves(
         self, tmp_path: Path
     ) -> None:
@@ -366,7 +399,7 @@ class TestGetWorkspace:
         assert reads.count(db.resolve()) == 1
 
         with sqlite3.connect(str(db)) as conn:
-            conn.execute("INSERT INTO wiki_pages VALUES ('p9', 0.5, 'fresh')")
+            conn.execute("INSERT INTO wiki_pages VALUES ('p9', 0.5, 'fresh', NULL, NULL)")
         again = workspace._member_stats(ws_config, tmp_path, read)
         assert reads.count(db.resolve()) == 2
         assert again["backend"]["page_count"] == first["backend"]["page_count"] + 1
@@ -399,6 +432,7 @@ class TestGetWorkspace:
         data = resp.json()
         assert data["contract_summary"]["total_contracts"] == 4
         assert data["contract_summary"]["total_links"] == 1
+        assert data["contract_summary"]["links_between_repos"] == 1
         assert data["contract_summary"]["by_type"]["http"] == 3
 
     @pytest.mark.asyncio
@@ -992,10 +1026,12 @@ class TestQueryRepoStats:
                     id TEXT PRIMARY KEY,
                     node_type TEXT NOT NULL DEFAULT 'file',
                     language TEXT,
-                    symbol_count INTEGER DEFAULT 0
+                    symbol_count INTEGER DEFAULT 0,
+                    is_test BOOLEAN NOT NULL DEFAULT 0
                 );
                 CREATE TABLE wiki_pages (
-                    id TEXT PRIMARY KEY, confidence REAL, freshness_status TEXT
+                    id TEXT PRIMARY KEY, confidence REAL, freshness_status TEXT,
+                    page_type TEXT, provider_name TEXT
                 );
                 CREATE TABLE wiki_symbols (id TEXT PRIMARY KEY);
                 CREATE TABLE git_metadata (
@@ -1026,6 +1062,47 @@ class TestQueryRepoStats:
                     "INSERT INTO graph_nodes (id, node_type, language) VALUES (?, ?, ?)",
                     (node_id, node_type, language),
                 )
+
+    @pytest.mark.parametrize(
+        ("snapshots", "expected"),
+        [
+            ([("2026-12-10", 7.4, 5), ("2026-12-12", 7.8, 5), ("2026-12-20", 8.1, 5)], 78.0),
+            # The scoring changed in between, so the scores do not compare.
+            ([("2026-12-12", 7.8, 4), ("2026-12-20", 8.1, 5)], None),
+            # Nothing scored since, and nothing scored by then.
+            ([("2026-12-12", 7.8, 5)], None),
+            ([("2026-12-20", 8.1, 5)], None),
+        ],
+    )
+    def test_health_before(self, tmp_path: Path, snapshots, expected) -> None:
+        db_path = tmp_path / "wiki.db"
+        with closing(sqlite3.connect(str(db_path))) as conn, conn:
+            conn.execute(
+                "CREATE TABLE health_snapshots"
+                " (id TEXT, taken_at TEXT, average_health REAL, analyzer_version INTEGER)"
+            )
+            conn.executemany(
+                "INSERT INTO health_snapshots VALUES (?1, ?1 || ' 10:00:00.000000', ?2, ?3)",
+                snapshots,
+            )
+        assert health_before(db_path, datetime(2026, 12, 14)) == expected
+        assert health_before(tmp_path / "none.db", datetime(2026, 12, 14)) is None
+
+    @pytest.mark.parametrize(
+        ("provider", "written"), [("template", False), ("openai", True), (None, None)]
+    )
+    def test_says_whether_a_model_wrote_the_overview(self, tmp_path: Path, provider, written) -> None:
+        db_path = tmp_path / ".repowise" / "wiki.db"
+        self._make_wiki_db(db_path, rows=[(1, 0.99)])
+        with closing(sqlite3.connect(str(db_path))) as conn, conn:
+            if provider:
+                conn.execute(
+                    "INSERT INTO wiki_pages VALUES ('p', 1.0, 'fresh', 'repo_overview', ?)",
+                    (provider,),
+                )
+        stats = query_repo_stats(db_path)
+        assert stats["overview_written"] is written
+        assert stats["hotspot_count"] == 1
 
     def test_hotspot_count_uses_is_hotspot_flag(self, tmp_path: Path) -> None:
         """hotspot_count reflects the canonical is_hotspot column.
@@ -1142,9 +1219,22 @@ class TestQueryRepoStats:
             ],
         )
 
-        top_language = query_top_language(db_path)
+        top_language = query_repo_stats(db_path)["top_language"]
 
         assert top_language == "python"
+
+    def test_top_language_is_not_the_language_of_the_tests(self, tmp_path: Path) -> None:
+        db_path = tmp_path / ".repowise" / "wiki.db"
+        files = ["main.go", "tests/a.py", "tests/b.py"]
+        self._make_wiki_db(
+            db_path,
+            rows=[],
+            graph_nodes=[(f, "file", "go" if f.endswith(".go") else "python") for f in files],
+        )
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE graph_nodes SET is_test = 1 WHERE id LIKE 'tests/%'")
+
+        assert query_repo_stats(db_path)["top_language"] == "go"
 
     def test_top_language_ignores_import_targets(self, tmp_path: Path) -> None:
         """A repo importing more packages than it has files is not written in "external"."""
@@ -1159,7 +1249,7 @@ class TestQueryRepoStats:
             ],
         )
 
-        assert query_top_language(db_path) == "python"
+        assert query_repo_stats(db_path)["top_language"] == "python"
 
 
 # ---------------------------------------------------------------------------
@@ -1275,7 +1365,35 @@ class TestGetSystemGraph:
         assert data["groups"] == []  # two services: too few to group
         assert {n["group"] for n in data["nodes"]} == {None}
         assert "diagnostics" in data
+        assert data["declared_packages"] == []
         assert all("contract_refs" in e and "ref_count" not in e for e in data["edges"])
+
+    @pytest.mark.asyncio
+    async def test_both_views_serve_the_declared_packages(self, tmp_path: Path) -> None:
+        _make_system_graph_enricher(tmp_path)
+        path = tmp_path / "system_graph.json"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        row = {
+            "repo": "backend",
+            "source": "backend::api",
+            "source_service": "backend::api",
+            "source_package": "api",
+            "source_folder": "api",
+            "target": None,
+            "target_service": "backend::libs/core",
+            "target_package": "core",
+            "target_folder": "libs/core",
+            "manifest": "api/pyproject.toml",
+        }
+        raw["declared_packages"] = [row]
+        _write_json(path, raw)
+        enricher = CrossRepoEnricher(tmp_path / "cross_repo_edges.json", system_graph_path=path)
+        app = _make_workspace_app(ws_config=_make_ws_config(), enricher=enricher)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            full = (await c.get("/api/workspace/system-graph")).json()
+            lean = (await c.get("/api/workspace/system-graph?view=map")).json()
+        assert full["declared_packages"] == lean["declared_packages"] == [row]
 
     @pytest.mark.asyncio
     async def test_fills_family_on_an_older_artifact(self, tmp_path: Path) -> None:
@@ -1359,7 +1477,14 @@ class TestGetSystemGraph:
             resp = await c.get("/api/workspace/system-graph", params={"view": "map"})
             bad = await c.get("/api/workspace/system-graph", params={"view": "nope"})
         assert resp.status_code == 200
-        assert resp.json() == {"version": 1, "generated_at": "", "nodes": [], "edges": [], "groups": []}
+        assert resp.json() == {
+            "version": 1,
+            "generated_at": "",
+            "nodes": [],
+            "edges": [],
+            "groups": [],
+            "declared_packages": [],
+        }
         assert bad.status_code == 422
 
 
@@ -1518,6 +1643,63 @@ def _make_breaking_enricher(tmp_path: Path) -> CrossRepoEnricher:
         tmp_path / "cross_repo_edges.json",
         breaking_changes_path=tmp_path / "breaking_changes.json",
     )
+
+
+class TestCrossRepoAction:
+    """Do next's cross-repository work comes from the breaking-change report."""
+
+    async def _cross_repo(
+        self, tmp_path: Path, consumers: list[str], *, same_name: bool = False, **changed: str
+    ) -> list[dict]:
+        _make_breaking_enricher(tmp_path)
+        path = tmp_path / "breaking_changes.json"
+        report = json.loads(path.read_text(encoding="utf-8"))
+        [change] = report["changes"]
+        change.update(changed)
+        change["impacted_consumers"] = [
+            {**change["impacted_consumers"][0], "repo": repo, "same_name": same_name}
+            for repo in consumers
+        ]
+        _write_json(path, report)
+        app = _make_workspace_app(
+            ws_config=_make_ws_config(),
+            enricher=CrossRepoEnricher(
+                tmp_path / "cross_repo_edges.json", breaking_changes_path=path
+            ),
+        )
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            return (await c.get("/api/workspace/actions")).json()["cross_repo"]
+
+    @pytest.mark.asyncio
+    async def test_names_the_repository_a_break_reaches(self, tmp_path: Path) -> None:
+        [action] = await self._cross_repo(tmp_path, ["frontend"])
+        assert action["count"] == 1
+        assert action["repos"] == ["frontend"]
+        assert action["impact"].endswith("is linked to: frontend.")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("consumers", [[], ["backend"]])
+    async def test_a_break_no_other_repository_consumes_is_no_action(
+        self, tmp_path: Path, consumers: list[str]
+    ) -> None:
+        assert await self._cross_repo(tmp_path, consumers) == []
+
+    @pytest.mark.asyncio
+    async def test_a_warning_with_a_consumer_is_a_change_to_check(self, tmp_path: Path) -> None:
+        [action] = await self._cross_repo(tmp_path, ["frontend"], severity="warning")
+        assert action["kind"] == "changed_contract"
+        assert action["title"] == "Check 1 contract change that reaches another repository"
+
+    @pytest.mark.asyncio
+    async def test_a_table_only_named_alike_is_no_consumer(self, tmp_path: Path) -> None:
+        assert await self._cross_repo(tmp_path, ["frontend"], same_name=True) == []
+
+    @pytest.mark.asyncio
+    async def test_schemas_that_could_not_be_compared_are_no_action(self, tmp_path: Path) -> None:
+        kept = await self._cross_repo(
+            tmp_path, ["frontend"], severity="warning", kind="schema_comparison_uncertain"
+        )
+        assert kept == []
 
 
 class TestGetBreakingChanges:
@@ -1804,6 +1986,19 @@ def _store_member_stats(root: Path, aliases: list[str]) -> None:
     store.close()
 
 
+@pytest.mark.asyncio
+async def test_health_a_week_ago_is_read_only_when_asked_for(tmp_path: Path) -> None:
+    _create_workspace_repo_db(tmp_path, "backend", health_rows=[(8.0, 10)])
+    app = _make_workspace_app(ws_config=_make_ws_config(), workspace_root=str(tmp_path))
+    with patch.object(workspace, "health_before", return_value=75.0) as read:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            plain = (await c.get("/api/workspace")).json()["repos"][0]
+            assert not read.called
+            asked = (await c.get("/api/workspace", params={"week_ago": True})).json()["repos"][0]
+    assert plain["health_week_ago"] is None
+    assert asked["health_week_ago"] == 75.0
+
+
 class TestMemberStatsFromTheStore:
     """The listing and graph read a current workspace store instead of every index."""
 
@@ -2073,6 +2268,44 @@ class TestGetWorkspaceSetup:
         assert data["prompt"].startswith("You are Claude Code")
         assert "this workspace: `./backend`." in data["prompt"]
         assert "`./frontend`" not in data["prompt"]
+
+    @pytest.mark.asyncio
+    async def test_first_calls_are_the_setup_rows_own_and_open_no_index(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from repowise.core.analysis.actions import setup as setup_rules
+
+        asked: list[Path] = []
+
+        def usage(root):
+            asked.append(Path(root))
+            at = "2026-11-20T10:00:00Z" if Path(root).name == "backend" else None
+            return {"agent_calls": 1, "claude_code_calls": 0, "first_call_at": at}
+
+        monkeypatch.setattr(setup_rules, "agent_usage", usage)
+        monkeypatch.setattr(workspace, "resolve_session_factory", MagicMock(side_effect=AssertionError))
+        app = _make_workspace_app(ws_config=_make_ws_config(), workspace_root=str(tmp_path))
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            data = (await c.get("/api/workspace/setup/first-calls")).json()
+        # The member with no call yet is left out.
+        assert data == {"first_calls": {"backend": "2026-11-20T10:00:00Z"}}
+        assert asked == [(tmp_path / m.path).resolve() for m in _make_ws_config().repos]
+
+        # A member that cannot be read is left out, not a failed poll.
+        for error in (PermissionError, RuntimeError):
+
+            def broken(root, error=error):
+                if Path(root).name != "backend":
+                    raise error(root)
+                return usage(root)
+
+            monkeypatch.setattr(setup_rules, "agent_usage", broken)
+            assert workspace._first_calls(_make_ws_config(), tmp_path) == data["first_calls"]
+
+        async with AsyncClient(
+            transport=ASGITransport(app=_make_workspace_app()), base_url="http://test"
+        ) as c:
+            assert (await c.get("/api/workspace/setup/first-calls")).status_code == 404
 
     def test_stored_data_that_no_longer_counts_reads_stale_never_on(self) -> None:
         assert workspace._evidence_state(True, (), stale=True) == "stale"

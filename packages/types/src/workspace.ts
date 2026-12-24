@@ -29,6 +29,8 @@ export interface WorkspaceCrossRepoSummary {
 export interface WorkspaceContractSummary {
   total_contracts: number;
   total_links: number;
+  /** The links whose two ends are in different repositories. Absent from an older server. */
+  links_between_repos?: number;
   by_type: Record<string, number>;
 }
 
@@ -150,6 +152,9 @@ export interface ServiceLinkEntry {
   /** What established each end's contract; null when unknown. */
   provider_origin?: ContractOriginWire | null;
   consumer_origin?: ContractOriginWire | null;
+  /** The line of each end's HTTP or gRPC contract; null for other kinds, when unrecorded, and when it is or may be on several lines. */
+  provider_line?: number | null;
+  consumer_line?: number | null;
   /** Set when `evidence` is `package`. */
   package_dep?: WorkspacePackageDepEntry | null;
   /** Set when `evidence` is `co_change`. */
@@ -251,6 +256,11 @@ export interface SystemNode {
   is_orphan_consumer: boolean;
   /** Participates in no edges. */
   is_isolated: boolean;
+  /**
+   * What it provides, by contract type, each contract once. gRPC counts the services
+   * it registers, not methods. Absent from a graph an older release wrote.
+   */
+  provides?: Record<string, number>;
   /** Id of the `ServiceGroup` this service belongs to; absent or null when ungrouped. */
   group?: string | null;
 }
@@ -291,6 +301,8 @@ export interface SystemEdge {
   contract_refs?: string[] | null;
   /** Distinct refs the full edge keeps; set by the lean view in place of the list. */
   ref_count?: number;
+  /** The refs are gRPC services as a whole, not methods of one; set by the lean view. */
+  whole_services?: boolean;
   /** Strategy of the link that gave the edge its confidence; null on a co-change edge. */
   strategy?: LinkStrategyWire | null;
   /** The kind's family, set by core (an unknown kind is `history`). */
@@ -306,6 +318,32 @@ export interface SystemGraph {
   diagnostics?: ExtractionDiagnostics;
   /** Service groups; absent or empty when the estate is too small to group. */
   groups?: ServiceGroup[];
+  /**
+   * Dependencies between the packages inside each repo. They do not feed the score,
+   * cycles, dependency rules or blast radius. Absent or empty from an older server.
+   */
+  declared_packages?: PackageDeclaration[];
+}
+
+/**
+ * A package whose manifest declares a dependency on another package of its repo.
+ * Declared, not seen in use: for npm, shipped code also imports it.
+ */
+export interface PackageDeclaration {
+  repo: string;
+  /** Id of the package's node; null when the graph has none for it. */
+  source: string | null;
+  /** Service id, which a run view part has as its `service_id`. */
+  source_service: string;
+  source_package: string;
+  /** `""` for the repo root. */
+  source_folder: string;
+  target: string | null;
+  target_service: string;
+  target_package: string;
+  target_folder: string;
+  /** The file that declares it. */
+  manifest: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -343,6 +381,16 @@ export interface UnmatchedConsumer {
   contract_id: string;
   contract_type: string;
   reason: UnmatchedReason;
+  /** Places in the file that make this same call. */
+  sites?: number;
+}
+
+/** Consumers that matched no provider; calls to outside hosts are counted apart. */
+export interface UnmatchedCounts {
+  total: number;
+  /** Per contract type: `http` calls, `data` table reads and so on. */
+  by_type: Record<string, number>;
+  outside_hosts: number;
 }
 
 export interface OrphanProvider {
@@ -362,6 +410,8 @@ export interface ExtractionDiagnostics {
   repo_breakdown: RepoDiagnostics[];
   unmatched_consumers: UnmatchedConsumer[];
   unmatched_by_reason: Record<string, number>;
+  /** The one count every surface shows; absent on an older artifact read as stored. */
+  unmatched_counts?: UnmatchedCounts | null;
   orphan_providers: OrphanProvider[];
   /** Consumers served by their own repo + service, kept out of `unmatched_consumers`. */
   in_service_consumers?: UnmatchedConsumer[];
@@ -387,6 +437,8 @@ export interface ExtractionDiagnostics {
   /** Per repo, files using a messaging SDK and no topic contract; `null` before the count existed. */
   unrecognised_message_files?: Record<string, number> | null;
   unrecognised_message_file_count?: number | null;
+  /** Per repo, routes located whose full path the source does not settle, so left out. */
+  http_routes_unresolved?: Record<string, number>;
 }
 
 /** One reason a graph's evidence is short of measured. */
@@ -406,10 +458,13 @@ export interface GraphEvidenceReason {
 export interface GraphEvidence {
   state: "measured" | "partial" | "insufficient";
   determined: boolean;
+  /** What an architecture score rests on, in words. Shown wherever the score is. */
+  coverage?: string;
   /** The reasons as one sentence; empty when measured. */
   summary: string;
   reasons: GraphEvidenceReason[];
   services: number;
+  services_covered?: number;
   runtime_edges: number;
   build_edges: number;
   providers: number;
@@ -835,3 +890,11 @@ export interface WorkspaceTestImpactResponse {
    */
   summary: Record<string, unknown>;
 }
+
+/** What the deploy files start and what it talks to, for a workspace or one repository. */
+export type {
+  RunViewEdge as RunEdge,
+  RunViewEvidence as RunEvidence,
+  RunViewNode as RunNode,
+  RunViewResponse as RunView,
+} from "./generated/http.js";

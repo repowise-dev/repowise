@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -45,6 +45,7 @@ from ..models import (
     compute_source_hash,
 )
 from ..nav_titles import NAV_TITLE_KEY, split_nav_title
+from ..onboarding.starts import with_starts
 from ..overview_tables import (
     Capability,
     build_capability_table,
@@ -59,6 +60,7 @@ from ..report import ORIENTATION_PROSE_WORD_BUDGET
 from ..structural_labels import structural_page_title
 from ..styles.registry import DEFAULT_STYLE
 from .reuse import files_digest, group_material, model_reuse_key
+from .written_check import check_written
 
 log = structlog.get_logger(__name__)
 
@@ -545,9 +547,14 @@ class PerTypeGenerationMixin:
         parsed_files: list[ParsedFile] | None = None,
         capabilities: Sequence[Capability] = (),
         material: Any = None,
+        introduction: Any = None,
         structural_only: bool = False,
+        page_titles: Collection[str] = (),
     ) -> GeneratedPage:
-        """Write the front page; *structural_only* renders the keyless page this run."""
+        """Write the front page; *structural_only* renders the keyless page this run.
+
+        *page_titles* are the stored pages it may name besides those in its prompt.
+        """
         ctx = self._assembler.assemble_repo_overview(
             repo_structure,
             pagerank,
@@ -567,7 +574,7 @@ class PerTypeGenerationMixin:
         prior_names = dict(prior.metadata).get(SYSTEM_MAP_NAMES) if prior else None
         if self._config.deterministic or structural_only:
             stub = self._stub_repo_overview(
-                ctx, repo_name, f"Repository Overview: {repo_name}", repo_git_summary
+                ctx, repo_name, f"Repository Overview: {repo_name}", repo_git_summary, introduction
             )
             # Stored names survive a keyless render, for the next keyed one to reuse.
             page = _with_system_map(
@@ -604,7 +611,7 @@ class PerTypeGenerationMixin:
             )
         except Exception as exc:
             stub = self._stub_repo_overview(
-                ctx, repo_name, f"Repository Overview: {repo_name}", repo_git_summary
+                ctx, repo_name, f"Repository Overview: {repo_name}", repo_git_summary, introduction
             )
             page = _with_system_map(
                 _with_package_table(
@@ -621,6 +628,9 @@ class PerTypeGenerationMixin:
         # A fresh reply carries the names block; a reused one takes the names
         # the stored page kept.
         prose, names = split_names(response.content)
+        prose = check_written(
+            prose, user_prompt, evidence.included, page_titles
+        )
         response = replace(response, content=prose)
         names = names or prior_names
         overview_grounding_evidence: dict[str, str] = {}
@@ -692,6 +702,10 @@ class PerTypeGenerationMixin:
         if ctx is _BUILD_CONTEXT:
             ctx = spec.build_context(signals)
         page = await self._onboarding_page(spec, signals, ctx)
+        if page is not None and hasattr(ctx, "page_metadata"):
+            page.metadata.update(ctx.page_metadata())
+        if page is not None and hasattr(ctx, "finish"):
+            page.content = ctx.finish(page.content)
         if page is not None and (next_title or "\nNext: **" in page.content):
             page.content = _onboarding.with_next_link(page.content, next_title)
         return page
@@ -755,13 +769,14 @@ class PerTypeGenerationMixin:
         # volatile input (they are what the page narrates), and they are
         # stable across runs when unchanged — the one part of the prompt that
         # must not silently age out (issue #1089). The slot's own name rides
-        # along so two slots sharing a file still get distinct keys.
+        # along so two slots sharing a file still get distinct keys, and so
+        # does what a subkind is told from besides files.
         evidence_files = files_digest(
             (item.path for item in evidence.included), signals.source_map
         )
         reuse_key = model_reuse_key(
             self,
-            spec.slot + "|" + evidence_files,
+            spec.slot + "|" + evidence_files + (ctx.subject() if hasattr(ctx, "subject") else ""),
             "onboarding",
             template_name,
         )
@@ -780,6 +795,17 @@ class PerTypeGenerationMixin:
             stub = self._stub_onboarding_page(spec, ctx, target)
             page = _stub_fallback(stub, "onboarding", exc)
             return self._attach_source_evidence(page, page_key, evidence)
+        own = response.content
+        if hasattr(ctx, "finish"):
+            # Not the model's, and it would hide the reading list a stored page ends with.
+            own = with_starts(own, "")
+        written = check_written(
+            own,
+            user_prompt,
+            evidence.included,
+            signals.page_titles,
+        )
+        response = replace(response, content=written)
         # Grounding post-check: strip ungrounded path/symbol citations from the
         # output. Runs on fresh AND reused content (``response.content`` carries
         # the prior page's bytes on a cache hit), so an existing user's cached

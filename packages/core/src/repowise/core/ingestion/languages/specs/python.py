@@ -10,7 +10,6 @@ SPEC = LanguageSpec(
     entry_flag_stems=("wsgi", "asgi"),
     test_stem_prefixes=("test_",),
     test_fixture_stems=("conftest",),
-    suite_anchor_stems=("conftest",),
     # Perl-style t/: a Python file under t/ is test material whatever its
     # name (fixtures, helpers, task modules) — no filename corroboration.
     test_dir_tokens=("t",),

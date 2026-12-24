@@ -22,6 +22,14 @@ not on the repository's past.
   [change risk](../layers/CHANGE_RISK.md#in-ci).
 - Not a gate, same pipeline: [selecting the tests a change needs](#selecting-the-tests-a-change-needs).
 
+**The PR bot or CI?** Use the [PR bot](https://www.repowise.dev/bot) when you
+want a review on GitHub pull requests with no pipeline to maintain. It posts
+one comment and keeps it current. Its checks are free on public repositories.
+AI review costs about 20 cents a pull request, and the first 3 are free up to
+50 cents. Use the Action or a CI template when the checks must run inside your
+own pipeline, on another git host, or with a coverage report from your test
+job. Bot setup is at [docs.repowise.dev](https://docs.repowise.dev).
+
 ## What every gate does the same way
 
 **Exit codes**
@@ -213,23 +221,122 @@ test:
 
 </details>
 
-## Other CI systems
+## Azure DevOps, Bitbucket and Jenkins
 
-Fetch the target branch, run the commands, and let the exit code fail the
-build. Jenkins multibranch:
+[`ci/repowise-gates.sh`](../../ci/repowise-gates.sh) runs the chosen gates,
+prints each report to the log, and exits `1` if any failed, else `2` if any
+could not evaluate. It reads the target branch from the CI and fetches it.
+Commit it with the template for your CI:
 
-```bash
-git fetch --no-tags origin "+refs/heads/$CHANGE_TARGET:refs/remotes/origin/$CHANGE_TARGET"
-pip install repowise
-repowise coverage check "origin/$CHANGE_TARGET...HEAD" --report coverage/lcov.info --fail-under 80
-repowise doc-drift --check
-repowise security check "origin/$CHANGE_TARGET...HEAD"
-repowise health check "origin/$CHANGE_TARGET...HEAD"
-repowise risk "origin/$CHANGE_TARGET...HEAD" --fail-above-percentile 95
+| CI | Template | Pull-request comment | Test tab |
+|----|----------|----------------------|----------|
+| Azure Pipelines | [`ci/azure/repowise.azure-pipelines.yml`](../../ci/azure/repowise.azure-pipelines.yml) (steps template) | Thread, with `System.AccessToken` | `PublishTestResults@2` |
+| Bitbucket Pipelines | [`ci/bitbucket/bitbucket-pipelines.yml`](../../ci/bitbucket/bitbucket-pipelines.yml) | Comment, with `REPOWISE_BITBUCKET_TOKEN` | `test-results/` is scanned automatically, and failed rules show on the run |
+| Jenkins | [`ci/jenkins/Jenkinsfile`](../../ci/jenkins/Jenkinsfile) | Comment on Bitbucket Data Center, with a Secret text credential | `junit` step |
+
+```yaml
+# azure-pipelines.yml, run by a build validation branch policy
+pool: {vmImage: ubuntu-latest}
+steps:
+  - template: ci/azure/repowise.azure-pipelines.yml
+    parameters:
+      checks: doc-drift security health
 ```
 
-Bitbucket Pipelines and others use their own branch variable. `--format
-markdown` or `json` gives something to post.
+- **Settings.** The `checks` parameter on Azure, and `REPOWISE_CHECKS`
+  elsewhere, picks the gates (default `doc-drift security`). Gate settings are
+  the `REPOWISE_*` variables listed at the top of the script, named as in the
+  GitLab template. Set them as pipeline or repository variables.
+- **Test tab.** With a `.repowise/policies.yaml`, the script also runs
+  `repowise check` and writes JUnit XML to `test-results/repowise-check.xml`,
+  so each policy rule shows as a test. The pull-request comment lists the
+  gates `REPOWISE_CHECKS` ran, not the policy rules. Start from the
+  [policy pack](#a-starter-quality-gate-policy).
+- **Agents** need bash, git and Python 3.11 or newer on Linux or macOS.
+
+### Azure DevOps
+
+Each run edits one pull-request thread that lists every gate and counts the
+findings a push resolved. The thread is posted closed, so a comment-resolution
+policy never waits on it.
+
+| Where | Token |
+|-------|-------|
+| Azure DevOps Services and Server | The template maps `System.AccessToken`. Its build service account needs Contribute to pull requests on the repository. |
+| The same, with a personal access token | Code (read and write) scope, in a secret variable mapped to `REPOWISE_AZURE_TOKEN`. |
+
+- A run edits only a thread its own token's account posted, and posts nothing
+  outside an Azure Repos pull-request build.
+- Azure DevOps Server needs no extra setting. The collection URL comes from the
+  pipeline (`System.CollectionUri`).
+- Outside the template, run `repowise ci-summary DIR --gate NAME=CODE ...
+  --azure-thread` after gates that ran with `REPOWISE_GATE_SUMMARY_DIR=DIR` and
+  `--format markdown`.
+
+### Bitbucket
+
+Each build edits one pull-request comment that lists every gate and counts the
+findings a push resolved.
+
+| Where | Token |
+|-------|-------|
+| Bitbucket Cloud | A repository access token with Pull requests: Write, in a secured repository variable named `REPOWISE_BITBUCKET_TOKEN`. |
+| Bitbucket Cloud, account API token | The same variable, plus the account's email in `REPOWISE_BITBUCKET_USER`. |
+| Bitbucket Data Center | An HTTP access token with repository write permission. |
+
+- A build edits only a comment its own token's account posted.
+- Data Center pull requests post from Jenkins or any other CI. The address
+  comes from Jenkins' `CHANGE_URL`, or from `REPOWISE_BITBUCKET_PR_URL`.
+- Outside the template, run `repowise ci-summary DIR --gate NAME=CODE ...
+  --bitbucket-comment` the same way.
+
+### Other CI systems
+
+Run `ci/repowise-gates.sh` with `REPOWISE_TARGET_BRANCH` set to the branch the
+change merges into, or run the commands yourself and let the exit code fail
+the build:
+
+```bash
+git fetch --no-tags origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET"
+pip install repowise
+repowise coverage check "origin/$TARGET...HEAD" --report coverage/lcov.info --fail-under 80
+repowise doc-drift --check
+repowise security check "origin/$TARGET...HEAD"
+repowise health check "origin/$TARGET...HEAD"
+repowise risk "origin/$TARGET...HEAD" --fail-above-percentile 95
+```
+
+`--format markdown` or `json` gives something to post.
+
+## A starter quality-gate policy
+
+[`ci/policies/quality-gate.yaml`](../../ci/policies/quality-gate.yaml) is a
+`repowise check` policy for teams that want one quality and secrets gate:
+no new secrets or risky calls at high severity, no new complex or duplicated
+code, and a warning when edited documents point at missing files. A coverage
+rule is included, commented out until the test job writes a report. Copy it to
+`.repowise/policies.yaml`. Rule keys are in
+[CONFIG.md](../reference/CONFIG.md#repowisepoliciesyaml).
+
+## Air-gapped CI
+
+The gates read only git, so a pipeline inside a closed network needs just the
+package:
+
+- **Install from a mirror.** pip reads `PIP_INDEX_URL`, so pointing it at an
+  internal index (set on the agent or as a pipeline variable) installs
+  Repowise with no other change. The templates download nothing else.
+- **Commit the templates.** Copy `ci/repowise-gates.sh` and your CI's template
+  into the repository, and on GitLab include a committed copy with `local:`
+  instead of the `raw.githubusercontent.com` URL.
+- **Jenkins** runs the target-branch fetch in a plain `sh` step, so the agent's
+  git needs its own credentials for a private remote (an SSH agent or a
+  credential helper).
+- **Internal certificates.** A self-hosted Azure DevOps Server, Bitbucket
+  Data Center or GitLab with an internal CA needs `SSL_CERT_FILE` pointing at
+  that CA bundle for the pull-request comment.
+- **Container images.** The Bitbucket and GitLab templates name
+  `python:3.12`. Use the same image from your internal registry.
 
 ## Gate on coverage
 
@@ -381,17 +488,13 @@ coverage:
 | `fail_under` | Percent 0-100. Without it the gate is reported but judges nothing. |
 | `informational` | Reported, never fails. |
 
-- A file matching several gates counts in each.
-- The change fails if the whole-change gate or any non-informational gate
-  fails, and the headline names the failing gate.
-- The small-change tolerance is the whole change's, so a small slice of a big
-  change is still judged.
+- A file matching several gates counts in each. The change fails if the
+  whole-change gate or any non-informational gate fails.
 - An unusable entry (missing or repeated name, no paths, `fail_under` outside
   0-100, an unknown key) exits `2` naming it.
-- Run `coverage check` once over combined reports, not per job, or each job
-  judges a fragment ([matrix jobs](#monorepos-and-matrix-jobs)).
-- Gates live in committed config, so the Action and GitLab template take no
-  input for them.
+- Run `coverage check` once over combined reports, not per job
+  ([matrix jobs](#monorepos-and-matrix-jobs)). Gates live in committed config,
+  so the Action and GitLab template take no input for them.
 
 `repowise coverage suggest-gates` (or `--format json`) proposes gates from
 CODEOWNERS, top-level packages and, when indexed, graph communities. It prints
@@ -619,11 +722,9 @@ everything with the reason, and the step still passes.
 
 GitHub Actions. With `checks: ""` the action runs no gate.
 
-The index workflow saves the index twice per default-branch commit, as
-`repowise-<sha>-early` right after it builds and `repowise-<sha>-full` once the
-per-test map is added. The restore keys prefer full, then early, then the
-newest older index. GitHub evicts entries unused for 7 days or past the
-repository's 10 GB cache limit.
+The first workflow indexes the default branch and saves the result, once right
+away and once with the per-test map. The second restores the newest index it
+can find for the pull request's base.
 
 ```yaml
 # .github/workflows/repowise-index.yml
@@ -679,9 +780,7 @@ A skipped or failed step leaves `run-all-tests` empty, so `!= 'false'` runs
 everything.
 
 GitLab. `repowise-impacted-tests` writes the arguments to `impacted-tests.txt`
-and `RUN_ALL_TESTS` to a dotenv report. GitLab keeps one cache entry under a
-fixed key, so `repowise-index` saves the index as it builds and
-`repowise-per-test-map` adds the map after the tests and saves it again.
+and `RUN_ALL_TESTS` to a dotenv report.
 
 ```yaml
 variables:
@@ -739,54 +838,21 @@ Full flag reference: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-i
 | `tests.full_run_on` | Gitignore patterns that run everything when a changed path matches. |
 | `tests.always_run` | Appended to every selection as written, for the runner of each entry's language. |
 
-### What runs everything
+### What to expect
 
-Selection fails closed, so anything it cannot vouch for runs the whole suite,
-and the reasons say why. The common causes:
-
-- an empty change
-- a build, CI, Docker or tool config file, root-level config, a dependency
-  lockfile or manifest no narrower scope covers, `.repowise/config.yaml`, or a
-  path `tests.full_run_on` matches
-- a non-code file in a test tree, or a test helper no test imports
-- a changed or deleted file with no known test, or only a filename guess
-- a missing or unreadable index, an index too far behind the change's base, or
-  a per-test map at its row cap
-
-The full rules are in
-[architecture/ci.md](../architecture/ci.md#test-selection-rules).
-
-### What a changed file selects
-
-| Changed file | Selects |
-|--------------|---------|
-| nested `package.json`, lockfile or `go.mod` | tests under its directory and those reaching code there |
-| root lockfile, manifest or runner config, `tsconfig`, a jest or vitest config | its whole ecosystem |
-| production package `__init__.py` | tests reaching any module under it |
-| code file new in the change | tests reaching the files that name it and the existing code in its directory |
-| doc, template, query, stylesheet, image or data file | tests reaching code that names it, else its package's tests |
-| `conftest.py`, test package `__init__.py`, imported test helper | tests under or importing it |
-| `docs/` or root README, CHANGELOG, LICENSE, CONTRIBUTING no code names | nothing |
-
-Tests the graph cannot see into join every subset with a reason: tests not
-indexed, tests that list and read source files, tests that run the project in
-a child process, and Java or Kotlin `@SpringBootTest`. JSON counts tests
-reached only through distant imports as `selected.import_closure`, tests a
-conftest adds as `selected.broadcast`, and gives `selected.basis` (what drove
-each pick) and `selected.why` (the `--explain` answer).
-
-### Ceilings and expectations
-
-- Not seen: a test globbing docs or templates in another package, on the JVM
-  and .NET a same-package test linked only by an unresolved call, or a test
-  reaching the change through a string-loaded plugin, a child process in a
-  shared helper, or another language. List those in `tests.always_run` and run
-  the full suite on the default branch.
-- The subset is only as small as the code is loosely coupled. On a tightly
-  coupled repository the graph alone can pick most test files. Real savings need a
-  per-test map measured at the change's base or head. With one, a changed
-  Python file runs the tests that ran the changed functions
+- **It fails closed.** Anything selection cannot vouch for runs the whole
+  suite, and the reasons say why. Common causes are a build, CI or config file,
+  a lockfile, a changed file with no known test, and a missing or old index.
+- **List what the graph cannot see in `tests.always_run`**, such as a test that
+  reaches the change through a plugin loaded by name, a child process or
+  another language. Run the full suite on the default branch as well.
+- **Use a per-test map.** Without one, a tightly coupled repository can select
+  most of its test files. With one measured at the change's base or head, a
+  changed Python file runs only the tests that ran the changed functions
   ([details](../architecture/test-intelligence.md#module-level-changes)).
+
+The full-run causes, and what each kind of changed file selects, are in
+[architecture/ci.md](../architecture/ci.md#test-selection-rules).
 
 ## When a gate exits 2
 

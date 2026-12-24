@@ -17,15 +17,16 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from repowise.core.test_paths import is_skippable_test_path
 
-from .langs import APEX, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PROTO, RUST
+from .langs import APEX, CSHARP, GO, JAVA, JS_COMPONENTS, JS_TS, KOTLIN, PHP, PROTO, RUST
 
 if TYPE_CHECKING:
-    from repowise.core.ingestion.models import FileInfo
     from repowise.core.workspace.repo_index import RepoIndex
+
+_T = TypeVar("_T")
 
 # Repowise's own contract-extractor sources. Their docstrings and comments spell
 # out the syntax each dialect matches (``@app.get("/path")``, ``topic::orders``,
@@ -106,9 +107,10 @@ def _comment_mask(suffix: str, content: str, strings: bool = False) -> str | Non
 
 class _FileMemo:
     """What one file's dialects share: each gate token's presence, the masks,
-    and the offsets of calls located but not named."""
+    the offsets of calls located but not named, what :meth:`ScanContext.once`
+    read, and whether a dialect failed."""
 
-    __slots__ = ("lines", "masks", "tokens", "unresolved")
+    __slots__ = ("failed", "lines", "masks", "results", "tokens", "unresolved")
 
     def __init__(self) -> None:
         self.tokens: dict[str, bool] = {}
@@ -116,6 +118,8 @@ class _FileMemo:
         self.masks: dict[bool, str | None] = {}
         self.lines: tuple[list[str], list[str]] | None = None
         self.unresolved: set[int] = set()
+        self.results: dict[Callable[[ScanContext], Any], Any] = {}
+        self.failed = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +136,9 @@ class ScanContext:
     ``index`` is the repo's read-only symbol table, when the repo has one.
     Every dialect may ignore it and read ``content`` exactly as before.
 
+    ``imports`` says which file of the repo a JS or TS import, or a Rust path, names, from the
+    importing file and the specifier as written; None for a package or a module nobody has.
+
     Gates and comments are read here once per file, however many dialects
     ask: :meth:`has_any` memoizes each token, and the comment mask is built
     the first time a match asks about it, so a file nothing matches in never
@@ -145,6 +152,8 @@ class ScanContext:
     mounts: Mapping[str, str] = field(default_factory=dict)
     index: RepoIndex | None = None
     repo_root: Path | None = None
+    sql_dialect: str | None = None
+    imports: Callable[[str, str], str | None] | None = None
     _memo: _FileMemo = field(default_factory=_FileMemo, init=False, repr=False, compare=False)
 
     def has_any(self, tokens: tuple[str, ...]) -> bool:
@@ -158,9 +167,24 @@ class ScanContext:
                 return True
         return False
 
+    def once(self, read: Callable[[ScanContext], _T]) -> _T:
+        """What *read* makes of this file, read the first time a reader asks."""
+        results = self._memo.results
+        if read not in results:
+            results[read] = read(self)
+        return results[read]
+
     def note_unresolved(self, offset: int) -> None:
         """Record a call at *offset* whose destination this file cannot settle."""
         self._memo.unresolved.add(offset)
+
+    def note_failure(self) -> None:
+        """Record that a dialect raised on this file, so what was read may be short."""
+        self._memo.failed = True
+
+    @property
+    def failed(self) -> bool:
+        return self._memo.failed
 
     @property
     def unresolved_calls(self) -> int:
@@ -182,6 +206,11 @@ class ScanContext:
             return False
         mask = self._mask(strings)
         return mask is not None and mask[offset] != content[offset]
+
+    @property
+    def uncommented(self) -> str:
+        """The content with its comments blanked at the same offsets."""
+        return self._mask() or self.content
 
     def in_comment(self, offset: int) -> bool:
         """Whether a match at *offset* (leading whitespace skipped) sits in a comment."""
@@ -223,16 +252,20 @@ def select_files(
     traversed and every matching file re-read once per extractor. The
     orchestrator now walks once and passes the result down; *files* being None
     keeps the standalone call (and every direct test) working unchanged.
+    A component goes only to a caller whose *extensions* name it, not to all that read ``.ts``.
     """
     if files is None:
         return list(iter_source_files(repo_path, extensions, exclude))
-    return [f for f in files if f[1] in extensions]
+    unasked = tuple(JS_COMPONENTS.keys() - extensions)
+    return [f for f in files if f[1] in extensions and not f[0].lower().endswith(unasked)]
 
 
 def iter_source_files(
     repo_root: Path,
     extensions: frozenset[str],
     exclude: Callable[[str], bool] | None = None,
+    *,
+    sql_contracts: bool = False,
 ) -> Iterator[tuple[str, str, str]]:
     """Yield ``(rel_path, suffix, content)`` for each scannable source file.
 
@@ -248,25 +281,36 @@ def iter_source_files(
     nested git repos and honours ``.gitignore``, so the scanned set matches the
     repo's actual index.
 
-    Only files whose lower-cased suffix is in *extensions* are yielded.
+    Only files whose lower-cased suffix is in *extensions* are yielded, a
+    component file (``.vue``, ``.svelte``) with the suffix ``.ts``.
     Oversized, binary, generated, and ignored files are already excluded by the
     traverser. Unreadable files are silently skipped.
 
-    Files are read as bytes and decoded here rather than via ``read_text``; the
-    newline translation ``read_text`` would have applied is reproduced verbatim
-    below, leaving every dialect's input unchanged.
+    Files are read as bytes and decoded with universal newlines. When
+    *sql_contracts* is set, SQL dumps are compacted to DDL before retaining
+    the shared file list, and a separate 8 MiB SQL ceiling applies.
     """
-    cached_configs: dict[str, str] = {}
-    walked = walk_source_files(repo_root, extensions, cached_configs=cached_configs)
-    yield from read_source_files(walked, extensions, exclude, cached_configs=cached_configs)
+    limits = {".sql": 8 * 1024 * 1024} if sql_contracts else None
+    sql_dialect = None
+    if sql_contracts:
+        from ..config import sql_dialects
+
+        sql_dialect = sql_dialects({"repo": repo_root})["repo"]
+    yield from read_source_files(
+        walk_source_files(repo_root, extensions, unparsed_size_limits=limits),
+        extensions,
+        exclude,
+        compact_sql=sql_contracts,
+        sql_dialect=sql_dialect,
+    )
 
 
 def walk_source_files(
     repo_root: Path,
     extensions: frozenset[str],
     *,
-    cached_configs: dict[str, str] | None = None,
-) -> Iterator[FileInfo]:
+    unparsed_size_limits: dict[str, int] | None = None,
+) -> Iterator[Any]:
     """The traverser's files whose suffix is in *extensions*, parsed by a language or not.
 
     Every file :func:`iter_source_files` yields for a subset of *extensions*
@@ -279,22 +323,62 @@ def walk_source_files(
     if not root.is_dir():
         return
     # A contract format no language parses (`schema.prisma`) is still read here.
-    traverser = FileTraverser(root, keep_unparsed=extensions)
-    for info in traverser.traverse():
+    for info in FileTraverser(
+        root, keep_unparsed=extensions, unparsed_size_limits=unparsed_size_limits
+    ).traverse():
         if os.path.splitext(info.path)[1].lower() in extensions:
-            if cached_configs is not None:
-                cached = traverser.get_cached_file_content(info.path)
-                if cached is not None:
-                    cached_configs[info.path] = cached
             yield info
 
 
+def _as_code(suffix: str, raw: bytes) -> tuple[str, bytes]:
+    """The suffix and bytes a dialect reads: a component is TypeScript, its markup blanked in place."""
+    language = JS_COMPONENTS.get(suffix)
+    if language is None:
+        return suffix, raw
+    from repowise.core.ingestion.sfc_source import prepare_source
+
+    return ".ts", prepare_source(language, raw)
+
+
+def _decoded(raw: bytes) -> str:
+    """UTF-8 text with universal newlines, as ``read_text`` applied before this read moved
+    to bytes. Dialect regexes are written against ``\\n``."""
+    content = raw.decode("utf-8", errors="replace")
+    if "\r" in content:
+        content = content.replace("\r\n", "\n").replace("\r", "\n")
+    return content
+
+
+def held_source_files(
+    root: Path,
+    held: Mapping[str, bytes | None],
+    extensions: frozenset[str],
+    exclude: Callable[[str], bool] | None = None,
+) -> Iterator[tuple[str, str, str]]:
+    """:func:`iter_source_files` over the files another walk of *root* already found.
+
+    *held* is ``{path: bytes}``; a file held without its bytes is read here.
+    """
+    for path, raw in held.items():
+        suffix = os.path.splitext(path)[1].lower()
+        if suffix not in extensions or (exclude is not None and exclude(path)):
+            continue
+        if raw is None:
+            try:
+                raw = (root / path).read_bytes()
+            except OSError:
+                continue
+        suffix, raw = _as_code(suffix, raw)
+        yield path, suffix, _decoded(raw)
+
+
 def read_source_files(
-    infos: Iterable[FileInfo],
+    infos: Iterable[Any],
     extensions: frozenset[str],
     exclude: Callable[[str], bool] | None = None,
     *,
-    cached_configs: Mapping[str, str] | None = None,
+    compact_sql: bool = False,
+    sql_dialect: str | None = None,
 ) -> Iterator[tuple[str, str, str]]:
     """:func:`iter_source_files` over walked *infos* (:func:`walk_source_files`)."""
     for info in infos:
@@ -303,16 +387,14 @@ def read_source_files(
             continue
         if exclude is not None and exclude(info.path):
             continue
-        if cached_configs is not None and info.path in cached_configs:
-            yield info.path, suffix, cached_configs[info.path]
-            continue
         try:
             raw = Path(info.abs_path).read_bytes()
         except OSError:
             continue
-        content = raw.decode("utf-8", errors="replace")
-        # Universal newlines, as ``read_text`` applied before this read moved
-        # to bytes. Dialect regexes are written against ``\n``.
-        if "\r" in content:
-            content = content.replace("\r\n", "\n").replace("\r", "\n")
+        suffix, raw = _as_code(suffix, raw)
+        content = _decoded(raw)
+        if compact_sql and suffix == ".sql":
+            from .data.dialect import compact_sql_source
+
+            content = compact_sql_source(content, sql_dialect)
         yield info.path, suffix, content

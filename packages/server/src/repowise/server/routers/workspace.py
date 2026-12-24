@@ -11,15 +11,21 @@ import asyncio
 import logging
 import sqlite3
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from repowise.core.agent_prompts import Flavor
+from repowise.core.utc import as_utc
 from repowise.core.workspace import reads
 from repowise.core.workspace.registry import repo_db_path
-from repowise.core.workspace.repo_stats import db_stamp, member_stats, query_repo_stats
+from repowise.core.workspace.repo_stats import (
+    db_stamp,
+    health_before,
+    query_repo_stats,
+)
 from repowise.core.workspace.store import read_member_stats, repo_stamp, store_path
 from repowise.server.deps import (
     get_cross_repo_enricher,
@@ -27,10 +33,12 @@ from repowise.server.deps import (
     resolve_session_factory,
     verify_api_key,
 )
+from repowise.server.routers._repo_summary import index_freshness
 from repowise.server.schemas import (
     WorkspaceArchitectureResponse,
     WorkspaceBlastRadiusResponse,
     WorkspaceBreakingChangesResponse,
+    WorkspaceBriefingResponse,
     WorkspaceCoChangesResponse,
     WorkspaceCoChangeStructure,
     WorkspaceConformanceResponse,
@@ -54,6 +62,7 @@ from repowise.server.schemas import (
 from repowise.server.schemas.actions import (
     WorkspaceActionsResponse,
     WorkspaceCrossRepoAction,
+    WorkspaceFirstCallsResponse,
     WorkspaceRepoActions,
     WorkspaceSetupRepo,
     WorkspaceSetupResponse,
@@ -115,6 +124,38 @@ def _read_live(read: Callable[[Path], dict], repo: Path) -> dict[str, Any]:
     return dict(stats)
 
 
+def _health_a_week_ago(ws_config, ws_root: Path) -> dict[str, float | None]:
+    moment = datetime.now(UTC) - timedelta(days=7)
+    return {
+        r.alias: health_before(repo_db_path((ws_root / r.path).resolve()), moment)
+        for r in ws_config.repos
+    }
+
+
+def _member_freshness(
+    ws_config, ws_root: Path, stats: dict[str, dict]
+) -> dict[str, tuple[str | None, str | None, bool | None]]:
+    """``alias -> (indexed commit, live HEAD, index behind)`` for each indexed
+    member, read the same way the dashboard reads it. Plain file reads (the
+    checkout's HEAD and the index's state file), so it is not cached; a member
+    with no index has nothing to compare and is left out."""
+    out: dict[str, tuple[str | None, str | None, bool | None]] = {}
+    for r in ws_config.repos:
+        if stats.get(r.alias, {}).get("status", "indexed") != "indexed":
+            continue
+        # The index's own state file names its commit. The member's row commit
+        # is not read: that would open every member's wiki.db on each listing,
+        # which the stored stats exist to avoid. Ceiling: an index with no state
+        # file reads as unknown, never as current; carry the row commit in the
+        # stored member stats to close it.
+        try:
+            out[r.alias] = index_freshness(str((ws_root / r.path).resolve()))
+        except OSError:
+            # Unknown, not current: the row then carries no marker either way.
+            continue
+    return out
+
+
 # ---------------------------------------------------------------------------
 # GET /api/workspace
 # ---------------------------------------------------------------------------
@@ -125,6 +166,9 @@ async def get_workspace(
     request: Request,
     ws_config=Depends(get_workspace_config),
     enricher=Depends(get_cross_repo_enricher),
+    week_ago: bool = Query(
+        False, description="Also read each repo's health seven days ago; opens every index"
+    ),
 ):
     """Workspace metadata and summary statistics.
 
@@ -140,13 +184,23 @@ async def get_workspace(
     all_stats = (
         await asyncio.to_thread(_member_stats, ws_config, ws_root_path) if ws_root_path else {}
     )
+    freshness = (
+        await asyncio.to_thread(_member_freshness, ws_config, ws_root_path, all_stats)
+        if ws_root_path
+        else {}
+    )
+    past_health = (
+        await asyncio.to_thread(_health_a_week_ago, ws_config, ws_root_path)
+        if week_ago and ws_root_path
+        else {}
+    )
     repo_entries = []
     for r in ws_config.repos:
         stats = dict(all_stats.get(r.alias, {}))
-        stats.pop("top_language", None)
         # The member's own store first: a repo updated on its own leaves the
         # config's time behind.
         indexed_at = stats.pop("indexed_at", r.indexed_at)
+        indexed_commit, live_head, index_behind = freshness.get(r.alias, (None, None, None))
         repo_entries.append(
             WorkspaceRepoEntry(
                 alias=r.alias,
@@ -154,6 +208,10 @@ async def get_workspace(
                 is_primary=r.is_primary,
                 indexed_at=indexed_at,
                 last_commit_at_index=r.last_commit_at_index,
+                indexed_commit=indexed_commit,
+                live_head=live_head,
+                index_behind=index_behind,
+                health_week_ago=past_health.get(r.alias),
                 **stats,
             )
         )
@@ -166,7 +224,10 @@ async def get_workspace(
         cross_repo_summary = WorkspaceCrossRepoSummary(**summary)
         if enricher.has_contract_data:
             cs = enricher.get_contract_summary()
-            contract_summary = WorkspaceContractSummary(**cs)
+            contract_summary = WorkspaceContractSummary(
+                **cs,
+                links_between_repos=enricher.count_links_between_repos(),
+            )
 
     return WorkspaceResponse(
         is_workspace=True,
@@ -341,7 +402,8 @@ async def get_co_change_structure(
             source_file=source_file,
             target_repo=target_repo,
             target_file=target_file,
-        )    )
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -363,7 +425,7 @@ async def get_workspace_graph(
 
     # Build nodes from repo metadata
     all_stats = (
-        await asyncio.to_thread(_member_stats, ws_config, ws_root_path, member_stats) if ws_root_path else {}
+        await asyncio.to_thread(_member_stats, ws_config, ws_root_path) if ws_root_path else {}
     )
     repo_id_map: dict[str, str] = {}  # alias → repo_id
     nodes: list[WorkspaceGraphNode] = []
@@ -501,7 +563,10 @@ async def get_diagnostics(
     diagnostics = enricher.get_diagnostics() if enricher is not None else None
     if not diagnostics:
         return WorkspaceExtractionDiagnostics()
-    return WorkspaceExtractionDiagnostics(**diagnostics)
+    from repowise.core.workspace.diagnostics import ExtractionDiagnostics
+
+    # Through the model, so an older artifact is served in today's shape.
+    return WorkspaceExtractionDiagnostics(**ExtractionDiagnostics.from_dict(diagnostics).to_dict())
 
 
 # ---------------------------------------------------------------------------
@@ -644,6 +709,12 @@ async def get_test_impact(
 WORKSPACE_ACTIONS_PER_REPO = 2
 
 
+def _lead_work(horizon: dict) -> list[dict]:
+    """One horizon's first actions of the work tiers: what this page lists."""
+    work = [a for a in horizon["actions"] if a["tier"] != "improve_signal"]
+    return work[:WORKSPACE_ACTIONS_PER_REPO]
+
+
 @router.get("/actions", response_model=WorkspaceActionsResponse)
 async def get_workspace_actions(
     request: Request,
@@ -658,6 +729,7 @@ async def get_workspace_actions(
     disagree about what leads.
     """
     from repowise.core.persistence.crud.analysis.actions import load_actions_view
+    from repowise.core.persistence.crud.git import get_git_metadata_bulk
     from repowise.core.persistence.database import get_session
 
     _require_workspace(ws_config)
@@ -685,6 +757,17 @@ async def get_workspace_actions(
                     lookup=getattr(request.app.state, "cross_repo_enricher", None),
                     alias=r.alias,
                 )
+                listed = {
+                    a["target"]["path"]
+                    for h in view["horizons"].values()
+                    for a in _lead_work(h)
+                    if a["target"]["kind"] in ("file", "symbol")
+                }
+                try:
+                    owners = await get_git_metadata_bulk(session, repo_id, sorted(listed))
+                except Exception as exc:  # the steps stand without their owners
+                    _log.warning("workspace actions: %s owners unreadable: %s", r.alias, exc)
+                    owners = {}
         except Exception as exc:  # one repository must not cost the page
             _log.warning("workspace actions: %s unavailable: %s", r.alias, exc)
             repos.append(
@@ -698,38 +781,48 @@ async def get_workspace_actions(
             continue
         horizons = {}
         for key, h in view["horizons"].items():
-            work = [a for a in h["actions"] if a["tier"] != "improve_signal"]
             horizons[key] = {
                 **h,
-                "actions": work[:WORKSPACE_ACTIONS_PER_REPO],
+                "actions": _lead_work(h),
                 "total": (h["by_tier"].get("act_now", 0) + h["by_tier"].get("plan", 0)),
             }
         repos.append(
             WorkspaceRepoActions(
-                alias=r.alias, repo_id=repo_id, status="available", horizons=horizons
+                alias=r.alias,
+                repo_id=repo_id,
+                status="available",
+                horizons=horizons,
+                owners={
+                    path: m.primary_owner_name for path, m in owners.items() if m.primary_owner_name
+                },
             )
         )
 
     cross_repo: list[WorkspaceCrossRepoAction] = []
     report = enricher.get_breaking_changes() if enricher is not None else None
-    if report:
-        view = reads.breaking_changes_view(report, repo=None, severity="breaking")
-        count = int(view.get("breaking_count") or 0)
-        if count:
-            impacted = sorted(view.get("impacted_repos") or [])
-            cross_repo.append(
-                WorkspaceCrossRepoAction(
-                    kind="breaking_contract",
-                    title=f"Resolve {count} breaking contract change{'' if count == 1 else 's'}",
-                    impact=(
-                        "A provider changed a route, topic or table that another repository "
-                        "consumes"
-                        + (f"; {', '.join(impacted)} depend on it." if impacted else ".")
-                    ),
-                    count=count,
-                    repos=impacted,
-                )
+    for severity, kind, verb in (
+        ("breaking", "breaking_contract", "Resolve {} breaking contract change{}"),
+        (
+            "warning",
+            "changed_contract",
+            "Check {} contract change{} that reach{} another repository",
+        ),
+    ):
+        count, impacted = reads.changes_between_repos(report, severity) if report else (0, [])
+        if not count:
+            continue
+        cross_repo.append(
+            WorkspaceCrossRepoAction(
+                kind=kind,
+                title=verb.format(count, *(("", "es") if count == 1 else ("s", ""))),
+                impact=(
+                    "A provider changed a route, topic or table that code in another "
+                    f"repository is linked to: {', '.join(impacted)}."
+                ),
+                count=count,
+                repos=impacted,
             )
+        )
     return WorkspaceActionsResponse(repos=repos, cross_repo=cross_repo)
 
 
@@ -766,6 +859,38 @@ async def get_workspace_setup(
         offer="finish_setup" if any(r.offer for r in repos) else None,
         prompt=render_finish_setup_workspace(waiting, flavor) if waiting else None,
     )
+
+
+@router.get("/setup/first-calls", response_model=WorkspaceFirstCallsResponse)
+async def get_workspace_first_calls(
+    request: Request,
+    ws_config=Depends(get_workspace_config),
+) -> WorkspaceFirstCallsResponse:
+    """When each member was first called, for a page that waits for it.
+
+    Reads each member's savings ledger and opens no index, so it can be asked
+    every few seconds in a workspace where ``/setup`` takes longer than that. A
+    member ``/setup`` calls unavailable can have a time here: the ledger is its own file.
+    """
+    _require_workspace(ws_config)
+    ws_root = getattr(request.app.state, "workspace_root", None)
+    calls = await asyncio.to_thread(_first_calls, ws_config, Path(ws_root)) if ws_root else {}
+    return WorkspaceFirstCallsResponse(first_calls=calls)
+
+
+def _first_calls(ws_config: Any, ws_root: Path) -> dict[str, str]:
+    from repowise.core.analysis.actions.setup import agent_usage
+
+    calls: dict[str, str] = {}
+    for member in ws_config.repos:
+        try:
+            first = agent_usage((ws_root / member.path).resolve())["first_call_at"]
+        except Exception as exc:  # one member must not stop the wait for the others
+            _log.warning("workspace first calls: %s unreadable: %s", member.alias, exc)
+            continue
+        if first:
+            calls[member.alias] = first
+    return calls
 
 
 async def _member_setup(request: Request, member, repo_id: str | None) -> WorkspaceSetupRepo:
@@ -965,6 +1090,43 @@ async def get_estate(
 
 
 # ---------------------------------------------------------------------------
+# GET /api/workspace/briefing
+# ---------------------------------------------------------------------------
+
+
+@router.get("/briefing", response_model=WorkspaceBriefingResponse)
+async def get_briefing(
+    request: Request,
+    ws_config=Depends(get_workspace_config),
+    window: str = Query("7d", description="7d | 30d | since (with ``since``)"),
+    since: datetime | None = Query(None, description="ISO 8601 start of a ``since`` window"),
+    after: str | None = Query(
+        None,
+        description="A ``since`` window's cursor (``window.cursor`` of an earlier briefing):"
+        " each repository's changes stored after it; ``since`` is for the others",
+    ),
+) -> WorkspaceBriefingResponse:
+    """What the repositories are together and the work that spanned them.
+
+    Answers at once with what is ready. Text still to write carries on in the
+    background (``prose_status: "writing"``), and a later request reads it.
+    """
+    _require_workspace(ws_config)
+
+    from repowise.core.workspace import briefing_local
+
+    ws_root = getattr(request.app.state, "workspace_root", None)
+    _require_workspace(ws_root)
+    try:
+        req = briefing_local.Request(window=window, since=as_utc(since), after=after)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return WorkspaceBriefingResponse(
+        **await briefing_local.workspace_briefing(Path(ws_root), ws_config, req)
+    )
+
+
+# ---------------------------------------------------------------------------
 # POST /api/workspace/sync
 # ---------------------------------------------------------------------------
 
@@ -989,9 +1151,11 @@ async def sync_workspace(
     scheduler, cost ledger, and live-progress hooks all work without
     special cases.
     """
+    from repowise.server.routers.repos import _refuse_when_indexing_is_external
     from repowise.server.schemas import WorkspaceSyncResult
 
     _require_workspace(ws_config)
+    _refuse_when_indexing_is_external()
 
     from sqlalchemy import select
 
@@ -1218,4 +1382,3 @@ async def remove_workspace_repo(
         alias=alias,
         remaining_repos=len(ws_config.repos),
     )
-

@@ -13,6 +13,7 @@ import os
 import sqlite3
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,11 @@ from repowise.core.git_head import CheckoutMatch, match_checkout
 from repowise.core.ingestion.source_view import DiskSource, SourceView
 
 _log = logging.getLogger("repowise.workspace.registry")
+
+
+def _member_keys(entries: Any) -> set[tuple[str, str]]:
+    """``(alias, path)`` of each workspace member entry."""
+    return {(entry.alias, entry.path) for entry in entries}
 
 
 # ---------------------------------------------------------------------------
@@ -74,22 +80,26 @@ def repo_db_path(repo_path: Path) -> Path:
     return repo_path / ".repowise" / "wiki.db"
 
 
-async def open_repo_db(repo_path: Path) -> tuple[Any, async_sessionmaker[AsyncSession]]:
+async def open_repo_db(
+    repo_path: Path, *, init: bool = True
+) -> tuple[Any, async_sessionmaker[AsyncSession]]:
     """Open a repo's ``wiki.db``, returning ``(engine, session_factory)``.
 
     SQLite creates the file if it is absent, so check :func:`repo_db_path`
     first when "never indexed" needs a different answer than "empty". The
     caller owns the engine and must dispose it. Shared with :mod:`.repo_index`,
     which needs the same connection without the search and vector stores.
+    ``init=False`` skips ``init_db``, for a store known to need no repair.
     """
     from repowise.core.persistence.database import create_engine, get_db_url, init_db
 
     engine = create_engine(get_db_url(f"sqlite:///{repo_db_path(repo_path).as_posix()}"))
-    await init_db(engine)
+    if init:
+        await init_db(engine)
     return engine, async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
 
-def _repository_sessions(engine: Any, repository_id: str) -> async_sessionmaker[AsyncSession]:
+def repository_sessions(engine: Any, repository_id: str) -> async_sessionmaker[AsyncSession]:
     """Sessions over a store whose default repository is *repository_id*."""
     return async_sessionmaker(
         engine,
@@ -122,7 +132,7 @@ def embedded_context(
     return RepoContext(
         alias=alias,
         path=None,
-        session_factory=_repository_sessions(engine, repository_id),
+        session_factory=repository_sessions(engine, repository_id),
         fts=fts,
         vector_store=vector_store,
         decision_store=vector_store,  # decisions share the page store, as in a workspace
@@ -204,7 +214,7 @@ async def open_store(db_path: str | Path, repository_id: str) -> ReadOnlyStore:
         _log.warning("page_fts is %s in %s: full-text search answers empty", state.value, path)
     return ReadOnlyStore(
         engine=engine,
-        session_factory=_repository_sessions(engine, repository_id),
+        session_factory=repository_sessions(engine, repository_id),
         fts=FullTextSearch(engine, repository_id=repository_id, page_fts=state),
         repository_id=repository_id,
         page_fts=state,
@@ -283,6 +293,12 @@ async def publishable(db_path: str | Path) -> Publishability:
 # ---------------------------------------------------------------------------
 # RepoRegistry — lazy loading + LRU eviction
 # ---------------------------------------------------------------------------
+
+
+#: The member the calling MCP session works in, from its server URL's ``?repo=``
+#: or its roots; None falls back to the configured default. Set per tool call
+#: by the MCP server.
+caller_alias: ContextVar[str | None] = ContextVar("caller_alias", default=None)
 
 
 class RepoRegistry:
@@ -375,7 +391,14 @@ class RepoRegistry:
         return [r.alias for r in self._ws_config.repos]
 
     def get_default_alias(self) -> str:
-        """Return the alias of the default/primary repo."""
+        """Return the alias of the calling session's repo, else the default/primary repo."""
+        caller = caller_alias.get()
+        if caller is not None and self._ws_config.get_repo(caller) is not None:
+            return caller
+        return self.configured_default_alias()
+
+    def configured_default_alias(self) -> str:
+        """The configured default/primary repo, whichever session is calling."""
         primary = self._ws_config.get_primary()
         if primary:
             return primary.alias
@@ -462,6 +485,13 @@ class RepoRegistry:
         entry = self._ws_config.get_repo(alias)
         if entry is None:
             return None
+        found = self._indexed_repo_id(entry)
+        if found is not None:
+            self._repo_ids[alias] = found
+        return found
+
+    def _indexed_repo_id(self, entry: Any) -> str | None:
+        """The id of the one row *entry*'s own index holds, else None."""
         db_path = repo_db_path((self._workspace_root / entry.path).resolve())
         if not db_path.exists():
             return None
@@ -472,10 +502,30 @@ class RepoRegistry:
                 rows = conn.execute("SELECT id FROM repositories LIMIT 2").fetchall()
         except sqlite3.Error:
             return None
-        if len(rows) != 1:
-            return None
-        self._repo_ids[alias] = rows[0][0]
-        return rows[0][0]
+        return rows[0][0] if len(rows) == 1 else None
+
+    def unloaded_members(self) -> list[tuple[str | None, str]]:
+        """``(repository id, alias)`` of members the workspace file lists and this
+        registry does not: added, or moved to another path, since it was built.
+
+        Reads the file on every call. Raises when it cannot be read.
+        """
+        loaded = _member_keys(self._ws_config.repos)
+        return [
+            (self._indexed_repo_id(entry), entry.alias)
+            for entry in self._members_on_disk()
+            if (entry.alias, entry.path) not in loaded
+        ]
+
+    def lists_loaded_members(self) -> bool:
+        """Whether the workspace file lists exactly the members this registry
+        loaded, each at the same path. Reads the file. Raises when it cannot be read."""
+        return _member_keys(self._members_on_disk()) == _member_keys(self._ws_config.repos)
+
+    def _members_on_disk(self) -> list[Any]:
+        from repowise.core.workspace.config import WorkspaceConfig
+
+        return WorkspaceConfig.load(self._workspace_root).repos
 
     async def get(self, alias: str) -> RepoContext:
         """Get the ``RepoContext`` for *alias*, loading lazily if needed."""
@@ -490,7 +540,7 @@ class RepoRegistry:
             # Evict if at capacity.  The default repo is protected from eviction, so
             # only count non-default contexts against the cap — this prevents the
             # cap from being silently bypassed when the default is always loaded.
-            default_alias = self.get_default_alias()
+            default_alias = self.configured_default_alias()
             evictable = [a for a in self._contexts if a != default_alias]
             if len(evictable) >= self.MAX_LOADED:
                 await self._evict_lru()
@@ -565,10 +615,11 @@ class RepoRegistry:
 
         repo_path = (self._workspace_root / entry.path).resolve()
 
-        from repowise.core.persistence.search import FullTextSearch
+        from repowise.core.persistence.search import FullTextSearch, opens_unchanged
         from repowise.core.persistence.vector_store import InMemoryVectorStore
         from repowise.core.providers.embedding.base import KeylessEmbedder
 
+        unchanged = False
         if self._db_url is not None:
             engine = await self._open_shared_store()
             await self.ensure_repo_ids()
@@ -579,18 +630,22 @@ class RepoRegistry:
                     f"No repositories found at {repo_path} in the configured database. "
                     f"Run 'repowise init' in {repo_path} first."
                 )
-            session_factory = _repository_sessions(engine, repository_id)
+            session_factory = repository_sessions(engine, repository_id)
             fts = FullTextSearch(engine, repository_id=repository_id)
             owned_engine = None  # shared: disposed by close(), never per context
         else:
             db_path = repo_db_path(repo_path)
             if not db_path.exists():
                 _log.warning("No wiki.db for repo '%s' at %s", alias, db_path)
-            engine, session_factory = await open_repo_db(repo_path)
+            # A fan-out over more members than MAX_LOADED reopens each one per
+            # stage, so an open must cost little when there is nothing to repair.
+            unchanged = await asyncio.to_thread(opens_unchanged, db_path)
+            engine, session_factory = await open_repo_db(repo_path, init=not unchanged)
             fts = FullTextSearch(engine)
             owned_engine = engine
         try:
-            await fts.ensure_index()
+            if not unchanged:
+                await fts.ensure_index()
         except BaseException:
             # A timeout cancels here; don't leak the engine.
             if owned_engine is not None:
@@ -695,7 +750,7 @@ class RepoRegistry:
             return
         # Find the alias with the oldest access time
         # Never evict the default repo
-        default_alias = self.get_default_alias()
+        default_alias = self.configured_default_alias()
         candidates = {a: t for a, t in self._access_order.items() if a != default_alias}
         if not candidates:
             return  # Only default loaded, can't evict

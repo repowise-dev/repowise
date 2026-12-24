@@ -18,6 +18,7 @@ from .astro import SPEC as _ASTRO
 from .aura import SPEC as _AURA
 from .bms import SPEC as _BMS
 from .c import SPEC as _C
+from .capnp import SPEC as _CAPNP
 from .clojure import SPEC as _CLOJURE
 from .cobol import SPEC as _COBOL
 from .cpp import SPEC as _CPP
@@ -138,6 +139,7 @@ ALL_SPECS: tuple[LanguageSpec, ...] = (
     _JSON,
     _TOML,
     _PROTO,
+    _CAPNP,
     _GRAPHQL,
     _TERRAFORM,
     _DOCKERFILE,

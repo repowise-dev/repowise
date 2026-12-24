@@ -24,10 +24,12 @@ from repowise.core.persistence.models import (
     SecurityFinding,
 )
 from repowise.core.report.first_look.collect import collect_first_look
-from repowise.core.report.first_look.model import dead_code_ref, item_id
+from repowise.core.report.first_look.context import repository_scope
+from repowise.core.report.first_look.model import dead_code_ref, item_id, scoped_item_id
 from repowise.core.report.first_look.prompts import render_item_prompt, render_report_prompt
 from repowise.core.report.first_look.staleness import staleness
 from repowise.core.report.first_look.store import load_report, store_report
+from repowise.core.report.first_look.text import section_text
 from tests.unit.persistence.helpers import insert_repo
 
 SECRET = "Sup3rS3cretValue99"
@@ -139,7 +141,9 @@ async def test_every_section_reads_the_rows_next_reads(async_session) -> None:
     # One fix (check it is private, then rotate) covers both files: one item.
     (secret,) = sections["security"]
     assert [loc.path for loc in secret.locations] == ["scripts/tool.py", "src/settings.py"]
-    assert secret.id == item_id("security", "credentials", "")
+    # Scoped to the repository, so another repo's credentials item has another id.
+    scope = await repository_scope(async_session, rid, None)
+    assert secret.id == scoped_item_id(item_id("security", "credentials", ""), scope)
     assert secret.rules == ("hardcoded_password",)
     assert secret.title_facts["files"] == 2
     assert secret.severity == "plan"
@@ -258,23 +262,173 @@ async def test_the_stored_report_round_trips_and_goes_stale(async_session) -> No
     (await async_session.get(Repository, rid)).head_commit = "d" * 40
     await async_session.commit()
     found = await staleness(async_session, rid, report)
+    scope = await repository_scope(async_session, rid, None)
+    credentials = scoped_item_id(item_id("security", "credentials", ""), scope)
     # The credentials group keeps its id with one file fewer: changed, not fixed.
     assert found.fixed == () and found.new == ()
-    assert found.changed == (item_id("security", "credentials", ""),)
+    assert found.changed == (credentials,)
     assert found.behind
 
     await async_session.execute(delete(SecurityFinding))
     await async_session.commit()
     found = await staleness(async_session, rid, report)
-    assert found.fixed == (item_id("security", "credentials", ""),)
+    assert found.fixed == (credentials,)
 
 
-async def test_deletions_below_the_batch_floor_are_not_listed(async_session) -> None:
+async def test_deletions_below_the_batch_floor_are_listed_and_counted(async_session) -> None:
+    """Below the floor `next` makes no deletion action, but the report still
+    lists the deletion-ready export its count names, with no batch prompt."""
     rid = await _seed(async_session)
     await async_session.execute(
         delete(DeadCodeFinding).where(DeadCodeFinding.symbol_name.in_(("f2", "f3")))
     )
     await async_session.commit()
     report = await collect_first_look(async_session, rid, now=NOW)
-    rules = {i.rule for i in report.section("dead_code").items}
-    assert rules == {"unreachable_file"}
+    section = report.section("dead_code")
+    assert {i.rule for i in section.items} == {"safe_to_delete", "unreachable_file"}
+    assert section.facts["safe"] == section.facts["safe_exports"] == 1
+    assert section.facts["batch_action_id"] is None
+
+
+async def test_empty_and_excellent_files_are_not_do_these_first(async_session) -> None:
+    """The report's head is work someone can finish: neither a 10/10 refactor
+    nor a file with no code to delete. Unknown line counts still get listed."""
+    repo = await insert_repo(async_session)
+    rid = repo.id
+    repo.head_commit = "e" * 40
+    async_session.add_all(
+        [
+            HealthFileMetric(repository_id=rid, file_path=path, code_origin="production",
+                             score=score, nloc=nloc, is_test=False)
+            for path, score, nloc in (
+                ("src/perfect.py", 10.0, 100),  # Excellent: nothing to improve.
+                ("src/empty.py", 1.0, 0),       # At risk, but no code to refactor.
+                # The issue's repro: an empty `__init__.py` scored 10.0, caught by both filters.
+                ("src/pkg/__init__.py", 10.0, 0),
+                ("src/low.py", 2.0, 30),        # Genuine low-score work: stays.
+                ("src/fair.py", 6.0, 50),       # Stays too.
+            )
+        ]
+    )
+    async_session.add_all(
+        [
+            DeadCodeFinding(repository_id=rid, kind="unreachable_file", file_path=path,
+                            lines=lines, confidence=0.9, safe_to_delete=False)
+            for path, lines in (
+                ("src/empty_unreachable.py", 0),     # Nothing to delete.
+                ("src/known_unreachable.py", 40),    # Stays.
+                ("src/unknown_unreachable.py", None),  # Unknown lines: stays.
+            )
+        ]
+    )
+    await async_session.commit()
+    report = await collect_first_look(async_session, rid, now=NOW)
+    sections = _by_section(report)
+
+    assert {i.locations[0].path for i in sections["health"]} == {"src/low.py", "src/fair.py"}
+    assert {
+        i.locations[0].path for i in sections["dead_code"] if i.rule == "unreachable_file"
+    } == {"src/known_unreachable.py", "src/unknown_unreachable.py"}
+    assert "src/empty_unreachable.py" not in str(report.to_json())
+
+
+async def test_a_score_just_below_excellent_stays_on_the_to_do_list(async_session) -> None:
+    """The band comes from the raw score, not the display rounding: 8.46 is
+    Good even though it rounds to 8.5, so the file stays a do-these-first item."""
+    repo = await insert_repo(async_session)
+    rid = repo.id
+    repo.head_commit = "f" * 40
+    async_session.add(
+        HealthFileMetric(repository_id=rid, file_path="src/just_below.py", code_origin="production",
+                         score=8.46, nloc=100, is_test=False)
+    )
+    await async_session.commit()
+    report = await collect_first_look(async_session, rid, now=NOW)
+    (item,) = _by_section(report)["health"]
+    assert item.locations[0].path == "src/just_below.py"
+    assert item.title_facts["band"] == "good"
+
+
+async def test_empty_findings_are_not_reported_as_lower_confidence(async_session) -> None:
+    """A 0-line high-confidence finding is dropped because it names nothing to
+    delete, not because it is lower-confidence, so it must not inflate the
+    dead-code intro's "lower-confidence finding" count."""
+    repo = await insert_repo(async_session)
+    rid = repo.id
+    repo.head_commit = "g" * 40
+    async_session.add_all(
+        [
+            DeadCodeFinding(repository_id=rid, kind="unreachable_file",
+                            file_path="src/low_conf.py", lines=40, confidence=0.6,
+                            safe_to_delete=False),
+            DeadCodeFinding(repository_id=rid, kind="unreachable_file",
+                            file_path="src/empty.py", lines=0, confidence=0.9,
+                            safe_to_delete=False),
+            DeadCodeFinding(repository_id=rid, kind="unreachable_file",
+                            file_path="src/listed.py", lines=40, confidence=0.9,
+                            safe_to_delete=False),
+        ]
+    )
+    await async_session.commit()
+    report = await collect_first_look(async_session, rid, now=NOW)
+    block = report.section("dead_code")
+    assert {i.locations[0].path for i in block.items if i.rule == "unreachable_file"} == {
+        "src/listed.py"
+    }
+    assert block.facts["open_findings"] == 3
+    assert block.facts["not_listed"] == 1  # only the 0.6 finding
+    assert "1 lower-confidence finding is in the app" in section_text(block)
+
+
+async def test_a_batched_callee_is_placed_at_its_call_site(async_session) -> None:
+    """A C# interface method called in a loop elsewhere: the item points at the
+    call in the caller's file and function, never the caller's line in the
+    interface file (which may be far shorter than that line)."""
+    repo = await insert_repo(async_session)
+    rid = repo.id
+    iface = "src/Services/IStateService.cs"
+    caller = "src/Import/ImportManager.cs"
+    async_session.add_all(
+        [
+            *(
+                HealthFileMetric(repository_id=rid, file_path=p, code_origin="production",
+                                 score=6.0, nloc=80, is_test=False)
+                for p in (iface, caller)
+            ),
+            PerformanceOpportunity(
+                repository_id=rid, opportunity_id="perf_iface", status="open",
+                execution_context="production", actionability_state="advisory",
+                plan_state="available", fix_strategy="batch_or_prefetch_io",
+                boundary_kind="network", biomarker_type="io_in_loop", file_path=iface,
+                intervention_symbol=f"{iface}::IStateService::GetByCountryAsync",
+                affected_call_sites_total=2, affected_files_total=2, queue_eligible=True,
+                queue_value=2,
+                details_json=json.dumps(
+                    {
+                        "may_lead": True,
+                        "plan": {
+                            "steps": [
+                                {"order": 1, "action": "Add a form that takes every key at once",
+                                 "symbol": f"{iface}::IStateService::GetByCountryAsync",
+                                 "file_path": iface, "line": None},
+                                {"order": 2, "action": "Batch the call",
+                                 "symbol": f"{caller}::ImportManager::ImportStatesAsync",
+                                 "file_path": caller, "line": 3042, "loop_line": 3018},
+                            ]
+                        },
+                    }
+                ),
+            ),
+        ]
+    )
+    await async_session.commit()
+    report = await collect_first_look(async_session, rid, now=NOW)
+    (item,) = _by_section(report)["performance"]
+
+    assert item.title_facts["symbol"] == "IStateService::GetByCountryAsync"
+    assert item.locations[0].to_json() == {
+        "path": caller, "line": 3042, "symbol": "ImportManager::ImportStatesAsync"
+    }
+    assert item.link.params == {"path": caller, "line": 3042}
+    prompt = await render_item_prompt(async_session, rid, item)
+    assert f"{iface}:3042" not in prompt and f"{caller}:3042" in prompt

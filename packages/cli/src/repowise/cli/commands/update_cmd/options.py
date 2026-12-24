@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.ingestion.extractor_claims import ClaimChanges
 from repowise.core.pipeline import PhaseTimings
 
 from .config_changes import ConfigChanges
@@ -56,7 +57,10 @@ class UpdateRun:
     # None when the index has no commit to diff from and diffs content instead.
     base_ref: str | None = field(init=False, repr=False)
     defer_docs: bool = False
+    dry_run: bool = False
     head: str | None = None
+    # The workspace whose lock this run took (#5341), released when run_update returns.
+    workspace_lock_root: Path | None = None
     # With no commit: the stored content baseline, the walk's snapshot now and
     # the diffs between them (see ``repowise.core.ingestion.content_baseline``).
     content_baseline: dict[str, str] | None = None
@@ -81,6 +85,8 @@ class UpdateRun:
     refresh_git: bool = False
     git_is_current: bool = False
     extraction_changed: bool = False
+    # Extensions whose document extractor moved since the last index.
+    claim_changes: ClaimChanges = field(default_factory=ClaimChanges)
     scanner_changed: bool = False
     stale_db_paths: list[str] = field(default_factory=list)
     stale_deterministic_ids: set[str] = field(default_factory=set)

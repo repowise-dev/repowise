@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.persistence.database import get_session
 from repowise.core.registry import ToolRecipe
@@ -17,6 +18,7 @@ from repowise.server.mcp_server._answer_pipeline.leg_record import (
     degraded_legs,
     retrieval_legs,
 )
+from repowise.server.mcp_server._argument_shapes import numeric_argument
 from repowise.server.mcp_server._federation import Federation
 from repowise.server.mcp_server._helpers import (
     _get_repo,
@@ -31,7 +33,7 @@ from repowise.server.mcp_server._meta import NO_HITS_RECOVERY_HINT as _NO_HITS_R
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._meta import keyless_search_note_meta
 from repowise.server.mcp_server._origin_rank import file_origins
-from repowise.server.mcp_server._page_paths import file_candidates
+from repowise.server.mcp_server._page_paths import SCOPE_SEPARATOR, file_candidates, scope_label
 from repowise.server.mcp_server._query_shape import (
     _VALID_MODES,
     _fetch_limit_for,
@@ -43,6 +45,7 @@ from repowise.server.mcp_server._retrieval_rank import (
     boost_named_paths,
     rerank_pages_first,
 )
+from repowise.server.mcp_server._search_scope import searched, searching_in
 from repowise.server.mcp_server.tool_search_symbols import (
     IssueFiles,
     file_path_index,
@@ -54,6 +57,7 @@ from .concept_lift import lift_named_rows
 from .ordering import _collapse_by_file
 from .ranking import (
     _VALID_KINDS,
+    _cap_and_order_document_hits,
     _dedup_decisions,
     _downweight_decisions,
     _downweight_test_pages,
@@ -77,6 +81,9 @@ from .serve import (
 )
 from .structured import _structured_search
 
+if TYPE_CHECKING:
+    from repowise.server.mcp_server.tool_answer.scope import ScopeResolution
+
 _log = logging.getLogger("repowise.mcp.search")
 
 
@@ -97,9 +104,22 @@ def _query_from_pattern(query: str, pattern: str | None, ignored: list[dict[str,
 #: budget would shed them anyway, at several times the bytes.
 MAX_LIMIT = 20
 
+#: Directories a workspace search names when no repo holds the scope.
+_NEAREST_SHOWN = 5
 
-def _clamp_limit(limit: int, ignored: list[dict[str, Any]]) -> int:
-    """*limit* capped at :data:`MAX_LIMIT`; a cut is reported in *ignored*."""
+#: Results one call returns when ``limit`` is not passed, or spells no number.
+DEFAULT_LIMIT = 5
+
+
+def _clamp_limit(limit: int | str, ignored: list[dict[str, Any]]) -> int:
+    """*limit* capped at :data:`MAX_LIMIT`; a cut is reported in *ignored*.
+
+    A numeric string counts as its number. One that spells no number takes
+    :data:`DEFAULT_LIMIT` and is reported in *ignored*.
+    """
+    limit, unread = numeric_argument(limit, DEFAULT_LIMIT)
+    if unread is not None:
+        ignored.append({"argument": "limit", "values": [unread], "default": DEFAULT_LIMIT})
     if limit <= MAX_LIMIT:
         return limit
     ignored.append({"argument": "limit", "values": [limit], "clamped_to": MAX_LIMIT})
@@ -140,7 +160,9 @@ async def _issue_files(repo: str | None, query: str, names: set[str]) -> IssueFi
 async def _rank_concept_pages(ctx: Any, output: list[dict], query: str, repo_id: Any) -> list[dict]:
     """Drop tombstoned and excluded pages, then boost, demote and dedupe the rest."""
     async with get_session(ctx.session_factory) as session:
-        page_info, tombstoned, git_map = await _load_page_info(session, output, with_git=True)
+        page_info, tombstoned, git_map = await _load_page_info(
+            session, repo_id, output, with_git=True
+        )
         path_index = await file_path_index(session, repo_id)
         minor = await _minor_spotlights(session, output, query, repo_id)
         origins = await file_origins(session, repo_id, page_info.values())
@@ -148,6 +170,7 @@ async def _rank_concept_pages(ctx: Any, output: list[dict], query: str, repo_id:
     output = [item for item in output if item["page_id"] not in tombstoned]
     _attach_paths(output, page_info)
     output = filter_dicts_by_key(output, "target_path", _pkg._get_exclude_spec(ctx.path))
+    output = [item for item in output if searched(item.get("target_path"))]
     for item in output:
         target_path = page_info.get(item["page_id"])
         _apply_freshness_boost(item, git_map.get(target_path) if target_path else None)
@@ -192,9 +215,9 @@ async def _concept_search(
     # Files the page retrievers cannot see (a private helper, a local name) get
     # the weakest tail slots.
     output = _reserve_symbol_tail(output, limit, kind)
+    output, ranked = _cap_and_order_document_hits(output, kind, limit)
     _drop_internal_ranking_fields(output)
-    # The full ranked pool, kept so ``candidates`` can reach past the cut.
-    ranked = list(output)
+    _drop_internal_ranking_fields(ranked)
     output = output[:limit]
     await attach_hit_symbols(ctx, query, output)
 
@@ -213,6 +236,35 @@ async def _concept_search(
     return response, ctx
 
 
+async def _resolve_search_scope(
+    raw: str | None, repo: str | None, fed: Federation | None
+) -> ScopeResolution:
+    """*raw* as get_answer reads a scope. Across a workspace it covers what any
+    repo holds of it, and a prefix is missing only when every repo lacks it."""
+    # Imported here: tool_answer reads this package at import.
+    from repowise.server.mcp_server.tool_answer.scope import ScopeResolution, resolve_scope
+
+    async def one(ctx: Any) -> ScopeResolution:
+        async with get_session(ctx.session_factory) as session:
+            repository = await _get_repo(session)
+            return await resolve_scope(session, repository.id, raw, Path(ctx.path))
+
+    if raw is None or not raw.strip():
+        return ScopeResolution(None, [], [])
+    answered = await _per_repo(repo, fed, one)
+    found = [r.scope for _, r in answered if r.scope]
+    missing = [
+        p
+        for p in (answered[0][1].missing if answered else [])
+        if all(p in r.missing for _, r in answered)
+    ]
+    if found:
+        prefixes = dict.fromkeys(p for scope in found for p in scope.split(SCOPE_SEPARATOR))
+        return ScopeResolution(SCOPE_SEPARATOR.join(prefixes), missing, [])
+    nearest = dict.fromkeys(d for _, r in answered for d in r.nearest)
+    return ScopeResolution(None, missing, list(nearest)[:_NEAREST_SHOWN])
+
+
 @mcp.tool(
     surface_order=40,
     artifact_type="search_results",
@@ -228,13 +280,14 @@ async def _concept_search(
 )
 async def search_codebase(
     query: str = "",
-    limit: int = 5,
+    limit: int = DEFAULT_LIMIT,
     page_type: str | None = None,
     kind: str | None = None,
     repo: str | None = None,
     mode: str = "auto",
     symbol_kind: str | None = None,
     pattern: str | None = None,
+    scope: str | None = None,
 ) -> dict:
     """Find code by concept, symbol, or path: hybrid codebase search.
 
@@ -254,6 +307,7 @@ async def search_codebase(
         symbol_kind: function | class | method | ...
         page_type: file_page | module_page.
         repo: Alias, or "all" for workspace-wide.
+        scope: Path prefix to search under; several, comma-separated.
         pattern: Alias for query.
     """
     ignored: list[dict[str, Any]] = []
@@ -278,13 +332,49 @@ async def search_codebase(
     begin_leg_record()
     # One fan-out state for the whole call: a repo that fails one stage is
     # skipped by the next and reported once.
+    from repowise.server.mcp_server.tool_answer.scope import scope_gap_note, scope_miss_note
+
     fed = Federation() if repo == "all" else None
+    scoped = await _resolve_search_scope(scope, repo, fed)
+    if scoped.missing and scoped.scope is None:
+        miss = {"results": [], "note": scope_miss_note(scoped), "_meta": _build_meta()}
+        if scoped.nearest:
+            miss["scope_suggestions"] = scoped.nearest
+        attach_ignored_arguments(miss, ignored)
+        return fed.annotate(miss) if fed is not None else miss
+    with searching_in(scoped.scope):
+        response = await _search(
+            query, limit, page_type, kind, repo, mode, symbol_kind, ignored, fed
+        )
+    if gap := scope_gap_note(scoped):
+        response["scope_note"] = gap
+    elif scoped.scope and not (response.get("results") or response.get("lines")):
+        response["scope_note"] = (
+            f"Searched {scope_label(scoped.scope)} only: widen the scope or omit it."
+        )
+    return response
+
+
+async def _search(
+    query: str,
+    limit: int,
+    page_type: str | None,
+    kind: str | None,
+    repo: str | None,
+    mode: str,
+    symbol_kind: str | None,
+    ignored: list[dict[str, Any]],
+    fed: Federation | None,
+) -> dict:
+    """Route one validated query to its search and attach what every reply carries."""
     names = await _indexed_names(repo, fed, query)
     if mode in ("auto", "symbol") and (declared := declared_name(query, names)):
         # The keyword names no symbol; ranked with it, ``class Article`` found
         # a docstring that says "class" and none of the classes.
         query, mode = declared, "symbol"
     resolved_mode = _resolve_mode(query, mode, names)
+    if mode == "auto" and kind == "doc":
+        resolved_mode = "concept"
     grep_hint = _grep_hint_for(query, names, resolved_mode)
     issue = await _issue_files(repo, query, names)
 
@@ -295,7 +385,7 @@ async def search_codebase(
         _pkg._lead_candidates(structured, issue, limit)
         await attach_line_hits(structured, query, resolved_mode, names, repo, fed)
         attach_ignored_arguments(structured, ignored)
-        if fed is None and resolved_mode == "symbol":
+        if fed is None and resolved_mode == "symbol" and kind is None:
             await _pkg.attach_directory_hit(structured, query, repo, limit)
         _note_keyword_only(structured, query, resolved_mode)
         return _flag_degraded_legs(_drop_echoed_candidates(structured))
@@ -320,7 +410,8 @@ async def search_codebase(
     # Last, so nothing above has to know the field is on its way out.
     _slim_served_rows(response["results"], {None: _page_language(ctx)})
     _serve_snippets(response["results"])
-    await _pkg.attach_directory_hit(response, query, repo, limit)
+    if kind is None:
+        await _pkg.attach_directory_hit(response, query, repo, limit)
     _note_keyword_only(response, query, resolved_mode)
     return _flag_degraded_legs(_drop_echoed_candidates(response))
 

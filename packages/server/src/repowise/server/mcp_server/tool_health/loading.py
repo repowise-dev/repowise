@@ -575,6 +575,9 @@ async def _read_fix_first(
     full = without_sources(
         full, await measured_hotspot_ids(session, repository.id, without_step=True)
     )
-    return queue_view(full, limit=req.fix_first_cap, offset=req.fix_first_cursor), full
+    page = queue_view(
+        full, limit=req.fix_first_cap, offset=req.fix_first_cursor, part=req.fix_first_part
+    )
+    return page, full
 
 

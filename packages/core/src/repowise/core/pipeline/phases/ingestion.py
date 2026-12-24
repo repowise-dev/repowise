@@ -219,6 +219,7 @@ def _skipped_source_line(skipped_source: Any) -> str:
 
 # Source files named on the console before the rest are left to the report.
 _SKIPPED_SOURCES_SHOWN = 20
+_UNLISTABLE_SHOWN = 3
 
 #: Every file left out on size or as generated, one per line, rewritten by each
 #: full walk. The console names a few; this names them all.
@@ -280,6 +281,16 @@ def _emit_traversal_summary(
     ]
     if skipped:
         progress.on_message("info", f"  Excluded: {', '.join(skipped)}")
+    if closed := getattr(stats, "unlistable_dirs", None):
+        shown = ", ".join(closed[:_UNLISTABLE_SHOWN])
+        more = f" and {len(closed) - _UNLISTABLE_SHOWN:,} more" * (len(closed) > _UNLISTABLE_SHOWN)
+        # A notice: a warning makes ``init`` exit as incomplete, and a service's
+        # private folder is there on every run.
+        progress.on_message(
+            "notice",
+            f"  Could not open {shown}{more}, so any files in there are not in the index. "
+            "Git tracks nothing there. After access is back, run `repowise init --force`.",
+        )
 
     # Name the skipped *source* files. The aggregate line above cannot carry
     # this: "39 oversized" reads as images and lockfiles, so a dropped entry
@@ -948,13 +959,17 @@ async def _parse_stage(
 
 
 def _detect_tech_items(
-    repo_path: Path, progress: ProgressCallback | None, *, consequence: str
+    repo_path: Path,
+    progress: ProgressCallback | None,
+    *,
+    consequence: str,
+    build_units: Any = None,
 ) -> list:
     """Detect the repo's tech stack; a failure warns and yields ``[]``."""
     try:
         from repowise.core.ingestion.tech_stack import detect_tech_stack
 
-        return detect_tech_stack(repo_path)
+        return detect_tech_stack(repo_path, build_units)
     except Exception as tech_exc:
         logger.warning("tech_stack_detection_failed", error=str(tech_exc))
         emit_warning(
@@ -1183,15 +1198,26 @@ async def _run_ingestion(
     from repowise.core.pipeline.incremental.feature import incremental_graph_enabled
 
     if incremental_graph_enabled():
+        from repowise.core.pipeline.incremental.graph_seed import invalidate_seed_edge_cache
         from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
 
+        # An init stopped before it persists must not leave the previous snapshot
+        # beside these resolutions: an update would trust both.
+        invalidate_seed_edge_cache(repo_path)
         save_resolutions(
-            repo_path / ".repowise", parsed_files, graph_builder.import_resolutions, source_map
+            repo_path / ".repowise",
+            parsed_files,
+            graph_builder.import_resolutions,
+            source_map,
+            engine_reads=graph_builder.engine_reads,
         )
     # Stack detection and framework edges fail separately: the stack also
     # feeds the persisted tech list and the editor files.
     tech_items = _detect_tech_items(
-        repo_path, progress, consequence=", along with every edge that depends on them."
+        repo_path,
+        progress,
+        consequence=", along with every edge that depends on them.",
+        build_units=graph_builder.build_units,
     )
     _add_framework_edges(graph_builder, tech_items, progress)
     await _add_dynamic_hints(graph_builder, repo_path, file_infos, source_map, progress)

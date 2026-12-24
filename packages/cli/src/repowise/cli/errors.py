@@ -67,6 +67,7 @@ FAILURE_REASONS: dict[str, str] = {
     "home_folder": "The path is the home folder, which cannot hold an index.",
     "invalid_path": "The path given does not exist or is not a folder.",
     "no_source_files": "The folder has no source files to index.",
+    "unlistable_folder": "A folder the index covers could not be listed, so the run stopped.",
     "not_a_git_repository": "The folder is not a git repository.",
     # Providers and embedders.
     "no_provider_configured": "No LLM provider is configured for a step that needs one.",
@@ -89,6 +90,7 @@ FAILURE_REASONS: dict[str, str] = {
     "seed_from_is_target": "--seed-from names the folder being indexed.",
     "no_sync_base": "update has no recorded commit to update from.",
     "missing_sync_base": "The recorded commit to update from is gone from git.",
+    "prune_held": "A refused deleted-file prune holds the sync pointers until it is reconciled.",
     "git_diff_failed": "git could not diff the recorded commit against HEAD.",
     "full_needs_one_repo": "--full runs on one repo, not a workspace.",
     "full_catch_up_json_progress": "--progress json is not supported by this --full run.",
@@ -102,6 +104,12 @@ FAILURE_REASONS: dict[str, str] = {
     "prompt_no_tty": "A question needs an answer and there is no terminal to give it.",
     "structural_page": "--page names a page built from code, which generate does not write.",
     "all_pages_failed": "Every page generate planned failed, so none was written.",
+    # sources sync --source.
+    "source_not_configured": "The source named by --source lacks a setting it needs.",
+    "source_refused": "The source's far side refused a value its settings hold.",
+    "source_unavailable": "The source's far side could not be reached.",
+    "source_failed": "The source's sync raised an error.",
+    "source_not_stored": "The source named by --source ended without storing.",
     # serve.
     "bad_host": "--host names an address this machine cannot bind.",
     "bind_failed": "The API server could not bind its host and port.",
@@ -149,6 +157,7 @@ FAILURE_REASONS: dict[str, str] = {
     "sync_off": "Decision sync is off for this repo.",
     "offline": "REPOWISE_OFFLINE is set, so nothing goes over the network.",
     "not_github": "The repo has no GitHub origin to sync with.",
+    "bundle_incomplete": "A part of the offline bundle could not be staged.",
     "signed_out": "Not signed in to repowise.dev.",
     # Health, read commands and evaluations.
     "plan_not_found": "No refactoring plan has the id named.",

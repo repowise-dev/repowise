@@ -104,6 +104,19 @@ def test_a_new_function_the_size_of_the_slice_counts_as_the_helper() -> None:
     assert (payoff.outcome, payoff.new_symbol) == (APPLIED, "a.py::rows")
 
 
+def test_an_id_that_gained_an_owner_is_still_the_same_function() -> None:
+    before = _measures(_fact("a.rs::Job::run", 14, 50), _fact("a.rs::Job::fmt", 5, 18))
+    after = _measures(
+        _fact("a.rs::Job::run#impl(Task)", 8, 30),
+        _fact("a.rs::Job::fmt#impl(Debug)", 5, 18),
+        _fact("a.rs::Job::fmt#impl(Display)", 5, 18),
+    )
+    payoff = _classify(before, after)
+    assert (payoff.outcome, payoff.new_symbol) == (TARGET_CHANGED, None)
+    after |= _measures(_fact("a.rs::Job::_load_rows#impl(Task)", 6, 18))
+    assert _classify(before, after).new_symbol == "a.rs::Job::_load_rows#impl(Task)"
+
+
 def test_any_new_function_is_not_enough_for_applied() -> None:
     before = _measures(_fact("a.py::run", 14, 50))
     # Shed the complexity, but the only new function is far smaller than the slice.

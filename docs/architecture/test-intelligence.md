@@ -28,8 +28,8 @@ bug-magnet files have no test named for them, while the graph finds the tests:
 ## Two graphs, two directions
 
 The **call graph** leads: seed a test file's symbols and walk `EXECUTION_EDGE_TYPES`
-(`ingestion/models.py`: `SYMBOL_USE_EDGE_TYPES` minus `references`, since a name in a
-dispatch table is a mention, not a transfer of control; dead code asks "is this used",
+(`ingestion/models.py`: `SYMBOL_USE_EDGE_TYPES` minus `references` and `starts_job`, since a name in a
+dispatch table is a mention and a queued job runs in a worker, neither a transfer of control; dead code asks "is this used",
 this asks "is this run"). The **import graph** is weaker: an import pulls in every
 symbol while the test may touch one. Measured against real per-test coverage on this
 repository, over the slice with complete attribution (37 test files, 159 provably
@@ -243,6 +243,18 @@ Matching by file never selects fewer tests than matching by line. A changed file
 covering tests were matched by file is listed in `matched_by_file`, and the selection
 and the CLI name it. Function-scoped matching (a change wholly inside function bodies)
 and module-level matching (below) still need a map at the base or head.
+
+## Which files are tests
+
+Selection names a file as a test when its name says so (`test_a.py`, `a.spec.ts`,
+`CartTests.cs`). In a test tree the text decides for the rest
+(`analysis/test_case_text.py`): `test/app.js` with an `it('...')`, a Cargo integration test with a
+`#[test]` or `CartTester.cs` with a `[Fact]` is a test, and a file with no case is a helper,
+whose importers run instead. A test found by its text runs and is treated as a helper too,
+since other tests may build on it: when no test is known to use it, a change reaching it
+still runs everything. This covers Python (outside a pytest config, or with a name its
+`python_files` takes), JavaScript and TypeScript, Java and Kotlin, C# and F#, C++ and Rust.
+Go, Ruby, PHP and Perl runners go by the file name, and so does selection.
 
 ## Module-level changes
 

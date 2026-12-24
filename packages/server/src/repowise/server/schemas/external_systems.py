@@ -244,8 +244,9 @@ class PackageAdvisoryRow(BaseModel):
 class PackageAdvisoriesResponse(BaseModel):
     """The package's stored advisories, strongest tier first.
 
-    *imported* is False when no advisory document was ever imported, so an
-    empty list then means "not checked", not "no advisories".
+    *imported* is False when no document that states advisories was imported
+    (none at all, or a plain SBOM), so an empty list then means "not checked",
+    not "no advisories".
     """
 
     imported: bool

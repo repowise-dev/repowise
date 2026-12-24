@@ -5,11 +5,13 @@ from __future__ import annotations
 import importlib
 import pkgutil
 import posixpath
+from dataclasses import make_dataclass
 from pathlib import Path, PurePosixPath
 
 import pytest
 
 import repowise.core.workspace.service_names as service_names
+import repowise.core.workspace.service_names.base as service_names_base
 from repowise.core.workspace.contracts import Contract, ContractStore
 from repowise.core.workspace.cross_repo import CrossRepoOverlay
 from repowise.core.workspace.matching import annotate_consumer_targets, run_matching
@@ -20,13 +22,19 @@ from repowise.core.workspace.service_names import (
     SOURCES,
     ServiceNameMap,
     build_service_name_map,
+    k8s_workload,
     service_names_fingerprint,
 )
 from repowise.core.workspace.service_names.base import (
+    Claim,
     ServiceNameSource,
+    address_path,
     host_of,
+    image_name,
     join_config_path,
+    known_image_name,
 )
+from repowise.core.workspace.service_names.yaml_docs import load_yaml_docs
 from repowise.core.workspace.system_graph import build_system_graph
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "service_names"
@@ -312,6 +320,52 @@ def test_host_of(key: str, value: str, host: str | None) -> None:
     assert host_of(key, value) == host
 
 
+@pytest.mark.parametrize(
+    ("address", "path"),
+    [
+        ("http://orders:8080/Orders-API/", "/orders-api"),
+        ("orders:8080", ""),
+        ('"http://orders:8080/orders-api"', "/orders-api"),
+        ("http://orders/x?y=1", None),
+        ("http://orders/x#f", None),
+        ("http://orders/x/../y", None),
+        ("http://orders/./y", None),
+        ("http://orders/v1:beta/x", None),
+        ("http://orders/orders%2dapi", None),
+        ("//orders/x", "/x"),
+    ],
+)
+def test_address_path(address: str, path: str | None) -> None:
+    assert address_path(address) == path
+
+
+def test_an_env_entry_keeps_the_path_its_value_carries(tmp_path: Path) -> None:
+    (tmp_path / "orders").mkdir()
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    (deploy / "docker-compose.yml").write_text(
+        "services:\n  orders: {build: ../orders}\n  web:\n    environment:\n"
+        "      A_URL: http://orders/a/\n      D_URL: http://orders/d\n"
+    )
+    (deploy / ".env").write_text("B_URL=http://orders\nD_URL=http://orders/other\n")
+    (deploy / "Dockerfile").write_text("FROM scratch\nENV C_URL=http://orders/c\n")
+    (deploy / "main.tf").write_text(
+        'resource "aws_lambda_function" "w" {\n  environment {\n    variables = {\n'
+        '      E_URL = "http://orders/e"\n    }\n  }\n}\n'
+        'resource "google_cloud_run_service" "r" {\n'
+        '  env {\n    name = "F_URL"\n    value = "http://orders/f"\n  }\n}\n'
+    )
+    m = build_service_name_map(_repos(tmp_path, "deploy", "orders"))
+    assert {n: e.value_path for (k, n), e in m.entries.items() if k == ENV} == {
+        "a_url": "/a",
+        "b_url": "",
+        "c_url": "/c",
+        "e_url": "/e",
+        "f_url": "/f",
+        "d_url": None,  # two files, two paths
+    }
+
+
 # ---------------------------------------------------------------------------
 # Matching
 # ---------------------------------------------------------------------------
@@ -356,6 +410,74 @@ def test_a_mapped_host_narrows_a_shared_path_and_names_the_rule() -> None:
         ("statistics", LinkStrategy.SERVICE_MAPPED)
     ]
     assert state.service_links == []
+
+
+def test_the_known_start_of_a_host_places_the_call() -> None:
+    """``http://user${domain}``: the exact name is known, its DNS suffix is not."""
+    contracts = [
+        _http("user", "provider", "/cards"),
+        _http("shop", "provider", "/cards"),
+        _http("web", "consumer", "/cards", host_prefix="user"),
+        _http("web", "consumer", "/cards/{param}", "DELETE", host_prefix="user"),
+    ]
+    annotate_consumer_targets(contracts, {}, _names(user="user"))
+    state = run_matching(contracts)
+    assert [(lk.provider_repo, lk.strategy) for lk in state.links] == [
+        ("user", LinkStrategy.SERVICE_MAPPED)
+    ]
+    [svc] = state.service_links
+    assert (svc.provider_repo, svc.strategy) == ("user", LinkStrategy.HOST_ONLY)
+    assert svc.provider_symbol == "user (compose)"
+
+
+def test_an_unknown_start_of_a_host_places_nothing() -> None:
+    contracts = [
+        _http("users", "provider", "/cards"),
+        _http("web", "consumer", "/cards", host_prefix="user"),
+        _http("web", "consumer", "/nowhere", host_prefix="user"),
+    ]
+    annotate_consumer_targets(contracts, {}, _names(users="users"))
+    assert not {"target_repo", "external"} & contracts[1].meta.keys()
+    state = run_matching(contracts)
+    assert [(lk.provider_repo, lk.strategy) for lk in state.links] == [
+        ("users", LinkStrategy.EXACT_ID)
+    ]
+    assert state.service_links == []
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_only_a_known_start_of_a_host_leaves_the_pages_own_origin(known: bool) -> None:
+    """An unknown name changes nothing: the own service serves the ``fetch``, as before."""
+    contracts = [
+        _http("web", "provider", "/cards"),
+        _http("user", "provider", "/cards"),
+        _http("web", "consumer", "/cards", host_prefix="user" if known else "nope", client="fetch"),
+    ]
+    annotate_consumer_targets(contracts, {}, _names(user="user"))
+    links = [lk.provider_repo for lk in run_matching(contracts).links]
+    assert links == (["user"] if known else [])
+
+
+def test_service_bases_place_the_start_of_a_host() -> None:
+    contracts = [
+        _http("a", "provider", "/x"),
+        _http("b", "provider", "/x"),
+        _http("web", "consumer", "/x", host_prefix="api"),
+    ]
+    annotate_consumer_targets(contracts, {"api": "b"}, _names(api="a"))
+    [link] = run_matching(contracts).links
+    assert link.provider_repo == "b"
+
+
+def test_an_unknown_start_of_a_host_leaves_the_call_to_its_base_token() -> None:
+    contracts = [
+        _http("a", "provider", "/x"),
+        _http("b", "provider", "/x"),
+        _http("web", "consumer", "/x", host_prefix="nope", base_token="API_BASE"),
+    ]
+    annotate_consumer_targets(contracts, {"api_base": "b"}, _names(api="a"))
+    [link] = run_matching(contracts).links
+    assert link.provider_repo == "b"
 
 
 def test_service_bases_win_over_the_map() -> None:
@@ -492,6 +614,8 @@ def test_the_stored_map_round_trips_and_its_fingerprint_tracks_its_inputs(tmp_pa
     m = build_service_name_map(repos, root)
     again = ServiceNameMap.from_dict(m.to_dict("fp"))
     assert again.entries == m.entries and again.repos == m.repos
+    stored = ServiceNameMap(ambiguous={(ENV, "cart_url"): ("cart", "web")})
+    assert ServiceNameMap.from_dict(stored.to_dict()).ambiguous == stored.ambiguous
 
     heads = {"a": "1", "b": "2"}
     (tmp_path / "README.md").write_text("x")
@@ -502,6 +626,14 @@ def test_the_stored_map_round_trips_and_its_fingerprint_tracks_its_inputs(tmp_pa
     assert service_names_fingerprint({**heads, "b": "3"}, tmp_path) != fp
     (tmp_path / "docker-compose.yml").write_text("services: {}\n")
     assert service_names_fingerprint(heads, tmp_path) != fp
+
+
+def test_the_fingerprint_changes_with_the_fields_of_an_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fingerprint = service_names_fingerprint({"a": "1"}, None)
+    monkeypatch.setattr(service_names, "ServiceName", make_dataclass("Entry", ["name"]))
+    assert service_names_fingerprint({"a": "1"}, None) != fingerprint
 
 
 @pytest.mark.parametrize(
@@ -630,3 +762,116 @@ def test_terraform_refuses_unfinished_literals_and_nonliteral_containers(tmp_pat
     from repowise.core.workspace.service_names.terraform import read
 
     assert list(read(SourceFile(tmp_path / "main.tf", text))) == []
+
+
+# ---------------------------------------------------------------------------
+# Odd files
+# ---------------------------------------------------------------------------
+
+
+def test_a_number_too_long_for_a_port_leaves_the_rest_of_the_file(tmp_path: Path) -> None:
+    compose = "services:\n  {}:\n    image: org/shop\n    ports: ['{}:80']\n"
+    (tmp_path / "shop" / "good").mkdir(parents=True)
+    (tmp_path / "shop" / "compose.yml").write_text(compose.format("odd", "1" * 5000))
+    (tmp_path / "shop" / "good" / "compose.yml").write_text(compose.format("cart", "008080"))
+    found = build_service_name_map(_repos(tmp_path, "shop"))
+    ports = {w.name: (w.ports, w.host_ports) for w in found.workloads}
+    assert ports == {"odd": ((80,), ()), "cart": ((80,), (8080,))}
+    assert found.unread == ()
+
+
+def test_a_file_a_source_fails_on_is_counted_and_the_others_are_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def read(file):
+        yield Claim(name=file.text, aliases=("shop",))
+        if file.text == "odd":
+            raise RecursionError
+
+    source = ServiceNameSource(name="odd", filenames=("*.odd",), read=read)
+    monkeypatch.setattr(service_names, "SOURCES", (source,))
+    (tmp_path / "shop" / "tests").mkdir(parents=True)
+    (tmp_path / "shop" / "demo").mkdir()
+    for rel, text in {
+        "a.odd": "odd",
+        "shop/a.odd": "odd",
+        "shop/b.odd": "cart",
+        "shop/c.odd": "x" * 512_001,
+        "shop/demo/a.odd": "odd",
+    }.items():
+        (tmp_path / rel).write_text(text)
+    found = build_service_name_map(_repos(tmp_path, "shop"), tmp_path)
+    assert _mapped(found) == {"cart": ("shop", "odd")}
+    assert found.unread == ("shop/a.odd", "shop/c.odd", "a.odd")
+    assert ServiceNameMap.from_dict(found.to_dict()) == found
+
+
+@pytest.mark.parametrize(("opening", "closing"), [("[", "]"), ("{a: ", "}"), ("- ", "")])
+def test_yaml_nested_too_deeply_is_refused_before_it_is_built(opening: str, closing: str) -> None:
+    assert len(load_yaml_docs(opening * 100 + "x" + closing * 100)) == 1
+    with pytest.raises(RecursionError, match="nested deeper than 100"):
+        load_yaml_docs(opening * 100_000 + "x" + closing * 100_000)
+
+
+@pytest.mark.parametrize("opening", ["${", "{{"])
+def test_a_placeholder_never_closed_is_read_once(opening: str) -> None:
+    """The first opening takes the rest of the name, so no later one is scanned from again."""
+    name = opening * 20_000
+    assert service_names_base._PLACEHOLDER_RE.findall(name) == [name]
+    assert (image_name(f"org/{name}"), known_image_name(f"org/{name}")) == ("", "")
+    assert known_image_name("org/cart:" + opening) == "cart"
+
+
+def test_a_chart_expression_not_closed_on_its_line_stays_as_written() -> None:
+    line = "{{" * 20_000
+    assert k8s_workload._EXPRESSION_RE.findall(f"{line}\nx") == [line]
+    text = f"a: '{{{{ .Values.a }}}}-b'\nc: '{line}'"
+    assert list(k8s_workload._docs(text)) == [{"a": "$value-b", "c": line}]
+
+
+def test_a_manifest_name_maven_fills_in_names_nothing(tmp_path: Path) -> None:
+    (tmp_path / "shop" / "k8s").mkdir(parents=True)
+    for kind in ("Service", "Deployment"):
+        (tmp_path / "shop" / "k8s" / f"{kind}.yml").write_text(
+            f"kind: {kind}\nmetadata:\n  name: @project.artifactId@\n"
+            "spec: {template: {spec: {containers: [{name: main}]}}}\n"
+        )
+    m = build_service_name_map({"shop": tmp_path / "shop"})
+    assert not m.entries and not m.workloads
+
+
+def test_a_module_maven_names_keeps_its_base_path_and_takes_no_profiles_name(tmp_path: Path) -> None:
+    resources = tmp_path / "shop" / "src" / "main" / "resources"
+    resources.mkdir(parents=True)
+    (resources / "application.yml").write_text(
+        "spring:\n  application:\n    name: @project.artifactId@\n"
+        "server.servlet.context-path: /ord\n"
+        "---\nspring.config.activate.on-profile: k8s\nspring.application.name: orders-k8s\n"
+    )
+    m = build_service_name_map({"shop": tmp_path / "shop"})
+    assert not m.entries
+    assert [b.path for b in m.base_paths] == ["/ord"]
+
+
+def test_a_plain_at_sign_in_a_name_or_a_base_path_is_read(tmp_path: Path) -> None:
+    resources = tmp_path / "shop" / "src" / "main" / "resources"
+    resources.mkdir(parents=True)
+    (resources / "application.properties").write_text(
+        "spring.application.name=svc@1\nserver.servlet.context-path=/@team\n"
+    )
+    m = build_service_name_map({"shop": tmp_path / "shop"})
+    assert [name for _, name in m.entries] == ["svc@1"]
+    assert [b.path for b in m.base_paths] == ["/@team"]
+
+
+def test_a_base_path_maven_fills_in_is_not_read(tmp_path: Path) -> None:
+    resources = tmp_path / "shop" / "src" / "main" / "resources"
+    resources.mkdir(parents=True)
+    (resources / "application.yml").write_text(
+        "info.version: @project.version@  # filled in\n"
+        "spring.application.name: orders\n"
+        "server.servlet.context-path: /@project.artifactId@\n"
+    )
+    m = build_service_name_map({"shop": tmp_path / "shop"})
+    assert [name for _, name in m.entries] == ["orders"]
+    assert not m.base_paths

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.resolvers.dotnet.namespace_map import (
     build_namespace_map,
@@ -122,6 +124,48 @@ class TestPartialClassEdges:
         assert edge_ab["hint_source"] == "partial_class"
         assert edge_ba and edge_ba["hint_source"] == "partial_class"
 
+    def test_every_split_type_is_named_when_two_share_a_file_pair(self, tmp_path: Path) -> None:
+        for name in ("a.cs", "b.cs"):
+            (tmp_path / name).write_text(
+                "namespace Acme;\npublic partial class Order { }\npublic partial class Invoice { }\n"
+            )
+        graph = _build(tmp_path)
+        split = graph.graph["split_partial_types"]
+        assert sorted(split["a.cs"]) == sorted(split["b.cs"]) == ["Invoice", "Order"]
+
+    def test_a_split_map_cut_short_by_an_error_is_not_published(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Health reads the map as complete, so a partial one would score the
+        types it missed from one part. Unknown is the honest answer."""
+        import networkx as nx
+
+        add_edge = nx.DiGraph.add_edge
+
+        def failing(self, a, b, **attrs):
+            if attrs.get("hint_source") == "partial_class":
+                raise RuntimeError("boom")
+            return add_edge(self, a, b, **attrs)
+
+        monkeypatch.setattr(nx.DiGraph, "add_edge", failing)
+        for name in ("a.cs", "b.cs"):
+            (tmp_path / name).write_text("namespace Acme;\npublic partial class Order { }\n")
+        assert "split_partial_types" not in _build(tmp_path).graph
+
+    def test_a_designer_part_outside_the_graph_still_makes_the_type_split(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "Form1.cs").write_text(
+            "namespace A;\npublic partial class Form1 { void Load() { } }\n"
+        )
+        (tmp_path / "Form1.Designer.cs").write_text(
+            "namespace A;\npublic partial class Form1 { private int button1; }\n"
+        )
+        (tmp_path / "Plain.cs").write_text("namespace A;\npublic partial class Plain { }\n")
+        split = _build(tmp_path).graph["split_partial_types"]
+        assert split.get("Form1.cs") == ["Form1"]
+        assert "Plain.cs" not in split
+
     def test_non_partial_same_names_not_linked(self, tmp_path: Path) -> None:
         (tmp_path / "a.cs").write_text("namespace A;\npublic class Order {}\n")
         (tmp_path / "b.cs").write_text("namespace B;\npublic class Order {}\n")
@@ -171,9 +215,9 @@ class TestPartialFragmentScope:
         calls = _calls(_build(tmp_path), "Registry.cs::Registry::Get")
         assert calls == {
             # ``new GenericRegistry<TResult>(..)`` reaches the constructor.
-            "Registry.TResult.cs::GenericRegistry::GenericRegistry": "enclosing_class",
-            "Registry.TResult.cs::Registry::Helper": "enclosing_class",
-            "Registry.TResult.cs::Registry::Other": "self_scope",
+            "Registry.TResult.cs::GenericRegistry::GenericRegistry": "type_engine",
+            "Registry.TResult.cs::Registry::Helper": "type_engine",
+            "Registry.TResult.cs::Registry::Other": "type_engine",
         }
 
     def test_same_named_member_of_an_unrelated_class_is_not_linked(
@@ -234,10 +278,10 @@ class TestPartialFragmentScope:
         )
         graph = _build(tmp_path)
         assert _calls(graph, "Policy.Execute.cs::Policy::Execute") == {
-            "Policy.Impl.cs::Policy::Implementation": "enclosing_class"
+            "Policy.Impl.cs::Policy::Implementation": "type_engine"
         }
         assert _calls(graph, "Policy.TResult.Execute.cs::Policy::Execute") == {
-            "Policy.TResult.Impl.cs::Policy::Implementation": "enclosing_class"
+            "Policy.TResult.Impl.cs::Policy::Implementation": "type_engine"
         }
 
     def test_construction_of_a_type_is_not_bound_to_a_same_named_method(
@@ -310,7 +354,7 @@ class TestPartialFragmentScope:
         )
         graph = _build(tmp_path)
         assert _calls(graph, "Chaos.Index.cs::Chaos::Use") == {
-            "Chaos.Fault.cs::Chaos::FaultGenerator": "enclosing_class"
+            "Chaos.Fault.cs::Chaos::FaultGenerator": "type_engine"
         }
 
     def test_construction_of_an_unindexed_type_is_not_bound_to_a_method(

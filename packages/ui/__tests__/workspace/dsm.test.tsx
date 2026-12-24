@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import type {
-  ConformanceReport,
   DsmCell,
   SystemEdge,
   SystemGraph,
@@ -9,7 +8,6 @@ import type {
 } from "@repowise-dev/types";
 import { buildDsm } from "../../src/workspace/dsm/dsm";
 import { DsmMatrixView } from "../../src/workspace/dsm/dsm-matrix";
-import { SystemMapConformancePanel } from "../../src/workspace/system-map/system-map-conformance-panel";
 
 function node(id: string, over: Partial<SystemNode> = {}): SystemNode {
   return {
@@ -77,60 +75,3 @@ describe("DsmMatrixView", () => {
   });
 });
 
-function report(over: Partial<ConformanceReport> = {}): ConformanceReport {
-  const violations = over.violations ?? [];
-  const cycles = over.cycles ?? [];
-  return {
-    version: 1,
-    generated_at: "t",
-    rules_evaluated: 1,
-    violations,
-    cycles,
-    violation_count: violations.length,
-    cycle_count: cycles.length,
-    total_cycles: cycles.length,
-    violating_repos: [],
-    ...over,
-  };
-}
-
-describe("SystemMapConformancePanel", () => {
-  it("lists a violation and its rule", () => {
-    render(
-      <SystemMapConformancePanel
-        report={report({
-          violations: [
-            {
-              rule_source: "frontend",
-              rule_target: "db",
-              rule_description: "no direct db",
-              source: "frontend",
-              source_name: "frontend",
-              target: "db",
-              target_name: "db",
-              edge_id: "frontend->db",
-              edge_kind: "http",
-              severity: "violation",
-            },
-          ],
-        })}
-        onClear={() => {}}
-      />,
-    );
-    expect(screen.getByText(/architecture conformance/i)).toBeInTheDocument();
-    expect(screen.getByText(/frontend !-> db/)).toBeInTheDocument();
-    expect(screen.getByText(/no direct db/)).toBeInTheDocument();
-  });
-
-  it("shows the clean state when there are no findings", () => {
-    render(<SystemMapConformancePanel report={report()} onClear={() => {}} />);
-    expect(screen.getByText(/no rule violations or dependency cycles/i)).toBeInTheDocument();
-  });
-
-  it("renders nothing when the report is null", () => {
-    const { container } = render(
-      <SystemMapConformancePanel report={null} onClear={() => {}} />,
-    );
-    expect(container.firstChild).toBeNull();
-  });
-});

@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import TypeVar
+from urllib.parse import urlsplit
 
 _P = TypeVar("_P", bound=PurePath)
 
@@ -24,6 +25,11 @@ HOST = "host"
 #: A config key whose value names a host (``CATALOGUE_URL: http://catalogue:8080``),
 #: matched against a consumer's unresolved base token (``${CATALOGUE_URL}``).
 ENV = "env"
+#: A port of this machine (``localhost:5120``) the project at a claim's ``at`` listens on.
+PORT = "port"
+#: A route's target on this machine, named by its port: the one service of the gateway's
+#: repo a :data:`PORT` claim places on it.
+LOCAL = "local"
 
 
 @dataclass(frozen=True)
@@ -63,7 +69,11 @@ class Claim:
     A claim with a ``route`` says instead that a gateway forwards that path
     prefix to *name*; *name* resolves like a ``ref``, through the finished host
     map and then the repo aliases, or with ``kind`` :data:`ENV` through the
-    finished env keys (an nginx template's ``${CATALOGUE_HOST}``).
+    finished env keys (an nginx template's ``${CATALOGUE_HOST}``), or with
+    :data:`LOCAL` through the :data:`PORT` claims.
+
+    An :data:`ENV` claim's ``value_path`` is the path its value carries after the
+    host (:func:`address_path`).
     """
 
     name: str
@@ -74,6 +84,41 @@ class Claim:
     ref: str | None = None
     own_repo: bool = False
     route: Route | None = None
+    value_path: str | None = None
+
+
+@dataclass(frozen=True)
+class Workload:
+    """A program a deploy file starts, and what the file says about its code.
+
+    ``at`` is the folder it is built from and ``dockerfile`` the file that
+    builds it; without either, ``image`` (as written, defaults applied) is all
+    there is to place it by. ``ports`` are the ones it listens on and
+    ``host_ports`` the ones the machine publishes for them. ``hosts`` are its
+    configuration entries that name a host.
+    """
+
+    name: str
+    at: Path | None = None
+    dockerfile: Path | None = None
+    image: str = ""
+    command: str = ""
+    #: A CronJob's schedule.
+    schedule: str = ""
+    #: Runs once and ends (a Kubernetes Job, a Procfile's ``release``).
+    once: bool = False
+    ports: tuple[int, ...] = ()
+    host_ports: tuple[int, ...] = ()
+    hosts: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class Image:
+    """What a Dockerfile builds: its last ``FROM``, the program it starts, its ``EXPOSE`` ports."""
+
+    base: str
+    command: str = ""
+    ports: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -97,7 +142,7 @@ class ServiceNameSource:
 
     name: str
     filenames: tuple[str, ...]
-    read: Callable[[SourceFile], Iterable[Claim]]
+    read: Callable[[SourceFile], Iterable[Claim | Workload | Image]]
     under: frozenset[str] = frozenset()
     marker: str = ""
     _gate: re.Pattern[str] = field(init=False, repr=False, compare=False)
@@ -135,6 +180,8 @@ _ADDRESS_KEY_RE = re.compile(
 
 
 _PATTERN_SEGMENT_RE = re.compile(r"[*{}?<>()\[\]$^]")
+# The unreserved characters of RFC 3986, no client encodes them; not ``.`` and ``..``.
+_PLAIN_SEGMENT_RE = re.compile(r"(?!\.{1,2}$)[A-Za-z0-9._~-]+")
 _WHOLE_SEGMENT_RE = re.compile(r"^(?:\*{1,2}|\{[^{}]*\})$")
 
 #: :func:`literal_prefix` kinds: a whole wildcard or variable segment follows the
@@ -189,6 +236,8 @@ def template_upstream(pattern: str, forwarded: str) -> str | None:
     return heads[1] if tails[0] == tails[1] else None
 
 
+# One that is never closed runs to the end, so no text is scanned again from each opening.
+_PLACEHOLDER_RE = re.compile(r"\$\{[^}]*(?:\}|\Z)|\{\{.*?(?:\}\}|\Z)", re.DOTALL)
 _DEFAULT_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^${}]*)\}")
 
 
@@ -216,19 +265,102 @@ def host_of(key: str, value: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
+def local_name(address: str) -> str:
+    """``localhost:5120`` for any address with that port, ``""`` for one with none."""
+    try:
+        port = urlsplit(address.strip()).port
+    except ValueError:
+        return ""
+    return f"localhost:{port}" if port else ""
+
+
+def address_target(address: str) -> tuple[str, str]:
+    """``(name, kind)`` of the service at *address*: a :data:`HOST`, or a :data:`LOCAL` port.
+    The name is ``""`` when *address* names no host."""
+    from repowise.core.workspace.extractors.http.paths import LOCALHOST_HOSTS
+
+    host = host_of("address", address) or ""
+    local = local_name(address) if host in LOCALHOST_HOSTS else ""
+    return (local, LOCAL) if local else (host, HOST)
+
+
+def config_hosts(entries: Iterable[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
+    """``(key, host)`` of each config entry whose value is an address, in order."""
+    return tuple((key, host) for key, value in entries if (host := host_of(key, value)))
+
+
+def image_name(image: str) -> str:
+    """The last part of an image's name: ``org/cart:1.2`` is ``cart``, ``""`` when it is a variable."""
+    name = _PLACEHOLDER_RE.sub("", with_defaults(image)).rsplit("/", 1)[-1]
+    return name.split("@", 1)[0].split(":", 1)[0].strip().lower()
+
+
+def known_image_name(image: str) -> str:
+    """:func:`image_name`, or ``""`` when a variable or a template fills in part of the name."""
+    last = _PLACEHOLDER_RE.sub("$", with_defaults(image)).rsplit("/", 1)[-1]
+    return "" if "$" in last.split("@", 1)[0].split(":", 1)[0] else image_name(image)
+
+
+def port_numbers(values: Iterable[object]) -> tuple[int, ...]:
+    """The port numbers among *values*, in order, once each."""
+    # At most five digits: a longer number is no port, and int() refuses a very long one.
+    digits = (str(v).lstrip("0") for v in values)
+    found = [int(text) for text in digits if len(text) <= 5 and text.isdecimal()]
+    return tuple(dict.fromkeys(p for p in found if 0 < p < 65536))
+
+
+def address_path(address: str) -> str | None:
+    """The path *address* carries after its host, lowercase (``""`` for none).
+
+    None where it does not parse, or a client or a server may read another path: a query,
+    a fragment, a ``.`` or ``..`` segment, or a character other than a letter, a digit,
+    ``-``, ``.``, ``_`` and ``~`` (``%2d``, ``${BASE}``, ``v1:beta``).
+    """
+    value = address.strip().strip("'\"")
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    if not parts.netloc:
+        return ""
+    segments = [s for s in parts.path.split("/") if s]
+    if "?" in value or "#" in value or not all(_PLAIN_SEGMENT_RE.fullmatch(s) for s in segments):
+        return None
+    return "".join(f"/{s.lower()}" for s in segments)
+
+
+def env_claims(entries: Iterable[tuple[str, str]]) -> Iterator[Claim]:
+    """The :data:`ENV` claim of each config entry ``(key, value)`` whose value is an address."""
+    for key, value in entries:
+        if host := host_of(key, value):
+            yield Claim(name=key.lower(), kind=ENV, ref=host, value_path=address_path(value))
+
+
 __all__ = [
     "ENV",
     "EXACT",
     "HOST",
+    "LOCAL",
     "PARTIAL",
+    "PORT",
     "PREFIX",
     "Claim",
+    "Image",
     "Route",
     "ServiceNameSource",
     "SourceFile",
+    "Workload",
+    "address_path",
+    "address_target",
+    "config_hosts",
+    "env_claims",
     "host_of",
+    "image_name",
     "join_config_path",
+    "known_image_name",
     "literal_prefix",
+    "local_name",
+    "port_numbers",
     "template_upstream",
     "with_defaults",
 ]

@@ -84,22 +84,31 @@ def _answer_is_hedged(answer_text: str, question: str = "") -> bool:
 _MARKDOWN_MARKUP_RE = re.compile(r"[*`]+|(?<!\w)_+|_+(?!\w)")
 
 
+# How an answer names the retrieved material.
+_EVIDENCE = (
+    r"(?:excerpts?|evidence|material|snippets?)"
+    r"(?: (?:shown|provided|retrieved|here|above)){0,2}"
+)
+# The same word in a code span names code: "`hit.snippet` does not expose an index".
+_CODE_SPAN_RE = re.compile(r"`[^`\n]+`")
+_EVIDENCE_WORD_RE = re.compile(r"excerpt|evidence|material|snippet")
+
+
 def _normalized(answer_text: str) -> str:
     """Lower-cased, without markdown markup, with curly apostrophes folded and
     spaces collapsed, so every phrase marker matches however the prose is styled.
     "The excerpts don't" reads as "the excerpts do not"; a contraction about the
     code ("the loop doesn't include a backoff") is left alone."""
-    text = _MARKDOWN_MARKUP_RE.sub("", (answer_text or "").lower())
-    text = text.replace("\u2019", "'").replace("\u02bc", "'")
-    text = _EXCERPT_CONTRACTION_RE.sub(r"\1 \2 not", text)
-    return re.sub(r"\s+", " ", text)
+    text = _CODE_SPAN_RE.sub(
+        lambda m: _EVIDENCE_WORD_RE.sub(r"code_\g<0>", m[0]), (answer_text or "").lower()
+    )
+    text = _MARKDOWN_MARKUP_RE.sub("", text)
+    text = re.sub(r"\s+", " ", text.replace("\u2019", "'").replace("\u02bc", "'"))
+    return _EXCERPT_CONTRACTION_RE.sub(r"\1 \2 not", text)
 
 
 # "The (retrieved) excerpts don't ...": the contraction says what the evidence lacks.
-_EXCERPT_CONTRACTION_RE = re.compile(
-    r"\b((?:excerpts?|evidence|material|snippets?)(?: (?:shown|provided|retrieved|here|above))?)"
-    r" (do|does)n't\b"
-)
+_EXCERPT_CONTRACTION_RE = re.compile(rf"\b({_EVIDENCE}) (do|does)n't\b")
 
 
 _SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -111,6 +120,13 @@ _BARE_GAP_RE = re.compile(
     r"(?!\s+(?:in|by|on|from|with|as|for|to|within|under|when|if|unless)\b)"
     # "... is not present." ends the sentence: nothing left for it to describe.
     r"|\b(?:is|are)(?:n't| not) present\s*\.?$"
+)
+
+
+# "The excerpts do not establish ...". Only said of the retrieved material: bare,
+# "the validator does not show an error" describes the code.
+_EVIDENCE_LACKS_RE = re.compile(
+    rf"\b{_EVIDENCE} (?:do|does) not (?:identify|show|specify|establish|expose|provide|describe)\b"
 )
 
 
@@ -137,8 +153,10 @@ _LINE_CLAUSE_FILLER = frozenset((
     "were", "isn't", "aren't", "can't", "cannot", "cite", "exact", "specific", "lines", "line",
     "include", "includes", "included", "show", "shows", "shown", "give", "gives", "carry",
     "carries", "have", "has", "provide", "provides", "provided", "list", "lists", "listed",
-    "for", "in", "of", "with", "excerpt", "excerpts", "retrieved", "summary", "wiki",
-    "declaration", "declarations", "body", "available", "unknown",
+    "for", "in", "of", "with", "excerpt", "excerpts", "evidence", "material", "snippet",
+    "snippets", "above", "retrieved", "summary", "wiki",
+    "declaration", "declarations", "body", "available", "unknown", "identify", "specify",
+    "establish", "expose", "describe",
 ))
 # A clause going on with what else is missing (", nor the validator").
 _LIST_GOES_ON_RE = re.compile(r"\s*(?:nor|or|and|plus|as well as|along with|let alone)\b")
@@ -171,6 +189,7 @@ def _is_admission(sentence: str) -> bool:
     )
     return (
         _BARE_GAP_RE.search(low) is not None
+        or _EVIDENCE_LACKS_RE.search(low) is not None
         or _TRUNCATED_GAP_RE.search(low) is not None
         or any(marker in low for marker in _HEDGE_MARKERS)
         or any(marker in low for marker in _GAP_MARKERS)

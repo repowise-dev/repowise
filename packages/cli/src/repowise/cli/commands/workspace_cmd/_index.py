@@ -367,6 +367,8 @@ def _record_in_workspace(
     """Stamp the workspace entry and refresh cross-repo hooks (best effort)."""
     from repowise.core.workspace.update import run_cross_repo_hooks, stamp_workspace_entry
 
+    from ._shared import print_pattern_changes
+
     entry = ws_config.get_repo(alias)
     if entry is not None:
         stamp_workspace_entry(entry, repo_path, head)
@@ -375,6 +377,7 @@ def _record_in_workspace(
     # Cross-repo hooks — best effort; never fail the add command.
     try:
         run_async(run_cross_repo_hooks(ws_config, ws_root, [alias]))
+        print_pattern_changes(ws_root)
     except Exception as exc:
         console.print(f"[yellow]Cross-repo hook update skipped: {exc}[/yellow]")
 
@@ -465,7 +468,7 @@ def _generate_docs_for_added_repo(
                 local_path=str(repo_path),
             )
             await upsert_pages_from_generated(session, pages, repo.id)
-        fts = FullTextSearch(engine)
+        fts = FullTextSearch(engine, repository_id=repo.id)
         await fts.ensure_index()
         await fts.index_pages(pages)
         await engine.dispose()

@@ -286,6 +286,28 @@ class Special(Order):
     assert "Stamped" not in models
 
 
+def test_a_table_named_by_a_setting_is_not_read() -> None:
+    texts = {
+        "wiki/models.py": """
+from django.conf import settings
+from django.db import models
+
+
+class Article(models.Model):
+    class Meta:
+        app_label = settings.APP_LABEL
+
+
+class Page(models.Model):
+    class Meta:
+        db_table = settings.PAGE_TABLE
+"""
+    }
+    models = {m.name: m for m in read_django_models(texts).models.values()}
+    assert models["Article"].table is None
+    assert models["Page"].table is None
+
+
 def test_a_data_migration_issues_no_sites() -> None:
     # It runs once, at deploy, on historical models (a ceiling, documented).
     migration = """

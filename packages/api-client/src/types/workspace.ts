@@ -20,14 +20,27 @@ export interface WorkspaceRepoEntry {
   // Mean wiki page confidence, 0-100. Not a share of files documented.
   doc_coverage_pct: number;
   hotspot_count: number;
+  // The most common language, and whether a model wrote the overview page
+  // (false: made from code alone; null: no page, or not known).
+  top_language?: string | null;
+  overview_written?: boolean | null;
   // Canonical 0-100 health score. Optional so a frontend ahead of its server
   // degrades rather than rendering NaN; null means "not measured", which is
   // not the same as a measured zero.
   health_score?: number | null;
+  // The same score seven days ago, when asked for (`weekAgo`); null when the two do not compare (nothing
+  // scored since, no snapshot that old, or the scoring changed).
+  health_week_ago?: number | null;
   // Phase B server augmentation
   status?: "indexed" | "needs_index" | "missing_dir" | null;
   docs_enabled?: boolean | null;
   docs_skip_reason?: string | null;
+  // Index-vs-checkout freshness, as the repo summary reports it. Optional for
+  // a server that predates it; `index_behind` null means the comparison could
+  // not run, which is not the same as current.
+  indexed_commit?: string | null;
+  live_head?: string | null;
+  index_behind?: boolean | null;
 }
 
 export interface WorkspaceSyncResult {
@@ -57,6 +70,8 @@ export interface WorkspaceCrossRepoSummary {
 export interface WorkspaceContractSummary {
   total_contracts: number;
   total_links: number;
+  /** The links whose two ends are in different repositories. Absent from an older server. */
+  links_between_repos?: number;
   by_type: Record<string, number>;
 }
 

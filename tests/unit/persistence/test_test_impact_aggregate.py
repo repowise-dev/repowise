@@ -7,11 +7,10 @@ async def test_analyze_names_stored_line_coverage_when_there_is_no_per_test_map(
     async_session,
 ):
     from repowise.core.analysis.test_impact import analyze_test_impact
-    from repowise.core.persistence.crud import save_coverage_files
-    from tests.unit.persistence.helpers import insert_repo
+    from tests.unit.persistence.helpers import insert_repo, save_indexed_coverage
 
     repo = await insert_repo(async_session, name="aggregate", head_commit="head")
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session,
         repo.id,
         [

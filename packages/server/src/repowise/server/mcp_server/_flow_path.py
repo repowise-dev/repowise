@@ -48,6 +48,7 @@ from repowise.server.mcp_server._graph_files import (
     keep_projected_edge,
     per_index,
 )
+from repowise.server.mcp_server._page_paths import PAGELESS_FILE
 
 # Edge kinds that form the file-level dependency graph. ``imports`` is
 # file-to-file already; ``calls`` is symbol-to-symbol and gets projected to
@@ -178,13 +179,7 @@ async def _resolve_question_anchors(
 
     tokens = sorted({t for t in _question_terms(question) if len(t) >= 4})
     if tokens:
-        stem_to_paths = await per_index(
-            session,
-            repo_id,
-            "file_page_stems",
-            lambda: _file_page_stems(session, repo_id),
-            persist=True,
-        )
+        stem_to_paths = await file_page_stems(session, repo_id)
         for token in tokens:
             for stem, paths in stem_to_paths.items():
                 if not _token_matches_stem(token, stem):
@@ -196,6 +191,17 @@ async def _resolve_question_anchors(
                         anchors.setdefault(p, "module")
 
     return anchors
+
+
+async def file_page_stems(session: Any, repo_id: str) -> dict[str, list[str]]:
+    """:func:`_file_page_stems`, built once per index state."""
+    return await per_index(
+        session,
+        repo_id,
+        "file_page_stems",
+        lambda: _file_page_stems(session, repo_id),
+        persist=True,
+    )
 
 
 async def _file_page_stems(session: Any, repo_id: str) -> dict[str, list[str]]:
@@ -234,16 +240,17 @@ async def _load_file_adjacency(session: Any, repo_id: str) -> dict[str, list[str
             GraphEdge.target_node_id,
             GraphEdge.edge_type,
             GraphEdge.confidence,
+            GraphEdge.resolution_origin,
         ).where(
             GraphEdge.repository_id == repo_id,
             GraphEdge.edge_type.in_(_FLOW_EDGE_TYPES),
         )
     )
     adj: dict[str, set[str]] = {}
-    for src, tgt, etype, conf in res.all():
+    for src, tgt, etype, conf, origin in res.all():
         src = file_of_symbol(src or "")
         tgt = file_of_symbol(tgt or "")
-        if not keep_projected_edge(src, tgt, etype, conf):
+        if not keep_projected_edge(src, tgt, etype, conf, origin):
             continue
         adj.setdefault(src, set()).add(tgt)
         adj.setdefault(tgt, set()).add(src)
@@ -422,7 +429,10 @@ async def expand_via_flow_path(
     if not hits:
         return hits, []
 
-    top_hit = hits[0].get("target_path")
+    # The best page, so a pageless row leading the window never moves the
+    # pages: it neither picks the flow's language nor scales its boost.
+    parent = next((h for h in hits if h.get("page_type") != PAGELESS_FILE), hits[0])
+    top_hit = parent.get("target_path")
 
     anchors = await _resolve_question_anchors(session, repo_id, question, question_ids)
     # A flow is single-language, and the confident top hit fixes which one: a
@@ -479,7 +489,7 @@ async def expand_via_flow_path(
     path_nodes = path_nodes[:_FLOW_MAX_INJECT]
 
     hit_by_path = {h.get("target_path"): h for h in hits}
-    parent_score = hits[0].get("score", 0.0)
+    parent_score = parent.get("score", 0.0)
     flow_score = parent_score * _FLOW_DAMPING
 
     # A path file already in the candidate set is usually ranked below the cap

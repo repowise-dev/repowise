@@ -26,8 +26,15 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from typing import Any
+
+from repowise.core.analysis.public_api import forwards
+from repowise.core.ingestion.lang_helpers import swift
+from repowise.core.ingestion.models import Symbol
+from repowise.core.ingestion.nested_identity import members_of_shared_names
+from repowise.core.ingestion.type_engine.facts import Header, unpack_header, visible_digest
+from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, changed_keys
 
 # Body-only patching is enabled only for languages covered by the resolver
 # convergence fixtures. Expand this set together with those fixtures.
@@ -59,7 +66,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # resolution also follows includes transitively, which names cannot bound:
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`).
-SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp"})
+SURFACE_PATCH_LANGUAGES = frozenset({"python", "typescript", "javascript", "c", "cpp", "go"})
 
 
 @dataclass(frozen=True)
@@ -80,11 +87,23 @@ class PatchPlan:
     and only when the edit added or removed a symbol of that name
     (``cross_names``). ``import_names`` are, per edited file, the names only
     its own imports touched, which reach other files only if one imports it.
+    ``switched`` are, per edited file, the import bindings it lost and gained:
+    what it declares through one names another type with no letter changed.
     ``site_names`` are C/C++
     namespaces an edit opened or closed, which reach only a C/C++ file whose
     parsed sites name them. ``roots_changed`` are the repo's top-level names
     an added or removed path created or retired; a package call into one of
     them is judged afresh (:func:`~.affected.files_calling_roots`).
+    ``declarations`` are the keys of the declarations a type engine reads that
+    the edit changed (:func:`~repowise.core.ingestion.type_engine.stored_reads.changed_keys`):
+    they reach the files whose typed calls rest on one, whatever those spell.
+    ``retyped`` are the Go types an edit declared, dropped or embedded
+    differently, with the types they embed: a chain through one spells only its
+    fields, which the saved field records name.
+    ``value_members`` are the functions of objects and of other functions an edit added
+    or removed: only a file without kept typed reads is reached by such a name.
+    ``widest_name`` is, for an edit that reaches too far, the name most of the
+    reached files spell; the reason never holds it, as it is the user's code.
     """
 
     eligible: bool
@@ -100,7 +119,12 @@ class PatchPlan:
     site_names: frozenset[str] = frozenset()
     cross_names: frozenset[str] = frozenset()
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
+    switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
     roots_changed: frozenset[str] = frozenset()
+    declarations: frozenset[tuple[Any, ...]] = frozenset()
+    retyped: frozenset[str] = frozenset()
+    value_members: frozenset[str] = frozenset()
+    widest_name: str | None = None
 
 
 def is_inert(parsed: Any) -> bool:
@@ -131,6 +155,7 @@ def parse_is_empty(parsed: Any) -> bool:
                 parsed.type_refs,
                 parsed.local_refs,
                 parsed.registrars,
+                parsed.celery_names,
                 parsed.references,
                 parsed.schema_refs,
             )
@@ -138,25 +163,18 @@ def parse_is_empty(parsed: Any) -> bool:
     )
 
 
+# A body edit moves these without changing what the symbol is to another file.
+# Every other field counts, so one added to ``Symbol`` is compared by default.
+_BODY_FIELDS = frozenset({"start_line", "end_line", "docstring", "complexity_estimate"})
+_VISIBLE_FIELDS = tuple(f.name for f in fields(Symbol) if f.name not in _BODY_FIELDS)
+
+
 def _symbol_key(sym: Any) -> tuple:
-    return (
-        sym.id,
-        sym.name,
-        sym.qualified_name,
-        str(sym.kind),
-        sym.signature,
-        sym.visibility,
-        tuple(sym.decorators),
-        tuple(sym.modifiers),
-        sym.parent_name,
-        sym.is_declaration,
-        sym.is_exported_symbol,
-        sym.is_async,
-        sym.type_parameter_count,
-        sym.extension_receiver,
-        sym.written_receiver,
-        sym.language,
-    )
+    """Everything another file can see of *sym*, hashable."""
+    if sym.language == "swift" and sym.signature:
+        sym = replace(sym, signature=swift.seen_by_callers(sym.signature))
+    values = (getattr(sym, name) for name in _VISIBLE_FIELDS)
+    return tuple(tuple(v) if isinstance(v, list) else v for v in values)
 
 
 def surface_fingerprint(parsed: Any) -> str:
@@ -171,12 +189,13 @@ def surface_fingerprint(parsed: Any) -> str:
         parsed.module_name,
         sorted((_symbol_key(s) for s in parsed.symbols), key=repr),
         sorted(
-            ((r.child_name, r.parent_name, str(r.kind)) for r in parsed.heritage),
+            ((r.child_name, r.parent_name, str(r.kind), r.written) for r in parsed.heritage),
             key=repr,
         ),
         sorted(parsed.exports),
         sorted(parsed.export_aliases.items()),
         sorted(parsed.registrars),
+        sorted(parsed.celery_names),
         sorted(
             (
                 (
@@ -187,6 +206,8 @@ def surface_fingerprint(parsed: Any) -> str:
                     i.is_module_declaration,
                     i.type_only,
                     i.deferred,
+                    # ``export { x } from`` forwards ``x``; ``import { x } from`` does not.
+                    forwards(i, parsed),
                     tuple(
                         (
                             b.local_name,
@@ -204,6 +225,11 @@ def surface_fingerprint(parsed: Any) -> str:
             ),
             key=repr,
         ),
+        # Calls tell two classes of one name in a file apart by their lines.
+        members_of_shared_names(parsed.symbols),
+        # What the type engine reads of a file: more than its symbols (operators,
+        # bounds, whether a parameter may be left out).
+        visible_digest(parsed.flow) if parsed.flow is not None else None,
     ]
     h.update(repr(parts).encode())
     return h.hexdigest()
@@ -419,6 +445,24 @@ def _classify_changes(
     return None
 
 
+def _changed_declarations(
+    surface_edits: Mapping[str, tuple[Any | None, Any | None]],
+) -> frozenset[tuple[Any, ...]]:
+    """What the edits changed for the type engines that keep what they read."""
+
+    def header(parsed: Any | None) -> Header | None:
+        # The engine is not given a file that was not lowered: to it there is none.
+        if parsed is None or parsed.flow is None:
+            return None
+        return unpack_header(parsed.flow)
+
+    changed: set[tuple[Any, ...]] = set()
+    for path, (before, after) in surface_edits.items():
+        if (after or before).file_info.language in READS_KEPT:
+            changed |= changed_keys(path, header(before), header(after))
+    return frozenset(changed)
+
+
 def plan_patch(
     *,
     parse_cache: Any,
@@ -491,5 +535,9 @@ def plan_patch(
         site_names=keys.site_names,
         cross_names=keys.cross_names,
         import_names=keys.import_names,
+        switched=keys.switched,
+        retyped=keys.retyped,
+        value_members=keys.value_members,
         roots_changed=roots_changed,
+        declarations=_changed_declarations(surface_edits),
     )

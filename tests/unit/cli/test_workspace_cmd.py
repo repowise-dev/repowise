@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -220,6 +221,58 @@ class TestWorkspaceAdd:
 
         assert result.exit_code != 0
 
+    def test_add_blocked_while_workspace_update_runs(self, runner, tmp_path):
+        """`workspace add` refuses under contention: it neither defers nor blocks.
+
+        Three commands, three behaviours, and the difference is deliberate (#5341):
+
+        | command         | contention                                              |
+        |-----------------|---------------------------------------------------------|
+        | `update`        | defers: writes the pending marker, returns DEFERRED     |
+        | `workspace add` | refuses: retryable error naming the holder, no marker   |
+        | `init`          | refuses on the per-repo update lock (#5512)             |
+
+        A deferred add would strand the request: unlike `update` there is no
+        later run that would pick it up. The refusal is the design, not an
+        oversight to unify with `update`.
+        """
+        from repowise.core.update_lock import (
+            read_update_lock,
+            release_workspace_lock,
+            update_workspace_lock,
+            workspace_update_lock_path,
+        )
+
+        _write_workspace_config(tmp_path, repos=[], default_repo=None)
+        new_repo = tmp_path / "new-service"
+        _make_git_repo(new_repo)
+
+        assert update_workspace_lock(tmp_path) is None
+        try:
+            with runner.isolated_filesystem(temp_dir=str(tmp_path)):
+                result = runner.invoke(cli, ["workspace", "add", str(new_repo)])
+            held = json.loads(workspace_update_lock_path(tmp_path).read_text(encoding="utf-8"))
+            assert result.exit_code != 0
+            assert "already running" in result.output
+            # The message is built from the live lock: its holder, its scope,
+            # and the command to retry with.
+            assert f"pid {held['pid']}" in result.output
+            assert "holding the workspace lock" in result.output
+            assert "repowise workspace add" in result.output
+            # The add did not release (or steal) the pass's lock.
+            assert (tmp_path / ".repowise-workspace" / ".update.lock").exists()
+            # A refusal leaves nothing pending for a later run.
+            assert not (new_repo / ".repowise" / ".update.pending").exists()
+            assert read_update_lock(new_repo) is None
+            # ... and took no per-repo lock on the new repo either.
+            assert not (new_repo / ".repowise" / ".update.lock").exists()
+        finally:
+            release_workspace_lock(tmp_path)
+
+        # Nothing was registered: the add failed before mutating the config.
+        cfg = _read_workspace_config(tmp_path)
+        assert cfg.get("repos", []) == []
+
 
 # ---------------------------------------------------------------------------
 # workspace remove
@@ -381,6 +434,76 @@ class TestWorkspaceScan:
         aliases = [r["alias"] for r in cfg.get("repos", [])]
         assert "new-svc" not in aliases
 
+    def test_scan_exclude_uses_gitignore_semantics(self, runner, tmp_path):
+        # The same glob engine as every other user-written pattern (#5779):
+        # a lone ``*`` stops at one directory, ``**/`` also matches at the root.
+        _write_workspace_config(tmp_path, repos=[], default_repo=None)
+        for rel in ("svc/a/x-old", "legacy", "test-repos/one", "keep-svc"):
+            _make_git_repo(tmp_path / rel)
+
+        result = runner.invoke(
+            cli,
+            [
+                "workspace",
+                "scan",
+                str(tmp_path),
+                "--yes",
+                "--exclude",
+                "svc/*-old",
+                "--exclude",
+                "**/legacy",
+                "--exclude",
+                "test-repos/*",
+            ],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0, result.output
+        cfg = _read_workspace_config(tmp_path)
+        paths = sorted(r["path"] for r in cfg.get("repos", []))
+        assert paths == ["keep-svc", "svc/a/x-old"]
+
+    def test_scan_exclude_directory_patterns_match_repos(self, runner, tmp_path):
+        # A repo is a directory, so a gitignore directory pattern (trailing
+        # ``/``) matches it.
+        _write_workspace_config(tmp_path, repos=[], default_repo=None)
+        for rel in ("legacy", "test-repos/one", "keep-svc"):
+            _make_git_repo(tmp_path / rel)
+
+        result = runner.invoke(
+            cli,
+            [
+                "workspace",
+                "scan",
+                str(tmp_path),
+                "--yes",
+                "--exclude",
+                "legacy/",
+                "--exclude",
+                "test-repos/*/",
+            ],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0, result.output
+        cfg = _read_workspace_config(tmp_path)
+        assert sorted(r["path"] for r in cfg.get("repos", [])) == ["keep-svc"]
+
+    def test_scan_exclude_accepts_backslash_separators(self, runner, tmp_path):
+        _write_workspace_config(tmp_path, repos=[], default_repo=None)
+        for rel in ("group/one", "keep-svc"):
+            _make_git_repo(tmp_path / rel)
+
+        result = runner.invoke(
+            cli,
+            ["workspace", "scan", str(tmp_path), "--yes", "--exclude", "group\\*"],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0, result.output
+        cfg = _read_workspace_config(tmp_path)
+        assert sorted(r["path"] for r in cfg.get("repos", [])) == ["keep-svc"]
+
     def test_scan_no_workspace_errors(self, runner, tmp_path):
         result = runner.invoke(cli, ["workspace", "scan", str(tmp_path)])
         assert result.exit_code != 0
@@ -516,7 +639,7 @@ class TestWorkspaceDiagnostics:
         self._setup(tmp_path)
         result = runner.invoke(cli, ["workspace", "diagnostics", str(tmp_path)])
         assert result.exit_code == 0, result.output
-        assert "1 cross-repo link(s) matched" in result.output
+        assert "1 link(s) matched" in result.output
         assert "orphan provider" in result.output
         assert "http::GET::/orphan" in result.output
 
@@ -609,7 +732,7 @@ class TestWorkspaceDiagnosticsReport:
         assert "stamped not-a-date" in out
         assert "Covers gone, which is no longer in" in out
         assert "http:30/0" in out
-        assert "4 cross-repo link(s) matched from 30 provider(s) and 12 consumer(s)" in out
+        assert "4 link(s) matched from 30 provider(s) and 12 consumer(s)" in out
         assert "2 weak (low-confidence) link(s)" in out
         assert "Extraction coverage" in out
         assert "Providers   30 (20 index, 10 regex)" in out
@@ -1157,6 +1280,18 @@ class TestWorkspaceCheckBreaking:
         assert data["breaking_changes"] == []
         assert data["breaking_changes_available"] is False
 
+    def test_a_rule_name_no_service_has_is_a_warning(self, runner, tmp_path):
+        self._write_config(tmp_path)
+        config = tmp_path / ".repowise-workspace.yaml"
+        rules = "conformance:\n  rules:\n    - {source: frontand, target: api}\n"
+        config.write_text(config.read_text(encoding="utf-8") + rules, encoding="utf-8")
+        self._save_graph(tmp_path)
+        result = runner.invoke(cli, ["workspace", "check", str(tmp_path)])
+        assert result.exit_code == 0, result.output
+        said = " ".join(result.output.split())
+        assert "'frontand' matches no service in the system graph. Did you mean 'frontend'?" in said
+        assert "'api' matches no" not in said
+
     def test_no_rules_and_no_cycles_text(self, runner, tmp_path):
         self._write_config(tmp_path)
         self._save_graph(tmp_path)
@@ -1300,6 +1435,22 @@ class TestWorkspaceMetrics:
         assert data["conformance_violations"] == 1
         assert set(data["role_breakdown"]) >= {"core", "shared", "control", "peripheral"}
 
+    def test_metrics_table_shows_what_the_score_covers(self, runner, tmp_path):
+        from repowise.core.workspace.system_graph import (
+            SystemNode,
+            load_system_graph,
+            save_system_graph,
+        )
+
+        self._write(tmp_path, [("frontend", "db")], [])
+        graph = load_system_graph(tmp_path)
+        graph.nodes.append(SystemNode(id="alone", repo="alone", service_path=None, name="alone"))
+        save_system_graph(graph, tmp_path)
+        result = runner.invoke(cli, ["workspace", "metrics", str(tmp_path)])
+        assert result.exit_code == 0, result.output
+        assert "/ 10" in result.output and "partial evidence" in result.output
+        assert "link 2 of 3 services" in " ".join(result.output.split())
+
     def test_metrics_with_no_edges_is_not_determined(self, runner, tmp_path):
         import json
 
@@ -1321,7 +1472,7 @@ class TestWorkspaceMetrics:
         assert result.exit_code == 0, result.output
         assert "Architecture score  not determined" in result.output
         assert "10.0" not in result.output
-        assert "1 repo(s) were read but yielded no contracts" in result.output
+        assert "1 repo read but with no contracts found" in result.output
         assert "Service roles" not in result.output
         data = json.loads(
             runner.invoke(cli, ["workspace", "metrics", str(tmp_path), "--format", "json"]).output

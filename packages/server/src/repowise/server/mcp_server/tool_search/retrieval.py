@@ -44,11 +44,13 @@ from repowise.server.mcp_server._query_shape import (
     _fetch_limit_for,
 )
 from repowise.server.mcp_server._retrieval_rank import boost_named_paths
+from repowise.server.mcp_server._search_scope import search_scope, searched
 from repowise.server.mcp_server.tool_search_symbols import file_path_index
 
 from .concept_lift import definition_lifts, lift_named_rows
 from .ordering import _collapse_by_file
 from .ranking import (
+    _cap_and_order_document_hits,
     _dedup_decisions,
     _downweight_decisions,
     _downweight_test_pages,
@@ -74,8 +76,10 @@ async def _safe_fts(ctx, query: str, limit: int) -> list:
     """FTS search, bounded and failure-swallowing (returns [] on error/timeout)."""
     if ctx.fts is None:
         return []
+    # Unscoped calls keep the plain call every search backend takes.
+    scoped = {"path_prefix": scope} if (scope := search_scope()) else {}
     with contextlib.suppress(Exception):
-        return await asyncio.wait_for(ctx.fts.search(query, limit=limit), timeout=5.0)
+        return await asyncio.wait_for(ctx.fts.search(query, limit=limit, **scoped), timeout=5.0)
     return []
 
 
@@ -192,10 +196,13 @@ async def _vector_leg(ctx, query: str, fetch_limit: int) -> list:
 
 
 async def _lexical_legs(ctx, query: str, fetch_limit: int) -> Sequence[list]:
+    # Each narrows inside its own search. The vector stores have no path filter,
+    # so a scope keeps only the rows of that leg's window it covers.
+    scoped = {"scope": scope} if (scope := search_scope()) else {}
     return await asyncio.gather(
         _pkg._safe_fts(ctx, query, fetch_limit),
-        _pkg._safe_symbol_search(ctx, query, pageless=True),
-        _pkg._safe_filename_search(ctx, query),
+        _pkg._safe_symbol_search(ctx, query, pageless=True, **scoped),
+        _pkg._safe_filename_search(ctx, query, **scoped),
     )
 
 
@@ -311,14 +318,15 @@ async def _search_single_repo(
     origins: dict[str, str] = {}
     if output:
         async with get_session(ctx.session_factory) as session:
-            page_info, tombstoned, _ = await _load_page_info(session, output)
             repo_id = (await _get_repo(session)).id
+            page_info, tombstoned, _ = await _load_page_info(session, repo_id, output)
             path_index = await file_path_index(session, repo_id)
             minor = await _minor_spotlights(session, output, query, repo_id)
             origins = await file_origins(session, repo_id, page_info.values())
         output = [item for item in output if item["page_id"] not in tombstoned]
         _attach_paths(output, page_info)
         output = filter_dicts_by_key(output, "target_path", _pkg._get_exclude_spec(ctx.path))
+        output = [item for item in output if searched(item.get("target_path"))]
         boost_named_paths(
             output,
             query,
@@ -334,7 +342,10 @@ async def _search_single_repo(
 
     output = _filter_by_kind(output, kind)
     _drop_internal_ranking_fields(output)
-    return _collapse_by_file(output)[:limit]
+    # The concept pool hybrid mode and every workspace repo serve from: capped
+    # here, so no mode lets document sections crowd out code.
+    window, _ = _cap_and_order_document_hits(_collapse_by_file(output), kind, limit)
+    return window[:limit]
 
 
 def _neg_score(key: str):
@@ -359,7 +370,9 @@ async def _federated_search(
     all_results = merge_ranked(
         (rows for _, rows in answered), _neg_score("rrf_score"), per_repo_cap=limit
     )
-    output = all_results[:limit]
+    # Each repo's list is capped already; the merge can still stack them.
+    output, _ = _cap_and_order_document_hits(all_results, kind, limit)
+    output = output[:limit]
 
     # Derive confidence from RRF position
     _assign_confidence(output, "rrf_score", "confidence_score")

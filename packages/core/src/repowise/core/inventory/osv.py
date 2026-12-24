@@ -5,7 +5,9 @@ transport: a feed that fetches records lives in a plugin behind the
 ``advisory-source`` seam, and calls these to read what it fetched.
 
 * Severity: CVSS v4, then v3, then v2 from ``severity[]``; then the
-  ``database_specific.severity`` label GHSA attaches; else ``unknown``.
+  ``database_specific.severity`` label GHSA attaches; then, for a record with
+  neither (every Go vulndb record), the same read of the alias records the
+  caller holds; else ``unknown``.
 * Aliases: records describing the same CVE collapse to one (GHSA preferred).
 * Affected symbols: ``ecosystem_specific.imports`` (authoritative for Go, where
   the Go vulndb names package paths and symbols) and the loose
@@ -13,6 +15,8 @@ transport: a feed that fetches records lives in a plugin behind the
   None present means no symbol-level claim can be made.
 * Fixed versions: the ``fixed`` events of SEMVER and ECOSYSTEM ranges, ordered
   for the package's own ecosystem (:mod:`repowise.core.inventory.versions`).
+  A Go module's fix keeps the ``v`` its module versions carry (``v0.17.0``),
+  so it can be passed to ``go get``.
 """
 
 from __future__ import annotations
@@ -125,12 +129,41 @@ def cvss_base_score(sev_type: str, vector: str) -> float | None:
     return None
 
 
-def severity_from_osv(vuln: dict) -> tuple[float | None, str]:
-    """``(score, label)`` from an OSV record's ``severity`` array.
+def severity_from_osv(
+    vuln: dict, aliases: Iterable[dict] = (), group_score: float | None = None
+) -> tuple[float | None, str]:
+    """``(score, label)`` for an OSV record, from the best source it has.
 
-    Precedence CVSS_V4, CVSS_V3, CVSS_V2; then the ``database_specific.severity``
-    label (GHSA's MODERATE becomes ``medium``); then ``(None, "unknown")``.
+    The record's own CVSS (CVSS_V4, CVSS_V3, CVSS_V2), then its own
+    ``database_specific.severity`` label (GHSA's MODERATE becomes ``medium``).
+    Only when it has neither: the highest CVSS above 0.0 among *aliases*, the
+    records its ``aliases`` name that the caller holds (a Go vulndb record
+    carries no severity, its CVE alias usually does), then *group_score* (a
+    score given for the record's group, such as OSV-Scanner's
+    ``max_severity``), then the highest of the aliases' labels. The record's
+    own label outranks an alias's score: GitHub rates a disputed CVE below its
+    NVD score. Else ``(None, "unknown")``. Aliases of aliases are not followed.
     """
+    if (own := _cvss(vuln)) is not None:
+        return own
+    if (label := _db_label(vuln)) != "unknown":
+        return None, label
+    others = [a for a in aliases if isinstance(a, dict)]
+    # A 0.0 score rates as unknown, so it must not hide a label or group score.
+    scored = [found for a in others if (found := _cvss(a)) is not None and found[0] > 0.0]
+    if scored:
+        return max(scored, key=lambda found: found[0])
+    if group_score is not None and 0.0 < group_score <= 10.0:
+        return group_score, label_for_score(group_score)
+    return None, max((_db_label(a) for a in others), key=_LABEL_RANK.__getitem__, default="unknown")
+
+
+#: Severity labels by rank, for the highest of several.
+_LABEL_RANK = {"unknown": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+
+
+def _cvss(vuln: dict) -> tuple[float, str] | None:
+    """``(score, label)`` from the record's first parseable CVSS vector, newest version first."""
     vectors = _vectors(vuln)
     for sev_type in ("CVSS_V4", "CVSS_V3", "CVSS_V2"):
         vector = vectors.get(sev_type)
@@ -138,13 +171,14 @@ def severity_from_osv(vuln: dict) -> tuple[float | None, str]:
             label = label_for_score(score)
             # CVSS v2 has no critical band: 7.0 to 10.0 is high.
             return score, "high" if sev_type == "CVSS_V2" and label == "critical" else label
-    return None, _db_label(vuln)
+    return None
 
 
 def _vectors(vuln: dict) -> dict[str, str]:
     """The first vector per CVSS type in ``severity[]``."""
     vectors: dict[str, str] = {}
-    for entry in vuln.get("severity") or []:
+    entries = vuln.get("severity")
+    for entry in entries if isinstance(entries, list) else []:
         t, s = (entry.get("type"), entry.get("score")) if isinstance(entry, dict) else (None, None)
         if isinstance(t, str) and isinstance(s, str):
             vectors.setdefault(t, s)
@@ -289,12 +323,24 @@ def fixed_versions(ranges: Iterable[Range]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(v for events in ranges for kind, v in events if kind == "fixed"))
 
 
-def pick_fixed(ecosystem: str | None, fixed: Sequence[str], installed: str | None) -> str | None:
+def pick_fixed(
+    ecosystem: str | None,
+    fixed: Sequence[str],
+    installed: str | None,
+    *,
+    package: str | None = None,
+) -> str | None:
     """The version to upgrade to: the smallest of *fixed* above *installed*.
 
     Ordered for *ecosystem*. ``None`` when no fix is above the installed
     version, or when there is no fix. With no order known, the only fix when
     there is one, else ``None``: which branch applies cannot be told.
+
+    Go: OSV writes versions without the ``v`` a module version carries, so a
+    module's fix gets it back (``0.17.0`` reads ``v0.17.0``, which ``go get``
+    takes, and so does a pseudo-version); the Go distribution's own ``stdlib``
+    and ``toolchain`` read ``1.21.5``. With no *package* named, the installed
+    version's spelling decides.
     """
     if not fixed:
         return None
@@ -303,8 +349,25 @@ def pick_fixed(ecosystem: str | None, fixed: Sequence[str], installed: str | Non
     if current is not None and comparable:
         above = [(k, raw) for k, raw in comparable if k > current]
         # No fix above the version in use: none of these fixes it.
-        return min(above)[1] if above else None
-    return fixed[0] if len(fixed) == 1 else None
+        pick = min(above)[1] if above else None
+    else:
+        pick = fixed[0] if len(fixed) == 1 else None
+    return _go_spelling(pick, package, installed) if ecosystem == "go" and pick else pick
+
+
+#: OSV's Go packages for the Go distribution itself, versioned ``1.21.5``, not ``v1.21.5``.
+_GO_DISTRIBUTION = frozenset({"stdlib", "toolchain"})
+
+
+def _go_spelling(fix: str, package: str | None, installed: str | None) -> str:
+    """*fix* with the ``v`` a module version carries, or without it for the Go distribution."""
+    module = (
+        package not in _GO_DISTRIBUTION
+        if package
+        else bool(installed and installed.startswith("v"))
+    )
+    bare = fix.removeprefix("v")
+    return "v" + bare if module else bare
 
 
 # -- purl-keyed helpers over a whole record ---------------------------------
@@ -346,9 +409,9 @@ def extract_fixed_version(vuln: dict, purl: str, installed_version: str) -> str 
     """The version to upgrade to for the package *purl* names, ordered for its ecosystem."""
     from repowise.core.inventory.advisories import from_purl
 
-    ecosystem = from_purl(purl)[0]
+    ecosystem, name, _ = from_purl(purl)
     ranges = [r for entry in _entries_for_purl(vuln, purl) for r in affected_ranges(entry)]
-    return pick_fixed(ecosystem, fixed_versions(ranges), installed_version)
+    return pick_fixed(ecosystem, fixed_versions(ranges), installed_version, package=name)
 
 
 __all__ = [

@@ -1,8 +1,9 @@
 """The docs-mode update writer: every DB step of a full update, in order.
 
-The steps the index-only writer also runs are its own step functions from
-:mod:`repowise.core.pipeline.incremental.persist_index`; the docs-only ones
-(pages, stale decay, decisions, generation job, full-text indexing) live here.
+The index is written by the index-only writer's own steps
+(:data:`~repowise.core.pipeline.incremental.persist_index.INDEX_STEPS`); the
+docs-only ones (pages, stale decay, decisions, generation job, full-text
+indexing) are :data:`DOCS_STEPS`, which run after them.
 :data:`FULL_UPDATE_STEPS` runs inside the session, :data:`FULL_UPDATE_CLEANUP`
 after it closes.
 """
@@ -17,26 +18,18 @@ from typing import Any
 import structlog
 
 from repowise.core.pipeline.incremental.persist_index import (
-    BUILD_UNITS_STEP,
-    DEAD_CODE_FAILED_STEP,
-    EXTERNAL_CALLS_STEP,
+    DOCUMENT_SECTIONS_STEP,
+    INDEX_STEPS,
+    PLUGIN_RECORDS_STEP,
     IncrementalPersist,
-    capture_commits,
-    mark_tombstones,
-    persist_doc_drift,
-    persist_edges,
-    persist_git,
-    persist_health,
+    index_doc_sections_fts,
+    open_update_repository,
     persist_knowledge_graph,
-    persist_plugin_records,
-    persist_security,
-    persist_symbols,
-    prune_deleted,
     rebuild_tree,
     reconcile_generation_scope,
-    reconcile_scope,
-    refresh_git_rollups,
+    retry_update_head,
     save_graph_snapshot,
+    stamp_retried_update,
     sweep_retired,
 )
 from repowise.core.pipeline.index_persistence import publish_index_persistence
@@ -69,6 +62,20 @@ class FullUpdatePersist(IncrementalPersist):
         self.degraded.append(f"{step}: {exc}")
         if range_scoped and self.failed_steps is not None:
             self.failed_steps.append(step)
+        self.check_prune_retry_step(step, exc)
+        if self._fails_the_update(step):
+            raise exc
+
+    def _fails_the_update(self, step: str) -> bool:
+        # A full walk stamps the history version once persisted, so losing its
+        # rows must fail the run, not stamp it.
+        if step == "Git persist" and self.full_git_summary is not None:
+            return True
+        return self.require_config_rebuild_success and step in _REBUILD_STEPS
+
+
+#: Shared index steps a config-driven rebuild cannot go without.
+_REBUILD_STEPS = frozenset({"Config scope reconciliation", "Git persist"})
 
 
 def _requires_rebuild(ctx: FullUpdatePersist) -> bool:
@@ -83,11 +90,6 @@ async def _drop_vectors(ctx: FullUpdatePersist, page_ids: list[str]) -> None:
 # --- Steps inside the session -------------------------------------------------
 
 
-async def reconcile_scope_step(ctx: FullUpdatePersist) -> None:
-    await reconcile_scope(ctx)
-    await _drop_vectors(ctx, ctx.tombstoned_page_ids)
-
-
 async def upsert_pages(ctx: FullUpdatePersist) -> None:
     # Batched (one SELECT + one flush); the checkpointer sink already streamed
     # each page per-commit for durability.
@@ -98,8 +100,10 @@ async def upsert_pages(ctx: FullUpdatePersist) -> None:
 
 
 async def reconcile_generation_step(ctx: FullUpdatePersist) -> None:
+    # The index steps' tombstones leave the store in the cleanup tail.
+    earlier = len(ctx.tombstoned_page_ids)
     await reconcile_generation_scope(ctx)
-    await _drop_vectors(ctx, ctx.tombstoned_page_ids)
+    await _drop_vectors(ctx, ctx.tombstoned_page_ids[earlier:])
 
 
 async def sweep_retired_step(ctx: FullUpdatePersist) -> None:
@@ -236,54 +240,7 @@ async def refresh_governance(ctx: FullUpdatePersist) -> None:
     from repowise.core.pipeline.persist import refresh_governance_findings
 
     with timed(ctx.timings, "persist.governance"):
-        # The health step below finalizes the refactoring queue.
-        await refresh_governance_findings(ctx.session, ctx.repo_id, recompose_queue=False)
-
-
-async def persist_nodes(ctx: FullUpdatePersist) -> None:
-    # Before health, whose plan annotations read each symbol's ``public_api``.
-    from repowise.core.pipeline.persist import persist_graph_nodes
-
-    with timed(ctx.timings, "persist.graph_nodes"):
-        await persist_graph_nodes(ctx.session, ctx.repo_id, ctx.graph_builder)
-
-
-async def persist_dead_code(ctx: FullUpdatePersist) -> None:
-    # Repo-wide: dead code is a cross-file property, so a file-scoped write
-    # would keep an unchanged module's stale verdict.
-    from repowise.core.persistence.crud import refresh_ran_findings, replace_dead_code_findings
-
-    with timed(ctx.timings, "persist.dead_code"):
-        await replace_dead_code_findings(
-            ctx.session,
-            ctx.repo_id,
-            [dataclasses.asdict(f) for f in ctx.dead_code_report.findings],
-            scope=ctx.dead_code_report.authoritative_paths,
-        )
-        # Health (and its symbol_hotness rebuild) ran before this step, so the
-        # findings just written are checked against fresh evidence here.
-        await refresh_ran_findings(ctx.session, ctx.repo_id)
-
-
-async def refresh_externals(ctx: FullUpdatePersist) -> None:
-    from repowise.core.pipeline.incremental import refresh_external_systems
-
-    with timed(ctx.timings, "persist.external_systems"):
-        await refresh_external_systems(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs)
-
-
-async def refresh_route_table(ctx: FullUpdatePersist) -> None:
-    from repowise.core.pipeline.incremental import refresh_routes
-
-    with timed(ctx.timings, "persist.routes"):
-        await refresh_routes(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs)
-
-
-async def refresh_statement_site_index(ctx: FullUpdatePersist) -> None:
-    from repowise.core.pipeline.incremental import refresh_sites
-
-    with timed(ctx.timings, "persist.statement_sites"):
-        await refresh_sites(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs)
+        await refresh_governance_findings(ctx.session, ctx.repo_id)
 
 
 async def record_generation_job(ctx: FullUpdatePersist) -> None:
@@ -331,20 +288,9 @@ async def check_config_rebuild(ctx: FullUpdatePersist) -> None:
         )
 
 
-def _has_git_input(ctx: FullUpdatePersist) -> bool:
-    return bool(ctx.git_meta_map or ctx.git_decay_map or ctx.full_git_summary is not None)
-
-
 # Pages first and without a net: everything else is derived metadata, but a
-# docs-mode update that cannot write pages failed. Range-scoped as in the
-# index-only writer.
-FULL_UPDATE_STEPS: tuple[Step, ...] = (
-    Step(
-        "Config scope reconciliation",
-        reconcile_scope_step,
-        when=lambda ctx: ctx.reconcile_full_scope,
-        reraise=_requires_rebuild,
-    ),
+# docs-mode update that cannot write pages failed.
+DOCS_STEPS: tuple[Step, ...] = (
     Step("Page upsert", upsert_pages, guarded=False),
     Step(
         "Generation scope reconciliation",
@@ -353,66 +299,25 @@ FULL_UPDATE_STEPS: tuple[Step, ...] = (
         reraise=_requires_rebuild,
     ),
     Step("Retired page sweep", sweep_retired_step),
-    Step("Tombstone marking", mark_tombstones, range_scoped=True),
     Step("Related-pages backfill", backfill_related),
     Step("Stale-page decay", decay_stale_pages),
+    DOCUMENT_SECTIONS_STEP,
     Step("Page tree rebuild", rebuild_tree),
     Step(
         "Knowledge-graph persist",
         persist_knowledge_graph,
         when=lambda ctx: ctx.knowledge_graph_result is not None,
     ),
-    # A full walk stamps the history version once persisted, so losing its
-    # rows here must fail the run, not stamp it.
-    Step(
-        "Git persist",
-        persist_git,
-        when=_has_git_input,
-        range_scoped=True,
-        reraise=lambda ctx: ctx.require_config_rebuild_success or ctx.full_git_summary is not None,
-    ),
-    Step("Commit capture", capture_commits, when=_has_git_input),
     Step("Decisions", persist_decisions, guarded=False),
     Step("Decision lifecycle", apply_lifecycle, guarded=False),
+    # After health, whose write replaces every open finding of an edited file.
     Step("Governance findings", refresh_governance),
-    # Before health: the snapshot it takes records the stored drift count.
-    Step(
-        "Doc-drift persist",
-        persist_doc_drift,
-        when=lambda ctx: ctx.doc_drift_report is not None,
-    ),
-    Step("Graph nodes persist", persist_nodes),
-    Step(
-        "Health persist",
-        persist_health,
-        when=lambda ctx: ctx.partial_health_report is not None,
-        range_scoped=True,
-    ),
-    Step(
-        "Dead-code persist",
-        persist_dead_code,
-        when=lambda ctx: ctx.dead_code_report is not None,
-        range_scoped=True,
-    ),
-    DEAD_CODE_FAILED_STEP,
-    Step("Symbol persist", persist_symbols, range_scoped=True),
-    Step("Security persist", persist_security, range_scoped=True),
-    Step("Graph edges persist", persist_edges, range_scoped=True),
-    BUILD_UNITS_STEP,
-    EXTERNAL_CALLS_STEP,
-    Step("External systems refresh", refresh_externals, range_scoped=True),
-    # Last of the store writes: the steps above upsert rows for deleted paths
-    # too. Reports its own failures, one sub-step at a time.
-    Step("Deleted-file prune", prune_deleted, guarded=False),
-    # After the prune, so a handler never binds to a deleted file's symbol.
-    Step("Route table refresh", refresh_route_table),
-    Step("Statement site refresh", refresh_statement_site_index),
-    Step("Git rollups", refresh_git_rollups, when=_has_git_input),
-    Step("Generation job record", record_generation_job),
+    Step("Generation job record", record_generation_job, when=lambda ctx: not ctx.retry_prune),
     Step("Page count", count_pages),
     Step("Config rebuild check", check_config_rebuild, guarded=False),
-    Step("Plugin records", persist_plugin_records, guarded=False),
 )
+
+FULL_UPDATE_STEPS: tuple[Step, ...] = (*INDEX_STEPS, *DOCS_STEPS, PLUGIN_RECORDS_STEP)
 
 
 # --- Steps after the session closes -------------------------------------------
@@ -425,7 +330,7 @@ async def index_full_text(ctx: FullUpdatePersist) -> None:
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt
 
     with timed(ctx.timings, "persist.fts"):
-        fts = FullTextSearch(ctx.engine)
+        fts = FullTextSearch(ctx.engine, repository_id=ctx.repo_id)
         await fts.ensure_index()
         await fts.index_pages(ctx.generated_pages)
         if ctx.fts_cleanup_ids:
@@ -438,6 +343,13 @@ async def delete_vectors(ctx: FullUpdatePersist) -> None:
 
     await _drop_vectors(ctx, sorted(ctx.vector_cleanup_ids))
     clear_cleanup_debt(Path(ctx.repo_path), "vectors", ctx.vector_cleanup_ids)
+
+
+async def embed_doc_sections(ctx: FullUpdatePersist) -> None:
+    from repowise.core.ingestion.document_sections import embed_section_pages
+
+    with timed(ctx.timings, "persist.vectors"):
+        await embed_section_pages(ctx.decision_vector_store, ctx.new_doc_pages)
 
 
 def _record_fts_debt(ctx: FullUpdatePersist) -> None:
@@ -458,14 +370,25 @@ FULL_UPDATE_CLEANUP: tuple[Step, ...] = (
         index_full_text,
         range_scoped=True,
         on_error=_record_fts_debt,
-        reraise=_requires_rebuild,
+        reraise=lambda ctx: ctx.retry_prune or _requires_rebuild(ctx),
+    ),
+    # After the deletes above: a rewritten section keeps its id.
+    Step(
+        "Document sections full-text index",
+        index_doc_sections_fts,
+        when=lambda ctx: bool(ctx.new_doc_pages),
     ),
     Step(
         "Deferred vector cleanup",
         delete_vectors,
         when=lambda ctx: bool(ctx.vector_cleanup_ids) and ctx.decision_vector_store is not None,
         on_error=_record_vector_debt,
-        reraise=_requires_rebuild,
+        reraise=lambda ctx: ctx.retry_prune or _requires_rebuild(ctx),
+    ),
+    Step(
+        "Document sections vector embedding",
+        embed_doc_sections,
+        when=lambda ctx: bool(ctx.new_doc_pages) and ctx.decision_vector_store is not None,
     ),
 )
 
@@ -479,10 +402,11 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
         get_session,
         init_db,
         refresh_planner_stats,
-        upsert_repository,
     )
     from repowise.core.persistence.crud import take_deleted_decision_vector_ids
     from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
+
+    retry_head = retry_update_head(ctx)
 
     timings = ctx.timings
     ctx.engine = create_engine(get_db_url_for_repo(ctx.repo_path))
@@ -495,12 +419,13 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
 
         async with get_session(sf) as session:
             with timed(timings, "persist.open"):
-                repo = await upsert_repository(
-                    session, name=ctx.repo_name, local_path=str(ctx.repo_path), stamp_head=True
-                )
+                repo = await open_update_repository(ctx, session, ctx.repo_name)
+            prior_synced_at = repo.updated_at if ctx.retry_prune else None
             ctx.session, ctx.repo_id = session, repo.id
             await run_steps(ctx, FULL_UPDATE_STEPS)
             deleted_decisions = await take_deleted_decision_vector_ids(session)
+            if prior_synced_at is not None:
+                repo.updated_at = prior_synced_at  # Git totals write their own timestamp.
             # The transaction commits as the block exits.
             if timings is not None:
                 timings.start("persist.commit")
@@ -508,11 +433,11 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
             timings.stop("persist.commit")
 
         debt = load_cleanup_debt(Path(ctx.repo_path))
-        ctx.fts_cleanup_ids = set(ctx.tombstoned_page_ids) | set(ctx.swept_page_ids) | debt["fts"]
+        ctx.fts_cleanup_ids |= set(ctx.tombstoned_page_ids) | set(ctx.swept_page_ids) | debt["fts"]
         # The union closes the mark_tombstone_pages path: the scope steps
         # already drop their ids, but a deleted file's embedding did not.
         # Decision records the purges and folds deleted leave the same way.
-        ctx.vector_cleanup_ids = (
+        ctx.vector_cleanup_ids |= (
             set(ctx.tombstoned_page_ids) | debt["vectors"] | deleted_decisions
         )
         await run_steps(ctx, FULL_UPDATE_CLEANUP)
@@ -523,19 +448,38 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
 
         with timed(timings, "persist.commit_health"):
             await refresh_commit_health_after_update(
-                sf, ctx.repo_id, str(ctx.repo_path), background=True
+                sf,
+                ctx.repo_id,
+                str(ctx.repo_path),
+                background=True,
+                captured=ctx.captured_shas,
             )
+        # The new changes' summaries, written by a detached process once this
+        # run releases its locks; nothing when no model is configured.
+        from repowise.core.changes.summary import start_after_update
+
+        await start_after_update(sf, ctx.repo_id, ctx.repo_path)
         with timed(timings, "persist.planner_stats"):
             await refresh_planner_stats(ctx.engine)
     finally:
         await ctx.engine.dispose()
     await save_graph_snapshot(ctx)
     await publish_index_persistence(ctx.repo_id, Path(ctx.repo_path))
+    if ctx.retry_prune:
+        try:
+            async with get_session(sf) as session:
+                ctx.session = session
+                await record_generation_job(ctx)
+                if retry_head is not None:
+                    await stamp_retried_update(session, ctx.repo_id, retry_head)
+        finally:
+            await ctx.engine.dispose()
     return ctx.total_pages
 
 
 __all__ = [
     "DECISION_STEPS",
+    "DOCS_STEPS",
     "FULL_UPDATE_CLEANUP",
     "FULL_UPDATE_STEPS",
     "FullUpdatePersist",

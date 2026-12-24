@@ -44,6 +44,11 @@ def in_scope(path: str, scope: str | None) -> bool:
     return any(under.startswith(f"{p.rstrip('/')}/") for p in scope.split(SCOPE_SEPARATOR) if p)
 
 
+def scope_label(scope: str) -> str:
+    """A canonical scope as a reply names it: ``pkg/a/, pkg/b/``."""
+    return ", ".join(f"{p}/" for p in scope.split(SCOPE_SEPARATOR))
+
+
 # Page types whose ``target_path`` is a real repository-relative file path.
 #
 # ``symbol_spotlight`` is included because its target_path is ``file.py::Sym``:
@@ -63,6 +68,7 @@ FILE_BACKED_PAGE_TYPES: frozenset[str] = frozenset(
         "flow_page",
         "api_contract",
         "infra_page",
+        "document_section",
     }
 )
 
@@ -70,14 +76,15 @@ FILE_BACKED_PAGE_TYPES: frozenset[str] = frozenset(
 def file_path_of(page_type: str | None, target_path: str | None) -> str | None:
     """The file *page_type*/*target_path* names, or ``None`` if it names none.
 
-    Splits a ``symbol_spotlight``'s ``file.py::Symbol`` back to ``file.py``.
+    Splits a ``symbol_spotlight``'s ``file.py::Symbol`` back to ``file.py``
+    and a ``document_section``'s ``file.pdf#section`` back to ``file.pdf``.
     Returns ``None`` rather than the raw string for every page type that is not
     file-backed, so a caller cannot accidentally serve a page id as a path by
     forgetting to check the type.
     """
     if page_type not in FILE_BACKED_PAGE_TYPES:
         return None
-    path = (target_path or "").split("::", 1)[0].strip()
+    path = (target_path or "").split("::", 1)[0].split("#", 1)[0].strip()
     return path or None
 
 

@@ -23,85 +23,34 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from repowise.core.fs_walk import glob_via
+from repowise.core.ingestion.lang_helpers.jvm_header import jvm_package, kotlin_top_level_names
+from repowise.core.ingestion.source_mask import drop_jvm_comments
 from repowise.core.ingestion.source_text import decode_source
+from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 if TYPE_CHECKING:
     from .context import ResolverContext
 
 log = structlog.get_logger(__name__)
 
-_PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
 # Compound kinds (``enum class`` / ``annotation class`` — Kotlin) must come
 # before their single-keyword prefixes in the alternation, otherwise the
 # bare ``enum`` / ``annotation`` branch matches first and captures the
 # literal word "class" as the type name. ``trait`` and the ``case`` /
 # ``implicit`` modifiers cover Scala's type declarations, ``expect`` and
 # ``actual`` Kotlin Multiplatform's, whose ``actual`` is often a ``typealias``.
+# An annotation may stand before or between the modifiers. ``static`` is left out: it
+# marks a nested type.
+_ANNOTATION = r'@[\w.:]+(?:\((?:[^()"]|"(?:\\.|[^"\\])*"|\([^()]*\))*\))?\s+'
 _TOP_LEVEL_TYPE_RE = re.compile(
-    r"^\s*(?:public\s+|private\s+|protected\s+|internal\s+|abstract\s+|final\s+"
-    r"|sealed\s+|open\s+|data\s+|value\s+|inline\s+|case\s+|implicit\s+|expect\s+|actual\s+)*"
-    r"(?:annotation\s+class|enum\s+class|class|interface|trait|enum|object|record|annotation"
-    r"|typealias)\s+(\w+)",
+    rf"^\s*(?:{_ANNOTATION}|(?:public|private|protected)(?:\[\w+\])?\s+|internal\s+|abstract\s+"
+    r"|final\s+|strictfp\s+|sealed\s+|non-sealed\s+|open\s+|data\s+|value\s+|inline\s+"
+    r"|case\s+|implicit\s+|expect\s+|actual\s+)*"
+    r"(?:annotation\s+class|enum\s+class|fun\s+interface|@interface|class|interface|trait|enum"
+    r"|object|record|annotation|typealias)\s+(\w+)",
     re.MULTILINE,
 )
 _JVM_EXTENSIONS = frozenset({".java", ".kt", ".scala"})
-
-# Kotlin top-level callables (``fun`` / ``val`` / ``var`` / ``const val``),
-# including extension forms. A Kotlin import can name one directly
-# (``import com.acme.util.shout``), and the declaring file rarely shares the
-# name (``StringUtils.kt``), so the type scan above never sees it.
-#
-# "Top level" is approximated by column 0: the match is anchored at the start
-# of the line with no leading indentation, which excludes members of a class
-# body and local declarations. It is a line scan, not a parse, so a column-0
-# declaration inside a raw string or an unindented class body is a (rare)
-# false positive.
-_KT_TOP_LEVEL_CALLABLE_RE = re.compile(
-    r"^(?P<mods>(?:(?:@\w+(?:\([^)\n]*\))?|public|internal|private|protected"
-    r"|inline|infix|operator|tailrec|suspend|external|expect|actual|const"
-    r"|lateinit|override|open|final|abstract)[ \t]+)*)"
-    r"(?P<kw>fun|val|var)[ \t]+(?P<rest>[^\n]*)",
-    re.MULTILINE,
-)
-_KT_GENERIC_RE = re.compile(r"<[^<>]*>")
-_KT_TRAILING_IDENT_RE = re.compile(r"(\w+)\s*$")
-_KT_KEYWORD_ONLY_RE = re.compile(r"^(?:interface)\b")
-
-
-def _kotlin_top_level_callables(text: str) -> tuple[str, ...]:
-    """Names of non-private top-level ``fun`` / ``val`` / ``var`` in Kotlin text.
-
-    Extension declarations yield the member name, not the receiver:
-    ``fun <T : Any> Mono<T>.captureMetrics(`` -> ``captureMetrics`` and
-    ``val String.shout: String`` -> ``shout``. ``private`` declarations are
-    file-local and cannot be imported, so they are skipped.
-    """
-    names: list[str] = []
-    for m in _KT_TOP_LEVEL_CALLABLE_RE.finditer(text):
-        if re.search(r"\bprivate\b", m.group("mods")):
-            continue
-        rest = m.group("rest")
-        if m.group("kw") == "fun" and _KT_KEYWORD_ONLY_RE.match(rest):
-            continue  # ``fun interface Foo`` declares a type, not a function
-        # Drop generic argument lists (innermost first) so ``<T : Any>`` and
-        # ``Map<String, List<Int>>`` receivers cannot hide the name.
-        prev = None
-        while prev != rest:
-            prev = rest
-            rest = _KT_GENERIC_RE.sub("", rest)
-        if m.group("kw") == "fun":
-            head = rest.split("(", 1)[0]
-        else:
-            head = re.split(r":|=|\bby\b", rest, maxsplit=1)[0]
-        ident = _KT_TRAILING_IDENT_RE.search(head)
-        if ident:
-            names.append(ident.group(1))
-    return tuple(names)
-
-# Chained Scala package clauses (``package org.example`` then ``package
-# tools`` → org.example.tools) are scanned line-wise from the top of the
-# file; ``package object foo`` is a definition, not a clause.
-_SCALA_PACKAGE_LINE_RE = re.compile(r"package\s+(?!object\b)([\w.]+)")
 
 # JDK / Kotlin-stdlib namespaces never resolve to repo files and produce
 # no node at all. Each prefix carries its trailing dot so matching stays
@@ -155,6 +104,28 @@ _JAVA_LANG_TYPES = frozenset({
     "StringBuilder", "StringBuffer", "StringIndexOutOfBoundsException",
     "Enum", "Record", "Comparable", "Iterable", "AutoCloseable", "Cloneable",
     "Override", "Deprecated", "SuppressWarnings", "FunctionalInterface", "SafeVarargs",
+})
+
+# Every public top-level type of ``java.lang`` from Java 8 to 21, which a Java
+# file names without an import. ``_JAVA_LANG_TYPES`` above is the subset the
+# graph's same-package pass skips; widening that one would move edges.
+JAVA_LANG_IMPLICIT_TYPES = _JAVA_LANG_TYPES | frozenset({
+    "Appendable", "CharSequence", "Readable", "ClassLoader", "ClassValue", "Compiler",
+    "InheritableThreadLocal", "Module", "ModuleLayer", "Package", "ProcessHandle",
+    "RuntimePermission", "SecurityManager", "StackTraceElement", "StackWalker",
+    "StrictMath", "ThreadGroup", "ThreadLocal",
+    "ArrayIndexOutOfBoundsException", "ArrayStoreException",
+    "EnumConstantNotPresentException", "IllegalAccessException", "IllegalCallerException",
+    "IllegalMonitorStateException", "IllegalThreadStateException", "InstantiationException",
+    "LayerInstantiationException", "MatchException", "NegativeArraySizeException",
+    "NoSuchFieldException", "NoSuchMethodException", "NumberFormatException",
+    "ReflectiveOperationException", "TypeNotPresentException", "WrongThreadException",
+    "AbstractMethodError", "AssertionError", "BootstrapMethodError", "ClassCircularityError",
+    "ClassFormatError", "ExceptionInInitializerError", "IllegalAccessError",
+    "IncompatibleClassChangeError", "InstantiationError", "InternalError", "LinkageError",
+    "NoClassDefFoundError", "NoSuchFieldError", "NoSuchMethodError", "OutOfMemoryError",
+    "StackOverflowError", "ThreadDeath", "UnknownError", "UnsatisfiedLinkError",
+    "UnsupportedClassVersionError", "VerifyError", "VirtualMachineError",
 })
 
 
@@ -228,6 +199,13 @@ class JvmWorkspaceIndex:
                 return files
         return ()
 
+    def type_id_in_package(self, package: str, *path: str) -> str:
+        """The symbol id of the type *path* (``"Outer", "In"``) of *package*, ``""``
+        unless one file declares its top-level type. Ceiling: a type or a ``package``
+        line in a text block reads as a declaration."""
+        files = self.files_for_fqn(f"{package}.{path[0]}")
+        return make_symbol_id(files[0], *path) if len(files) == 1 else ""
+
     def file_in_package_by_stem(self, pkg_fqn: str, name: str) -> str | None:
         """Match a simple name against the files of one package only.
 
@@ -259,11 +237,14 @@ class JvmWorkspaceIndex:
         """Return the package FQN for a file, or None."""
         return self.file_to_package.get(file_path)
 
-    def same_package_files(self, file_path: str) -> tuple[str, ...]:
-        """Return all sibling files in the same package (excluding the file itself)."""
+    def same_package_files(self, file_path: str, among: tuple[str, ...] = ()) -> tuple[str, ...]:
+        """Return all sibling files in the same package (excluding the file itself).
+
+        A file of no package gets the files of *among* in its directory."""
         pkg_fqn = self.file_to_package.get(file_path)
         if not pkg_fqn:
-            return ()
+            here = PurePosixPath(file_path).parent
+            return tuple(f for f in among if f != file_path and PurePosixPath(f).parent == here)
         pkg = self.packages.get(pkg_fqn)
         if not pkg:
             return ()
@@ -287,15 +268,12 @@ def _scan_jvm_text(abs_path: str, text: str) -> tuple[str, tuple[str, ...]]:
     """Return (package_fqn, top_level_names) from already-read text.
 
     ``top_level_names`` are the file's top-level type names and, for Kotlin
-    files, its non-private top-level ``fun`` / ``val`` / ``var`` names too —
-    both are importable by ``package.name``. Cheap line scan — no AST.
+    files, its non-private top-level ``fun`` / ``val`` / ``var`` names and the
+    class Java calls those through (``UtilKt``) — all are importable by
+    ``package.name``. Cheap line scan — no AST.
     """
-    if abs_path.endswith(".scala"):
-        package = _scala_package(text)
-    else:
-        pkg_match = _PACKAGE_RE.search(text)
-        package = pkg_match.group(1) if pkg_match else ""
-
+    text = drop_jvm_comments(text)
+    package = jvm_package(abs_path, text)
     names = [m.group(1) for m in _TOP_LEVEL_TYPE_RE.finditer(text)]
     if abs_path.endswith((".kt", ".kts")):
         # Types stay first and keep their duplicates (the same-package pass
@@ -303,7 +281,7 @@ def _scan_jvm_text(abs_path: str, text: str) -> tuple[str, tuple[str, ...]]:
         # only when not already recorded, so ``fun Foo()`` beside
         # ``class Foo`` adds no second entry for the file.
         seen = set(names)
-        for name in _kotlin_top_level_callables(text):
+        for name in kotlin_top_level_names(abs_path, text):
             if name not in seen:
                 seen.add(name)
                 names.append(name)
@@ -318,27 +296,6 @@ def _scan_jvm_file(abs_path: str) -> tuple[str, tuple[str, ...]]:
     except OSError:
         return "", ()
     return _scan_jvm_text(abs_path, text)
-
-
-def _scala_package(text: str) -> str:
-    """Join chained Scala package clauses from the top of the file.
-
-    ``package org.example`` followed by ``package tools`` nests —
-    the file's package is ``org.example.tools``. Scanning stops at the
-    first non-package code line so a ``package`` token later in the file
-    (strings, comments mid-file) cannot append junk.
-    """
-    pkgs: list[str] = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith(("//", "/*", "*")):
-            continue
-        m = _SCALA_PACKAGE_LINE_RE.match(stripped)
-        if m:
-            pkgs.append(m.group(1))
-            continue
-        break
-    return ".".join(pkgs)
 
 
 _JPMS_PROVIDES_RE = re.compile(

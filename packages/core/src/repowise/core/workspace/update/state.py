@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import sqlite3
 from contextlib import closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,6 +28,19 @@ from ..state import (  # noqa: F401
 )
 
 _log = logging.getLogger("repowise.workspace.update")
+
+
+def owe_rescore(repo_path: Path) -> None:
+    """Make every update re-score *repo_path* until one has done it.
+
+    Written before a graph is rebuilt: the graph's own stamp moves with the
+    rebuild, so a run that stops before the scores would leave no trace of it.
+    """
+    from ...fsutils import atomic_write_text
+
+    state = read_repo_state(repo_path)
+    state["health_analyzer_version"] = 0
+    atomic_write_text(repo_path / ".repowise" / "state.json", json.dumps(state, indent=2))
 
 
 def get_head_commit(repo_path: Path) -> str | None:
@@ -70,8 +85,9 @@ def clear_stale_update_pending(repo_path: Path, indexed_head: str | None) -> Non
 
     A deferred update records the latest HEAD in this marker; the update that
     holds the lock calls this on success. The marker is kept only when it
-    points strictly *ahead* of ``indexed_head``; equal, ancestor and
-    unresolvable commits are cleared.
+    points strictly *ahead* of ``indexed_head``, or at the checked-out commit
+    (after an amend or a rebase the indexed one is no ancestor); equal, older
+    and unresolvable commits are cleared.
     """
     pending_path = repo_path / ".repowise" / ".update.pending"
     try:
@@ -81,11 +97,11 @@ def clear_stale_update_pending(repo_path: Path, indexed_head: str | None) -> Non
     if pending_head and indexed_head and pending_head != indexed_head:
         try:
             # indexed_head is an ancestor of pending_head => strictly ahead,
-            # keep it. Non-zero (incl. unresolvable pending) => safe to clear.
+            # keep it.
             ahead = run_git(
                 ["merge-base", "--is-ancestor", indexed_head, pending_head], repo_path, timeout=10
             )
-            if ahead.returncode == 0:
+            if ahead.returncode == 0 or pending_head == get_head_commit(repo_path):
                 return
         except Exception:
             pass
@@ -207,8 +223,8 @@ def check_repo_staleness(
     """Check if a repo has new commits since *last_commit*, or owes work without one.
 
     With HEAD unmoved, an index is still stale when a version stamp moved
-    (:func:`stamps_moved`) or a page is stale, as the single-repo update
-    treats them.
+    (:func:`stamps_moved`), other code built its graph or a page is stale, as
+    the single-repo update treats them.
 
     Returns ``(is_stale, current_head, commits_behind)``.
     """
@@ -221,37 +237,50 @@ def check_repo_staleness(
         return True, current_head, 0
 
     if current_head == last_commit:
-        if stamps_moved(repo_path):
-            return True, current_head, 0
-        # Same reconciliation as the single-repo update: a page can be stale
-        # with HEAD unmoved, and only an update clears it.
-        try:
-            from repowise.core.persistence import load_stale_structural_file_paths
-
-            if load_stale_structural_file_paths(repo_path):
-                return True, current_head, 0
-        except Exception:
-            _log.debug("stale page probe failed for %s", repo_path, exc_info=True)
-        return False, current_head, 0
+        return stamps_moved(repo_path) or _store_owes_work(repo_path), current_head, 0
 
     behind = count_commits_between(repo_path, last_commit, current_head)
     return True, current_head, behind
 
 
+def _store_owes_work(repo_path: Path) -> bool:
+    """Whether a page is stale or the stored graph is outdated, which only an update clears.
+
+    One open of the store for both: this runs for each member on every update.
+    """
+    from ...persistence.crud.pages import get_stale_structural_file_paths
+    from ...persistence.crud.repository import read_repo_store
+    from ...pipeline.persist import stored_graph_outdated
+
+    state = read_repo_state(repo_path)
+
+    async def _owes(session: Any, repo: Any) -> bool:
+        return bool(
+            await get_stale_structural_file_paths(session, repo.id)
+        ) or await stored_graph_outdated(session, repo, state)
+
+    try:
+        return bool(read_repo_store(repo_path, _owes))
+    except Exception:
+        _log.warning("Could not ask the index of %s what it owes", repo_path, exc_info=True)
+        return False
+
+
 def stamps_moved(repo_path: Path) -> bool:
-    """Whether an indexed repo's health, security or git history stamp is behind this build.
+    """Whether an indexed repo's health, security, git history or extractor stamp is behind.
 
     Work no commit explains: rows scored by an older health analyzer, findings
-    an older security scanner wrote, or git rows written under older history
-    rules. A repo with no recorded sync, or
-    no local store and no configured database, has no rows for either stamp
-    to describe. Under a configured database the repository row is not looked
+    an older security scanner wrote, git rows written under older history
+    rules, or documents read by another set of document extractors. A repo
+    with no recorded sync, or no local store and no configured database, has
+    no rows for either stamp to describe. Under a configured database the repository row is not looked
     up: this check stays offline, and a member with a moved stamp but no rows
     there is reported stale on purpose, since the full index that update falls
     back to writes the rows it is missing.
     """
     from ...analysis.health import health_analyzer_changed
     from ...analysis.security.patterns import security_scanner_changed
+    from ...ingestion.extractor_claims import extractor_claims_moved
     from ...ingestion.git_indexer import git_history_stale
     from ...persistence.database import has_db_store
 
@@ -262,6 +291,7 @@ def stamps_moved(repo_path: Path) -> bool:
         health_analyzer_changed(state)
         or security_scanner_changed(state)
         or git_history_stale(state)
+        or extractor_claims_moved(state)
     )
 
 
@@ -344,6 +374,19 @@ async def reconcile_repo_head_commit(repo_path: Path, head: str | None) -> None:
                     await session.flush()
     finally:
         await engine.dispose()
+
+
+def member_error(exc: Exception) -> str:
+    """Why a workspace member failed, and for a damaged index what to do about it."""
+    from ...damaged_index import way_out
+    from ...persistence.database import get_configured_db_url
+    from ..store import _corrupt
+
+    cause = getattr(exc, "orig", None) or exc
+    damaged = isinstance(cause, sqlite3.DatabaseError) and _corrupt(cause)
+    if damaged and get_configured_db_url() is None:
+        return f"its index cannot be read ({cause}). {way_out(where=' in that repo')}"
+    return str(exc)
 
 
 async def stored_index_counts(repo_path: Path) -> tuple[int, int] | None:

@@ -32,6 +32,26 @@ PR that touches the line.
 At release time, compare the recompute stamps against the previous tag and
 name the ones that moved in the changelog's version-stamps line.
 
+## Computed stamps
+
+Some stored results are keyed on a digest of the code that makes them, so
+nobody bumps anything. `core/code_digest.py` computes it from the source of the
+modules a caller names, with line endings normalized, so a checkout and a wheel
+of the same code agree.
+
+- `graph_fingerprint()` in `core/ingestion/graph_fingerprint.py` covers the
+  parser and every module that decides how files resolve to each other. It is
+  stored on the repository row and in the graph snapshot. When it moves, the
+  next `update` rebuilds the graph in full once and rewrites its edges, in a
+  workspace also for a member with no new commit. `stored_graph_outdated()` in
+  `core/pipeline/persist/graph.py` is the one check for it. Parses stay cached.
+  The routes and statement sites, whose rows name the graph's functions, carry
+  the fingerprint of the graph they were read against and are read again after it.
+  A module that ingestion starts to import must be added to `GRAPH_SOURCES`, and
+  `tests/unit/test_code_digest.py` fails until it is.
+- The dead-code token cache and the doc-drift extraction cache name the few
+  modules their results depend on.
+
 ## Recompute stamps
 
 A bump makes every existing index redo work once, on the user's first
@@ -54,13 +74,14 @@ row has its own gate and moves alone; the test lists those by name.
 | `IDENTITY_VERSION` | `core/analysis/change_health/identity.py` | Hashed into every `chf_` id stored on commit-health rows, which are refilled when their analyzer version no longer matches. Coupled with the analyzer | The change-finding identity inputs change |
 | `SECURITY_SCANNER_VERSION` | `core/analysis/security/patterns.py` | `security_scanner_changed()` reads true, so the next `update` rescans every tracked file. A store with no stamp counts as changed | A pattern is added or removed, a severity changes, or a rule's precision changes |
 | `GIT_HISTORY_VERSION` | `core/ingestion/git_indexer/_constants.py` | `git_history_stale()` reads true, so the next `update` re-walks git history and rewrites the rows of files that did not change. A store with no stamp counts as stale. Also part of the event snapshot stamp | What the stored git rows hold changes: owners, top authors, bus factor, churn, blame owners |
-| `STORE_FORMAT_VERSION` | `core/upgrade/version.py` | The upgrade manager runs every migration in `core/upgrade/registry.py` between the stored and the current format | The on-disk store layout changes. Add the matching migration to the registry in the same commit |
-| `PARSER_SCHEMA_VERSION` | `core/upgrade/version.py` | Folded into the parse-cache fingerprint, so every file is re-parsed once and its call edges reconciled. Also part of the event snapshot stamp | Python-side extraction output changes. Grammar and query-file edits invalidate the cache on their own and need no bump |
+| `STORE_FORMAT_VERSION` | `core/upgrade/version.py` | The upgrade manager runs every migration in `core/upgrade/registry.py` between the stored and the current format. A migration marked `shared_store_only` is due only when the database holds more than one repository; every other store passes it with nothing to do | The on-disk store layout changes. Add the matching migration to the registry in the same commit |
+| `PARSER_SCHEMA_VERSION` | `core/upgrade/version.py` | Folded into the parse-cache fingerprint, so every file is re-parsed once and its call edges reconciled. Also part of the event snapshot stamp | Python-side extraction output changes. Grammar and query-file edits invalidate the cache on their own and need no bump, and so do resolver edits for the graph (see [Computed stamps](#computed-stamps)) |
 | `CONTRACTS_VERSION` | `core/workspace/contracts.py` | Stored per-repo contracts with another version are not reused, so they are re-extracted on the next update. Also feeds the route fingerprint and the event snapshot stamp | A contract extractor or matcher changes what it emits |
 | `ROUTE_TABLE_VERSION` | `core/workspace/repo_routes.py` | Changes the routes fingerprint, so each repo's route rows are rebuilt on the next update, even at the same commit. Its fingerprint is part of a route run's evidence key, so a route file added again after the rebuild joins afresh | The route module changes what a row holds |
 | `STATEMENT_SITES_VERSION` | `core/workspace/statement_sites.py` | Changes the sites fingerprint, so each repo's statement-site rows are rebuilt on the next update, even at the same commit. Its fingerprint is part of a statement or query-count run's evidence key, so such a file added again after the rebuild joins afresh | The statement-site module changes what a row holds |
 | `JOIN_VERSION` | `core/evidence/ingest.py` | Part of every evidence run's key, so the same file added again at the same commit is joined afresh and stored as a new run instead of restamping the old rows | `evidence add` joins the same file to the same index differently (a join fix) |
-| `EXTERNAL_CALL_SITES_VERSION` | `core/ingestion/external_calls.py` | A stored version that no longer matches marks a repo's `external_call_sites` incomplete, so the next update rebuilds them | The external call-site pass changes which calls it records or what a row holds |
+| `EXTERNAL_CALL_SITES_VERSION` | `core/ingestion/external_calls.py` | A stored version that no longer matches marks a repo's `external_call_sites` incomplete, so the next update rebuilds them | The external call-site pass changes which references it records or what a row holds |
+| `OPEN_CALLS_VERSION` | `core/ingestion/open_calls.py` | A file whose `open_calls` record has another version reads as not read, never as a file without such calls. The graph fingerprint changes with the module, so the next update builds the graph in full and writes every record again | What a record of an undecided call holds changes |
 | `KG_BUILDER_VERSION` | `core/analysis/knowledge_graph.py` | Part of the knowledge-graph fingerprint, so every store rebuilds its knowledge graph once, on the next update that has work to do | What the builder or its curation pass emits changes, including the edge-type map |
 | `SNAPSHOT_FACTS_VERSION` | `core/events/snapshot.py` | Part of `current_stamp()`, so a stored snapshot run under another stamp is not reused and its facts are recomputed | A snapshot fact's definition changes |
 | `ACTIONS_MODEL_VERSION` | `core/analysis/actions/model.py` | Part of the stored actions snapshot key, so a view built under another version is ignored and rebuilt | A rule's output changes meaning or shape |
@@ -82,6 +103,7 @@ instead and need no bump; the row says when they do not.
 | `_VERSION` | `core/pipeline/incremental/resolution_cache.py` | `resolved_imports.pkl` is discarded and imports are resolved again. Also keyed on the parser fingerprint | The cached resolution payload changes shape |
 | `_VERSION` | `core/ingestion/content_baseline.py` | `content_baseline.json` reads as missing, so `update` on a folder with no git commit asks for one `repowise init` | The baseline file changes shape |
 | `_CACHE_VERSION` | `core/ingestion/parse_cache.py` | `parse_cache.pkl` is discarded | The pickle's shape changes. Extraction changes bump `PARSER_SCHEMA_VERSION` instead |
+| `ENTRY_LIST_VERSION` | `core/entries/store.py` | A stored entry list with another version reads as not computed, never as empty. The next `update` that indexes a change writes it again | The stored list's keys change, or what an entry's fields mean |
 | `MEMBER_STATS_VERSION` | `core/workspace/repo_stats.py` | The member figures stored in `.repowise-workspace/workspace.db` read as absent (the workspace page reads each member's `wiki.db`) until the next workspace refresh rewrites them | A figure `member_stats` returns changes what it counts |
 | `_CACHE_VERSION` | `core/analysis/health/walk_cache.py` | `health_walk_cache.pkl` is discarded and the health walk runs cold | The payload changes shape. Walker changes key on the fingerprint |
 | `_CACHE_VERSION` | `core/analysis/health/duplication/token_cache.py` | `duplication_cache.pkl` is discarded and files are re-tokenized | The payload changes shape. Tokenizer changes key on the fingerprint |
@@ -89,15 +111,23 @@ instead and need no bump; the row says when they do not.
 | `_INDEX_VERSION` | `core/analysis/health/duplication/pair_index.py` | `duplication_pairs.pkl` is discarded and pairs are recomputed | The pair index changes shape or meaning |
 | `_CACHE_VERSION` | `core/ingestion/graph/_centrality_cache.py` | `centrality_cache.pkl` is discarded and centrality is rescored | The entry shape changes, or the scoring changes: the signature keys on graph structure only, so a warm cache would keep the old values |
 | `_CACHE_VERSION` | `core/pipeline/incremental/graph_seed.py` | `graph_seed_edges.pkl` is discarded | The seed snapshot changes shape |
+| `OPEN_CALLS_VERSION` | `core/ingestion/open_calls.py` | The open calls kept on a file's node count as unread until the graph is built again | What is recorded about a call without an answer changes |
 | `_WINDOW_CACHE_VERSION` | `core/ingestion/git_commit_index.py` | The commit window and deep-region caches are re-walked | The git log format or the record layout changes |
 | `_CACHE_VERSION` | `core/ingestion/git_indexer/fix_walk_cache.py` | `fix_walk_cache.json` is discarded | The cached fix walk changes shape |
 | `_CACHE_VERSION` | `core/ingestion/dynamic_hints/scan_cache.py` | `dynamic_hint_scans.json` is discarded and files are rescanned | The scan record changes shape |
 | `_CACHE_VERSION` | `core/savings/pricing.py` | `pricing-snapshot.json` reads as absent and the next scan rewrites it | The snapshot payload changes shape |
 | `_VERSION` | `core/analysis/decisions/rationale_harvest.py` | Part of the `rationale_harvest.json` fingerprint, so the harvest reruns | The harvest output changes without its input files changing |
 | `_PROMPT_VERSION` | `core/analysis/health/refactoring/llm/enrich.py` | Cached refactoring drafts written under the old prompt are not served; the next request drafts again, with a model call | The prompt's wording changes |
+| `PROMPT_VERSION` | `core/changes/briefing.py` | Briefings kept under the old prompt are not served; the next request writes the window's prose again, with one model call | The prompt's wording or the material it is given changes |
+| `SHAPE_VERSION` | `core/changes/ranking.py` | Kept change shapes read as absent; the next briefing reads the window's largest changes again | The structure facts or their layout change |
+| `PROMPT_VERSION` | `core/changes/summary.py` | Change summaries kept under the old prompt are not served; the next background run writes the newest 50 changes' summaries again, with a model call each | The prompt's wording or the summary's fields change |
+| `PROMPT_VERSION` | `core/workspace/briefing.py` | `.repowise-workspace/briefings.json` from another version reads as empty; the next request writes the workspace's text again, with one model call | The prompt's wording or the material it is given changes |
 | `_ANSWER_SCHEMA_VERSION` | `server/mcp_server/tool_answer/config.py` | Cached `get_answer` payloads below it are ignored and answered again | The stored answer payload or what synthesis writes into it changes |
 | `_OVERLAY_VERSION` | `core/workspace/cross_repo.py` | `cross_repo_edges.json` from an older version is discarded and rebuilt on the next workspace update | The meaning of a persisted cross-repo field changes |
 | `_KG_SCHEMA_VERSION` | `core/analysis/knowledge_graph.py` | `knowledge-graph.json` below it is ignored and the knowledge graph rebuilt | The file's schema changes |
+| `BREAKING_CHANGES_VERSION` | `core/workspace/breaking_change.py` | The next workspace update runs the workspace analysis again, commits or not, and rewrites `breaking_changes.json` | What the file holds changes, or the rules that call a change breaking |
+| `SYSTEM_GRAPH_VERSION` | `core/workspace/system_graph.py` | The next workspace update runs the workspace analysis again, commits or not, and rewrites `system_graph.json` | What the file holds changes, or the rules that choose its services and links |
+| `RUN_VIEW_VERSION` | `core/workspace/run_view/build.py` | The next workspace update runs the workspace analysis again, commits or not, and rewrites `run_view.json` | What the file holds changes, or the rules that place programs, stores and connections |
 | `SCHEMA_VERSION` | `core/workspace/store.py` | `workspace.db` with another version is rebuilt | Any table change |
 
 ## Schema and format IDs
@@ -135,6 +165,7 @@ differently say so.
 | `_RECONCILE_LOGIC_VERSION` | `core/persistence/database.py` | Part of the schema reconcile stamp, so stores stamped by older code run the reconcile again | The reconcile learns a repair the model shape alone does not reveal |
 | `PLUGIN_API_VERSION` | `core/registry/plugins.py` | Tells plugins the registry or seam contract changed | A breaking change to any registry or seam contract (a plugin whose `MIN_PLUGIN_API_VERSION` is higher is marked failed) |
 | `SCHEMA_VERSION` | `core/report/model.py` | Versions the change report document | The document changes for an existing reader |
+| `REMEDIATION_SCHEMA_VERSION` | `core/report/remediation/model.py` | `validate()` refuses a remediation document with another version, so a renderer never misreads one | The document's shape changes for an existing reader |
 | `SCHEMA_VERSION` | `core/report/first_look/model.py` | A reader refuses a first-look document newer than it knows | The document's shape changes |
 | `SCHEMA_VERSION` | `core/savings/contracts.py` | Versions each savings event payload | The event payload changes for an existing reader |
 | `SAVINGS_SCHEMA_VERSION` | `core/savings/schema.py` | The savings store's `PRAGMA user_version`; an older build refuses a newer store and drops its events | Only a change an older build cannot read. Additive tables do not bump |

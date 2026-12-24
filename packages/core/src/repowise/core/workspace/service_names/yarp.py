@@ -4,7 +4,8 @@ Each route under ``ReverseProxy:Routes`` sends calls matching ``Match:Path``
 (``/api/catalog/{**catch-all}``) to its ``ClusterId``; the cluster's
 ``Destinations`` addresses name the service (``http://catalog-api``, or Aspire's
 ``https+http://catalog-api``) and any base path the forwarded path is appended
-to. ``PathRemovePrefix``, ``PathPrefix`` and a ``PathPattern`` ending in the
+to. ``http://localhost:5120`` is the one project of the gateway's repo whose
+``launchSettings.json`` has that port (:mod:`.dotnet_launch`). ``PathRemovePrefix``, ``PathPrefix`` and a ``PathPattern`` ending in the
 route's own variables (:func:`.base.template_upstream`) shape what is
 forwarded. The gateway is the repo holding the file.
 
@@ -23,7 +24,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from typing import Any
-from urllib.parse import urlsplit
 
 from .base import (
     PREFIX,
@@ -31,7 +31,8 @@ from .base import (
     Route,
     ServiceNameSource,
     SourceFile,
-    host_of,
+    address_path,
+    address_target,
     literal_prefix,
     template_upstream,
 )
@@ -52,14 +53,6 @@ def _path(value: Any) -> str:
     return "/" + str(value).strip().strip("/").lower() if str(value).strip("/ ") else ""
 
 
-def base_path(address: str) -> str | None:
-    """The path a destination address carries (``""`` for none), None when it does not parse."""
-    try:
-        return _path(urlsplit(address).path)
-    except ValueError:
-        return None
-
-
 def catch_all(pattern: str) -> bool:
     """True when a YARP pattern ends in a catch-all (``{**rest}``, ``{*rest}``): only that
     matches every path under its prefix, while ``{id}`` matches one segment."""
@@ -67,14 +60,14 @@ def catch_all(pattern: str) -> bool:
     return bool(segments) and segments[-1].startswith("{*")
 
 
-def _destination(cluster: Any) -> tuple[str, str | None]:
-    """The one host a cluster's destinations name (``""`` if none or several), and their
-    one base path (None when they differ)."""
+def _destination(cluster: Any) -> tuple[tuple[str, str], str | None]:
+    """The one target a cluster's destinations name (:func:`.base.address_target`, no name if
+    none or several), and their one base path (None when they differ)."""
     addresses = [str(field(d, "address") or "") for d in _values(field(cluster, "destinations"))]
-    hosts = {host_of("address", a) or "" for a in addresses}
-    bases = {base_path(a) for a in addresses}
-    host = hosts.pop() if len(hosts) == 1 else ""
-    return host, (bases.pop() if len(bases) == 1 else None)
+    targets = {address_target(a) for a in addresses}
+    bases = {address_path(a) for a in addresses}
+    target = targets.pop() if len(targets) == 1 else address_target("")
+    return target, (bases.pop() if len(bases) == 1 else None)
 
 
 def _forwarded(pattern: str, prefix: str, transforms: Any) -> str | None:
@@ -110,7 +103,7 @@ def _routes(proxy: Any) -> Iterator[Claim]:
         prefix, kind = literal_prefix(pattern)
         if not prefix:
             continue  # a catch-all is never more specific than a real route
-        host, base = _destination(clusters.get(str(field(route, "clusterid") or "").lower()))
+        target, base = _destination(clusters.get(str(field(route, "clusterid") or "").lower()))
         readable = (
             kind == PREFIX
             and catch_all(pattern)
@@ -119,7 +112,7 @@ def _routes(proxy: Any) -> Iterator[Claim]:
         )
         forwarded = _forwarded(pattern, prefix, field(route, "transforms")) if readable else None
         upstream = None if forwarded is None else (base or "") + forwarded
-        yield Claim(name=host, route=Route(prefix, upstream))
+        yield Claim(*target, route=Route(prefix, upstream))
 
 
 def read(file: SourceFile) -> Iterable[Claim]:

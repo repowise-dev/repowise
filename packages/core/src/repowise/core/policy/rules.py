@@ -13,6 +13,8 @@ source}]}``, and only these detail fields:
 
 * ``components_touched``: rows ``{name, criticality, tags, owner, files,
   bus_factor}``, and an ``{outside: true, files}`` row that names no component;
+* ``components_known``: rows ``{name, criticality, tags}``, every component there
+  is, so a selector that covers none is told from one that was not touched;
 * ``provenance``: ``value`` is the change's label (``agent``,
   ``human_attested`` or ``unknown``), or a mapping holding it as ``label``;
   rows ``{sha, label, tier}``;
@@ -33,11 +35,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from repowise.core.empty_matchers import Matcher, MatcherCheck, Renaming, check_matchers
 
 POLICIES_FILE = ".repowise/policies.yaml"
 MAX_POLICY_BYTES = 256_000
@@ -361,9 +365,132 @@ def evaluate(
     items = {i.get("kind"): i for i in (evidence or {}).get("items") or () if isinstance(i, Mapping)}
     gate_runs = gate_runs or {}
     return [
-        _gate_result(rule, gate_runs.get(rule.name)) if rule.gate else _rule_result(rule, items)
+        _gate_result(rule, gate_runs.get(rule.name))
+        if rule.gate
+        else _rule_result(_with_current_names(rule, _rows(items.get("components_known"))), items)
         for rule in policy.rules
     ]
+
+
+def _with_current_names(rule: Rule, known: list[Mapping[str, Any]]) -> Rule:
+    """*rule* with each name replaced by the current name of what it stands for."""
+
+    def current(selector: Selector | None, *, exempts: bool = False) -> Selector | None:
+        if selector is None or not selector.names:
+            return selector
+        meant = [_stands_for(n, known, exempts=exempts)[0] for n in selector.names]
+        names = tuple(name for one in meant for name in one)
+        # No names would mean any name: a selector whose names cover nothing is dropped.
+        return replace(selector, names=names) if names else None
+
+    return replace(rule, match=current(rule.match), exclude=current(rule.exclude, exempts=True))
+
+
+def _stands_for(
+    name: str, known: list[Mapping[str, Any]], *, exempts: bool
+) -> tuple[tuple[str, ...], Renaming | None]:
+    """The components *name* covers, in lower case, and what it was written for when that has moved.
+
+    A name a derived component took from another keeps its earlier meaning when a
+    stored snapshot recorded it. With no record it could be either, which is read strictly
+    (:meth:`Renaming.strict`). A component's folder always means that component.
+    """
+    named = [r for r in known if r.get("name")]
+    holder = next((r for r in named if str(r["name"]).lower() == name), None)
+    if holder and holder.get("declared"):
+        # An entry that keeps its earlier meaning is what the rule was written with.
+        moved = Renaming.from_dict(holder.get("renaming"))
+        if not moved or moved.kept:
+            return (name,), None
+        return _strictly(name, moved, exempts)
+    at = next((r for r in named if str(r.get("root", "")).lower() == name), None)
+    if at and not holder:
+        return (str(at["name"]).lower(),), None
+    return _moved(name, named, holder, exempts)
+
+
+def _moved(
+    name: str, named: list[Mapping[str, Any]], holder: Mapping[str, Any] | None, exempts: bool
+) -> tuple[tuple[str, ...], Renaming | None]:
+    """What *name* covers when components besides its *holder* had it before."""
+    recorded = _with_name(name, "meant_by", named, holder)
+    was = recorded or _with_name(name, "former", named, holder)
+    # With several and no holder the name covers nothing, and the check says that.
+    if not was or (len(was) > 1 and not holder):
+        return (name,), None
+    now = (str(holder.get("root") or holder["name"]),) if holder else ()
+    renaming = Renaming(tuple((str(r["name"]), str(r.get("root") or "")) for r in was), now)
+    if recorded or not holder:
+        return (str(was[0]["name"]).lower(),), renaming
+    return _strictly(name, renaming, exempts)
+
+
+def _strictly(name: str, moved: Renaming, exempts: bool) -> tuple[tuple[str, ...], Renaming]:
+    names = () if exempts else (name, *(was.lower() for was, _ in moved.was))
+    return names, moved.strict(exempts=exempts)
+
+
+def _with_name(
+    name: str, key: str, rows: list[Mapping[str, Any]], holder: Mapping[str, Any] | None
+) -> list[Mapping[str, Any]]:
+    """The *rows* but *holder* that list *name* under *key*."""
+    if holder and holder.get("root") == ".":
+        return []  # the repo-wide component has always had the repo's name
+    return [
+        r for r in rows if r is not holder and name in {str(v).lower() for v in r.get(key) or ()}
+    ]
+
+
+def component_matchers(policy: Policy, evidence: Mapping[str, Any] | None) -> MatcherCheck:
+    """The names, tags and criticalities of *policy* that no component has."""
+    items = {i.get("kind"): i for i in (evidence or {}).get("items") or () if isinstance(i, Mapping)}
+    item = items.get("components_known")
+    rows = [r for r in _rows(item) if r.get("name")]
+    missing = None
+    if not _known(item):
+        reasons = [str(r["reason"]) for r in _rows(item) if r.get("reason")]
+        missing = "; ".join(reasons) or "the components are not known"
+    matchers = [
+        one
+        for rule in policy.rules
+        for at, selector in (("match", rule.match), ("exclude", rule.exclude))
+        if selector
+        for one in _selector_matchers(
+            f"Rule {rule.name}, {at}", selector, rows, exempts=at == "exclude"
+        )
+    ]
+    return check_matchers(matchers, rows, noun="component", missing=missing)
+
+
+def _selector_matchers(
+    where: str, selector: Selector, rows: list[Mapping[str, Any]], *, exempts: bool
+) -> list[Matcher[Mapping[str, Any]]]:
+    """One matcher per value of *selector*, and one for the whole when it has more than one key."""
+    known = {
+        "names": {str(r["name"]) for r in rows},
+        "tags": {str(t) for r in rows for t in r.get("tags") or ()},
+        "criticality": {str(r["criticality"]) for r in rows if r.get("criticality")},
+    }
+    stands_for = {name: _stands_for(name, rows, exempts=exempts) for name in selector.names}
+    out = [
+        Matcher(
+            f"{where}.{key}",
+            value,
+            Selector(**{key: stands_for[value][0] if key == "names" else (value,)}).matches,
+            known[key],
+            stands_for[value][1] if key == "names" else None,
+        )
+        for key in _SELECTOR_KEYS
+        for value in getattr(selector, key)
+    ]
+    selector = replace(selector, names=tuple(c for n in selector.names for c in stands_for[n][0]))
+    used = [key for key in _SELECTOR_KEYS if getattr(selector, key)]
+    each_covers = all(
+        any(Selector(**{key: getattr(selector, key)}).matches(r) for r in rows) for key in used
+    )
+    if len(used) > 1 and each_covers:
+        out.append(Matcher(where, " and ".join(used), selector.matches))
+    return out
 
 
 def _gate_result(rule: Rule, run: GateRun | None) -> RuleResult:
@@ -406,7 +533,14 @@ def _rule_result(rule: Rule, items: Mapping[str, Mapping[str, Any]]) -> RuleResu
             and not (rule.exclude and rule.exclude.matches(c))
         ]
         if not matched:
-            return RuleResult(rule, NOT_APPLICABLE, "No touched component matches this rule.", evidence=used)
+            everything = items.get("components_known")
+            nothing_to_match = (
+                rule.match is not None
+                and _known(everything)
+                and not any(rule.match.matches(c) for c in _rows(everything))
+            )
+            which = "component" if nothing_to_match else "touched component"
+            return RuleResult(rule, NOT_APPLICABLE, f"No {which} matches this rule.", evidence=used)
         scope: set[str] | None = {str(f) for c in matched for f in c.get("files") or ()}
     else:
         matched = touched

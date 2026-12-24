@@ -17,6 +17,10 @@ A base resolves through the strings layer. One it cannot read
 builder records as the call's base token, exactly as for a hand-written
 ``${API_URL}/users``. ``ofetch(url)`` itself is the ``fetch`` reader's.
 
+Ceilings: a call on an imported constant whose environment read has a default
+(``process.env.API ?? "/x"``) takes the default and no token, as in any reader here;
+a default on a public host gives the variable and the default's path.
+
 Angular's ``HttpClient`` is a type, not a callable: its clients are the
 receivers declared with it (:func:`.angular.http_client_receivers`). URLs also fold
 what the file imports from an environment module (``environment.apiUrl``) and
@@ -27,7 +31,7 @@ class fields set once (``private base = `${environment.apiUrl}/users```), so
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache, partial
 from typing import TYPE_CHECKING
 
@@ -39,20 +43,32 @@ from ..langs import JS_EXTENSION_RE, JS_TS
 from ..strings import (
     NAME_RE,
     Arg,
+    Fallback,
     call_arguments,
+    fallback,
     js_class_fields,
     js_local_value,
+    match_paren,
     select_argument,
+    setting_of,
+    setting_text,
 )
 from .angular import ANGULAR_HTTP, http_client_receivers, imported_environment
 from .client_calls import VERBS, is_rooted_url, join_base, method_from_argument, method_from_options
 from .commonjs import imported_exports
 from .dialect import build_consumer_contract, js_first_parameter_scope
+from .thin_wrappers import (
+    _import_keys,
+    _imported_constant,
+    _imported_module,
+    _module_path,
+    imported_constants,
+)
 from .url_builders import settle_url_builders
 from .wrappers import GENERIC_ARGS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from repowise.core.workspace.contracts import Contract
 
@@ -119,6 +135,7 @@ _LIBRARIES = {lib.package: lib for lib in _LIBRARY_LIST}
 # A library's specifier in quotes, so `ky` is not read out of every word holding it.
 _SPECIFIERS = tuple(f"{q}{package}{q}" for package in _LIBRARIES for q in "'\"")
 _GLOBALS = tuple((g, lib) for lib in _LIBRARY_LIST for g in lib.globals)
+_GLOBAL_NAMES = tuple(g for g, _ in _GLOBALS)
 # Qualifiers a client is called through: its own class, the browser global, Vue.
 _QUALIFIER_RE = re.compile(r"(?:this|window|Vue)\s*\.\s*$")
 
@@ -130,6 +147,8 @@ _MOUNT_DEFAULT = "http-client-default:"
 # Present when any file of the repo exports an instance, so a file importing
 # none of the libraries is only read for imports then.
 _MOUNT_ANY = "http-client-exports"
+_MOUNT_SETTING = "http-client-setting:"
+_SETTING_ANY = "http-client-settings"
 
 
 @dataclass(frozen=True)
@@ -137,6 +156,10 @@ class _Client:
     library: _Library
     base: str  # "" for none; an unreadable base is a `${...}` placeholder
     direct: bool = False  # the library itself, not an instance of it
+    fallback: Fallback | None = None  # a base that is a condition on a name the file imports
+
+
+_NO_CLIENT = _Client(_Library(""), "")
 
 
 # `import x from 'm'`, `import x, { a, b as c } from 'm'`, `import { a } from 'm'`, `import * as x from 'm'`.
@@ -302,18 +325,39 @@ def _calls_for(names: tuple[str, ...]) -> tuple[Call, ...]:
     return (Call(head, JS_TS),)
 
 
-def _base(args: list[str], library: _Library, strings: FileStrings) -> str | None:
-    """The base a factory call's options name; ``None`` when they name none."""
-    if not library.base_key:
-        return None
-    raws = select_argument(args, Arg(keys=(library.base_key,)))
+def _base(
+    args: list[str], library: _Library, strings: FileStrings
+) -> tuple[str | None, Fallback | None]:
+    """The base a factory call's options name, ``None`` for none; and a condition it leaves open."""
+    raws = library.base_key and select_argument(args, Arg(keys=(library.base_key,)))
     if not raws:
-        return None
-    text = strings.text(raws[0])
+        return None, None
+    expr = strings.constants.get(raws[0].strip(), raws[0])
+    found = fallback(expr, strings.syntax, strings.constants)
+    text = strings.text(raws[0]) if found is None else None  # the setting has an entry of its own
     if text is not None:
-        return text
+        return text, None
     name = NAME_RE.match(raws[0])
-    return f"${{{name.group(0) if name else 'base'}}}"
+    return f"${{{name.group(0) if name else 'base'}}}", found
+
+
+def _own_setting(client: _Client, strings: FileStrings) -> _Client:
+    if (found := client.fallback) is None:
+        return client
+    setting = setting_of(found.key, strings.constants) or strings.settled.get(found.key)
+    return replace(client, base=setting + found.tail) if _is_setting(setting) else client
+
+
+def _is_setting(text: str | None) -> bool:
+    return text is not None and text == setting_text(text[2:-1])
+
+
+def _settled(ctx: ScanContext, client: _Client, spec: str, imported: str) -> _Client:
+    module = _imported_module(ctx, spec) if _SETTING_ANY in ctx.mounts else None
+    entry = ctx.mounts.get(f"{_MOUNT_SETTING}{module}:{imported}", "") if module else ""
+    key, _, tail = entry.partition("\n")
+    setting = key if _is_setting(key) else _imported_constant(ctx.mounts, key)
+    return replace(client, base=setting + tail) if _is_setting(setting) else client
 
 
 @dataclass
@@ -338,11 +382,44 @@ def _imported_and_global_clients(
         elif not _is_package(spec):
             value = ctx.mounts.get(_key(_module_name(spec), imported))
             if value is not None:
-                clients[local] = _decode(value)
+                clients[local] = _settled(ctx, _decode(value), spec, imported)
     for name, library in _GLOBALS:
         if name not in clients and (f"{name}." in content or f"{name}(" in content):
             clients[name] = _Client(library, "", direct=True)
+    if clients:
+        _bind_wrapped_clients(content, clients)
     return clients
+
+
+# `const superagent = superagentPromise(_superagent, Promise)`: a call handed the library.
+_WRAPPED_CLIENT_RE = re.compile(
+    r"\b(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*[A-Za-z_$][\w$.]*\s*\("
+)
+
+
+def _bind_wrapped_clients(content: str, clients: dict[str, _Client]) -> None:
+    """Bind a name to the client a call returns when the call is handed the library itself.
+
+    Promise adapters and plugin wrappers (``superagentPromise(superagent,
+    Promise)``, ``setupCache(axios)``) return the client they wrap, with its
+    verbs. A call handed an instance, or anything else, binds nothing.
+    """
+    for m in _WRAPPED_CLIENT_RE.finditer(content):
+        if m.group("name") in clients:
+            continue
+        args = call_arguments(content, m.end() - 1) or []
+        wrapped = next(
+            (clients[a.strip()] for a in args if clients.get(a.strip(), _NO_CLIENT).direct), None
+        )
+        if wrapped is not None:
+            clients[m.group("name")] = wrapped
+
+
+def file_client_names(ctx: ScanContext) -> frozenset[str]:
+    """The local names *ctx* can call an HTTP client library or instance through."""
+    if not _should_scan_clients(ctx):
+        return frozenset()
+    return frozenset(_file_clients(ctx, _imports(ctx.content), file_strings(ctx)).callable)
 
 
 def _register_factory_client(
@@ -403,12 +480,12 @@ def _file_clients(
         if args is None or binding is None:
             continue
         name, is_export, is_default = binding
-        base = _base(args, parent.library, strings)
-        client = _Client(parent.library, parent.base if base is None else base)
+        base, found = _base(args, parent.library, strings)
+        client = _Client(parent.library, parent.base if base is None else base, fallback=found)
         _register_factory_client(client, name, is_export, is_default, locals_, exported)
     if locals_:
         _export_local_clients(content, locals_, exported)
-        clients.update(locals_)
+        clients.update({name: _own_setting(c, strings) for name, c in locals_.items()})
     return _FileClients(clients, exported)
 
 
@@ -419,11 +496,20 @@ def client_mounts(ctx: ScanContext) -> dict[str, str]:
         return {}
     if not any(s in content for s in _SPECIFIERS) and "axios.create" not in content:
         return {}  # no library here, so no instance of one (imported ones are not re-read)
-    exported = _file_clients(ctx, _imports(content), file_strings(ctx)).exported
+    strings = file_strings(ctx)
+    exported = _file_clients(ctx, _imports(content), strings).exported
     module = _module_name(ctx.rel_path)
     out = {_key(module, name): _encode(client) for name, client in exported.items()}
     if out:
         out[_MOUNT_ANY] = ""
+    path = _module_path(ctx.rel_path)  # not its name: two apps may each hold a `client.ts`
+    for name, client in exported.items():
+        if (found := client.fallback) is None:
+            continue
+        # A setting of the file itself is its text; one it imports is the key of its constant.
+        key = setting_of(found.key, strings.constants) or dict(_import_keys(ctx)).get(found.key)
+        if key:
+            out |= {f"{_MOUNT_SETTING}{path}:{name}": f"{key}\n{found.tail}", _SETTING_ANY: ""}
     return out
 
 
@@ -474,8 +560,10 @@ def _request(
     url = strings.text(local(url_raws[0])) if url_raws else None
     if url is None:
         return None
-    base = _base(options, library, strings)
-    return method, join_base(client.base if base is None else base, url)
+    base, found = _base(options, library, strings)
+    if base is not None:
+        client = _own_setting(_Client(library, base, fallback=found), strings)
+    return method, join_base(client.base, url)
 
 
 class FieldScope:
@@ -544,12 +632,57 @@ class FieldScope:
                     settled[name] = text
 
 
-def _should_scan_clients(content: str, ctx: ScanContext) -> bool:
+def _should_scan_clients(ctx: ScanContext) -> bool:
+    """Whether *ctx* can call a client: it names a library, or imports with one exported.
+
+    Read through the file's token memo, so the readers asking per file
+    (client calls, thin wrappers) search the text once.
+    """
     return (
-        any(s in content for s in _SPECIFIERS)
-        or any(name in content for name, _ in _GLOBALS)
-        or (_MOUNT_ANY in ctx.mounts and ("import" in content or "require" in content))
+        ctx.has_any(_SPECIFIERS)
+        or ctx.has_any(_GLOBAL_NAMES)
+        or (_MOUNT_ANY in ctx.mounts and ctx.has_any(("import", "require")))
     )
+
+
+# `base + '/'` before the name: a lone separator after a base the code holds elsewhere.
+_SEPARATOR_AFTER_BASE_RE = re.compile(r"""[A-Za-z_$)\]][\w$.]*\s*\+\s*(['"`])/\1\s*$""")
+
+# A literal path ending in a separator before the name (`'/profiles/'`).
+_LITERAL_SEPARATOR_RE = re.compile(r"""(['"`])[^'"`]*[^/'"`]/\1\s*$""")
+
+# A parameter named for one value in a segment (`id`, `petId`, `username`, `slug`).
+_ID_PARAM_RE = re.compile(r"(?i)(?:id|name|slug|uuid|code)s?$")
+
+
+# A parameter named for a path its callers pass, never an id in one segment.
+_PATH_PARAM_RE = re.compile(r"(?i)(?:path|url|uri|endpoint|route|resource|href)(?:name)?s?$")
+
+
+def _unparenthesised(text: str) -> str:
+    """*text* without balanced outer parentheses, as the string resolver reads it."""
+    text = text.strip()
+    while text.startswith("(") and match_paren(text, 0) == len(text) - 1:
+        text = text[1:-1].strip()
+    return text
+
+
+def _separates_segment(before: str, name: str) -> bool:
+    """Whether the URL text *before* a trailing ``+ name`` ends a segment for *name*.
+
+    ``this.entityUrl + '/' + petId`` puts an id in a segment of its own, so
+    the call is a route even though ``petId`` is the function's first
+    parameter. ``'/api/' + url`` is a wrapper's prefix, and so is
+    ``API_URL + '/' + path``: a parameter named for a path is its callers'.
+    After a bare literal the name must read as one value
+    (``'/profiles/' + username``), since ``'/api/' + p`` is as likely a
+    wrapper's prefix, as `` `/profiles/${username}` `` is already a route.
+    """
+    if _PATH_PARAM_RE.search(name):
+        return False
+    if _SEPARATOR_AFTER_BASE_RE.search(before):
+        return True
+    return _LITERAL_SEPARATOR_RE.search(before) is not None and _ID_PARAM_RE.search(name) is not None
 
 
 def _extract_client_call_contract(
@@ -571,9 +704,14 @@ def _extract_client_call_contract(
     method, url = request
     if not is_rooted_url(url):
         return None  # relative to a base this cannot see
-    glued = re.search(r"\+\s*([A-Za-z_$][\w$]*)\s*$", args[0])
-    if glued and js_first_parameter_scope(ctx.content, glued.group(1), offset):
-        return None
+    url_text = _unparenthesised(args[0])
+    glued = re.search(r"\+\s*([A-Za-z_$][\w$]*)\s*$", url_text)
+    if (
+        glued
+        and not _separates_segment(url_text[: glued.start()], glued.group(1))
+        and js_first_parameter_scope(ctx.content, glued.group(1), offset)
+    ):
+        return None  # the wrapper's own request: its callers name the path
     return build_consumer_contract(
         ctx,
         method=method,
@@ -585,15 +723,21 @@ def _extract_client_call_contract(
     )
 
 
-def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
-    """Consumer contracts for the library and instance calls in *ctx*, and the names read."""
+def client_calls(
+    ctx: ScanContext, answered: Collection[int] = ()
+) -> tuple[list[Contract], frozenset[str]]:
+    """Consumer contracts for the library and instance calls in *ctx*, and the names read.
+
+    A call that starts at one of *answered* is another reader's.
+    """
     content = ctx.content
-    if not _should_scan_clients(content, ctx):
+    if not _should_scan_clients(ctx):
         return [], frozenset()
     strings = file_strings(ctx)
     if strings is None:
         return [], frozenset()
     imports = _imports(content)
+    strings.settled.update(imported_constants(ctx))
     strings.settled.update(imported_environment(ctx, imports))
     strings.settled.update(imported_exports(ctx, imports))
     settle_url_builders(ctx, imports, strings)
@@ -607,7 +751,7 @@ def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
     for _call, args, m, _strings in call_sites(ctx, _calls_for(names), strings):
         if any("this." in a for a in args[:3]):
             fields.enter(m.start())  # read only for a call whose URL may name a field
-        if not receiver_at(content, m.start(), _QUALIFIER_RE):
+        if m.start() in answered or not receiver_at(content, m.start(), _QUALIFIER_RE):
             continue
         c = _extract_client_call_contract(
             ctx, clients[m.group("recv")], m.group("verb"), args, m.start(), strings
@@ -617,4 +761,4 @@ def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
     return out, frozenset(names)
 
 
-__all__ = ["FieldScope", "client_calls", "client_mounts"]
+__all__ = ["FieldScope", "client_calls", "client_mounts", "file_client_names"]

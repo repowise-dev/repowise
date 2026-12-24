@@ -55,10 +55,24 @@ __all__ = [
     "PRUNED_DIRS",
     "PRUNED_DIRS_DERIVED",
     "PYTHON_ENV_DIRS",
+    "UNITY_STATE_DIR_NAMES",
+    "UnlistableDirectoryError",
     "WalkSnapshot",
+    "is_unity_project_root",
+    "is_unity_state_dir",
+    "iter_files",
     "iter_glob",
     "walk_repo",
 ]
+
+
+class UnlistableDirectoryError(RuntimeError):
+    """A folder the index covers could not be listed, so the walk is not the whole tree.
+
+    Not an ``OSError``: callers skip a single unreadable file on that, and this
+    must end the run before anything reads the missing files as deleted.
+    """
+
 
 # The default skip-directory policy lives here and nowhere else. Two sets:
 #
@@ -504,6 +518,25 @@ class WalkSnapshot:
                 if any(_matches(prefix + name, name, p) for p in pats):
                     yield dirpath / name
 
+    def iter_files(self, root: Path | str) -> Iterator[Path]:
+        query_root = Path(root)
+        try:
+            sub_rel = (
+                "" if query_root == self.root else query_root.relative_to(self.root).as_posix()
+            )
+        except ValueError:
+            yield from iter_files(
+                query_root,
+                prune_dirs=self._prune_dirs,
+                prune_nested_git=self._prune_nested_git,
+                prune=self._prune,
+            )
+            return
+        for dirpath, rel_dir, _dirnames, filenames in self._entries:
+            if not sub_rel or rel_dir == sub_rel or rel_dir.startswith(sub_rel + "/"):
+                for name in filenames:
+                    yield dirpath / name
+
 
 def glob_via(
     snapshot: WalkSnapshot | None,
@@ -555,3 +588,42 @@ def iter_glob(
         for name in dirnames:
             if any(_matches(prefix + name, name, p) for p in pats):
                 yield dirpath / name
+
+
+def iter_files(
+    root: Path | str,
+    *,
+    prune_dirs: frozenset[str] = PRUNED_DIRS,
+    prune_nested_git: bool = True,
+    prune: Callable[[Path], bool] | None = None,
+) -> Iterator[Path]:
+    for dirpath, _dirnames, filenames in walk_repo(
+        root, prune_dirs=prune_dirs, prune_nested_git=prune_nested_git, prune=prune
+    ):
+        for name in filenames:
+            yield dirpath / name
+
+
+#: Unity generated state and editor data. Pruned only directly inside a Unity
+#: project root (see :func:`is_unity_state_dir`): .NET and C++ repos keep
+#: source in ``Library/``, ``Logs/`` and ``Builds/`` folders.
+UNITY_STATE_DIR_NAMES: frozenset[str] = frozenset(
+    {"Library", "Temp", "Logs", "UserSettings", "MemoryCaptures", "Builds"}
+)
+
+
+def is_unity_state_dir(abs_dir: Path) -> bool:
+    """Whether *abs_dir* is a Unity state directory (see ``UNITY_STATE_DIR_NAMES``).
+
+    Its parent must be a Unity project root (:func:`is_unity_project_root`).
+    Checking the parent, not the repo root, also covers a Unity project nested in a monorepo.
+    """
+    return abs_dir.name in UNITY_STATE_DIR_NAMES and is_unity_project_root(abs_dir.parent)
+
+
+def is_unity_project_root(abs_dir: Path) -> bool:
+    """Whether *abs_dir* holds ``ProjectSettings/`` with its version file, or beside ``Assets/``."""
+    settings = abs_dir / "ProjectSettings"
+    return (settings / "ProjectVersion.txt").is_file() or (
+        settings.is_dir() and (abs_dir / "Assets").is_dir()
+    )

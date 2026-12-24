@@ -582,8 +582,33 @@ class MetricsMixin:
     def community_info(self) -> dict[int, Any]:
         """Return metadata for each file-level community."""
         if self._community_info_cache is None:
-            self.community_detection()
+            assignment = self.community_detection()
+            if self._community_info_cache is None:
+                # The store keeps each file's community id, not what describes it.
+                self._community_info_cache = self._info_of_stored_communities(assignment)
         return self._community_info_cache or {}
+
+    def _info_of_stored_communities(self, assignment: dict[str, int]) -> dict[int, Any]:
+        """The info of a partition read from the store, ``{}`` when the files moved on."""
+        from repowise.core.analysis.communities import (
+            ProductionPartition,
+            place_file_communities,
+            split_file_nodes,
+        )
+
+        files = split_file_nodes(self._graph)
+        if any(path not in assignment for path in files.production):
+            return {}
+        held = ProductionPartition(
+            {path: assignment[path] for path in files.production}, {}, frozenset(), "stored"
+        )
+        repo_path = getattr(self, "_repo_path", None)
+        return place_file_communities(
+            self._graph,
+            repo_name=repo_path.name if repo_path else None,
+            production=held,
+            files=files,
+        )[1]
 
     # ------------------------------------------------------------------
     # Symbol-level metrics

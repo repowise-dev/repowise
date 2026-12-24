@@ -55,7 +55,11 @@ async def stale_page_count(repo_path: Path, *, model_written: bool | None = None
     """
     if not (repo_path / ".repowise" / "wiki.db").exists() and not db_configured():
         return 0
-    engine = create_engine(get_db_url_for_repo(repo_path))
+    try:
+        engine = create_engine(get_db_url_for_repo(repo_path))
+    except (SQLAlchemyError, ImportError):
+        return None
+
     try:
         async with get_session(create_session_factory(engine)) as session:
             repo = await get_repository_by_path(session, str(repo_path))

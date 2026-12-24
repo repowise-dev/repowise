@@ -12,6 +12,7 @@ from repowise.core.analysis.health.refactoring.serving import (
     DEFAULT_VIEW as _REFACTORING_VIEW_DEFAULT,
 )
 from repowise.core.analysis.health.scoring import ALL_DIMENSIONS
+from repowise.server.mcp_server._argument_shapes import numeric_argument
 
 # ``include`` names that land under a different response key, so ``only`` can
 # use the same name. ``signals`` has no top-level key (it merges into
@@ -74,6 +75,8 @@ _KNOWN_INCLUDES = frozenset(
         # Stored production error groups; with ``suspects``, changes to read per group.
         "errors",
         "suspects",
+        # Fix first's backlog (later items) in place of its due queue.
+        "backlog",
     }
 )
 
@@ -91,7 +94,7 @@ class HealthRequest:
     only: list[str] | None
     repo: str | None
     #: ``None`` when the caller passed none; resolved to :data:`DEFAULT_LIMIT`.
-    limit: int | None
+    limit: int | str | None
     cursor: int
     refactoring_view: str
     refactoring_type: str | None
@@ -118,9 +121,12 @@ class HealthRequest:
     withheld_types: frozenset[str] = field(init=False)
     #: The caller passed ``limit``: a response grows past a default only when asked.
     limit_explicit: bool = field(init=False)
+    #: A ``limit`` string that spelled no number, so the default applied.
+    unread_limit: str | None = field(init=False)
     include_unverified: bool = field(init=False)
 
     def __post_init__(self) -> None:
+        self.limit, self.unread_limit = numeric_argument(self.limit, None)
         self.limit_explicit = self.limit is not None
         # ``0`` means totals and no rows, as on the REST coverage route.
         self.limit = max(DEFAULT_LIMIT if self.limit is None else self.limit, 0)
@@ -177,6 +183,12 @@ class HealthRequest:
         """Findings a targeted response lists: ``limit`` when passed, else
         :data:`TARGETED_FINDINGS_CAP`."""
         return self.limit if self.limit_explicit else min(self.limit, TARGETED_FINDINGS_CAP)
+
+    @property
+    def fix_first_part(self) -> str:
+        """Which Fix-first list the block pages: the due ``queue``, or the
+        ``backlog`` when ``include`` names it (``model.FixPart``)."""
+        return "backlog" if "backlog" in self.include_set else "queue"
 
     @property
     def fix_first_cursor(self) -> int:

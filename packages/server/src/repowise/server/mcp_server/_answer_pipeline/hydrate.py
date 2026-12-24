@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -9,6 +10,7 @@ from sqlalchemy import select
 
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode, Page
+from repowise.server.mcp_server._helpers import _get_repo
 from repowise.server.mcp_server._page_paths import PAGELESS_FILE, in_scope, pageless_path
 
 _log = logging.getLogger("repowise.mcp.answer")
@@ -17,9 +19,24 @@ _log = logging.getLogger("repowise.mcp.answer")
 _PAGERANK_BIAS_MAX = 0.3
 
 
-async def _page_meta_by_id(ctx: Any, page_ids: list[str]) -> dict[str, dict[str, str]]:
+def _parse_section_meta(raw_meta: str | None, m: dict[str, Any]) -> None:
+    if not raw_meta:
+        return
+    try:
+        sec_meta = json.loads(raw_meta)
+    except (json.JSONDecodeError, TypeError):
+        return
+    if isinstance(sec_meta, dict):
+        if "section_id" in sec_meta:
+            m["section_id"] = sec_meta["section_id"]
+        if "heading_trail" in sec_meta:
+            m["heading_trail"] = sec_meta["heading_trail"]
+
+
+async def _page_meta_by_id(ctx: Any, page_ids: list[str]) -> dict[str, dict[str, Any]]:
     """Path, summary, type and freshness of each page id that has a page row."""
     async with get_session(ctx.session_factory) as session:
+        repository = await _get_repo(session)
         res = await session.execute(
             select(
                 Page.id,
@@ -27,20 +44,24 @@ async def _page_meta_by_id(ctx: Any, page_ids: list[str]) -> dict[str, dict[str,
                 Page.summary,
                 Page.page_type,
                 Page.freshness_status,
-            ).where(Page.id.in_(page_ids))
+                Page.metadata_json,
+            ).where(Page.repository_id == repository.id, Page.id.in_(page_ids))
         )
-        return {
-            row[0]: {
+        out: dict[str, dict[str, Any]] = {}
+        for row in res.all():
+            m: dict[str, Any] = {
                 "target_path": row[1] or "",
                 "summary": row[2] or "",
                 "page_type": row[3] or "",
                 "freshness": row[4] or "",
             }
-            for row in res.all()
-        }
+            if row[3] == "document_section":
+                _parse_section_meta(row[5], m)
+            out[row[0]] = m
+        return out
 
 
-def _hit_meta(hit: dict, meta_by_id: dict[str, dict[str, str]]) -> dict[str, str] | None:
+def _hit_meta(hit: dict, meta_by_id: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
     """The page metadata behind *hit*, or None when there is nothing to cite."""
     meta = meta_by_id.get(hit["page_id"])
     if meta is None and hit.get("page_type") == PAGELESS_FILE:
@@ -54,7 +75,7 @@ def drop_out_of_scope(hits: list[dict], scope: str | None) -> list[dict]:
     return [h for h in hits if not h.get("target_path") or in_scope(h["target_path"], scope)]
 
 
-def _apply_meta(hit: dict, meta: dict[str, str], scope: str | None) -> bool:
+def _apply_meta(hit: dict, meta: dict[str, Any], scope: str | None) -> bool:
     """Copy *meta* onto *hit*; False when the hit is tombstoned or out of scope."""
     # Tombstoned pages describe deleted or renamed files.
     if meta.get("freshness") == "tombstone":
@@ -66,6 +87,10 @@ def _apply_meta(hit: dict, meta: dict[str, str], scope: str | None) -> bool:
     hit["summary"] = meta.get("summary", "")
     # The page table's type wins; retrievers can carry stale ones.
     hit["page_type"] = meta.get("page_type") or hit.get("page_type", "")
+    if "section_id" in meta:
+        hit["section_id"] = meta["section_id"]
+    if "heading_trail" in meta:
+        hit["heading_trail"] = meta["heading_trail"]
     return True
 
 
@@ -100,11 +125,12 @@ async def hydrate_hits(hits: list[dict], ctx: Any, *, scope: str | None = None) 
     return out
 
 
-async def _file_pageranks(ctx: Any, paths: list[str]) -> dict[str, float]:
+async def _file_pageranks(ctx: Any, repo_id: str, paths: list[str]) -> dict[str, float]:
     """PageRank of each file node among *paths*."""
     async with get_session(ctx.session_factory) as session:
         res = await session.execute(
             select(GraphNode.node_id, GraphNode.pagerank).where(
+                GraphNode.repository_id == repo_id,
                 GraphNode.node_id.in_(paths),
                 GraphNode.node_type == "file",
             )
@@ -120,7 +146,7 @@ def _max_page_rank(hits: list[dict], pr_by_path: dict[str, float]) -> float:
     return max_pr or max(pr_by_path.values(), default=0.0)
 
 
-async def apply_pagerank_bias(hits: list[dict], ctx: Any) -> None:
+async def apply_pagerank_bias(hits: list[dict], ctx: Any, repo_id: str) -> None:
     """Multiply each hit's score by a PageRank bias, then re-sort (in place).
 
     Normalised within the candidates, not the whole graph, so a famous but
@@ -131,7 +157,7 @@ async def apply_pagerank_bias(hits: list[dict], ctx: Any) -> None:
     paths = [h.get("target_path") for h in hits if h.get("target_path")]
     if not paths:
         return
-    pr_by_path = await _file_pageranks(ctx, paths)
+    pr_by_path = await _file_pageranks(ctx, repo_id, paths)
     if not pr_by_path:
         return
     max_pr = _max_page_rank(hits, pr_by_path)

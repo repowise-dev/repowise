@@ -45,4 +45,8 @@ export interface DeadCodeSummaryResponse {
   by_kind: Record<string, number>;
   /** ISO 8601 UTC; `null`/absent = never ran or unknown (not an all-clear). */
   analyzed_at?: string | null;
+  /** Production languages the passes judge, most files first. Absent from older hosts. */
+  judged_languages?: string[];
+  /** Production files in languages no dead-code pass judges, by language. */
+  not_judged?: Record<string, number>;
 }

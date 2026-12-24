@@ -476,7 +476,9 @@ def test_reflections_registration_respects_type_identity(tmp_path: Path, provide
         "registered/JoinListener.java": (
             "package registered;\nimport demo.AutoListener;\n@AutoListener public class JoinListener {}"
         ),
-        "other/UnusedListener.java": "package other;\n@AutoListener public class UnusedListener {}",
+        "unused/UnusedListener.java": (
+            "package unused;\nimport other.AutoListener;\n@AutoListener public class UnusedListener {}"
+        ),
         "demo/Command.java": "package demo;\npublic interface Command {}",
         "impl/Base.java": "package impl;\nimport demo.Command;\npublic class Base implements Command {}",
         "plugin/Teleport.java": "package plugin;\nimport impl.Base;\npublic class Teleport extends Base {}",

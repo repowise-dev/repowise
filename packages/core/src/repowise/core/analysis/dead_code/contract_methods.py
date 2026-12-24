@@ -221,6 +221,7 @@ _CPP_LANGUAGES: frozenset[str] = frozenset({"cpp", "c"})
 _GODOT_CALLBACK_NAMES: frozenset[str] = frozenset({
     # ---- Object / RefCounted ----------------------------------------
     "_init",
+    "_static_init",
     "_notification",
     "_to_string",
     # Property protocol: the engine calls these when the inspector or a
@@ -242,6 +243,8 @@ _GODOT_CALLBACK_NAMES: frozenset[str] = frozenset({
     "_input",
     "_unhandled_input",
     "_unhandled_key_input",
+    "_pressed",
+    "_toggled",
     "_shortcut_input",
     "_gui_input",
     "_input_event",
@@ -305,6 +308,42 @@ APEX_PLATFORM_TYPES: frozenset[str] = frozenset({
     "asynccondition", "policycondition", "deploycallback", "cachebuilder",
     "dynamicpicklist", "notificationaction",
 })
+
+
+#: C# members the compiler or the runtime finds by their shape, with no interface.
+_CSHARP_SHAPES: frozenset[str] = frozenset({
+    "Add", "Deconstruct", "Dispose", "DisposeAsync", "GetAsyncEnumerator", "GetAwaiter",
+    "GetEnumerator", "GetPinnableReference", "GetResult", "MoveNext", "MoveNextAsync", "PrintMembers",
+    "Slice",
+})
+#: Names a host or designer finds: ASP.NET ``Configure*`` and ``Invoke*``, the
+#: ``BindAsync`` and ``TryParse`` of a route parameter's type, the
+#: ``ShouldSerialize*`` and ``Reset*`` pair of a property.
+_CSHARP_HOST_NAME = re.compile(
+    r"(?:Configure|Invoke|ShouldSerialize|Reset)\w*|CreateHostBuilder|BindAsync|TryParse"
+)
+#: What the compiler turns a LINQ query (``from x in y select z``) into.
+_CSHARP_QUERY: frozenset[str] = frozenset({
+    "Cast", "GroupBy", "GroupJoin", "Join", "OrderBy", "OrderByDescending", "Select", "SelectMany",
+    "ThenBy", "ThenByDescending", "Where",
+})
+#: Message buses find a handler by the names of its type and method.
+_CSHARP_HANDLER = re.compile(r"\w*(?:Handler|Consumer)\.(?:Handle|Consume)s?(?:Async)?")
+#: Members of the collection and comparison interfaces of .NET.
+CSHARP_COLLECTION_MEMBERS: frozenset[str] = frozenset({
+    "Add", "Clear", "Clone", "Compare", "CompareTo", "Contains", "ContainsKey", "CopyTo", "Equals",
+    "GetHashCode", "IndexOf", "Insert", "MoveNext", "Remove", "RemoveAt", "Reset", "TryGetValue",
+})
+
+
+def is_csharp_runtime_name(name: str, owner: str | None = None) -> bool:
+    """Whether .NET or a host may call a C# method *name* of the type *owner* with no call written."""
+    return (
+        name in _CSHARP_SHAPES
+        or name in _CSHARP_QUERY
+        or _CSHARP_HOST_NAME.fullmatch(name) is not None
+        or _CSHARP_HANDLER.fullmatch(f"{owner}.{name}") is not None
+    )
 
 
 def is_contract_method(

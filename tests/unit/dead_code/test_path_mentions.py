@@ -273,3 +273,137 @@ def test_plugin_call_text_inside_a_string_is_not_a_load(config):
     assert not _dropped("src/old.ts", {"next.config.ts": config})
     # A real call after the literal still loads its file.
     assert _dropped("src/old.ts", {"next.config.ts": config + 'somePlugin("./src/old.ts");\n'})
+
+
+# ---------------------------------------------------------------------------
+# Files a shadcn-style component registry lists
+# ---------------------------------------------------------------------------
+
+REGISTRY_ROOT = "registry/new-york"
+INTERNAL_REGISTRY = (
+    'import { type Registry } from "shadcn/schema"\n\n'
+    'export const internal: Registry["items"] = [\n'
+    "  {\n"
+    '    name: "sidebar-demo",\n'
+    '    type: "registry:internal",\n'
+    '    files: [{ path: "internal/sidebar-demo.tsx", type: "registry:internal" }],\n'
+    "  },\n]\n"
+)
+BLOCKS_REGISTRY = (
+    "export const blocks = [\n"
+    "  {\n"
+    '    name: "login-01",\n'
+    '    type: "registry:block",\n'
+    "    files: [\n"
+    '      { path: "blocks/login-01/page.tsx", target: "app/login/page.tsx", type: "registry:page" },\n'
+    "    ],\n"
+    "  },\n]\n"
+)
+PAGE = "export default function Page() {\n  return null\n}\n\nexport const meta = {}\n"
+
+
+def _registry_source() -> dict[str, str]:
+    return {
+        f"{REGISTRY_ROOT}/internal/_registry.ts": INTERNAL_REGISTRY,
+        f"{REGISTRY_ROOT}/blocks/_registry.ts": BLOCKS_REGISTRY,
+        f"{REGISTRY_ROOT}/internal/sidebar-demo.tsx": "export default function SidebarDemo() {}\n",
+        f"{REGISTRY_ROOT}/blocks/login-01/page.tsx": PAGE,
+    }
+
+
+def test_a_file_a_registry_lists_one_folder_up_is_dropped():
+    assert _dropped(f"{REGISTRY_ROOT}/internal/sidebar-demo.tsx", _registry_source())
+
+
+def test_a_file_a_registry_lists_two_folders_below_the_root_is_dropped():
+    assert _dropped(f"{REGISTRY_ROOT}/blocks/login-01/page.tsx", _registry_source())
+
+
+def test_a_registry_path_relative_to_the_module_itself_is_dropped():
+    source = {
+        "registry/_registry.ts": (
+            'export const ui = [{ name: "button", type: "registry:ui", '
+            'files: [{ path: "ui/button.tsx" }] }]\n'
+        ),
+        "registry/ui/button.tsx": "export default function Button() {}\n",
+    }
+    assert _dropped("registry/ui/button.tsx", source)
+
+
+def test_a_registry_listed_file_loses_its_default_export_and_keeps_the_others():
+    source = {p: s.encode() for p, s in _registry_source().items()}
+    page = f"{REGISTRY_ROOT}/blocks/login-01/page.tsx"
+    default, other = _export(page, "Page"), _export(page, "meta")
+    assert clamp_path_mentions([_file(page), default, other], source) == [other]
+
+
+def test_a_registry_path_that_resolves_in_two_folders_keeps_the_cap():
+    # ``internal/sidebar-demo.tsx`` exists under the registry root and under
+    # the module's own folder: which one the build reads is not guessed.
+    source = _registry_source()
+    twin = f"{REGISTRY_ROOT}/internal/internal/sidebar-demo.tsx"
+    source[twin] = "export default function Twin() {}\n"
+    for path in (f"{REGISTRY_ROOT}/internal/sidebar-demo.tsx", twin):
+        assert _clamp(path, source).confidence == RISK_CAP_CONFIDENCE
+
+
+def test_a_registry_path_that_resolves_nowhere_drops_nothing():
+    source = {
+        f"{REGISTRY_ROOT}/internal/_registry.ts": INTERNAL_REGISTRY.replace(
+            "internal/sidebar-demo.tsx", "gone/sidebar-demo.tsx"
+        ),
+        "elsewhere/gone/sidebar-demo.tsx": "export default function SidebarDemo() {}\n",
+    }
+    finding = _clamp("elsewhere/gone/sidebar-demo.tsx", source)
+    assert finding.confidence == RISK_CAP_CONFIDENCE
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        # the same shape with no registry type: somebody else's list of files
+        'export const pages = [{ name: "sidebar-demo", type: "page", '
+        'files: [{ path: "internal/sidebar-demo.tsx" }] }]\n',
+        'export const pages = [{ name: "sidebar-demo", '
+        'files: [{ path: "internal/sidebar-demo.tsx" }] }]\n',
+        # a registry type on a neighbouring item does not lend itself
+        'export const items = [{ name: "a", type: "registry:ui", files: [] }, '
+        '{ name: "b", files: [{ path: "internal/sidebar-demo.tsx" }] }]\n',
+        # commented out, or only mentioned in a string
+        '// { type: "registry:ui", files: [{ path: "internal/sidebar-demo.tsx" }] }\n'
+        "export const items = []\n",
+        "export const note = "
+        """'{ type: "registry:ui", files: [{ path: "internal/sidebar-demo.tsx" }] }'\n""",
+    ],
+    ids=["other-type", "no-type", "neighbour-item", "comment", "string"],
+)
+def test_an_object_that_is_not_a_registry_item_keeps_the_cap(module):
+    source = {
+        f"{REGISTRY_ROOT}/internal/_registry.ts": module,
+        f"{REGISTRY_ROOT}/internal/sidebar-demo.tsx": "export default function SidebarDemo() {}\n",
+    }
+    finding = _clamp(f"{REGISTRY_ROOT}/internal/sidebar-demo.tsx", source)
+    assert finding.confidence == RISK_CAP_CONFIDENCE
+    assert finding.safe_to_delete is False
+
+
+def test_a_doc_naming_a_registry_file_still_only_caps_it():
+    source = {
+        "docs/blocks.md": "See `registry/new-york/internal/sidebar-demo.tsx`.\n",
+        f"{REGISTRY_ROOT}/internal/sidebar-demo.tsx": "export default function SidebarDemo() {}\n",
+    }
+    assert _clamp(f"{REGISTRY_ROOT}/internal/sidebar-demo.tsx", source).confidence == (
+        RISK_CAP_CONFIDENCE
+    )
+
+
+def test_a_registry_path_that_climbs_out_or_is_absolute_is_ignored():
+    for path in ("../ui/button.tsx", "/registry/ui/button.tsx"):
+        source = {
+            "registry/items/_registry.ts": (
+                f'export const ui = [{{ type: "registry:ui", files: [{{ path: "{path}" }}] }}]\n'
+            ),
+            "registry/ui/button.tsx": "export default function Button() {}\n",
+        }
+        assert not _dropped("registry/ui/button.tsx", source)
+

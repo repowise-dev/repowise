@@ -93,3 +93,38 @@ async def test_resolved_import_side_cache_is_written_when_on(tmp_path, monkeypat
     await _ingest(tmp_path)
 
     assert (tmp_path / ".repowise" / "resolved_imports.pkl").is_file()
+
+
+async def test_ingestion_drops_the_graph_snapshot_its_resolutions_outrun(tmp_path, monkeypatch):
+    """An init stopped before it persists must not leave the old snapshot beside newer resolutions.
+
+    An update trusts the snapshot for every file whose resolutions match its content.
+    """
+    _write_fixture(tmp_path)
+    monkeypatch.setenv("REPOWISE_INCREMENTAL_GRAPH", "1")
+    seed = tmp_path / ".repowise" / "graph_seed_edges.pkl"
+    seed.parent.mkdir()
+    seed.write_bytes(b"the previous index")
+
+    await _ingest(tmp_path)
+
+    assert not seed.exists()
+    assert (tmp_path / ".repowise" / "resolved_imports.pkl").is_file()
+
+
+async def test_no_resolutions_are_saved_beside_a_snapshot_that_cannot_be_removed(
+    tmp_path, monkeypatch
+):
+    """Windows refuses to delete a file another process holds open."""
+    _write_fixture(tmp_path)
+    monkeypatch.setenv("REPOWISE_INCREMENTAL_GRAPH", "1")
+    await _ingest(tmp_path)
+    (tmp_path / ".repowise" / "graph_seed_edges.pkl").write_bytes(b"the previous index")
+    monkeypatch.setattr(
+        "repowise.core.pipeline.incremental.graph_seed.invalidate_seed_edge_cache",
+        lambda _repo_path: False,
+    )
+
+    await _ingest(tmp_path)
+
+    assert not (tmp_path / ".repowise" / "resolved_imports.pkl").exists()

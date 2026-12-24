@@ -32,6 +32,7 @@ import { healthBandTextColor } from "@repowise-dev/ui/health";
 import { useTranslations } from "next-intl";
 import { ZoomDetailC4 } from "./zoom-detail-c4";
 import { ZoomDetailActions } from "./zoom-detail-actions";
+import { ZoomEntryFiles } from "./zoom-entry-files";
 import { formatNumber } from "@repowise-dev/ui/lib/format";
 
 interface ZoomDetailPanelProps {
@@ -43,6 +44,8 @@ interface ZoomDetailPanelProps {
   relationVerbs: ReadonlySet<string> | null;
   onClose: () => void;
   onZoom: (id: string) => void;
+  /** A host section at the top of the body, e.g. the "since" mode's changes for a lit card. */
+  extra?: React.ReactNode;
 }
 
 /** A micro-label: mono, because it labels something a machine produced. */
@@ -93,6 +96,7 @@ export function ZoomDetailPanel({
   relationVerbs,
   onClose,
   onZoom,
+  extra,
 }: ZoomDetailPanelProps) {
   const t = useTranslations("zoom");
   const m = node.metrics;
@@ -152,6 +156,7 @@ export function ZoomDetailPanel({
       </header>
 
       <div className="min-h-0 shrink overflow-auto px-4 pb-4">
+        {extra}
         {band && node.health_score !== null && (
           <div className="border-t border-[var(--color-border-default)] pt-3">
             <div className={`flex items-baseline gap-2 ${bandClass}`}>
@@ -191,9 +196,7 @@ export function ZoomDetailPanel({
               tone="text-[var(--color-success)]"
             />
           )}
-          {m.on_flow_count > 0 && (
-            <Row label={t("detail.onFlow")} value={m.on_flow_count} />
-          )}
+          {!isFile && <ZoomEntryFiles node={node} repoId={repoId} />}
           {m.dead_count > 0 && <Row label={t("detail.dead")} value={m.dead_count} />}
         </div>
 

@@ -475,7 +475,7 @@ else the time the file itself records as an instant is read:
 
 Speedscope, `.cpuprofile` (its `startTime` counts from boot), collapsed
 stacks, pstats, `jfr print` text (local time without a zone), hyperfine,
-Vitest benchmarks and Criterion record none, and a file's modification time
+Vitest benchmarks, Criterion and BenchmarkDotNet record none, and a file's modification time
 is never read (a copied profile carries the copy's), so such a run's age reads
 as unknown. Profiles merged into one run take the earliest start, and only
 when every one records it. Re-adding a run stored without a time fills it in;
@@ -544,6 +544,22 @@ tool; mixed ones, the same file twice, and v1 files or benchmark results given
 together are refused with the reason. The merged run does not depend on the
 order the files are named in.
 
+`perf profile -- node ...` passes `--cpu-prof` through `NODE_OPTIONS` as well,
+so a `node` child the program starts (a `child_process` fork, spawn or
+`execFileSync`) writes its profile into the same directory and merges with the
+rest. A child that is not `node` is not profiled.
+
+A `.cpuprofile` records when each sample was taken on the machine's monotonic
+clock, which every Node process and worker thread shares. In a merged run of
+them, a sample of a thread that waits (`(idle)`, which is all a main thread
+waiting on its worker shows) or is blocked in a synchronous spawn
+(`spawnSync`, `execFileSync`, `execSync`) while another of the files was busy
+counts in no bucket and charges no self time: that work is on the other file's
+own stacks, as a Python pool's wait on its workers is. A wait before another
+file started, after it ended, or while every other file waited too stays a
+wait. Which file a thread waited on is not recorded, so a wait on something
+else (a socket) in that window is left out too.
+
 A single profile that spent at least 1% of its time starting or waiting on
 other processes is stored with a warning (`warnings`, `code:
 unprofiled_child_processes`, with the share). The signal is the parent's own
@@ -609,7 +625,7 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 | Kind | Entries | Input formats read |
 |---|---|---|
 | `profile` | Per function: self and inclusive value | Speedscope JSON, pprof, V8 `.cpuprofile`, `jfr print` text, collapsed stacks, Python pstats / cProfile, or a v1 document |
-| `benchmark` | Per benchmark: one series value | pytest-benchmark JSON, Google Benchmark JSON, `go test -bench` output, hyperfine JSON, Vitest benchmark JSON, Criterion estimates, or a v1 document |
+| `benchmark` | Per benchmark: one series value | pytest-benchmark JSON, Google Benchmark JSON, `go test -bench` output, hyperfine JSON, Vitest benchmark JSON, Criterion estimates, BenchmarkDotNet full JSON, or a v1 document |
 | `test_timing` | Per test: duration and outcome | JUnit XML, `go test -json`, or a v1 document |
 | `query_count` | Per test or request and call site: statements issued | A v1 document |
 | `route_latency` | Per method and route template: requests, p50, p95, total time, errors | A Prometheus scrape of Micrometer's or OpenTelemetry's HTTP server timer, or a v1 document |
@@ -618,7 +634,7 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 
 The format is detected from the content, never the file name;
 `--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
-`pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`,
+`pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `benchmarkdotnet`,
 `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or one a plugin registers).
 
 Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
@@ -742,9 +758,10 @@ migration.
 | `pytest-benchmark` | `pytest --benchmark-only --benchmark-json=PATH` | `fullname` (the pytest node id, parameters included) names the series; `min`, `max`, `mean`, `median`, `stddev` in seconds, `rounds`, `iterations` |
 | `go-bench` | `go test -bench . -benchmem` saved to a file, as text or `-json` | the package import path and benchmark name (`example.com/m/strs.BenchmarkJoin/n=5`) name the series; time per op in `ns`, `allocs_per_op`, `bytes_per_op`, `iterations`; `-count=N` repeats fold into one value with `rounds` |
 | `hyperfine` | `hyperfine --export-json PATH` | one series per result, named `command 1`, `command 2`, ... (the command line is never stored); `min`, `max`, `mean`, `median`, `stddev` in seconds, `rounds` (the number of timed runs) |
-| `google-benchmark` | a C++ binary built with Google Benchmark, run with `--benchmark_format=json` | `name` (``BM_Sort/1024``) names the series; a plain run carries `mean` from `real_time` with its `iterations`; a run with `--benchmark_repetitions` folds its `mean`, `median` and `stddev` aggregate rows into the entry, and `iterations` is the repetition count. The row's `time_unit` is the unit; the file carries no source path, so no entry claims a function |
+| `google-benchmark` | a C++ binary built with Google Benchmark, run with `--benchmark_format=json` | `name` (``BM_Sort/1024``) names the series; a plain run carries `mean` and `median` from its one `real_time` with its `iterations`; a run with `--benchmark_repetitions` folds its `mean`, `median` and `stddev` aggregate rows into the entry, and `iterations` is the repetition count. A row marked `error_occurred` or `skipped` ran no timing and is counted under `skipped` (`failed`, `skipped`), not stored. The row's `time_unit` is the unit; the file carries no source path, so no entry claims a function |
 | `vitest-bench` | `vitest bench --outputJson=PATH` | `fullName > name` names the series, with a numeric suffix on repeated names; `min`, `max`, `mean`, `median` in milliseconds, lower is better, and `rounds` from `sampleCount` |
 | `criterion` | Cargo Criterion, `target/criterion/<group>/<id>/new/estimates.json` | one series, named by the sibling `benchmark.json`'s `full_id` (`criterion benchmark` when that file is missing); `mean`, `median`, `stddev` from the point estimates, in nanoseconds |
+| `benchmarkdotnet` | BenchmarkDotNet's `JsonExporter.Full` (`*-report-full.json`) | `FullName` (`Shop.CartBench.Total`, parameters included as `(Size: 10)`) names the series, one per case; `Median`, `Mean`, `Min`, `Max`, `StandardDeviation` in nanoseconds, lower is better, `rounds` from `N`; `bytes_per_op` from `Memory.BytesAllocatedPerOperation` with `[MemoryDiagnoser]` |
 
 - The node id without its parameters is the benchmark function's symbol id, so
   `benchmarks/test_io.py::TestCache::test_get[small]` links to
@@ -772,6 +789,16 @@ migration.
   the same. Custom metrics (`MB/s`, `b.ReportMetric`) are not read. A
   result that a benchmark's own printing split over two lines is joined
   back.
+- **BenchmarkDotNet.** The benchmark links to its method in the one `.cs` file
+  under `--checkout-root` (`bin`, `obj` and `.git` skipped) that declares its
+  namespace, its type (and every type a nested `Outer+Inner` names) and the
+  method exactly once; overloads, a method declared in two files or a type
+  in nested `namespace` blocks keep the series without a function. Bytes per
+  operation are exact; time per operation is not, and BenchmarkDotNet records
+  no allocation count. A benchmark with no `Statistics` (it failed) is counted
+  under `skipped` as `failed`. Cases that share a `FullName` (one benchmark
+  under several jobs) keep the first and count the rest as `duplicate`.
+  Host details, `Measurements` and `Metrics` are not read.
 - A Criterion estimate links to no function either: the confidence intervals and a null `slope` are not read, and the entry is named `criterion benchmark` when the sibling `benchmark.json` is missing.
 - A hyperfine result links to no function: it times a command line, not a symbol, so every entry is a series on its own. `user`, `system`, `parameters` and the exit codes are not read.
 - Vitest's labels include nested suites. Each result stays a standalone series.
@@ -782,7 +809,7 @@ migration.
 |---|---|---|
 | `junit` | `pytest --junitxml=junit.xml`, Maven Surefire (`target/surefire-reports`) and Gradle (`build/test-results/test`) by default, Vitest `--reporter=junit`, jest with `jest-junit`, Mocha `--reporter xunit`, RSpec with `rspec_junit_formatter`, PHPUnit or Pest `--log-junit junit.xml` | `classname`, `name`, `time` in seconds, and the outcome from a `failure`, `error` or `skipped` child; `file` when the runner writes it |
 
-| `go-test-json` | `go test -json` saved to a file (`> go-test.json`) | each top-level test's `pass`, `fail` or `skip` event with its `Elapsed` seconds; subtests are inside their parent's time and are not stored |
+| `go-test-json` | `go test -json` saved to a file (`> go-test.json`) | each top-level test's `pass`, `fail` or `skip` event with its `Elapsed` seconds. A test run more than once is one entry, failed when any attempt failed, with the median duration of the attempts that ran; subtests are inside their parent's time and are not stored |
 | `jest-json` | `jest --json --outputFile=jest.json`, `vitest run --reporter=json --outputFile=vitest.json` | each test's `ancestorTitles` and `title`, its `duration` in milliseconds and its `status`; a `pending`, `todo` or `skipped` test is stored as skipped with no duration |
 
 - A Maven or Gradle report directory, one file per test class, is one run:
@@ -833,7 +860,7 @@ migration.
 - A single report that declares a document type is refused.
 - Timing is not exact evidence: a test's time includes its fixtures. A fixture
   shared by a class or module runs inside the first test that needs it, so the
-  first test of each `classname` is stored with `first_in_class`. A test run
+  first test of each `classname` that ran is stored with `first_in_class`. A test run
   again in one report (a rerun plugin) keeps its first attempt; the rest are
   counted as `duplicate`.
 - `--commit` is required; the report records none. Captured output,
@@ -945,6 +972,14 @@ reason) on that run only.
 
 #### Native and .NET frames in error stacks
 
+For C and C++ crashes from sentry-native, upload the build's debug files before
+it ships (`sentry-cli debug-files upload ./build`), set
+`SENTRY_RELEASE=$(git rev-parse HEAD)` (or
+`sentry_options_set_release(options, "<sha>")`), and pass the source root the
+build compiled from as `--runtime-root` (such as `/src/game`). For C#, ship the
+portable `.pdb` files with the app, pass the directory it was built in as
+`--runtime-root` and set `SENTRY_RELEASE` to the commit SHA.
+
 A sentry-native crash's signal (`SIGSEGV`, `SIGABRT`) is its type. Frames in
 the C and C++ runtimes and in system headers (libc, libstdc++, `ntdll.dll`,
 `/usr/include`) are passed over, so a crash inside `strlen` or
@@ -962,10 +997,16 @@ nothing. A handler written inline in top-level statements and a property
 getter place nothing.
 
 These rules were measured on real apps with planted faults, reported by the
-real SDKs (Sentry and OpenTelemetry for Python, Java, Kotlin and C#,
-OpenTelemetry traces for Go, sentry-native for C and C++): 0 wrong functions
-and 0 wrong frames, and no frame placed when the release was unset, another
-commit, or not a SHA.
+real SDKs: 0 wrong functions and 0 wrong frames, and no frame placed when the
+release was unset, another commit, or not a SHA.
+
+| Language | Sources measured |
+|---|---|
+| Python (Flask, FastAPI, Django) | Sentry, OpenTelemetry traces and logs |
+| Java (Spring MVC), Kotlin (Spring Boot) | Sentry, OpenTelemetry traces and logs |
+| C# (ASP.NET Core) | Sentry, OpenTelemetry traces and logs |
+| Go (gin) | OpenTelemetry traces |
+| C and C++ | sentry-native |
 
 #### New error groups
 
@@ -996,6 +1037,13 @@ and CMake's `find_package(sentry)`. OpenTelemetry's API-only packages
 (`opentelemetry-api`, `@opentelemetry/api`, `go.opentelemetry.io/otel`) do not
 count, since a library declares them and they send nothing by themselves.
 
+Both list the steps from the first one left, and the offer goes once an error
+run is stored. An agent running this step from `evidence setup` asks you once
+for the organization and project slugs and to save the token yourself with
+`repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN` in your own
+terminal. It never asks for the token in the chat and never makes one up, and
+it checks that the SDK's release is set to the deployed commit.
+
 #### Error files as the tracker wrote them
 
 ```bash
@@ -1009,6 +1057,20 @@ repowise evidence add traces.jsonl --runtime-root /app                          
 | `sentry-issues` | What the `repowise-sentry` plugin writes: one project, environment and window, each issue with its window counts and one sample event; detected by its `"repowise_sentry_export": 1` marker | The issue as one group (`sentry:<host>/<org>/<project>:<id>`, the workload `sentry:<host>/<org>/<project>`), `count`, `users`, `first_seen`, `last_seen`, `status`, `level`, its `type` when the sample could not be fetched, and the sample event as above |
 | `errors-export` | A plugin for any other error tracker: one tracker scope, environment and window, each issue with its window counts and one sample; detected by its `"repowise_errors_export": 1` marker. Spec below | The issue as one group (`<provider>:<instance>/<scope>:<id>`, the workload `<provider>:<instance>/<scope>`), `count`, `users`, `first_seen`, `last_seen`, `status`, `level`, `type`, `handled`, and the sample's frames (structured, or a printed stack read as `otlp-json` reads one), release, commit, method and route |
 | `otlp-json` | OTLP/JSON traces (`resourceSpans`) or logs (`resourceLogs`), one request per line as the OpenTelemetry Collector's `file` exporter writes them, or one object; also Grafana Tempo's trace-by-id responses, one per line: `/api/traces/<id>` (`{"batches": [...]}`, base64 ids, enums by name) and `/api/v2/traces/<id>` (`{"trace": {"resourceSpans": [...]}, "status": ...}`; a body with no trace adds nothing, and a `PARTIAL` one is counted as `partial_trace`); ids read as hex whichever way they are written, so a span in both counts once | Each span event named `exception` and each log record with `exception.type` or `exception.stacktrace`, once even when the file holds it twice: the type and the frames of `exception.stacktrace`; the workload `otel:<service.name>`, `deployment.environment.name`, `service.version` and `vcs.ref.head.revision` |
+
+Traces already stored in Grafana Tempo read the same way. Find the failing
+traces with a TraceQL search, save each one's trace-by-id response on its own
+line, and add the file:
+
+```bash
+curl -sG "$TEMPO_URL/api/search" --data-urlencode 'q={ status = error }' --data-urlencode 'limit=50' \
+  | jq -r '.traces[].traceID' \
+  | while read -r id; do curl -sf "$TEMPO_URL/api/traces/$id" && echo; done > traces.json
+repowise evidence add traces.json --runtime-root /app
+```
+
+Both `/api/traces/<id>` and `/api/v2/traces/<id>` responses are read. A group's
+count is the sampled events in the file, not every request that failed.
 
 A reader only reads the file; the conversion (`evidence/error_convert.py`)
 joins it, the same way for every format:
@@ -1214,7 +1276,8 @@ and its rows never rank against code changed since.
 - The statement's id is `queryid` as 16 hex digits, or a digest of the text
   when the export leaves `queryid` out. Rows of one statement for several
   users or databases add up to one entry; their mean is the summed time over
-  the summed calls. Planning time is not read.
+  the summed calls, and `rows` is unknown when any of them has no readable
+  count. Planning time is not read.
 - The window starts at the earliest `stats_since` and ends at `captured_at`;
   without them it is unknown, as the counters run since their last reset.
 - The text is stored up to 4 KB (4,096 characters, enough to read a
@@ -2191,12 +2254,22 @@ filter columns. A count has a computed projection. An insert can include
 `DEFAULT` for fields omitted in code. A `save` with a primary key can check
 for an existing row before it inserts or updates.
 
+A bare `getRepository(User)` and a type alias or subclass of `Repository<User>`
+count too. So does a manager handed to a transaction, when the parameter has the
+type `EntityManager` or a name that ends in `manager`.
+
 The reader follows an inline `createQueryBuilder` through simple `where` and
-`andWhere` predicates to a terminal read. An escaped builder, an unsupported
-step or dynamic options leave open sites on the entity and its reachable
-relations. These sites prevent a competing function from getting credit for
-the same SQL. Resolution uses unique class names across the checkout. It does
-not trace repository values through arbitrary helpers or custom naming strategies.
+`andWhere` predicates to a terminal read. Any other repository, manager or
+builder call on an entity the reader knows still names its table and verb, with
+the relations its options, `eager: true` mappings or joins say it loads. Such a
+site (`call`) shows in a function's effects, but its columns and filters are not
+known. So it takes no runtime statement, and keeps a competing function from
+getting credit for one.
+
+An escaped builder, or relations the call does not say, leave open sites on the
+entity and its reachable relations. Resolution uses unique class names across
+the checkout. It does not trace repository values through arbitrary helpers or
+custom naming strategies.
 
 ### Prisma
 
@@ -2750,6 +2823,31 @@ hyphenated name (`faster-whisper`), the slow query log, and latency or
 throughput naming a metric, config or chart. On 914 agent questions with no speed intent, 3 were
 routed. Read per call, never cached.
 
+### Error groups
+
+Every surface reads each error workload's newest run. With no error run stored,
+all of them are unchanged.
+
+- `get_answer`: a question about production failures ("what fails in
+  production", "why does `GET /api/users/42` return 500") leads with up to 3
+  groups in `errors`, with the tests that cover the function each was raised
+  in.
+- `get_context`: an `errors` line on a function or file a group was raised
+  in, or whose route it handles. `include=["errors"]` lists the groups.
+- `get_health(include=["errors"])`: the groups, most users first.
+  `include=["errors", "suspects"]` adds the changes to read for each one.
+- `GET /api/repos/{id}/evidence/errors`: the same groups over REST, each
+  with the tests of the function it was raised in (`tests`, `tests_basis`, as
+  a measured row names them).
+- Dashboard: the Production errors list on the Production page, each group
+  with its events, users, route, release, the function it was raised in and
+  its tests, and a prompt that hands the group to an agent.
+- Agent files: one line pointing at `get_context(include=["errors"])`.
+- Events: a [new error group](#new-error-groups) is recorded once as a
+  `new_error_group` event for the `event-sink` plugins. It names the function,
+  the route, the counts and the workload, never the message or the request
+  ([`repowise events`](../reference/CLI_REFERENCE.md#repowise-events)).
+
 ### Agent files
 
 The generated `CLAUDE.md` / `AGENTS.md` block adds one
@@ -3063,6 +3161,14 @@ workload, and `basis: measured_in_tests` when only a unit-test run ranks it),
 ran and never reached it. A function a run sampled too rarely to rank reads as
 not exercised. The marks reflect the evidence stored when the causes were last
 built (an index, an update, or an `evidence add`).
+
+**Counting causes.** Every headline counts causes in the three scopes of the Production page: `now`
+(the default queue, worth fixing now), `production` (every open production
+cause) and `all`, plus `per_10k_loc`. The generated CLAUDE.md and AGENTS.md,
+`get_health` `kpis`, `repowise health`, `repowise status`, the Overview card and
+the Code Health page lead with `now`, and count `investigate` hotspots apart
+(`0 causes worth fixing now · 3 to investigate`). The map's performance lens
+colours a file by its causes in the default queue.
 
 **Counting an `investigate` hotspot.** A measured hotspot with no next step is
 not in `now`. `repowise health`, the Overview card and the Code Health page
