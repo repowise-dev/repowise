@@ -74,6 +74,12 @@ its caller runs it, such as in a loop or under a condition, and which interface
 method the code names. When several methods can answer a call, the page lists
 them as alternatives of that one step.
 
+Flow pages start at the known entries of the repository: its programs first,
+then HTTP routes, commands, agent tools, background jobs, message consumers and
+public API. A route whose function is not known is listed as an entry and gets
+no page. Only a repository with no known entry worth walking falls back to large
+functions that nothing calls.
+
 A flow page is titled by what a person types (`How app sync works`), by the
 request it answers, or else by the first sentence of the function's docstring.
 How It Works is told from the flow pages. Without a model it lists them: what
