@@ -184,6 +184,52 @@ def test_when_a_shown_file_is_gone_the_stored_list_speaks_without_it() -> None:
     assert run_starts(run, [], metadata) == start_groups(_listed(*routes[:9]))
 
 
+def test_a_file_the_page_does_not_name_is_counted_out_when_it_is_gone() -> None:
+    routes = [
+        *(_route(f"GET /a/{i}", file="a.py") for i in range(9)),
+        *(_route(f"GET /a/long/{i}", file="b.py") for i in range(2)),
+    ]
+    listed = _listed(*routes)
+    groups = start_groups(listed)
+    assert {s.file for g in groups for s in g.starts} == {"a.py"}
+    run = _holding("a.py", "b.py")
+    run.stored_entries = listed
+    assert run_starts(run, [], {STARTS_KEY: stored_starts(groups)}) == groups
+    run.graph = lambda: {"a.py": None}
+    left = start_groups(_listed(*routes[:9]))
+    assert run_starts(run, [], {STARTS_KEY: stored_starts(groups)}) == left
+
+
+def test_a_route_goes_with_the_file_that_registers_it() -> None:
+    entry = Entry("h.py::list", ROUTE, "GET /orders", source="routes.py:3", file="h.py")
+    run = _holding("h.py")
+    run.stored_entries = _listed(entry)
+    metadata = {STARTS_KEY: stored_starts(start_groups(run.stored_entries))}
+    assert run_starts(run, [], metadata) == []
+
+
+def test_a_file_that_became_generated_starts_nothing(tmp_path) -> None:
+    (tmp_path / "gen.py").write_text("# AUTO-GENERATED FILE. DO NOT EDIT.\n\nx = 1\n")
+    (tmp_path / "own.py").write_text("x = 1\n")
+    names = ("gen", "own")
+    listed = _listed(*(Entry(f"{n}.py::{n}", CLI, f"app {n}", file=f"{n}.py") for n in names))
+    parsed = [SimpleNamespace(file_info=SimpleNamespace(path=f"{n}.py", is_test=False)) for n in names]
+    run = _holding("gen.py", "own.py")
+    run.stored_entries, run._repo_path = listed, tmp_path
+    metadata = {STARTS_KEY: stored_starts(start_groups(listed))}
+    (group,) = run_starts(run, parsed, metadata)
+    assert (group.count, [s.name for s in group.starts]) == (1, ["app own"])
+
+
+def test_routes_that_share_a_function_are_not_all_the_same_walkthrough() -> None:
+    routes = [Entry("a.py::h", ROUTE, f"{m} /u", file="a.py") for m in ("GET", "POST")]
+    plan = _plan(routes[0], "How a request to GET /u is handled")
+    assert _section(_listed(*routes), plan).splitlines()[4:] == [
+        "- **How a request to GET /u is handled**",
+        "- `POST /u` in `a.py`",
+    ]
+
+
 def test_the_section_is_the_last_one_and_written_once() -> None:
     page = "# How It Works\n\n## Walkthroughs\n\n- one\n\n---\n\n*Built from the code.*\n"
     old = _section(_listed(Entry("a.py::x", CLI, "app old", file="a.py")))

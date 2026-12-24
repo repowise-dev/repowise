@@ -927,6 +927,35 @@ async def test_onboarding_prompt_includes_configured_source_evidence() -> None:
     assert provenance["skipped"] == []
 
 
+async def test_a_model_written_how_it_works_ends_with_what_starts_the_code_once() -> None:
+    from repowise.core.entries.model import CLI, Entry, EntryList
+    from repowise.core.generation.onboarding.starts import start_groups
+
+    spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
+    assert spec is not None
+    path = "src/cli/__main__.py"
+
+    def signals(name: str) -> OnboardingSignals:
+        listed = EntryList((Entry(f"{path}::x", CLI, name, file=path),), {CLI: 1})
+        base = _signals(files=[_file(path, is_entry_point=True)], entry_points=[path])
+        return replace(base, starts=tuple(start_groups(listed)))
+
+    config = GenerationConfig()
+    provider = MockProvider()
+    generator = PageGenerator(provider, ContextAssembler(config), config)
+    page = await generator.generate_onboarding_page(spec, signals("app old"), next_title="Tests")
+    assert page is not None and provider.calls
+    assert page.content.count("## What starts this code") == 1
+    assert page.content.index("`app old`") < page.content.index("Next: **Tests**")
+
+    # The stored text is used again when nothing the model was told changed.
+    prior = {page.page_id: PriorPage(page.source_hash, page.model_name, page.content)}
+    generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+    again = await generator.generate_onboarding_page(spec, signals("app new"), next_title="Tests")
+    assert again is not None and len(provider.calls) == 1
+    assert again.content == page.content.replace("app old", "app new")
+
+
 async def test_how_it_works_balances_configured_and_distinct_exact_flow_evidence() -> None:
     spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
     assert spec is not None
