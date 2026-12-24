@@ -290,6 +290,7 @@ class _Reader:
                 self.manager_models.setdefault(name, []).append(model)
         self._returns: dict[tuple[str, str], _Value] = {}
         self._returning: set[tuple[str, str]] = set()
+        self._inner_imports: dict[str, frozenset[str]] = {}
         self.labels = {
             (label, model.name.lower()): model
             for model in models.models.values()
@@ -302,6 +303,18 @@ class _Reader:
             for names in c.managers.values():
                 if self.models._is_manager(names):
                     yield from (name for name in names if self.models.named(name) is not None)
+
+    def inner_imports(self, mod: _Module) -> frozenset[str]:
+        """Names a ``from x import y`` below *mod*'s top level binds: no
+        function needs to be searched for an import of any other."""
+        if mod.path not in self._inner_imports:
+            self._inner_imports[mod.path] = frozenset(
+                alias.asname or alias.name
+                for node, parent in mod.parents.items()
+                if isinstance(node, ast.ImportFrom) and parent is not mod.tree
+                for alias in node.names
+            )
+        return self._inner_imports[mod.path]
 
     def method_returns(self, owner: tuple[_QS, ...], method: str) -> _Value | object:
         """What a method the repo's manager or QuerySet class defines returns
@@ -713,14 +726,7 @@ class _ModuleReader:
         self.mod = mod
         self.models = reader.models
         self.migration = is_migration_path(mod.path)
-        #: Names a ``from x import y`` below the module's top level binds: no
-        #: function needs to be searched for an import of any other.
-        self.inner_imports = {
-            alias.asname or alias.name
-            for node, parent in mod.parents.items()
-            if isinstance(node, ast.ImportFrom) and parent is not mod.tree
-            for alias in node.names
-        }
+        self.inner_imports = reader.inner_imports(mod)
 
     def read(self) -> None:
         for node in self.mod.nodes:
