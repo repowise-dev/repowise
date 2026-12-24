@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -669,6 +670,17 @@ def _keep_former_names(graph: SystemGraph, last: SystemGraph) -> None:
         if was.former is not None or was.name != node.name or last.version < _PACKAGE_NAMES:
             names = dict.fromkeys([*(was.former or ()), was.name])
             node.former = [n for n in names if n != node.name]
+
+
+def earlier_service_names(graph: SystemGraph, repo: str) -> dict[str, str]:
+    """Each earlier name, lower case, that only one service of *repo* had, to its folder."""
+    had: dict[str, set[str]] = defaultdict(set)
+    for node in graph.nodes:
+        if node.repo == repo and node.service_path:
+            folder_name = [node.name] if graph.version < _PACKAGE_NAMES else []
+            for name in (*(node.former or ()), *folder_name):
+                had[name.lower()].add(node.service_path)
+    return {name: next(iter(paths)) for name, paths in had.items() if len(paths) == 1}
 
 
 async def run_system_graph_build(

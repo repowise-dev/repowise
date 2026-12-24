@@ -83,7 +83,7 @@ async def load_repo_components(
             files
         )
         derived = repo_wide_when_flat(derived, files, repo_name)
-    meant = await _earlier_meanings(session, repository_id, catalog.components, derived)
+    meant = await _earlier_meanings(session, repository_id, root, catalog.components, derived)
     return RepoComponents(
         catalog=catalog,
         resolved=resolve_components(catalog.components, derived, files, meant),
@@ -98,10 +98,14 @@ _MEANING_ROWS = 500
 
 
 async def _earlier_meanings(
-    session: Any, repository_id: str, declared: list[Component], derived: list[Component]
+    session: Any,
+    repository_id: str,
+    root: Path,
+    declared: list[Component],
+    derived: list[Component],
 ) -> dict[str, str]:
     """The names that belong to another component now, to the one the newest snapshot
-    that says otherwise gave them to."""
+    that says otherwise gave them to, or else the workspace's stored graph."""
     from repowise.core.events.snapshot import component_definition
     from repowise.core.persistence.models import ComponentSnapshot, SnapshotRun
 
@@ -131,7 +135,22 @@ async def _earlier_meanings(
         had = by_definition.get(json.loads(facts).get("definition"))
         if had and had.lower() != name.lower():
             out.setdefault(name.lower(), had)
+    by_root = {c.root: c.name for c in derived}
+    for name, path in _earlier_service_names(root).items():
+        had = by_root.get(path)
+        if name in moved and had and had.lower() != name:
+            out.setdefault(name, had)
     return out
+
+
+def _earlier_service_names(root: Path) -> dict[str, str]:
+    """What the services here were called, by the workspace graph; empty outside a workspace."""
+    from repowise.core.workspace.config import find_workspace_root, member_alias
+    from repowise.core.workspace.system_graph import earlier_service_names, load_system_graph
+
+    alias, ws_root = member_alias(root), find_workspace_root(root)
+    graph = load_system_graph(ws_root) if alias and ws_root else None
+    return earlier_service_names(graph, alias) if graph and alias else {}
 
 
 async def _build_unit_components(

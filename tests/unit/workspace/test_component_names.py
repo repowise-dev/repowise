@@ -15,8 +15,10 @@ from repowise.core.components.resolve import resolve_components
 from repowise.core.components.store import load_repo_components
 from repowise.core.events.snapshot import component_definition
 from repowise.core.persistence.models import ComponentSnapshot, Repository, SnapshotRun
+from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.core.workspace.registry import open_repo_db
 from repowise.core.workspace.repo_index import load_services_by_repo
+from repowise.core.workspace.system_graph import SystemGraph, SystemNode, save_system_graph
 
 from ._repo_index import store_units
 
@@ -155,7 +157,9 @@ def test_a_snapshot_says_what_a_moved_name_meant(tmp_path: Path, was: str) -> No
                 repo_id = await session.scalar(select(Repository.id))
                 for day, (name, definition) in enumerate(rows, start=1):
                     run = SnapshotRun(
-                        repository_id=repo_id, taken_at=datetime(2026, 12, day, tzinfo=UTC), stamp="s"
+                        repository_id=repo_id,
+                        taken_at=datetime(2026, 12, day, tzinfo=UTC),
+                        stamp="s",
                     )
                     session.add(run)
                     await session.flush()
@@ -172,3 +176,32 @@ def test_a_snapshot_says_what_a_moved_name_meant(tmp_path: Path, was: str) -> No
     before = component_definition(paths, "apps/api", was)
     # The run after the upgrade gives the name to the SDK. The one before still counts.
     assert asyncio.run(meant([("api", before), ("api", now)])) == {"api": "api-service"}
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_the_workspace_graph_says_what_a_moved_name_meant(tmp_path: Path, version: int) -> None:
+    """The first snapshot of a workspace can be older than its graph, and hold no such name."""
+    repo = tmp_path / "novu"
+    for folder, module in {"apps/api": "x.io/api-service", "libs/sdk": "x.io/api"}.items():
+        (repo / folder).mkdir(parents=True)
+        (repo / folder / "go.mod").write_text(f"module {module}\n")
+        (repo / folder / "main.go").write_text("package main\n")
+    (repo / ".git").mkdir()
+    asyncio.run(store_units(repo))
+    WorkspaceConfig(repos=[RepoEntry(path="novu", alias="novu")]).save(tmp_path)
+    name, former = ("api", None) if version == 2 else ("api-service", ["api"])
+    node = SystemNode(
+        id="novu::apps/api", repo="novu", service_path="apps/api", name=name, former=former
+    )
+    save_system_graph(SystemGraph(version=version, nodes=[node]), tmp_path)
+
+    async def meant() -> dict[str, str]:
+        engine, sessions = await open_repo_db(repo)
+        try:
+            async with sessions() as session:
+                repo_id = await session.scalar(select(Repository.id))
+                return (await load_repo_components(session, repo_id, repo)).meant
+        finally:
+            await engine.dispose()
+
+    assert asyncio.run(meant()) == {"api": "api-service"}
