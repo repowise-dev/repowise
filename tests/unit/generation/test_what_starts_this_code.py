@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from types import SimpleNamespace
 
 from repowise.core.entries.model import API, CLI, JOB, PROGRAM, ROUTE, Entry, EntryList
 from repowise.core.generation.flow_pages import FlowPlan
@@ -31,6 +32,11 @@ def _route(name: str, program: str | None = None, file: str = "src/api.py") -> E
 def _plan(entry: Entry, title: str) -> FlowPlan:
     step = FlowStep(entry.node, "handler", entry.file, 1, 2, 0, -1, 0)
     return FlowPlan(entry.node, title, [step], 5, 1.0, kind=entry.kind, public=entry.name)
+
+
+def _holding(*files: str) -> SimpleNamespace:
+    """A run that holds these files and no routes."""
+    return SimpleNamespace(graph=lambda: dict.fromkeys(files))
 
 
 def _section(listed: EntryList, *plans: FlowPlan) -> str:
@@ -149,8 +155,22 @@ def test_a_run_without_routes_reads_the_groups_back_from_the_page() -> None:
     routes = [_route(f"GET /{p}{i}", p) for p in ("a", "b", "c") for i in range(4)]
     groups = start_groups(_listed(*routes, Entry("j.py::run", JOB, "nightly", file="j.py")))
     metadata = json.loads(json.dumps({STARTS_KEY: stored_starts(groups)}))
-    assert run_starts(object(), [], metadata) == groups
-    assert run_starts(object(), [], {}) == []
+    assert run_starts(_holding("src/api.py", "j.py"), [], metadata) == groups
+    assert run_starts(_holding(), [], {}) == []
+
+
+def test_when_a_shown_file_is_gone_the_stored_list_speaks_without_it() -> None:
+    routes = [
+        *(_route(f"GET /a/{i}", file="a.py") for i in range(9)),
+        *(_route(f"GET /b/{i}", file="b.py") for i in range(3)),
+    ]
+    listed = _listed(*routes, Entry("j.py::run", JOB, "nightly", file="j.py"))
+    metadata = {STARTS_KEY: stored_starts(start_groups(listed))}
+    run = _holding("a.py")
+    # Nothing to correct the numbers with: nothing is claimed.
+    assert run_starts(run, [], metadata) == []
+    run.stored_entries = listed
+    assert run_starts(run, [], metadata) == start_groups(_listed(*routes[:9]))
 
 
 def test_the_section_is_the_last_one_and_written_once() -> None:

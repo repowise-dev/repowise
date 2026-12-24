@@ -56,10 +56,10 @@ def _write_package(root: Path, pkg: str, helpers: int) -> None:
     )
 
 
-def _index(repo: Path):
+def _index(repo: Path, **options):
     from repowise.core.pipeline.orchestrator import run_pipeline
 
-    return asyncio.run(run_pipeline(repo, generate_docs=False))
+    return asyncio.run(run_pipeline(repo, generate_docs=False, **options))
 
 
 def _render(
@@ -78,6 +78,22 @@ def _render(
         degraded=degraded,
         prior_page_ids=prior,
     )
+
+
+async def _store_entries(repo: Path, index) -> None:
+    from repowise.core.entries.collect import entries_of_run
+    from repowise.core.entries.store import save_entries
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+
+    engine = create_engine(f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            row = await get_repository_by_path(session, str(repo))
+            listed = entries_of_run(index.graph_builder, index.parsed_files)
+            await save_entries(session, row.id, listed)
+    finally:
+        await engine.dispose()
 
 
 async def _store(
@@ -292,6 +308,31 @@ def test_a_new_command_is_listed_and_a_run_without_routes_keeps_the_list(repo: P
     assert queued(index) == set()
     (kept,) = _render(repo, index, {_HOW}, [], load_prior_page_ids(repo))
     assert kept.content == page.content
+
+
+@pytest.mark.parametrize("routes_held", [True, False])
+def test_an_excluded_file_starts_nothing_after_the_update(repo: Path, routes_held: bool) -> None:
+    from repowise.cli.commands.update_cmd.deterministic import load_prior_page_ids
+    from repowise.cli.commands.update_cmd.stale_targets import stale_flow_pages
+
+    command = "import click\n\n\n@click.command()\ndef {}():\n    return 1\n"
+    (repo / "tools.py").write_text(command.format("sync"))
+    (repo / "secret.py").write_text(command.format("secret"))
+    index = _index(repo)
+    (page,) = _render(repo, index, {_HOW}, [], load_prior_page_ids(repo))
+    assert "secret.py" in page.content and "tools.py" in page.content
+    asyncio.run(_store(repo, index, [page]))
+    asyncio.run(_store_entries(repo, index))
+
+    after = _index(repo, exclude_patterns=["secret.py"])
+    if not routes_held:
+        after.graph_builder.held_routes = None
+    run = _run(repo, after)
+    run.file_diffs = [SimpleNamespace(path="secret.py", old_path=None)]
+    stale_flow_pages(run)
+    assert run.degraded == [] and _HOW in run.stale_deterministic_ids
+    (page,) = _render(repo, after, {_HOW}, [], load_prior_page_ids(repo))
+    assert "secret.py" not in page.content and "tools.py" in page.content
 
 
 def test_how_it_works_calls_a_page_by_the_title_it_still_has(repo: Path) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -51,17 +52,34 @@ def run_starts(
     """What starts the code in this run, else what the stored page shows (*page_metadata*).
 
     A run that holds no routes cannot say what starts the code, and a list
-    without them would read as if the routes were gone.
+    without them would read as if the routes were gone. When a file the page
+    names has left the index, its numbers are wrong too: then the stored list
+    speaks, without the files this run no longer has.
     """
     from repowise.core.entries.collect import entries_of_run
 
     listed = entries_of_run(graph_builder, parsed_files)
     if listed is not None:
         return start_groups(listed)
-    return [
+    groups = [
         StartGroup(g["kind"], g["count"], tuple(Start(**s) for s in g["starts"]))
         for g in page_metadata.get(STARTS_KEY) or ()
     ]
+    graph = graph_builder.graph() if groups else {}
+    if all(s.file in graph for g in groups for s in g.starts):
+        return groups
+    stored = getattr(graph_builder, "stored_entries", None)
+    return start_groups(_still_there(stored, graph)) if stored is not None else []
+
+
+def _still_there(listed: EntryList, graph: Any) -> EntryList:
+    """*listed* without the entries whose file is not in *graph*, nor their numbers.
+
+    Entries cut from a stored list (over 5,000) still count: their files are not known.
+    """
+    gone = Counter(e.kind for e in listed.entries if e.file not in graph)
+    kept = tuple(e for e in listed.entries if e.file in graph)
+    return EntryList(kept, {kind: n - gone[kind] for kind, n in listed.counts.items()})
 
 
 def start_groups(listed: EntryList) -> list[StartGroup]:

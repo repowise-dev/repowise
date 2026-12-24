@@ -244,6 +244,7 @@ async def _decay_flow_pages(run: UpdateRun, changed: set[str]) -> tuple[int, set
     from sqlalchemy import or_, select
 
     from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.entries.store import load_entries
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.models import Page
@@ -272,6 +273,8 @@ async def _decay_flow_pages(run: UpdateRun, changed: set[str]) -> tuple[int, set
                 if changed.intersection(meta.get("file_paths") or ())
             }
             try:
+                if run.graph_builder.held_routes is None:
+                    run.graph_builder.stored_entries = await load_entries(session, repo.id)
                 reached, titles, digest = _graph_operations(
                     run,
                     changed,
