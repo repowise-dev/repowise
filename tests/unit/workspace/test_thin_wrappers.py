@@ -277,6 +277,13 @@ _SPREADS = "const send = (url, options) => fetch(url, %s);\n"
         ("{ method: 'PUT', ...options }", ", { method: 'PATCH' }", ["PATCH"]),
         ("{ ...options, method: 'PUT' }", ", { body }", ["PUT"]),
         ("{ ...options, 'method': 'PUT' }", "", ["PUT"]),
+        ("{ ...(options || {}), headers }", ", { method: 'POST' }", ["POST"]),
+        ("{ ...options ?? {} }", ", { method: 'POST' }", ["POST"]),
+        ("{ ...options! /* the caller's */ }", ", { method: 'POST' }", ["POST"]),
+        ("{ ...(options as RequestInit) }", ", { method: 'POST' }", ["POST"]),
+        ("{ ...options?.init }", ", { init: { method: 'POST' } }", []),
+        ("{ ...(body && { method: 'PUT', body }) }", "", []),
+        ("{ ...defaults, headers }", "", ["GET"]),
         ("{ // the caller's\n ...options }", ", { method: 'POST' } as RequestInit", ["POST"]),
     ],
 )
@@ -293,6 +300,22 @@ def test_options_spread_into_a_local_first_are_the_callers(tmp_path: Path) -> No
     )
     call = "function save() {\n  const opts = { method: 'POST' };\n  send('/orders', opts);\n}\n"
     assert _verbs(tmp_path, wrapper, call) == ["POST"]
+
+
+def test_the_rest_of_the_callers_options_holds_the_method(tmp_path: Path) -> None:
+    wrapper = (
+        "function send(url, options) {\n  const { auth, ...rest } = options;\n"
+        "  return fetch(url, { ...rest, headers });\n}\n"
+    )
+    assert _verbs(tmp_path, wrapper, "send('/orders', { method: 'POST' });\n") == ["POST"]
+
+
+def test_options_set_from_themselves_are_followed_once(tmp_path: Path) -> None:
+    wrapper = (
+        "const defaults = { a: 1 };\nfunction send(url, items) {\n  const init = { ...defaults };\n"
+        "  items.forEach(() => { const defaults = { ...init }; });\n  return fetch(url, init);\n}\n"
+    )
+    assert _verbs(tmp_path, wrapper, "send('/orders', []);\n") == ["GET"]
 
 
 def test_a_layer_that_hands_its_options_on_hands_the_method_on(tmp_path: Path) -> None:

@@ -60,6 +60,7 @@ from ..strings import (
     JS_SYNTAX,
     Arg,
     call_arguments,
+    fallback_operands,
     js_local_value,
     match_paren,
     select_argument,
@@ -95,6 +96,7 @@ _ENTRY_RE = re.compile(r"""(['"]?)(?P<key>[A-Za-z_$][\w$]*)\1\s*(?::\s*(?P<value
 _METHOD_HOLE_RE = re.compile(
     r"\$\{(?P<param>[A-Za-z_$][\w$]*)(?:\.(?P<key>[A-Za-z_$][\w$]*))?(?:\|\|(?P<default>[A-Z]+))?\}"
 )
+_TRAILING_COMMENT_RE = re.compile(r"(?://[^\n]*|/\*(?:(?!\*/).)*\*/)\s*$", re.DOTALL)
 # An argument that passes nothing.
 _NOT_PASSED = ("", "undefined", "null")
 _PARAM_NAME_RE = re.compile(r"\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)\s*(?:[?:=,]|$)")
@@ -344,7 +346,9 @@ def _method(
     """
     options = options.strip()
     if _MEMBER_NAME_RE.fullmatch(options) and options not in scope:
-        options = local(options) or options
+        name = options
+        options = local(name) or name
+        local = _without(name, local)  # a name set from itself is followed once
     options = TS_CAST_RE.sub("", options).strip()
     if options in _NOT_PASSED:
         return ""
@@ -356,14 +360,33 @@ def _method(
     for entry in split_top_level(options[1:-1], ","):
         entry = COMMENTS_RE.sub("", entry, count=1).strip()
         if entry.startswith("..."):
-            # Ceiling: what is spread from anywhere but a parameter or a local is taken to name none.
-            spread = entry[3:].strip()
+            spread = _spread_value(entry[3:])
             if spread in scope or local(spread) is not None:
                 found = _overridden(found, _method(spread, scope, strings, local, key))
+            elif _names_any(spread, (key, *scope)):
+                found = None  # Ceiling: any other spread (shared defaults) is taken to name none.
         elif (named := _ENTRY_RE.fullmatch(entry)) is not None and named.group("key") == key:
             value = TS_CAST_RE.sub("", named.group("value") or key).strip()
             found = _verb(value, scope, strings)
     return found
+
+
+def _without(name: str, local: Local) -> Local:
+    return lambda other: None if other == name else local(other)
+
+
+def _names_any(text: str, names: tuple[str, ...]) -> bool:
+    return any(word in names for word in re.findall(r"[A-Za-z_$][\w$]*", text))
+
+
+def _spread_value(text: str) -> str:
+    """What ``...(options || {})`` and its casts and comments spread: ``options``."""
+    text = COMMENTS_RE.sub("", text, count=1).strip()
+    text = TS_CAST_RE.sub("", _TRAILING_COMMENT_RE.sub("", text)).strip()
+    if text.startswith("(") and match_paren(text, 0) == len(text) - 1:
+        return _spread_value(text[1:-1])
+    value, *rest = fallback_operands(text)
+    return value.rstrip("!").strip() if all(r == "{}" for r in rest) else text
 
 
 def _overridden(method: str | None, by: str | None) -> str | None:
@@ -557,14 +580,22 @@ def _written_lead(arg: str, params: tuple[str, ...]) -> str | None:
     return _hole_name(hole) if hole is not None else None
 
 
+_REST_RE = re.compile(
+    r"\b(?:const|let|var)\s*\{[^{}]*\.\.\.\s*(?P<rest>[A-Za-z_$][\w$]*)\s*\}\s*=\s*(?P<source>[A-Za-z_$][\w$]*)"
+)
+
+
 def _locals(file: _File, fn: _Function) -> dict[str, str]:
-    """``{name: object literal}`` for each `const name = {...}` in *fn*'s body."""
+    """``{name: object literal}`` for each `const name = {...}` in *fn*'s body, and what a
+    destructuring leaves over (``const { auth, ...rest } = options``) as the name it is taken from."""
     out: dict[str, str] = {}
     for m in re.finditer(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*\{", file.code[fn.body_start : fn.body_end]):
         brace = fn.body_start + m.end() - 1
         close = match_paren(file.content, brace, closer="}")
         if close > 0:
             out[m.group(1)] = file.content[brace : close + 1]
+    for m in _REST_RE.finditer(file.code, fn.body_start, fn.body_end):
+        out[m.group("rest")] = m.group("source")
     return out
 
 
