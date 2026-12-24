@@ -219,6 +219,8 @@ class Function:
     imports: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     #: It makes an object of *owner*: ``__init__``, ``constructor``.
     constructs: bool = False
+    #: What :meth:`block` found, by line.
+    _blocks: dict[int, Block] = field(default_factory=dict)
 
     def bind(self, call: Call) -> dict[str, Expr]:
         """The argument *call* gives each parameter it names, or may give in a ``*`` or ``**``."""
@@ -240,12 +242,15 @@ class Function:
         return out
 
     def block(self, line: int) -> Block:
-        return tuple(
-            (b, a)
-            for b, branch in enumerate(self.branches)
-            for a, arm in enumerate(branch.arms)
-            if arm.start <= line <= arm.end
-        )
+        """The arms around *line*. Asked for once the whole function is read."""
+        if line not in self._blocks:
+            self._blocks[line] = tuple(
+                (b, a)
+                for b, branch in enumerate(self.branches)
+                for a, arm in enumerate(branch.arms)
+                if arm.start <= line <= arm.end
+            )
+        return self._blocks[line]
 
     def reaching(self, name: str, line: int) -> tuple[list[Assigned], bool]:
         """What *name* can hold at *line*, last assignment first, and whether it always holds one.

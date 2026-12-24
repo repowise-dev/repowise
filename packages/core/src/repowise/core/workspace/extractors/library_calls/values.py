@@ -64,6 +64,9 @@ from .templates import (
 _MAX_VALUES = 16
 _MAX_DEPTH = 16
 _MAX_STEPS = 4000
+# The steps spent on all the calls of one file: five times the most that one takes
+# in the 17 open repos it was measured on.
+MAX_FILE_STEPS = 500_000
 _END = 1 << 30
 _ANY = Unread("item")
 # What a call that reads a setting is named, or is called on: `getenv`, `env.str`, `conf.get`.
@@ -189,12 +192,17 @@ def _number(expr: Expr) -> int | None:
     return int(expr.text) if written else None
 
 
+class OutOfStepsError(Exception):
+    """A file's calls take more steps than :data:`MAX_FILE_STEPS`."""
+
+
 class Values:
     """Reads the expressions of one :class:`.Project`."""
 
     def __init__(self, project: Project) -> None:
         self._project = project
         self._steps = 0
+        self._left = MAX_FILE_STEPS
         # Attribute values being read: `self.url += "/x"` reads the ones before it.
         self._open: set[int] = set()
         self._overridden: dict[tuple[Class, str], bool] = {}
@@ -203,6 +211,21 @@ class Values:
         self._walking = False  # whether that is being found out
         # A file that a class of another one extends -> each of its classes -> what extends it.
         self._extended: dict[str, dict[Class, list[Class]]] = {}
+
+    def start_file(self) -> None:
+        """Give the calls of the next file their own steps."""
+        self._left = MAX_FILE_STEPS
+
+    def spend(self, steps: int = 1) -> None:
+        """Count *steps* of the file at hand."""
+        self._left -= steps
+        if self._left < 0:
+            raise OutOfStepsError
+
+    def _reaching(self, fn: Function, name: str, line: int) -> tuple[list[Assigned], bool]:
+        # Looking through four assignments takes about as long as a step.
+        self.spend(len(fn.assigned.get(name, ())) // 4)
+        return fn.reaching(name, line)
 
     def read(self, expr: Expr, frame: Frame) -> list[Value]:
         """The values *expr* can have in *frame*, each once."""
@@ -233,6 +256,7 @@ class Values:
 
     def _of(self, expr: Expr, frame: Frame, depth: int) -> list[Value]:
         self._steps += 1
+        self.spend()
         if depth > _MAX_DEPTH or self._steps > _MAX_STEPS:
             return [(UNSETTLED,)]
         found = dict.fromkeys(islice(self._read(expr, frame, depth + 1), _MAX_STEPS))
@@ -272,7 +296,7 @@ class Values:
                 return [Container(expr, frame)]
             case Member(of=of, name=name):
                 if of == This():
-                    live, settled = frame.fn.reaching(f".{name}", frame.line)
+                    live, settled = self._reaching(frame.fn, f".{name}", frame.line)
                     if settled and not self._may_be_set_by_a_call(frame, name, live):
                         at = [(a.value, replace(frame, line=a.line)) for a in live]
                         return self._one_of(at, depth) or [(Hole(name),)]
@@ -313,6 +337,7 @@ class Values:
                 texts = [t for t in texts if any(t)] or texts
             options.append(texts)
         for chosen in self.together([(part, frame) for part in parts], options):
+            self.spend()
             yield merged(piece for template in chosen for piece in template)
 
     def together(
@@ -574,7 +599,7 @@ class Values:
     def _local(self, name: str, frame: Frame, depth: int) -> list[Value]:
         """What the local or parameter *name* of *frame*'s function is."""
         fn, args, this = frame.fn, frame.args, frame.this
-        live, settled = fn.reaching(name, frame.line)
+        live, settled = self._reaching(fn, name, frame.line)
         out = self._one_of(((a.value, Frame(fn, a.line, args, this)) for a in live), depth)
         if settled:
             return out or [(Hole(name),)]
@@ -591,7 +616,7 @@ class Values:
     def _global(self, module: Module, name: str, depth: int) -> Iterable[Value]:
         """What *name* is at the top of *module*."""
         if name in module.top.assigned:
-            live, _ = module.top.reaching(name, _END)
+            live, _ = self._reaching(module.top, name, _END)
             found = self._one_of(((a.value, Frame(module.top, a.line)) for a in live), depth)
             return found or [(Hole(name),)]
         if name in module.classes:
@@ -689,7 +714,7 @@ class Values:
         fn = next((m for m in cls.methods.values() if m.constructs), None)
         if fn is None:
             return given
-        live, settled = fn.reaching(f".{name}", _END)
+        live, settled = self._reaching(fn, f".{name}", _END)
         kept = {id(a.value) for a in live}
         return [g for g in given if (id(g.value) in kept if g.fn is fn else g.fn or not settled)]
 

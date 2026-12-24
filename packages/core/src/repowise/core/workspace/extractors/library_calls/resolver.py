@@ -47,7 +47,7 @@ from .templates import (
     url_joined,
     written_out,
 )
-from .values import Client, Frame, Library, Values, in_any_case
+from .values import Client, Frame, Library, OutOfStepsError, Values, in_any_case
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -59,6 +59,8 @@ _T = TypeVar("_T")
 _PACKAGES = frozenset(lib.module for lib in PYTHON_HTTP_LIBRARIES)
 #: Functions of a library or a client that take the verb first: ``request("GET", url)``.
 _VERB_FIRST = frozenset({"request", "stream", "build_request"})
+#: Extraction stat: the lines with a call that was not read to the end.
+LIBRARY_CALLS_CUT_STAT = "library_calls_cut_short"
 #: ``meta`` key: how many callers above the library call the contract sits.
 HOPS_KEY = "hops"
 _MAX_HOPS = 9
@@ -92,7 +94,8 @@ class ResolvedCall:
     *contract* sits where the path is written, and is None when no path is
     known. *caller_id* is the symbol around that place and *lines* the call
     there. *library_symbol* and *sink* (file, line) are the library call
-    itself, *hops* functions further down.
+    itself, *hops* functions further down. *cut_short*: its file took more
+    steps than :data:`.values.MAX_FILE_STEPS`, so the call was not read to the end.
     """
 
     contract: Contract | None
@@ -102,6 +105,7 @@ class ResolvedCall:
     lines: tuple[int, int]
     caller_id: str | None
     hops: int
+    cut_short: bool = False
 
 
 async def resolve_library_calls(
@@ -227,6 +231,8 @@ class _Resolver:
         #: Calls of a library function that is held in a variable, with their URL and verbs.
         self._handled: dict[Call, tuple[Expr, tuple[Template, ...]]] = {}
         self._holders: set[str] = set()
+        #: Where reading stopped at the limit: a function and a line of it.
+        self._cut: dict[tuple[Function, int], None] = {}
 
     def resolve(self) -> Iterator[ResolvedCall]:
         """Every request once. One that can carry several verbs has an unknown one."""
@@ -256,11 +262,20 @@ class _Resolver:
                 caller_id=self._project.symbol_id(request.fn),
                 hops=request.hops,
             )
+        for fn, line in self._cut:
+            at, caller = (fn.path, line), self._project.symbol_id(fn)
+            yield ResolvedCall(None, "", at, fn.path, (line, line), caller, 0, cut_short=True)
 
     def _or_skip(self, read: Callable[[], _T], fn: Function, line: int, other: _T) -> _T:
         """What *read* gives, or *other* when it fails: one odd call costs no other call."""
         try:
             return read()
+        except OutOfStepsError:
+            if all(f.path != fn.path for f, _ in self._cut):
+                _log.warning("The library calls of %s take too many steps to read", fn.path)
+            self._cut[fn, line] = None
+            self._values.forget()
+            return other
         except Exception:
             _log.warning("Reading the library call at %s:%d failed", fn.path, line, exc_info=True)
             self._values.forget()
@@ -269,6 +284,7 @@ class _Resolver:
     def _requests(self) -> Iterator[_Found]:
         """Each library call with where it is, and its request at each place that writes it."""
         for path in sorted(self._files()):
+            self._values.start_file()
             module = self._project.module(path)
             for fn in (module.top, *module.functions) if module is not None else ():
                 for call in fn.calls:
@@ -288,6 +304,7 @@ class _Resolver:
             path = waiting.pop()
             if path not in found:
                 found.add(path)
+                self._values.start_file()
                 waiting += self._project.stored.heirs.get(path, ())
                 module = self._project.module(path)
                 for fn in module.functions if module is not None else ():
@@ -304,6 +321,7 @@ class _Resolver:
     def _read_held_functions(self) -> None:
         """Find the calls of ``send`` in ``send = getattr(requests, verb)`` and ``def f(send, url)``."""
         for path in sorted(p for p, text in self._project.sources.items() if _HELD_RE.search(text)):
+            self._values.start_file()
             module = self._project.module(path)
             for fn in (module.top, *module.functions) if module is not None else ():
                 for call in fn.calls:
@@ -418,6 +436,7 @@ class _Resolver:
         waiting, climbed = deque([(start, frozenset({start.call}))]), 0
         seen: set[_Request] = set()
         while waiting:
+            self._values.spend()
             request, passed = waiting.popleft()
             if (known := request._replace(hops=0)) in seen:
                 continue
@@ -679,4 +698,9 @@ def _names_a_path(url: Template) -> bool:
     return not is_unusable_consumer_path(normalize_http_path(path))
 
 
-__all__ = ["ResolvedCall", "resolve_library_calls", "with_resolved_calls"]
+__all__ = [
+    "LIBRARY_CALLS_CUT_STAT",
+    "ResolvedCall",
+    "resolve_library_calls",
+    "with_resolved_calls",
+]
