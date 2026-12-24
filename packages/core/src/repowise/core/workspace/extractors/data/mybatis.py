@@ -138,10 +138,20 @@ class MyBatisDialect:
                 contract.meta.update(method)
                 out.append(contract)
 
-        for refid in dict.fromkeys(included):
-            if refid not in fragments:
+        seen_fragments: set[str] = set()
+        queue = list(dict.fromkeys(included))
+        idx = 0
+        while idx < len(queue):
+            refid = queue[idx]
+            idx += 1
+            if refid in seen_fragments or refid not in fragments:
                 continue
+            seen_fragments.add(refid)
             frag_body, frag_line = fragments[refid]
+            for r in _INCLUDE_RE.finditer(frag_body):
+                nested = r.group(1)
+                if nested not in seen_fragments:
+                    queue.append(nested)
             for table_raw, verb in sql_strings._tables_in(_sql_text(frag_body)):
                 # A fragment is a piece of a query, most often the read half.
                 contract = build_table_consumer(

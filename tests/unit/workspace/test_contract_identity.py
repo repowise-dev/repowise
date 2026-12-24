@@ -377,6 +377,17 @@ class TestBindMyBatisStatements:
         finally:
             await index.close()
 
+    async def test_a_bare_namespace_does_not_bind_to_a_packaged_mapper(
+        self, tmp_path: Path
+    ) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            row = _mybatis_row("OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+        finally:
+            await index.close()
+
 
 class TestReportedLines:
     r"""The line a dialect reports must be the declaration's own.

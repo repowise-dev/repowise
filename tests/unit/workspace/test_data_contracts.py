@@ -1444,6 +1444,22 @@ class TestQualifiedTableConsumers:
         links = match_contracts(contracts)
         assert [(k.provider_repo, k.consumer_repo) for k in links] == [("api", "worker")]
 
+    def test_mybatis_nested_fragment_includes_keep_their_tables(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "src/main/resources/OrderMapper.xml",
+            '<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" '
+            '"http://mybatis.org/dtd/mybatis-3-mapper.dtd">\n'
+            '<mapper namespace="com.shop.OrderMapper">\n'
+            '  <sql id="inner">SELECT * FROM audit_log</sql>\n'
+            '  <sql id="outer">SELECT * FROM orders <include refid="inner"/></sql>\n'
+            '  <select id="findOrder">SELECT * <include refid="outer"/></select>\n'
+            "</mapper>\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "backend")
+        ids = {c.contract_id for c in contracts if c.role == "consumer"}
+        assert ids == {"data::orders", "data::audit_log"}
+
 
 def test_a_long_blank_after_an_open_entity_call_is_read_in_time(tmp_path: Path) -> None:
     _write(

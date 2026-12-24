@@ -488,10 +488,15 @@ def _mapper_method(index: RepoIndex, namespace: str, statement_id: str) -> Index
     """
     interface = namespace.rsplit(".", 1)[-1]
     tail = f"{namespace}.{interface}.{statement_id}"
+    has_package = "." in namespace
     found = [
         s
         for s in index.symbols_named(statement_id)
-        if s.kind in _CALLABLE_KINDS and s.qualified_name.endswith(tail)
+        if s.kind in _CALLABLE_KINDS
+        and (
+            s.qualified_name == tail
+            or (has_package and s.qualified_name.endswith(f".{tail}"))
+        )
     ]
     return found[0] if len(found) == 1 else None
 
