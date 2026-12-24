@@ -20,6 +20,9 @@ if TYPE_CHECKING:
 #: uses, to be told apart: one alone can be a table added in a later script.
 _MIN_OWN_TABLES = 2
 
+#: Origins whose tables say nothing about the repo's own database.
+_NOT_THE_REPOS = frozenset({"docs_example", "vendored"})
+
 
 def in_test(c: Contract) -> bool:
     return path_origin(c.file_path) == "test"
@@ -33,15 +36,15 @@ def _is_script(c: Contract) -> bool:
 
 
 class SchemaScripts:
-    """The tables each schema script and each repo creates, and each service and repo uses."""
+    """The tables each schema script and each repo creates, and each service uses."""
 
     def __init__(self, rows: Iterable[Contract]) -> None:
         self._created: dict[tuple[str, str], set[str]] = defaultdict(set)
         self._used: dict[tuple[str, str | None], set[str]] = defaultdict(set)
         self._own: dict[tuple[str, str | None, frozenset[str]], set[str]] = {}
-        # Per repo, migrations included.
+        # Migrations included, by repo: they often sit outside the service that models the table.
         self._migrated: dict[str, set[str]] = defaultdict(set)
-        self._modelled: dict[str, set[str]] = defaultdict(set)
+        self._modelled: dict[tuple[str, str | None], set[str]] = defaultdict(set)
         for c in rows:
             if c.contract_type != "data" or in_test(c):
                 continue
@@ -49,19 +52,20 @@ class SchemaScripts:
                 self._created[(c.repo, c.file_path)].add(c.contract_id)
             elif "schema" not in c.meta:  # a query or a model
                 self._used[(c.repo, c.service)].add(c.contract_id)
-            if c.role == "provider":
+            if c.role == "provider" and path_origin(c.file_path) not in _NOT_THE_REPOS:
                 if "schema" not in c.meta:
-                    self._modelled[c.repo].add(c.contract_id)
+                    self._modelled[(c.repo, c.service)].add(c.contract_id)
                 elif c.meta["schema"] == "create":
                     self._migrated[c.repo].add(c.contract_id)
 
-    def builds_own_database(self, repo: str) -> bool:
-        """Whether *repo* creates more than half of the tables it models.
+    def builds_database_of(self, repo: str, service: str | None) -> bool:
+        """Whether *repo* creates more than half of the tables its *service* models.
 
-        Fewer say nothing: a service on a shared database often adds a few
-        tables of its own beside the many it reads.
+        Fewer say nothing: a service on a shared database can add a few tables
+        beside the many it reads. Ceiling: one that adds more than it reads is
+        taken to have its own database, and needs a manual link.
         """
-        modelled = self._modelled.get(repo, set())
+        modelled = self._modelled.get((repo, service), set())
         return 2 * len(modelled & self._migrated.get(repo, set())) > len(modelled)
 
     def of_own_database(self, providers: list[Contract], reader: Contract) -> list[Contract]:

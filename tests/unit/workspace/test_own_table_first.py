@@ -142,7 +142,35 @@ def test_a_repo_that_creates_most_of_its_tables_does_not_depend_on_a_same_named_
     wiki = _owner("wiki", "pages", "links", models=("pages", "links", "users"))
     query = _row("wiki", "consumer", "query.py")
     assert _links(OTHER, *wiki, query) == set()
-    assert _links(OTHER, *wiki, _row("wiki", "consumer", "query.py", table="core.users")) == set()
+    altered = _row("wiki", "provider", "migrations/2.py", schema="alter")
+    assert _links(OTHER, *wiki, altered, query) == set()
+
+
+def test_a_service_does_not_get_its_database_from_another_of_its_repo() -> None:
+    api = [
+        _row("wiki", "provider", path, "api", table=t, **meta)
+        for t in ("pages", "links")
+        for path, meta in (("api/1.sql", {"schema": "create"}), ("api/models.py", {}))
+    ]
+    reporter = [
+        _row("wiki", "provider", "reporter/models.py", "reporter"),
+        _row("wiki", "consumer", "reporter/query.py", "reporter"),
+    ]
+    assert _links(OTHER, *api, *reporter) == {
+        ("wiki/reporter/models.py", "shop/migrations/1.sql"),
+        ("wiki/reporter/query.py", "shop/migrations/1.sql"),
+    }
+
+
+@pytest.mark.parametrize("folder", ["examples/demo", "vendor/lib"])
+def test_the_tables_of_an_example_do_not_make_a_database(folder: str) -> None:
+    demo = [
+        _row("wiki", "provider", f"{folder}/{path}", table=t, **meta)
+        for t in ("todo", "item")
+        for path, meta in (("1.sql", {"schema": "create"}), ("models.py", {}))
+    ]
+    model = _row("wiki", "provider", "models.py")
+    assert _links(OTHER, *demo, model) == {("wiki/models.py", "shop/migrations/1.sql")}
 
 
 def test_a_repo_that_creates_few_of_its_tables_shares_anothers() -> None:

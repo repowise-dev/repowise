@@ -226,7 +226,8 @@ links are appended after it.
    `qualified_table_pass` (a `schema.table` consumer the exact pass missed links to a
    bare `table` provider when exactly one repo declares it). In the exact pass and
    both of these, `data.own_schema_first` keeps a repo that creates a table to its own,
-   and a repo that creates most of the tables it models to every table it declares.
+   and a repo that creates most of the tables one of its services models to every table
+   that service declares.
    Within a repo, `SchemaScripts` (`matching/schemas.py`) takes the exact and model
    links to another database's schema script, and to a model on that database, away.
    HTTP's `accepts` (`matching/http.py`) holds every pass to one rule: a generic

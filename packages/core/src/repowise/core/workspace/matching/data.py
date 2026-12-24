@@ -55,17 +55,17 @@ def own_schema_first(
     """*providers* in *reader*'s repo when the table is that repo's own, else all of them.
 
     A repo that creates its table reads that one: another repo's table of the
-    same name (``users``, ``events``) is a second table. So does a repo that
-    declares the table and creates most of the others it models
-    (:meth:`.schemas.SchemaScripts.builds_own_database`): the step creating this
-    one was not read. Any other repo that only models or alters it may share
+    same name (``users``, ``events``) is a second table. So does one where a
+    service declaring the table has a database this repo creates
+    (:meth:`.schemas.SchemaScripts.builds_database_of`): the step creating this
+    table was not read. Any other repo that only models or alters it may share
     another's, and keeps every candidate, as does one whose tests alone create
     it (a fixture copies the shared schema).
     """
     own = [p for p in providers if p.repo == reader.repo]
     declared = [p for p in (reader, *own) if p.role == "provider" and not in_test(p)]
     creates = any(p.meta.get("schema") == "create" for p in declared)
-    if creates or (declared and scripts.builds_own_database(reader.repo)):
+    if creates or any(scripts.builds_database_of(p.repo, p.service) for p in declared):
         return own
     return providers
 
