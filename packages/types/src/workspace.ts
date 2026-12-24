@@ -254,6 +254,11 @@ export interface SystemNode {
   is_orphan_consumer: boolean;
   /** Participates in no edges. */
   is_isolated: boolean;
+  /**
+   * What it provides, by contract type, each contract once. gRPC counts the services
+   * it registers, not methods. Absent from a graph an older release wrote.
+   */
+  provides?: Record<string, number>;
   /** Id of the `ServiceGroup` this service belongs to; absent or null when ungrouped. */
   group?: string | null;
 }

@@ -347,6 +347,8 @@ class WorkspaceSystemNode(BaseModel):
     is_orphan_provider: bool = False
     is_orphan_consumer: bool = False
     is_isolated: bool = False
+    #: What it provides, by contract type. Empty in a graph an older release wrote.
+    provides: dict[str, int] = {}
     #: Id of the service group this node belongs to; None when ungrouped.
     group: str | None = None
 

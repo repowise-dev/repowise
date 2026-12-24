@@ -18,7 +18,11 @@ import type {
   WorkspaceTestImpactResponse,
   ExtractionDiagnostics,
 } from "./types";
-import type { WorkspaceSetupRepo, WorkspaceSetupResponse } from "@repowise-dev/types/generated/http";
+import type {
+  WorkspaceFirstCallsResponse,
+  WorkspaceSetupRepo,
+  WorkspaceSetupResponse,
+} from "@repowise-dev/types/generated/http";
 import type { AgentPromptFlavor } from "@repowise-dev/types/agent-prompts";
 
 export type { WorkspaceSetupRepo, WorkspaceSetupResponse };
@@ -292,4 +296,11 @@ export async function removeWorkspaceRepo(
  */
 export async function getWorkspaceSetup(opts: { flavor?: AgentPromptFlavor } = {}): Promise<WorkspaceSetupResponse> {
   return apiGet<WorkspaceSetupResponse>("/api/workspace/setup", opts.flavor ? { flavor: opts.flavor } : undefined);
+}
+
+/** When each member's index answered its first agent call, by alias: the one
+ *  setup fact a waiting page asks for again. A member with none is left out. */
+export async function getWorkspaceFirstCalls(): Promise<Record<string, string>> {
+  const { first_calls } = await apiGet<WorkspaceFirstCallsResponse>("/api/workspace/setup/first-calls");
+  return first_calls;
 }

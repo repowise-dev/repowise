@@ -1456,7 +1456,7 @@ class TestWorkspaceMetrics:
         assert result.exit_code == 0, result.output
         assert "Architecture score  not determined" in result.output
         assert "10.0" not in result.output
-        assert "1 repo(s) were read but yielded no contracts" in result.output
+        assert "1 repo read but with no contracts found" in result.output
         assert "Service roles" not in result.output
         data = json.loads(
             runner.invoke(cli, ["workspace", "metrics", str(tmp_path), "--format", "json"]).output

@@ -47,7 +47,7 @@ def test_providers_without_any_link_are_insufficient():
     assert evidence.state == EVIDENCE_INSUFFICIENT
     assert not evidence.determined
     assert _codes(evidence) == ["no_cross_service_edges"]
-    assert "55 provider(s) and 7 consumer(s)" in evidence.summary
+    assert "55 providers and 7 consumers" in evidence.summary
 
 
 def test_one_service_is_insufficient():

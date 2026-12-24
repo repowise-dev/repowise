@@ -15,12 +15,9 @@ from typing import Any
 
 import structlog
 
-from repowise.core.analysis.c4.containers import (
-    assign_containers,
-    container_name,
-    manifest_roots,
-)
+from repowise.core.analysis.c4.containers import assign_containers, container_name
 from repowise.core.analysis.external_systems import build_declaration_links
+from repowise.core.build_units.services import NO_SERVICES, RepoServices, services_of_index
 from repowise.core.code_origin import code_origin
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.support_paths import is_support_path
@@ -44,25 +41,25 @@ def build_run_system_map(run: Any) -> SystemMap | None:
     if not files:
         return None
     graph = run.graph_builder.graph()
-    manifests = {s.get("declared_in") for s in run.external_systems if s.get("declared_in")}
-    manifests |= {
-        pf.file_info.path
-        for pf in run.parsed_files
-        if REGISTRY.is_package_manifest(pf.file_info.path)
-    }
+    units = run.graph_builder.build_units
+    services = (
+        services_of_index(units, [pf.file_info.path for pf in run.parsed_files])
+        if units is not None
+        else NO_SERVICES
+    )
     repo_root = Path(run.repo_path) if run.repo_path else None
-    links, routes = _http_links(run, files, manifests)
+    links, routes = _http_links(run, files, services)
     package_names = {
         root: name
-        for root, found in manifest_roots(manifests).items()
-        if (name := container_name(repo_root, found))
+        for root in services.manifests
+        if (name := container_name(repo_root, services, root, run.repo_name))
     }
     return build_system_map(
         files,
         ((s, t, d.get("edge_type", "")) for s, t, d in graph.edges(data=True)),
         repo_name=run.repo_name,
         weights=run.pagerank,
-        manifests=manifests,
+        services=services,
         package_names=package_names,
         entry_points=run.kg_ctx.get_entry_points(),
         # A file that defines nothing only re-exports or launches.
@@ -113,13 +110,13 @@ def _database_clients(external_systems: list[dict], graph: Any) -> dict[str, str
 
 
 def _http_links(
-    run: Any, files: dict[str, str], manifests: set[str]
+    run: Any, files: dict[str, str], services: RepoServices
 ) -> tuple[list[tuple[str, str]], set[str]]:
     """``(calling file, route file)`` pairs between containers, and the route files."""
     from repowise.core.workspace.extractors import HttpExtractor
     from repowise.core.workspace.matching import match_contracts
 
-    owner, _ = assign_containers(manifests, files)
+    owner = assign_containers(services, files)
     suffixes = HttpExtractor.source_extensions()
     sources = [
         (path, suffix, run.source_map[path].decode("utf-8", errors="replace"))
