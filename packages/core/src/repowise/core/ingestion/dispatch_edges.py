@@ -199,12 +199,29 @@ def _same_labels(base: dict, impl: dict) -> bool:
     return first is None or second is None or first == second
 
 
-def _is_override(base: dict, impl: dict, owner: dict) -> bool:
-    """Whether the language lets *impl* answer a call of *base*, a member of *owner*.
+def _lists_interface(graph, type_id: str, interface: str) -> bool:
+    """Whether *type_id* is declared with *interface*, or with one that extends it."""
+    seen, pending = {type_id}, [type_id]
+    while pending:
+        for parent in _parents_of(graph, pending.pop()):
+            if parent == interface:
+                return True
+            if parent not in seen and graph.nodes[parent].get("kind") == "interface":
+                seen.add(parent)
+                pending.append(parent)
+    return False
 
-    A C# class says it on both methods. A type answers for any member of a C#
-    interface but a ``sealed`` or a plain ``static`` one, and for a Java method
-    unless it is ``final`` or ``static``. Another namesake only hides the base.
+
+def _is_override(graph, base: dict, impl: dict, ancestor: str, child: str) -> bool:
+    """Whether the language lets *impl*, of *child*, answer a call of *base*, of *ancestor*.
+
+    A C# class says it on both methods. A C# interface member is answered by the
+    type that lists the interface and by an ``override`` below it, unless the
+    member is ``sealed`` or a plain ``static`` one. A Java method is, unless it is
+    ``final`` or ``static``. Another namesake only hides the base.
+
+    Ceiling: ``new virtual`` starts a slot of its own, and an ``override`` of it
+    is still taken for one of the slot it hides.
     """
     modifiers = frozenset(base.get("modifiers") or ())
     language = base.get("language")
@@ -212,20 +229,21 @@ def _is_override(base: dict, impl: dict, owner: dict) -> bool:
         return modifiers.isdisjoint(_JAVA_NOT_OVERRIDABLE)
     if language != "csharp":
         return True
-    if owner.get("kind") == "interface":
-        plain = modifiers.isdisjoint(_CSHARP_OVERRIDABLE)
-        return "sealed" not in modifiers and not ("static" in modifiers and plain)
-    return not modifiers.isdisjoint(_CSHARP_OVERRIDABLE) and "override" in (
-        impl.get("modifiers") or ()
-    )
+    says_so = not modifiers.isdisjoint(_CSHARP_OVERRIDABLE)
+    overrides = "override" in (impl.get("modifiers") or ())
+    if graph.nodes[ancestor].get("kind") != "interface":
+        return says_so and overrides
+    if "sealed" in modifiers or ("static" in modifiers and not says_so):
+        return False
+    return overrides or _lists_interface(graph, child, ancestor)
 
 
-def _may_run(graph, base: str, impl: str, ancestor: str) -> bool:
-    """Whether a call of *base*, a method of *ancestor*, may run its namesake *impl*."""
+def _may_run(graph, base: str, impl: str, ancestor: str, child: str) -> bool:
+    """Whether a call of *base*, of *ancestor*, may run its namesake *impl*, of *child*."""
     node = graph.nodes[impl]
     return (
         impl != base
-        and _is_override(graph.nodes[base], node, graph.nodes[ancestor])
+        and _is_override(graph, graph.nodes[base], node, ancestor, child)
         and not is_constructor(node["name"], ancestor, node.get("language"))
         and _same_overload(base, impl)
         and _same_labels(graph.nodes[base], node)
@@ -256,7 +274,7 @@ def overridden_members(graph, member: str) -> list[str]:
         )
         for ancestor in sorted(ancestors - {owner}):
             bases = _methods_by_name(graph, ancestor).get(name, ())
-            found += [base for base in bases if _may_run(graph, base, member, ancestor)]
+            found += [base for base in bases if _may_run(graph, base, member, ancestor, owner)]
     return found
 
 
@@ -337,7 +355,7 @@ def resolve_override_dispatch(
                     continue
                 for base in bases:
                     candidates[base].update(
-                        impl for impl in impls if _may_run(graph, base, impl, ancestor)
+                        impl for impl in impls if _may_run(graph, base, impl, ancestor, child)
                     )
 
     added = 0
