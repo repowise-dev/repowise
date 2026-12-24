@@ -3063,7 +3063,8 @@
       "healthSteady": "Health {score}, steady",
       "healthMove": "Health {score} ({delta} this week)",
       "healthScoringChanged": "Health {score} (scoring changed this week)",
-      "coverageCheckedPartial": "Checked {checked} of {eligible} changes for interface breaks, {partial} of them only in part."
+      "coverageCheckedPartial": "Checked {checked} of {eligible} changes for interface breaks, {partial} of them only in part.",
+      "coverageOutside": "Not listed: {count, plural, one {# break} other {# breaks}} made by commits outside this window's changes."
     },
     "currentChange": {
       "uncommitted": "{files, plural, one {# uncommitted file} other {# uncommitted files}}",

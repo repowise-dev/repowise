@@ -194,14 +194,33 @@ changes, so opening another window never changes it.
   an edited file that now imports a new one counts. Each link row's `component` is its importer's.
 - A change whose structure cannot be read is counted in `coverage.structure_failed` and its facts
   are unknown.
-- `coverage.api_checked` of `coverage.api_eligible` says how many production changes had their
-  interfaces compared. When they differ, "nothing might break" means nothing found in the ones
-  checked.
+
+### What might break
+
+"Might break for you" compares the window's two ends once: the main-line commit before its first
+change, and its newest. The line read is the indexed commit's, so a checkout on another branch or
+behind the index changes nothing. The production files the window changed are read, whatever the
+size of the change that touched them (`interface.compare_window`), by the public API rules above.
+
+- A symbol added and removed inside the window, or changed and changed back, is no row: its reader
+  never met it.
+- Each row names the window's newest change whose own patch touches the symbol's declaration in its
+  file, else a line naming the symbol, else the file. A break in a file no change of the window
+  touched came with a commit outside it: it is left out, and counted in `coverage.api_outside`.
+- The compare is kept under its two ends and its changes, so the same window reads it back. One that
+  failed is made again after ten minutes.
+- A file that parses at one end only is compared at neither. The production changes that touched it
+  are counted in `coverage.api_partial`.
+- A window with over 5,000 production code files, one with a change that is not on the main line of
+  this clone, or one that starts before a shallow clone's history is not compared, and
+  `coverage.api_reason` says so. A window that starts with the repository has nothing to break.
+- `coverage.api_checked` of `coverage.api_eligible` says how many production changes the compare
+  covered: all of them, or none.
 
 ### Symbols born inside the window
 
-A removed symbol the window's reader never had reads `uncertain` ("added inside this window"), and
-the row stays in the list. Two kinds of evidence count.
+The ranking still reads each change's own interface. There, a removed symbol the window's reader
+never had reads `uncertain` ("added inside this window"). Two kinds of evidence count.
 
 **The row's own history** (`structure.api_history`). When a change on the main line is read, so is
 the main line's history of each measured symbol's file up to that change.
@@ -229,8 +248,8 @@ same switch and gate as the summaries. Spend is recorded under `change_briefing`
   `PR 12` on Azure DevOps).
 - "Shape of the code" and "Might break for you" are written from the measured facts and placed in the
   prose, so no wording can drop, understate or contradict a measured break. "Might break for you" lists
-  the measured rows, then the possible ones as not confirmed, then how many production changes were
-  checked.
+  the measured rows, then the possible ones as not confirmed, then how many production changes the
+  check covered.
 - A reply that is empty, cut off at the token limit or missing its sections is rejected, and the
   measured briefing stays.
 - Prose is written once the structure is read, and kept under exactly what the model read. It is written

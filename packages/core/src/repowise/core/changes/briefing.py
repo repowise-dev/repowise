@@ -40,8 +40,9 @@ from repowise.core.changes.ranking import (
     OUTSIDE,
     RankedComponent,
     WindowFacts,
-    fill_shapes,
+    fill_facts,
     rank_components,
+    stored_files,
     window_facts,
 )
 from repowise.core.changes.structure import MEASURED
@@ -59,7 +60,7 @@ SINCE = "since"
 DEPTHS = ("plain", "technical")
 
 #: Bumped when the prompt or the material changes; older briefings are written again.
-PROMPT_VERSION = 3
+PROMPT_VERSION = 4
 OPERATION = "change_briefing"
 MAX_TOKENS = 3_000
 
@@ -274,7 +275,8 @@ def window_key(facts: WindowFacts, depth: str) -> str:
             depth,
             system_prompt(depth),
             changes,
-            f"{cov['api_checked']}/{cov['api_eligible']}/{cov['api_partial']}/{cov['structure_failed']}",
+            f"{cov['api_checked']}/{cov['api_eligible']}/{cov['api_partial']}/{cov['api_outside']}"
+            f"/{cov['structure_failed']}",
             material(facts, ranked, depth),
             # What the prose's measured sections are written from, every row of it
             # (the material lists only the first few).
@@ -351,10 +353,13 @@ def _fact_rows(facts: WindowFacts, fact: str) -> list[dict[str, Any]]:
     out = []
     for ch in facts.changes:
         for row in getattr(ch.shape, fact, None) or []:
-            where = row.get("path") or row.get("manifest") or row.get("from") or ""
-            component = facts.component_of.get(where) or row.get("from_component") or OUTSIDE
-            out.append({"change_id": ch.change_id, "component": component, **row})
+            out.append({"change_id": ch.change_id, "component": _component(facts, row), **row})
     return out
+
+
+def _component(facts: WindowFacts, row: Mapping[str, Any]) -> str:
+    where = row.get("path") or row.get("manifest") or row.get("from") or ""
+    return facts.component_of.get(where) or row.get("from_component") or OUTSIDE
 
 
 def qualified(symbol_id: str | None) -> str | None:
@@ -365,50 +370,50 @@ def qualified(symbol_id: str | None) -> str | None:
 
 
 def break_rows(facts: WindowFacts, refs: Mapping[str, Any] = {}) -> list[dict[str, Any]]:
-    """Every might-break row of the window, measured ones first, each with its
-    certainty, its qualified name and its change's forge ref."""
+    """Every row of the window's interface compare, measured ones first, each
+    with its component, its certainty, its qualified name and the forge ref of
+    the change behind it."""
     rows = [
         {
             **r,
+            "component": _component(facts, r),
             "qualified": r.get("qualified") or qualified(r.get("symbol_id")),
             "certainty": certainty(r),
             "ref": refs.get(r["change_id"]),
         }
-        for r in _fact_rows(facts, "api")
+        for r in (facts.interface.rows if facts.interface else None) or ()
     ]
     return sorted(rows, key=lambda r: r["certainty"] != MEASURED)
 
 
 def coverage(facts: WindowFacts) -> dict[str, Any]:
-    """How much of the window was measured. ``api_checked`` counts production
-    changes whose interface comparison ran: a change read but skipped (over the
-    parse ceiling) or whose read failed was not checked. ``api_partial`` counts
-    checked changes with a file parsed on one side only, so not compared.
-    ``complete`` only when every production change was checked in full."""
+    """How much of the window was measured. The interface is compared once for
+    the whole window, so ``api_checked`` is every production change or none.
+    ``api_partial`` counts those with a file that parsed at one end only, so
+    was not compared. ``structure_pending`` counts what a later read adds, the
+    compare included (``api_pending``); ``api_reason`` says why there is none.
+    ``complete`` only when every production file was compared."""
     cov = facts.coverage
     eligible = [c for c in facts.changes if any(v > 0 for v in c.lines.values())]
-    ran = [
-        c.shape
-        for c in eligible
-        if c.shape is not None and not c.shape.failed and c.shape.api is not None
-    ]
-    checked = len(ran)
-    # ``api_partial`` is set by the structure read once it keeps why a file was
-    # not compared; a shape kept before that reads as compared in full.
-    partial = sum(bool(getattr(s, "api_partial", False)) for s in ran)
+    found = facts.interface
+    compared = found is not None and found.rows is not None
+    checked = len(eligible) if compared else 0
+    unparsed = set(found.unparsed) if found else set()
+    files = {r.change_id: stored_files(r) for r in facts.rows} if unparsed else {}
+    partial = sum(any(f["path"] in unparsed for f in files[c.change_id]) for c in eligible if files)
     return {
         "changes": cov.changes,
         "structure_read": cov.structure_read,
-        "structure_pending": cov.structure_pending,
+        "structure_pending": cov.structure_pending + int(found is None),
         "structure_failed": cov.structure_failed,
         "summaries": cov.summaries,
         "api_eligible": len(eligible),
         "api_checked": checked,
         "api_partial": partial,
-        "complete": checked == len(eligible)
-        and not partial
-        and not cov.structure_pending
-        and not cov.structure_failed,
+        "api_outside": found.outside if found else 0,
+        "api_pending": found is None,
+        "api_reason": found.reason if found else None,
+        "complete": compared and not unparsed and not found.outside,
     }
 
 
@@ -734,19 +739,19 @@ def _is(section: str, heading: str) -> bool:
 def coverage_line(cov: Mapping[str, Any]) -> str:
     """What the interface check covered, said under every "Might break for you"."""
     checked, eligible = cov.get("api_checked", 0), cov.get("api_eligible", 0)
-    if cov.get("complete"):
+    if cov.get("api_pending"):
+        return "The window's two ends are not compared for interface breaks yet."
+    if reason := cov.get("api_reason"):
+        return f"Interface breaks were not checked: {reason}."
+    if checked == eligible and not cov.get("api_partial"):
         line = f"Checked all {eligible} production changes for interface breaks."
     else:
-        # Picked, not promised: a picked change can still fail, be over the
-        # parse ceiling or have no production code to compare.
-        line = (
-            f"Checked {checked} of {eligible} production changes for interface breaks,"
-            " picked by size and by edits to dependency manifests; the rest were not checked."
-        )
+        line = f"Checked {checked} of {eligible} production changes for interface breaks."
     if partial := cov.get("api_partial"):
         line += f" In {partial} of them some files could not be compared."
-    if failed := cov.get("structure_failed"):
-        line += f" {failed} could not be read."
+    if outside := cov.get("api_outside"):
+        breaks = "1 break" if outside == 1 else f"{outside} breaks"
+        line += f" Not listed: {breaks} made by commits outside this window's changes."
     return line
 
 
@@ -754,13 +759,23 @@ def coverage_line(cov: Mapping[str, Any]) -> str:
 UNCERTAIN_LISTED = 5
 
 
-def measured_breaks(rows: Sequence[Mapping[str, Any]], depth: str) -> str:
+def no_breaks(cov: Mapping[str, Any] | None) -> str:
+    """What stands for no rows under "Might break for you": nothing found, or
+    nothing compared."""
+    if cov and (cov.get("api_pending") or cov.get("api_reason")):
+        return "Not known."
+    return NOTHING_BREAKS
+
+
+def measured_breaks(
+    rows: Sequence[Mapping[str, Any]], depth: str, cov: Mapping[str, Any] | None = None
+) -> str:
     """The "Might break for you" body, written from the rows alone: the
     measured breaks, then the possible ones the comparison could not confirm."""
     sure = [r for r in rows if certainty(r) == MEASURED]
     unsure = [r for r in rows if certainty(r) != MEASURED]
     if not sure:
-        out = [NOTHING_BREAKS]
+        out = [no_breaks(cov)]
     elif depth == "plain":
         n = len(sure)
         out = [
@@ -933,7 +948,7 @@ def hold_prose(
     if shape is not None:
         changes = cov.get("changes") if cov is not None else None
         measured.append(f"{SHAPE}\n\n{shape_section(shape, depth, changes)}")
-    breaks = f"{MIGHT_BREAK}\n\n{measured_breaks(breaking, depth)}"
+    breaks = f"{MIGHT_BREAK}\n\n{measured_breaks(breaking, depth, cov)}"
     measured.append(breaks + (f"\n\n_{coverage_line(cov)}_" if cov is not None else ""))
     at = next((i for i, p in enumerate(parts) if _is(p, KEEP_IN_MIND)), len(parts))
     parts[at:at] = measured
@@ -1134,7 +1149,7 @@ async def window_briefing(
     For a caller that writes the prose elsewhere: an indexer building this
     right after an update (it has the checkout the structure reads need),
     then :func:`prose_from` at send time. Structure read here is kept, as a
-    request would keep it, unless an index is running (:func:`fill_shapes`):
+    request would keep it, unless an index is running (:func:`fill_facts`):
     then ``coverage.structure_pending`` stays above 0, :func:`prose_from`
     writes nothing for it, and ``window.cursor`` is ``None`` (the store is
     mid-rewrite, so no reader's place may move to it).
@@ -1143,9 +1158,9 @@ async def window_briefing(
 
     root = Path(repo_root)
     window, facts, _, _ = await _read(factory, repo_id, root, req, prose=False)
-    if facts is not None and facts.pending:
+    if facts is not None and facts.unread:
         async with get_session(factory) as session:
-            await fill_shapes(session, repo_id, root, facts.pending)
+            await fill_facts(session, repo_id, root, facts)
         window, facts, _, _ = await _read(factory, repo_id, root, req, prose=False)
     if window is None or facts is None or not facts.rows:
         return None
@@ -1201,9 +1216,9 @@ async def _complete(
     from repowise.core.persistence.database import get_session
 
     window, facts, key, kept = await _read(factory, repo_id, root, req, prose)
-    if facts is not None and facts.pending:
+    if facts is not None and facts.unread:
         async with get_session(factory) as session:
-            await fill_shapes(session, repo_id, root, facts.pending)
+            await fill_facts(session, repo_id, root, facts)
         window, facts, key, kept = await _read(factory, repo_id, root, req, prose)
     if key is None or facts is None or window is None:
         return None
@@ -1228,8 +1243,11 @@ def _may_write(repo_id: str, facts: WindowFacts, root: Path, key: str) -> bool:
     read would say nothing breaks, and be kept; nothing is spent or written
     beside a running index; prose written while change summaries are still
     being written would be over titles, and written again once they land; a
-    failed call waits out :data:`~repowise.core.single_flight.RETRY_SECONDS`."""
-    if facts.pending or not prose_wanted(root) or prose_held(root):
+    failed call waits out :data:`~repowise.core.single_flight.RETRY_SECONDS`,
+    and so does the prose of a window whose compare failed."""
+    if facts.interface is not None and facts.interface.failed:
+        return False
+    if facts.unread or not prose_wanted(root) or prose_held(root):
         return False
     return not _RUNS.cooling((repo_id, key))
 
@@ -1323,7 +1341,7 @@ def _status(
     if not wanted:
         return "off"
     # Still running, or waiting out a running index or summary run (and the structure it kept from being kept).
-    if (task is not None and not task.done()) or facts.pending or prose_held(root):
+    if (task is not None and not task.done()) or facts.unread or prose_held(root):
         return "writing"
     return "failed"
 
@@ -1395,7 +1413,7 @@ def _start(
 ) -> asyncio.Task[_Done] | None:
     """The task reading what is still to read and writing the prose; ``None``
     when nothing is left to do."""
-    if not facts.rows or not (facts.pending or prose):
+    if not facts.rows or not (facts.unread or prose):
         return None
     # Structure-only work (an agent's view) is its own task, shared by agents:
     # it must never wait on a reader's model call whose prose it throws away.
@@ -1422,6 +1440,7 @@ __all__ = [
     "format_cursor",
     "hold_prose",
     "material",
+    "no_breaks",
     "parse_cursor",
     "prose_from",
     "resolve_window",

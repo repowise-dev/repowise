@@ -248,6 +248,8 @@ type Coverage = Briefing["coverage"] & {
   api_eligible?: number;
   /** Checked changes with a file parsed on one side only, so compared in part. */
   api_partial?: number;
+  /** Breaks left out, as a commit that landed no change of the window made them. */
+  api_outside?: number;
   complete?: boolean;
 };
 
@@ -356,9 +358,11 @@ export function apiCoverage(
 export function coverageLine(b: Briefing, t: T): string {
   const cov = apiCoverage(b);
   if (!cov) return "";
-  return cov.partial > 0
+  const line = cov.partial > 0
     ? t("coverageCheckedPartial", { checked: cov.checked, eligible: cov.eligible, partial: cov.partial })
     : t("coverageChecked", { checked: cov.checked, eligible: cov.eligible });
+  const outside = (b.coverage as Coverage).api_outside ?? 0;
+  return outside > 0 ? `${line} ${t("coverageOutside", { count: outside })}` : line;
 }
 
 /** What an empty might-break list may honestly say: "nothing" only when every change was checked. */
@@ -593,6 +597,11 @@ function BriefingBody({
   );
 }
 
+/** Changes whose structure is still to read: the pending compare of the window's two ends is none. */
+function changesPending(b: Briefing): number {
+  return b.coverage.structure_pending - (b.coverage.api_pending ? 1 : 0);
+}
+
 function statusNotes(b: Briefing, t: T, stalled: boolean): string[] {
   const notes: string[] = [];
   // History rewritten (a force-push) since the visit: the window is what is stored now.
@@ -602,7 +611,8 @@ function statusNotes(b: Briefing, t: T, stalled: boolean): string[] {
   else if (w.history_reset) notes.push(t("historyReset"));
   // Indexed history starts inside the window: say what it really covers.
   if (w.history_from) notes.push(t("historyFrom", { date: formatDate(w.history_from) }));
-  if (b.coverage.structure_pending > 0) notes.push(t("structurePending", { count: b.coverage.structure_pending }));
+  const reading = changesPending(b);
+  if (reading > 0) notes.push(t("structurePending", { count: reading }));
   if ((b.coverage.structure_failed ?? 0) > 0) notes.push(t("structureFailed", { count: b.coverage.structure_failed ?? 0 }));
   if (b.prose_status === "writing" && !stalled) notes.push(t("proseWriting"));
   if (b.prose_status === "failed") notes.push(t("proseFailed"));
@@ -1185,7 +1195,7 @@ function shapeText(b: Briefing, t: T): string {
   const scoped = read !== undefined && read < b.window.changes;
   if (!parts.length) {
     if (scoped && read === 0) {
-      return b.coverage.structure_pending > 0 ? t("shapeReading") : t("shapeNoneRead", { total: b.window.changes });
+      return changesPending(b) > 0 ? t("shapeReading") : t("shapeNoneRead", { total: b.window.changes });
     }
     return scoped ? t("shapeNoneScoped", { read, total: b.window.changes }) : t("shapeNone");
   }

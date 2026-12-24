@@ -527,6 +527,9 @@ export interface BriefingCoverage {
   api_eligible?: number;
   api_checked?: number;
   api_partial?: number;
+  api_outside?: number;
+  api_pending?: boolean;
+  api_reason?: string | null;
   complete?: boolean;
 }
 
