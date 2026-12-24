@@ -84,22 +84,29 @@ def _answer_is_hedged(answer_text: str, question: str = "") -> bool:
 _MARKDOWN_MARKUP_RE = re.compile(r"[*`]+|(?<!\w)_+|_+(?!\w)")
 
 
+# How an answer names the retrieved material.
+_EVIDENCE = (
+    r"(?:excerpts?|evidence|material|snippets?)"
+    r"(?: (?:shown|provided|retrieved|here|above)){0,2}"
+)
+# The same word in a code span names code: "`snippet` does not expose an index".
+_EVIDENCE_AS_CODE_RE = re.compile(r"`(excerpts?|evidence|material|snippets?)`")
+
+
 def _normalized(answer_text: str) -> str:
     """Lower-cased, without markdown markup, with curly apostrophes folded and
     spaces collapsed, so every phrase marker matches however the prose is styled.
     "The excerpts don't" reads as "the excerpts do not"; a contraction about the
     code ("the loop doesn't include a backoff") is left alone."""
-    text = _MARKDOWN_MARKUP_RE.sub("", (answer_text or "").lower())
+    text = _EVIDENCE_AS_CODE_RE.sub(r"\1()", (answer_text or "").lower())
+    text = _MARKDOWN_MARKUP_RE.sub("", text)
     text = text.replace("\u2019", "'").replace("\u02bc", "'")
     text = _EXCERPT_CONTRACTION_RE.sub(r"\1 \2 not", text)
     return re.sub(r"\s+", " ", text)
 
 
 # "The (retrieved) excerpts don't ...": the contraction says what the evidence lacks.
-_EXCERPT_CONTRACTION_RE = re.compile(
-    r"\b((?:excerpts?|evidence|material|snippets?)(?: (?:shown|provided|retrieved|here|above))?)"
-    r" (do|does)n't\b"
-)
+_EXCERPT_CONTRACTION_RE = re.compile(rf"\b({_EVIDENCE}) (do|does)n't\b")
 
 
 _SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -117,8 +124,7 @@ _BARE_GAP_RE = re.compile(
 # "The excerpts do not establish ...". Only said of the retrieved material: bare,
 # "the validator does not show an error" describes the code.
 _EVIDENCE_LACKS_RE = re.compile(
-    r"\b(?:excerpts?|evidence|material|snippets?)(?: (?:shown|provided|retrieved|here|above))?"
-    r" (?:do|does) not (?:identify|show|specify|establish|expose|provide|describe)\b"
+    rf"\b{_EVIDENCE} (?:do|does) not (?:identify|show|specify|establish|expose|provide|describe)\b"
 )
 
 
