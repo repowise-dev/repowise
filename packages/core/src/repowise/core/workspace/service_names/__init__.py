@@ -45,6 +45,7 @@ from . import (
     aspire,
     compose,
     dockerfile,
+    dotnet_launch,
     env_file,
     k8s_service,
     k8s_workload,
@@ -58,7 +59,18 @@ from . import (
     yarp,
     yarp_forwarder,
 )
-from .base import ENV, HOST, Claim, Image, Route, ServiceNameSource, SourceFile, Workload
+from .base import (
+    ENV,
+    HOST,
+    LOCAL,
+    PORT,
+    Claim,
+    Image,
+    Route,
+    ServiceNameSource,
+    SourceFile,
+    Workload,
+)
 
 _log = logging.getLogger("repowise.workspace.service_names")
 
@@ -67,6 +79,7 @@ SOURCES: tuple[ServiceNameSource, ...] = (
     aspire.SOURCE,
     compose.SOURCE,
     dockerfile.SOURCE,
+    dotnet_launch.SOURCE,
     env_file.SOURCE,
     k8s_service.SOURCE,
     k8s_workload.SOURCE,
@@ -106,7 +119,7 @@ _PRUNE = PRUNED_DIRS | {
 # The same question asked of each gated file, by the shared classifier: a
 # compose file under ``docs/``, ``demo/`` or ``e2e-tests/`` describes a stack
 # that is not the deployed one. ``_PRUNE`` stays as the walk's prune; it also
-# skips nested ``samples/`` that this first-segment rule does not see.
+# skips a nested ``example/`` or ``demo/``, which this rule counts only at the root.
 _NOT_DEPLOYED: frozenset[CodeOrigin] = frozenset({"test", "docs_example", "vendored", "generated", "data"})
 #: A CI image or a dev tool's compose file runs nothing of the system either. Only
 #: workloads and images ask: a host name such a file gives is still right.
@@ -770,6 +783,17 @@ def _deployed(
     )
 
 
+def _listeners(
+    names: Iterable[_Found], resolver: _Resolver
+) -> dict[tuple[str | None, str], set[str | None]]:
+    """The services that listen on each port, by repo and port, None for a program in no service."""
+    out: dict[tuple[str | None, str], set[str | None]] = defaultdict(set)
+    for f in names:
+        if f.claim.kind == PORT and f.claim.at is not None:
+            out[(f.file_repo, f.claim.name)] |= resolver.service_at(f.claim.at) or {None}
+    return out
+
+
 def build_service_name_map(
     repo_paths: dict[str, Path],
     workspace_root: Path | None = None,
@@ -789,7 +813,7 @@ def build_service_name_map(
         _workspace_root_files(workspace_root, reading)
 
     base_found = [f for f in reading.names if f.claim.base_path is not None]
-    found = [f for f in reading.names if f.claim.base_path is None]
+    found = [f for f in reading.names if f.claim.base_path is None and f.claim.kind != PORT]
     resolver = _Resolver(repo_paths, services_by_repo)
     out = ServiceNameMap(
         repos=frozenset(repo_paths),
@@ -830,13 +854,19 @@ def build_service_name_map(
             claim(f, repo)
     _settle(claimed, out, at_service)
 
+    listeners = _listeners(reading.names, resolver)
+
     # An env key resolves through the finished host map, then the repo aliases.
     # Ceiling: keys and names are workspace-wide, not scoped to the stack that
     # declares them; two stacks reusing a name collide and are dropped. Scoping
     # by compose project is the upgrade if estates mix unrelated stacks.
     def spot(name: str, kind: str = HOST, home: str | None = None) -> _Spot | None:
         """Where *name* is: the map, then the repo aliases, then a service of the repo
-        *home* that is called so. A name two files place in two spots has none."""
+        *home* that is called so. A name two files place in two spots has none, and so
+        has a port two projects of *home* listen on."""
+        if kind == LOCAL:
+            service = _only(listeners.get((home, name), ()))
+            return _Spot(home, service) if home and service is not None else None
         hit = out.lookup(name, kind)
         if hit is not None:
             service = hit.service
