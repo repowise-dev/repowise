@@ -43,6 +43,8 @@ from .model import (
     ReachDistance,
     ReachedBy,
     ReachRow,
+    ReachState,
+    tests_named_for,
 )
 from .walk import call_walk, helper_walk, states_walk, tier_walk
 
@@ -323,6 +325,10 @@ async def _file_paths(session: AsyncSession, repo_id: str) -> set[str]:
     return {row[0] for row in res.all()}
 
 
+#: The states of a path some test leads to, by whatever route.
+_KNOWN_STATES = frozenset({"reached", "cannot_tell", "mocked_only"})
+
+
 async def any_tests_reaching(
     session: AsyncSession,
     repo_id: str,
@@ -330,13 +336,15 @@ async def any_tests_reaching(
     *,
     rank: bool = True,
 ) -> dict[str, ReachRow]:
-    """The targets some test reaches, or only tests replacing them reach; others are unreached.
+    """What is known about each target's tests; a target left out is ``unreached``.
 
-    The ``reached`` and ``mocked_only`` rows of :func:`reach_states_from_db`,
+    The one rule every surface reads: the ``reached``, ``cannot_tell`` and
+    ``mocked_only`` rows of :func:`reach_states_from_db`,
     masked by :func:`cached_test_masks`: the call and import tiers
     :func:`tests_reaching_by_tier` runs at its defaults (so the two never
-    disagree about a file it answers), the helper and barrel hop, then the
-    whole import closure, so absence is a claim. Cached per index state.
+    disagree about a file it answers), the helper and barrel hop, a test named
+    for the file, then the whole import closure, so absence is a claim.
+    Cached per index state.
     """
     seeds = tuple(sorted(set(targets)))
     cache_tag = "any_reach" if rank else "any_reach_rankfree"
@@ -345,31 +353,32 @@ async def any_tests_reaching(
         return _cache.get(key)
     test_files = set(await cached_test_files(session, repo_id))
     masks = await cached_test_masks(session, repo_id)
+    named = tests_named_for(seeds, test_files, await cached_file_paths(session, repo_id))
     rows = await drive(
-        states_walk(list(seeds), test_files, masks=masks, rank=rank), session, repo_id
+        states_walk(list(seeds), test_files, masks=masks, rank=rank, named=named), session, repo_id
     )
-    found = {path: row for path, row in rows.items() if row.state in ("reached", "mocked_only")}
+    found = {path: row for path, row in rows.items() if row.state in _KNOWN_STATES}
     return _cache.remember(key, found)
 
 
 async def any_reached(
     session: AsyncSession, repo_id: str, targets: Collection[str]
 ) -> dict[str, ReachRow]:
-    """Rank-free reached-ness for tab-level views that only need which files are reached."""
+    """:func:`any_tests_reaching` without the ranking, for views that only need the states."""
     return await any_tests_reaching(session, repo_id, targets, rank=False)
 
 
-#: The ``read_snapshots`` kind that keeps :func:`stored_reached_files` across
+#: The ``read_snapshots`` kind that keeps :func:`stored_reach_states` across
 #: processes. Not self-keyed: any write to a store it may read (graph edges
 #: among them, which the index stamp does not count) drops the row, and the
 #: key's index stamp is checked as well.
-REACHED_SNAPSHOT_KIND = "test_reached"
+REACH_STATES_SNAPSHOT_KIND = "test_reach_states"
 
 
-async def stored_reached_files(
+async def stored_reach_states(
     session: AsyncSession, repo_id: str, targets: Collection[str]
-) -> frozenset[str]:
-    """The *targets* some test reaches (:func:`any_tests_reaching`'s keys), kept across processes.
+) -> dict[str, ReachState]:
+    """The state of each target :func:`any_tests_reaching` answers, kept across processes.
 
     For a question seeded with most of the repository, as the Tests page asks:
     the walk runs one query per level over the whole edge table, seconds on a
@@ -382,32 +391,33 @@ async def stored_reached_files(
     One row per repository: another seed set replaces it.
     """
     seeds = tuple(sorted(set(targets)))
-    key = await _cache.key(session, repo_id, "reached_files", seeds)
+    key = await _cache.key(session, repo_id, "reach_states", seeds)
     if key in _cache:
-        return _cache.get(key)
+        return dict(_cache.get(key))
     digest = hashlib.sha256(json.dumps(seeds).encode("utf-8")).hexdigest()
-    snap_key = snapshot_key(REACHED_SNAPSHOT_KIND, key[2], digest)
-    stored = await read_snapshot(session, repo_id, REACHED_SNAPSHOT_KIND, snap_key)
-    if isinstance(stored, list):
-        return _cache.remember(key, frozenset(stored))
+    snap_key = snapshot_key(REACH_STATES_SNAPSHOT_KIND, key[2], digest)
+    stored = await read_snapshot(session, repo_id, REACH_STATES_SNAPSHOT_KIND, snap_key)
+    if isinstance(stored, dict):
+        return dict(_cache.remember(key, stored))
 
-    async def walk(on: AsyncSession) -> frozenset[str]:
+    async def walk(on: AsyncSession) -> dict[str, ReachState]:
         # Rank-free: ranking orders a file's tests, never whether it has one.
-        return frozenset(await any_tests_reaching(on, repo_id, seeds, rank=False))
+        rows = await any_tests_reaching(on, repo_id, seeds, rank=False)
+        return {path: rows[path].state for path in sorted(rows)}
 
     if session.in_nested_transaction():
         # A writer's own, possibly uncommitted, graph: kept out of the shared cache.
         return await walk(session)
     if not await _checkout_present(session, repo_id):
-        return _cache.remember(key, await walk(session))
-    built: list[frozenset[str]] = []
+        return dict(_cache.remember(key, await walk(session)))
+    built: list[dict[str, ReachState]] = []
 
-    async def build(on: AsyncSession) -> list[str]:
+    async def build(on: AsyncSession) -> dict[str, ReachState]:
         built.append(await walk(on))
-        return sorted(built[-1])
+        return built[-1]
 
-    await build_and_store(session, repo_id, REACHED_SNAPSHOT_KIND, snap_key, build)
-    return _cache.remember(key, built[-1])
+    await build_and_store(session, repo_id, REACH_STATES_SNAPSHOT_KIND, snap_key, build)
+    return dict(_cache.remember(key, built[-1]))
 
 
 async def _checkout_present(session: AsyncSession, repo_id: str) -> bool:
@@ -449,6 +459,7 @@ async def reach_states_from_db(
         contents=contents,
         masks=masks,
         origins=await stored_origins(session, repo_id, list(paths)),
+        named=tests_named_for(paths, test_files, await cached_file_paths(session, repo_id)),
     )
     return await drive(walk, session, repo_id)
 

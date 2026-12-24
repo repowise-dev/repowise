@@ -322,6 +322,10 @@ async def _history(session: AsyncSession, repo_id: str) -> dict[str, Any]:
     return {"history_commits": commits}
 
 
+#: The :func:`with_test_reach` row of a file only tests replacing it reach.
+_ONLY_REPLACED = {"total": 0, "via": MOCKED_ONLY_VIA}
+
+
 async def _test_map(session: AsyncSession, repo_id: str, files: dict[str, FileFacts]) -> dict:
     """Only a file no test reaches may be told to add tests, so only those few are walked."""
     paths = reach_paths(files)
@@ -329,7 +333,8 @@ async def _test_map(session: AsyncSession, repo_id: str, files: dict[str, FileFa
         return {}
     rows = await any_tests_reaching(session, repo_id, paths)
     reaching = {
-        path: row.reached or {"total": 0, "via": MOCKED_ONLY_VIA} for path, row in rows.items()
+        path: None if row.state == "cannot_tell" else row.reached or _ONLY_REPLACED
+        for path, row in rows.items()
     }
     return {"files": with_test_reach(files, reaching)}
 

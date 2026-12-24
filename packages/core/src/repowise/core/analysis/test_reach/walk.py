@@ -32,6 +32,7 @@ from .model import (
     ReachedBy,
     ReachRow,
     capped,
+    chain_says_nothing,
 )
 from .type_only import is_type_only
 
@@ -705,6 +706,7 @@ def states_walk(
     masks: Mapping[str, Collection[str]] | None = None,
     rank: bool = True,
     origins: Mapping[str, str | None] | None = None,
+    named: Mapping[str, ReachedBy] | None = None,
 ) -> Walk[dict[str, ReachRow]]:
     """A :class:`~.model.ReachRow` per path, the negative claim made only when it holds.
 
@@ -714,11 +716,12 @@ def states_walk(
     adds or edits (*changed_tests*) that is named for the path or imports it
     and does not replace it, then by the path's own inline tests; ``new`` for
     a path the index lacks; ``no_signal`` when the index holds no test; ``reached`` by the call walk,
-    the import walk, the helper and barrel hop or the package walk; ``reached`` through the whole
-    import closure; ``mocked_only`` when every test those found replaces the
+    the import walk, the helper and barrel hop or the package walk, or by a test
+    named for it (*named*, ``{path: tests}``); ``cannot_tell`` when only the
+    import closure connects a test to it (:func:`~.model.chain_says_nothing`);
+    ``mocked_only`` when every test those found replaces the
     path (*masks*, ``{test: files it replaces}``, :func:`~.mocks.replaced_files`);
-    else ``unreached``. A path whose walked tiers find only replacing tests
-    goes on to the import closure, so a test that runs it is still found.
+    else ``unreached``.
     """
     contents = contents or {}
     mocked: dict[str, set[str]] = {}
@@ -744,14 +747,14 @@ def states_walk(
         ):
             rows[path] = ReachRow("type_only")
             continue
-        named = [t for t in touched if t in imported_by.get(path, ()) or names_test_for(t, path)]
-        replacing = [t for t in named if masks and path in masks.get(t, ())]
+        ours = [t for t in touched if t in imported_by.get(path, ()) or names_test_for(t, path)]
+        replacing = [t for t in ours if masks and path in masks.get(t, ())]
         if replacing:
             mocked.setdefault(path, set()).update(replacing)
-            named = [t for t in named if t not in replacing]
-        if named:
+            ours = [t for t in ours if t not in replacing]
+        if ours:
             rows[path] = ReachRow(
-                "reached", capped(path, named, "changed-test", changed=named, rank=rank)
+                "reached", capped(path, ours, "changed-test", changed=ours, rank=rank)
             )
             continue
         own = inline_tests(path, content, go_tests.get(str(PurePosixPath(path).parent), ()))
@@ -769,12 +772,15 @@ def states_walk(
     found = _unmasked(
         (yield from tier_walk(rest, test_files, helpers=True, rank=rank)), masks, mocked
     )
-    left = [p for p in rest if p not in found]
-    found |= _unmasked((yield from closure_walk(left, test_files, rank=rank)), masks, mocked)
+    by_name = {p: named[p] for p in rest if named and p in named and p not in found}
+    found |= _unmasked(by_name, masks, mocked)
+    left = [p for p in rest if p not in found and chain_says_nothing(p)]
+    chained = _unmasked((yield from closure_walk(left, test_files, rank=rank)), masks, mocked)
     for path in rest:
-        hit = found.get(path)
-        if hit:
-            rows[path] = ReachRow("reached", hit)
+        if path in found:
+            rows[path] = ReachRow("reached", found[path])
+        elif path in chained:
+            rows[path] = ReachRow("cannot_tell", chained[path])
         elif path in mocked:
             rows[path] = ReachRow("mocked_only", mocked_by=tuple(sorted(mocked[path])))
         else:
@@ -849,6 +855,7 @@ def reach_states(
     masks: Mapping[str, Collection[str]] | None = None,
     rank: bool = True,
     origins: Mapping[str, str | None] | None = None,
+    named: Mapping[str, ReachedBy] | None = None,
 ) -> dict[str, ReachRow]:
     """:func:`states_walk` over *maps*: whether tests reach each path, as a typed claim.
 
@@ -857,7 +864,8 @@ def reach_states(
     checks; a path without them skips both. *masks* maps a test to the files
     it replaces outright (:func:`~.mocks.replaced_files`). *origins* (stored
     ``code_origin`` per path) turns on the origin gate: code that owes no test
-    reads ``not_applicable``, never ``unreached``.
+    reads ``not_applicable``, never ``unreached``. *named* are the tests named
+    for a path (:func:`~.model.tests_named_for`).
     """
     return run(
         states_walk(
@@ -868,6 +876,7 @@ def reach_states(
             masks=masks,
             rank=rank,
             origins=origins,
+            named=named,
         ),
         maps,
     )

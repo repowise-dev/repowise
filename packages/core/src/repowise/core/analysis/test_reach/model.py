@@ -47,16 +47,36 @@ ReachedVia = Literal["call-graph", "import-graph", "name-match", "changed-test",
 
 # What can be said about one file's tests:
 # ``reached``    some test reaches it (the row says which, and how);
-# ``unreached``  the call walk, the helper or barrel hop and the whole import
-#                closure all miss it, so "no test reaches this" is a claim;
+# ``cannot_tell`` only a longer chain of imports leads from a test to it, in a
+#                language where that is no evidence either way
+#                (:func:`chain_says_nothing`); the row names those tests;
+# ``unreached``  every walk misses it, so "no test reaches this" is a claim;
 # ``new``        the index has never seen the file;
 # ``no_signal``  the index holds no tests, so silence proves nothing;
 # ``type_only``  it declares only types: there is nothing for a test to run;
 # ``mocked_only`` every test that reaches it replaces it with a double, so
 #                none is shown to run it, and nothing says none could.
 ReachState = Literal[
-    "reached", "unreached", "new", "no_signal", "type_only", "mocked_only", "not_applicable"
+    "reached",
+    "cannot_tell",
+    "unreached",
+    "new",
+    "no_signal",
+    "type_only",
+    "mocked_only",
+    "not_applicable",
 ]
+
+# Java and C# load a class when something uses it, so a chain of imports from a
+# test to a file runs nothing there: measured on public repositories with their
+# own coverage, such a file is one no test runs. Elsewhere importing runs the
+# module, or it was not measured.
+_LAZILY_LOADED = (".java", ".cs")
+
+
+def chain_says_nothing(path: str) -> bool:
+    """Whether a chain of imports from a test leaves *path*'s tests an open question."""
+    return not path.lower().endswith(_LAZILY_LOADED)
 
 
 class ReachDistance(NamedTuple):
@@ -97,7 +117,7 @@ class ReachedBy:
 
 @dataclass(frozen=True)
 class ReachRow:
-    """One file's :data:`ReachState`, with the evidence when it is ``reached`` or ``mocked_only``."""
+    """One file's :data:`ReachState`, with the evidence for ``reached``, ``cannot_tell`` and ``mocked_only``."""
 
     state: ReachState
     reached: ReachedBy | None = None
@@ -349,6 +369,44 @@ def tests_matching_by_name(
         found += qualified.tests_for(target)
         if found:
             out[target] = capped(target, found, "name-match")
+    return out
+
+
+#: Prefixes that name a module for its slot in a dispatch table, not for
+#: its subject, so its tests are named after the subject alone: ``tool_dead_code``
+#: is tested by ``test_dead_code``, not ``test_tool_dead_code``.
+_ROLE_PREFIXES = ("tool_", "get_")
+
+#: Below this, a stripped stem is too generic to be evidence of anything.
+_MIN_STEM_LENGTH = 3
+
+
+def _subject_names(path: str) -> list[str]:
+    """*path*, and *path* with a dispatch-role prefix stripped from its file name."""
+    head, _, name = path.rpartition("/")
+    stem = name.split(".", 1)[0]
+    out = [path]
+    for prefix in _ROLE_PREFIXES:
+        if stem.startswith(prefix) and len(stem) - len(prefix) >= _MIN_STEM_LENGTH:
+            out.append(f"{head}/{name[len(prefix):]}" if head else name[len(prefix) :])
+    return out
+
+
+def tests_named_for(
+    paths: Iterable[str], test_files: Collection[str], indexed_files: Collection[str] = ()
+) -> dict[str, ReachedBy]:
+    """:func:`tests_matching_by_name`, each path also tried without its dispatch-role prefix."""
+    subjects = {p: _subject_names(p) for p in paths}
+    named = tests_matching_by_name(
+        sorted({n for names in subjects.values() for n in names}), test_files, indexed_files
+    )
+    out: dict[str, ReachedBy] = {}
+    for path, names in subjects.items():
+        tests = tuple(dict.fromkeys(t for n in names if n in named for t in named[n].tests))
+        if tests:
+            out[path] = ReachedBy(
+                list(tests[:MAX_TESTS_PER_TARGET]), "name-match", len(tests), tests
+            )
     return out
 
 

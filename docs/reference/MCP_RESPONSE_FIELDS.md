@@ -257,7 +257,7 @@ Lists outside Python, TypeScript and JavaScript are never complete. In a set ove
 On a directory or module card: every indexed file under it, recursively, code files first, then other files, then tests, with the test evidence `get_risk` reads for its test gaps.
 
 - `total`, `complete`, `listed_counts` (`tested`, `untested`, `type_only`, `test`, `not_code`), `rows`, `basis`. Over 100 files, the first 100 with `complete: false`, `omitted` and a `hint`. Name a subdirectory for the rest. On a file or symbol target the block is `files_basis: "directory targets only"`.
-- A code row is `{path, has_test}` plus `named_tests`, `reached_by` (tests reaching it through calls or imports) and `covered_by` (from `repowise coverage add`). `has_test: false` means none of the three exists. `type_only: true` marks a types-only file that needs no test.
+- A code row is `{path, has_test}` plus `named_tests`, `reached_by` (tests reaching it through calls or imports) and `covered_by` (from `repowise coverage add`). `has_test: false` means none of the three exists. `cannot_tell: true` replaces it when only a longer chain of imports links a test to the file, so it may be tested. `type_only: true` marks a types-only file that needs no test.
 - A test file is `{path, is_test: true}`, a non-code file `{path, code: false}`. `note` appears when the index holds no test files, so `has_test: false` is not evidence there.
 
 ### suspects

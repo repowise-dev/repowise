@@ -32,7 +32,7 @@ from repowise.core.analysis.test_reachability import (
     cached_hub_files,
     cached_test_files,
     read_under,
-    stored_reached_files,
+    stored_reach_states,
     tests_reaching_by_tier,
     type_only_files,
 )
@@ -265,6 +265,7 @@ async def _inferred_coverage(
                     "files_total": 0,
                     "files_reached": 0,
                     "files_not_reached": 0,
+                    "files_cannot_tell": 0,
                     "files_not_applicable": 0,
                     "test_file_count": len(test_files),
                 },
@@ -273,7 +274,7 @@ async def _inferred_coverage(
         # example, migration) is listed as such, never as unreached: the rule
         # ``pr_blast.file_tests`` and the health biomarkers apply.
         exempt = {m.file_path for m in rows if not owes_a_test(m.file_path, m.code_origin)}
-        reached = await stored_reached_files(
+        states = await stored_reach_states(
             session, repo_id, [m.file_path for m in rows if m.file_path not in exempt]
         )
         # A file of only types has nothing a test could run: not a gap.
@@ -281,7 +282,11 @@ async def _inferred_coverage(
         # Reads and parses files: off the event loop.
         types = await asyncio.to_thread(
             type_only_files,
-            [m.file_path for m in rows if m.file_path not in reached | exempt],
+            [
+                m.file_path
+                for m in rows
+                if m.file_path not in exempt and states.get(m.file_path) in (None, "cannot_tell")
+            ],
             read_under(repo.local_path if repo else None),
         )
         rows = [m for m in rows if m.file_path not in types]
@@ -295,7 +300,10 @@ async def _inferred_coverage(
             "modules_total": 0,
         }
 
+    unknown = {p for p, state in states.items() if state == "cannot_tell"}
+    reached = states.keys() - unknown
     reached_count = sum(1 for m in rows if m.file_path in reached)
+    unknown_count = sum(1 for m in rows if m.file_path in unknown)
     exempt_count = sum(1 for m in rows if m.file_path in exempt)
     files = [
         {
@@ -303,6 +311,7 @@ async def _inferred_coverage(
             "reached": m.file_path in reached,
             "health_score": _score(m),
             "nloc": m.nloc,
+            **({"cannot_tell": True} if m.file_path in unknown else {}),
             **({"not_applicable": True} if m.file_path in exempt else {}),
         }
         for m in rows[:limit]
@@ -317,11 +326,17 @@ async def _inferred_coverage(
             "files": files,
             "files_total": len(rows),
             "files_reached": reached_count,
-            "files_not_reached": len(rows) - reached_count - exempt_count,
+            "files_not_reached": len(rows) - reached_count - unknown_count - exempt_count,
+            "files_cannot_tell": unknown_count,
             "files_not_applicable": exempt_count,
             "test_file_count": len(test_files),
         },
     }
+
+
+#: The core labels every import route ``import-graph``; past the first hop the
+#: page names it apart.
+_ROUTE_NAMES = {"import-graph": "indirect-import"}
 
 
 @router.get("/api/repos/{repo_id}/health/tests-reaching")
@@ -336,7 +351,8 @@ async def health_tests_reaching(
     says which claim the file page is making: ``call-graph`` (a test's calls run
     into this file), the weaker ``import-graph`` (a test imports it), or
     ``indirect-import`` (a test imports a file that imports it: a test-only
-    helper, a package entry file, or a longer import chain). The core labels
+    helper or a package entry file). ``name-match`` is a test named for the
+    file that the graph does not connect to it. The core labels
     every import route ``import-graph``; ``indirect-import`` is this route's
     name for the routes past the first hop. ``mocked-only`` names a file whose
     only reaching tests replace it with a double: the tab counts it as
@@ -350,7 +366,8 @@ async def health_tests_reaching(
     coverage report attributes lines to tests and this attributes files. A file
     nothing reaches returns ``basis: "none"`` rather than an empty ``inferred``
     answer, so "no test reaches this" stays distinguishable from "the graph had
-    nothing to say". A walk that raises answers ``basis: "unavailable"``.
+    nothing to say". ``cannot_tell`` marks a file only a longer chain of
+    imports connects to a test: it may be tested. A walk that raises answers ``basis: "unavailable"``.
     """
     repo = await crud.get_repository(session, repo_id)
     if repo is None:
@@ -383,6 +400,10 @@ async def health_tests_reaching(
         return {**empty, "basis": "unavailable"}
     if row is None:
         return empty
+    if row.state == "cannot_tell":
+        # Only a chain of imports leads here: those tests load the file, and
+        # nothing shown runs it, so none is listed as reaching it.
+        return {**empty, "basis": "inferred", "cannot_tell": True}
     if row.reached is None:
         # ``mocked_only``: the only tests reaching the file replace it with a
         # double. The tab counts it as reached, so the page names those tests.
@@ -397,7 +418,7 @@ async def health_tests_reaching(
         keep = set(allowed)
         direct = [t for t in (listing.all_tests or listing.tests) if t in keep] if listing else []
         tests = [*direct, *(t for t in allowed if t not in set(direct))]
-        via = listing.via if direct else "indirect-import"
+        via = listing.via if direct else _ROUTE_NAMES.get(row.reached.via, row.reached.via)
         total = row.reached.total or len(tests)
         tests = tests[: len(row.reached.tests)]
     if not tests:
