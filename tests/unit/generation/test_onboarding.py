@@ -1358,6 +1358,16 @@ def test_how_it_works_is_told_from_the_walkthroughs() -> None:
     assert more.word_budget > ctx.word_budget
     assert more.subject() != ctx.subject()
 
+    def told(stages: str) -> str:
+        journeys = (replace(_journeys(1)[0], stages=stages),)
+        return spec.build_context(replace(sig, journeys=journeys)).subject()
+
+    # A diagram can be repaired after its page is written; other fenced text cannot.
+    assert told("One.\n``` mermaid\na.b --> c\n```") == told(
+        'One.\n``` mermaid\nab["a.b"] --> c\n```'
+    )
+    assert told("One.\n```text\nqueued\n```") != told("One.\n```text\nsent\n```")
+
 
 async def test_a_written_how_it_works_is_told_again_when_its_walkthroughs_change() -> None:
     spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)

@@ -35,6 +35,7 @@ def _title(name: str, doc: str = "") -> str:
         ("API.CreateUser", "CreateUser creates a user", "Creates a user (API.CreateUser)"),
         # The name is the verb, or the verb needs it.
         ("Orders.send", "send an email.", "Send an email (Orders.send)"),
+        ("Mailer.Send", "Send emails to all.", "Send emails to all (Mailer.Send)"),
         ("Conn.Close", "Close is a no-op.", "Close is a no-op (Conn.Close)"),
         ("run", "Run ``build`` on *every* file.", "How run in orders.py works"),
         ("run", "Use _FAST_ mode.", "How run in orders.py works"),

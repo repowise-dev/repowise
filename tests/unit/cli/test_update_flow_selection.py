@@ -17,7 +17,10 @@ from types import SimpleNamespace
 import pytest
 from structlog.testing import capture_logs
 
-from repowise.cli.commands.update_cmd.deterministic import regenerate_deterministic_page_ids
+from repowise.cli.commands.update_cmd.deterministic import (
+    regenerate_deterministic_page_ids,
+    regenerate_deterministic_pages,
+)
 from repowise.cli.commands.update_cmd.page_generation import (
     _load_prior_pages,
     render_stale_structure,
@@ -260,8 +263,23 @@ def test_how_it_works_calls_a_page_by_the_title_it_still_has(repo: Path) -> None
 
 def test_how_it_works_after_an_update_knows_the_declared_dependencies(repo: Path) -> None:
     (repo / "requirements.txt").write_text("fastapi\n")
-    (page,) = _render(repo, _index(repo), {_HOW}, [])
-    assert "service framework(s) detected: fastapi" in page.content
+    index = _index(repo)
+    (scoped,) = _render(repo, index, {_HOW}, [])
+    whole = regenerate_deterministic_pages(
+        repo_path=repo,
+        parsed_files=index.parsed_files,
+        source_map=index.source_map,
+        graph_builder=index.graph_builder,
+        repo_structure=index.repo_structure,
+        git_meta_map={},
+        regenerate_paths=[],
+        cfg={},
+        concurrency=1,
+        degraded=[],
+        full_scope=True,
+    )
+    for page in (scoped, next(p for p in whole if p.page_id == _HOW)):
+        assert "service framework(s) detected: fastapi" in page.content
 
 
 def test_the_first_walkthrough_brings_the_page_that_lists_it(repo: Path) -> None:

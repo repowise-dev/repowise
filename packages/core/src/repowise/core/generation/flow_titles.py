@@ -15,8 +15,9 @@ from .flow_trace import FlowStep
 if TYPE_CHECKING:
     from .flow_pages import FlowPlan
 
-# "CreateUser creates a user", as Go comments open. Not "Close is a no-op", whose
-# verb needs its subject, nor "load config", where the verb is the name.
+# "CreateUser creates a user", as Go comments open. Not "IsOpen is false", whose
+# verb needs its subject, nor "Send emails", where a one-word name is the verb.
+_COMPOUND_NAME = re.compile(r"[a-z0-9][A-Z]|\w_\w")
 _NAME_THEN_VERB = re.compile(r"(?!(?:is|was|has|does)\b)[a-z]+s\b")
 # A word whose stars or outer underscores Markdown would read as emphasis.
 _MARKUP_WORD = re.compile(r"[^\s()]*(?:\*|(?<!\w)_|_(?!\w))[^\s()]*")
@@ -45,7 +46,7 @@ def doc_line(attrs: Mapping[str, Any]) -> str:
     text = first_sentence(attrs.get("docstring")).replace("`", "").rstrip(".")
     name = str(attrs.get("name") or "")
     head, _, rest = text.partition(" ")
-    if name and head == name and not name.islower() and _NAME_THEN_VERB.match(rest):
+    if name and head == name and _COMPOUND_NAME.search(name) and _NAME_THEN_VERB.match(rest):
         text = rest
     if _NOT_PROSE.search(text):
         return ""

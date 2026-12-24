@@ -309,8 +309,8 @@ def _normalize_tour_step(step: dict) -> dict:
     }
 
 
-#: A diagram, or the start of one the text was cut in.
-_DIAGRAM = re.compile(r"```mermaid.*?(?:```|\Z)", re.S)
+#: A diagram as :mod:`...mermaid_safety` finds it, or the start of one the text was cut in.
+_DIAGRAM = re.compile(r"```+[ \t]*mermaid.*?(?:```|\Z)", re.S)
 #: Identifiers in backticks: the function and command names a walkthrough uses.
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
 _ARCH_WORDS = ("architecture", "design", "internals", "lifecycle", "overview", "how it works")

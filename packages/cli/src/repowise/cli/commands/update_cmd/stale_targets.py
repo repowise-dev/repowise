@@ -246,6 +246,8 @@ async def _decay_flow_pages(run: UpdateRun, changed: set[str]) -> tuple[int, set
                 select(Page.id, Page.title, Page.provider_name, Page.metadata_json).where(
                     Page.repository_id == repo.id,
                     or_(Page.page_type == "flow_page", Page.id == _how_it_works_id()),
+                    # Nothing links to a hidden page, so its old title counts for nothing.
+                    Page.freshness_status != "tombstone",
                 )
             )
             rows = [(*row, json.loads(meta or "{}")) for *row, meta in found]
