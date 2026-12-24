@@ -2307,3 +2307,34 @@ def test_a_file_that_licenses_itself_is_a_copied_library() -> None:
     assert code_origin(path, mixed + "using System;", project="playnite") == "production"
     bare = "// Copyright (c) 2017 TGASharpLib\nusing System;"
     assert code_origin(path, bare, project="playnite") == "production"
+
+
+def test_browserify_prelude_is_generated() -> None:
+    # jekyll's vendored livereload.js: browserify's prelude, unminified below.
+    head = (
+        "(function e(t,n,r){function s(o,u){if(!n[o]){if(!t[o]){var a=typeof require=="
+        '"function"&&require;if(!u&&a)return a(o,!0);throw f.code="MODULE_NOT_FOUND",f}'
+        "var l=document.createElement(\"script\");\n"
+    )
+    assert (
+        code_origin("lib/jekyll/commands/serve/livereload_assets/livereload.js", head)
+        == "generated"
+    )
+    # Modern browserify emits an anonymous outer IIFE wrapping the named loader.
+    modern = (
+        "(function(){function r(e,n,t){function o(i,f){if(!n[i]){if(!e[i]){"
+        'var c="function"==typeof require&&require;if(!f&&c)return c(i,!0);'
+        'if(u)return u(i,!0);var a=new Error("Cannot find module '"+i+"'");'
+        'throw a.code="MODULE_NOT_FOUND",a}var p=n[i]={exports:{}};\n'
+    )
+    assert code_origin("dist/bundle.js", modern) == "generated"
+    # Hand-written 3-arg IIFE catching MODULE_NOT_FOUND is still production code.
+    hand = (
+        "(function main(argv, env, cb) { function run(a, b) { "
+        "try { return require(a); } catch (e) { "
+        'if (e.code === "MODULE_NOT_FOUND") return cb(e); } } })\n'
+    )
+    assert code_origin("src/main.js", hand) == "production"
+    # The prelude shape without the throw, or the throw without the prelude, is ours.
+    assert code_origin("src/app.js", "(function f(a,b,c){function g(x,y){ return x; }\n") == "production"
+    assert code_origin("src/app.js", 'throw f.code = "MODULE_NOT_FOUND";\n') == "production"

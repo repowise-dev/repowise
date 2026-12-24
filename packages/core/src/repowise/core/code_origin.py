@@ -434,6 +434,23 @@ _ESBUILD_HELPER_RE = re.compile(
     r"(?:\"use strict\";\s*)?var __(?:create = Object\.create|defProp = Object\.defineProperty);"
 )
 _SHEBANG_RE = re.compile(r"\A#![^\n]*\n")
+# Browserify's runtime prelude wraps a named or anonymous outer IIFE around
+# the loader function checking ``!cache[name]`` and ``!modules[name]`` and
+# immediately throwing ``err.code = "MODULE_NOT_FOUND"``.
+_BROWSERIFY_PRELUDE_RE = re.compile(
+    r"\(\s*function\s*(?:\w+\s*\(|\(\s*\)\s*\{\s*function\s+\w+\s*\()"
+    r"\s*(\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*\)\s*\{"
+    r"\s*function\s+\w+\s*\(\s*(\w+)\s*,\s*\w+\s*\)\s*\{"
+    r"\s*if\s*\(\s*!\2\[\4\]\s*\)\s*\{\s*if\s*\(\s*!\1\[\4\]\s*\)\s*\{"
+)
+_BROWSERIFY_THROW_RE = re.compile(
+    r"\s*var\s+\w+\s*=\s*"
+    r"(?:typeof\s+require\s*===?\s*[\"']function[\"']"
+    r"|[\"']function[\"']\s*===?\s*typeof\s+require)"
+    r"\s*&&\s*require\b.{0,220}?"
+    r"throw\s+\w+\.code\s*=\s*[\"']MODULE_NOT_FOUND[\"']",
+    re.S,
+)
 _EXTRACTED_LICENSE_RE = re.compile(
     r"\A﻿?\s*/\*!\s*For license information please see \S+\.LICENSE\.txt\s*\*/"
 )
@@ -458,6 +475,9 @@ def _is_unminified_bundle(name: str, header: str) -> bool:
     body = _SHEBANG_RE.sub("", header)
     code_at = _LEADING_COMMENTS_RE.match(body).end()
     # webpack's marker is itself a comment, so it sits inside the leading ones.
+    prelude = _BROWSERIFY_PRELUDE_RE.match(body, code_at)
+    if prelude and _BROWSERIFY_THROW_RE.match(body, prelude.end()):
+        return True
     return bool(
         _WEBPACK_SCOPE_RE.search(body, 0, code_at) or _ESBUILD_HELPER_RE.match(body, code_at)
     )
