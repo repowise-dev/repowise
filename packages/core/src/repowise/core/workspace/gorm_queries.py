@@ -136,9 +136,18 @@ def _expr_model(file: _File, node: Any, env: Mapping[str, tuple[str, str] | None
 
 
 def _receiver_model(
-    file: _File, node: Any, bindings: Mapping[str, tuple[str, str] | None]
+    file: _File,
+    node: Any,
+    bindings: Mapping[str, tuple[str, str] | None],
+    env: Mapping[str, tuple[str, str] | None],
 ) -> tuple[str, str] | None:
-    """The model a call chain reaches: a ``.Model(&T{})`` on it, or a handle bound to one."""
+    """The model a call chain reaches: a ``.Model(...)`` on it, or a handle bound to one.
+
+    ``Model(&T{})`` and ``Model(&u)`` (a variable of a model type) both resolve.
+    A ``Model(...)`` whose argument is unreadable yields ``None`` like a chain
+    with no ``Model`` at all; the caller must not fall back to the finisher's
+    argument when a ``Model`` is present, since that names a different table.
+    """
     while node is not None:
         if node.type == "call_expression":
             function = node.child_by_field_name("function")
@@ -146,13 +155,25 @@ def _receiver_model(
                 return None
             method = _text(file, function.child_by_field_name("field"))
             if method == "Model":
-                return _expr_model(file, _first_arg(node.child_by_field_name("arguments")), {})
+                return _expr_model(file, _first_arg(node.child_by_field_name("arguments")), env)
             node = function.child_by_field_name("operand")
             continue
         if node.type == "identifier":
             return bindings.get(file.text(node))
         return None
     return None
+
+
+def _has_model(file: _File, node: Any) -> bool:
+    """Whether the call chain starting at *node* carries a ``.Model(...)`` call."""
+    while node is not None and node.type == "call_expression":
+        function = node.child_by_field_name("function")
+        if function is None or function.type != "selector_expression":
+            return False
+        if _text(file, function.child_by_field_name("field")) == "Model":
+            return True
+        node = function.child_by_field_name("operand")
+    return False
 
 
 def _receiver_type(file: _File, method: Any) -> str | None:
@@ -233,6 +254,8 @@ def _scope(
             _scan_var(file, node, scope)
         elif node.type in ("short_var_declaration", "assignment_statement"):
             _scan_assign(file, node, scope)
+        elif node.type == "range_clause":
+            _scan_range(file, node, scope)
     for name, count in scope.seen.items():
         if count > 1:  # written twice: which one a call sees is not certain
             scope.env.pop(name, None)
@@ -283,12 +306,25 @@ def _scan_assign(file: _File, node: Any, scope: _Scope) -> None:
             continue
         name = file.text(target)
         value = rights[index] if index < len(rights) else None
-        model = _receiver_model(file, value, scope.bindings)
+        model = _receiver_model(file, value, scope.bindings, scope.env)
         if model is not None:
             scope.bindings[name] = model
         else:
             scope.bindings.pop(name, None)
             scope.env[name] = _expr_model(file, value, scope.env)
+        scope.note(name)
+
+
+def _scan_range(file: _File, node: Any, scope: _Scope) -> None:
+    """A range clause's key and value names: their element type is not read here,
+    so record them as unknown and drop any earlier binding of the same name."""
+    left = node.child_by_field_name("left")
+    for target in left.named_children if left is not None else ():
+        if target.type != "identifier":
+            continue
+        name = file.text(target)
+        scope.bindings.pop(name, None)
+        scope.env[name] = None
         scope.note(name)
 
 
@@ -300,25 +336,51 @@ def _sites(file: _File, tables: Mapping[tuple[str, str], str | None]) -> Iterato
         if body is None:
             continue
         env, bindings = _scope(file, function)
-        for call in file.walk(body):
-            if call.type != "call_expression":
-                continue
-            function_node = call.child_by_field_name("function")
-            if function_node is None or function_node.type != "selector_expression":
-                continue
-            method = _text(file, function_node.child_by_field_name("field"))
-            if method not in _FINISHERS:
-                continue
-            model = _receiver_model(file, function_node.child_by_field_name("operand"), bindings)
-            if model is None:
-                model = _expr_model(file, _first_arg(call.child_by_field_name("arguments")), env)
-            if model is None:
-                continue
-            table = tables.get(model)
-            if table is None:
-                continue
-            verb = _VERBS.get(method, "select")
-            yield StatementSite(file.path, call.start_point[0] + 1, "sql", "table", table, verb, "open")
+        for call in _calls(body):
+            yield from _call_site(file, call, env, bindings, tables)
+
+
+def _calls(body: Any) -> Iterator[Any]:
+    """The ``call_expression``s under *body*, not descending into a nested closure.
+
+    A closure gets its own ``_sites`` pass, so reading its body here would yield
+    a call inside it twice (once per enclosing pass and once for the closure).
+    """
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        if node.type == "func_literal":
+            continue
+        if node.type == "call_expression":
+            yield node
+        stack.extend(node.named_children)
+
+
+def _call_site(
+    file: _File,
+    call: Any,
+    env: Mapping[str, tuple[str, str] | None],
+    bindings: Mapping[str, tuple[str, str] | None],
+    tables: Mapping[tuple[str, str], str | None],
+) -> Iterator[StatementSite]:
+    function_node = call.child_by_field_name("function")
+    if function_node is None or function_node.type != "selector_expression":
+        return
+    method = _text(file, function_node.child_by_field_name("field"))
+    if method not in _FINISHERS:
+        return
+    operand = function_node.child_by_field_name("operand")
+    model = _receiver_model(file, operand, bindings, env)
+    if model is None and not _has_model(file, operand):
+        # No `Model(...)` on the chain: the finisher's argument names the type.
+        model = _expr_model(file, _first_arg(call.child_by_field_name("arguments")), env)
+    if model is None:
+        return
+    table = tables.get(model)
+    if table is None:
+        return
+    verb = _VERBS.get(method, "select")
+    yield StatementSite(file.path, call.start_point[0] + 1, "sql", "table", table, verb, "open")
 
 
 def _requires_gorm(texts: Mapping[str, str], root: str) -> bool:

@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from repowise.core.workspace.gorm_queries import read_gorm_sites
+from repowise.core.workspace.gorm_queries import (
+    _collect_models,
+    _File,
+    _modules,
+    _repo,
+    read_gorm_sites,
+)
+from repowise.core.workspace.gorm_queries import (
+    _sites as _raw_sites,
+)
 from repowise.core.workspace.statement_sites import _repo_texts, _touches, read_sites
 from repowise.core.workspace.unread_files import UnreadFiles
 
@@ -199,3 +208,70 @@ def test_touches_follows_a_changed_model_and_a_new_file(tmp_path: Path) -> None:
         "package store\n\nimport \"gorm.io/gorm\"\n\nfunc Y(db *gorm.DB) { db.Find(nil) }\n"
     )
     assert _touches(tmp_path, ["store/new.go"], inputs)
+
+
+def test_a_call_in_a_closure_is_read_once() -> None:
+    files = {
+        "go.mod": GO_MOD,
+        "models/user.go": "package models\n\ntype User struct{ ID uint }\n",
+        "store/q.go": (
+            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            "func L(db *gorm.DB) {\n"
+            "\treturn db.Transaction(func(tx *gorm.DB) error {\n"
+            "\t\ttx.Create(&models.User{})\n"
+            "\t\treturn nil\n"
+            "\t})\n"
+            "}\n"
+        ),
+    }
+    # read_gorm_sites dedups; read the raw reader so a double emit would show.
+    modules = _modules(files)
+    repo = _repo(files, modules)
+    files_read = [
+        _File(path, text, repo) for path, text in sorted(files.items()) if path.endswith(".go")
+    ]
+    tables = _collect_models(files_read, False)
+    store = next(f for f in files_read if f.path == "store/q.go")
+    sites = [(s.verb, s.name, s.line) for s in _raw_sites(store, tables)]
+    assert sites == [("insert", "users", 10)]
+
+
+def test_model_with_a_variable_does_not_fall_back_to_the_finisher_type() -> None:
+    # `Model(&u)` (u a variable of a model type) names users; the Scan target
+    # `stats` (a different struct) must not be used instead.
+    files = {
+        "models/m.go": (
+            "package models\n\ntype User struct{ ID uint }\n\n"
+            "type UserStats struct{ Total int }\n"
+        ),
+        "store/q.go": (
+            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            "func L(db *gorm.DB) {\n"
+            "\tvar u models.User\n"
+            "\tvar stats models.UserStats\n"
+            "\tdb.Model(&u).Scan(&stats)\n"
+            "}\n"
+        ),
+    }
+    assert _sites(files) == [("select", "users", 11)]
+
+
+def test_a_range_variable_drops_an_earlier_type_of_the_same_name() -> None:
+    files = {
+        "models/m.go": (
+            "package models\n\ntype User struct{ ID uint }\n\n"
+            "type Order struct{ ID uint }\n"
+        ),
+        "store/q.go": (
+            "package store\n\nimport (\n\t\"example.com/shop/models\"\n\t\"gorm.io/gorm\"\n)\n\n"
+            "func L(db *gorm.DB, orders []models.Order) {\n"
+            "\tu := models.User{}\n"
+            "\tfor _, u := range orders {\n"
+            "\t\tdb.Create(&u)\n"
+            "\t}\n"
+            "\t_ = u\n"
+            "}\n"
+        ),
+    }
+    # `u` is a range variable of Order here, not the earlier User: no users row.
+    assert _sites(files) == []
