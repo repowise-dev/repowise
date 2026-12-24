@@ -1642,9 +1642,9 @@ class GitIndexer:
     def with_row(self, paths: Iterable[str]) -> set[str]:
         """Those of *paths* a full index writes a row for: tracked and not excluded, by tier.
 
-        All of them when git cannot be asked.
+        All that are not excluded when git cannot be asked.
         """
-        wanted = set(paths)
+        wanted = {fp for fp in paths if not self._exclude.match_file(fp)}
         repo = self._get_repo()
         if repo is None:
             return wanted
