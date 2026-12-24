@@ -1190,7 +1190,6 @@ async def test_direct_test_selectors_read_the_edited_functions_links(engine, tmp
     """One-hop tests of the functions whose lines changed, in a run the selection makes."""
     import json
 
-    from repowise.core.analysis.changed_lines import ChangeSet, FileDiff
     from repowise.core.persistence.models import FunctionFact, WikiSymbol
     from repowise.server.mcp_server._test_selection import direct_test_selectors
 
@@ -1210,15 +1209,30 @@ async def test_direct_test_selectors_read_the_edited_functions_links(engine, tmp
             )
             s.add(FunctionFact(repository_id="repo1", symbol_id=sid, tests_json=json.dumps(tests)))
         await s.commit()
-    change = ChangeSet(
-        files={"src/a.py": FileDiff(path="src/a.py", new_lines={3, 21})},
-        deleted=set(), label="HEAD", base=None, head=None,
-    )
-
-    selectors = await direct_test_selectors(factory, change, _with_rule_tests())
+    selectors = await direct_test_selectors(factory, {"src/a.py": {3, 21}}, _with_rule_tests())
 
     # test_far is two hops out; test_other.py is not in the selection's run.
     assert selectors == ["tests/test_a.py::test_edited"]
+
+
+def test_changed_lines_are_numbered_as_the_index_has_them(tmp_path) -> None:
+    from repowise.core.analysis.changed_lines import change_set
+    from repowise.server.mcp_server._test_selection import indexed_lines
+
+    body = [f"def f{i}():\n    return {i}\n" for i in range(6)]
+    repo, indexed = _repo(tmp_path, {"src/a.py": "".join(body)})
+    head = "import os\n" * 7
+    grown = head + "".join(body)
+    base = _commit(repo, {"src/a.py": grown}, "imports")
+    _commit(repo, {"src/a.py": "import re\n" * 5 + grown.replace("return 3", "return 33")}, "edit")
+
+    change = change_set(str(repo), "HEAD")
+
+    # Line 8 of the indexed file, 15 at the base and 20 now.
+    assert indexed_lines(change, base, str(repo))["src/a.py"] == {1, 15}
+    assert indexed_lines(change, None, str(repo))["src/a.py"] == {1, 2, 3, 4, 5, 20}
+    # The first hunk sits in lines the index has not seen: the whole file falls back.
+    assert indexed_lines(change, indexed, str(repo))["src/a.py"] == {1, 2, 3, 4, 5, 20}
 
 
 def test_a_test_the_change_edits_is_listed_whatever_rule_runs_it(tmp_path) -> None:
