@@ -81,12 +81,8 @@ def classify_config_changes(
     traversal_config_changed = legacy_config_change or bool({"traversal", "other"} & index_changes)
     git_config_changed = traversal_config_changed or "git_history" in index_changes
     health_config_changed = git_config_changed or bool({"health", "other"} & index_changes)
-    # Pages were written with the stored settings, whatever the index was: an
-    # undone index setting rewrites the recorded files' pages, not all of them.
-    generation_config_changed = (
-        legacy_config_change
-        or bool({"traversal", "other", "git_history", "generation"} & dependency_changes)
-        or "generation" in undone
+    generation_config_changed = legacy_config_change or bool(
+        {"traversal", "other", "git_history", "generation"} & index_changes
     )
     config_rebuild_required = config_changed and bool(
         legacy_config_change or index_changes - {"state_only"}

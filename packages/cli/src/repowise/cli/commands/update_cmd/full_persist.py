@@ -319,12 +319,11 @@ async def mark_rewritten_pages(ctx: IndexSave) -> None:
     # A run stopped before its docs write leaves these saying they lag the code.
     from repowise.core.pipeline.persist import mark_pages_pending
 
+    paths = (*ctx.rewritten_paths, *ctx.decayed_paths)
+    # With other files in the index, the pages above the files are rewritten too.
+    ids = None if ctx.reconcile_full_scope else [f"file_page:{path}" for path in paths]
     with timed(ctx.timings, "persist.stale_pages"):
-        ctx.pending_page_ids = await mark_pages_pending(
-            ctx.session,
-            ctx.repo_id,
-            [f"file_page:{path}" for path in (*ctx.rewritten_paths, *ctx.decayed_paths)],
-        )
+        ctx.pending_page_ids = await mark_pages_pending(ctx.session, ctx.repo_id, ids)
 
 
 async def mark_dependent_pages(ctx: IndexSave) -> None:

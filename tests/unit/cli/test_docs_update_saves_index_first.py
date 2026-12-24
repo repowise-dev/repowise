@@ -268,12 +268,19 @@ def test_a_folder_without_git_going_back_after_a_stopped_run_leaves_the_index(
 
 def test_a_config_edit_undone_after_a_stopped_run_is_undone_in_the_index(repo, monkeypatch) -> None:
     root, _first = repo
+    (root / "Dockerfile").write_text("FROM python:3.12\nCMD python a.py\n", encoding="utf-8")
+    _commit(root, "c1")
+    _finished_update(root)
     config = root / ".repowise" / "config.yaml"
     before = config.read_text(encoding="utf-8")
-    config.write_text(before + "\nexclude_patterns:\n  - b.py\n", encoding="utf-8")
+    config.write_text(
+        before + "\nexclude_patterns:\n  - b.py\n  - Dockerfile\n", encoding="utf-8"
+    )
     pages = _freshness(root)
+    assert pages["infra_page:Dockerfile"] == "fresh"
     _stopped_update(root, monkeypatch)
     assert "beta" not in _symbols(root)
+    assert "fresh" not in _freshness(root).values()
 
     config.write_text(before, encoding="utf-8")
     _finished_update(root)
@@ -409,7 +416,7 @@ def test_an_undone_page_setting_does_not_rewrite_the_wiki(tmp_path) -> None:
     assert not (language.changed or language.generation_changed)
     scope = changes({"exclude_patterns": ["b.py"]})
     assert scope.changed and scope.traversal_changed and scope.rebuild_required
-    assert not scope.generation_changed
+    assert scope.generation_changed
 
 
 def test_init_drops_the_record(repo, monkeypatch) -> None:

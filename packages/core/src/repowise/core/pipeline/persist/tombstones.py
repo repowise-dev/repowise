@@ -519,8 +519,10 @@ async def mark_deferred_pages(
     return await _persist.mark_page_ids_stale(session, repo_id, ids)
 
 
-async def mark_pages_pending(session: Any, repo_id: str, page_ids: Iterable[str]) -> list[str]:
-    """Mark the fresh pages among *page_ids* stale while this run rewrites them.
+async def mark_pages_pending(
+    session: Any, repo_id: str, page_ids: Iterable[str] | None
+) -> list[str]:
+    """Mark the fresh pages among *page_ids* (None: all) stale while this run rewrites them.
 
     Returns the ids it marked, for :func:`restore_pending_pages`.
     """
@@ -529,7 +531,10 @@ async def mark_pages_pending(session: Any, repo_id: str, page_ids: Iterable[str]
     from repowise.core.persistence.models import Page
 
     fresh = select(Page.id).where(Page.repository_id == repo_id, Page.freshness_status == "fresh")
-    ids = list(await scalars_in(session, fresh, Page.id, page_ids))
+    if page_ids is None:
+        ids = list(await session.scalars(fresh))
+    else:
+        ids = list(await scalars_in(session, fresh, Page.id, page_ids))
     await _persist.mark_page_ids_stale(session, repo_id, ids)
     return ids
 

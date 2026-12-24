@@ -2018,14 +2018,13 @@ def _unpaged_file_paths(run: UpdateRun) -> list[str]:
 def _may_lack_file_pages(run: UpdateRun) -> bool:
     """Whether any eligible file can be without a page, so the lookup is worth its store read.
 
-    Either the stored scope counts some as omitted (or has no count yet), a
-    stopped docs run may have retired some with a config edit since undone, or
+    Either the stored scope counts some as omitted (or has no count yet), or
     this run adds a path the plan does not render. Otherwise every eligible
     file had a page at the last stamp. A file that turns eligible without a
     diff is counted by the stamp after this run and filled by the next one.
     """
     omitted = _stored_file_pages(run).get("omitted")
-    if omitted is None or omitted or run.index_ahead is not None:
+    if omitted is None or omitted:
         return True
     rendered = set(run.affected.regenerate)
     return any(
