@@ -58,7 +58,7 @@ _HOW = {
     "conditional": "under a condition",
     "early_exit": "as an early return",
     "handler": "in an error handler",
-    "cleanup": "in cleanup, when the caller ends",
+    "cleanup": "as cleanup",
 }
 _ONE_OF_SHOWN = 4
 
@@ -251,8 +251,8 @@ def _subject(plan: FlowPlan, source_map: Mapping[str, bytes], material: FlowMate
     otherwise rewrite every flow page for the sake of a "read next" link.
     """
     steps = "|".join(
-        f"{s.symbol_id}@{s.start_line}-{s.end_line}:{s.context}"
-        f":{s.has_body}:{s.via.symbol_id if s.via else ''}:{','.join(m.symbol_id for m in s.one_of)}"
+        f"{s.symbol_id}@{s.start_line}-{s.end_line}:{s.parent}:{s.context}"
+        f":{s.has_body}:{s.via.symbol_id if s.via else ''}:{','.join(m.symbol_id + _cite(m) for m in s.one_of)}"
         for s in plan.steps
     )
     extra = "\x00".join([material.surface, *(d.text for d in material.docs)])

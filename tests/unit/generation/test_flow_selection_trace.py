@@ -421,6 +421,20 @@ def test_a_call_to_super_runs_the_base_and_no_override():
     assert step.one_of == () and step.via is None
 
 
+def test_a_call_to_super_keeps_no_override_of_another_call():
+    g = _with_implementations("disk", base="app/base.py")
+    _wide(g, "app/run.py::run", "other")
+    _add(g, "app/api.py::IStore::save", 2, 2, parent_name="IStore")
+    g.nodes["app/api.py::IStore::save"]["name"] = "save"
+    g.add_edge("app/api.py::IStore::save", "app/base.py::Store::save", edge_type="dispatches_to", confidence=1.0)
+    _call(g, "app/run.py::run", "app/api.py::IStore::save", 3)
+    run = ["def run(self, s):", "    super().save()", "    if s: s.save()"]
+    source = {**_INTERFACE, "app/run.py": run, "app/api.py": ["class IStore:", "    def save(self): ..."]}
+    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    step = next(s for s in plan.steps if s.symbol_id == "app/base.py::Store::save")
+    assert (step.call_line, step.one_of, step.has_body) == (2, (), True)
+
+
 def test_the_files_of_the_alternatives_make_the_page_stale():
     g = _with_implementations("disk", "cloud")
     _wide(g, "app/run.py::run", "other")
@@ -502,7 +516,7 @@ def test_a_page_shows_the_first_sentence_of_a_docstring_without_markup():
     g.nodes["app/disk.py::disk::save"]["docstring"] = (
         "Keep it for :class:`.Loader`. More.\n\n:param order: the order"
     )
-    assert "through `Store.save`: Keep it for `Loader`" in _page(g)
+    assert "through `Store.save`: Keep it for `Loader`.\n" in _page(g)
 
 
 def test_the_reuse_subject_follows_the_implementations():
@@ -525,5 +539,7 @@ def test_the_reuse_subject_follows_the_implementations():
         subject(one_of=(other, *step.one_of[1:])),
         subject(has_body=not step.has_body),
         subject(via=step.one_of[0]),
+        subject(parent=step.parent + 1),
+        subject(one_of=(replace(step.one_of[0], end_line=77), *step.one_of[1:])),
     }
-    assert len(told) == 4
+    assert len(told) == 6

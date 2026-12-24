@@ -50,22 +50,23 @@ _NOT_DEFINITIONS = frozenset({"impl", "property"})
 # Tags that open a docstring and still leave its text to read: ``@internal``, ``\brief``.
 _LEADING_TAGS_RE = re.compile(
     r"\A(?:\s*[@\\](?:internal|private|public|protected|async|static|constructor|override"
-    r"|remarks|brief|description|summary)\b)+",
+    r"|remarks|brief|description|summary)(?![\w-]))+",
     re.IGNORECASE,
 )
-# Where a docstring stops being prose: ``@param x``, ``:returns:``, swaggo's ``@Router``.
+# Where a docstring stops being prose: ``@param x``, ``:returns:``, ``Args:``, swaggo's ``@Router``.
 _DOC_TAG_RE = re.compile(
-    r"^\s*(?:[@\\](?:params?|tparam|returns?|throws|exception|see|since|author|version|deprecated"
+    r"^\s*(?:[@\\](?:params?|tparam|receiver|returns?|throws|exception|see|since|author|version|deprecated"
     r"|template|var|typeParam|remarks|example|internal|private|public|protected|async|static"
     r"|constructor|override|inheritdoc|type|extends|implements|mixin|noinspection|brief"
     r"|description|summary|router|tags|accept|produce|success|failure|security"
-    r"|property(?:-read|-write)?\s[^\n]*\$)\b"
+    r"|property(?:-read|-write)?\s[^\n]*\$)\b(?!-)"
+    r"|(?:Args|Arguments|Parameters|Returns|Raises|Yields|Examples?):[ \t]*$"
     r"|:(?:param|type|returns?|rtype|raises?)\b[^:\n]*:)",
     re.IGNORECASE | re.MULTILINE,
 )
 # A comment line written for a tool: ``swagger:route GET /x``, ``go:generate ..``, ``pylint: ..``.
 _TOOL_LINE_RE = re.compile(r"(?m)^\s*(?:(?:swagger|go|nolint):\S|(?:pylint|eslint|noqa):).*$")
-_BREAK_TAG_RE = re.compile(r"</?(?:p|br)\s*/?>|\{@?inheritdoc\}", re.IGNORECASE)
+_BREAK_TAG_RE = re.compile(r"(?<!`)</?(?:p|br)\s*/?>(?!`)|\{@?inheritdoc\}", re.IGNORECASE)
 # Javadoc and TSDoc: ``{@link Store#save(int, int) the store}``, ``{@code x}``.
 _LINK_TAG_RE = re.compile(r"\{@link(?:plain|code)?\s+([^\s{}(|]+)(?:\([^()]*\))?\s*\|?([^{}]*)\}")
 _CODE_TAG_RE = re.compile(r"\{@(?:code|literal|value)\s+((?:[^{}]|\{[^{}]*\})+)\}")

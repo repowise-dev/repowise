@@ -295,6 +295,8 @@ def trace(
 
     def visit(node: str, depth: int, parent: int) -> None:
         site = walk.sites[node]
+        # ``super().save()`` runs the base itself, whatever another call to it can run.
+        one_of = () if site.on_base else walk.one_of.get(node, ())
         steps.append(
             make_step(
                 node,
@@ -303,8 +305,8 @@ def trace(
                 site.line,
                 context=site.context,
                 other_calls=tuple(walk.other_calls.get(node, ())),
-                one_of=walk.one_of.get(node, ()),
-                has_body=node not in walk.one_of or walk.has_body(node),
+                one_of=one_of,
+                has_body=not one_of or walk.has_body(node),
                 via=site.named,
             )
         )
