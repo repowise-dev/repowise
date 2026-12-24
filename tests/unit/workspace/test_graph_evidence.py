@@ -75,16 +75,16 @@ def test_a_service_reached_only_by_a_package_reference_is_partial():
     assert evidence.state == EVIDENCE_PARTIAL
     assert _codes(evidence) == ["services_without_runtime_edge"]
     assert evidence.reasons[0].subjects == ["lib"]
-    assert evidence.coverage == "calls, events or shared data found for 2 of 3 services"
+    assert evidence.coverage == "calls, events or shared data link 2 of 3 services"
 
 
 def test_coverage_counts_services_with_a_runtime_edge_and_repos_without_contracts():
     edges = [_edge("web", "api")]
     full = graph_evidence(_graph(["web", "api"], edges))
-    assert full.coverage == "calls, events or shared data found for all 2 services"
+    assert full.coverage == "calls, events or shared data link all 2 services"
     part = graph_evidence(_graph(["web", "api", "job"], edges, ["web", "api", "job", "docs"]))
     assert part.coverage == (
-        "calls, events or shared data found for 2 of 3 services; "
+        "calls, events or shared data link 2 of 3 services; "
         "nothing to link found in 1 of 4 repositories"
     )
     assert part.to_dict()["coverage"] == part.coverage

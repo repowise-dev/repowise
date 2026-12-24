@@ -330,6 +330,6 @@ def test_the_score_an_agent_reads_says_what_it_covers(names, found):
     metrics = compute_architecture_metrics(SystemGraph(nodes=nodes, edges=[edge])).to_dict()
     payload = architecture_payload(metrics)
     assert payload["score"] == metrics["score"] is not None
-    assert payload["score_coverage"] == f"calls, events or shared data found for {found} services"
+    assert payload["score_coverage"] == f"calls, events or shared data link {found} services"
     partial = f"The score rests on partial evidence: {payload['score_coverage']}."
     assert (partial in payload["summary"]) == (len(names) == 3)

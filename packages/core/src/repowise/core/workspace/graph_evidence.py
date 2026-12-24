@@ -79,12 +79,14 @@ class GraphEvidence:
     @property
     def coverage(self) -> str:
         """How much of the workspace a score rests on, in words. Every view prints this one."""
+        if not self.services:
+            return "no services to score"
         covered = (
             f"all {self.services}"
             if self.services_covered == self.services
             else f"{self.services_covered} of {self.services}"
         )
-        text = f"calls, events or shared data found for {covered} services"
+        text = f"calls, events or shared data link {covered} services"
         unread = sum(len(r.subjects) for r in self.reasons if r.code == "repos_without_contracts")
         if unread:
             text += f"; nothing to link found in {unread} of {self.repos} repositories"

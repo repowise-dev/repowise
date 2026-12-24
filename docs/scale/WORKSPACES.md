@@ -454,7 +454,7 @@ Architecture metrics give one read of the whole system: how coupled it is, where
   - **Shared**: many services depend on it, it depends on few.
   - **Control**: it depends on many, few depend on it.
   - **Peripheral**: lightly coupled both ways.
-- **Architecture score**: a 1-10 roll-up from propagation cost, core ratio, cycle count and rule violation count. Higher is better. Every view shows its coverage beside it, for example "calls, events or shared data found for 5 of 8 services". A dependency that was not detected could lower the score, so compare two scores only at similar coverage.
+- **Architecture score**: a 1-10 roll-up from propagation cost, core ratio, cycle count and rule violation count. Higher is better. Every view shows its coverage beside it, for example "calls, events or shared data link 5 of 8 services". A dependency that was not detected could lower the score, so compare two scores only at similar coverage.
 
 ### Using it
 

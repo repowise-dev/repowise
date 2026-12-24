@@ -1437,7 +1437,7 @@ class TestWorkspaceMetrics:
         result = runner.invoke(cli, ["workspace", "metrics", str(tmp_path)])
         assert result.exit_code == 0, result.output
         assert "/ 10" in result.output and "partial evidence" in result.output
-        assert "found for 2 of 3 services" in " ".join(result.output.split())
+        assert "link 2 of 3 services" in " ".join(result.output.split())
 
     def test_metrics_with_no_edges_is_not_determined(self, runner, tmp_path):
         import json

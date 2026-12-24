@@ -80,7 +80,7 @@ describe("DsmMatrixView render budget", () => {
 
 describe("DsmMatrixView score", () => {
   it("shows what the score covers beside it", () => {
-    const coverage = "calls, events or shared data found for 2 of 3 services";
+    const coverage = "calls, events or shared data link 2 of 3 services";
     const metrics = { score: 9.6, propagation_cost_pct: 5, evidence: { state: "partial", coverage } };
     render(<DsmMatrixView matrix={matrix(3)} metrics={metrics as unknown as ArchitectureMetrics} />);
     expect(screen.getByText("9.6").parentElement).toHaveTextContent(`score 9.6 (${coverage})`);

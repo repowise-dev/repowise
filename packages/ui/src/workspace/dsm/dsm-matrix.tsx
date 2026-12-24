@@ -140,7 +140,8 @@ export function DsmMatrixView({ matrix, metrics, onSelectCell }: DsmMatrixViewPr
       <div
         style={{
           display: "flex",
-          gap: 16,
+          flexWrap: "wrap",
+          gap: "4px 16px",
           fontSize: 12,
           color: "var(--color-text-tertiary)",
           marginBottom: 10,

@@ -3058,6 +3058,7 @@
       "danglingSub": "未匹配到其他服务的提供方",
       "architecture": "架构评分",
       "architectureSub": "满分 10，按固定公式计算",
+      "architectureCoverage": "满分 10，按固定公式计算：{coverage}",
       "notDetermined": "无法确定"
     },
     "section": {
