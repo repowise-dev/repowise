@@ -69,7 +69,10 @@ A flow page follows one operation, such as a CLI command, a route handler or
 an MCP tool, from the function that starts it through the calls that carry it.
 The steps are traced from the call graph, so a keyed and a keyless index pick
 the same ones. A model explains each step, and a keyless run lists the steps
-with their line spans. Every step is cited as `path:start-end`.
+with their line spans. Every step is cited as `path:start-end`. A step says how
+its caller runs it, such as in a loop or under a condition, and which interface
+method the code names. When several methods can answer a call, the page lists
+them as alternatives of that one step.
 
 A flow page is titled by what a person types (`How app sync works`), by the
 request it answers, or else by the first sentence of the function's docstring.
