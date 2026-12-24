@@ -208,9 +208,11 @@ async def _name_doc_index(session: Any, repo_id: str) -> _NameDocIndex:
         loop = asyncio.get_running_loop()
         running = _BUILDS.get(repo_id)
         if running is None or running[0] != key or running[1].get_loop() is not loop:
-            if stored_at is not None:
+            # An index that moved since *key* was read would be cached as the new one.
+            if stored_at is not None and index_state_key(repository) == key:
                 stored = await asyncio.to_thread(_load_stored, stored_at, repo_id, _INDEX_NAME, key)
                 if stored is not _MISS:
+                    _BUILDS.pop(repo_id, None)  # of an older index or a closed loop
                     return stored
             # Only the heads the documents keep are read: a docstring's tail
             # would sit in memory for the whole build.

@@ -309,14 +309,18 @@ async def test_a_build_outliving_its_caller_is_sealed_when_it_completes(
 
 def test_a_process_that_ends_before_its_build_still_seals_it(tmp_path, monkeypatch):
     import asyncio
-    import threading
+    import time
 
     from repowise.server.mcp_server import _name_documents
 
-    may_finish, stored = threading.Event(), []
+    stored = []
 
     def held(paths, rows):
-        may_finish.wait(10)
+        # Finish only once the ending loop has cancelled the build's future.
+        deadline = time.monotonic() + 10
+        while not _name_documents._BUILDS["r1"][1].cancelled():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
         return "index"
 
     async def no_index(session, repo_id, name, build):
@@ -324,12 +328,12 @@ def test_a_process_that_ends_before_its_build_still_seals_it(tmp_path, monkeypat
 
     async def one_answer():
         question = asyncio.create_task(_name_documents._name_doc_index(_Rows(), "r1"))
-        while not _name_documents._BUILDS:
-            await asyncio.sleep(0.01)
+        async with asyncio.timeout(10):
+            while not _name_documents._BUILDS:
+                await asyncio.sleep(0.01)
         question.cancel()
         with pytest.raises(asyncio.CancelledError):
             await question
-        threading.Timer(0.05, may_finish.set).start()
 
     async def repo(_session):
         return None
