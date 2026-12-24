@@ -16,26 +16,21 @@ do not pay for their own graph build or sort.
 
 from __future__ import annotations
 
-import re
 from collections import deque
 from collections.abc import Callable, Container, Hashable, Iterable, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Literal, TypeVar
 
+from repowise.core.code_origin import CodeOrigin, code_origin
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES
 from repowise.core.ingestion.resolution_basis import RETIRED_GUESSES
 from repowise.core.ingestion.symbol_identity import file_of_symbol, module_symbol_id
+from repowise.core.test_paths import is_test_related_path
 
 UNRELIABLE_EXECUTION_ORIGINS = RETIRED_GUESSES | {"global_unique"}
-# Not a test classifier: flows also leave out demos, examples, scripts and
-# benchmarks, which are no more product code than tests are.
-_NON_PRODUCT_FLOW_PATH_RE = re.compile(
-    r"(test[s_/]|_test\.|\.test\.|\.spec\.|__tests__|conftest|"
-    r"fixture[s]?[/.]|mock[s]?[/.]|stub[s]?[/.]|fake[s]?[/.]|"
-    r"demo[_/.]|example[s]?[/.]|sample[s]?[/.]|benchmark[s]?[/.]|"
-    r"_bench\.|scripts?/)",
-    re.IGNORECASE,
-)
+# Generated and vendored code stays in: a generated client is a real step on the way.
+_NOT_IN_FLOWS: frozenset[CodeOrigin] = frozenset({"test", "docs_example", "tooling", "build"})
 CallTargetBasis = Literal["call-site", "name-fallback"]
 _KeyT = TypeVar("_KeyT", bound=Hashable)
 
@@ -66,9 +61,15 @@ def is_walkable_execution_edge(
     )
 
 
-def is_excluded_execution_path(path: str) -> bool:
-    """Whether a flow target is test/demo/fixture/tooling material."""
-    return bool(_NON_PRODUCT_FLOW_PATH_RE.search(path))
+@lru_cache(maxsize=65536)
+def is_excluded_execution_path(path: str, *, is_test: bool | None = None) -> bool:
+    """Whether a flow leaves out *path*: tests, docs examples, tooling and build files.
+
+    *is_test* is the flag ingestion stored for the file, when the caller has it.
+    """
+    # Generated or vendored test code has another origin first, and is still a test.
+    test = is_test_related_path(path) if is_test is None else is_test
+    return test or code_origin(path, is_test=is_test) in _NOT_IN_FLOWS
 
 
 def _append_unique(
