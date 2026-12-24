@@ -1446,7 +1446,7 @@ def _edge_facts(edges: list[Any], node: GraphNode, name: str, files: set[str]) -
         call_lines.setdefault(src_file, set()).update(lines)
         if (conf or 0) < _MIN_CALL_CONFIDENCE:
             uncertain = True
-        elif is_guess(origin, src):
+        if is_guess(origin, src):
             guessed = True
     return _EdgeFacts(call_lines, uncertain, guessed, dynamic, unlined)
 

@@ -2901,3 +2901,8 @@ async def test_a_site_only_a_guess_joins_leaves_the_set_incomplete(session, repo
     assert (_USER, 9, "call") in _sites(out)
     assert out["complete"] is False
     assert out["reasons"] == [f"a call {GUESS_PHRASE}"]
+
+    edge.confidence, edge.resolution_origin = 0.5, "global_unique"
+    await session.flush()
+    out = await reference_edit_set(session, repo_id, tmp_path, node)
+    assert out["reasons"] == ["low-confidence call edges", f"a call {GUESS_PHRASE}"]

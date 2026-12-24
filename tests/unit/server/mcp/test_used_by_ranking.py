@@ -357,7 +357,7 @@ async def test_ranking_survives_a_chunked_rank_lookup(
     assert len(docs["used_by"]) == _MAX_USED_BY
 
 
-async def test_files_only_a_guess_joins_come_last_and_are_named(
+async def test_files_only_a_guess_joins_come_last_and_are_counted(
     session, repository, many_users
 ) -> None:
     """The hub ranks first by centrality; a guess gives its place to every known user."""
@@ -375,4 +375,4 @@ async def test_files_only_a_guess_joins_come_last_and_are_named(
     await session.commit()
     docs = (await _card(session, repository, "AuthService"))["docs"]
     assert docs["used_by"][:2] == ["src/leaf/leaf000.py", "src/zz_hub.py"]
-    assert docs["used_by_guessed"] == docs["used_by"][1:]
+    assert docs["used_by_guessed"] == len(docs["used_by"]) - 1

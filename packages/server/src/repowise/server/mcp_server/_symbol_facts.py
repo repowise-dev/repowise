@@ -191,7 +191,7 @@ async def _test_links(
     with no such function found is left out rather than shown unlabelled. ``guess`` marks a
     link that rests on a guessed call.
     """
-    from repowise.core.analysis.function_test_map import decode_tests
+    from repowise.core.analysis.function_test_map import decode_tests, runnable_selector
 
     mapped = decode_tests(fact.tests_json if fact is not None else None) or ()
     # A test in a file the repo rules exclude is not one to run.
@@ -204,7 +204,10 @@ async def _test_links(
         return {"run": selector, **via, **({"guess": True} if guess else {})}
 
     direct = [t.selector for t in mapped if t.hops == 1]
-    links = [link(t, into.get(_test_node(t), False)) for t in direct[:MAX_TEST_LINKS]]
+    # Several symbols of a file can share one selector (its test macros): one known call will do.
+    known = {runnable_selector(s) for s, guess in into.items() if not guess}
+    guessed = {runnable_selector(s) for s, guess in into.items() if guess} - known
+    links = [link(t, t in guessed) for t in direct[:MAX_TEST_LINKS]]
     # Every two-hop test is looked up, so one with no chain found never takes
     # the slot of a later one that has it. At most k=5 are stored.
     two_hop = [t.selector for t in mapped if t.hops == 2]

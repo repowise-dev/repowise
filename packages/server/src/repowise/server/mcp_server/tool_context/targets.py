@@ -730,7 +730,7 @@ async def _file_ranks(card: CardState, user_files: set[str]) -> dict[str, float]
 async def _symbol_used_by(card: CardState, sym: Any, docs: dict[str, Any]) -> None:
     """Files that use the symbol. The cap drops rows silently, so which survive
     matters: rank by source-file PageRank, path breaking ties, guesses last.
-    ``used_by_guessed`` names the served files whose every use is a guess."""
+    ``used_by_guessed`` counts the served files at the end whose every use is a guess."""
     sym_node_id = getattr(sym, "symbol_id", None) or getattr(sym, "node_id", None)
     user_files, same_file_users, guessed = await _symbol_user_files(card, sym, sym_node_id)
     user_files.discard(sym.file_path)
@@ -751,8 +751,8 @@ async def _symbol_used_by(card: CardState, sym: Any, docs: dict[str, Any]) -> No
         card.query.collector,
         label=f"{target} :: docs.used_by beyond cap={_MAX_USED_BY}",
     )
-    if named := [p for p in docs.get("used_by") or () if p in guessed]:
-        docs["used_by_guessed"] = named
+    if last := sum(p in guessed for p in docs.get("used_by") or ()):
+        docs["used_by_guessed"] = last
     # No users found says nothing on its own until the reader knows how much
     # of this language's call graph the resolver actually bound. Same-file
     # users make the zero a fact about other files instead.
