@@ -159,17 +159,18 @@ async def _visible_flow_page_ids(repo_path: object) -> set[str] | None:
 
 
 def stale_flow_pages(run: UpdateRun) -> int:
-    """Decay the flow pages whose traced steps sit in a changed file.
+    """Decay the flow pages a changed file is part of, before or after the change.
 
     A walkthrough cites its steps by line, so any edit to a step's file can move
-    what it points at. The stored page's own ``file_paths`` decide, not this
-    commit's selection: a page whose entry was renamed away still names the
-    files it was written from. A page still in its keyless rendering is
-    re-rendered in this run from the full graph, which costs nothing; one a
-    model wrote is only marked stale, and rewriting it is ``repowise generate
-    --stale``, the same opt-in every model-written page takes. How It Works
-    lists the same operations and takes the same two paths. Returns how many
-    were touched.
+    what it points at. The stored page's own ``file_paths`` decide first: a page
+    whose entry was renamed away still names the files it was written from.
+    This commit's selection adds the pages that now walk into a changed file,
+    such as a second implementation of an interface a step calls. A page still
+    in its keyless rendering is re-rendered in this run from the full graph,
+    which costs nothing; one a model wrote is only marked stale, and rewriting
+    it is ``repowise generate --stale``, the same opt-in every model-written
+    page takes. How It Works lists the same operations and takes the same two
+    paths. Returns how many were touched.
     """
     changed = {fd.path for fd in run.file_diffs} | {
         fd.old_path for fd in run.file_diffs if getattr(fd, "old_path", None)
@@ -187,12 +188,15 @@ def stale_flow_pages(run: UpdateRun) -> int:
     return touched
 
 
-def _graph_operations(run: UpdateRun, kept: dict[str, str]) -> tuple[dict[str, str], str]:
-    """The title of every flow page the graph selects, and what How It Works says of them.
+def _graph_operations(
+    run: UpdateRun, changed: set[str], kept: dict[str, str]
+) -> tuple[set[str], dict[str, str], str]:
+    """What the graph selects now: the flow pages that walk into *changed*, the title of
+    every flow page, and what How It Works says of them.
 
     *kept* are the titles of the pages this update does not write.
     """
-    from repowise.core.generation.flow_pages import plans_for_index
+    from repowise.core.generation.flow_pages import flow_pages_of_files, plans_for_index
     from repowise.core.generation.flow_titles import titled
     from repowise.core.generation.onboarding.subkinds.how_it_works import (
         walkthrough_digest,
@@ -201,7 +205,9 @@ def _graph_operations(run: UpdateRun, kept: dict[str, str]) -> tuple[dict[str, s
 
     plans = plans_for_index(run.graph_builder, run.parsed_files or [])
     rows = walkthroughs(titled(plans, kept), run.graph_builder.graph())
-    return {plan.page_id: plan.title for plan in plans}, walkthrough_digest(rows)
+    pages_of = flow_pages_of_files(plans)
+    reached = {page_id for path in changed for page_id in pages_of.get(path, ())}
+    return reached, {plan.page_id: plan.title for plan in plans}, walkthrough_digest(rows)
 
 
 def _tells_other_operations(
@@ -261,16 +267,19 @@ async def _decay_flow_pages(run: UpdateRun, changed: set[str]) -> tuple[int, set
                 if changed.intersection(meta.get("file_paths") or ())
             }
             try:
-                titles, digest = _graph_operations(
-                    run, {pid: title for pid, title, provider, _ in rows if provider != "template"}
+                reached, titles, digest = _graph_operations(
+                    run,
+                    changed,
+                    {pid: title for pid, title, provider, _ in rows if provider != "template"},
                 )
-            except Exception as exc:
-                run.degraded.append(f"Flow page titles: {exc}")
+            except Exception as exc:  # the files of the stored pages still count
+                run.degraded.append(f"Flow page selection: {exc}")
             else:
                 touched |= {
                     (page_id, provider)
                     for page_id, title, provider, meta in rows
-                    if _tells_other_operations(page_id, title, provider, meta, titles, digest)
+                    if page_id in reached
+                    or _tells_other_operations(page_id, title, provider, meta, titles, digest)
                 }
             await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})
             return len(touched), {pid for pid, provider in touched if provider == "template"}

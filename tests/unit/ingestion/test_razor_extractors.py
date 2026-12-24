@@ -11,8 +11,6 @@ file itself declares.
 
 from __future__ import annotations
 
-import gc
-import time
 from datetime import datetime
 
 import pytest
@@ -20,6 +18,7 @@ import pytest
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.sfc_source import _cached_scan, prepare_source
+from tests.unit._timing import assert_linear_growth
 
 _COMPONENT = b"""@page "/orders"
 @inject OrderService OrderService
@@ -115,29 +114,14 @@ class TestCalls:
 
     def test_many_comments_and_tags_scan_in_linear_time(self) -> None:
         # Each tag once checked every comment span and counted newlines from the
-        # start of the file, so N lines cost N^2. A ratio rather than a wall-clock
-        # budget, so a slow shared runner cannot fail it.
-        sources = [b"@* c *@<Card />\n" * lines for lines in (2_500, 10_000)]
-        timings: list[list[float]] = [[], []]
-        # Alternate sizes and take the best of three runs to reduce scheduling
-        # noise; collection is held off so a pause lands on neither side.
-        enabled = gc.isenabled()
-        gc.disable()
-        try:
-            for _ in range(3):
-                for source, samples in zip(sources, timings, strict=True):
-                    # The scan is memoised per source; clear it so every run scans.
-                    _cached_scan.cache_clear()
-                    started = time.perf_counter()
-                    prepare_source("razor", source)
-                    samples.append(time.perf_counter() - started)
-        finally:
-            if enabled:
-                gc.enable()
-
-        small, large = (min(samples) for samples in timings)
-        # A 4x input should take about 4x as long, not the 16x of quadratic work.
-        assert large < 8 * small, f"4x input took {large / small:.2f}x as long"
+        # start of the file, so N lines cost N^2.
+        line = b"@* c *@<Card />\n"
+        assert_linear_growth(
+            lambda source: prepare_source("razor", source),
+            line * 2_500,
+            line * 10_000,
+            reset=_cached_scan.cache_clear,
+        )
 
     def test_attribute_bound_handler_carries_an_edge(self, parsed) -> None:
         # ``Click="@SaveOrders"`` is the only reference to SaveOrders in the
