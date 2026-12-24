@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 from ...definitions import Frame, arms, join, kept
@@ -238,18 +239,25 @@ class TypeScriptReader(WrittenTypes):
         if found is not None:
             return Given((found.id,), found.place.path, (found.decl.value,))
         t: Any = self.read(expr[1], env) if expr[0] == "attr" else None
-        static = t is not None and t[0] == "y"
-        whole = self._ops.whole(t[1] if static else t) if t is not None else None
+        held = self._declared_as(t, expr[2]) if t is not None else ()
+        if held and "get" in held[0].decl.mods:
+            return self.returned_by(("b", held[0].id))
+        if len(held) != 1 or held[0].decl.kind != "field":
+            return None
+        return Given((held[0].id,), held[0].place.path, (held[0].decl.value,))
+
+    def _declared_as(self, t: Any, name: str) -> Sequence[MemberInfo]:
+        """What the nearest class of *t* that declares *name* declares as it, none where a
+        class nobody read may."""
+        static = t[0] == "y"
+        whole = self._ops.whole(t[1] if static else t)
         for _, info, _ in self.index.ancestors(whole).chain if whole and whole[0] == "c" else ():
             if info is None or from_library(info.home):
-                return None
-            held = [m for m in self.index.own(info, expr[2]) if is_static(m) == static]
-            if held and "get" in held[0].decl.mods:
-                return self.returned_by(("b", held[0].id))
+                return ()
+            held = [m for m in self.index.own(info, name) if is_static(m) == static]
             if held:
-                field = len(held) == 1 and held[0].decl.kind == "field"
-                return Given((held[0].id,), info.home, (held[0].decl.value,)) if field else None
-        return None
+                return held
+        return ()
 
     def returned_by(self, function: Any) -> Given | None:
         if function is None or function[0] != "b":

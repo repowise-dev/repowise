@@ -105,19 +105,19 @@ class LibraryValues(Definitions):
     def _receiver_type(self, expr: Any, answer: Answer, env: Frame) -> Receiver | None:
         if answer.unknown == "receiver":
             return self._library_type(expr[1], env)
-        if len(answer.outside) != 1 or answer.outside[0].startswith(NO_IMPORT):
-            return None
-        value = arms(self.value(expr[1], env))
-        held = {arm and arm[0] for arm in value if arm != NULL}
-        name = answer.outside[0].removesuffix(f".{expr[2]}")
-        if not held or name == answer.outside[0]:
+        name = _type_called(answer.outside, expr[2])
+        value = [arm for arm in arms(self.value(expr[1], env)) if arm != NULL] if name else []
+        held = {arm and arm[0] for arm in value}
+        if name is None or not held:
             return None
         if held <= {"c", "v", "s"}:
-            only = all(self._derives_from_one(arm) for arm in value if arm != NULL)
+            only = all(self._derives_from_one(arm) for arm in value)
             return Receiver(name, "inherited") if only else None
-        if held != {"x"} or not is_type(name):
-            return None
-        made = self._library_type(expr[1], env)
+        return self._outside_value(expr[1], name, env) if held == {"x"} and is_type(name) else None
+
+    def _outside_value(self, expr: Any, name: str, env: Frame) -> Receiver | None:
+        """The type *name* of *expr*, by what made it where that gives the same."""
+        made = self._library_type(expr, env)
         if made is not None and (made == _A_NAME or made.type == name):
             return made
         return Receiver(name, "declared")
@@ -201,6 +201,14 @@ class LibraryValues(Definitions):
                 return None
 
         return self.index.answer(("made", *given.key), compute, None)
+
+
+def _type_called(outside: Sequence[str], member: str) -> str | None:
+    """The library type whose *member* is the one callee in *outside*."""
+    if len(outside) != 1 or outside[0].startswith(NO_IMPORT):
+        return None
+    name = outside[0].removesuffix(f".{member}")
+    return name if name != outside[0] else None
 
 
 def is_type(name: str) -> bool:

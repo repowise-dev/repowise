@@ -164,18 +164,19 @@ class PythonReader(LibraryValues):
             held = self.index.own(info, name)
             if not held:
                 continue
-            if self._given_again(whole, name, info):
-                return None
-            decl = held[0].decl
-            if decl.kind == "attribute":
-                return Given((info.key, name), info.home, (decl.value,))
-            computed: Any = self._program.own_member(info, name)
+            return None if self._given_again(whole, name, info) else self._given_in(info, held[0].decl)
+        return None
+
+    def _given_in(self, info: TypeInfo, decl: Any) -> Given | None:
+        """What an instance of the class *info* is given as its member *decl*."""
+        if decl.kind != "attribute":
+            computed: Any = self._program.own_member(info, decl.name)
             if computed is not None and computed[1] is not None and computed[1][:2] == ("d", "property"):
                 return self.returned_by(computed[1][2])
             # What a class body makes may stand for something else on an instance.
-            cleared = decl.value is not None and decl.value[0] == "any" and _is_none(decl.value[1][0])
-            return Given((info.key, name), info.home, (decl.value,)) if cleared else None
-        return None
+            if decl.value is None or decl.value[0] != "any" or not _is_none(decl.value[1][0]):
+                return None
+        return Given((info.key, decl.name), info.home, (decl.value,))
 
     def _given_again(self, t: Any, name: str, owner: TypeInfo) -> bool:
         """Whether a type of the repo below *t* declares the *name* that *t* has from
