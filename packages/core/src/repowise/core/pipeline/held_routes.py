@@ -139,6 +139,8 @@ async def _read(
         routes_fingerprint,
     )
 
+    if getattr(graph_builder, "build_units", None) is None:
+        raise ValueError("no build units were read")
     index = _run_index(
         repo_path,
         graph_builder.graph(),

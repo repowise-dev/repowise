@@ -93,6 +93,46 @@ def test_a_script_and_the_module_that_starts_it_are_one_program(tmp_path: Path) 
     assert listed["command", "tool sync"] == "tool/cli.py::sync"
 
 
+def test_an_installed_command_other_code_imports_is_still_the_program(tmp_path: Path) -> None:
+    listed = _listed(
+        tmp_path,
+        {
+            "pyproject.toml": PYPROJECT.format("tool.cli"),
+            "tool/__init__.py": "",
+            "tool/cli.py": CLI,
+            "tool/app.py": "from tool.cli import run\n\nif __name__ == '__main__':\n    run()\n",
+        },
+    )
+    assert {n for (kind, _), n in listed.items() if kind == "program"} == {
+        "tool/app.py",
+        "tool/cli.py::cli",
+    }
+
+
+def test_a_main_module_and_its_dunder_main_are_one_program(tmp_path: Path) -> None:
+    listed = _listed(
+        tmp_path,
+        {
+            "app/__init__.py": "",
+            "app/main.py": "def main():\n    print(1)\n\n\nif __name__ == '__main__':\n    main()\n",
+            "app/__main__.py": "from app.main import main\n\nmain()\n",
+        },
+    )
+    assert [n for (kind, _), n in listed.items() if kind == "program"] == ["app/main.py::main"]
+
+
+def test_a_server_its_worker_imports_is_a_program(tmp_path: Path) -> None:
+    listed = _listed(
+        tmp_path,
+        {
+            "app/__init__.py": "",
+            "app/main.py": "server = object()\n",
+            "app/tasks.py": "from app.main import server\n\nprint(server)\n",
+        },
+    )
+    assert ("program", "app/main.py") in {(k, n) for (k, _), n in listed.items()}
+
+
 def test_a_command_a_manifest_names_counts_in_a_scripts_folder(tmp_path: Path) -> None:
     files = {"scripts/__init__.py": "", "scripts/release.py": CLI}
     assert _listed(tmp_path / "a", files) == {}

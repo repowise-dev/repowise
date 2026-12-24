@@ -7,7 +7,8 @@ from dataclasses import replace
 import networkx as nx
 import pytest
 
-from repowise.core.entries.model import CLI, TOOL, Entry
+from repowise.core.entries.declared import declared_entries
+from repowise.core.entries.model import CLI, KIND_LABELS, TOOL, Entry
 from repowise.core.generation.flow_call_sites import call_context
 from repowise.core.generation.flow_entries import DocSection, doc_mentions
 from repowise.core.generation.flow_pages import select_flow_plans
@@ -37,6 +38,12 @@ def _wide(g: nx.DiGraph, root: str, prefix: str, n: int = 14) -> None:
         _call(g, root, node, 50 + i)
 
 
+def _declared_plans(g: nx.DiGraph, docs=(), **names) -> list:
+    """The plans of the entries *g*'s decorators declare."""
+    entries = declared_entries(g, lambda _path: [], **names)
+    return select_flow_plans(g, entries=entries, docs=docs)
+
+
 # ---------------------------------------------------------------------------
 # Selection
 # ---------------------------------------------------------------------------
@@ -49,7 +56,7 @@ def test_a_declared_command_is_picked_even_when_production_code_calls_it():
     _wide(g, "cli/cmds.py::init_command", "engine")
     # A second command reuses init: the old rule ("nothing calls it") dropped init.
     _call(g, "cli/cmds.py::update_command", "cli/cmds.py::init_command", 55)
-    plans = select_flow_plans(g, program="tool")
+    plans = _declared_plans(g, program="tool")
     init = next(p for p in plans if p.entry_id == "cli/cmds.py::init_command")
     assert init.kind == CLI
     assert init.public == "tool init"
@@ -63,7 +70,7 @@ def test_documented_entries_outrank_bigger_undocumented_ones():
     _wide(g, "srv/a.py::get_big", "big", n=16)
     _wide(g, "srv/b.py::get_answer", "ans", n=13)
     docs = [DocSection("README.md", "Tools", 1, 9, "", ("get_answer(question)",))] * 5
-    plans = select_flow_plans(g, docs=docs)
+    plans = _declared_plans(g, docs=docs)
     assert [p.entry_id for p in plans][:2] == ["srv/b.py::get_answer", "srv/a.py::get_big"]
     assert plans[0].title == "How the get_answer tool answers a call"
 
@@ -84,10 +91,10 @@ def _two_doors(second: str) -> nx.DiGraph:
 def test_a_command_and_a_tool_running_one_engine_get_one_page_under_the_better_documented():
     docs = [DocSection("docs/a.md", "Tools", 1, 9, "", ("get_health(targets)",))] * 3
     docs.append(DocSection("docs/b.md", "CLI", 1, 9, "", ("tool health",)))
-    plans = select_flow_plans(_two_doors("@mcp.tool()"), program="tool", docs=docs)
+    plans = _declared_plans(_two_doors("@mcp.tool()"), program="tool", docs=docs)
     assert [p.public for p in plans] == ["get_health"]
     # Two commands of one CLI sharing that engine are two operations.
-    plans = select_flow_plans(_two_doors('@cli.command("check")'), program="tool", docs=docs)
+    plans = _declared_plans(_two_doors('@cli.command("check")'), program="tool", docs=docs)
     assert sorted(p.public for p in plans) == ["tool check", "tool health"]
 
 
@@ -99,7 +106,7 @@ def test_an_engine_most_entries_run_does_not_merge_them():
         _add(g, node, 1, 9, decorators=[deco])
         _wide(g, node, f"more{n}")
         _call(g, node, "engine/core.py::analyze", 60)
-    plans = select_flow_plans(g, program="tool")
+    plans = _declared_plans(g, program="tool")
     assert {"get_health", "tool health"} <= {p.public for p in plans}
 
 
@@ -123,7 +130,7 @@ def test_the_readme_first_example_is_walked_before_better_mentioned_entries():
         DocSection("README.md", "Quickstart", 4, 9, "", ("tool serve --port 8000",)),
         *[DocSection("docs/tools.md", "Tools", 1, 9, "", ("get_big(x)",))] * 5,
     ]
-    plans = select_flow_plans(g, program="tool", docs=docs)
+    plans = _declared_plans(g, program="tool", docs=docs)
     assert [p.public for p in plans] == ["tool serve", "get_big"]
 
 
@@ -216,14 +223,14 @@ def test_call_context_reads_the_enclosing_block():
 
 def test_every_step_gets_an_excerpt_with_its_call_sites():
     g = _traced_graph()
-    (plan,) = select_flow_plans(g, read=_read)
+    (plan,) = select_flow_plans(g, entries=declared_entries(g, _read), read=_read)
     material = build_material(plan, g, _read, ())
     root = material.excerpts[0]
     assert "    9         build(data)" in root  # the window around a traced call
     assert len(material.excerpts) == len(plan.steps)
     ctx = flow_context(plan, g, {}, {}, material=material)
     assert {s["name"] for s in ctx["exits"]} == {"bail", "recover"}
-    assert ctx["public"] == "run" and ctx["kind"] == CLI
+    assert ctx["public"] == "run" and ctx["kind"] == KIND_LABELS[CLI]
 
 
 def test_a_small_code_cap_drops_the_deepest_steps_code_first():
@@ -260,7 +267,6 @@ def test_a_narrow_citation_inside_a_step_is_kept_and_a_wrong_one_is_grounded():
 
 
 def test_a_package_reexport_in_parentheses_is_public_api():
-    from repowise.core.entries.declared import declared_entries
     from repowise.core.entries.model import API
 
     g = nx.DiGraph()
@@ -268,7 +274,7 @@ def test_a_package_reexport_in_parentheses_is_public_api():
     g.add_node("pkg/__init__.py", node_type="file")
     source = {"pkg/__init__.py": ["from .app import (", "    serve,  # the server", "    _private,", ")"]}
     entries = declared_entries(g, lambda p: source.get(p, []))
-    assert [(e.kind, e.public) for e in entries] == [(API, "serve")]
+    assert [(e.kind, e.name) for e in entries] == [(API, "serve")]
 
 
 def test_a_call_in_a_braced_catch_block_is_a_handler():
@@ -295,7 +301,7 @@ def test_a_command_is_named_after_the_script_that_reaches_it():
     _add(g, "src/acme/cli/cmds.py::init_command", 10, 40, decorators=['@cli.command("init")'])
     _wide(g, "src/acme/cli/cmds.py::init_command", "engine")
     scripts = {"acme-admin": "acme/admin", "acme-cli": "acme/cli"}
-    (plan,) = select_flow_plans(g, program="acme-admin", scripts=scripts)
+    (plan,) = _declared_plans(g, program="acme-admin", scripts=scripts)
     assert plan.public == "acme-cli init"
 
 

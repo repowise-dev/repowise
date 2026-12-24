@@ -13,6 +13,7 @@ outside Python and TypeScript/JavaScript.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
@@ -42,6 +43,7 @@ _UNNAMED = frozenset({"main", "__main__", "program", "app", "index", "server"})
 # Where one file can be a program and a module of another. Elsewhere the language says.
 _MODULE_LANGUAGES = frozenset({"python", "typescript", "javascript", "vue", "svelte", "astro"})
 # ``Startup.cs`` is loaded by the ``Program.cs`` beside it.
+_MAIN_GUARD = re.compile(r"if __name__ == ")
 _LIBRARY_STEMS = GLUE_STEMS | {"__init__", "Startup"}
 _COMMAND_PARSERS = ("external:argparse", "external:commander")
 _ROLE_KINDS = {"scheduled_job": JOB, "event_consumer": CONSUMER}
@@ -57,7 +59,7 @@ def collect_entries(
     services: RepoServices = NO_SERVICES,
 ) -> EntryList:
     """Every known entry of the repository. *files* are its ``FileInfo``."""
-    programs = list(_programs(graph, list(files), repo_root, services))
+    programs = list(_programs(graph, list(files), read, repo_root, services))
     started = {e.node for e in programs}
     named = {e.file for e in programs if e.source != e.file}
     program = program_name(repo_root, graph)
@@ -113,7 +115,11 @@ def _excluded(graph: Any, path: str) -> bool:
 
 
 def _programs(
-    graph: Any, files: list[Any], repo_root: Path | str | None, services: RepoServices
+    graph: Any,
+    files: list[Any],
+    read: LineReader,
+    repo_root: Path | str | None,
+    services: RepoServices,
 ) -> Iterator[Entry]:
     """The commands the manifests install, then the other files that start a program."""
     paths = {f.path for f in files}
@@ -124,12 +130,11 @@ def _programs(
             node = node if node in graph else _main_of(graph, p.path)
             installed.add(p.path)
             yield Entry(node, PROGRAM, p.name, p.manifest, file=p.path)
-    started = sorted(
-        f.path
-        for f in files
-        if f.path not in installed
-        and _starts_a_program(graph, f)
-        and not _runs_installed(graph, f.path, installed)
+    started = _one_each(
+        graph,
+        {f.path: f.language for f in files if _starts_a_program(graph, f)},
+        installed,
+        read,
     )
     beside = Counter(services.service_of(path) for path in started)
     same_name = Counter((services.service_of(p), PurePosixPath(p).name) for p in started)
@@ -166,16 +171,51 @@ def _starts_a_program(graph: Any, info: Any) -> bool:
         return False
     if PurePosixPath(info.path).stem in _LIBRARY_STEMS and not info.is_application_main:
         return False
-    if info.language not in _MODULE_LANGUAGES:
-        return True
-    return not any(
+    return info.language not in _MODULE_LANGUAGES or not any(
         source.startswith("framework:") for source in graph.predecessors(info.path)
-    ) and not _part_of_another(graph, info.path)
+    )
 
 
-def _part_of_another(graph: Any, path: str) -> bool:
-    """Whether production code that *path* does not load itself imports it. An
-    ``app.py`` its own modules import back is still the program."""
+def _one_each(
+    graph: Any, started: Mapping[str, str], installed: Collection[str], read: LineReader
+) -> list[str]:
+    """The files of *started* (``path -> language``) that are programs of their own.
+
+    Not a command a manifest installs, listed already, not the ``python -m`` way
+    into another, and not a module of another that has a program's file name.
+    """
+    starts = {*started, *installed}
+    fronts = {
+        path
+        for path in started
+        if PurePosixPath(path).stem == "__main__"
+        and not (starts - {path}).isdisjoint(graph.successors(path))
+    }
+    starts -= fronts
+    return sorted(
+        path
+        for path, language in started.items()
+        if path not in installed
+        and path not in fronts
+        and not _is_module(graph, path, language, starts, read)
+    )
+
+
+def _is_module(
+    graph: Any, path: str, language: str, starts: Collection[str], read: LineReader
+) -> bool:
+    """Whether *path* is imported as a part of something else, whatever its name says."""
+    if language not in _MODULE_LANGUAGES or not (importers := _outside_importers(graph, path)):
+        return False
+    if language != "python":
+        return True
+    # A worker may import the server's ``main.py``: only another program's own module goes.
+    return not importers.isdisjoint(starts) and not any(map(_MAIN_GUARD.match, read(path)))
+
+
+def _outside_importers(graph: Any, path: str) -> set[str]:
+    """Production files importing *path* that it does not load itself: an ``app.py``
+    its own modules import back is still the program."""
 
     def imports(edges: Iterable[tuple[str, str, Any]], end: int) -> set[str]:
         return {e[end] for e in edges if e[2] == "imports" and e[end] != path}
@@ -190,14 +230,7 @@ def _part_of_another(graph: Any, path: str) -> bool:
         new = imports(graph.out_edges(queue.pop(), data="edge_type"), 1) - seen
         seen |= new
         queue.extend(new)
-    return bool(importers - seen)
-
-
-def _runs_installed(graph: Any, path: str, installed: set[str]) -> bool:
-    """Whether *path* is the ``python -m`` way into a command a manifest installs."""
-    return PurePosixPath(path).stem == "__main__" and not installed.isdisjoint(
-        graph.successors(path)
-    )
+    return importers - seen
 
 
 def _main_of(graph: Any, path: str) -> str:

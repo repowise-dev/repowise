@@ -175,7 +175,7 @@ def services_of_build(graph_builder: Any) -> RepoServices:
 
     units = getattr(graph_builder, "build_units", None)
     if units is None:
-        raise ValueError("no build units were read")
+        return NO_SERVICES
     files = (
         node
         for node, data in graph_builder.graph().nodes(data=True)
