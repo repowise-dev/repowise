@@ -253,7 +253,7 @@ def _cpp_sql(literal: str) -> str:
 # ``SET`` companion; ``SELECT`` requires ``FROM``.
 _SQL_VERB_RE = re.compile(
     r"\bSELECT\s[\s\S]+?\sFROM\s"
-    r"|\bINSERT\s+(?:(?:OR\s+\S+|IGNORE)\s+)?INTO\s"
+    r"|\bINSERT\s+(?:(?:OR\s+(?:ABORT|FAIL|IGNORE|REPLACE|ROLLBACK)|IGNORE)\s+)?INTO\s"
     r"|\bUPDATE\s+\S+\s+SET\s"
     r"|\bDELETE\s+FROM\s"
     r"|\bMERGE\s+INTO\s",

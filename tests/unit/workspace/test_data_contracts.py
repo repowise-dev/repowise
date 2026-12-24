@@ -811,10 +811,14 @@ class TestSqlStringConsumers:
         assert [c.contract_id for c in contracts if c.role == "consumer"] == ["data::counters"]
 
     def test_prose_insert_or_sentence_not_matched(self, tmp_path: Path) -> None:
+        # Lowercase prose is rejected by the literal gate's case/punctuation
+        # checks; a capitalized sentence with punctuation must also be rejected
+        # because ``OR <word>`` is restricted to SQLite conflict clauses.
         _write(
             tmp_path,
             "app/notes.py",
-            'doc = "insert or update into the list before the next sweep"\n',
+            'doc = "insert or update into the list before the next sweep"\n'
+            'note = "Insert or update into list (sorted)"\n',
         )
         contracts = DataExtractor().extract(tmp_path, "api")
         assert contracts == []
