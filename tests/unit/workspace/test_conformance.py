@@ -585,14 +585,15 @@ def test_a_graph_keeps_the_names_of_the_ones_before_it() -> None:
     assert [n.former for n in third.nodes] == [["api", "api-service"], None]
 
 
-def test_a_pattern_says_which_services_new_names_brought_in_or_dropped(tmp_path: Path) -> None:
+def test_a_pattern_says_which_services_new_names_brought_in(tmp_path: Path) -> None:
     last = _graph([_novu("apps/api", "api"), _novu("libs/sdk", "sdk"), _novu("libs/dal", "dal")], [])
     now = _graph(
         [_novu("apps/api", "api-service"), _novu("libs/sdk", "api"), _novu("libs/dal", "dal")], []
     )
     config = WorkspaceConfig(repos=[RepoEntry(path="novu", alias="novu")])
     config.conformance.rules = [
-        ConformanceRule(source="ap?", target="s*"),
+        ConformanceRule(source="ap*", target="s*"),
+        ConformanceRule(source="ap?", target="dal"),
         ConformanceRule(source="novu::*", target="*"),
         ConformanceRule(source="api", target="dal"),
     ]
@@ -603,12 +604,18 @@ def test_a_pattern_says_which_services_new_names_brought_in_or_dropped(tmp_path:
         assert stored is not None and stored.matchers is not None
         return stored.matchers.get("pattern_changes")
 
-    tail = "as service names changed. Write an id to name one service."
+    _keep_former_names(now, last, (), {})
+    # `ap?` and `s*` keep the service they had, and the check says so.
     assert notes(last) == [
-        "The pattern 'ap?' in a rule now also covers novu::libs/sdk ('sdk' to 'api') and no "
-        f"longer covers novu::apps/api ('api' to 'api-service'), {tail}",
-        f"The pattern 's*' in a rule no longer covers novu::libs/sdk ('sdk' to 'api'), {tail}",
+        "The pattern 'ap*' in a rule now also covers novu::libs/sdk ('sdk' to 'api'), as service "
+        "names changed. Write an id to name one service."
     ]
+    renamed = rule_matchers(now, config.conformance.rules, {"novu": []}).renamed
+    assert {(r.text, r.renaming.kept) for r in renamed} == {
+        ("s*", True),
+        ("ap?", True),
+        ("api", True),
+    }
     # Said once: the next update has the names already.
     assert notes(now) is None
 

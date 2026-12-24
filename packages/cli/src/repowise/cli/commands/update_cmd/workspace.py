@@ -220,8 +220,7 @@ def _rerun_analysis_if_config_changed(ws_root: Path, ws_config: Any, started_at:
         console.print(f"[yellow]Cross-repo analysis failed: {exc}[/yellow]")
         return
     console.print("[green]Cross-repo analysis updated.[/green]")
-    print_pattern_changes(ws_root)
-    _print_breaking_changes(ws_root, started_at)
+    _print_analysis_findings(ws_root, started_at)
 
 
 @dataclass
@@ -448,7 +447,7 @@ def _workspace_index_only_update(
 
     from .reporting import show_workspace_completion
 
-    _print_breaking_changes(ws_root, started_at)
+    _print_analysis_findings(ws_root, started_at)
 
     show_workspace_completion(
         ws_name=ws_root.name,
@@ -467,6 +466,15 @@ def _workspace_index_only_update(
 _BREAKING_DETAIL_LINES = 3
 
 
+def _print_analysis_findings(ws_root: Path, started_at: datetime) -> None:
+    """What this update's cross-repo analysis has to tell: rules first, then contracts."""
+    from repowise.core.workspace.conformance import load_conformance_report
+
+    if _report_is_ours(load_conformance_report(ws_root), started_at):
+        print_pattern_changes(ws_root)
+    _print_breaking_changes(ws_root, started_at)
+
+
 def _print_breaking_changes(ws_root: Path, started_at: datetime) -> None:
     """One line naming the contracts this update broke, if any.
 
@@ -477,7 +485,7 @@ def _print_breaking_changes(ws_root: Path, started_at: datetime) -> None:
     from repowise.core.workspace.breaking_change import load_breaking_change_report
 
     report = load_breaking_change_report(ws_root)
-    if not _report_is_ours(report, started_at):
+    if not _report_is_ours(report, started_at) or not report.changes:
         return
     gating = _gating_changes(report)
     repos = sorted(
@@ -511,8 +519,8 @@ def _print_breaking_changes(ws_root: Path, started_at: datetime) -> None:
 
 
 def _report_is_ours(report: Any, started_at: datetime) -> bool:
-    """A report with changes, stamped by this run's cross-repo hooks."""
-    if report is None or not report.ran or not report.changes:
+    """A report stamped by this run's cross-repo hooks."""
+    if report is None or not report.ran:
         return False
     try:
         return not datetime.fromisoformat(report.generated_at or "") < started_at
@@ -643,7 +651,6 @@ def _workspace_docs_update(
         with suppress(Exception):
             run_async(run_cross_repo_hooks(ws_config, ws_root, changed_aliases))
         console.print("[green]Cross-repo analysis updated.[/green]")
-        print_pattern_changes(ws_root)
 
     # Every member, idempotently: docs repos were stamped by their own run.
     _refresh_workspace_editor_project_files(
@@ -788,7 +795,7 @@ def _print_docs_update_summary(
             f"[green]Workspace update complete[/green]: {summary} "
             f"[dim]({time.monotonic() - start:.1f}s)[/dim]"
         )
-        _print_breaking_changes(ws_root, started_at)
+        _print_analysis_findings(ws_root, started_at)
 
 
 def _deferred_tail(core_results: list[Any]) -> str:

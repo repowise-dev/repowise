@@ -470,7 +470,11 @@ def _written_for(
         return None  # nobody has it now, or the repo-wide one, which always had
     recorded = next((c for c in others if c.name.lower() == meant.get(name, "").lower()), None)
     was = recorded or formerly(others, name)
-    return (was, holder, bool(recorded) and was.name.lower() not in names) if was else None
+    if was is None:
+        return None
+    # An entry under the new name has its files, unless that name has moved as well.
+    free = was.name.lower() not in names or was.name.lower() in meant
+    return was, holder, recorded is not None and free
 
 
 def _folder_name(comp: Component, taken: Collection[str]) -> str:

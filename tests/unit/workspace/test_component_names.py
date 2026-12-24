@@ -167,6 +167,20 @@ def test_entries_for_the_old_and_the_new_name_say_what_the_old_one_covers(flip: 
     assert not found.get("api").renaming.kept
 
 
+@pytest.mark.parametrize("flip", [False, True])
+def test_entries_whose_names_swapped_keep_their_files(flip: bool) -> None:
+    derived = [
+        Component(name="web", source="build-unit", root="apps/api", former=("api",)),
+        Component(name="api", source="build-unit", root="apps/web", former=("web",)),
+    ]
+    entries = [Component(name="api"), Component(name="web")]
+    files = ["apps/api/a.ts", "apps/web/b.ts"]
+    found = resolve_components(
+        entries[::-1] if flip else entries, derived, files, {"api": "web", "web": "api"}
+    )
+    assert found.files == {"api": files[:1], "web": files[1:]}
+
+
 def test_the_repo_wide_component_has_always_had_the_name_of_the_repo() -> None:
     root = Component(name="api", source="build-unit", root=".")
     found = resolve_components([Component(name="api")], [root, _MOVED[0]], [_API, "main.go"])

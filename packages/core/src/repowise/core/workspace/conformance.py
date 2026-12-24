@@ -458,33 +458,33 @@ def pattern_changes(
     rules: list[ConformanceRule],
     tags_by_repo: dict[str, list[str]] | None = None,
 ) -> list[str]:
-    """What each pattern of *rules* covers now and did not in *last*, or no longer
-    covers, because a service's name changed in between.
+    """The services each pattern of *rules* covers now and did not in *last*, because
+    their names changed in between. It drops none: see :func:`_covering`.
 
     Only the update that changes the names can tell. After it, an old pattern
     reads the same as one written with the new names.
     """
     tags = tags_by_repo or {}
     before = {n.id: n for n in [*last.nodes, *last.unlinked]}
-    changed = [
-        (was, now)
-        for now in [*graph.nodes, *graph.unlinked]
-        if (was := before.get(now.id)) and was.name != now.name
-    ]
-    out: dict[str, None] = {}
-    for text in (side.strip() for rule in rules for side in (rule.source, rule.target)):
-        if not is_pattern(text):
+    nodes = _known_nodes(graph, tags)
+    renamed = [n for n in nodes if n.id in before and before[n.id].name != n.name]
+    out: list[str] = []
+    for text in dict.fromkeys(m.strip() for rule in rules for m in (rule.source, rule.target)):
+        if not renamed or not is_pattern(text):
             continue
-        covers = compile_matcher(text)
-        moves = [(w, n) for w, n in changed if covers(w, tags) != covers(n, tags)]
-        came = [f"{n.id} ('{w.name}' to '{n.name}')" for w, n in moves if covers(n, tags)]
-        left = [f"{n.id} ('{w.name}' to '{n.name}')" for w, n in moves if covers(w, tags)]
-        parts = [f"now also covers {listed(came)}"] if came else []
-        parts += [f"no longer covers {listed(left)}"] if left else []
-        if parts:
-            said = f"The pattern '{text}' in a rule {' and '.join(parts)}, as service names changed."
-            out[f"{said} Write an id to name one service."] = None
-    return list(out)
+        covered = _covering(text, list(before.values()), tags)[0]
+        covers = _covering(text, nodes, tags)[0]
+        came = [
+            f"{n.id} ('{before[n.id].name}' to '{n.name}')"
+            for n in renamed
+            if covers(n, tags) and not covered(before[n.id], tags)
+        ]
+        if came:
+            out.append(
+                f"The pattern '{text}' in a rule now also covers {listed(came)}, as service "
+                "names changed. Write an id to name one service."
+            )
+    return out
 
 
 def build_conformance_report(
