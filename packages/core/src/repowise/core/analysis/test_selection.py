@@ -1592,11 +1592,7 @@ def _file_tests(
     # the helper its name says: other tests may use it without an import.
     own_helper = is_test_helper(path) and not ev.named(path)
     helpers = sorted(
-        {
-            f
-            for _, f in found
-            if f is not None and not ev.named(f)
-        }
+        {f for _, f in found if f is not None and not ev.named(f)}
         - ev.deleted
         - scopes
         - {path}
