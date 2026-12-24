@@ -40,6 +40,9 @@ MAX_MANIFESTS = 20
 #: Rows kept per fact; the value still counts all of them.
 MAX_ROWS = 50
 
+#: Files an npm ``package.json`` covers.
+JS_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+
 #: Statuses the files fact lists; a plain edit is the files table's business.
 _SHAPE_STATUSES = ("added", "deleted", "renamed")
 
@@ -317,21 +320,50 @@ def _parse(sources: Mapping[str, bytes]) -> list[Any]:
 
 
 def public_ids(parsed: Iterable[Any]) -> frozenset[str]:
-    """Ids of symbols declared public whose enclosing class (if any) is public too."""
+    """Ids of symbols declared public that a caller can reach: every class around
+    one is public too, and no function body holds it."""
     out: set[str] = set()
     for pf in parsed:
         symbols = list(getattr(pf, "symbols", None) or [])
-        # A parent is hidden only when no public symbol shares its name: a
-        # private helper named like a public class never hides its members.
-        hidden = {s.name for s in symbols if s.visibility != "public"} - {
-            s.name for s in symbols if s.visibility == "public"
-        }
+        # A C# namespace has no visibility of its own (the parser says internal).
+        hidden = _hidden_names(
+            [s for s in symbols if s.kind != "module" or not pf.file_info.path.endswith(".cs")]
+        )
+        # An old-style JavaScript class is a function whose members are public.
+        script = pf.file_info.path.endswith(JS_SUFFIXES)
+        bodies = {_local(s.id) for s in symbols if s.kind in _CALLABLES and not script}
         out.update(
             s.id
             for s in symbols
-            if s.visibility == "public" and (s.parent_name or "") not in hidden
+            if s.visibility == "public"
+            and _bare(s.parent_name or "") not in hidden
+            and bodies.isdisjoint(_enclosing(s.id))
         )
     return frozenset(out)
+
+
+def _hidden_names(symbols: Sequence[Any]) -> set[str]:
+    """Names in one file that hide the members under them: every symbol of the
+    name is not public, or is declared inside a hidden one. A constructor and a
+    function do not count, as they share a class's name without being it."""
+    holders = [s for s in symbols if s.kind not in _CALLABLES]
+    hidden: set[str] = set()
+    while True:
+        shown = {
+            s.name
+            for s in holders
+            if s.visibility == "public" and _bare(s.parent_name or "") not in hidden
+        }
+        found = {s.name for s in holders} - shown
+        if found == hidden:
+            return hidden
+        hidden = found
+
+
+def _enclosing(symbol_id: str) -> Iterable[str]:
+    """The local ids around a symbol: ``A`` and ``A::f`` for ``A::f::Inner``."""
+    parts = _local(symbol_id).split("::")
+    return ("::".join(parts[:i]) for i in range(1, len(parts)))
 
 
 async def _callers_graph(session: Any, repo_id: str, paths: Sequence[str]) -> dict:
@@ -395,16 +427,18 @@ def closed_paths(source: Any, base_sha: str | None, paths: Sequence[str]) -> fro
     change, read at its base (a break is to what consumers had).
 
     * JavaScript or TypeScript under a ``package.json`` that says
-      ``"private": true`` (an app, or a workspace package never published);
+      ``"private": true`` (an app, or a workspace package never published),
+      unless it is the repository's root one and lists the ``files`` and the
+      entry (``main``/``exports``) of a package: a release script publishes it.
+      Below the root the same keys are as often an app's deploy list;
     * Go under an ``internal/`` directory (the toolchain refuses the import
       from outside its parent).
 
     Ceiling: a JS/TS file of a published package still counts even when the
     package's entry (``exports``/``main``) never reaches it; reading that
     reachability is the upgrade path. A nearest manifest that does not
-    parse leaves its files open. Python has no such marker: an
-    underscore module (``pkg/_core.py``) is often the public API re-exported
-    by ``pkg/__init__.py``, so it is not closed.
+    parse leaves its files open. A private Python module is read name by
+    name instead (:func:`_unpublished`).
     """
     import json
     import posixpath
@@ -419,13 +453,17 @@ def closed_paths(source: Any, base_sha: str | None, paths: Sequence[str]) -> fro
     js = [
         p
         for p in paths
-        if p.endswith((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"))
+        if p.endswith(JS_SUFFIXES)
     ]
     wanted = sorted({manifest(d) for p in js for d in dirs(p)})
     private: dict[str, bool] = {}
     for rel, raw in (source.read(base_sha, wanted) if wanted and base_sha else {}).items():
         try:
-            private[rel] = json.loads(raw).get("private") is True
+            data = json.loads(raw)
+            released = rel == "package.json" and data.get("files") and (
+                data.get("main") or data.get("exports")
+            )
+            private[rel] = data.get("private") is True and not released
         except (ValueError, AttributeError):
             private[rel] = False  # unreadable: nothing says it is closed
     out = set()
@@ -438,6 +476,33 @@ def closed_paths(source: Any, base_sha: str | None, paths: Sequence[str]) -> fro
             if nearest is not None and private[nearest]:
                 out.add(p)
     return frozenset(out)
+
+
+def _unpublished(
+    source: Any, base_sha: str, base: Sequence[Any], head: Sequence[Any], public: frozenset[str]
+) -> frozenset[str]:
+    """The *public* symbols of private Python modules that no public module
+    imports (:mod:`.private_modules`). Read only when one was removed or edited
+    in its signature, as only those can become rows. Blocking."""
+    from repowise.core.changes.private_modules import is_private, read_published
+
+    kept = {(s.id, s.signature) for pf in head for s in pf.symbols or ()}
+    private = {
+        pf.file_info.path: [s for s in pf.symbols or () if s.id in public]
+        for pf in base
+        if is_private(pf.file_info.path)
+    }
+    moved = [p for p, syms in private.items() if any((s.id, s.signature) not in kept for s in syms)]
+    if not moved or not getattr(source, "repo_path", None):
+        return frozenset()
+    names = read_published(source, base_sha, moved)
+    return frozenset(
+        s.id
+        for path, published in names.items()
+        if published is not None
+        for s in private[path]
+        if _local(s.id).split("::", 1)[0] not in published
+    )
 
 
 async def api_inputs(
@@ -463,12 +528,16 @@ async def api_inputs(
         _parsed_sides, source, pair, production
     )
     closed = await asyncio.to_thread(closed_paths, source, pair.base_sha or None, production)
+    public = public_ids(base_parsed)
+    public -= await asyncio.to_thread(
+        _unpublished, source, pair.base_sha, base_parsed, head_parsed, public
+    )
     graph = await _callers_graph(session, repo_id, list(production))
     return ApiInputs(
         graph,
         base_parsed,
         head_parsed,
-        public_ids(base_parsed),
+        public,
         tuple(production),
         tuple(unparsed),
         closed,
@@ -486,6 +555,7 @@ def api_impact(inputs: ApiInputs) -> Any:
         head_parsed=inputs.head_parsed,
         changed_set=set(inputs.production),
         added_ranges_by_file={},
+        removal_only_kinds=_VALUE_KINDS,
     )
 
 
@@ -496,6 +566,12 @@ UNCERTAIN = "uncertain"
 
 #: Symbol kinds that hold members, so a member row folds into theirs.
 _CONTAINERS = frozenset({"class", "interface", "trait", "struct", "enum", "impl"})
+
+#: Kinds that hold a body: what is declared inside one is local to it.
+_CALLABLES = frozenset({"function", "method", "constructor"})
+
+#: Kinds only a removal counts for: an edited value or alias calls for no caller's change.
+_VALUE_KINDS = frozenset({"constant", "variable", "type_alias"})
 
 
 def certainty_of(row: Mapping[str, Any]) -> str:
@@ -523,6 +599,8 @@ class _Head:
     #: ``{local id: files}`` of symbols the head side declares and the base side did not.
     new: dict[str, set[str]]
     by_id: dict[str, Any]
+    #: ``{(file, class name)}`` the head side declares.
+    classes: frozenset[tuple[str, str]]
 
 
 def _head_view(inputs: ApiInputs) -> _Head:
@@ -543,12 +621,19 @@ def _head_view(inputs: ApiInputs) -> _Head:
             base = _bare(h.parent_name)
             bases[(path, h.child_name)].append(base)
             by_name[h.child_name].append(base)
-    return _Head(files, frozenset(by_id), members, bases, by_name, new, by_id)
+    classes = frozenset(
+        (path, s.name)
+        for path, pf in files.items()
+        for s in pf.symbols or ()
+        if s.kind in _CONTAINERS
+    )
+    return _Head(files, frozenset(by_id), members, bases, by_name, new, by_id, classes)
 
 
 def _bare(name: str) -> str:
-    """A base class as declared, without module, generics or call: ``ForgeApi``."""
-    for cut in ("[", "<", "("):
+    """A class as declared, without module, generics (C#'s ``View`2`` included)
+    or call: ``ForgeApi``."""
+    for cut in ("[", "<", "(", "`"):
         name = name.split(cut, 1)[0]
     return name.strip().rsplit(".", 1)[-1].rsplit("::", 1)[-1]
 
@@ -691,6 +776,8 @@ def _removal(
     removed, or ``None`` when the old way to reach it still works."""
     if c.symbol_id in head.ids:  # still declared there, as another kind
         return None
+    if _still_offered(c, base, head):
+        return None
     parent = getattr(base, "parent_name", None)
     if parent:
         if (c.file, parent) in gone:  # the class row says it for its members
@@ -718,6 +805,51 @@ def _removal(
         # The code lives on; only an import of the old path breaks.
         return UNCERTAIN, f"moved to {landed[0]}"
     return MEASURED, None
+
+
+def _still_offered(c: Any, base: Any, head: _Head) -> bool:
+    """Whether a caller still finds the removed *base* where it looked, under
+    another symbol id:
+
+    * an overload was added beside it, or its parameter types are now written
+      another way: the class still has the name with a signature every old call fits;
+    * it sits in another file of its C# namespace or Go package, whose callers
+      never name the file (for a C# ``partial`` class that is one part gone; the
+      members it lost have rows of their own);
+    * a C# or Java constructor that took nothing, now written by the compiler.
+
+    Ceiling: only files the change holds are read, so a class or function whose
+    other declaration the change left alone reads removed.
+    """
+    if base is None:
+        return False
+    same = [
+        s
+        for path, pf in head.files.items()
+        if path == c.file or _one_unit(path, c.file)
+        for s in pf.symbols or ()
+        if s.name == c.name and s.parent_name == base.parent_name
+    ]
+    if base.kind in _CONTAINERS:
+        return any(s.kind == base.kind and s.visibility == "public" for s in same)
+    if any(s.visibility == "public" and _same_contract(c, base, s) for s in same):
+        return True
+    return (
+        c.file.endswith((".cs", ".java"))
+        and c.name == _bare(base.parent_name or "")
+        and re.search(r"\(\s*\)", base.signature or "") is not None
+        and not same
+        and any(cls == base.parent_name for _path, cls in head.classes)
+    )
+
+
+def _one_unit(path: str, other: str) -> bool:
+    """Whether two files declare into one namespace, so callers name neither:
+    any two C# files, two Go files of one folder."""
+    if path.endswith(".cs") and other.endswith(".cs"):
+        return True
+    both_go = path.endswith(".go") and other.endswith(".go")
+    return both_go and path.rpartition("/")[0] == other.rpartition("/")[0]
 
 
 def _same_contract(c: Any, base: Any, new: Any) -> bool:

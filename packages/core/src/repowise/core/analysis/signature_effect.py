@@ -173,13 +173,51 @@ def _strip_comments(text: str, lang: str | None) -> str:
     return "".join(out)
 
 
+#: A Java or Kotlin annotation (``@Nonnull``, ``@Size(max = 2)``): no call site sees it.
+_JVM_ANNOTATION = re.compile(r"@(?!interface\b)[\w.:]+(?:\((?:[^()]|\([^()]*\))*\))?\s*")
+#: A C# attribute (``[NotNull]``, ``[Range(0, 1)]``), which opens a signature or a parameter.
+_CS_ATTRIBUTE = re.compile(r"(?:(?<=[(,])\s*|^\s*)(?:\[[A-Za-z][\w.]*(?:\([^\]]*\))?\]\s*)+")
+#: ``string?``: on a reference type the mark is a compiler hint, on a value type another type.
+_CS_NULLABLE = re.compile(r"(?P<type>[\w>\]]+)\?(?=[\s,>)\[\]]|$)")
+_CS_VALUE_TYPES = frozenset(
+    "bool byte sbyte short ushort int uint long ulong nint nuint char float double decimal "
+    "DateTime DateTimeOffset DateOnly TimeOnly TimeSpan Guid Half Int128 UInt128 BigInteger "
+    "CancellationToken KeyValuePair".split()
+)
+
+#: The framework's names for the C# keywords: ``Write(Int32 n)`` is ``Write(int n)``.
+_CS_ALIASES = {
+    "Boolean": "bool", "Byte": "byte", "SByte": "sbyte", "Int16": "short", "UInt16": "ushort",
+    "Int32": "int", "UInt32": "uint", "Int64": "long", "UInt64": "ulong", "Char": "char",
+    "Single": "float", "Double": "double", "Decimal": "decimal", "String": "string",
+    "Object": "object",
+}  # fmt: skip
+_CS_ALIAS = re.compile(rf"(?<![\w.])(?:System\.)?({'|'.join(_CS_ALIASES)})(?=[\[\]?,>\s])")
+
 #: Go's ``any`` is an alias of ``interface{}`` (Go 1.18), so a rewrite between them is no change.
 _GO_EMPTY_INTERFACE = re.compile(r"\binterface\s*\{\s*\}")
 
 
 def _normalize(signature: str, lang: str | None) -> str:
     text = re.sub(r"\s+", " ", _strip_comments(signature or "", lang)).strip()
-    return _GO_EMPTY_INTERFACE.sub("any", text) if lang == "go" else text
+    if lang == "go":
+        return _GO_EMPTY_INTERFACE.sub("any", text)
+    if lang in ("java", "kotlin"):
+        return _JVM_ANNOTATION.sub("", text)
+    if lang == "csharp":
+        text = _CS_ALIAS.sub(lambda m: _CS_ALIASES[m[1]], _CS_ATTRIBUTE.sub("", text))
+        return _CS_NULLABLE.sub(_without_hint, text)
+    return text
+
+
+def _without_hint(m: re.Match[str]) -> str:
+    """A C# nullable mark kept only where it names another type.
+
+    CEILING: a struct or enum outside :data:`_CS_VALUE_TYPES` reads as a
+    reference type, so ``Color`` becoming ``Color?`` is missed; the text does
+    not say which it is, and most such marks are nullable hints being added.
+    """
+    return m.group() if m["type"] in _CS_VALUE_TYPES else m["type"]
 
 
 def _top_level_mask(text: str, lang: str | None) -> list[bool] | None:

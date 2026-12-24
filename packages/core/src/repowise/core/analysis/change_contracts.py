@@ -159,7 +159,7 @@ class ContractImpact:
 
 
 def symbol_index(
-    parsed: Any, changed_set: set[str] | None = None
+    parsed: Any, changed_set: set[str] | None = None, kinds: frozenset[str] = REPORTED_KINDS
 ) -> dict[str, dict[str, SymbolFacts]]:
     """``{file_path: {symbol_id: SymbolFacts}}`` from either shape of parse.
 
@@ -189,7 +189,7 @@ def symbol_index(
         symbols = pf.get("symbols") if isinstance(pf, dict) else getattr(pf, "symbols", None)
         bucket: dict[str, SymbolFacts] = {}
         for sym in symbols or []:
-            facts = _facts(sym, path)
+            facts = _facts(sym, path, kinds)
             if facts is not None:
                 # Same-arity overloads in one class share an id -- Java and C#
                 # register a parameter-count discriminator, so ``foo(int)`` and
@@ -201,11 +201,11 @@ def symbol_index(
     return out
 
 
-def _facts(sym: Any, path: str) -> SymbolFacts | None:
+def _facts(sym: Any, path: str, kinds: frozenset[str]) -> SymbolFacts | None:
     get = sym.get if isinstance(sym, dict) else lambda k, d=None: getattr(sym, k, d)
     name = get("name")
     kind = str(get("kind") or "")
-    if not name or kind not in REPORTED_KINDS:
+    if not name or kind not in kinds:
         return None
     # A method's qualified id carries its class ("f.py::Cls::method"); the
     # graph's call edges are keyed on that id, so prefer the parser's own id.
@@ -275,6 +275,7 @@ def analyze_contract_impact(
     added_ranges_by_file: dict[str, list[tuple[int, int]]],
     base_is_snapshot: bool = False,
     callers_per_symbol: int | None = None,
+    removal_only_kinds: frozenset[str] = frozenset(),
 ) -> ContractImpact:
     """Classify each changed symbol and resolve its callers.
 
@@ -286,9 +287,14 @@ def analyze_contract_impact(
     ``callers_per_symbol`` caps the rendered ``outside_callers`` list. It
     defaults to ``None`` (the full population); ``callers_total`` and
     ``outside_callers_total`` are computed before any cap bites.
+
+    ``removal_only_kinds`` are kinds beside :data:`REPORTED_KINDS` whose removal
+    is reported and nothing else: every edit of a constant's value reads as a
+    signature change.
     """
-    base = symbol_index(base_parsed, changed_set)
-    head = symbol_index(head_parsed, changed_set)
+    kinds = REPORTED_KINDS | removal_only_kinds
+    base = symbol_index(base_parsed, changed_set, kinds)
+    head = symbol_index(head_parsed, changed_set, kinds)
     callers = caller_index(graph)
     guessed = {(s, t) for s, t, origin in _call_links(graph) if link_level(origin) == "guess"}
 
@@ -304,6 +310,8 @@ def analyze_contract_impact(
         # moved between classes reads as removed + added rather than as an edit
         # to whichever same-named method sits in that class.
         for symbol_id, facts in sorted(head_syms.items()):
+            if facts.kind in removal_only_kinds:
+                continue
             prior = base_syms.get(symbol_id)
             effect = None
             if prior is not None and prior.signature != facts.signature:
