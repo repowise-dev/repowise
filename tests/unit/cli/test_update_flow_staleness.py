@@ -29,7 +29,12 @@ def _db_url(repo_path: Path) -> str:
     return f"sqlite+aiosqlite:///{repo_path / '.repowise' / 'wiki.db'}"
 
 
-async def _seed(repo_path: Path, stored: dict = _STORED, meta: dict | None = None) -> None:
+async def _seed(
+    repo_path: Path,
+    stored: dict = _STORED,
+    meta: dict | None = None,
+    content: str = "body",
+) -> None:
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
@@ -51,7 +56,7 @@ async def _seed(repo_path: Path, stored: dict = _STORED, meta: dict | None = Non
                 repository_id=repo.id,
                 page_type=page_id.partition(":")[0],
                 title=page_id,
-                content="body",
+                content=content,
                 target_path=page_id.split(":", 1)[1],
                 source_hash="h",
                 model_name="m",
@@ -197,6 +202,35 @@ def test_a_front_page_goes_stale_when_a_file_it_quotes_changes(
 def test_a_new_entry_point_in_an_existing_file_marks_both_front_pages(run):
     run.repo_structure.entry_points = ["src/a.py"]
     assert _front_freshness(run, path="src/a.py") == ("stale", "stale")
+
+
+def test_each_front_page_is_held_against_the_entry_points_it_lists(run):
+    def store(page_id: str, *entries: str) -> None:
+        names = [f"`{entry}`" for entry in entries]
+        content = (
+            f"# Getting Started\n\n## Entry points\n- {chr(10).join(names)}\n"
+            if page_id == _FRONTS[1]
+            else f"`r` is a python codebase of 2 files. Execution starts at {', '.join(names)}."
+        )
+        asyncio.run(_seed(run.repo_path, {page_id: ("template", [])}, content=content))
+
+    def update(path: str) -> tuple[str, str]:
+        run.file_diffs = [SimpleNamespace(path=path, old_path=None, status="modified")]
+        stale_targets.stale_front_pages(run)
+        freshness = asyncio.run(_freshness(run.repo_path))
+        return freshness[_FRONTS[0]], freshness[_FRONTS[1]]
+
+    for page_id in _FRONTS:
+        store(page_id, "src/main.py")
+    run.repo_structure.entry_points = ["src/main.py"]
+    assert update("src/a.py") == ("fresh", "fresh")
+    assert update("CONTRIBUTING.md") == ("fresh", "stale")
+    # Getting Started is stale already; the overview still has to follow the new list.
+    run.repo_structure.entry_points = ["src/a.py", "src/main.py"]
+    assert update("src/a.py") == ("stale", "stale")
+    # The overview rendered alone stays fresh beside the old Getting Started.
+    store(_FRONTS[0], "src/main.py", "src/a.py")
+    assert update("src/a.py") == ("fresh", "stale")
 
 
 @pytest.mark.parametrize(

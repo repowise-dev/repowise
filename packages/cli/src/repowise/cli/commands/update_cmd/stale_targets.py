@@ -221,7 +221,11 @@ async def _mark_front_pages(run: UpdateRun, *, overview: bool, started: bool) ->
     from sqlalchemy import or_, select
 
     from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.core.generation.entry_points import orientation_entry_points
+    from repowise.core.generation.entry_points import (
+        orientation_entry_points,
+        orientation_entry_points_view,
+        overview_names,
+    )
     from repowise.core.generation.models import STUB_FALLBACK_ERROR, compute_page_id
     from repowise.core.generation.onboarding import SLOT_GETTING_STARTED, target_path
     from repowise.core.generation.onboarding.subkinds.getting_started import (
@@ -234,7 +238,8 @@ async def _mark_front_pages(run: UpdateRun, *, overview: bool, started: bool) ->
     from repowise.core.pipeline.persist import mark_page_ids_stale
 
     started_id = compute_page_id("onboarding", target_path(SLOT_GETTING_STARTED))
-    entries = orientation_entry_points(run.repo_structure, limit=MAX_ENTRY_POINTS)
+    entries = orientation_entry_points(run.repo_structure)
+    shown = orientation_entry_points_view(entries)
     engine = create_engine(get_db_url_for_repo(run.repo_path))
     try:
         async with get_session(create_session_factory(engine)) as session:
@@ -242,7 +247,7 @@ async def _mark_front_pages(run: UpdateRun, *, overview: bool, started: bool) ->
             if repo is None:
                 return
             found = await session.execute(
-                select(Page.id, Page.content, Page.freshness_status).where(
+                select(Page.id, Page.content).where(
                     Page.repository_id == repo.id,
                     or_(Page.page_type == "repo_overview", Page.id == started_id),
                     Page.provider_name == "template",
@@ -251,16 +256,17 @@ async def _mark_front_pages(run: UpdateRun, *, overview: bool, started: bool) ->
                     Page.freshness_status != "tombstone",
                 )
             )
-            pages = {page_id: (text, freshness) for page_id, text, freshness in found}
-            text, freshness = pages.get(started_id, ("", ""))
-            # Fresh only: a page already stale lists old entry points until it is rendered.
-            if freshness == "fresh" and listed_entry_points(text) != entries:
-                overview = started = True
-            await mark_page_ids_stale(
-                session,
-                repo.id,
-                {page_id for page_id in pages if (started if page_id == started_id else overview)},
-            )
+            # Each page is held against its own list, so one rendered alone stays fresh.
+            stale = {
+                page_id
+                for page_id, text in found
+                if (
+                    started or listed_entry_points(text) != entries[:MAX_ENTRY_POINTS]
+                    if page_id == started_id
+                    else overview or not overview_names(text, shown)
+                )
+            }
+            await mark_page_ids_stale(session, repo.id, stale)
     finally:
         await engine.dispose()
 
