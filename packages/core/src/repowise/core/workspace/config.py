@@ -502,6 +502,17 @@ def find_workspace_root(start: Path | None = None, *, any_repo: bool = False) ->
         current = parent
 
 
+def member_alias(repo_root: Path) -> str | None:
+    """What the workspace around *repo_root* calls it, None for a repo that is no member."""
+    ws_root = find_workspace_root(repo_root)
+    if ws_root is None:
+        return None
+    try:
+        return WorkspaceConfig.load(ws_root).alias_for_path(ws_root, repo_root)
+    except Exception:  # any broken config: callers report it as before
+        return None
+
+
 def _member_paths(ws_root: Path) -> frozenset[Path]:
     """Where the members of the workspace at *ws_root* are, resolved. Kept per state
     of its file: tool calls ask each time, and a long list is slow to parse."""
