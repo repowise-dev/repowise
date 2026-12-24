@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from repowise.core.generation.context.evidence import EvidenceItem
+from repowise.core.generation.page_generator.orchestrate import _GenerationRun
 from repowise.core.generation.page_generator.written_check import check_written
 
 PROMPT = """#### How `lens open` shows a file
@@ -80,7 +83,10 @@ def test_a_list_of_terms_at_the_end_is_not_a_reading_list() -> None:
 
 
 def test_a_tip_that_shares_a_list_with_a_page_name_stays() -> None:
-    page = "## Troubles\n\n- **Rendering** is slow.\n- **Permission denied** means no rights.\n"
+    page = (
+        "## Troubles\n\n- **Rendering** is slow.\n- **Permission denied** means no rights.\n\n"
+        "```md\n- **Rendering** draws.\n- **Rendering** has themes.\n```\n"
+    )
     assert _check(page) == page
 
 
@@ -112,3 +118,29 @@ def test_code_is_left_as_written() -> None:
 )
 def test_a_block_that_shows_a_fence_is_one_block(block: str) -> None:
     assert _check(f"Before.\n\n{block}") == f"Before.\n\n{block}"
+
+
+def test_a_stored_page_this_run_removes_is_no_page_to_read() -> None:
+    stored = {
+        "flow_page:cli-open": ("How `lens open` works", "fresh"),
+        "flow_page:cli-close": ("How `lens close` works", "fresh"),
+        "module_page:src": ("Source", "fresh"),
+        "module_page:old": ("Old", "fresh"),
+        "onboarding:onboarding/active_landscape": ("Project activity", "fresh"),
+        "file_page:gone.py": ("Gone", "tombstone"),
+    }
+    prior = {
+        page_id: SimpleNamespace(title=title, freshness_status=status)
+        for page_id, (title, status) in stored.items()
+    }
+    run = SimpleNamespace(
+        gen=SimpleNamespace(_prior_pages=prior),
+        flow_plans=lambda: [SimpleNamespace(page_id="flow_page:cli-open")],
+        sel_module_groups=[SimpleNamespace(key="src")],
+        only_page_ids=None,
+    )
+    kept = {"How `lens open` works", "Source", "Project activity"}
+    assert set(_GenerationRun.kept_titles(run)) == kept
+    # A run that writes some pages only removes no module page.
+    run.only_page_ids = {"repo_overview:r"}
+    assert set(_GenerationRun.kept_titles(run)) == kept | {"Old"}

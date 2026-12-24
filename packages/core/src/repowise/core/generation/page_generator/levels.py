@@ -701,6 +701,7 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
                     # directory the walker skipped reads as zero rather than
                     # going unmentioned.
                     parsed_files=run.parsed_files,
+                    page_titles=run.kept_titles(),
                     capabilities=capabilities,
                     # What a first-time reader needs: the README, the commands
                     # and walkthroughs, the parts. Only a model writes from it,
@@ -923,5 +924,6 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
         journeys=tuple(run_journeys(run)),
         flow_plans=tuple(run.titled_flow_plans()),
         parts=parts,
+        page_titles=tuple(run.kept_titles()),
         surfaces=_surfaces(run),
     )

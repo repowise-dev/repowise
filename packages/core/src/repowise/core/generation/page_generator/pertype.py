@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -35,7 +35,6 @@ from ..architecture_mermaid import (
 from ..context.assembler import build_concept_index
 from ..context.module_facts import CONNECTIONS_HEADING, connections_markdown, module_base
 from ..context_assembler import FilePageContext
-from ..interlinking import stored_titles
 from ..models import (
     GENERATION_LEVELS,
     STUB_FALLBACK_ERROR,
@@ -548,8 +547,12 @@ class PerTypeGenerationMixin:
         capabilities: Sequence[Capability] = (),
         material: Any = None,
         structural_only: bool = False,
+        page_titles: Collection[str] = (),
     ) -> GeneratedPage:
-        """Write the front page; *structural_only* renders the keyless page this run."""
+        """Write the front page; *structural_only* renders the keyless page this run.
+
+        *page_titles* are the stored pages it may name besides those in its prompt.
+        """
         ctx = self._assembler.assemble_repo_overview(
             repo_structure,
             pagerank,
@@ -624,7 +627,7 @@ class PerTypeGenerationMixin:
         # the stored page kept.
         prose, names = split_names(response.content)
         prose = check_written(
-            prose, user_prompt, evidence.included, stored_titles(self._prior_pages).values()
+            prose, user_prompt, evidence.included, page_titles
         )
         response = replace(response, content=prose)
         names = names or prior_names
@@ -792,7 +795,7 @@ class PerTypeGenerationMixin:
             response.content,
             user_prompt,
             evidence.included,
-            stored_titles(self._prior_pages).values(),
+            signals.page_titles,
         )
         response = replace(response, content=written)
         # Grounding post-check: strip ungrounded path/symbol citations from the

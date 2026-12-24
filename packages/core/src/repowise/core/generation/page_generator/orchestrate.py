@@ -260,6 +260,25 @@ class _GenerationRun:
             self.flow_plans(), {**stored_titles(self.gen._prior_pages), **self.flow_page_titles}
         )
 
+    def kept_titles(self) -> list[str]:
+        """Titles of the stored pages that are still there once this run is stored.
+
+        A walkthrough or module page this run no longer plans is removed after
+        it, too late for a page that names it now.
+        """
+        from ..interlinking import stored_titles
+
+        planned = {"flow_page": {plan.page_id for plan in self.flow_plans()}}
+        if self.only_page_ids is None:
+            planned["module_page"] = {
+                compute_page_id("module_page", group.key) for group in self.sel_module_groups
+            }
+        return [
+            title
+            for page_id, title in stored_titles(self.gen._prior_pages).items()
+            if page_id in planned.get(page_id.partition(":")[0], {page_id})
+        ]
+
     def _flow_page_count(self) -> int:
         """Flow pages this run will emit; none on a file-pages-only update."""
         if getattr(self.config, "file_pages_only", False):

@@ -196,7 +196,11 @@ def _drop_dead_names(
         return content
     before, last = content[: heads[-1]], content[heads[-1] :]
     code = _code_spans(last)
-    items = [m for m in _NAMED_ITEM.finditer(last) if not _CODE_ONLY.fullmatch(m[1].strip())]
+    items = [
+        m
+        for m in _NAMED_ITEM.finditer(last)
+        if outside(m) and not _CODE_ONLY.fullmatch(m[1].strip())
+    ]
     if sum(map(named, items)) * 2 <= len(items):
         return content
     return before + _NAMED_ITEM.sub(keep, last)
