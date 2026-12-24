@@ -46,8 +46,12 @@ _MODULE_LANGUAGES = frozenset(
     {"python", "php", "typescript", "javascript", "vue", "svelte", "astro"}
 )
 _JS_EXPORT = re.compile(r"\s*export\b|.*\bexports\b")
-# ``app.listen(80)`` at the top level, or the guard Node scripts run behind.
-_JS_RUNS = re.compile(r"[^\s/*].*\.listen\(|.*\brequire\.main\s*===?\s*module\b")
+# ``app.listen(80)`` at the top level and not in a one-line function, or the
+# guard Node scripts run behind.
+_JS_RUNS = re.compile(
+    r"(?!(?:async\s+)?function\b|.*\bexports?\b.*(?:=>|\bfunction\b).*\.listen\()"
+    r"[^\s/*].*\.listen\(|.*\brequire\.main\s*===?\s*module\b"
+)
 _PHP_LOADS = re.compile(r"(?!\s*(?://|\*|#)).*\b(?:require|include)(?:_once)?\b")
 # ``Startup.cs`` is loaded by the ``Program.cs`` beside it.
 _LIBRARY_STEMS = GLUE_STEMS | {"__init__", "Startup"}
@@ -77,7 +81,7 @@ def collect_entries(
             for e in declared_entries(graph, read, program, python_scripts(repo_root), named)
             if e.node not in started
         ),
-        *text_commands(_command_files(graph), read, program),
+        *text_commands(_command_files(graph), read, program, named),
         *_seeded(graph),
         *(e for e in ui_pages(graph) if not _excluded(graph, e.node)),
     ]

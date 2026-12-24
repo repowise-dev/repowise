@@ -16,7 +16,7 @@ from sqlalchemy import select
 from repowise.cli.helpers import save_state
 from repowise.cli.main import cli
 from repowise.core.entries.collect import entries_of_run
-from repowise.core.entries.model import EntryList
+from repowise.core.entries.model import Entry, EntryList
 from repowise.core.entries.store import dump_entries, load_entries, parse_entries
 from repowise.core.generation.flow_pages import plans_for_index
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
@@ -143,6 +143,17 @@ def test_a_command_a_manifest_names_counts_in_a_scripts_folder(tmp_path: Path) -
     assert listed["command", "tool sync"] == "scripts/release.py::sync"
 
 
+def test_a_sub_command_counts_in_a_scripts_folder_a_manifest_names(tmp_path: Path) -> None:
+    source = (
+        "import argparse\n\n\ndef cli():\n    subs = argparse.ArgumentParser().add_subparsers()\n"
+        "    subs.add_parser('publish')\n"
+    )
+    files = {"scripts/__init__.py": "", "scripts/release.py": source}
+    assert _listed(tmp_path / "a", files) == {}
+    declared = {**files, "pyproject.toml": PYPROJECT.format("scripts.release")}
+    assert ("command", "tool publish") in _listed(tmp_path / "b", declared)
+
+
 def test_a_file_another_program_loads_is_not_a_program(tmp_path: Path) -> None:
     listed = _listed(
         tmp_path,
@@ -161,6 +172,7 @@ def test_a_file_another_program_loads_is_not_a_program(tmp_path: Path) -> None:
     [
         ("new Server().listen();\n", True),
         ("module.exports = Server;\n", False),
+        ("module.exports = function start(app) { app.listen(3000) };\n", False),
         ("const app = new Server();\napp.listen(3000);\nmodule.exports = app;\n", True),
     ],
 )
@@ -437,6 +449,19 @@ def test_a_cut_list_keeps_the_full_counts(monkeypatch, tmp_path: Path) -> None:
     builder, parsed = _build(tmp_path, {"a.py": "x = 1\n"}, routes)
     listed = parse_entries(dump_entries(entries_of_run(builder, parsed)))
     assert (len(listed.entries), listed.counts) == (1, {"route": 3})
+
+
+def test_a_cut_takes_from_the_largest_kinds_only(monkeypatch) -> None:
+    from repowise.core.entries import store
+
+    monkeypatch.setattr(store, "MAX_STORED", 10)
+    sizes = {"program": 2, "route": 40, "tool": 3, "ui_page": 9}
+    entries = tuple(Entry(f"{k}{n}", k, f"{k}{n:02}") for k in sizes for n in range(sizes[k]))
+    listed = parse_entries(dump_entries(EntryList(entries, sizes)))
+    kept = [e.kind for e in listed.entries]
+    assert {k: kept.count(k) for k in sizes} == {"program": 2, "route": 3, "tool": 2, "ui_page": 3}
+    assert listed.counts == sizes
+    assert kept == sorted(kept, key=list(sizes).index)
 
 
 # -- stored by a run ------------------------------------------------------------

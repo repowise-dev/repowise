@@ -160,16 +160,15 @@ def manifest_programs(
     out: list[ManifestProgram] = []
     for folder in folders:
         root = Path(repo_root) / folder
+        python_manifest = "pyproject.toml" if _pyproject(root).get("scripts") else "setup.cfg"
         for name, (module, function) in console_scripts(root).items():
             tail = module.replace(".", "/")
             for path in (
                 f"{src}{tail}{end}" for src in ("", "src/") for end in (".py", "/__init__.py")
             ):
                 if (path := posixpath.join(folder, path)) in paths:
-                    manifest = "pyproject.toml" if _pyproject(root).get("scripts") else "setup.cfg"
-                    out.append(
-                        ManifestProgram(name, path, function, posixpath.join(folder, manifest))
-                    )
+                    manifest = posixpath.join(folder, python_manifest)
+                    out.append(ManifestProgram(name, path, function, manifest))
                     break
         for name, target in _npm_bins(root).items():
             if (path := posixpath.normpath(posixpath.join(folder, target))) in paths:

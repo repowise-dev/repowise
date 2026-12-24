@@ -8,6 +8,8 @@ as None, "not computed", which is not the same as an empty list.
 from __future__ import annotations
 
 import json
+from collections import Counter
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from .model import Entry, EntryList
@@ -16,10 +18,29 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 ENTRY_LIST_VERSION = 1
-#: Most entries stored. The cut takes the last kinds first; ``counts`` keeps the full numbers.
+#: Most entries stored. The largest kinds are cut; ``counts`` keeps the full numbers.
 MAX_STORED = 5000
 
 _FIELDS = ("kind", "name", "node", "file", "line", "program", "source")
+
+
+def _cut(entries: Sequence[Entry], limit: int) -> list[Entry]:
+    """At most *limit* entries: the largest kinds give way, so a kind with few keeps all."""
+    if len(entries) <= limit:
+        return list(entries)
+    share: dict[str, int] = {}
+    left = limit
+    sizes = sorted(Counter(e.kind for e in entries).items(), key=lambda kv: (kv[1], kv[0]))
+    for i, (kind, size) in enumerate(sizes):
+        share[kind] = min(size, left // (len(sizes) - i))
+        left -= share[kind]
+    seen: Counter[str] = Counter()
+    kept = []
+    for entry in entries:
+        seen[entry.kind] += 1
+        if seen[entry.kind] <= share[entry.kind]:
+            kept.append(entry)
+    return kept
 
 
 def dump_entries(listed: EntryList) -> str:
@@ -27,7 +48,9 @@ def dump_entries(listed: EntryList) -> str:
         {
             "version": ENTRY_LIST_VERSION,
             "counts": dict(listed.counts),
-            "entries": [{k: getattr(e, k) for k in _FIELDS} for e in listed.entries[:MAX_STORED]],
+            "entries": [
+                {k: getattr(e, k) for k in _FIELDS} for e in _cut(listed.entries, MAX_STORED)
+            ],
         }
     )
 

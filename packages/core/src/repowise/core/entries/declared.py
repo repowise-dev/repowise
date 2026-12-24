@@ -48,14 +48,17 @@ _ARGPARSE = re.compile(r"\.add_parser\(\s*[\"']([\w-]+)[\"']")
 _COMMANDER = re.compile(r"\.command\(\s*['\"]([\w-]+)")
 
 
-def text_commands(paths: Iterable[str], read: LineReader, program: str = "") -> list[Entry]:
+def text_commands(
+    paths: Iterable[str], read: LineReader, program: str = "", named: Collection[str] = ()
+) -> list[Entry]:
     """CLI commands declared by a call rather than a decorator, one per declaration.
 
     The node is the file: the handler a sub-parser dispatches to is not named
-    at the declaration, so these are listed for readers and not walked.
+    at the declaration, so these are listed for readers and not walked. *named*
+    are the files a manifest names, which count wherever they sit.
     """
     out: list[Entry] = []
-    for path in sorted(p for p in paths if not is_excluded_execution_path(p)):
+    for path in sorted(p for p in paths if p in named or not is_excluded_execution_path(p)):
         rx = _ARGPARSE if path.endswith(".py") else _COMMANDER
         if not path.endswith((".py", ".js", ".mjs", ".ts")):
             continue

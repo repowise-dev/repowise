@@ -58,5 +58,6 @@ class EntryList:
     """A repository's entries, in :data:`KINDS` order. Empty means none were found."""
 
     entries: tuple[Entry, ...] = ()
-    #: How many of each kind there are, also when a stored list was cut.
+    #: How many of each kind there are, also when a stored list was cut. A kind
+    #: missing here was not found, which is no proof that the repository has none.
     counts: Mapping[str, int] = field(default_factory=dict)
