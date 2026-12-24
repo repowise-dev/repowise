@@ -194,6 +194,19 @@ def test_every_service_is_listed_under_its_own_name(tmp_path: Path) -> None:
     ]
 
 
+def test_a_script_beside_the_server_does_not_take_its_name(tmp_path: Path) -> None:
+    listed = _listed(
+        tmp_path,
+        {
+            "backend/pyproject.toml": '[project]\nname = "backend"\nversion = "1"\n',
+            "backend/app/main.py": "print('serve')\n",
+            "backend/app/seed.py": "def main():\n    pass\n\n\nif __name__ == '__main__':\n    main()\n",
+        },
+    )
+    assert listed["program", "backend"] == "backend/app/main.py"
+    assert listed["program", "seed.py"] == "backend/app/seed.py::main"
+
+
 def test_a_route_belongs_to_the_service_its_row_names(tmp_path: Path) -> None:
     """Its handler may stand in code the service shares."""
     files = {

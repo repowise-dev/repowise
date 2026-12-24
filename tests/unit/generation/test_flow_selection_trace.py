@@ -436,7 +436,7 @@ def test_a_call_to_super_keeps_no_override_of_another_call():
     _call(g, "app/run.py::run", "app/api.py::IStore::save", 3)
     run = ["def run(self, s):", "    super().save()", "    if s: s.save()"]
     source = {**_INTERFACE, "app/run.py": run, "app/api.py": ["class IStore:", "    def save(self): ..."]}
-    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: source.get(path, []))
     step = next(s for s in plan.steps if s.symbol_id == "app/base.py::Store::save")
     assert (step.call_line, step.one_of, step.has_body) == (2, (), True)
 
@@ -473,7 +473,7 @@ def _page(g: nx.DiGraph) -> str:
 
     from repowise.core import generation
 
-    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: _INTERFACE.get(path, []))
     templates = Path(generation.__file__).parent / "templates"
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(templates), undefined=jinja2.StrictUndefined)
     context = flow_context(plan, g, {}, {})
@@ -505,7 +505,7 @@ def test_a_base_method_with_a_body_is_not_said_to_be_replaced(names, said, box):
     g = _with_implementations(*names, base="app/base.py")
     assert said in _page(g)
     assert "One of these runs" not in _page(g)
-    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: _INTERFACE.get(path, []))
     assert box in flow_diagram(plan, {})
 
 
@@ -513,7 +513,7 @@ def test_the_diagram_counts_the_implementations_of_an_interface():
     from repowise.core.generation.page_generator.flow import flow_diagram
 
     g = _with_implementations("cloud", "disk")
-    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: _INTERFACE.get(path, []))
     assert "store.py, 2 implementations" in flow_diagram(plan, {})
 
 
@@ -529,7 +529,7 @@ def test_the_reuse_subject_follows_the_implementations():
     from repowise.core.generation.page_generator.flow import _subject
 
     g = _with_implementations("a", "b")
-    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    (plan,) = _declared_plans(g, read=lambda path: _INTERFACE.get(path, []))
     material = build_material(plan, g, lambda path: [], ())
     at = next(i for i, step in enumerate(plan.steps) if step.one_of)
     step = plan.steps[at]

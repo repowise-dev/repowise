@@ -143,17 +143,19 @@ def _programs(
         services,
         read,
     )
-    beside = Counter(services.service_of(path) for path in started)
+    # A script beside other code says nothing about its service; a ``main`` does.
+    mains = {p for p in started if PurePosixPath(p).stem.lower() in _UNNAMED}
+    speaking = {
+        p for p in started if p in mains or graph.nodes[p].get("language") not in _MODULE_LANGUAGES
+    }
+    beside = Counter(services.service_of(path) for path in speaking)
     same_name = Counter((services.service_of(p), PurePosixPath(p).name) for p in started)
     for path in started:
         service = services.service_of(path)
         if same_name[service, (own := PurePosixPath(path).name)] > 1:
             own = path.removeprefix(f"{service}/") if service else path
-        # A script beside other code says nothing about its service; a ``main`` does.
-        main = PurePosixPath(path).stem.lower() in _UNNAMED
-        speaks = main or graph.nodes[path].get("language") not in _MODULE_LANGUAGES
-        at_root = main and str(PurePosixPath(path).parent) == (service or ".")
-        whole = at_root or (speaks and beside[service] == 1)
+        at_root = path in mains and str(PurePosixPath(path).parent) == (service or ".")
+        whole = at_root or (path in speaking and beside[service] == 1)
         name = _program_name(path, whole, services, repo_root) or own
         yield Entry(_main_of(graph, path), PROGRAM, name, path, file=path)
 
