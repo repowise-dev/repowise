@@ -50,9 +50,12 @@ def _waiting(start: Path, since: float) -> Iterator[tuple[Path, str]]:
     root = find_workspace_root(start)
     repos = _locked_repos(start, root)
     # An update keeps its lock until the process exits. Freed before a marker is
-    # read, so a commit made after that runs its own update.
+    # read, so a commit made after that runs its own update. An older lock turned
+    # this run away: it is not this run's to free, even in the same process.
     for path in repos:
-        release_own_update_lock(path)
+        lock = read_update_lock(path)
+        if lock is not None and (lock.get("started_at") or 0) >= since:
+            release_own_update_lock(path)
     if root is not None and read_workspace_update_lock(root) is not None:
         # The update holding it now looks for them when it ends, but only for ones
         # written since it began: touched, this run's count as that.

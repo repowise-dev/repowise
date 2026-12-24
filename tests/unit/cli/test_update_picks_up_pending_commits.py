@@ -69,6 +69,28 @@ def _single(repo: Path) -> SimpleNamespace:
     return SimpleNamespace(repo_path=repo, ws_root=None, is_workspace=False)
 
 
+def test_only_a_lock_this_run_took_is_freed(tmp_path) -> None:
+    repo = tmp_path / "repo"
+    _repo(repo)
+    head = _commit(repo, "def alpha():\n    return 2\n")
+    assert try_acquire_update_lock(repo, head) is None
+    held = read_update_lock(repo)
+    assert held is not None
+    write_update_pending(repo, head)
+    runs: list[Path] = []
+
+    # Taken before the run began: the update that turned it away still holds it.
+    update_pending_commits(
+        _single(repo), held["started_at"] + 0.01, lambda path, _covered: runs.append(path)
+    )
+    assert (runs, read_update_lock(repo)) == ([], held)
+
+    update_pending_commits(
+        _single(repo), held["started_at"], lambda path, _covered: runs.append(path)
+    )
+    assert (runs, read_update_lock(repo)) == ([repo], None)
+
+
 @pytest.mark.parametrize("progress", ["rich", "json"])
 @pytest.mark.parametrize("mode", ["--docs", "--index-only"])
 def test_a_commit_made_during_an_update_is_indexed_by_it(
