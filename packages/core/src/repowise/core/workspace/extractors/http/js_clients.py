@@ -333,7 +333,8 @@ def jquery_calls(content: str) -> Iterator[ClientCallMatch]:
     default: str | None = None
     for m in re.finditer(r"\bajaxSetup\s*\(", content):
         setup = call_arguments(content, m.end() - 1) or []
-        if _option_value(setup, "method") or _option_value(setup, "type"):
+        written = bool(setup) and setup[0].strip().startswith("{")
+        if not written or _option_value(setup, "method") or _option_value(setup, "type"):
             default = ""  # no call without a verb of its own is known to be a GET
     for m in _JQUERY_RE.finditer(content):
         args = call_arguments(content, m.end() - 1)

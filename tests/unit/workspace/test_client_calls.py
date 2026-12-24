@@ -867,6 +867,7 @@ def test_a_base_on_an_unknown_host_keeps_its_own_name(tmp_path: Path) -> None:
         ("$.ajax({ url: '/orders', ...o });", []),
         ("$.ajax({ ...o, url: '/orders', type: 'PUT' });", ["PUT::/orders"]),
         ("$.ajaxSetup({ type: 'POST' });\n$.ajax({ url: '/orders' });", []),
+        ("$.ajaxSetup(defaults);\n$.ajax({ url: '/orders' });", []),
         ("$.ajaxSetup({ headers: { type: 'x' } });\n$.ajax({ url: '/orders' });", ["GET::/orders"]),
         ("$.post('/orders', { method: 'DELETE' });", ["POST::/orders"]),
         ("$.ajax({ url: url(), type: 'GET' });", []),
