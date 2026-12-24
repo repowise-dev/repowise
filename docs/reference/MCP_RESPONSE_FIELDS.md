@@ -194,7 +194,7 @@ Per target, under `targets`:
 | `did_you_mean` | Symbol miss: up to 5 closest ids |
 | `error` (submodule) | A target inside a git submodule the index skipped: `"<path> is a git submodule (<url>) that is not indexed"` |
 | `cross_repo` | Workspace: `co_changes_with` in other repos, contract `consumers` / `providers` |
-| `in_repo_contracts` | With `contracts.in_repo` on: one line naming the routes this file serves or calls and up to 3 sites as `file:line`. `include=["callers"]` adds `in_repo_callers`, `include=["callees"]` adds `in_repo_routes` (up to 20 each, with `_total`) |
+| `in_repo_contracts` | Unless `contracts.in_repo` is off: one line naming the routes this file serves or calls and up to 3 sites as `file:line`. `include=["callers"]` adds `in_repo_callers`, `include=["callees"]` adds `in_repo_routes` (up to 20 each, with `_total`) |
 | `*_basis` | Beside an empty `callers`, `callees` or `used_by`: language, resolved call edges, guess share. An empty list means no resolved edge, not proof of none. Under `callers` for a symbol, `unresolved_call_sites` is the number of places (functions, or a file's module code) that call its name where the resolver could not decide what runs. Names collide, so it is not a count of callers. `null` means the index has no answer: it recorded no such calls, it resolved no call in this language, or it found none while the calls of some files were not read in full |
 
 Top level: `targets`, `_meta`, `ignored_arguments`, `suspects` when asked, and `dropped_targets` with `recovery` when the budget dropped targets.
@@ -430,7 +430,7 @@ In workspace mode the directive adds `will_break_consumers`, `missing_cross_repo
 | `branch_overlap` | Other branches editing the same files |
 | `independent_changes` | The diff is several unrelated changes |
 | `cross_repo` | Workspace: consumers and breaking changes |
-| `in_repo_contracts` | With `contracts.in_repo` on, when the change stops serving a route callers in this repo call: one line naming the route and up to 3 callers. `include=["findings"]` adds `in_repo_breaks` |
+| `in_repo_contracts` | Unless `contracts.in_repo` is off, when the change stops serving a route callers in this repo call: one line naming the route and up to 3 callers. `include=["findings"]` adds `in_repo_breaks` |
 | `status` | `"nothing_to_score"` on an empty diff |
 
 - **`next_actions`** names only what the diff needs: inspect a finding at `path:line`, run the selected tests, cover changed lines.
