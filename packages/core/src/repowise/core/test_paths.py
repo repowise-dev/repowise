@@ -1178,6 +1178,8 @@ _CLASS_TEST_SUFFIXES: dict[str, tuple[str, ...]] = {
     ".hs": ("Spec",),
     # Apex names are case-insensitive and the corpora write all of these.
     ".cls": ("Test", "Tests", "_Test", "_Tests", "_TEST"),
+    # A Rust unit-test module in its own file: ``parser_tests.rs``.
+    ".rs": ("_tests",),
 }
 
 

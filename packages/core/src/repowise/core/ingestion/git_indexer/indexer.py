@@ -15,7 +15,7 @@ import os
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -1638,6 +1638,26 @@ class GitIndexer:
             with contextlib.suppress(Exception):
                 on_warning(warning)
         return True
+
+    def with_row(self, paths: Iterable[str]) -> set[str]:
+        """Those of *paths* a full index writes a row for: tracked and not excluded, by tier.
+
+        All that are not excluded when git cannot be asked.
+        """
+        wanted = {fp for fp in paths if not self._exclude.match_file(fp)}
+        repo = self._get_repo()
+        if repo is None:
+            return wanted
+        try:
+            listed = self._get_tracked_files(repo)
+        finally:
+            repo.close()
+        if not listed:
+            return wanted
+        tracked = wanted.intersection(listed)
+        return {fp for fp in tracked if not _should_skip_index(fp)} | _history_tier_files(
+            self.repo_path, tracked, extra_exclude_patterns=self._exclude_patterns
+        )
 
     def _get_tracked_files(self, repo: Any) -> list[str]:
         try:

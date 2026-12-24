@@ -1,7 +1,7 @@
-# repowise documentation
+# Repowise documentation
 
-Index your codebase once. Your agent stops grepping, your team stops guessing
-which change is dangerous, and both get their answers from the same place.
+Repowise indexes your code, its git history, your team's decisions and what happens in
+production. Your agent asks the index before it edits, and you use it to review what changed.
 
 To set up with an agent, paste this into it:
 
@@ -10,11 +10,7 @@ Read https://docs.repowise.dev/setup.md and set up Repowise in this repository.
 ```
 
 By hand: the [Quickstart](start/QUICKSTART.md) installs, indexes and connects
-your agent with no API key. A small repository indexes in under a minute.
-
-<div align="center">
-  <img src="../.github/assets/one-index.svg" alt="One index producing code health, a dependency graph, git history, generated docs, architectural decisions, and ten MCP tools (all ten on Claude Code, five by default on other clients)" width="100%" />
-</div>
+your agent with no API key.
 
 For a map of every layer and how they feed each other, read
 [layers/INTELLIGENCE_LAYERS.md](layers/INTELLIGENCE_LAYERS.md).
@@ -118,6 +114,8 @@ For a map of every layer and how they feed each other, read
 
 | Doc | What it covers |
 |-----|----------------|
+| [Hosted overview](https://docs.repowise.dev/hosted/overview) | Repowise without running anything: indexes built and kept in the cloud, one connection for every agent, shared team workspaces |
+| [PR bot](https://docs.repowise.dev/hosted/bot) | Reviews each GitHub pull request against the index, in one comment. Free checks on public repos |
 | [business/COMMERCIAL.md](business/COMMERCIAL.md) | Hosted tier, enterprise options and commercial licensing |
 | [business/FORESIGHT.md](business/FORESIGHT.md) | Foresight on Hosted and enterprise: the files and tests a change will need, from your git history |
 
@@ -128,7 +126,8 @@ For a map of every layer and how they feed each other, read
 | [business/EVALUATION.md](business/EVALUATION.md) | Try it on your own code in an afternoon, offline, from index to evidence packs |
 | [business/SECURITY_COMPLIANCE.md](business/SECURITY_COMPLIANCE.md) | What leaves your machine, what is stored, and the answers your security team wants |
 | [layers/REPORTS.md](layers/REPORTS.md) | Components and their owners, change policy checked locally or in CI, and evidence packs for an auditor, acquirer or board |
-| [BENCHMARKS.md](BENCHMARKS.md) | Every published number with its sample size and method |
+| [BENCHMARKS.md](BENCHMARKS.md) | The results in five minutes, with samples and limits |
+| [BENCHMARKS_METHODS.md](BENCHMARKS_METHODS.md) | The method, versions and full tables behind every number |
 | [LINEAGE.md](LINEAGE.md) | The published research each layer is built on, and how we checked it |
 | [../ROADMAP.md](../ROADMAP.md) | What we are building next, and what we are not |
 
@@ -137,31 +136,5 @@ For a map of every layer and how they feed each other, read
 | Doc | What it covers |
 |-----|----------------|
 | [../.github/CONTRIBUTING.md](../.github/CONTRIBUTING.md) | How to set up, test and submit a change |
-| [architecture/README.md](architecture/README.md) | Index of the internals pages |
-| [architecture/ARCHITECTURE.md](architecture/ARCHITECTURE.md) | How repowise is built, end to end |
-| [architecture/single-sources.md](architecture/single-sources.md) | Which module owns each shared concept; check it before writing a helper |
-| [architecture/version-stamps.md](architecture/version-stamps.md) | Every version stamp and what bumping it does; check it before moving one |
-| [architecture/ci.md](architecture/ci.md) | Which CI jobs run when, and how to reproduce a failure |
-| [architecture/deep-dives.md](architecture/deep-dives.md) | Algorithm walkthroughs referenced from the architecture page |
-| [architecture/graph-algorithms.md](architecture/graph-algorithms.md) | Every graph algorithm, its math, and why it was chosen |
-| [architecture/language-support.md](architecture/language-support.md) | The language pipeline, and how to add a language |
-| [architecture/build-units.md](architecture/build-units.md) | Build units: projects, crates and packages a build tool declares |
-| [architecture/code-health.md](architecture/code-health.md) | Code health internals and the full detector roster |
-| [architecture/runtime-evidence.md](architecture/runtime-evidence.md) | Runtime evidence internals: input formats, the join, next-step and verdict rules |
-| [architecture/refactoring.md](architecture/refactoring.md) | Refactoring plan internals |
-| [architecture/dead-code.md](architecture/dead-code.md) | Dead-code analysis internals |
-| [architecture/change-risk.md](architecture/change-risk.md) | The change-risk model, its calibration and every risk scale |
-| [architecture/bug-history.md](architecture/bug-history.md) | How fix history is stored and rolled up |
-| [architecture/test-intelligence.md](architecture/test-intelligence.md) | The inferred test tier: test reach without a coverage report |
-| [architecture/security.md](architecture/security.md) | Security scanner internals |
-| [architecture/decisions.md](architecture/decisions.md) | How decisions are captured, verified and ranked |
-| [architecture/workspace.md](architecture/workspace.md) | Workspace internals: contracts, matching, the system graph |
-| [architecture/forges.md](architecture/forges.md) | Git host (forge) support in one package |
-| [architecture/agent-platform.md](architecture/agent-platform.md) | How agent hosts are described, and how to add one |
-| [architecture/editor-files.md](architecture/editor-files.md) | How `CLAUDE.md`, `AGENTS.md` and other editor files are generated |
-| [architecture/chat.md](architecture/chat.md) | The codebase chat agent and its tools |
-| [architecture/savings-accounting.md](architecture/savings-accounting.md) | How Repowise decides what it saved an agent |
-| [architecture/pluggable-storage.md](architecture/pluggable-storage.md) | Plugins, seams and pluggable storage |
-| [architecture/structurizr-export.md](architecture/structurizr-export.md) | Structurizr DSL export of the C4 model |
-| [architecture/retired-page-archive.md](architecture/retired-page-archive.md) | How regrouped wiki pages keep their history |
+| [architecture/README.md](architecture/README.md) | How Repowise is built: every internals page, by topic |
 | [design/theme-tokens.md](design/theme-tokens.md) | UI design tokens and the contrast matrix |

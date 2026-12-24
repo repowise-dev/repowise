@@ -102,14 +102,14 @@ export type SymbolRelationDirection = "in" | "out";
  *
  * `total` is counted unbounded while `rows` is capped, so a surface reports
  * "10 of 1,516" rather than rendering the cap as if it were the answer.
- * `group` partitions `edge_type` into the four families the engine's
+ * `group` partitions `edge_type` into the five families the engine's
  * `SYMBOL_USE_EDGE_TYPES` covers; `symbol-relations.ts` in `@repowise-dev/ui`
  * is the only place either becomes English.
  */
 export interface SymbolRelationGroup<Row = SymbolCallEntry> {
   direction: SymbolRelationDirection;
   edge_type: string;
-  group: "heritage" | "wiring" | "reference";
+  group: "heritage" | "wiring" | "reference" | "job";
   total: number;
   rows: Row[];
 }

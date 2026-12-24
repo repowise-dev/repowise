@@ -618,7 +618,7 @@ def _parsed(path: str, symbols=(), heritage=(), exports=(), imports=(), language
     return SimpleNamespace(
         file_info=SimpleNamespace(path=path, language=language),
         symbols=list(symbols), heritage=list(heritage), exports=list(exports),
-        export_aliases={}, registrars=frozenset(), module_name=None, imports=list(imports),
+        export_aliases={}, registrars=frozenset(), celery_names=frozenset(), module_name=None, imports=list(imports),
     )
 
 
@@ -687,7 +687,7 @@ def test_files_spelling_matches_whole_words_and_folds_stems() -> None:
 
     def pf(path: str) -> Any:
         return SimpleNamespace(
-            imports=[1], calls=[], heritage=[], type_refs=[], type_mentions=[], references=[], registrars=(), schema_refs=[],
+            imports=[1], calls=[], heritage=[], type_refs=[], type_mentions=[], references=[], registrars=(), celery_names=(), schema_refs=[],
             file_info=SimpleNamespace(path=path, language="typescript"),
         )
 
@@ -709,7 +709,7 @@ def test_too_large_a_reach_is_refused() -> None:
 
     files = {
         f"f{i}.py": SimpleNamespace(
-            imports=[1], calls=[], heritage=[], type_refs=[], type_mentions=[], references=[], registrars=(), schema_refs=[],
+            imports=[1], calls=[], heritage=[], type_refs=[], type_mentions=[], references=[], registrars=(), celery_names=(), schema_refs=[],
             file_info=SimpleNamespace(path=f"f{i}.py", language="python"), symbols=[],
         )
         for i in range(100)

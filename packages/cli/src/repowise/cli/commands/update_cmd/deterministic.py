@@ -78,6 +78,7 @@ async def _load_prior_page_ids(
     try:
         from sqlalchemy import select as sa_select
 
+        from repowise.core.generation.onboarding.slots import SLOT_HOW_IT_WORKS, target_path
         from repowise.core.generation.page_generator import PriorPage
         from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.models import Page
@@ -96,6 +97,8 @@ async def _load_prior_page_ids(
                 pid: PriorPage("", "", "", title=title or "", freshness_status=status or "")
                 for pid, _tp, title, status in rows
             }
+            # How It Works keeps what starts the code for a run that cannot list it.
+            content_paths = content_paths | {target_path(SLOT_HOW_IT_WORKS)}
             wanted = [pid for pid, tp, *_ in rows if (tp or "").split("::", 1)[0] in content_paths]
             prior.update(await _prior_bodies(session, repo.id, wanted))
             return prior
@@ -175,6 +178,7 @@ def regenerate_deterministic_page_ids(
     repo_structure: Any,
     git_meta_map: dict,
     page_ids: set[str],
+    git_decay_map: dict[str, dict] | None = None,
     cfg: dict,
     concurrency: int,
     degraded: list[str],
@@ -194,7 +198,13 @@ def regenerate_deterministic_page_ids(
     """
     if counting := page_ids & _history_page_ids():
         git_meta_map, page_ids = _with_repo_wide_git(
-            repo_path, git_meta_map, parsed_files, page_ids, counting, degraded
+            repo_path,
+            git_meta_map,
+            git_decay_map or {},
+            page_ids,
+            counting,
+            degraded,
+            exclude_patterns=cfg.get("exclude_patterns"),
         )
     if not page_ids:
         return []
@@ -230,26 +240,6 @@ def regenerate_deterministic_page_ids(
     return pages
 
 
-def _declared_systems(
-    repo_path: Path, page_ids: set[str] | None, degraded: list[str]
-) -> list[dict]:
-    """The declared dependencies, which the repository-wide pages tell its kind from.
-
-    *page_ids* are the pages to render, ``None`` for all of them.
-    """
-    if page_ids is not None and not any(
-        pid.partition(":")[0] in _REPO_WIDE_MODEL_TYPES for pid in page_ids
-    ):
-        return []
-    from repowise.core.ingestion.external_systems import external_system_rows
-
-    try:
-        return external_system_rows(repo_path)
-    except Exception as exc:
-        degraded.append(f"Declared dependencies: {exc}")
-        return []
-
-
 def _history_page_ids() -> set[str]:
     """The onboarding pages that count every file's history."""
     from repowise.core.generation.models import compute_page_id
@@ -262,23 +252,55 @@ def _history_page_ids() -> set[str]:
     }
 
 
+def repo_wide_git_meta(
+    repo_path: Path,
+    git_meta_map: dict,
+    git_decay_map: dict[str, dict],
+    exclude_patterns: list[str] | None,
+) -> dict | None:
+    """Every file's git row as a full index has it; ``None`` when the store is unreadable.
+
+    An update indexes git for its changed files only; the rest come from the store,
+    which still holds the rows of files removed or excluded since.
+    *git_decay_map* holds what this run found of the idle files, whose commits leave
+    the 90 days unseen. Hotspots are ranked again over all of them: a fresh row has
+    no rank yet.
+    """
+    from repowise.core.ingestion.git_indexer import GitIndexer, compute_percentiles
+
+    full = with_stored_git_meta(repo_path, git_meta_map, None)
+    if full is None:
+        return None
+    stored = GitIndexer(repo_path, exclude_patterns=exclude_patterns).with_row(
+        full.keys() - git_meta_map.keys()
+    )
+    # Copies: the caller's rows are stored after this.
+    rows = {
+        path: {**meta, **git_decay_map.get(path, {}), "file_path": path, "is_hotspot": False}
+        for path, meta in full.items()
+        if path in git_meta_map or path in stored
+    }
+    compute_percentiles(list(rows.values()))
+    return rows
+
+
 def _with_repo_wide_git(
     repo_path: Path,
     git_meta_map: dict,
-    parsed_files: list,
+    git_decay_map: dict[str, dict],
     page_ids: set[str],
     counting: set[str],
     degraded: list[str],
+    *,
+    exclude_patterns: list[str] | None,
 ) -> tuple[dict, set[str]]:
     """Every file's git row, for the pages of *counting*, which count history repo-wide.
 
-    An update indexes git for its changed files only. Without the stored rows the
-    page would be built from that slice. Unreadable: those pages stay stale for
-    the next run.
+    Unreadable: those pages stay stale for the next run.
     """
-    full = with_stored_git_meta(repo_path, git_meta_map, [pf.file_info.path for pf in parsed_files])
-    if full is not None:
-        return full, page_ids
+    rows = repo_wide_git_meta(repo_path, git_meta_map, git_decay_map, exclude_patterns)
+    if rows is not None:
+        return rows, page_ids
     degraded.append("Onboarding page refresh: stored git history unreadable")
     return git_meta_map, page_ids - counting
 
@@ -398,11 +420,6 @@ def _render_pages(
                     repo_path=repo_path,
                     dead_code_report=dead_code_report,
                     only_page_ids=only_page_ids,
-                    external_systems=(
-                        _declared_systems(repo_path, only_page_ids, degraded)
-                        if complete_context
-                        else None
-                    ),
                     # Without it a failed embed was logged and nothing else.
                     on_warning=degraded.append,
                 )
@@ -654,22 +671,24 @@ async def _load_symbol_complexity(repo_path: Path) -> dict[str, int]:
         await engine.dispose()
 
 
-def with_stored_git_meta(repo_path: Path, git_meta_map: dict, paths: list[str]) -> dict | None:
-    """*git_meta_map* plus the stored git rows of the *paths* it lacks.
+def with_stored_git_meta(
+    repo_path: Path, git_meta_map: dict, paths: list[str] | None
+) -> dict | None:
+    """*git_meta_map* plus the stored git rows of the *paths* it lacks (``None``: every file's).
 
     An update re-indexes git for the changed files only, but re-renders their
     neighbours too. Without their stored rows those pages lose every
     history-driven section. Fresh rows win over stored ones. ``None`` when the
     store could not be read: rendering then would strip history it holds.
     """
-    missing = [p for p in dict.fromkeys(paths) if p not in git_meta_map]
-    if not missing:
+    missing = None if paths is None else [p for p in dict.fromkeys(paths) if p not in git_meta_map]
+    if missing == []:
         return git_meta_map
     stored = run_async(_load_git_meta(repo_path, missing))
     return None if stored is None else {**stored, **git_meta_map}
 
 
-async def _load_git_meta(repo_path: Path, paths: list[str]) -> dict[str, dict] | None:
+async def _load_git_meta(repo_path: Path, paths: list[str] | None) -> dict[str, dict] | None:
     from sqlalchemy.exc import SQLAlchemyError
 
     from repowise.cli.helpers import get_db_url_for_repo

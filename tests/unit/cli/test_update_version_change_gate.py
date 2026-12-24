@@ -13,7 +13,7 @@ import sqlite3
 import pytest
 
 from repowise.cli.commands.update_cmd import command as upd_cmd
-from repowise.cli.helpers import load_state, save_state
+from repowise.cli.helpers import load_state, release_update_lock, save_state
 from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 from repowise.core.analysis.security_scan import SECURITY_SCANNER_VERSION
 
@@ -84,8 +84,33 @@ def test_parser_change_reparses_an_unchanged_checkout(
     out = _invoke_update(repo)
 
     assert UP_TO_DATE not in out
-    assert "Parser changed" in out
+    assert "Another Repowise version" in out
     assert rescored
+
+
+def test_a_failed_rescore_after_a_graph_rebuild_is_retried(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _ = _indexed_repo(tmp_path)
+    save_state(repo, {**load_state(repo), "health_analyzer_version": HEALTH_ANALYZER_VERSION})
+    outcomes = [False, True]
+    monkeypatch.setattr(
+        "repowise.cli.commands.update_cmd.persistence.run_decay_health_rescore",
+        lambda *a, **k: outcomes.pop(0),
+    )
+    with monkeypatch.context() as upgraded:
+        upgraded.setattr(upd_cmd, "parser_changed", lambda _p: True)
+        _invoke_update(repo, "--dry-run")
+        assert load_state(repo)["health_analyzer_version"] == HEALTH_ANALYZER_VERSION
+        release_update_lock(repo)  # Held for the life of the process, which the runs share here.
+        _invoke_update(repo)
+    monkeypatch.setattr(upd_cmd, "parser_changed", lambda _p: False)
+    release_update_lock(repo)
+
+    assert UP_TO_DATE not in _invoke_update(repo)
+    assert outcomes == []
+    release_update_lock(repo)
+    assert UP_TO_DATE in _invoke_update(repo)
 
 
 def test_missing_parser_stamp_reparses_an_unchanged_checkout(
@@ -137,7 +162,7 @@ def test_missing_parser_stamp_reparses_an_unchanged_checkout(
     out = _invoke_update(repo)
 
     assert UP_TO_DATE not in out
-    assert "Parser changed" in out
+    assert "Another Repowise version" in out
     assert not upd_cmd.parser_changed(repo)
     assert load_state(repo)["last_sync_commit"] == c2
     assert UP_TO_DATE in _invoke_update(repo)
@@ -260,7 +285,7 @@ def test_parser_change_reparses_when_the_config_fingerprint_also_moved(
 
     out = _invoke_update(repo)
 
-    assert "Parser changed" in out
+    assert "Another Repowise version" in out
     assert rescored
     _assert_config_recorded(repo)
 

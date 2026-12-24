@@ -28,8 +28,8 @@ bug-magnet files have no test named for them, while the graph finds the tests:
 ## Two graphs, two directions
 
 The **call graph** leads: seed a test file's symbols and walk `EXECUTION_EDGE_TYPES`
-(`ingestion/models.py`: `SYMBOL_USE_EDGE_TYPES` minus `references`, since a name in a
-dispatch table is a mention, not a transfer of control; dead code asks "is this used",
+(`ingestion/models.py`: `SYMBOL_USE_EDGE_TYPES` minus `references` and `starts_job`, since a name in a
+dispatch table is a mention and a queued job runs in a worker, neither a transfer of control; dead code asks "is this used",
 this asks "is this run"). The **import graph** is weaker: an import pulls in every
 symbol while the test may touch one. Measured against real per-test coverage on this
 repository, over the slice with complete attribution (37 test files, 159 provably

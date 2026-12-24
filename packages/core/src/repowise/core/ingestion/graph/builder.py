@@ -213,10 +213,17 @@ class GraphBuilder(
         self._execution_flow_cache: Any | None = None
         # (key, parsed files, plans) of ``flow_pages.plans_for_index``.
         self._flow_plan_cache: tuple[Any, ...] | None = None
+        # What ``entries.collect`` read of this graph: name -> (key, value).
+        self._entry_cache: dict[str, tuple[Any, ...]] = {}
         # The run's routes (``pipeline.held_routes``), read against this graph.
         self.held_routes: Any | None = None
+        # The last run's entry list, held by a run without routes.
+        self.stored_entries: Any | None = None
         # Why the run holds none, for its log line.
         self.routes_not_held: str | None = None
+        # The code origins this run's stored routes and statement sites were read
+        # by, by table (``incremental.routes``).
+        self.origins_read_by: dict[str, Any] = {}
         # Filtered-subgraph caches — rebuilt lazily; guarded by a lock because
         # the init pipeline computes metrics concurrently (asyncio.to_thread).
         import threading
@@ -262,10 +269,12 @@ class GraphBuilder(
         state["_centrality_subgraph_cache"] = None
         # Its key holds object ids, meaningless in another process.
         state["_flow_plan_cache"] = None
+        state["_entry_cache"] = {}
         # The call resolver a build keeps for its framework edges is a closure.
         state["_call_resolver"] = None
         # Held for the run that read them only.
         state["held_routes"] = None
+        state["origins_read_by"] = {}
         return state
 
     def __setstate__(self, state: dict) -> None:
@@ -282,6 +291,8 @@ class GraphBuilder(
         self.__dict__.setdefault("_implicit_imports", {})
         self.__dict__.setdefault("held_routes", None)
         self.__dict__.setdefault("routes_not_held", None)
+        self.__dict__.setdefault("_entry_cache", {})
+        self.__dict__.setdefault("origins_read_by", {})
 
     def set_tsconfig_resolver(self, resolver: Any) -> None:
         """Attach a :class:`TsconfigResolver` for TS/JS path-alias resolution."""
@@ -303,8 +314,10 @@ class GraphBuilder(
         # Set when a kernel fell back to an empty answer; see ``metric_memo``.
         self._metric_failed = False
         self._flow_plan_cache = None
+        self._entry_cache = {}
         self.held_routes = None
         self.routes_not_held = None
+        self.origins_read_by = {}
         self._file_subgraph_cache = None
         self._symbol_subgraph_cache = None
         self._cycle_subgraph_cache = None

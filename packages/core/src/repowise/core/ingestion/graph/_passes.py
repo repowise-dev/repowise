@@ -14,6 +14,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from ..models import (
+    CELERY_HINT,
     CONTAINMENT_EDGE_TYPES,
     DOCUMENTATION_EDGE_TYPES,
     REGISTRATION_HINT,
@@ -88,6 +89,18 @@ REGISTRATIONS = GraphPass(
     edge_types=frozenset({"references"}),
     hint=REGISTRATION_HINT,
     patch=Reach.NOTHING,
+    refresh=Reach.EVERYTHING,
+)
+
+# Celery sends. Whether a name is a task can rest on a decorator two files away,
+# so an edit others can see draws them all again. After the calls, which it yields to.
+CELERY_JOBS = GraphPass(
+    "celery_jobs",
+    lambda builder, run: builder._add_job_edges(
+        run.scope, CELERY_JOBS.reach(run.mode) is Reach.EVERYTHING
+    ),
+    edge_types=frozenset({"starts_job", "references"}),
+    hint=CELERY_HINT,
     refresh=Reach.EVERYTHING,
 )
 
@@ -227,6 +240,7 @@ PASSES: tuple[GraphPass, ...] = (
         edge_types=frozenset({"calls", "references"}),
     ),
     REGISTRATIONS,
+    CELERY_JOBS,
     # A Pascal property runs the methods its ``read``/``write`` clauses name.
     GraphPass(
         "pascal_accessors",

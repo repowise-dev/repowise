@@ -34,6 +34,8 @@ from sqlalchemy.pool import NullPool, StaticPool
 from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlalchemy.sql import text
 
+from repowise.core.damaged_index import mark_damage
+
 from . import (
     finding_status,
     read_snapshots,  # noqa: F401  (a write to a view's input drops the stored view)
@@ -439,6 +441,11 @@ def create_engine(
         # A host's finding statuses (``finding_status.status_overlay``), laid
         # over each connection checked out inside the overlay's block.
         event.listen(engine.sync_engine, "checkout", finding_status.apply_on_checkout)
+
+        def _mark(context: Any) -> None:
+            mark_damage(context.original_exception, engine.url.database or "")
+
+        event.listen(engine.sync_engine, "handle_error", _mark)
     return engine
 
 

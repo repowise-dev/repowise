@@ -31,8 +31,9 @@ _PY_STRING_RUN = re.compile(r"[^\\'\"]+")
 _JS_CODE_RUN = re.compile(r"[^/'\"`<]+")
 _JS_NESTED_RUN = re.compile(r"[^/'\"`<>{}]+")
 _JS_STRING_RUN = re.compile(r"[^\\'\"`$\n]+")
-# A regex literal after its opening ``/``: up to its end, or to the end of the line.
-_JS_REGEX_REST = re.compile(r"(?:[^\\/\n]+|\\[\s\S]?)*/?")
+# A regex literal after its opening ``/``: up to its end, or to the end of the line. A ``/``
+# in a character class (``/[\\/]+$/``) does not end it.
+_JS_REGEX_REST = re.compile(r"(?:[^\\/\[\n]+|\\[\s\S]?|\[(?:[^\\\]\n]+|\\.)*\]?)*/?")
 _NOT_NEWLINE = re.compile(r"[^\n]")
 
 
