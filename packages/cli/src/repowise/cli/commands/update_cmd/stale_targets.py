@@ -165,17 +165,30 @@ def stale_flow_pages(run: UpdateRun) -> int:
     if not changed:
         return 0
     from repowise.cli.helpers import run_async
-    from repowise.core.generation.scope import flow_dependencies
 
+    now = _pages_walking_into(run, changed)
     try:
-        pages_of = flow_dependencies(run.parsed_files or [], run.graph_builder)
-        now = {page_id for path in changed for page_id in pages_of.get(path, ())}
         touched, stubs = run_async(_decay_flow_pages(run.repo_path, changed, now))
     except Exception as exc:
         run.degraded.append(f"Flow page staleness: {exc}")
         return 0
     run.stale_deterministic_ids = set(run.stale_deterministic_ids) | stubs
     return touched
+
+
+def _pages_walking_into(run: UpdateRun, changed: set[str]) -> set[str]:
+    """Ids of the flow pages this commit's selection walks into *changed*.
+
+    Its own guard: a selection that fails must not cost the stored pages theirs.
+    """
+    from repowise.core.generation.scope import flow_dependencies
+
+    try:
+        pages_of = flow_dependencies(run.parsed_files or [], run.graph_builder)
+    except Exception as exc:
+        run.degraded.append(f"Flow pages reaching a changed file: {exc}")
+        return set()
+    return {page_id for path in changed for page_id in pages_of.get(path, ())}
 
 
 async def _decay_flow_pages(

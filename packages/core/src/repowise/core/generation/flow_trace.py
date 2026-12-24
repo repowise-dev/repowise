@@ -36,7 +36,7 @@ from typing import Any
 
 from repowise.core.analysis.execution_graph import call_line_values
 
-from .flow_call_sites import UNPLACED, CallSite, call_site, has_body
+from .flow_call_sites import CONTEXTS, UNPLACED, CallSite, body_of, call_site
 
 #: ``path -> lines``; empty when the file cannot be read.
 LineReader = Callable[[str], list[str]]
@@ -149,34 +149,32 @@ class _Walk:
     def _dispatches(self, node: str, callee: str) -> bool:
         return self.index.graph.edges[node, callee].get("edge_type") == "dispatches_to"
 
-    def _has_body(self, node: str) -> bool:
+    def _body(self, node: str) -> str:
         attrs = self.index.attrs(node)
         if lines := self._lines(node):
-            return has_body(lines, attrs.get("start_line"), attrs.get("end_line"))
-        return not attrs.get("is_declaration")
+            return body_of(lines, attrs.get("start_line"), attrs.get("end_line"))
+        return "none" if attrs.get("is_declaration") else "work"
 
     def answer(self, method: str) -> str:
         """The method that runs when *method* is called; notes the choice when there is one."""
-        named = method
         seen = {method}
         while True:
             found = [c for c in self.index.successors(method) if self._dispatches(method, c)]
             real = _same_overload(
-                method, sorted(c for c in found if c not in seen and self._has_body(c))
+                method, sorted(c for c in found if c not in seen and self._body(c) != "none")
             )
-            if len(real) != 1 or self._has_body(method):
+            if len(real) != 1 or self._body(method) == "work":
                 break
             method = real[0]
             seen.add(method)
         if real:
             self.one_of[method] = real
-        if method != named:
-            self.via.setdefault(method, named)
         return method
 
     def classify(self, node: str) -> list[tuple[str, CallSite]]:
         """Fresh callees of *node* with their call site; plumbing and ``with`` are skipped."""
-        fresh: dict[str, CallSite] = {}
+        # Every call that ends up in one method, by what the code names.
+        calls: dict[str, list[tuple[CallSite, str]]] = {}
         for callee in self.index.successors(node):
             if callee in self.kept or callee == node or self._dispatches(node, callee):
                 continue
@@ -185,9 +183,17 @@ class _Walk:
                 self._skip(callee)
                 continue
             runs = callee if site.on_base else self.answer(callee)
-            if runs not in self.kept and runs not in fresh:
-                fresh[runs] = site
-        return list(fresh.items())
+            if runs not in self.kept:
+                calls.setdefault(runs, []).append((site, callee))
+        fresh = []
+        for runs, found in calls.items():
+            site, named = min(
+                found, key=lambda c: (CONTEXTS.index(c[0].context), c[0].order, c[1])
+            )
+            if named != runs:
+                self.via[runs] = named
+            fresh.append((runs, site))
+        return fresh
 
     def _skip(self, callee: str) -> None:
         name = self.index.attrs(callee).get("name") or callee.rsplit("::", 1)[-1]
@@ -230,6 +236,7 @@ class _Walk:
                 continue
             fresh = self.classify(node)
             if node == root and (runs := self.answer(root)) != root:
+                self.via[runs] = root
                 fresh.append((runs, UNPLACED))
             chosen = self.choose(fresh, depth)
             taken = {c for c, _ in chosen}

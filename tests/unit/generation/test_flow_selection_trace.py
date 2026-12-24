@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import networkx as nx
 
+from repowise.core.entries.model import CLI, TOOL, Entry
 from repowise.core.generation.flow_call_sites import call_context
-from repowise.core.generation.flow_entries import CLI, TOOL, DocSection, Entry, doc_mentions
+from repowise.core.generation.flow_entries import DocSection, doc_mentions
 from repowise.core.generation.flow_pages import select_flow_plans
 from repowise.core.generation.page_generator.flow import flow_context, ground_flow_citations
 from repowise.core.generation.page_generator.flow_material import (
@@ -256,7 +257,8 @@ def test_a_narrow_citation_inside_a_step_is_kept_and_a_wrong_one_is_grounded():
 
 
 def test_a_package_reexport_in_parentheses_is_public_api():
-    from repowise.core.generation.flow_entries import API, declared_entries
+    from repowise.core.entries.declared import declared_entries
+    from repowise.core.entries.model import API
 
     g = nx.DiGraph()
     _add(g, "pkg/app.py::serve", 1, 5)
@@ -352,6 +354,31 @@ def test_several_implementations_are_alternatives_of_one_step():
     step = steps["app/store.py::Store::save"]
     assert [i.path for i in step.one_of] == ["app/cloud.py", "app/disk.py"]
     assert not {"app/disk.py::disk::save", "app/cloud.py::cloud::save"} & steps.keys()
+
+
+def test_an_implementation_that_does_nothing_is_still_an_alternative():
+    g = _with_implementations("disk", "null")
+    _wide(g, "app/run.py::run", "other")
+    source = {**_INTERFACE, "app/null.py": ["def save(self):", "    pass"]}
+    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    step = next(s for s in plan.steps if s.symbol_id == "app/store.py::Store::save")
+    assert [i.path for i in step.one_of] == ["app/disk.py", "app/null.py"]
+
+
+def test_a_direct_call_wins_over_one_through_the_interface_in_any_edge_order():
+    source = {**_INTERFACE, "app/run.py": ["def run(s, d):", "    if s:", "        s.save()", "    d.save()"]}
+    seen = set()
+    calls = [("app/store.py::Store::save", 3), ("app/disk.py::disk::save", 4)]
+    for ordered in (calls, calls[::-1]):
+        g = _with_implementations("disk")
+        g.remove_edge("app/run.py::run", "app/store.py::Store::save")
+        for callee, line in ordered:
+            _call(g, "app/run.py::run", callee, line)
+        g.nodes["app/disk.py::disk::save"]["name"] = "save"
+        (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+        step = next(s for s in plan.steps if s.path == "app/disk.py")
+        seen.add((step.call_line, step.context, step.via))
+    assert seen == {(4, "always", None)}
 
 
 def test_a_base_method_with_its_own_work_stays_the_step():

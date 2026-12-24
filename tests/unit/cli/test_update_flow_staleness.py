@@ -125,6 +125,15 @@ def test_a_new_file_the_flow_now_reaches_decays_its_page(run, monkeypatch):
     assert run.stale_deterministic_ids == {"flow_page:d.py::serve"}
 
 
+def test_a_failed_selection_still_decays_the_stored_pages(run, monkeypatch):
+    def broken(parsed, graph):
+        raise RuntimeError("no graph")
+
+    monkeypatch.setattr("repowise.core.generation.scope.flow_dependencies", broken)
+    assert stale_targets.stale_flow_pages(run) == 2
+    assert run.degraded == ["Flow pages reaching a changed file: no graph"]
+
+
 def test_a_change_no_flow_walks_through_touches_nothing(run):
     run.file_diffs = [SimpleNamespace(path="z.py", old_path=None)]
     assert stale_targets.stale_flow_pages(run) == 0

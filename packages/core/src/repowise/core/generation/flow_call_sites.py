@@ -3,10 +3,12 @@
 The graph stores the lines of a call but not the block around them, so this
 reads the source: the indentation and keyword of the blocks above the line
 (:func:`call_site`), where on the line the call ends (:func:`call_end`), and
-whether a method has a body at all (:func:`has_body`).
+what a method's own body does (:func:`body_of`).
 
 Ceiling: a condition inside an expression (``ok && save()``, a ternary) reads
-as always. That needs the syntax tree, which is gone when pages are planned.
+as always, and an argument after a callback (``on(() => a(), b())``) is listed
+after what the callback calls. Both need the syntax tree, which is gone when
+pages are planned.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+from typing import Literal
 
 #: How a call runs, the most direct first: the order one of several calls is picked by.
 CONTEXTS = ("always", "loop", "conditional", "handler", "cleanup", "early_exit", "with")
@@ -35,6 +38,8 @@ _SCOPE = re.compile(
 _EXPRESSION_ARMS = re.compile(
     r"(?:[=(,:>]|\breturn|\byield|\bawait)\s*(?:match|when|switch)\b.*\{$|\bswitch\s*\{?$"
 )
+# ``match m { A => work(), .. }`` on one line, up to a call inside it.
+_INLINE_ARM = re.compile(r"\b(?:match|switch)\b[^{}]*\{[^}]*(?:=>|->|:)[^}]*$")
 _EXPRESSION_IF = re.compile(r"(?:=|\breturn)\s*if\b.*\{$")
 _CAUGHT = re.compile(r"\.catch\(.*(?:=>|\bfunction\b|\{$)|^(?:if\s+let\s+)?Err\(")
 _RETURN = re.compile(r"return\s")
@@ -121,6 +126,8 @@ def _same_line(text: str, col: int) -> str | None:
     before = text[:col].lstrip().lstrip("}").lstrip()
     if _CAUGHT.search(before):
         return "handler"
+    if _INLINE_ARM.search(before):
+        return "arm"
     head = _HEAD.match(before)
     kind = _BLOCK_OF.get(head.group(1)) if head else None
     if kind is None or kind == "cleanup":
@@ -133,8 +140,9 @@ def _same_line(text: str, col: int) -> str | None:
     if kind == "arm" and re.search(r":\s|->|=>", rest):
         return kind
     # Past the condition: a closed bracket, a brace or a Python colon.
-    opened = rest.lstrip().startswith("(") and rest.count("(") == rest.count(")")
-    return kind if opened or "{" in rest or re.search(r":\s", rest) else None
+    opened = rest.lstrip()
+    past = opened.startswith("(") and 0 < _signature_end(opened)
+    return kind if past or "{" in rest or re.search(r":\s", rest) else None
 
 
 def _without_strings(text: str) -> str:
@@ -174,11 +182,13 @@ def _place_call(
     return line, None
 
 
-def _string_start(lines: list[str], line: int, def_line: int) -> int | None:
-    """Line where the string around *line* opens: words of a query are not blocks."""
-    quote, opened = "", 0
+def _string_start(lines: list[str], line: int, def_line: int) -> tuple[int, int] | None:
+    """Line and column where the string around *line* opens: words of a query are not blocks."""
+    quote, opened = "", (0, 0)
     for number in range(def_line, line):
         text, at = lines[number - 1], 0
+        if not any(mark in text for mark in _MULTILINE_QUOTES):
+            continue
         while True:
             if quote:
                 close = text.find(quote, at)
@@ -190,7 +200,7 @@ def _string_start(lines: list[str], line: int, def_line: int) -> int | None:
                 break
             at = token.end()
             if token.group() in _MULTILINE_QUOTES:
-                quote, opened = token.group(), number
+                quote, opened = token.group(), (number, token.start())
     return opened if quote else None
 
 
@@ -226,7 +236,7 @@ def call_context(lines: list[str], line: int | None, def_line: int | None, col: 
     if not line or line > len(lines):
         return "always"
     if opened := _string_start(lines, line, def_line or 1):
-        line, col = opened, 0
+        line, col = opened
     text = lines[line - 1]
     if _WITH.match(text):
         return "with"
@@ -243,8 +253,14 @@ def call_context(lines: list[str], line: int | None, def_line: int | None, col: 
     return "conditional" if inner else "always"
 
 
-def _is_deferred(lines: list[str], line: int, def_line: int) -> bool:
-    """Whether the call waits for its caller to return (Go and Swift ``defer``)."""
+def _is_deferred(lines: list[str], line: int, def_line: int, end: tuple[int, int]) -> bool:
+    """Whether the call that ends at *end* waits for its caller to return (``defer``).
+
+    ``defer a().Save(b())`` holds back ``Save`` alone: Go runs the receiver and
+    the arguments at once.
+    """
+    if re.match(r"\s*defer\s+(?!func\b|\{)", lines[line - 1]):
+        return lines[end[0] - 1][end[1] :].strip() in ("", ";")
     limit = _indent(lines[line - 1]) + 1
     for text in reversed(lines[max(def_line - 1, 0) : line]):
         if text.strip() and _indent(text) < limit:
@@ -266,10 +282,13 @@ def call_site(
         at, start = _place_call(lines, line, names)
         col = start.start() if start and at == line else 0
         context = call_context(lines, line, def_line, col)
-        if context == "cleanup" and _is_deferred(lines, line, def_line or 1):
+        end = call_end(lines, at, start)
+        order = (0, *end)
+        if context == "cleanup" and _is_deferred(lines, line, def_line or 1, end):
             order = (1, -line, 0)  # deferred calls run last, in reverse
-        else:
-            order = (0, *call_end(lines, at, start))
+        elif context == "cleanup" and re.match(r"\s*defer\b", lines[line - 1]):
+            eager = re.sub(r"defer\s+", "", lines[line - 1], count=1)
+            context = call_context([*lines[: line - 1], eager], line, def_line)
         on_base = bool(start and _ON_BASE.search(lines[at - 1][: start.start()]))
         sites.append(CallSite(line, context, order, on_base))
     return min(sites, key=lambda s: CONTEXTS.index(s.context), default=UNPLACED)
@@ -282,10 +301,13 @@ _KEYWORD_BODY = re.compile(
 _BODY_FRAME = re.compile(r"(?:begin|end)?[;.]?", re.IGNORECASE)
 _COLON_BODY = re.compile(r"(?:static\s+|async\s+)*(?:def|func)\b")
 _TYPE = re.compile(r"\s*[A-Z][\w.\[\], ]*")
-_EMPTY_BODY = re.compile(
-    r"(?:pass|\.\.\.|raise NotImplementedError\b.*|throw new \w*NotImplemented\w*\b.*"
-    r"|(?:unimplemented|todo)!\(.*\);?)?"
+_NO_ANSWER = re.compile(
+    r"(?:\.\.\.|raise NotImplementedError\b.*|throw new \w*NotImplemented\w*\b.*"
+    r"|(?:unimplemented|todo)!\(.*\);?)"
 )
+#: What a method's own body does. ``none``: it only names an operation another
+#: method answers. ``empty``: it answers by doing nothing.
+Body = Literal["none", "empty", "work"]
 _DOCSTRING = re.compile(r"[rRbBuU]*(\"\"\"|''').*?\1", re.DOTALL)
 
 
@@ -296,14 +318,10 @@ def _outside_brackets(text: str) -> str:
     return text
 
 
-def has_body(lines: list[str], start: int | None, end: int | None) -> bool:
-    """Whether the method at *start*..*end* does anything itself.
-
-    False for an interface or abstract method, and for a base method that only
-    says a subclass must answer (``pass``, ``raise NotImplementedError``).
-    """
+def body_of(lines: list[str], start: int | None, end: int | None) -> Body:
+    """What the method at *start*..*end* does itself, read from its text."""
     if not start or start > len(lines):
-        return True
+        return "work"
     span = [t.strip() for t in lines[start - 1 : max(end or start, start)]]
     text = "\n".join(t for t in span if t and not t.startswith(("//", "#", "*", "/*", "@")))
     flat = _outside_brackets(text)
@@ -312,15 +330,20 @@ def has_body(lines: list[str], start: int | None, end: int | None) -> bool:
     if _COLON_BODY.match(text) and colon >= 0 and not 0 <= brace < colon:
         body = text[colon + 1 :]
         if _TYPE.fullmatch(body):  # Scala ``def x(): Int``
-            return False
+            return "none"
     elif "{" in flat:
         body = text[text.index("{") + 1 :].rstrip("} \n")
     elif _KEYWORD_BODY.match(flat):
         body = "\n".join(t for t in flat.splitlines()[1:] if not _BODY_FRAME.fullmatch(t.strip()))
     else:
-        return "=" in flat  # ``fun x() = y``; a bare signature has no body
-    statements = (s.strip() for s in _DOCSTRING.sub("", body).splitlines())
-    return any(s and not _EMPTY_BODY.fullmatch(s) for s in statements)
+        return "work" if "=" in flat else "none"  # ``fun x() = y``; a bare signature
+    found = [s for s in map(str.strip, _DOCSTRING.sub("", body).splitlines()) if s]
+    if any(s != "pass" and not _NO_ANSWER.fullmatch(s) for s in found):
+        return "work"
+    keyword = _KEYWORD_BODY.match(flat) and not _COLON_BODY.match(text)
+    if any(map(_NO_ANSWER.fullmatch, found)) or (keyword and "\n" not in flat):
+        return "none"
+    return "empty"
 
 
 def _signature_end(text: str) -> int:

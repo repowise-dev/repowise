@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from repowise.core.generation.flow_call_sites import UNPLACED, call_context, call_site, has_body
+from repowise.core.generation.flow_call_sites import UNPLACED, body_of, call_context, call_site
 
 
 def _context(source: str, call: str = "work(") -> str:
@@ -27,10 +27,15 @@ def _context(source: str, call: str = "work(") -> str:
         ("func run() {\n\tdefer work()\n\tother()\n}", "cleanup"),
         ("function run() {\n  if (work()) {\n    other();\n  }\n}", "always"),
         ("function run() {\n  if (ok) work();\n}", "conditional"),
+        ("function run() {\n  if (ok) save(work());\n}", "conditional"),
         ("function run() {\n  load().catch((e) => {\n    work(e);\n  });\n}", "handler"),
         # The words of a query are not blocks of the code around it.
         ("function run() {\n  return q(`\n    select\n      ${work(x)},\n    from t\n  `);\n}", "always"),
         ("function run() {\n  if (ok) {\n    q(`\n  select\n    ${work(x)}\n  `);\n  }\n}", "conditional"),
+        ("function run() {\n  if (ok) q(`\n    select ${\n    work(x)}\n  `);\n}", "conditional"),
+        ("fn run() {\n    let x = match m { Mode::A => work(), _ => 0 };\n}", "conditional"),
+        ("int run() {\n    return switch (m) { case A -> work(); default -> 0; };\n}", "conditional"),
+        ("int Run()\n{\n    return m switch { Mode.A => work(), _ => 0 };\n}", "conditional"),
         # A quote mark in a comment, a string or a regex opens no string.
         ("function run() {\n  // a ` mark\n  for (const v of xs) {\n    work(v);\n  }\n}", "loop"),
         ("function run() {\n  s = s.replace(/`/g, '');\n  if (ok) {\n    work();\n  }\n}", "conditional"),
@@ -81,6 +86,17 @@ def test_deferred_calls_run_last_and_in_reverse():
     assert _order(source, {"first": 2, "second": 3, "work": 4}) == ["work", "second", "first"]
 
 
+def test_defer_holds_back_the_call_and_not_its_arguments():
+    source = "func run() {\n\tdefer open().Save(build())\n\twork()\n}"
+    calls = {"open": 2, "Save": 2, "build": 2, "work": 3}
+    assert _order(source, calls) == ["open", "build", "work", "Save"]
+    lines = source.split("\n")
+    assert call_site(lines, [2], 1, ["build"]).context == "always"
+    assert call_site(lines, [2], 1, ["Save"]).context == "cleanup"
+    wrapped = ["func run() {", "\tdefer func() { stop() }()", "\twork()", "}"]
+    assert call_site(wrapped, [2], 1, ["stop"]).context == "cleanup"
+
+
 def test_the_most_direct_of_several_calls_stands_for_the_step():
     lines = ["def run():", "    if early:", "        work()", "    work()"]
     site = call_site(lines, [3, 4], 1, ["work"])
@@ -91,22 +107,24 @@ def test_the_most_direct_of_several_calls_stands_for_the_step():
 @pytest.mark.parametrize(
     ("source", "body"),
     [
-        ("Task Save(Order o);", False),
-        ("def save(self, o: Order) -> None:\n    \"\"\"Store it.\"\"\"\n    raise NotImplementedError", False),
-        ("def save(self): ...", False),
-        ("def save(self):\n    self.db.add(self)", True),
-        ("fn save(&self) {\n    unimplemented!()\n}", False),
-        ("default void save() {\n    log();\n}", True),
-        ("fun name() = \"x\"", True),
-        ("def reset(self):\n    self.db.clear()\n    self.cache = {}", True),
-        ("def total: Int", False),
-        ("def save(order)\n  db.add(order)\nend", True),
-        ("def save(order)\n  raise NotImplementedError\nend", False),
-        ("procedure TJob.Run;\nbegin\n  DoIt;\nend;", True),
-        ("procedure Run; virtual; abstract;", False),
-        ("function save(Order $o): void;", False),
+        ("def save(self):\n    pass", "empty"),
+        ("public void save() {\n}", "empty"),
+        ("Task Save(Order o);", "none"),
+        ("def save(self, o: Order) -> None:\n    \"\"\"Store it.\"\"\"\n    raise NotImplementedError", "none"),
+        ("def save(self): ...", "none"),
+        ("def save(self):\n    self.db.add(self)", "work"),
+        ("fn save(&self) {\n    unimplemented!()\n}", "none"),
+        ("default void save() {\n    log();\n}", "work"),
+        ("fun name() = \"x\"", "work"),
+        ("def reset(self):\n    self.db.clear()\n    self.cache = {}", "work"),
+        ("def total: Int", "none"),
+        ("def save(order)\n  db.add(order)\nend", "work"),
+        ("def save(order)\n  raise NotImplementedError\nend", "none"),
+        ("procedure TJob.Run;\nbegin\n  DoIt;\nend;", "work"),
+        ("procedure Run; virtual; abstract;", "none"),
+        ("function save(Order $o): void;", "none"),
     ],
 )
-def test_a_method_that_only_names_an_operation_has_no_body(source, body):
+def test_what_a_method_does_itself(source, body):
     lines = source.split("\n")
-    assert has_body(lines, 1, len(lines)) is body
+    assert body_of(lines, 1, len(lines)) == body
