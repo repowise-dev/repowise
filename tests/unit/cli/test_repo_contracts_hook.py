@@ -154,7 +154,6 @@ def test_the_setting_is_registered_on_and_rebuilds_nothing(tmp_path: Path) -> No
 
 
 def test_routes_left_out_are_said(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _turn_on(repo)
     (repo / "main.ts").write_text("app.setGlobalPrefix(process.env.PREFIX);\n")
     (repo / "cats.ts").write_text(
         "import { Controller, Get } from '@nestjs/common';\n"
