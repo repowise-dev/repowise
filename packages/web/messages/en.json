@@ -3402,14 +3402,12 @@
       "topicRead": "Topic calls read",
       "topicSub": "{unresolved} names not resolvable, {files} files on a messaging SDK no extractor reads"
     },
-    "reasons": {
-      "no_provider": "no provider found",
-      "unlinked": "unlinked",
-      "internal_only": "internal to one service",
-      "external_host": "external host",
-      "ambiguous_provider": "several repos serve it",
-      "unknown": "no reason recorded",
-      "everyMatched": "every consumer matched a provider"
+    "unmatched": {
+      "http": "{count, plural, one {# HTTP call} other {# HTTP calls}}",
+      "data": "{count, plural, one {# table read} other {# table reads}}",
+      "other": "{count, plural, one {# other consumer} other {# other consumers}}",
+      "outsideHosts": "not counted: {count, plural, one {# call to an outside host} other {# calls to outside hosts}}",
+      "none": "every consumer matched a provider"
     },
     "filters": {
       "allTypes": "All",
@@ -3751,7 +3749,7 @@
     "label": "Linked to another service",
     "sub": "{linked} of {seen} HTTP calls; {read} read",
     "hint": "HTTP calls that matched a route another service serves, out of every call seen, counting one per file that calls out through code no dialect reads. Of the calls read, {readNotLinked} matched no other service in the workspace and {inService} are calls a repository makes to its own service, which need no link.",
-    "unmatchedHint": "Consumers that matched no provider in the workspace: missing, or a third-party host.",
+    "unmatchedHint": "Consumers that matched no provider in the workspace. The same call made twice in one file counts once.",
     "inServiceHint": "{count, plural, one {# call a repository makes to its own service is served and not counted here.} other {# calls a repository makes to its own service are served and not counted here.}}"
   },
   "loading": {

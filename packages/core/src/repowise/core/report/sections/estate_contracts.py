@@ -13,6 +13,7 @@ from repowise.core.report.model import (
     report_sections,
 )
 from repowise.core.report.sections._estate import missing_graph
+from repowise.core.workspace.diagnostics import UnmatchedReason
 
 _METHOD = (
     "the contract store and extraction diagnostics 'repowise update --workspace' stored: "
@@ -27,26 +28,19 @@ _REASONS = {
 
 def dangling_calls(graph: Any, store: Any) -> list[dict[str, Any]]:
     """Consumers (calls, subscriptions, table reads) that matched no provider in
-    another service, one row per repo, file and contract id.
+    another service: the diagnostics' unmatched rows, each with its line and target.
 
-    The one place the diagnostics' unmatched consumers are read, so a change to
-    their shape is one edit here. A consumer served inside its own service is
-    not dangling, whichever list the diagnostics keep it in. The target comes
-    from the consumer's stored contract: the workspace repo its host resolved
-    to, else the host or base it names; a call to a public host outside the
-    workspace is marked ``external``.
+    The target comes from the consumer's stored contract: the workspace repo its
+    host resolved to, else the host or base it names. A call to a public host
+    outside the workspace is marked ``external``.
     """
     contracts: dict[tuple[str, str, str], Any] = {}
     for c in store.contracts if store is not None else ():
         if c.role == "consumer":  # the first one read gives the row its line
             contracts.setdefault((c.repo, c.file_path, c.contract_id), c)
     rows = []
-    seen: set[tuple[str, str, str]] = set()
     for u in graph.diagnostics.unmatched_consumers:
         key = (u.repo, u.file_path, u.contract_id)
-        if u.reason == "internal_only" or key in seen:
-            continue
-        seen.add(key)
         contract = contracts.get(key)
         meta = contract.meta if contract is not None else {}
         rows.append(
@@ -61,7 +55,7 @@ def dangling_calls(graph: Any, store: Any) -> list[dict[str, Any]]:
                     (meta[k] for k in ("target_repo", "host", "host_prefix", "base_token") if meta.get(k)),
                     None,
                 ),
-                "external": bool(meta.get("external")) or u.reason == "external_host",
+                "external": u.reason == UnmatchedReason.EXTERNAL_HOST,
             }
         )
     return sorted(
@@ -201,11 +195,9 @@ def _topic_coverage(graph: Any) -> dict[str, Any] | None:
 
 
 def _dangling(graph: Any, store: Any) -> dict[str, Any]:
-    rows = dangling_calls(graph, store)
-    external = [r for r in rows if r["external"]]
-    dangling = [r for r in rows if not r["external"]]
+    counts = graph.diagnostics.unmatched_counts
+    dangling = [r for r in dangling_calls(graph, store) if not r["external"]]
     by_reason = Counter(r["reason"] for r in dangling)
-    by_type = Counter(r["type"] for r in dangling)
     lines = [
         f"{r['consumer']} {r['file']}" + (f":{r['line']}" if r["line"] else "")
         + f" -> {r['target'] or 'target not resolved'}: {r['contract_id']} "
@@ -213,13 +205,13 @@ def _dangling(graph: Any, store: Any) -> dict[str, Any]:
         for r in dangling
     ]
     details = capped(lines)
-    if external:
-        details.append(f"{len(external)} call(s) to public hosts outside the workspace not counted")
-    types = ", ".join(f"{t} {n}" for t, n in sorted(by_type.items()))
+    if counts.outside_hosts:
+        details.append(f"{counts.outside_hosts} call(s) to public hosts outside the workspace not counted")
+    types = ", ".join(f"{t} {n}" for t, n in counts.by_type.items())
     return check(
         "dangling-calls",
         reason=(
-            f"{len(dangling)} consumer(s) matched no provider in another service"
+            f"{counts.total} consumer(s) matched no provider in another service"
             + (f" ({types})" if types else "")
             + (
                 ": " + ", ".join(f"{_REASONS.get(k, k)} {n}" for k, n in sorted(by_reason.items()))
@@ -230,7 +222,7 @@ def _dangling(graph: Any, store: Any) -> dict[str, Any]:
         details=details,
         method=_METHOD + "; one row per consumer file and contract id",
         basis="measured",
-        data={"dangling": dangling, "external": len(external)},
+        data={"dangling": dangling, "external": counts.outside_hosts},
     )
 
 

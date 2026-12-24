@@ -544,7 +544,10 @@ async def get_diagnostics(
     diagnostics = enricher.get_diagnostics() if enricher is not None else None
     if not diagnostics:
         return WorkspaceExtractionDiagnostics()
-    return WorkspaceExtractionDiagnostics(**diagnostics)
+    from repowise.core.workspace.diagnostics import ExtractionDiagnostics
+
+    # Through the model, so an older artifact is served in today's shape.
+    return WorkspaceExtractionDiagnostics(**ExtractionDiagnostics.from_dict(diagnostics).to_dict())
 
 
 # ---------------------------------------------------------------------------

@@ -68,7 +68,7 @@ def _workspace(root: Path, *, edges: bool = True, dangling: int = 1) -> Path:
     unmatched = [_unmatched("web", f"http::GET::/missing/{i}") for i in range(dangling)]
     unmatched += [
         _unmatched("web", "http::GET::/self", "internal_only"),
-        _unmatched("web", "http::GET::/v1/charges", path="pay.py"),
+        _unmatched("web", "http::GET::/v1/charges", "external_host", path="pay.py"),
     ]
     graph = SystemGraph(
         generated_at="2026-10-01T00:00:00+00:00",
@@ -248,15 +248,13 @@ async def test_dangling_calls_are_named_capped_and_counted(tmp_path):
     )
 
 
-def test_dangling_calls_read_the_in_service_split_either_way():
+def test_dangling_calls_mark_the_outside_hosts():
     from repowise.core.report.sections.estate_contracts import dangling_calls
 
     graph = SystemGraph(
         diagnostics=ExtractionDiagnostics(
             unmatched_consumers=[
                 _unmatched("a", "grpc::X/*"),
-                _unmatched("a", "grpc::X/*"),
-                _unmatched("a", "grpc::Y/*", "internal_only"),
                 _unmatched("a", "http::GET::/v1/charges", "external_host"),
             ]
         )

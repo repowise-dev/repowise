@@ -349,6 +349,7 @@ if TYPE_CHECKING:
         WorkspaceTestImpactResponse,
         WorkspaceTestRecommendation,
         WorkspaceUnmatchedConsumer,
+        WorkspaceUnmatchedCounts,
         WorkspaceUnresolvedLink,
     )
     from .zoom import (
@@ -671,6 +672,7 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
         "WorkspaceTestImpactResponse",
         "WorkspaceTestRecommendation",
         "WorkspaceUnmatchedConsumer",
+        "WorkspaceUnmatchedCounts",
         "WorkspaceUnresolvedLink",
     ),
     "views": ("ChartView", "SectionView", "TableView", "ViewPartList"),
@@ -995,6 +997,7 @@ __all__ = [
     "WorkspaceTestImpactResponse",
     "WorkspaceTestRecommendation",
     "WorkspaceUnmatchedConsumer",
+    "WorkspaceUnmatchedCounts",
     "WorkspaceUnresolvedLink",
     "ZoomContainerResponse",
     "ZoomEntryFileResponse",

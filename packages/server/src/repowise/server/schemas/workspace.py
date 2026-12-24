@@ -406,6 +406,16 @@ class WorkspaceUnmatchedConsumer(BaseModel):
     contract_id: str
     contract_type: str
     reason: str  # no_provider | internal_only | unlinked | external_host | ambiguous_provider
+    #: Places in the file that make this same call.
+    sites: int = 1
+
+
+class WorkspaceUnmatchedCounts(BaseModel):
+    """Consumers that matched no provider; calls to outside hosts are counted apart."""
+
+    total: int = 0
+    by_type: dict[str, int] = {}
+    outside_hosts: int = 0
 
 
 class WorkspaceOrphanProvider(BaseModel):
@@ -469,6 +479,8 @@ class WorkspaceExtractionDiagnostics(BaseModel):
     repo_breakdown: list[WorkspaceRepoDiagnostics] = []
     unmatched_consumers: list[WorkspaceUnmatchedConsumer] = []
     unmatched_by_reason: dict[str, int] = {}
+    #: ``None`` on an artifact written before the count existed.
+    unmatched_counts: WorkspaceUnmatchedCounts | None = None
     orphan_providers: list[WorkspaceOrphanProvider] = []
     #: Consumers served by their own repo + service, kept out of the unmatched list.
     in_service_consumers: list[WorkspaceUnmatchedConsumer] = []

@@ -2,16 +2,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Link2 } from "lucide-react";
 import { getTranslations } from "next-intl/server";
-import type { ExtractionDiagnostics } from "@repowise-dev/api-client/types";
+import type { ExtractionDiagnostics, UnmatchedCounts } from "@repowise-dev/types/workspace";
 import { PageShell } from "@repowise-dev/ui/shared";
 import { PageLede } from "@repowise-dev/ui/shared/page-lede";
 import { OverviewSection } from "@repowise-dev/ui/overview";
 import { StatRibbon, type RibbonStat } from "@repowise-dev/ui/stats/stat-ribbon";
-import {
-  groupOrphanProviders,
-  unmatchedOutsideService,
-  unmatchedReasonsOutsideService,
-} from "@repowise-dev/ui/workspace/contract-facts";
+import { groupOrphanProviders } from "@repowise-dev/ui/workspace/contract-facts";
 import { MAX_PROMPT_ROWS } from "@repowise-dev/ui/workspace/contract-ai-prompt";
 import { formatNumber } from "@repowise-dev/ui/lib/format";
 import {
@@ -136,8 +132,8 @@ export default async function ContractsPage({ searchParams }: Props) {
     },
     {
       label: t("ribbon.unmatched"),
-      value: diagnostics ? formatNumber(unmatchedOutsideService(diagnostics).length) : "",
-      sub: unmatchedReasonSub(t, diagnostics),
+      value: diagnostics?.unmatched_counts ? formatNumber(diagnostics.unmatched_counts.total) : "",
+      sub: unmatchedSub(t, diagnostics?.unmatched_counts),
       hint: diagnostics ? unmatchedHint(tLinks, diagnostics) : undefined,
     },
     {
@@ -192,6 +188,7 @@ export default async function ContractsPage({ searchParams }: Props) {
           <OverviewSection title={t("attention.title")}>
             <NeedsAttention
               unmatched={diagnostics.unmatched_consumers}
+              unmatchedTotal={diagnostics.unmatched_counts?.total ?? 0}
               // Counts plus a prompt's worth of rows per group, not all 1,000+.
               orphanGroups={groupOrphanProviders(diagnostics.orphan_providers, MAX_PROMPT_ROWS)}
             />
@@ -274,31 +271,18 @@ function listDescription(
     : t("list.filtered", { total });
 }
 
-/**
- * The unmatched-reason short labels. The reason codes come from the system
- * graph; the prose in `@repowise-dev/ui` stays English, so the label the ribbon
- * shows is named here instead.
- */
-const REASON_KEYS: Record<string, string> = {
-  no_provider: "reasons.no_provider",
-  unlinked: "reasons.unlinked",
-  internal_only: "reasons.internal_only",
-  external_host: "reasons.external_host",
-  ambiguous_provider: "reasons.ambiguous_provider",
-};
-
-/** Name why consumers went unmatched, since the count alone invites the wrong read. */
-function unmatchedReasonSub(
-  t: Translator,
-  diagnostics: ExtractionDiagnostics | null,
-): string {
-  if (!diagnostics) return "";
-  const reasons = Object.entries(unmatchedReasonsOutsideService(diagnostics.unmatched_by_reason))
-    .sort((a, b) => b[1] - a[1]);
-  if (reasons.length === 0) return t("reasons.everyMatched");
-  return reasons
-    .map(([reason, n]) => `${n} ${t(REASON_KEYS[reason] ?? "reasons.unknown")}`)
-    .join(", ");
+/** What the unmatched count holds, and the calls to outside hosts it leaves out. */
+function unmatchedSub(t: Translator, counts: UnmatchedCounts | null | undefined): string {
+  if (!counts) return "";
+  const { http = 0, data = 0, ...rest } = counts.by_type;
+  const other = Object.values(rest).reduce((a, b) => a + b, 0);
+  const parts = [
+    http > 0 && t("unmatched.http", { count: http }),
+    data > 0 && t("unmatched.data", { count: data }),
+    other > 0 && t("unmatched.other", { count: other }),
+    counts.outside_hosts > 0 && t("unmatched.outsideHosts", { count: counts.outside_hosts }),
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(", ") : t("unmatched.none");
 }
 
 /**

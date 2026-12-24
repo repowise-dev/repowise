@@ -38,6 +38,8 @@ const ORPHAN_PREVIEW = 8;
 
 export interface ContractAttentionProps {
   unmatched: UnmatchedConsumer[];
+  /** `unmatched_counts.total` from the diagnostics: calls to outside hosts are not in it. */
+  unmatchedTotal: number;
   /** From `groupOrphanProviders`, so the host can ship a sample per group. */
   orphanGroups: OrphanGroup<OrphanProvider>[];
   /** Open one consumer in the contract drawer. */
@@ -56,6 +58,7 @@ interface PromptState {
 
 export const ContractAttention = memo(function ContractAttention({
   unmatched,
+  unmatchedTotal,
   orphanGroups,
   onSelect,
   browseHref,
@@ -90,8 +93,10 @@ export const ContractAttention = memo(function ContractAttention({
       {unmatched.length > 0 ? (
         <div className="flex flex-col gap-4">
           <SubHeading
-            title={`${formatNumber(unmatched.length)} client ${unmatched.length === 1 ? "call resolves" : "calls resolve"} to no provider`}
-            body="Grouped by the reason the matcher recorded. Open a row for the call site and the next step."
+            title={unmatchedTotal === 0
+                ? "Only calls to outside hosts are unmatched"
+                : `${formatNumber(unmatchedTotal)} ${unmatchedTotal === 1 ? "consumer matches" : "consumers match"} no provider`}
+            body="Grouped by the reason the matcher recorded. Calls to outside hosts have their own group and are not in this count. Open a row for the call site and the next step."
           />
           <div className="flex flex-col">
             {groups.map((g) => (

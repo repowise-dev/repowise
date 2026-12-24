@@ -457,6 +457,7 @@ def test_system_graph_json_shape_is_locked():
         "repo_breakdown",
         "unmatched_consumers",
         "unmatched_by_reason",
+        "unmatched_counts",
         "orphan_providers",
         "in_service_consumers",
         "providers_by_layer",
