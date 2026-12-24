@@ -311,7 +311,7 @@ def _import_cycles(graph: Any) -> dict[str, set[str]]:
     imports = nx.DiGraph(
         (source, target)
         for source, target, kind in graph.edges(data="edge_type")
-        if kind == "imports"
+        if kind == "imports" and not target.startswith("external:")
     )
     return {
         path: files
@@ -419,7 +419,7 @@ def entries_of_build(
 def _collect(
     graph_builder: Any, parsed_files: Collection[Any], routes: Iterable[Route]
 ) -> EntryList:
-    from repowise.core.pipeline.held_routes import origins_of_build
+    from repowise.core.run_origins import origins_of_build
 
     # The builder's own win: framework rules mark entry points on them.
     parsed: Mapping[str, Any] = {
