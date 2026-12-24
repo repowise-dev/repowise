@@ -168,11 +168,7 @@ def symbol_entries(symbols: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]
             continue
         if sym.get("kind") == "impl" and name in by_name:
             continue
-        if (
-            name in by_name
-            and not by_name[name]["doc"]
-            and by_name[name]["declared"] == code_span(name)
-        ):
+        if name in by_name and not by_name[name]["doc"] and by_name[name]["declared"] == code_span(name):
             # A stand-in made for members seen before their type: fill it in.
             by_name[name].update({k: entry[k] for k in ("declared", "doc", "callers")})
             continue

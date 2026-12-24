@@ -324,10 +324,7 @@ def _journey_docs(signals: OnboardingSignals, journeys: list[Journey]) -> list[D
     """
     query = " ".join(f"{j.title} {j.opening} {j.stages}" for j in journeys)
     strong = {
-        t
-        for code in _CODE_SPAN.findall(query)
-        for t in terms(code.replace(".", " "))
-        if len(t) >= 5
+        t for code in _CODE_SPAN.findall(query) for t in terms(code.replace(".", " ")) if len(t) >= 5
     }
     return rank_by_overlap(
         doc_sections(signals.doc_sources), query, strong=strong, boost_words=_ARCH_WORDS

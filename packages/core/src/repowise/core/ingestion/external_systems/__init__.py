@@ -54,19 +54,7 @@ __all__ = [
 ]
 
 _PARSERS: tuple[ModuleType, ...] = (
-    npm,
-    pypi,
-    cargo,
-    go,
-    nuget,
-    maven,
-    gradle,
-    cmake,
-    bazel,
-    vcpkg,
-    conan,
-    gem,
-    composer,
+    npm, pypi, cargo, go, nuget, maven, gradle, cmake, bazel, vcpkg, conan, gem, composer
 )
 
 # Map exact filename → parser module

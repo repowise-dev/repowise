@@ -76,9 +76,9 @@ def structure_ids_to_render(run: UpdateRun, existing_ids: object) -> set[str]:
     The stale ones, plus the cycle, API-contract and infra pages the rebuilt
     graph selects that the store (*existing_ids*) lacks or whose file changed,
     plus the selected flow pages, and How It Works that lists them, where the
-    store has no visible row. The flow term lives here, not in the shared selector: a flow page calls the model
-    unless the template renderer writes it, and the server sync renders the
-    shared ids with a model.
+    store has no visible row. The flow term lives here, not in the shared
+    selector: a flow page calls the model unless the template renderer writes
+    it, and the server sync renders the shared ids with a model.
     """
     from repowise.core.generation.selection.selector import structure_ids_for_incremental_run
 
@@ -125,7 +125,9 @@ def _unwritten_flow_ids(run: UpdateRun) -> set[str]:
 
 
 async def _visible_flow_page_ids(repo_path: object) -> set[str] | None:
-    """Ids of the flow pages and How It Works a reader can open, ``None`` for an unregistered repository.
+    """Ids of the flow pages and How It Works a reader can open.
+
+    ``None`` for an unregistered repository.
 
     A tombstone is left out: it hides the page of an entry a full generation
     dropped, and an entry selected again needs a page before the row expires.

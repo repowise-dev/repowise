@@ -666,7 +666,9 @@ class _GenerationRun:
         self.layer_order_ids = compute_layer_order(file_layers, import_edges)
         # Tests keep their place in the tree but are not a layer of the stack.
         self.layer_order = [
-            display_of.get(lid, lid) for lid in self.layer_order_ids if not is_adjacent_layer(lid)
+            display_of.get(lid, lid)
+            for lid in self.layer_order_ids
+            if not is_adjacent_layer(lid)
         ]
 
     # ------------------------------------------------------------------
@@ -1053,9 +1055,7 @@ class _GenerationRun:
                     from ..kg_enrichment import enrich_tour_with_wiki_links
 
                     rp = (
-                        Path(self.repo_path)
-                        if not isinstance(self.repo_path, Path)
-                        else self.repo_path
+                        Path(self.repo_path) if not isinstance(self.repo_path, Path) else self.repo_path
                     )
                     kg_path = rp / ".repowise" / "knowledge-graph.json"
                     if kg_path.exists():
@@ -1188,7 +1188,9 @@ async def _new_vectors_only(run: Any, items: list, pages: list) -> list:
         return items
     if run._stored_vector_ids is None:
         current_width = await run.vector_store.holds_current_vectors()
-        run._stored_vector_ids = await run.vector_store.list_page_ids() if current_width else set()
+        run._stored_vector_ids = (
+            await run.vector_store.list_page_ids() if current_width else set()
+        )
     current = same & run._stored_vector_ids
     return [item for item in items if item[0] not in current]
 
