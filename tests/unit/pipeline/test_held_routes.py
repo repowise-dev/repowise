@@ -269,6 +269,21 @@ pub fn app() -> App {
 
 pub async fn ping() {}
 """
+ACTIX_SCOPE = """use actix_web::{web, App};
+mod pings;
+
+pub fn app() -> App {
+    App::new().service(web::scope("/api").configure(pings::routes))
+}
+"""
+ACTIX_PINGS = """use actix_web::web;
+
+pub fn routes(cfg: &mut web::ServiceConfig) {
+    cfg.service(web::resource("/ping").route(web::get().to(ping)));
+}
+
+pub async fn ping() {}
+"""
 MOUNTED = FILES["main.go"].replace("\tr.Run()", "\tsystem.InitSkills(r)\n\tr.Run()")
 
 #: (what an update brings, the files it writes or deletes, the paths then served). Each builds on
@@ -309,6 +324,21 @@ EDITS: list[tuple[str, dict[str, str | None], set[str]]] = [
         "its function now for tests only",
         {"rs/src/main.rs": ACTIX.replace("pub fn app", "#[cfg(test)]\npub fn app")},
         {"/tools"},
+    ),
+    (
+        "a Rust route under another file's scope",
+        {"rs/src/main.rs": ACTIX_SCOPE, "rs/src/pings.rs": ACTIX_PINGS},
+        {"/tools", "/api/ping"},
+    ),
+    (
+        "that scope moved, in the other file only",
+        {"rs/src/main.rs": ACTIX_SCOPE.replace("/api", "/v2")},
+        {"/tools", "/v2/ping"},
+    ),
+    (
+        "the function it named now called something else",
+        {"rs/src/pings.rs": ACTIX_PINGS.replace("fn routes", "fn all_routes")},
+        {"/tools", "/ping"},
     ),
 ]
 

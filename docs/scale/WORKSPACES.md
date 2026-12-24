@@ -108,14 +108,14 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 
 | Language | Providers (routes served) | Consumers (calls made) |
 |----------|---------------------------|------------------------|
-| JS / TS | Express, Hono, Fastify, Koa, hapi, Elysia, NestJS, Next.js App Router and `pages/api`, Remix | `fetch`, axios, ky, got, ofetch, Angular `HttpClient`, AngularJS `$http`, request, superagent, needle, HTTP-named wrappers, thin wrappers |
+| JS / TS | Express, Hono, Fastify, Koa, hapi, Elysia, NestJS, Next.js App Router and `pages/api`, Remix | `fetch`, axios, ky, got, ofetch, Angular `HttpClient`, AngularJS `$http`, jQuery `$.ajax` / `$.get` / `$.getJSON` / `$.post`, request, superagent, needle, HTTP-named wrappers, thin wrappers |
 | Python | FastAPI, Flask, Django, Django REST framework, aiohttp | requests, httpx, aiohttp (through wrappers), Locust |
 | PHP | Laravel | Guzzle, Laravel `Http` |
 | Java / Kotlin | Spring, JAX-RS, Micronaut, Ktor, Javalin | Feign, Spring `@HttpExchange`, `WebClient`, `RestClient`, `RestTemplate`, `java.net.http`, Apache HttpClient, MicroProfile REST Client, Ktor |
 | Go | gin, echo, chi, fiber, gorilla/mux, net/http | net/http |
 | C# | ASP.NET (attribute routing and minimal APIs) | HttpClient (typed, named and wrapper clients), Refit, YARP `MapForwarder`, UnityWebRequest, Best.HTTP |
 | Ruby | Rails (`config/routes.rb`), Sinatra, Grape | HTTParty, RestClient, Faraday, Net::HTTP |
-| Rust | Axum and Actix `.route(...)`, Actix and Rocket route macros (`#[get("/path")]`) | reqwest |
+| Rust | Axum and Actix `.route(...)`, Actix `web::resource(...)`, Actix and Rocket route macros (`#[get("/path")]`), under the prefixes of Axum `.nest`, Actix `web::scope` and Rocket `.mount`, across files | reqwest |
 | Apex | `@RestResource` classes | `HttpRequest` callouts |
 | C# (Azure Functions) | `[HttpTrigger]` routes under `/api` | |
 | Any | OpenAPI 3.x and Swagger 2.0 documents | |
@@ -123,6 +123,8 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 Routes and calls in test code are left out, in test files and in a Rust file's `#[cfg(test)]` and `#[test]` items.
 
 An OpenAPI 3 operation's route is its path under the path of the document's `servers` URL, so `/owners` under `http://localhost:9966/petclinic/api` is `/petclinic/api/owners`. Swagger 2.0 reads `basePath` the same way. When the servers list names different paths, the operations stay at the root.
+
+Client calls in the script and the template of a `.vue` or `.svelte` component are read as TypeScript.
 
 A thin wrapper is a JS or TS function, or a member of an object literal, whose one request starts its path with a parameter: ``get: url => superagent.get(`${API_ROOT}${url}`)``, `request(method, path)` calling ``fetch(`${API_URL}/${path}`, { method })``, or `request(options)` calling `fetch(options.url, options)`. Each call to it (`requests.get('/user')`) is read as a request with the caller's arguments put in, through as many layers as the code stacks. Wrappers and the string constants they prefix travel to the files importing them by relative or `@/` paths. Any other client call built on an imported constant (``fetch(`${API}/orders`)``) gets its path too. An exported constant read from the environment with a literal fallback (`process.env.API_URL || 'http://localhost:8080/api'`) takes the fallback. A `fetch` or wrapper call that names a method the file does not settle (`request('/orders', json(body, 'PATCH'))`) is left out, not read as a GET, unless the wrapper's name says it (`apiPost`).
 
@@ -135,12 +137,13 @@ In Python, a `requests`, `httpx` or `aiohttp` call is also resolved through the 
 | SQL | `CREATE TABLE` / `VIEW` / `MATERIALIZED VIEW`, `ALTER TABLE` | |
 | JS / TS | Prisma, TypeORM, Sequelize, Drizzle, Knex migrations | SQL strings, Knex queries |
 | Python | SQLAlchemy, SQLModel, Django, Alembic | SQL strings |
-| PHP | Eloquent, Laravel migrations | SQL strings, `DB::table` |
+| PHP | Eloquent, Laravel migrations | SQL strings, `DB::table`, calls on Eloquent models |
 | Java / Kotlin | JPA | SQL strings |
 | Go | | SQL strings |
 | C# | EF Core models and migrations | SQL strings |
 | Ruby | ActiveRecord | SQL strings |
 | C / C++ | | SQL strings |
+| Rust | | SQL strings (sqlx, rusqlite, tokio-postgres) |
 
 **gRPC, topics and sockets:**
 
@@ -158,6 +161,8 @@ A topic, queue or route name is read when it is a literal or a constant the same
 Data contracts use the id `data::<table>` and render as a `db` edge in the [system graph](#system-graph). Their consumer side (SQL strings) is lower-confidence than the ORM providers, and they get table-level removal checks only.
 
 C and C++ SQL strings include adjacent compile-time literals. As a prefix/suffix heuristic, printf placeholders attached to a literal identifier are omitted: `item%s` reads `item`, and `shard%02d` reads `shard`. Fully dynamic names, names with placeholders inside a component, underscore-delimited fragments and names with a dynamic schema are skipped. The scanner does not evaluate preprocessor conditions, so it also reads strings in `#if 0` blocks.
+
+In Rust, a query is read from a string or raw string, in a macro such as `sqlx::query!` or in a call. The text of a `const` or `static` counts for the functions of the same file that read it. Test modules and test functions are left out. Diesel and SeaORM queries, which hold no SQL text, are not read.
 
 Over REST, `GET /api/workspace/contracts` lists contracts and links (filter by `contract_type`, `repo`, `role`), and `GET /api/workspace/contracts/detail` returns one contract with its schema.
 
