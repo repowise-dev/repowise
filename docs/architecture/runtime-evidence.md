@@ -624,7 +624,7 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 
 | Kind | Entries | Input formats read |
 |---|---|---|
-| `profile` | Per function: self and inclusive value | Speedscope JSON, pprof, V8 `.cpuprofile`, `jfr print` text, collapsed stacks, Python pstats / cProfile, or a v1 document |
+| `profile` | Per function: self and inclusive value | Speedscope JSON, pprof, V8 `.cpuprofile`, a samply profile, `jfr print` text, collapsed stacks, Python pstats / cProfile, or a v1 document |
 | `benchmark` | Per benchmark: one series value | pytest-benchmark JSON, Google Benchmark JSON, `go test -bench` output, hyperfine JSON, Vitest benchmark JSON, Criterion estimates, BenchmarkDotNet full JSON, or a v1 document |
 | `test_timing` | Per test: duration and outcome | JUnit XML, `go test -json`, or a v1 document |
 | `query_count` | Per test or request and call site: statements issued | A v1 document |
@@ -634,7 +634,7 @@ several files (see [Several profiles of one run](#several-profiles-of-one-run)).
 
 The format is detected from the content, never the file name;
 `--input-format` names it instead (`repowise-evidence-v1`, `speedscope`,
-`pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `benchmarkdotnet`,
+`pprof`, `cpuprofile`, `samply`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `benchmarkdotnet`,
 `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or one a plugin registers).
 
 Every kind is one entry of the kind registry (`repowise.core.evidence.kinds`):
@@ -657,6 +657,7 @@ migration.
 | `jfr` | `perf profile -- java ...` without async-profiler, or `jfr print --events jdk.ExecutionSample --stack-depth 64 run.jfr > run.txt` of a JDK Flight Recorder run (`-XX:StartFlightRecording=filename=run.jfr,settings=profile`, through `JAVA_TOOL_OPTIONS` when the build pins surefire's `argLine`) | class, method, parameter types and executing line per frame, one sample per event; the clock is `cpu`. Frames name no file: each goes on its class's indexed `.java` or `.kt` file by package directories and class name. `jfr print --json` is not read (about 1 KB per frame) |
 | `collapsed` | `py-spy record --format raw --full-filenames`, async-profiler `-o collapsed` (with `lines` or `sig` for overloads; `perf profile -- java ...` uses `sig`), jfrconv, `perf script \| stackcollapse-perf.pl` for C and C++, `perf profile` for Rust (`perf script` with source lines, each frame `name (path:line)`), or any folded file whose frames read `name (path:line)` | one `frame;frame;frame count` line per stack. A frame with a path but no line (`py::name:path` from the Python perf trampoline) has nothing to check its name against and is skipped as `bad_line`. A JVM frame with no line joins by class and method when one method has the name, by parameter count and types from a `sig` descriptor among overloads, else `ambiguous` |
 | `pstats` | `python -m cProfile -o app.prof`, or any `pstats.Stats.dump_stats()` marshal file | function, file, line, and exact call count. Deterministic tracer: provides an ordering of functions only, never a share of the run (tracer overhead scales with call count). |
+| `samply` | `samply record --save-only --unstable-presymbolicate -o profile.json.gz <command>` (macOS and Linux native code), plain or gzipped; the older per-thread table shape is read too | function, file and executing line from samply's own symbolication, every thread merged; the weight is the sample count, the clock `cpu`. Without `--unstable-presymbolicate` a frame carries only its library address and joins nothing; the reader never symbolicates or reads a binary. A C++ frame with no file is placed by name as a collapsed one is; an address frame is skipped and counted |
 
 - **Clock.** A profile needs `cpu` or `wall`. pyinstrument, cProfile and `.cpuprofile`
   output is wall clock and pprof says its own sample type; for py-spy,
