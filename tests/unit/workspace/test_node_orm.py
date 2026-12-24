@@ -241,6 +241,45 @@ class TestKnex:
             ("provider", "users", "alter"),
         ]
 
+    def test_imported_tables_and_join_lines(self, tmp_path: Path) -> None:
+        text = (
+            "import { TABLES } from './names.js';\n"
+            "knex(TABLES.grants)\n"
+            "  .join(TABLES.users, 'users.id', 'grants.user_id')\n"
+            "  .leftJoin('invoices as i', 'i.id', 'grants.invoice_id');\n"
+        )
+        names = "export const TABLES = { grants: 'grants', users: 'users' };"
+        repo = _write(tmp_path, {"names.js": names, "queries.js": text})
+        assert sorted((c.contract_id, c.meta["verb"], c.line) for c in DataExtractor().extract(repo, "app")) == [
+            ("data::grants", "select", 2),
+            ("data::invoices", "join", 4),
+            ("data::users", "join", 3),
+        ]
+
+    def test_join_methods_on_writes(self, tmp_path: Path) -> None:
+        text = (
+            "knex('orders').innerJoin('a').leftOuterJoin('b').rightJoin('c').update(row);\n"
+            "knex.from('items').rightOuterJoin('d').fullOuterJoin('e').crossJoin('f').del();\n"
+        )
+        assert _rows(_write(tmp_path, {"q.js": text}), "knex") == [
+            ("consumer", "a", "join"),
+            ("consumer", "b", "join"),
+            ("consumer", "c", "join"),
+            ("consumer", "d", "join"),
+            ("consumer", "e", "join"),
+            ("consumer", "f", "join"),
+            ("consumer", "items", "delete"),
+            ("consumer", "orders", "update"),
+        ]
+
+    def test_refuses_dynamic_and_unrelated_joins(self, tmp_path: Path) -> None:
+        text = (
+            "knex('orders').join(subquery.as('x')).join(() => 'users')\n"
+            "  .join(knex.raw('raw_table')).joinRaw('roles').join(runtimeName);\n"
+            "['knex', 'users'].join(',');\n"
+        )
+        assert _rows(_write(tmp_path, {"q.js": text}), "knex") == [("consumer", "orders", "select")]
+
     def test_queries_and_their_verbs(self, tmp_path: Path) -> None:
         text = (
             "import knex from 'knex';\n"

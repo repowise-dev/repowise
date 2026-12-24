@@ -23,6 +23,7 @@ from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import ScanContext, line_at
 from ..calls import Call, call_chain, call_sites, receiver_at
+from ..http.js_constants import ImportingStrings
 from ..langs import JS_TS
 from ..strings import Arg, match_paren
 from .dialect import dedup_consumers, dedup_emit
@@ -53,6 +54,10 @@ _INSTANCE_RE = re.compile(
     r"""(?:knex|Knex|require\s*\(\s*['"]knex['"]\s*\))\s*\("""
 )
 _TABLE_METHODS = ("from", "table", "into")
+_JOINS = {
+    "join", "innerJoin", "leftJoin", "leftOuterJoin",
+    "rightJoin", "rightOuterJoin", "fullOuterJoin", "crossJoin",
+}
 _WRITES = {
     "insert": "insert",
     "upsert": "insert",
@@ -108,7 +113,7 @@ class KnexDialect:
         content = ctx.content
         names = {"knex", *(m.group("name") for m in _INSTANCE_RE.finditer(content))}
         found: list[tuple[str, str, int]] = []
-        for _call, args, m, strings in call_sites(ctx, _queries(tuple(sorted(names)))):
+        for _call, args, m, strings in call_sites(ctx, _queries(tuple(sorted(names))), ImportingStrings(ctx)):
             if not receiver_at(content, m.start(), _THIS_RE):
                 continue
             close = match_paren(content, m.end() - 1)
@@ -124,4 +129,9 @@ class KnexDialect:
                 continue
             verb = _verb([link.name for link in links])
             found.append((_ALIAS_RE.sub("", tables[0]), verb, line_at(content, m.start())))
+            for link in links:
+                if link.name in _JOINS:
+                    joined, refused = strings.resolve(link.args[:1], _FIRST)
+                    if joined and not refused:
+                        found.append((_ALIAS_RE.sub("", joined[0]), "join", line_at(content, link.offset)))
         return dedup_consumers(ctx, self.name, found)
