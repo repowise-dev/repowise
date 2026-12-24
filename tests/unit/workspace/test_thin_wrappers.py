@@ -436,9 +436,9 @@ def test_a_method_in_options_the_wrapper_spreads(
         ("const init = { ...options };\n  init['method'] = 'PUT';\n  return fetch(url, init);", []),
         ("const init = { ...options };\n  init['body'] = b;\n  return fetch(url, init);", ["POST"]),
         ("const init = { ...options };\n  Object.assign(init, { a });\n  return fetch(url, init);", ["POST"]),
-        ("const init = { a };\n  Object.assign(init, { ...options });\n  return fetch(url, init);", []),
+        ("const init = { a };\n  Object.assign(init, { ...options });\n  return fetch(url, init);", ["POST"]),
         ("const init = { a };\n  Object.assign(init, { [k]: 'PUT' });\n  return fetch(url, init);", []),
-        ("const init = { ...options };\n  Object.assign(init, x);\n  return fetch(url, init);", []),
+        ("const init = { ...options };\n  Object.assign(init, x);\n  return fetch(url, init);", ["POST"]),
         ("let init: Opts = { headers };\n  if (a) init = { method: b };\n  return fetch(url, init);", []),
         ("const { body = { method: 1 }, ...rest } = options;\n  return fetch(url, { ...rest });", ["POST"]),
     ],
@@ -449,6 +449,77 @@ def test_a_local_the_wrapper_makes_of_the_callers_options(
     wrapper = f"function send(url, options) {{\n  {body}\n}}\n"
     call = "function save() {\n  const opts = { method: 'POST' };\n  send('/orders', opts);\n}\n"
     assert _verbs(tmp_path, wrapper, call) == verbs
+
+
+_HANDS_ON = "const %s = (url, options) => fetch(`/v1${url}`, withAuth(options));\n"
+_BUILDS = "const %s = (url, data) => fetch(`/v1${url}`, build('DELETE', data));\n"
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "name", "passed", "rows"),
+    [
+        (_HANDS_ON, "request", "", ["GET"]),
+        (_HANDS_ON, "request", ", init", ["POST"]),
+        (_HANDS_ON, "request", ", { init: { method: 'POST' } }", []),
+        (_HANDS_ON, "request", ", json(b)", []),
+        (_HANDS_ON, "requestApi.request", ", init", ["POST"]),
+        (_HANDS_ON, "apiPost", ", { cache }", ["POST"]),
+        (_BUILDS, "apiDelete", ", b", ["DELETE"]),
+        (_BUILDS, "request", ", b", []),
+    ],
+)
+@pytest.mark.parametrize("imported", [False, True])
+def test_a_wrapper_whose_request_does_not_show_its_method(
+    tmp_path: Path, wrapper: str, name: str, passed: str, rows: list[str], imported: bool
+) -> None:
+    owner, _, member = name.rpartition(".")
+    text = wrapper % member
+    if owner:
+        text = f"const {owner} = {{\n  {text[len('const ') :].replace(' = ', ': ', 1).rstrip(chr(10)).rstrip(';')},\n}};\n"
+    used = "const init = { method: 'POST' };\n" + f"{name}('/orders'{passed});\n"
+    top = owner or member
+    files = (
+        {"w.js": "export " + text, "a.js": f"import {{ {top} }} from './w';\n{used}"}
+        if imported
+        else {"a.js": text + used}
+    )
+    found = HttpExtractor().extract(_write(tmp_path, files), "web")
+    assert [c.contract_id for c in found if c.role == "consumer"] == [
+        f"http::{verb}::/v1/orders" for verb in rows
+    ]
+
+
+@pytest.mark.parametrize(
+    "above",
+    [
+        "function request(url: string): Promise<A>\nfunction request(url: string, o: O): Promise<B>\n",
+        "declare function request(url: string): void\n",
+    ],
+)
+def test_an_overload_with_no_semicolon_has_no_body(tmp_path: Path, above: str) -> None:
+    text = (
+        above
+        + "function request(\n  url: string,\n  o?: O\n): Promise<\n  A\n  | B\n>\n{\n"
+        + "  return fetch(url, { ...o })\n}\n"
+    )
+    assert _verbs(tmp_path, text, "request('/orders', { method: 'PUT' })\n") == ["PUT"]
+
+
+def test_a_declared_function_takes_no_body_from_the_next_one(tmp_path: Path) -> None:
+    text = (
+        "declare function track(url: string): void\n"
+        "export function send(url: string) { return fetch(url, { method: 'POST' }) }\n"
+    )
+    assert _verbs(tmp_path, text, "track('/orders')\n") == []
+
+
+@pytest.mark.parametrize(
+    ("options", "verbs"),
+    [("{ method: 'POST', body }", ["POST"]), ("{ body } as RequestInit", ["GET"]), ("x ? { method: 'PUT' } : a", [])],
+)
+def test_a_fetch_whose_options_are_a_local(tmp_path: Path, options: str, verbs: list[str]) -> None:
+    text = f"async function save() {{\n  const init = {options};\n"
+    assert _verbs(tmp_path, text, "  await fetch('/orders', init);\n}\n") == verbs
 
 
 @pytest.mark.parametrize(
@@ -473,9 +544,9 @@ def test_a_method_the_wrapper_picks_from_the_callers_options_or_its_own(
         f"  const method = {chosen};\n"
         "  return fetch(url, { ...options, method, headers });\n}\n"
     )
-    inline = f"const put = (url, options) => fetch(url, {{ method: {chosen} }});\n"
+    inline = f"const call = (url, options) => fetch(url, {{ method: {chosen} }});\n"
     assert _verbs(tmp_path, wrapper, f"send('/orders'{passed});\n") == verbs
-    assert _verbs(tmp_path, inline, f"put('/orders'{passed});\n") == verbs
+    assert _verbs(tmp_path, inline, f"call('/orders'{passed});\n") == verbs
 
 
 @pytest.mark.parametrize(

@@ -55,7 +55,12 @@ from .node_clients import (
     client_calls,
     client_mounts,
 )
-from .thin_wrappers import imported_constants, thin_wrapper_calls, thin_wrapper_mounts
+from .thin_wrappers import (
+    METHOD_ENTRY_RE,
+    imported_constants,
+    thin_wrapper_calls,
+    thin_wrapper_mounts,
+)
 from .url_builders import settle_url_builders, url_builder_mounts
 from .wrappers import GENERIC_ARGS
 
@@ -273,12 +278,16 @@ def fetch_methods(content: str, start: int) -> list[str | None]:
     """The verbs the options of the ``fetch`` at *start* name, ``[None]`` when they name none
     and ``[""]`` when the file does not settle the one they name."""
     args = call_arguments(content, content.index("(", start)) or []
-    options = [TS_CAST_RE.sub("", a) for a in args[1:2]]
+    options = [TS_CAST_RE.sub("", a).strip() for a in args[1:2]]
+    if options and options[0].isidentifier():  # `const init = { method: 'POST' }`
+        options = [TS_CAST_RE.sub("", js_local_value(content, options[0], start) or options[0])]
     value = next(iter(select_argument(options, Arg(keys=("method",)))), None)
     if value is None:
         entries = split_top_level(options[0].strip()[1:-1], ",") if options else []
         if "method" not in (e.strip() for e in entries):
-            return [None]
+            written = not options or options[0].startswith("{")
+            # `on ? { method: 'POST' } : undefined`
+            return [None] if written or METHOD_ENTRY_RE.search(options[0]) is None else [""]
         value = "method"  # the shorthand entry
     value = TS_CAST_RE.sub("", _BLOCK_COMMENT_RE.sub("", value)).strip()
     if value.isidentifier():

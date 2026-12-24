@@ -70,7 +70,7 @@ from ..strings import (
     split_top_level,
 )
 from .client_calls import TS_CAST_RE, is_rooted_url, method_from_argument
-from .dialect import build_consumer_contract
+from .dialect import build_consumer_contract, method_from_callee
 from .express import _exported_locals
 from .paths import LOCALHOST_HOSTS, absolute_host, candidate_http_path, extract_path_from_url
 from .wrappers import GENERIC_ARGS
@@ -143,10 +143,15 @@ _MEMBER_RE = re.compile(
     r":\s*(?:async\s+)?(?:function\b\s*\*?\s*[\w$]*\s*)?(?:" + GENERIC_ARGS + r"(?P<paren>\()|(?P<bare>[A-Za-z_$][\w$]*)\s*=>)"
     r"|" + GENERIC_ARGS + r"(?P<method>\())"
 )
+# A return type goes on past its line only after a mark that leaves it open, or before one that
+# continues it: an overload with no `;` has no body, and the next function's is not its own.
 _BODY_RE = re.compile(
-    r"\s*(?::(?:[^{};=`]|\{[^{}]*\}(?=\s*(?:[>\[|&{]|=>)))*)?(?:=>\s*)?(?P<open>\{)?"
+    r"\s*(?::(?:[<(\[,|&:]\s*|[^{};=`\n]|\n\s*(?=[>)\],|&?:{=])|\{[^{}]*\}(?=\s*(?:[>\[|&{]|=>))){0,2000})?"
+    r"(?:=>\s*)?(?P<open>\{)?"
 )
 
+
+_UNREAD = "?"
 
 #: ``(method, url, lead)`` of a request, the method None when it is there and unread.
 _Request = tuple["str | None", str, "str | None"]
@@ -160,7 +165,8 @@ class Wrapper:
 
     ``method`` is a verb, ``${param}`` or ``${param.key}`` when a caller passes
     it (``${param.key||POST}`` when the wrapper has one of its own), or ``""``
-    for the GET a request with no method makes.
+    for the GET a request with no method makes. ``?`` is a method this reader
+    cannot tell, so that no reader guesses at the calls.
     """
 
     params: tuple[str, ...]
@@ -567,6 +573,8 @@ def _passed_method(
     wrapper: Wrapper, args: list[str], scope: tuple[str, ...], strings: FileStrings, local: Local
 ) -> str | None:
     """The method *wrapper* requests with when called with *args*, ``None`` when unread."""
+    if wrapper.method == _UNREAD:
+        return None
     hole = _METHOD_HOLE_RE.fullmatch(wrapper.method)
     if hole is None or hole.group("param") not in wrapper.params:
         return wrapper.method
@@ -574,6 +582,8 @@ def _passed_method(
     arg = args[index].strip() if index < len(args) else ""
     key = hole.group("key")
     passed = _method(arg, scope, strings, local, key) if key else _verb(arg, scope, strings)
+    if hole.group("whole") and passed == "" and METHOD_ENTRY_RE.search(arg):
+        return None  # `{ init: { method: 'POST' } }` may still reach the request
     return _overridden(hole.group("default") or "", passed)
 
 
@@ -605,9 +615,6 @@ class _File:
     body_calls: dict[int, list[tuple[int, str, list[str]]]] = field(default_factory=dict)
     #: Where a function requests the path its own caller passed: no call of a route.
     passed_on: set[int] = field(default_factory=set)
-    #: Functions that request a path they are passed, with a method this reader cannot tell,
-    #: and where each takes its caller's options, if it only hands them to other code.
-    unread: dict[str, int | None] = field(default_factory=dict)
 
 
 _CALL_RE = re.compile(
@@ -773,17 +780,18 @@ def _derive_wrappers(ctx: ScanContext, file: _File) -> None:
                 continue
             found = {(m, url, lead) for m, url, lead in _requests(file, fn) if lead is not None}
             method, url, lead = found.pop() if len(found) == 1 else (None, "", None)
-            if method is not None and lead is not None:
+            if lead is not None:
+                method = _assumed_method(ctx.uncommented, fn) if method is None else method
                 file.wrappers[name] = Wrapper(fn.params, method, url, lead)
                 added = True
-            elif lead is not None:
-                file.unread[name] = _options_handed_on(ctx.uncommented, fn)
         if not added:
             return
 
 
 _OPTIONS_NAME_RE = re.compile(r"(?:\w*(?:options|init|config)|opts)$", re.IGNORECASE)
-_METHOD_WORD_RE = re.compile(r"\bmethod\b")
+METHOD_ENTRY_RE = re.compile(
+    r"""\bmethod['"]?\s*:\s*['"`](?:get|post|put|patch|delete|head)\b""", re.IGNORECASE
+)
 # `{ method: x }`, `{ method }`, `init.method = x`, `init['method'] = x`.
 _METHOD_SET_RE = re.compile(
     r"""(?<![\w$.])(['"]?)method\1\s*:|[{,]\s*method\s*[,}]|(?:\.\s*method|\[\s*(['"])method\2\s*\])\s*=(?!=)"""
@@ -792,14 +800,21 @@ _METHOD_SET_RE = re.compile(
 _DEFAULT_GET_RE = re.compile(r"""\b([\w$]+)\.method\s*=\s*\1\.method\s*(?:\|\||\?\?)\s*(['"])GET\2""")
 
 
-def _options_handed_on(code: str, fn: _Function) -> int | None:
-    """Which parameter of *fn* holds the request options, where its body sets no method
-    itself (``fetch(path, withAuth(options))``): the method is then the caller's."""
+def _assumed_method(code: str, fn: _Function) -> str:
+    """The method of a wrapper whose request does not show it: the verb its name holds
+    (``apiPost``), or its caller's where its body sets none itself (``fetch(path, withAuth(options))``)."""
+    named = method_from_callee(fn.name, default="")
+    if named not in ("", "GET"):
+        return named
     kept = [m.span() for m in _DEFAULT_GET_RE.finditer(code, fn.body_start, fn.body_end)]
-    for m in _METHOD_SET_RE.finditer(code, fn.body_start, fn.body_end):
-        if not any(start <= m.start() < end for start, end in kept):
-            return None
-    return next((i for i, p in enumerate(fn.params) if _OPTIONS_NAME_RE.match(p)), None)
+    sets = any(
+        not any(start <= m.start() < end for start, end in kept)
+        for m in _METHOD_SET_RE.finditer(code, fn.body_start, fn.body_end)
+    )
+    options = next((p for p in fn.params if _OPTIONS_NAME_RE.match(p)), None)
+    if options and not sets and re.search(rf"\b{options}\b", code[fn.body_start : fn.body_end]):
+        return f"${{{options}.method?}}"
+    return named or _UNREAD
 
 
 def _module_path(rel_path: str) -> str:
@@ -1096,7 +1111,7 @@ def thin_wrapper_calls(ctx: ScanContext) -> ThinCalls:
         return out
     file = _read(ctx, sinks)
     out.answered |= file.passed_on
-    if not file.wrappers and not file.unread:
+    if not file.wrappers:
         return out
     heads = {fn.head for fn in file.functions}
     for offset, callee, args in _calls(file, 0, len(file.code)):
@@ -1104,30 +1119,7 @@ def thin_wrapper_calls(ctx: ScanContext) -> ThinCalls:
             continue
         if callee in file.wrappers:
             _read_call(ctx, file, offset, callee, args, out)
-        elif (
-            callee in file.unread
-            and callee.split(".")[0] not in _enclosing_params(file, offset)
-            and not _states_method(ctx, file, offset, callee, args)
-        ):
-            out.answered |= {offset, file.code.index(callee.rpartition(".")[2], offset)}
-            out.unread.add(offset)
     return out
-
-
-def _states_method(
-    ctx: ScanContext, file: _File, offset: int, callee: str, args: list[str]
-) -> bool:
-    """Whether the options passed to an unread wrapper settle the method, one left out included."""
-    index = file.unread[callee]
-    if index is None:
-        return False
-    scope = _enclosing_params(file, offset)
-    local = partial(js_local_value, ctx.content, pos=offset)
-    passed = args[index] if index < len(args) else ""
-    method = _method(passed, scope, file.strings, local)
-    if not method:  # `{ init: { method: 'POST' } }` may still reach the request
-        return method == "" and _METHOD_WORD_RE.search(passed) is None
-    return "${" not in method
 
 
 def _read_call(
@@ -1141,7 +1133,8 @@ def _read_call(
     request = substitute(file.wrappers[callee], args, scope, file.strings, local)
     if request is None:
         return
-    out.answered |= {offset, file.code.index(callee.rpartition(".")[2], offset)}
+    owner, _, name = callee.rpartition(".")
+    out.answered |= {offset, file.code.index(name, offset + len(owner))}
     method, url, lead = request
     if method is None:
         out.unread.add(offset)
