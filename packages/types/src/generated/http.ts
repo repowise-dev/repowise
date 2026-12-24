@@ -5412,6 +5412,7 @@ export interface RunViewEvidence {
 export interface RunViewNode {
   id: string;
   kind: "app" | "worker" | "job" | "client" | "gateway" | "topic" | "store" | "outside" | "unplaced";
+  part_kind?: string;
   name: string;
   repo: string | null;
   repos: string[];
