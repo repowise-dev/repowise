@@ -36,8 +36,16 @@ from typing import Any
 
 from repowise.core.analysis.execution_graph import call_line_values
 
-from .flow_call_sites import CONTEXTS, UNPLACED, CallSite, body_of, call_site, source_lines
-from .flow_given import given_site, is_read
+from .flow_call_sites import (
+    CONTEXTS,
+    UNPLACED,
+    CallSite,
+    body_of,
+    call_site,
+    code_only,
+    source_lines,
+)
+from .flow_given import body_code, given_site, is_read
 
 #: ``path -> lines``; empty when the file cannot be read.
 LineReader = Callable[[str], list[str]]
@@ -207,8 +215,8 @@ class _Walk:
         if len(named) != 1 or not 0 < start <= len(lines):
             return None
         target = self.index.attrs(named[0]).get("name") or ""
-        value = rf"=\s*(?:\w+\.)*{re.escape(target)}\s*(?:(?:as|satisfies)\s.*)?;?\s*$"
-        return named[0] if re.search(value, lines[start - 1]) else None
+        value = rf"(?<![=!<>])=\s*(?:\w+\.)*{re.escape(target)}\s*(?:(?:as|satisfies)\s.*)?;?\s*$"
+        return named[0] if re.search(value, code_only(lines[start - 1]).rstrip()) else None
 
     def has_body(self, node: str) -> bool:
         return self._body(node) != "none"
@@ -230,19 +238,25 @@ class _Walk:
             self.one_of[method] = real
         return method
 
+    def _placed(self, node: str) -> bool:
+        """Whether *node* has its place; one only handed over so far moves to who calls it."""
+        return node in self.kept and not (
+            self.sites[node].relation == "passes_to" and node not in self.other_calls
+        )
+
     def classify(self, node: str) -> list[tuple[str, CallSite]]:
         """Fresh callees of *node* with their call site; plumbing and ``with`` are skipped."""
         # Every call that ends up in one method, by what the code names.
         calls: dict[str, list[tuple[CallSite, str]]] = {}
         for callee in self.index.successors(node):
-            if callee in self.kept or callee == node or self._declares(node, callee):
+            if self._placed(callee) or callee == node or self._declares(node, callee):
                 continue
             site = self._site(node, callee)
             if site.context == "with" or is_plumbing(self.index.attrs(callee), callee):
                 self._skip(callee)
                 continue
             runs = callee if site.on_base else self.answer(callee)
-            if runs not in self.kept:
+            if not self._placed(runs):
                 calls.setdefault(runs, []).append((site, callee))
         fresh = []
         for runs, found in calls.items():
@@ -254,21 +268,21 @@ class _Walk:
 
     def _given(self, node: str, called: set[str]) -> list[tuple[str, CallSite]]:
         """Functions *node* hands to a call as a value, with where it does."""
-        found = []
+        found: list[tuple[str, CallSite]] = []
         attrs, lines = self.index.attrs(node), self._lines(node)
+        start, code = attrs.get("start_line") or 0, None
         for callee in self.index.references(node):
             if callee == node or callee in self.kept or callee in called:
                 continue
             own = self.index.attrs(callee)
             if is_plumbing(own, callee) or is_read(self._lines(callee), own.get("start_line")):
                 continue
-            site = given_site(
-                lines, attrs.get("start_line"), attrs.get("end_line"), own.get("name") or ""
-            )
-            if site:
+            if code is None:
+                code = body_code(lines, start, attrs.get("end_line"))
+            if site := given_site(lines, code, start, own.get("name") or ""):
                 found.append((callee, site))
-        if len(found) > MAX_GIVEN:
-            return []
+            if len(found) > MAX_GIVEN:
+                return []
         return found
 
     def _methods(self, root: str, taken: set[str]) -> list[tuple[str, CallSite]]:
@@ -326,6 +340,8 @@ class _Walk:
         counter = 0
         while heap and len(self.kept) < MAX_STEPS:
             _, _, node, depth = heapq.heappop(heap)
+            if node in self.other_calls:
+                continue  # expanded already, from the place it moved to
             # Error and interrupt exits get one step, never a subtree.
             if depth >= MAX_DEPTH or self.sites[node].context == "handler":
                 continue
@@ -348,6 +364,8 @@ class _Walk:
 
     def _keep(self, parent: str, callee: str, site: CallSite, depth: int) -> float:
         """Record *callee* under *parent*; return its expansion priority."""
+        if callee in self.kept:  # until now only handed over: a call is its place
+            next(own for own in self.kept.values() if callee in own).remove(callee)
         self.kept[parent].append(callee)
         self.kept[callee] = []
         self.sites[callee] = site
