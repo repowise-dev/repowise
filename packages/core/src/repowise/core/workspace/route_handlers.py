@@ -71,6 +71,8 @@ _MADE_FROM_REQUIRE_RE = re.compile(
 #: plain ``context.Context`` is not a request: every service method takes one.
 _GO_REQUEST = r"(?:(?<![^*\w]context\.)\b\w*Context|\b(?:\w*Ctx|ResponseWriter|Request))\b"
 _GO_REQUEST_RE = re.compile(_GO_REQUEST)
+#: ``import gocontext "context"``, beside a router's own ``context`` package.
+_GO_CONTEXT_ALIAS_RE = re.compile(r'^\s*(?:import\s+)?([A-Za-z]\w*)\s+"context"', re.M)
 _GO_ANSWER_RE = re.compile(r"$|.*[Ee]rror\b")
 #: What a Go function making a handler returns.
 _GO_HANDLER_RE = re.compile(
@@ -174,7 +176,10 @@ class RouteHandlers:
         passes the request on.
         """
         if not node:
-            takes, _, returns = _GO_RECEIVER_RE.sub("", symbol.signature).partition(" -> ")
+            signature = _GO_RECEIVER_RE.sub("", symbol.signature)
+            if alias := _GO_CONTEXT_ALIAS_RE.search(self._text(symbol.file_path) or ""):
+                signature = re.sub(rf"\b{alias[1]}\.Context\b", "context.Context", signature)
+            takes, _, returns = signature.partition(" -> ")
             if made:
                 return bool(_GO_HANDLER_RE.match(returns.strip()))
             taken = takes[takes.find("(") :]  # not the function's own name (``withCtx``)

@@ -138,13 +138,14 @@ def test_a_wrapped_go_handler(tmp_path: Path) -> None:
         "Middleware()",
         "timed(ListItems)",  # every service method takes a context
         "timed(loadContext)",
+        "timed(Aliased)",
         "wrap(Answer).Handle",  # what is called last is not read
     ],
 )
 def test_a_go_function_that_is_no_handler(tmp_path: Path, handler: str) -> None:
     files = {
         "go.mod": "module x\n",
-        "a.go": 'package main\n\nimport "net/http"\n\ntype Context struct{}\n\n'
+        "a.go": 'package main\n\nimport (\n\tstdctx "context"\n\t"net/http"\n)\n\ntype Context struct{}\n\n'
         "func (c *Context) Trim(s string) string { return s }\n\n"
         "var Users = http.HandlerFunc(nil)\n\n"
         'var Index = serve("index.html")\n\nvar (\n\tPage = serve("page.html")\n)\n\n'
@@ -155,6 +156,7 @@ def test_a_go_function_that_is_no_handler(tmp_path: Path, handler: str) -> None:
         "func getDB(r *http.Request) *DB { return nil }\n\n"
         "func Conv() func(string) string { return nil }\n\n"
         "func ListItems(ctx context.Context) ([]Item, error) { return nil, nil }\n\n"
+        "func Aliased(ctx stdctx.Context) error { return nil }\n\n"
         "func loadContext(id string) error { return nil }\n\n"
         "func Middleware() func(http.Handler) http.Handler { return nil }\n\n"
         "func routes(mux *http.ServeMux, ctx *Context) {\n"
