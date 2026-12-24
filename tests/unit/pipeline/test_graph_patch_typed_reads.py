@@ -283,24 +283,32 @@ def test_a_file_that_only_spells_a_changed_name_is_not_reached(tmp_path: Path, s
 
 
 @pytest.mark.parametrize(
-    ("language", "added", "uses"),
+    ("first", "second", "use", "added", "uses"),
     [
-        pytest.param("py", "class Shelf:\n    pass\n", "class Use(Shelf):\n    pass\n", id="python base"),
-        pytest.param("ts", "export class Shelf {}\n", "export class Use extends Shelf {}\n", id="base"),
+        # The second file has another name than the type, so only the type's name leads to its user.
         pytest.param(
-            "ts",
-            "export class Shelf {}\n",
-            "export function use(shelf: Shelf) { return shelf; }\n",
+            "one/shelf.py", "two/other.py", "app/use.py",
+            "class Shelf:\n    pass\n", "class Use(Shelf):\n    pass\n",
+            id="python base",
+        ),
+        # TypeScript looks an unbound type up by file name.
+        pytest.param(
+            "one/shelf.ts", "two/shelf.ts", "app/use.ts",
+            "export class Shelf {}\n", "export class Use extends Shelf {}\n",
+            id="base",
+        ),
+        pytest.param(
+            "one/shelf.ts", "two/shelf.ts", "app/use.ts",
+            "export class Shelf {}\n", "export function use(shelf: Shelf) { return shelf; }\n",
             id="type reference",
         ),
     ],
 )
 def test_a_second_type_of_a_name_reaches_who_writes_the_name(
-    tmp_path: Path, language: str, added: str, uses: str
+    tmp_path: Path, first: str, second: str, use: str, added: str, uses: str
 ) -> None:
     """A type nothing binds is looked up by name over the repository, outside the saved reads."""
-    files = {f"one/shelf.{language}": added, f"app/use.{language}": uses}
-    _check(tmp_path, files, {f"two/shelf.{language}": added}, moves=f"app/use.{language}")
+    _check(tmp_path, {first: added, use: uses}, {second: added}, moves=use)
 
 
 @pytest.mark.parametrize(

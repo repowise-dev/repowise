@@ -158,12 +158,13 @@ class PatchedRepo:
         kept = self._sites if plan.eligible else {}
         redone = {*plan.scope, *plan.removed}
         sites = {p: s for p, s in kept.items() if p not in redone} | updated.external_call_sites
-        self._sites = dict(rebuilt.external_call_sites)
+        expected = rebuilt.external_call_sites
         wrong += [
-            f"package calls of {p}: {sites.get(p)} for {self._sites.get(p)}"
-            for p in sorted(sites.keys() | self._sites.keys())
-            if (sites.get(p) or []) != (self._sites.get(p) or [])
+            f"package calls of {p}: {sites.get(p)} for {expected.get(p)}"
+            for p in sorted(sites.keys() | expected.keys())
+            if (sites.get(p) or []) != (expected.get(p) or [])
         ]
+        self._sites = sites
         self._seed, self.full = pickle.dumps(snapshot(updated)), full
         return updated.patch_plan, wrong, moved
 
