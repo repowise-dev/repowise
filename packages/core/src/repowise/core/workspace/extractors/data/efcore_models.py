@@ -37,12 +37,15 @@ _TYPE_RE = re.compile(r"\b(class|record|struct|interface)\s+(?!where\b)\w+")
 # EF's own record of the model at one migration, with the names of that day.
 _SNAPSHOT_RE = re.compile(r":\s*ModelSnapshot\b|\bBuildTargetModel\s*\(")
 
-# What names a table, and what says which entity it names, in the order they are written.
-_NAMING_RE = re.compile(
-    r"\[Table\(\s*(?:name:\s*)?(?P<attribute>\"[^\"\n]+\"|nameof\([\w.\s]+\))"
-    r"|\.ToTable\(\s*(?:name:\s*)?(?P<fluent>\"[^\"\n]+\"|nameof\([\w.\s]+\))"
-    r"(?:\s*,\s*(?:schema:\s*)?\"(?P<schema>[^\"\n]+)\")?"
+# `[Table]` and the class it is on, in the order they are written.
+_ATTRIBUTE_RE = re.compile(
+    r"\[Table\(\s*(?:name:\s*)?(?P<table>\"[^\"\n]+\"|nameof\([\w.\s]+\))"
     r"|\b(?:class|struct|record(?:\s+(?:class|struct))?)\s+(?!where\b)(?P<declared>\w+)"
+)
+# `ToTable`, and what says which entity it is for, in the order they are written.
+_FLUENT_RE = re.compile(
+    r"\.ToTable\(\s*(?:name:\s*)?(?P<table>\"[^\"\n]+\"|nameof\([\w.\s]+\))"
+    r"(?:\s*,\s*(?:schema:\s*)?\"(?P<schema>[^\"\n]+)\")?"
     r"|\b(?:IEntityTypeConfiguration|EntityTypeBuilder|Entity)<\s*(?P<configured>[\w.]+)\s*>"
     r"|\.Entity\(\s*(?:typeof\(\s*(?P<typed>[\w.]+)\s*\)|\"(?P<quoted>[^\"\n]+)\")?"
     # The table of a join or of an owned part, not the entity's own.
@@ -54,7 +57,6 @@ _NAMING_RE = re.compile(
 _VARIABLE_RE = re.compile(r"\b(\w+)\s*=\s*\w+\.Entity<\s*([\w.]+)\s*>")
 _RECEIVER_RE = re.compile(r"(\w+)\s*$")
 
-# `.ToTable(` also ends a foreign key in FluentMigrator, whose files name none of these.
 _FLUENT_TOKENS = ("EntityTypeBuilder", "ModelBuilder", "Entity<")
 
 
@@ -100,45 +102,49 @@ def _part_end(content: str, other: re.Match[str]) -> int:
 
 def _read(ctx: ScanContext) -> _File:
     out = _File(ctx)
-    _read_names(ctx, out)
+    _read_attributes(ctx, out)
+    # `.ToTable(` also ends a foreign key in FluentMigrator, whose files name none of these.
+    if ctx.has_any(_FLUENT_TOKENS):
+        _read_fluent(ctx, out)
     _read_sets(ctx, out)
     return out
 
 
-def _read_names(ctx: ScanContext, out: _File) -> None:
-    """The tables *ctx* names, and the entities they are for."""
-    variables = {name: _last(entity) for name, entity in _VARIABLE_RE.findall(ctx.content)}
-    fluent = ctx.has_any(_FLUENT_TOKENS)
+def _named(ctx: ScanContext, m: re.Match[str], schema: str | None = None) -> _Found:
+    table = _literal(m["table"])
+    line = line_at(ctx.content, m.start("table"))
+    return f"{schema}.{table}" if schema else table, ContractOrigin.EXPLICIT_TABLE, line
+
+
+def _read_attributes(ctx: ScanContext, out: _File) -> None:
+    """The tables ``[Table]`` names, and the classes it is on."""
     attributed = False
+    for m in code_matches(ctx, _ATTRIBUTE_RE):
+        if m["table"]:
+            out.named.append(_named(ctx, m))
+        elif attributed:
+            out.entities.add(m["declared"])
+        attributed = bool(m["table"])
+
+
+def _read_fluent(ctx: ScanContext, out: _File) -> None:
+    """The tables ``ToTable`` names, and the entities they are for."""
+    variables = {name: _last(entity) for name, entity in _VARIABLE_RE.findall(ctx.content)}
     entity = None
     part_end = 0
-    for m in code_matches(ctx, _NAMING_RE):
-        if m["declared"]:
-            if attributed:
-                out.entities.add(m["declared"])
-            attributed = False
-        elif m["other"]:
+    for m in code_matches(ctx, _FLUENT_RE):
+        if m["other"]:
             part_end = max(part_end, _part_end(ctx.content, m))
-        elif not (m["attribute"] or m["fluent"]):
+        elif m["table"]:
+            out.named.append(_named(ctx, m, m["schema"]))
+            receiver = _RECEIVER_RE.search(ctx.content, max(0, m.start() - 80), m.start())
+            named = variables.get(receiver[1], entity) if receiver else entity
+            if named and m.start() >= part_end:
+                out.entities.add(named)
+        else:
             # `Entity(name)` with a variable says no name, and ends the entity before it.
             configured = m["configured"] or m["typed"] or m["quoted"]
             entity = _last(configured) if configured else None
-        elif m["attribute"] or fluent:
-            kind = "attribute" if m["attribute"] else "fluent"
-            table = _literal(m[kind])
-            if m["schema"]:
-                table = f"{m['schema']}.{table}"
-            line = line_at(ctx.content, m.start(kind))
-            out.named.append((table, ContractOrigin.EXPLICIT_TABLE, line))
-            if kind == "attribute":
-                attributed = True
-                continue
-            if m.start() < part_end:
-                continue
-            receiver = _RECEIVER_RE.search(ctx.content, max(0, m.start() - 80), m.start())
-            named = variables.get(receiver[1], entity) if receiver else entity
-            if named:
-                out.entities.add(named)
 
 
 def _read_sets(ctx: ScanContext, out: _File) -> None:
