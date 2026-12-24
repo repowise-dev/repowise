@@ -5,9 +5,9 @@ code origins), so its rows are the ones a read of the stored index gives, and
 the route table writes them as they are (``refresh_route_table(read=...)``).
 They stay on ``GraphBuilder.held_routes`` and never leave the run.
 
-A file that failed to parse, or a build file whose reader failed, leaves out
-only its own symbols and services. When the store kept earlier rows for one, the
-route table step sees the difference and reads the routes again.
+Where the store keeps rows the run does not have (a file that stopped parsing, a
+build file whose reader failed, an edit the update does not cover), the route table
+step sees the difference and reads the routes again.
 
 Nothing is held on a resumed or test run, without build units, or when the read
 failed. ``GraphBuilder.routes_not_held`` says why, the route table is read from
@@ -16,7 +16,7 @@ the store, and pages are planned without routes.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -141,7 +141,6 @@ async def _read(
     repo_path: Path,
     graph_builder: Any,
     parsed_files: list[Any],
-    walked: Collection[str],
     source_map: Mapping[str, bytes],
     held: HeldFiles | None,
     traversal_stats: Any,
@@ -171,16 +170,17 @@ async def _read(
         tuple(routes),
         fingerprint,
         reads,
-        unparsed=_unparsed(parsed_files, walked),
-        graph_whole=getattr(graph_builder, "synthetic_edges_complete", True)
-        or not any(path.endswith(".go") for path in walked),
+        index_fingerprint=index.fingerprint(),
+        graph_whole=_graph_whole(graph_builder, parsed_files),
     )
 
 
-def _unparsed(parsed_files: list[Any], walked: Iterable[str]) -> frozenset[str]:
-    """The *walked* files whose symbols this run does not have."""
-    parsed = {pf.file_info.path for pf in parsed_files if not getattr(pf, "grammar_missing", False)}
-    return frozenset(walked) - parsed
+def _graph_whole(graph_builder: Any, parsed_files: list[Any]) -> bool:
+    """Whether the graph has the Go edges the store will hold, which the mount check reads."""
+    from .persist.graph import _graph_is_complete
+
+    has_go = any(pf.file_info.path.endswith(".go") for pf in parsed_files)
+    return not has_go or _graph_is_complete(graph_builder, parsed_files)
 
 
 def _hold_none(graph_builder: Any, reason: str) -> None:
@@ -200,7 +200,6 @@ async def hold_routes_of_run(run: Any) -> None:
             Path(run.repo_path),
             builder,
             run.parsed_files,
-            [info.path for info in run.file_infos],
             run.source_map,
             held_by_run(run),
             run.traversal_stats,
@@ -234,7 +233,6 @@ async def hold_routes_of_update(
             repo_path,
             graph_builder,
             parsed_files,
-            getattr(graph_builder, "traversed_file_paths", None) or (),
             source_map,
             held_by_build(graph_builder, source_map),
             graph_builder.traversal_stats,

@@ -198,9 +198,11 @@ def _index(repo: Path) -> None:
     save_state(repo, {"last_sync_commit": _git(repo, "rev-parse", "HEAD"), "docs_enabled": False})
 
 
-def _update(repo: Path, message: str = "edit") -> None:
+def _update(repo: Path, message: str = "edit", dirty: dict[str, str] | None = None) -> None:
+    """Commit what was written and update; *dirty* files are edited after the commit."""
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", message)
+    _write(repo, dirty or {})
     result = CliRunner().invoke(cli, ["update", str(repo), "--no-workspace"])
     assert result.exit_code == 0, result.output
     release_update_lock(repo)  # held until the process exits
@@ -303,7 +305,8 @@ def test_every_update_stores_what_its_stored_index_gives(repo: Path, reads) -> N
                 (repo / rel).unlink()
         _write(repo, {rel: text for rel, text in edit.items() if text is not None})
         _update(repo, what)
-        assert reads == [True], what
+        # The store keeps the symbols of a file that left the walk, so that one is read again.
+        assert reads == ([True, False] if "generated" in what else [True]), what
         updated = _stored(repo)
         assert _paths(updated) == served, what
         assert updated == _reread(repo), what
@@ -415,12 +418,15 @@ def test_a_file_that_never_parses_does_not_stop_the_early_read(
     assert reads == [True]
     assert _stored(repo) == _reread(repo)
     reads.clear()
-    _write(repo, {"api/more.py": FILES["api/app.py"].replace("/users", "/more")})
-    _update(repo)
+    for name in ("more", "again"):
+        reads.clear()
+        _write(repo, {f"api/{name}.py": FILES["api/app.py"].replace("/users", f"/{name}")})
+        _update(repo)
+        updated = _stored(repo)
+        assert f"/{name}" in _paths(updated)
+        assert updated == _reread(repo)
+    # The first update may read twice: it has no graph snapshot that shows the file lost nothing.
     assert reads == [True]
-    updated = _stored(repo)
-    assert "/more" in _paths(updated)
-    assert updated == _reread(repo)
 
 
 def test_a_file_that_stops_parsing_keeps_the_rows_its_stored_symbols_give(
@@ -459,20 +465,32 @@ def test_the_repos_contracts_get_the_held_reads_once_the_rows_are_stored(
     assert reads == [True, True]
 
 
-@pytest.mark.parametrize("stale", ["fingerprint", "handler"])
+def test_an_uncommitted_edit_reads_the_routes_against_the_stored_symbols(repo: Path, reads) -> None:
+    """An update stores no symbols of a file it was not given, though the run parsed it."""
+    _index(repo)
+    reads.clear()
+    _write(repo, {"web/app.js": FILES["web/app.js"].replace("/items", "/things")})
+    _update(repo, dirty={"web/handlers.js": FILES["web/handlers.js"].replace("list", "show")})
+    assert reads == [True, False]
+    assert "/things" in _paths(_stored(repo))
+    assert _stored(repo) == _reread(repo)
+
+
+@pytest.mark.parametrize("stale", ["fingerprint", "index", "graph"])
 def test_held_rows_the_store_does_not_match_are_read_again(repo: Path, reads, stale: str) -> None:
-    """Services or excludes that changed since the read, or a handler with no symbol row."""
+    """Services or excludes that changed since the read, other symbols, or a graph short of edges."""
     _index(repo)
     reads.clear()
     before = _stored(repo)
 
     async def step(session: Any, repo_id: str) -> None:
         current = await stored_routes_fingerprint(session, repo_id)
+        index = await repo_routes._load_index(session, repo_id, repo)
         read = repo_routes.HeldRoutes(
-            (repo_routes.Route("GET", "/x", "a.py", 1, "f", handler_symbol_id="a.py::gone"),)
-            if stale == "handler"
-            else (),
-            current if stale == "handler" else "another",
+            (),
+            "another" if stale == "fingerprint" else current,
+            index_fingerprint="another" if stale == "index" else index.fingerprint(),
+            graph_whole=stale != "graph",
         )
         await repo_routes.refresh_route_table(session, repo_id, repo, read=read)
         await session.commit()

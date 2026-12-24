@@ -25,7 +25,7 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -80,8 +80,8 @@ class HeldRoutes:
     reads: RouteReads | None = None
     #: False when an update found nothing that can move a route, and these are the stored rows.
     fresh: bool = True
-    #: Walked files the run holds no parse of. The store keeps the rows an earlier parse gave them.
-    unparsed: frozenset[str] = frozenset()
+    #: :meth:`RepoIndex.fingerprint` of the index a run read against.
+    index_fingerprint: str = ""
     #: False when the run's graph lacks edges the store keeps, which the Go mount check reads.
     graph_whole: bool = True
 
@@ -223,37 +223,6 @@ async def update_skips(
     return stored == fingerprint and not routes_relevant(changed_paths)
 
 
-async def _read_as_stored(session: Any, repo_id: str, read: HeldRoutes) -> bool:
-    """Whether *read* saw the symbols and edges the store holds: each handler it
-    names has its row, and no file it had no parse of has rows from an earlier one."""
-    from repowise.core.persistence.models import WikiSymbol
-
-    if not read.graph_whole:
-        return False
-    handlers = {r.handler_symbol_id for r in read.routes if r.handler_symbol_id}
-    if await _present(session, repo_id, WikiSymbol.symbol_id, handlers) != handlers:
-        return False
-    return not await _present(session, repo_id, WikiSymbol.file_path, read.unparsed)
-
-
-async def _present(session: Any, repo_id: str, column: Any, values: Collection[str]) -> set[str]:
-    """Those of *values* some symbol row holds in *column*."""
-    from sqlalchemy import select
-
-    from repowise.core.persistence.models import WikiSymbol
-
-    wanted, found = sorted(values), set()
-    for i in range(0, len(wanted), 400):
-        found.update(
-            await session.scalars(
-                select(column).where(
-                    WikiSymbol.repository_id == repo_id, column.in_(wanted[i : i + 400])
-                )
-            )
-        )
-    return found
-
-
 async def _stored_services(session: Any, repo_id: str) -> RepoServices:
     """The stored index's services; its routes' own for one written before units were stored."""
     from repowise.core.persistence.crud.http_routes import list_http_routes
@@ -265,6 +234,14 @@ async def _stored_services(session: Any, repo_id: str) -> RepoServices:
     return services
 
 
+async def _load_index(session: Any, repo_id: str, repo_path: Path) -> RepoIndex:
+    from .repo_index import RepoIndex
+
+    index = RepoIndex(repo_path.name, repo_path.resolve(), session, None, repo_id=repo_id)
+    await index._load(repo_id)
+    return index
+
+
 async def _read_stored_index(
     session: Any,
     repo_id: str,
@@ -273,16 +250,15 @@ async def _read_stored_index(
     fingerprint: str,
     changed_paths: Iterable[str] | None,
     held: Mapping[str, bytes | None] | None,
+    index: RepoIndex | None = None,
 ) -> HeldRoutes | None:
-    """Read the routes against the stored index; None when the update can skip it."""
-    from .repo_index import RepoIndex
-
+    """Read the routes against the stored index (*index*, or loaded here); None when
+    the update can skip it."""
     if changed_paths is not None and await update_skips(
         session, repo_id, fingerprint, changed_paths
     ):
         return None
-    index = RepoIndex(repo_path.name, repo_path.resolve(), session, None, repo_id=repo_id)
-    await index._load(repo_id)
+    index = index or await _load_index(session, repo_id, repo_path)
     reads = _reads_for_contracts(repo_path, reuse=changed_paths is not None)
     routes = await read_routes(repo_path, index, held, services, reads)
     return HeldRoutes(tuple(routes), fingerprint, reads)
@@ -321,13 +297,12 @@ async def refresh_route_table(
     try:
         services = await _stored_services(session, repo_id)
         fingerprint = routes_fingerprint(repo_path, services)
-        if (
-            read is None
-            or read.fingerprint != fingerprint
-            or not await _read_as_stored(session, repo_id, read)
-        ):
+        index = None
+        if read is not None and read.fingerprint == fingerprint and read.graph_whole:
+            index = await _load_index(session, repo_id, repo_path)
+        if read is None or index is None or index.fingerprint() != read.index_fingerprint:
             read = await _read_stored_index(
-                session, repo_id, repo_path, services, fingerprint, changed_paths, held
+                session, repo_id, repo_path, services, fingerprint, changed_paths, held, index
             )
         if read is None:
             return None

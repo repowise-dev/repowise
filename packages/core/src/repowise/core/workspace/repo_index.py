@@ -17,6 +17,7 @@ it holds — see :func:`.extractors.from_index.symbols_for_content`.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -236,6 +237,16 @@ class RepoIndex:
 
     # -- Public API --------------------------------------------------------
 
+    def fingerprint(self) -> str:
+        """Equal for two indexes that give a read the same symbols and external imports."""
+        symbols = sorted(
+            (s.symbol_id, s.name, s.qualified_name, s.kind, s.start_line, s.end_line)
+            for held in self._by_file.values()
+            for s in held
+        )
+        externals = sorted({(e.source_file, e.external_name) for e in self._externals})
+        return hashlib.sha256(repr((symbols, externals)).encode()).hexdigest()
+
     @property
     def session(self) -> AsyncSession | Any:
         """The connection the index holds; reachability queries run on it too."""
@@ -315,9 +326,7 @@ class RepoIndex:
         found = self._by_name.get(parts[-1], ())
         if len(found) > 1 and len(parts) > 1:
             tail = parts[-2:]
-            found = [
-                s for s in found if _QUALIFIER_RE.split(s.qualified_name)[-2:] == tail
-            ]
+            found = [s for s in found if _QUALIFIER_RE.split(s.qualified_name)[-2:] == tail]
         return found[0] if len(found) == 1 else None
 
     def external_import_edges(self) -> list[ExternalImport]:
@@ -343,7 +352,9 @@ class WorkspaceIndex:
     reads two repos does not load the symbols of two hundred.
     """
 
-    def __init__(self, repos: dict[str, RepoIndex], openable: dict[str, Path] | None = None) -> None:
+    def __init__(
+        self, repos: dict[str, RepoIndex], openable: dict[str, Path] | None = None
+    ) -> None:
         self._repos = repos
         self._openable = dict(openable or {})
 
