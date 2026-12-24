@@ -128,6 +128,15 @@ def _servers(state: MatchState, consumer: Contract, rules: TypeMatcher) -> list[
     return servers
 
 
+def _left_to_own_repo(
+    state: MatchState, consumer: Contract, rules: TypeMatcher, servers: list[Contract]
+) -> bool:
+    """Whether only other repos serve *consumer*'s id, and its own repo does in a later pass."""
+    if rules.own_repo_later is None or not servers:
+        return False
+    return all(p.repo != consumer.repo for p in servers) and rules.own_repo_later(state, consumer)
+
+
 def _exact_pass(state: MatchState) -> None:
     for consumer in state.consumers:
         rules = MATCHERS.get(consumer.contract_type, _NO_RULES)
@@ -138,12 +147,7 @@ def _exact_pass(state: MatchState) -> None:
             servers = rules.prefer(servers)
         if rules.one_provider_repo:
             servers = own_repo_first(servers, consumer)
-            if (
-                rules.own_repo_later is not None
-                and servers
-                and all(p.repo != consumer.repo for p in servers)
-                and rules.own_repo_later(state, consumer)
-            ):
+            if _left_to_own_repo(state, consumer, rules, servers):
                 continue
             if spans_repos(servers):
                 state.refuse(consumer)

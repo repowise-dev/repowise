@@ -810,27 +810,29 @@ def own_repo_mounts(state: MatchState, consumer: Contract) -> bool:
     native ``fetch`` writes the whole path, so it is not asked, and neither is a call its own
     service already serves.
     """
-    if (
-        not is_relative(consumer)
-        or reaches_own_origin(consumer)
-        or consumer.meta.get("target_repo")
-        or consumer.meta.get("host_prefix")
-        or state.is_matched(consumer)
-    ):
+    says_where = consumer.meta.get("target_repo") or consumer.meta.get("host_prefix")
+    if says_where or not is_relative(consumer) or reaches_own_origin(consumer):
         return False
     split = _split_http_id(normalize_contract_id(consumer.contract_id))
-    if split is None or _is_static_asset_path(split[1]):
+    if state.is_matched(consumer) or split is None or _is_static_asset_path(split[1]):
         return False
     own = [
         p
         for p in _mount_index(state).get(_candidate_http_path(split[1]), ())
         if p.repo == consumer.repo and _method_fits(split[0], p)
     ]
-    if len(own) != 1 or internal(own[0], consumer) or not accepts(own[0], consumer):
+    if len(own) != 1 or internal(own[0], consumer):
         return False
-    served = _split_http_id(normalize_contract_id(own[0].contract_id))
-    prefix = served[1].removesuffix(split[1]) if served is not None else ""
-    return bool(prefix) and prefix != served[1] and "{" not in prefix
+    return _adds_a_prefix(own[0], split[1]) and accepts(own[0], consumer)
+
+
+def _adds_a_prefix(provider: Contract, path: str) -> bool:
+    """Whether *provider* serves *path* behind a prefix that holds no parameter."""
+    split = _split_http_id(normalize_contract_id(provider.contract_id))
+    if split is None or not split[1].endswith(path):
+        return False
+    prefix = split[1].removesuffix(path)
+    return bool(prefix) and "{" not in prefix
 
 
 def _mount_index(state: MatchState) -> dict[str, list[Contract]]:
