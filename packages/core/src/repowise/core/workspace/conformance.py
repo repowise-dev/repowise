@@ -33,7 +33,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+import posixpath
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
@@ -63,6 +64,8 @@ CONFORMANCE_FILENAME = "conformance.json"
 #: A rule violation always reads as an error; cycles read as a warning by default
 #: (a cycle is a smell, a denied dependency is an explicit policy breach).
 SEVERITY_VIOLATION = "violation"
+
+_MATCHER_KEYS = ("empty_matchers", "matchers_not_checked", "renamed_matchers")
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +257,7 @@ class ConformanceReport:
             "violating_repos": self.violating_repos,
             "cycles_determined": self.cycles_determined,
             "evidence": self.evidence,
-            **(self.matchers or {"empty_matchers": None, "matchers_not_checked": None}),
+            **(self.matchers or dict.fromkeys(_MATCHER_KEYS)),
         }
 
     @classmethod
@@ -274,7 +277,7 @@ class ConformanceReport:
             evidence=data.get("evidence"),
             matchers=None
             if data.get("empty_matchers") is None
-            else {k: data.get(k) for k in ("empty_matchers", "matchers_not_checked")},
+            else {k: data.get(k) for k in _MATCHER_KEYS},
         )
 
 
@@ -295,12 +298,35 @@ class _CompiledRule:
         return self.source_pred(src, tags_by_repo) and self.target_pred(tgt, tags_by_repo)
 
 
-def _compile(rule: ConformanceRule) -> _CompiledRule:
+def _compile(
+    rule: ConformanceRule, nodes: Collection[SystemNode], tags_by_repo: dict[str, list[str]]
+) -> _CompiledRule:
     return _CompiledRule(
         rule=rule,
-        source_pred=compile_matcher(rule.source),
-        target_pred=compile_matcher(rule.target),
+        source_pred=_covering(rule.source, nodes, tags_by_repo)[0],
+        target_pred=_covering(rule.target, nodes, tags_by_repo)[0],
     )
+
+
+def _covering(
+    raw: str, nodes: Collection[SystemNode], tags_by_repo: dict[str, list[str]]
+) -> tuple[MatcherPredicate, tuple[SystemNode, ...]]:
+    """What *raw* covers among *nodes*, and the services it covers only by an earlier name.
+
+    Services were named by their folder up to 0.65. A matcher that covers nothing
+    by a current name still covers the folders it was written for.
+    """
+    covers = compile_matcher(raw)
+    if any(covers(node, tags_by_repo) for node in nodes):
+        return covers, ()
+    pattern = raw.strip()
+    folders = tuple(
+        n
+        for n in nodes
+        if n.service_path and fnmatchcase(posixpath.basename(n.service_path), pattern)
+    )
+    ids = {n.id for n in folders}
+    return (lambda node, _tags: node.id in ids) if ids else covers, folders
 
 
 def check_conformance(
@@ -316,8 +342,8 @@ def check_conformance(
     service-granular so that stays small.
     """
     tags_by_repo = tags_by_repo or {}
-    deny = [_compile(r) for r in rules if not r.allow]
-    allow = [_compile(r) for r in rules if r.allow]
+    deny = [_compile(r, graph.nodes, tags_by_repo) for r in rules if not r.allow]
+    allow = [_compile(r, graph.nodes, tags_by_repo) for r in rules if r.allow]
     if not deny:
         return []
 
@@ -375,12 +401,13 @@ def rule_matchers(
 
     def matcher(rule: ConformanceRule, side: str) -> Matcher[SystemNode]:
         text = getattr(rule, side).strip()
-        covers = compile_matcher(getattr(rule, side))
+        covers, renamed = _covering(getattr(rule, side), nodes, tags_by_repo)
         return Matcher(
             f"Rule {rule.source} {'->' if rule.allow else '!->'} {rule.target}",
             text,
             lambda node: covers(node, tags_by_repo),
             tags if text.startswith("tag:") else names,
+            ", ".join(sorted({f"'{n.name}'" for n in renamed})),
         )
 
     matchers = [matcher(rule, side) for rule in rules for side in ("source", "target")]

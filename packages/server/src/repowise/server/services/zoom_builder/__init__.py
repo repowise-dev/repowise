@@ -67,7 +67,6 @@ def assemble_zoom_map(
     modules: dict[str, ModuleInfo] | None = None,
     call_edges: list[tuple[str, str, str]] | None = None,
     services: RepoServices = NO_SERVICES,
-    checkout: str | None = None,
 ) -> ZoomMap:
     """Pure assembly: ``ArchitectureView`` -> ``ZoomMap``. No DB.
 
@@ -89,8 +88,7 @@ def assemble_zoom_map(
     External systems and technologies need nothing beyond the view (its
     ``external_systems``, its ``external:*`` import edges and its file paths),
     so a view without them yields empty lists. ``services`` are the
-    repository's, from its build units, and each is a container. ``checkout`` is
-    the repository on disk, read only to name a container after its manifest.
+    repository's, from its build units, and each is a container.
     """
     health = health or {}
     # The view is loaded file-only, but the curated node_type can be
@@ -168,7 +166,7 @@ def assemble_zoom_map(
     nodes = rollup_health(root_id, nodes)
     nodes = score_tree(root_id, nodes, signals)
     relations = aggregate_relations(nodes, edges)
-    nodes, boundary = _annotate_boundaries(view, root_id, nodes, edges, services, checkout)
+    nodes, boundary = _annotate_boundaries(view, root_id, nodes, edges, services)
 
     # Honest count of files actually placed in the tree (a file the view knows
     # about but that curation assigned to no layer is not in the tree, so
@@ -211,7 +209,6 @@ def _annotate_boundaries(
     nodes: dict[str, ZoomNode],
     edges: list[tuple[str, str, str]],
     services: RepoServices,
-    checkout: str | None,
 ) -> tuple[dict[str, ZoomNode], _Boundaries]:
     """Fill technologies and container ids on the nodes; build externals and containers."""
     leaves = {n.path: n for n in nodes.values() if n.kind == "file"}
@@ -233,7 +230,6 @@ def _annotate_boundaries(
         edges=edges,
         entry_points=view.entry_points,
         project_name=view.project_name,
-        checkout=checkout,
     )
     file_containers = {leaves[path].id: (cid,) for path, cid in owner.items()}
     techs = rollup_labels(root_id, nodes, file_techs, TECHNOLOGY_LIMIT)
@@ -332,10 +328,8 @@ async def build_zoom_map(
 ) -> ZoomMap:
     """Derive the zoom map for ``repo_id`` from the persisted graph."""
     from repowise.core.persistence import crud
-    from repowise.server.services.c4_builder import load_repo
 
     view = await build_architecture_view(session, repo_id, include_symbols=False)
-    repo = await load_repo(session, repo_id)
     modules = await _load_module_names(session, repo_id)
     # The view is file-only, so the whole symbol-level execution graph was
     # filtered out of it. Read it back and project it onto file pairs.
@@ -367,7 +361,6 @@ async def build_zoom_map(
         modules=modules,
         call_edges=call_edges,
         services=await load_repo_services(session, repo_id) or NO_SERVICES,
-        checkout=repo.local_path if repo else None,
     )
 
 

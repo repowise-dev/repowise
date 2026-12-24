@@ -143,6 +143,10 @@ def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict
         summary += f" Rule names that match no service in the system graph: {named}{more}."
     elif report.get("matchers_not_checked"):
         summary += f" Rule names were not checked: {report['matchers_not_checked']}."
+    renamed = report.get("renamed_matchers") or []
+    if renamed:
+        said = sorted({f"'{one['matcher']}' is now {one['suggestion']}" for one in renamed})
+        summary += f" Rules that still use an earlier service name: {'; '.join(said[:3])}."
 
     return {
         "rules_evaluated": report.get("rules_evaluated", 0),
@@ -162,4 +166,5 @@ def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict
         "evidence": evidence or None,
         "summary": summary,
         **({"empty_matchers": empty[:_MCP_VIOLATION_LIMIT]} if empty else {}),
+        **({"renamed_matchers": renamed[:_MCP_VIOLATION_LIMIT]} if renamed else {}),
     }

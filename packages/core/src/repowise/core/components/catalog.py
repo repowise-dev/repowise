@@ -105,6 +105,8 @@ class Component:
     #: Directory a derived component covers (``"."`` for the whole repo); files
     #: go to the deepest one.
     root: str | None = None
+    #: What earlier releases called a derived one.
+    former: tuple[str, ...] = ()
 
     @property
     def declared(self) -> bool:

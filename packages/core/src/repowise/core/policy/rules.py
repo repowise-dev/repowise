@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -365,9 +365,32 @@ def evaluate(
     items = {i.get("kind"): i for i in (evidence or {}).get("items") or () if isinstance(i, Mapping)}
     gate_runs = gate_runs or {}
     return [
-        _gate_result(rule, gate_runs.get(rule.name)) if rule.gate else _rule_result(rule, items)
+        _gate_result(rule, gate_runs.get(rule.name))
+        if rule.gate
+        else _rule_result(_with_current_names(rule, _rows(items.get("components_known"))), items)
         for rule in policy.rules
     ]
+
+
+def _with_current_names(rule: Rule, known: list[Mapping[str, Any]]) -> Rule:
+    """*rule* with each earlier name of a component replaced by its current one."""
+
+    def current(selector: Selector | None) -> Selector | None:
+        if selector is None:
+            return None
+        names = (_renamed(name, known) or name for name in selector.names)
+        return replace(selector, names=tuple(n.lower() for n in names))
+
+    return replace(rule, match=current(rule.match), exclude=current(rule.exclude))
+
+
+def _renamed(name: str, known: list[Mapping[str, Any]]) -> str:
+    """What the one component that an earlier release called *name* is called now, else ``""``."""
+    named = [r for r in known if r.get("name")]
+    if any(str(r["name"]).lower() == name for r in named):
+        return ""
+    had = [str(r["name"]) for r in named if name in {str(f).lower() for f in r.get("former") or ()}]
+    return had[0] if len(had) == 1 else ""
 
 
 def component_matchers(policy: Policy, evidence: Mapping[str, Any] | None) -> MatcherCheck:
@@ -398,11 +421,19 @@ def _selector_matchers(
         "tags": {str(t) for r in rows for t in r.get("tags") or ()},
         "criticality": {str(r["criticality"]) for r in rows if r.get("criticality")},
     }
+    current = {name: _renamed(name, rows) for name in selector.names}
     out = [
-        Matcher(f"{where}.{key}", value, Selector(**{key: (value,)}).matches, known[key])
+        Matcher(
+            f"{where}.{key}",
+            value,
+            Selector(**{key: ((key == "names" and current[value].lower()) or value,)}).matches,
+            known[key],
+            f"'{current[value]}'" if key == "names" and current[value] else "",
+        )
         for key in _SELECTOR_KEYS
         for value in getattr(selector, key)
     ]
+    selector = replace(selector, names=tuple((current[n] or n).lower() for n in selector.names))
     used = [key for key in _SELECTOR_KEYS if getattr(selector, key)]
     each_covers = all(
         any(Selector(**{key: getattr(selector, key)}).matches(r) for r in rows) for key in used

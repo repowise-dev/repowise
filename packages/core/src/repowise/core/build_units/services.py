@@ -1,6 +1,6 @@
 """The services of one repo: the parts links, maps and containers are drawn between.
 
-A service is a build unit below the repo root, named by its folder. A repo with
+A service is a build unit below the repo root, named by :mod:`.names`. A repo with
 none is one service, the repo itself (``None``). Four cases the unit list alone
 does not settle:
 
@@ -23,8 +23,6 @@ from __future__ import annotations
 import hashlib
 import json
 import posixpath
-import re
-from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -35,6 +33,7 @@ from repowise.core.build_units.model import (
     build_file_languages,
     path_language,
 )
+from repowise.core.build_units.names import assign_names
 from repowise.core.code_origin import NON_SERVING_ORIGINS, path_origin
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.support_paths import is_example_path
@@ -53,14 +52,18 @@ _CODE_LANGUAGES = (
 class RepoServices:
     """Every service path of one repo, and which one a file belongs to.
 
-    ``names`` holds a display name for a service whose path does not end in
-    one (a service named by its manifest). ``manifests`` is the package manifest
-    of each service that has one, with ``""`` for a package at the repo root.
+    ``names`` are names already settled, as a stored graph shows them.
+    ``manifests`` is the package manifest of each service that has one, and
+    ``packages`` the name it declares; ``""`` is a package at the repo root.
     """
 
     paths: tuple[str, ...] = ()
     names: Mapping[str, str] = field(default_factory=dict)
     manifests: Mapping[str, str] = field(default_factory=dict, compare=False)
+    packages: Mapping[str, str] = field(default_factory=dict, compare=False)
+    _assigned: dict[str, dict[str, str]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
     _folders: frozenset[str] = field(init=False, repr=False, compare=False)
     _manifests: Mapping[str, tuple[tuple[str, frozenset[str]], ...]] = field(
         init=False, repr=False, compare=False
@@ -99,14 +102,20 @@ class RepoServices:
                 return folder
         return None
 
-    def name_of(self, service: str, repo: str = "") -> str:
-        """What to call the service at *service*: its folder, or its package's name.
+    def name_of(self, service: str | None, repo: str = "") -> str:
+        """What to call the service at *service* (:mod:`.names`), on every surface.
 
-        A package named like its *repo* goes by its manifest, as the repo's own
-        box has that name.
+        The repo itself goes by *repo*, and no other service does while it has
+        another name of its own.
         """
-        name = self.names.get(service)
-        return service if name and name == repo else name or posixpath.basename(service)
+        if not service:
+            return repo
+        if service in self.names:
+            return self.names[service]
+        if repo not in self._assigned:
+            packages = {p: self.packages.get(p, "") for p in self.paths}
+            self._assigned[repo] = assign_names(packages, avoid=[repo])
+        return self._assigned[repo].get(service) or posixpath.basename(service)
 
     def fingerprint(self) -> str:
         """Changes when a file could be placed in another service."""
@@ -130,7 +139,7 @@ def services_from_units(
     """
     packages = [u for u in units if not build_file_languages(u) and _serves(u.root)]
     paths: set[str] = set()
-    names: dict[str, str] = {}
+    declared: dict[str, str] = {}
     manifests: dict[str, str] = {}
     by_root: dict[str, list[BuildUnit]] = {}
     for unit in packages:
@@ -141,22 +150,13 @@ def services_from_units(
         first, secondary = _first_and_others(at_root, owned_files)
         for unit in secondary:
             paths.add(unit.manifest)
-            names[unit.manifest] = short_package_name(unit.name)
+            declared[unit.manifest] = unit.name
             manifests[unit.manifest] = unit.manifest
+        declared[root] = first.name
         manifests[root] = first.manifest
     folders = {root for root in by_root if root}
     paths.update(d for d in dockerfile_folders(files) if not _inside(d, folders))
-    shown = Counter(names.get(p) or posixpath.basename(p) for p in paths)
-    names = {p: n if shown[n] == 1 else p for p, n in names.items()}
-    return RepoServices(tuple(paths), names, manifests)
-
-
-def short_package_name(package: str) -> str:
-    """The last part of a package's name, without a Go module's ``/v2``."""
-    parts = package.split("/")
-    if len(parts) > 1 and re.fullmatch(r"v\d+", parts[-1]):
-        parts.pop()
-    return parts[-1]
+    return RepoServices(tuple(paths), {}, manifests, declared)
 
 
 def services_of_index(index: BuildUnitIndex, files: Iterable[str]) -> RepoServices:
@@ -364,5 +364,4 @@ __all__ = [
     "services_from_units",
     "services_of_index",
     "shared_root_units",
-    "short_package_name",
 ]

@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import json
 import logging
-import posixpath
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -160,7 +159,7 @@ class SystemNode:
     id: str  # "repo" or "repo::service/path"
     repo: str  # repo alias — the grouping attribute
     service_path: str | None  # None for a whole-repo node
-    name: str  # display name (service dir basename, or repo alias)
+    name: str  # RepoServices.name_of, or repo alias
     kind: str = "service"  # service | frontend | worker | library | external
     provider_count: int = 0
     consumer_count: int = 0
@@ -387,9 +386,7 @@ def services_from_nodes(nodes: Iterable[dict[str, Any]]) -> dict[str, RepoServic
         if path := node.get("service_path"):
             names.setdefault(node["repo"], {})[path] = node.get("name") or ""
     return {
-        repo: RepoServices(
-            tuple(found), {p: n for p, n in found.items() if n and n != posixpath.basename(p)}
-        )
+        repo: RepoServices(tuple(found), {p: n for p, n in found.items() if n})
         for repo, found in names.items()
     }
 

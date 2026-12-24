@@ -64,6 +64,55 @@ function roleOf(edge: SystemEdge): LinkRole | null {
   return edge.kind === "event" ? "messages" : "calls";
 }
 
+/** The name in running text and lists: "repo / name" where the bare name would not say which. */
+  label: string;
+  kind: SystemNode["kind"];
+  repo: string;
+  path: string | null;
+  /** What it provides, by contract type; empty when the graph does not say. */
+  provides: Record<string, number>;
+  /** Id of the system it belongs to; its own id when it is in no group. */
+  system: string;
+}
+
+export type LinkRole = "calls" | "messages" | "data";
+
+export interface SystemLink {
+  id: string;
+  user: string;
+  provider: string;
+  role: LinkRole;
+  /** The stored edges it folds: one per kind. */
+  edges: SystemEdge[];
+}
+
+export interface SystemGroup {
+  id: string;
+  label: string;
+  parts: string[];
+  /** Other systems with a link into this one, and the ones it links to. */
+  usedBy: Set<string>;
+  uses: Set<string>;
+}
+
+export interface SystemView {
+  parts: SystemPart[];
+  byId: ReadonlyMap<string, SystemPart>;
+  links: SystemLink[];
+  /** Package imports: a build dependency, listed in words and never drawn. */
+  imports: { user: string; provider: string }[];
+  systems: SystemGroup[];
+  systemById: ReadonlyMap<string, SystemGroup>;
+  repos: number;
+}
+
+function roleOf(edge: SystemEdge): LinkRole | null {
+  const family = edgeFamilyOf(edge);
+  if (family === "data") return "data";
+  if (family !== "runtime") return null;
+  return edge.kind === "event" ? "messages" : "calls";
+}
+
 /** Folders that say where code is kept, not what it is. */
 const PLAIN_FOLDERS = new Set(["src", "source", "app", "lib", "main", "server", "service", "code"]);
 
@@ -79,8 +128,7 @@ function shownName(n: SystemNode): string {
 /** The name in running text: with the repository when there are several, and the whole path when that is still taken. */
 function labeller(nodes: readonly SystemNode[], repos: number): (n: SystemNode) => string {
   const short = (n: SystemNode) => {
-    const name = shownName(n);
-    return !n.service_path || n.name === n.repo || repos === 1 ? name : `${n.repo} / ${name}`;
+    return !n.service_path || n.name === n.repo || repos === 1 ? n.name : `${n.repo} / ${n.name}`;
   };
   const seen = new Map<string, number>();
   for (const n of nodes) seen.set(short(n), (seen.get(short(n)) ?? 0) + 1);
@@ -158,7 +206,7 @@ export function buildSystemView(graph: SystemGraph): SystemView {
   const parts = graph.nodes
     .map<SystemPart>((n) => ({
       id: n.id,
-      name: shownName(n),
+      name: n.name,
       label: label(n),
       kind: n.kind,
       repo: n.repo,

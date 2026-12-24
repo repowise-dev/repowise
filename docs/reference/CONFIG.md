@@ -626,14 +626,18 @@ the same way, so a developer portal shares it. See
 | `repowise.dev/criticality` | `low`, `medium`, `high`, `critical`. |
 | `repowise.dev/tags`, `repowise.dev/capability` | Tags and capability. |
 
-- Without a file, components derive from workspace services, then build units
+- Without a file, components derive from build units
   (when the units below the repo root hold at least half of the code files, with the rest in
   `outside-build-units`), then module pages, then top-level directories.
 - A declared component claims files its globs match, and the first declared
   wins. One named like a derived component replaces it and, without paths,
   keeps its directory.
-- Derived names come from the directory. When two clash, the deeper one adds
-  its parent (`workspace-web`).
+- A component from a build unit has the name of its service: the last part of
+  the package name, else the directory. Other derived names come from the
+  directory. When two clash, the deeper one adds its parent (`workspace-web`).
+- A name an earlier release gave a component (the directory, or the whole
+  package name) still finds it in a catalog file and in a policy, as long as
+  one component had it.
 
 ## `.repowise/policies.yaml`
 
@@ -671,6 +675,7 @@ rules:
 - A name, tag or criticality no component has gets a warning with the closest
   name, and does not change the exit code. Without an index, or with a catalog
   entry that did not load, the names are not checked and the output says so.
+- A component's earlier name still matches, with a warning that says the new one.
 - A wrapped gate runs exactly as the command alone. `doc_drift` is scoped to
   the change (`since`) unless set.
 - `require_owner_review` and `require_tests` are reported and exit 0. Only
@@ -1875,7 +1880,9 @@ conformance:
 
 Rules apply only to structural edges (HTTP, gRPC, socket, event, package, db),
 never to behavioral co-change. A `source` or `target` that matches no service
-gets a warning with the closest name, and does not change the exit code. While
+gets a warning with the closest name, and does not change the exit code. One
+that uses a service's folder name from 0.65 still applies, with the new name in
+the warning. While
 the last workspace update left a repo unread, no name is called missing and the
 output says which repo.
 

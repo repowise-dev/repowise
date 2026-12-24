@@ -36,16 +36,24 @@ Declared components merge over derived ones:
 
 from __future__ import annotations
 
-import hashlib
-import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cache
+from types import MappingProxyType
 
 import pathspec
 from pathspec.patterns.gitwildmatch import GitWildMatchPatternError
 
 from repowise.core.analysis.health.aggregation import module_label
+from repowise.core.build_units.names import (
+    CODEBASE_SEGMENTS,
+    ROUTE_SEGMENT,
+    assign_names,
+    folder_names,
+    former_names,
+    hashed_name,
+    package_slug,
+)
 from repowise.core.components.catalog import Component
 
 
@@ -57,8 +65,16 @@ class ResolvedComponents:
     unassigned: list[str] = field(default_factory=list)
 
     def get(self, name: str) -> Component | None:
+        """The component called *name*, or the one an earlier release called that."""
         wanted = name.lower()
-        return next((c for c in self.components if c.name.lower() == wanted), None)
+        named = next((c for c in self.components if c.name.lower() == wanted), None)
+        return named or formerly(self.components, name)
+
+
+def formerly(components: Iterable[Component], name: str) -> Component | None:
+    """The one component *name* used to stand for. None when several had it."""
+    had = [c for c in components if name.lower() in {f.lower() for f in c.former}]
+    return had[0] if len(had) == 1 else None
 
 
 def compile_globs(globs: Iterable[str]) -> tuple[pathspec.PathSpec, list[str]]:
@@ -80,12 +96,18 @@ OUTSIDE_UNITS = "outside-build-units"
 
 
 def derive_from_build_units(
-    units: Iterable[tuple[str, str]], file_paths: Iterable[str], repo_name: str
+    units: Iterable[tuple[str, str]],
+    file_paths: Iterable[str],
+    repo_name: str,
+    services: Mapping[str, str] = MappingProxyType({}),
 ) -> list[Component]:
     """Components for ``(name, root)`` build units, or none when they hold under half the code.
 
+    A unit whose root is in *services* has the name given there, and the others
+    are named by the same rule (:mod:`repowise.core.build_units.names`).
+
     A unit at the repo root (``""``) takes every file no deeper unit holds and
-    is named after the repo when its own name is empty. Folders that keep their
+    is named after the repo. Folders that keep their
     members in type folders (:func:`type_folder_roots`) and lie outside every
     unit count as units too. With no unit at the root, the files outside every
     unit go to :data:`OUTSIDE_UNITS`.
@@ -102,12 +124,13 @@ def derive_from_build_units(
     comps = [
         Component(
             name=name,
-            title=named[root] if _unit_slug(named[root]) else None,
+            title=named[root] if package_slug(named[root]) else None,
             paths=(),
             source="build-unit",
             root=root or REPO_ROOT,
+            former=former_names(root, named[root]),
         )
-        for root, name in _unit_names(named, repo_name).items()
+        for root, name in _unit_names(named, repo_name, services).items()
     ]
     if "" not in named:  # dropped by resolve_components when it holds no file
         comps.append(
@@ -159,36 +182,17 @@ def _contains(root: str, path: str) -> bool:
     return not root or path == root or path.startswith(f"{root}/")
 
 
-def _unit_names(named: dict[str, str], repo_name: str) -> dict[str, str]:
-    """A unique component name per unit root, from the unit's own name.
-
-    Names keep ``.`` and ``_`` (``Nop.Web``), as Backstage allows. A name a
-    shallower root already took, or :data:`OUTSIDE_UNITS`, falls back to the
-    root's derived names (:func:`_names`).
-    """
-    taken = {OUTSIDE_UNITS}
-    out: dict[str, str] = {}
-    for root in sorted(named, key=lambda r: (r.count("/") if r else -1, r)):
-        own = _unit_slug(named[root]) or (_slug(repo_name) if not root else "") or "repo"
-        name = _free_name([own, *(_names(root) if root else [])], taken)
-        taken.add(name.lower())
-        out[root] = name
-    return out
-
-
-def _free_name(cands: list[str], taken: set[str]) -> str:
-    """The first of *cands* not in *taken* (lower-cased), else the first numbered."""
-    name = next((c for c in cands if c and c.lower() not in taken), "")
-    n = 1
-    while not name or name.lower() in taken:
-        name, n = f"{cands[0][:56]}-{n}", n + 1
-    return name
-
-
-def _unit_slug(text: str) -> str:
-    """*text* as a Backstage name, keeping ``.`` and ``_`` between words."""
-    name = re.sub(r"[-_.]{2,}", "-", re.sub(r"[^a-zA-Z0-9_.]+", "-", text))
-    return name.strip("-_.")[:63].strip("-_.")
+def _unit_names(
+    named: dict[str, str], repo_name: str, services: Mapping[str, str]
+) -> dict[str, str]:
+    """A unique component name per unit root: the name of the service there, when it is one."""
+    out = {root: services[root] for root in named if root in services}
+    if "" in named:
+        whole = package_slug(repo_name) or "repo"
+        taken = {name.lower() for name in out.values()}
+        out[""] = f"{whole}-root" if whole.lower() in taken else whole
+    rest = {root: name for root, name in named.items() if root not in out}
+    return out | assign_names(rest, taken=[OUTSIDE_UNITS, *out.values()])
 
 
 def type_folder_roots(file_paths: Iterable[str]) -> list[str]:
@@ -250,7 +254,7 @@ def repo_wide_when_flat(
         return derived
     return [
         Component(
-            name=_slug(repo_name) or "repo",
+            name=package_slug(repo_name) or "repo",
             paths=("**", "!/.*"),
             source="repo",
             root=REPO_ROOT,
@@ -267,8 +271,8 @@ def _code_suffixes() -> tuple[str, ...]:
 
 def _names_place(root: str | None) -> bool:
     """Whether *root*'s last place segment says more than layout or tests."""
-    parts = [p for p in (root or "").split("/") if p and not _ROUTE_SEGMENT.match(p)]
-    return bool(parts) and parts[-1].lower() not in _CODEBASE_SEGMENTS | _TEST_SEGMENTS
+    parts = [p for p in (root or "").split("/") if p and not ROUTE_SEGMENT.match(p)]
+    return bool(parts) and parts[-1].lower() not in CODEBASE_SEGMENTS | _TEST_SEGMENTS
 
 
 def _derived(roots: Iterable[tuple[str, str | None]], source: str) -> list[Component]:
@@ -300,7 +304,7 @@ def _assign_names(roots: list[str]) -> dict[str, str]:
     qualified names depend only on the set of roots, never on input order. The
     last candidate (a hash of the root) is unique, so no root is dropped.
     """
-    cands = {r: _names(r) for r in roots}
+    cands = {r: [*folder_names(r), hashed_name(r)] for r in roots}
     names: dict[str, str] = {}
     for r in sorted(roots, key=lambda r: (r.count("/"), r)):
         if cands[r][0].lower() not in {n.lower() for n in names.values()}:
@@ -328,51 +332,10 @@ def _assign_names(roots: list[str]) -> dict[str, str]:
     return names
 
 
-#: A framework route segment that names a parameter or a group, not a place:
-#: ``[id]``, ``[...slug]``, ``[[...opt]]``, ``(group)``, ``{id}``, ``:id``, ``$id``.
-#: Braces and prefixes take a bare identifier only, so a template directory
-#: such as ``{{cookiecutter.name}}`` is not a route.
-_ROUTE_SEGMENT = re.compile(r"^(\[.*\]|\(.*\)|\{[\w.-]+\}|[:$][\w-]+)$")
-#: Layout directories too generic to tell two same-named components apart.
-_LAYOUT_SEGMENTS = frozenset({"src", "lib", "app", "apps", "packages", "pkg", "internal", "source"})
-#: Layout directories that hold one codebase (``packages`` or ``apps`` hold several).
-_CODEBASE_SEGMENTS = frozenset({"src", "source", "lib", "app"})
 #: Directories that hold a repo's tests rather than a part of it.
 _TEST_SEGMENTS = frozenset({"test", "tests", "spec", "specs", "__tests__", "e2e"})
 #: The ``root`` of a repo-wide component: every path outside a dot-directory.
 REPO_ROOT = "."
-
-
-def _names(root: str) -> list[str]:
-    """Candidate names for *root*, best first.
-
-    The last segment that is not a route parameter or group, then that name
-    qualified by one ancestor, nearest first and skipping layout directories
-    (``packages/web/src/app/workspace`` becomes ``workspace-web``), then the
-    whole path, then the name with a hash of the root. A root made only of
-    route segments is named from them. A layout leaf such as ``src`` keeps its
-    name: its parent usually names the parent's own component.
-    """
-    parts = root.split("/")
-    places = [p for p in parts if not _ROUTE_SEGMENT.match(p)] or parts
-    leaf = _slug(places[-1])
-    qualified = (
-        [_slug(f"{leaf}-{p}") for p in reversed(places[:-1]) if p.lower() not in _LAYOUT_SEGMENTS]
-        if leaf
-        else []
-    )
-    digest = hashlib.sha1(root.encode("utf-8")).hexdigest()[:6]
-    hashed = f"{(leaf or _slug(root))[:56].strip('-')}-{digest}".lstrip("-")
-    out: list[str] = []
-    for name in (leaf, *qualified, _slug(root), hashed):
-        if name and name.lower() not in {n.lower() for n in out}:
-            out.append(name)
-    return out
-
-
-def _slug(text: str) -> str:
-    """A valid Backstage name made from a path."""
-    return re.sub(r"[^a-zA-Z0-9]+", "-", text).strip("-")[:63].strip("-")
 
 
 def resolve_components(
@@ -411,11 +374,15 @@ def _merge(
     declared: list[Component], derived: list[Component]
 ) -> tuple[list[Component], list[Component]]:
     """``(declared, derived left)``: a declared component replaces its derived
-    twin by name and, with no paths, takes the twin's root."""
+    twin by name and, with no paths, takes the twin's root. An entry written
+    under a derived component's earlier name still finds it."""
     by_name = {c.name.lower(): c for c in derived}
+    declared_names = {c.name.lower() for c in declared}
     merged: list[Component] = []
     for comp in declared:
         twin = by_name.pop(comp.name.lower(), None)
+        if twin is None and (old := formerly(by_name.values(), comp.name)):
+            twin = None if old.name.lower() in declared_names else by_name.pop(old.name.lower())
         if twin is not None and not comp.paths:
             comp = replace(comp, root=twin.root)
         merged.append(comp)

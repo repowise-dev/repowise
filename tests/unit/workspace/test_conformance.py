@@ -482,10 +482,32 @@ def test_a_rule_side_that_covers_no_service_is_named_with_its_closest_name():
             {"where": "Rule tag:uii -> legacy-*", "matcher": "legacy-*", "suggestion": None},
         ],
         "matchers_not_checked": None,
+        "renamed_matchers": [],
     }
     # A warning only: nothing is violated.
     assert not report.has_findings
     assert ConformanceReport.from_dict(report.to_dict()).matchers == report.matchers
+
+
+def test_a_rule_under_the_folder_name_still_covers_the_service():
+    """Services were named by their folder up to 0.65."""
+    cart = SystemNode(id="shop::cart/src", repo="shop", service_path="cart/src", name="cart")
+    graph = _graph(
+        [cart, _node("shop::web", name="web"), _node("shop::db", name="db")],
+        [_edge("shop::cart/src", "shop::db"), _edge("shop::web", "shop::db")],
+    )
+    rules = [ConformanceRule(source="src", target="db")]
+    report = build_conformance_report(graph, rules, {"shop": []})
+    assert [v.source_name for v in report.violations] == ["cart"]
+    assert report.matchers["empty_matchers"] == []
+    assert report.matchers["renamed_matchers"] == [
+        {"where": "Rule src !-> db", "matcher": "src", "suggestion": "'cart'"}
+    ]
+    # A service with the name now is the only one the rule means.
+    graph.nodes[1].name = "src"
+    report = build_conformance_report(graph, rules, {"shop": []})
+    assert [v.source for v in report.violations] == ["shop::web"]
+    assert report.matchers["renamed_matchers"] == []
 
 
 def test_a_repo_the_update_did_not_read_holds_every_name_back():

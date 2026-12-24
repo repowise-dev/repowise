@@ -1,4 +1,4 @@
-"""Which matchers of a rule file cover nothing, and the name each one probably meant.
+"""Which matchers of a rule file cover nothing, or only by a name that has changed.
 
 A rule that names a service or component nobody has guards nothing, and reads the
 same as a rule nothing broke. Every check of declared rules asks here.
@@ -25,6 +25,8 @@ class Matcher(Generic[T]):
     covers: Callable[[T], bool]
     #: The names a matcher of this form can take, for a suggestion.
     known: Collection[str] = ()
+    #: The current names of what it covers by an earlier one.
+    now: str = ""
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,12 @@ class EmptyMatcher:
 
     def to_dict(self) -> dict[str, Any]:
         return {"where": self.where, "matcher": self.text, "suggestion": self.suggestion or None}
+
+    def renamed_sentence(self) -> str:
+        return (
+            f"{self.where}: '{self.text}' is now called {self.suggestion}. "
+            "The rule still covers it. Write the new name."
+        )
 
     def sentence(self, noun: str) -> str:
         hint = f" Did you mean '{self.suggestion}'?" if self.suggestion else ""
@@ -49,16 +57,21 @@ class MatcherCheck:
     #: Why a matcher that covers nothing could not be told from one whose
     #: target was not loaded. ``empty`` is then empty.
     not_checked: str | None = None
+    #: Matchers that cover something by the name an earlier release gave it.
+    renamed: tuple[EmptyMatcher, ...] = ()
 
     def lines(self) -> list[str]:
+        out = [one.renamed_sentence() for one in self.renamed]
         if self.not_checked:
-            return [f"Not checked whether every rule name matches a {self.noun}: {self.not_checked}."]
-        return [one.sentence(self.noun) for one in self.empty]
+            why = f"Not checked whether every rule name matches a {self.noun}: {self.not_checked}."
+            return [*out, why]
+        return [*out, *(one.sentence(self.noun) for one in self.empty)]
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "empty_matchers": [one.to_dict() for one in self.empty],
             "matchers_not_checked": self.not_checked,
+            "renamed_matchers": [one.to_dict() for one in self.renamed],
         }
 
 
@@ -70,14 +83,15 @@ def check_matchers(
     *missing* says why *items* may not be all there are. A matcher that covers
     nothing then proves nothing, so none is named.
     """
+    matchers = list(matchers)
+    renamed = tuple(EmptyMatcher(m.where, m.text, m.now) for m in matchers if m.now)
     empty = [m for m in matchers if not any(m.covers(item) for item in items)]
     if not empty:
-        return MatcherCheck(noun)
+        return MatcherCheck(noun, renamed=renamed)
     if missing or not items:
-        return MatcherCheck(noun, not_checked=missing or f"no {noun} is known")
-    return MatcherCheck(
-        noun, tuple(EmptyMatcher(m.where, m.text, _meant(m.text, m.known)) for m in empty)
-    )
+        return MatcherCheck(noun, not_checked=missing or f"no {noun} is known", renamed=renamed)
+    named = tuple(EmptyMatcher(m.where, m.text, _meant(m.text, m.known)) for m in empty)
+    return MatcherCheck(noun, named, renamed=renamed)
 
 
 def _meant(text: str, known: Collection[str]) -> str:

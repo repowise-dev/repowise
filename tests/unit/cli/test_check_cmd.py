@@ -275,6 +275,30 @@ def test_a_component_nobody_has_is_told_from_one_nobody_touched():
     ]
 
 
+def test_a_rule_under_an_earlier_name_still_covers_the_component():
+    policy = parse_policy(
+        "rules:\n- name: guard\n  match: {components: {names: [SRC]}}\n"
+        "  when: {attribution: unknown}\n  action: fail\n"
+    )
+    row = {"name": "Cart", "former": ["src", "github.com-acme-cart"], "tags": [], "files": ["a.go"]}
+    evidence = _evidence(touched=[row])
+    known = evidence["items"][1]["details"]
+    known += [row, {"name": "web", "former": ["ui"], "tags": []}]
+    assert evaluate(policy, evidence)[0].message != "No component matches this rule."
+    check = component_matchers(policy, evidence)
+    assert check.empty == ()
+    assert check.lines() == [
+        "Rule guard, match.names: 'src' is now called 'Cart'. "
+        "The rule still covers it. Write the new name."
+    ]
+    # Two components had it: the rule says neither.
+    known[1]["former"] = ["src"]
+    assert evaluate(policy, evidence)[0].message == "No component matches this rule."
+    # A component that has the name now is the one the rule means.
+    known[1] = {"name": "src", "tags": []}
+    assert evaluate(policy, evidence)[0].message == "No touched component matches this rule."
+
+
 def test_components_that_were_not_loaded_make_no_name_missing():
     evidence = _evidence(("ledger", []), reason="no index")
     check = component_matchers(parse_policy(NAMED), evidence)

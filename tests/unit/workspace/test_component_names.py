@@ -1,4 +1,4 @@
-"""What a component derived from a build unit is called, alone and in a workspace."""
+"""A component derived from a build unit is called what its service is called."""
 
 from __future__ import annotations
 
@@ -11,11 +11,14 @@ from sqlalchemy import select
 from repowise.core.components.store import load_repo_components
 from repowise.core.persistence.models import Repository
 from repowise.core.workspace.registry import open_repo_db
+from repowise.core.workspace.repo_index import load_services_by_repo
 
 from ._repo_index import store_units
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from repowise.core.components.resolve import ResolvedComponents
 
 _GO = "github.com/acme/shop/{}"
 
@@ -51,20 +54,45 @@ def _names(repo: Path) -> dict[str | None, str]:
     return asyncio.run(load())
 
 
-def test_a_member_s_components_have_the_short_names_its_services_have(shop: Path) -> None:
-    (shop.parent / ".repowise-workspace.yaml").write_text(
-        "version: 1\nrepos:\n- path: shop\n  alias: shop\n"
-    )
-    assert _names(shop) == {
+@pytest.mark.parametrize("member", [True, False])
+def test_a_component_has_the_name_of_its_service_with_and_without_a_workspace(
+    shop: Path, member: bool
+) -> None:
+    if member:
+        (shop.parent / ".repowise-workspace.yaml").write_text(
+            "version: 1\nrepos:\n- path: shop\n  alias: store\n"
+        )
+    names = {
         "src/cart": "cart",
         "src/legacy/cart": "cart-legacy",  # taken, so its folders tell it apart
         "src/billing": "billing",
     }
+    assert _names(shop) == names
+    services = asyncio.run(load_services_by_repo({"store": shop}))["store"]
+    assert {path: services.name_of(path, "store") for path in services.paths} == names
 
 
-def test_a_repository_on_its_own_keeps_the_full_package_names(shop: Path) -> None:
-    assert _names(shop) == {
-        "src/cart": "github.com-acme-shop-src-cart",
-        "src/legacy/cart": "github.com-acme-shop-src-legacy-cart",
-        "src/billing": "github.com-acme-shop-billing-v2",
-    }
+def test_an_earlier_name_still_finds_its_component(shop: Path) -> None:
+    async def load() -> ResolvedComponents:
+        engine, sessions = await open_repo_db(shop)
+        try:
+            async with sessions() as session:
+                repo_id = await session.scalar(select(Repository.id))
+                return (await load_repo_components(session, repo_id, shop)).resolved
+        finally:
+            await engine.dispose()
+
+    (shop / ".repowise").mkdir(exist_ok=True)
+    (shop / ".repowise" / "components.yaml").write_text(
+        "apiVersion: backstage.io/v1alpha1\nkind: Component\n"
+        "metadata: {name: github.com-acme-shop-billing-v2}\n"
+        "spec: {type: service, lifecycle: production, owner: group:pay}\n"
+    )
+    found = asyncio.run(load())
+    assert found.get("github.com-acme-shop-src-cart").name == "cart"
+    assert found.get("nobody") is None
+    # A catalog entry under the earlier name keeps its files and its own name.
+    declared = found.get("github.com-acme-shop-billing-v2")
+    assert declared.owner == "group:pay"
+    assert found.files[declared.name] == ["src/billing/main.go"]
+    assert "billing" not in {c.name for c in found.components}

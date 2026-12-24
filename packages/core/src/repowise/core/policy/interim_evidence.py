@@ -90,7 +90,11 @@ def _component_row(comp: Any, files: list[str], bus_factor: int | None = None) -
 def _known_components(components: list[Any], catalog: Any, missing: str | None) -> dict[str, Any]:
     """Every component there is. *missing*, or a catalog entry that did not load, makes it unknown."""
     rows: list[dict[str, Any]] = [
-        {"name": c.name, "criticality": c.criticality, "tags": list(c.tags)} for c in components
+        {
+            "name": c.name, "criticality": c.criticality, "tags": list(c.tags),
+            **({"former": list(c.former)} if c.former else {}),
+        }
+        for c in components
     ]
     # An entity that loaded with an error, or is no component, hides no name.
     loaded = {f"Component:{c.name}" for c in catalog.components}

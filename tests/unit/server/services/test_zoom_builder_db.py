@@ -86,8 +86,8 @@ async def test_build_zoom_map_serves_containers_externals_and_technologies(async
 
     by_path = {c.path: c for c in zoom.containers}
     assert set(by_path) == {"", "worker"}
-    # Named from the manifests on disk, kinds from the curated entry points.
-    assert (by_path[""].name, by_path[""].kind) == ("acme-tool", "cli")
+    # The root goes by the repository, the package by its name. Kinds are from the entry points.
+    assert (by_path[""].name, by_path[""].kind) == ("acme", "cli")
     assert (by_path["worker"].name, by_path["worker"].kind) == ("acme-worker", "worker")
     assert by_path["worker"].technologies[0] == "Python"
 

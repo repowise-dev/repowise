@@ -335,6 +335,15 @@ def test_the_score_an_agent_reads_says_what_it_covers(names, found):
     assert (partial in payload["summary"]) == (len(names) == 3)
 
 
+def test_the_summary_names_the_new_name_of_a_service_a_rule_uses():
+    from repowise.server.mcp_server.tool_conformance import conformance_payload
+
+    renamed = [{"where": "Rule src !-> db", "matcher": "src", "suggestion": "'cart'"}]
+    payload = conformance_payload({"rules_evaluated": 1, "renamed_matchers": renamed})
+    assert "'src' is now 'cart'" in payload["summary"]
+    assert payload["renamed_matchers"] == renamed
+
+
 def test_the_summary_counts_a_name_that_matches_nothing_once():
     from repowise.server.mcp_server.tool_conformance import conformance_payload
 
