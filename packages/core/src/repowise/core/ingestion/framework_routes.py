@@ -25,6 +25,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import chain
 from typing import NamedTuple
 
 #: Verbs the contract layer records as an HTTP method. A consumer that sees a
@@ -1006,7 +1007,7 @@ def laravel_route_prefix(rel_path: str, declared: Mapping[str, str | None]) -> s
 
 # The head of `.route("/path", <method router>)`, axum's and actix's alike.
 _RUST_ROUTE_HEAD_RE = re.compile(
-    r"""\.\s*route\s*(?P<paren>\()\s*(?P<q>["'])(?P<path>[^"']+)(?P=q)\s*,"""
+    r"""\.\s*route\s*(?P<paren>\()\s*(?P<q>["'])(?P<path>[^"']*)(?P=q)\s*,"""
 )
 
 # One named function as a call's only argument: `list`, `users::list::<Store>`. A
@@ -1020,12 +1021,18 @@ _AXUM_METHOD_RE = re.compile(
     rf"\b(?P<verb>get|post|put|delete|patch|head|options|trace|on)\s*\((?!\s*\)){_RUST_HANDLER}"
 )
 _ACTIX_METHOD_RE = re.compile(r"\b(?P<verb>get|post|put|delete|patch|head|trace)\s*\(\s*\)")
+# `web::resource("/path").route(web::get().to(h))`: the path stands in the resource.
+_ACTIX_RESOURCE_ROUTE_RE = re.compile(
+    rf"\.\s*route\s*(?P<paren>\()(?=\s*(?:web\s*::\s*)?{_ACTIX_METHOD_RE.pattern})"
+)
 _ACTIX_TO_RE = re.compile(rf"\.\s*to\s*\({_RUST_HANDLER}")
 
 
-def _rust_route_calls(content: str) -> Iterator[tuple[re.Match[str], str]]:
+def _rust_route_calls(
+    content: str, head_re: re.Pattern[str] = _RUST_ROUTE_HEAD_RE
+) -> Iterator[tuple[re.Match[str], str]]:
     """Each ``.route("/path", ...)`` head, with the text of the arguments after the path."""
-    for head in _RUST_ROUTE_HEAD_RE.finditer(content):
+    for head in head_re.finditer(content):
         close = match_paren(content, head.start("paren"), quotes='"')
         if close != -1:  # truncated call; scanning to EOF would credit it every verb
             yield head, content[head.end() : close]
@@ -1034,7 +1041,7 @@ def _rust_route_calls(content: str) -> Iterator[tuple[re.Match[str], str]]:
 def _rust_route(head: re.Match[str], verb: str, handler: str | None) -> RouteMatch:
     return RouteMatch(
         verb=verb.upper(),
-        path=head.group("path"),
+        path=head.groupdict().get("path"),
         receiver=None,
         handler=handler,
         offset=head.start(),
@@ -1063,8 +1070,10 @@ def axum_routes(content: str) -> Iterator[RouteMatch]:
 
 
 def actix_routes(content: str) -> Iterator[RouteMatch]:
-    """Actix ``.route("/path", web::get().to(handler))`` registrations in *content*."""
-    for head, region in _rust_route_calls(content):
+    """Actix ``.route("/path", web::get().to(handler))`` registrations in *content*, and
+    a resource's ``.route(web::get().to(handler))``, whose ``path`` is None."""
+    calls = chain(_rust_route_calls(content), _rust_route_calls(content, _ACTIX_RESOURCE_ROUTE_RE))
+    for head, region in calls:
         verb = to = None
         for i, _c, depth in scan_code(region, quotes='"'):
             if depth != 0:

@@ -56,7 +56,7 @@ Two ends link only when they can be one broker's destination. The same broker al
 
 ## Data contracts
 
-Data/DB contracts use the id scheme `data::<table>` and render as a `db` edge in the [system graph](../scale/WORKSPACES.md#system-graph). An ORM model with no explicit table name takes its library's default: the Prisma model name, the TypeORM class name in snake case, the Sequelize model name pluralized, the Eloquent class name in snake case and plural.
+Data/DB contracts use the id scheme `data::<table>` and render as a `db` edge in the [system graph](../scale/WORKSPACES.md#system-graph). An ORM model with no explicit table name takes its library's default: the Prisma model name, the TypeORM class name in snake case, the Sequelize model name pluralized, the Eloquent class name in snake case and plural. In PHP, a query through a model of the repo (`Post::where(...)->get()`, `$post->save()` on a parameter, property or variable that holds one) uses the model's table. A relation (`$user->posts()`) is not read.
 
 A file has one consumer row per table (query builders: per table and verb), on the function that uses the table first. The other functions of the file that use it are in the row's `meta.places`, each with its `line`, `verb` and `symbol_id`. What one function reads and writes, as `get_execution_flows` shows it, counts them all.
 
@@ -66,7 +66,7 @@ Workspace contract extraction reads `.sql` files up to 8 MiB, including schema d
 
 ## HTTP routes and calls
 
-HTTP routes match on their **full** path. Router mount prefixes (FastAPI `prefix`, Flask blueprints, Express `app.use`, Go route groups, Laravel route prefixes and `routes/api.php` under `/api`, Fastify, Koa and hapi prefixes, NestJS global prefix, versioning and `@Controller`) are added to each handler path first. A prefix that cannot be read leaves those routes out rather than at a guessed path.
+HTTP routes match on their **full** path. Router mount prefixes (FastAPI `prefix`, Flask blueprints, Express `app.use`, Go route groups, Laravel route prefixes and `routes/api.php` under `/api`, Fastify, Koa and hapi prefixes, Axum `.nest`, Actix `web::scope` and Rocket `.mount`, NestJS global prefix, versioning and `@Controller`) are added to each handler path first. A prefix that cannot be read leaves those routes out rather than at a guessed path.
 
 Client calls are read with the base URL their client instance or registration sets (axios/ky/got/ofetch instances, Angular `environment.apiUrl`, C# typed, named and Refit `HttpClient` registrations). When the base is an unknown placeholder (`fetch(\`${API_BASE}/users\`)`), the call matches on its path. It is **exact** when one service serves that path (`unique_path`) and a **candidate** when several services of one repo do (`ambiguous_path`). When two or more repos serve it and nothing names one, the caller's own repo wins if another of its services serves the path. Otherwise the call links to none and is reported as `ambiguous_provider`. Map the base in `contracts.service_bases` to place it.
 

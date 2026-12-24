@@ -1165,6 +1165,8 @@ def js_local_value(content: str, name: str, pos: int) -> str | None:
     if not statement.endswith(";") and not _ends_statement(content, decl.end(), ends[0]):
         return None  # the expression goes on past the line
     rhs = split_top_level(statement, ",")[0].strip().rstrip(";").strip()
+    if len(split_top_level(rhs, ";")) > 1:
+        return None  # another statement on the same line, which may change it
     if _block_end(content, ends[0], pos) < pos:
         return None  # the declaring block closed before the use
     if _js_rebinding_re(name).search(content, ends[0], pos):
