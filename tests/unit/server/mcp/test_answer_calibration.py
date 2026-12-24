@@ -64,6 +64,8 @@ class TestHedgeMarkers:
 
     def test_evidence_without_line_numbers_is_not_a_gap(self) -> None:
         assert not _answer_is_hedged("The excerpts do not describe line numbers.")
+        assert not _answer_is_hedged("The retrieved evidence does not provide line numbers.")
+        assert not _answer_is_hedged("The snippets above do not show line numbers.")
 
     def test_behaviour_described_with_the_same_verbs_not_hedged(self) -> None:
         assert not _answer_is_hedged("The validator does not show an error on empty input.")

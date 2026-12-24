@@ -145,7 +145,8 @@ _LINE_CLAUSE_FILLER = frozenset((
     "were", "isn't", "aren't", "can't", "cannot", "cite", "exact", "specific", "lines", "line",
     "include", "includes", "included", "show", "shows", "shown", "give", "gives", "carry",
     "carries", "have", "has", "provide", "provides", "provided", "list", "lists", "listed",
-    "for", "in", "of", "with", "excerpt", "excerpts", "retrieved", "summary", "wiki",
+    "for", "in", "of", "with", "excerpt", "excerpts", "evidence", "material", "snippet",
+    "snippets", "above", "retrieved", "summary", "wiki",
     "declaration", "declarations", "body", "available", "unknown", "identify", "specify",
     "establish", "expose", "describe",
 ))
