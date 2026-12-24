@@ -37,12 +37,17 @@ from typing import Any
 from repowise.core.analysis.execution_graph import call_line_values
 
 from .flow_call_sites import CONTEXTS, UNPLACED, CallSite, body_of, call_site, source_lines
+from .flow_given import given_site, is_read
 
 #: ``path -> lines``; empty when the file cannot be read.
 LineReader = Callable[[str], list[str]]
 
 MAX_STEPS = 20
 MAX_DEPTH = 4
+# What a function hands over runs later or not at all, so it follows what is called.
+GIVEN_DISCOUNT = 0.2
+# A function that hands over more than this fills a table (a router): none is a step of it.
+MAX_GIVEN = 8
 # A node with this many fresh callees or fewer keeps them all (a thin orchestrator).
 THIN_ORCHESTRATOR = 8
 FANOUT = (6, 6, 3, 2)
@@ -96,12 +101,26 @@ class FlowStep:
     one_of: tuple[Implementation, ...] = ()
     # Whether the step's own method can answer too; an interface method cannot.
     has_body: bool = True
-    # The interface or base method the code names, when this step is its one implementation.
+    # The interface or base method the code names, when this step is its one
+    # implementation, or the constant that names this function.
     via: Implementation | None = None
+    # How the caller reaches this step, one of :data:`RELATIONS`. Only ``calls`` reads
+    # as "then it runs".
+    relation: str = "calls"
+
+
+#: ``calls``; ``passes_to``: handed over as a value, for the receiver to run;
+#: ``has_method``: a method of the class the flow enters at.
+RELATIONS = ("calls", "passes_to", "has_method")
 
 
 def _tokens(text: str) -> set[str]:
     return {t for t in _TOKEN_SPLIT.split(text.lower()) if t}
+
+
+def _discount(site: CallSite) -> float:
+    given = GIVEN_DISCOUNT if site.relation == "passes_to" else 1.0
+    return BRANCH_DISCOUNT.get(site.context, 1.0) * given
 
 
 def is_plumbing(attrs: dict, node: str) -> bool:
@@ -172,11 +191,25 @@ class _Walk:
             return body_of(lines, attrs.get("start_line"), attrs.get("end_line"))
         return "none" if attrs.get("is_declaration") else "work"
 
+    def _renamed(self, node: str) -> str | None:
+        """The function a constant is another name of: ``const ncu = run as Ncu``."""
+        attrs = self.index.attrs(node)
+        if attrs.get("kind") not in ("constant", "variable"):
+            return None
+        named = self.index.references(node)
+        lines, start = self._lines(node), attrs.get("start_line") or 0
+        if len(named) != 1 or not 0 < start <= len(lines):
+            return None
+        target = self.index.attrs(named[0]).get("name") or ""
+        value = rf"=\s*(?:\w+\.)*{re.escape(target)}\s*(?:(?:as|satisfies)\s.*)?;?\s*$"
+        return named[0] if re.search(value, lines[start - 1]) else None
+
     def has_body(self, node: str) -> bool:
         return self._body(node) != "none"
 
     def answer(self, method: str) -> str:
         """The method that runs when *method* is called; notes the choice when there is one."""
+        method = self._renamed(method) or method
         seen = {method}
         while True:
             found = [c for c in self.index.successors(method) if self._dispatches(method, c)]
@@ -211,7 +244,37 @@ class _Walk:
                 found, key=lambda c: (CONTEXTS.index(c[0].context), c[0].order, c[1])
             )
             fresh.append((runs, replace(site, named=named) if named != runs else site))
-        return fresh
+        return fresh + self._given(node, {runs for runs, _ in fresh})
+
+    def _given(self, node: str, called: set[str]) -> list[tuple[str, CallSite]]:
+        """Functions *node* hands to a call as a value, with where it does."""
+        found = []
+        attrs, lines = self.index.attrs(node), self._lines(node)
+        for callee in self.index.references(node):
+            if callee == node or callee in self.kept or callee in called:
+                continue
+            own = self.index.attrs(callee)
+            if is_plumbing(own, callee) or is_read(self._lines(callee), own.get("start_line")):
+                continue
+            site = given_site(
+                lines, attrs.get("start_line"), attrs.get("end_line"), own.get("name") or ""
+            )
+            if site:
+                found.append((callee, site))
+        if len(found) > MAX_GIVEN:
+            return []
+        return found
+
+    def _methods(self, root: str, taken: set[str]) -> list[tuple[str, CallSite]]:
+        """The public methods of a class the flow enters at, all of them when none is public."""
+        own = [m for m in self.index.methods(root) if m not in taken]
+        public = [m for m in own if self.index.attrs(m).get("visibility") in (None, "public")]
+        methods = [m for m in public or own if not is_plumbing(self.index.attrs(m), m)]
+        at = [self.index.attrs(m).get("start_line") or 0 for m in methods]
+        return [
+            (m, CallSite(None, order=(1, line, 0), relation="has_method"))
+            for m, line in zip(methods, at, strict=True)
+        ]
 
     def _skip(self, callee: str) -> None:
         name = self.index.attrs(callee).get("name") or callee.rsplit("::", 1)[-1]
@@ -225,7 +288,7 @@ class _Walk:
 
         def rank(item: tuple[str, CallSite]) -> tuple[float, str]:
             callee, site = item
-            return -self.weight(callee) * BRANCH_DISCOUNT.get(site.context, 1.0), callee
+            return -self.weight(callee) * _discount(site), callee
 
         fresh.sort(key=rank)
         keep = len(fresh) if len(fresh) <= THIN_ORCHESTRATOR else FANOUT[min(depth, len(FANOUT) - 1)]
@@ -253,6 +316,8 @@ class _Walk:
             if depth >= MAX_DEPTH or self.sites[node].context == "handler":
                 continue
             fresh = self.classify(node)
+            if node == root:
+                fresh += self._methods(root, {c for c, _ in fresh})
             if node == root and (runs := self.answer(root)) != root:
                 fresh.append((runs, replace(UNPLACED, named=root)))
             chosen = self.choose(fresh, depth)
@@ -272,7 +337,7 @@ class _Walk:
         self.kept[parent].append(callee)
         self.kept[callee] = []
         self.sites[callee] = site
-        self.factor[callee] = self.factor[parent] * BRANCH_DISCOUNT.get(site.context, 1.0)
+        self.factor[callee] = self.factor[parent] * _discount(site)
         return self.weight(callee) * self.factor[callee] * DEPTH_DECAY**depth
 
 
@@ -308,6 +373,7 @@ def trace(
                 one_of=one_of,
                 has_body=not one_of or walk.has_body(node),
                 via=site.named,
+                relation=site.relation,
             )
         )
         here = len(steps) - 1

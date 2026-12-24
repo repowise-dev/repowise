@@ -243,7 +243,9 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
 def _first_calls(plan: FlowPlan) -> list[str]:
     """What the entry itself calls on its main path, in the order the code calls it."""
     names = [
-        s.name for s in plan.steps if s.parent == 0 and s.context not in ("early_exit", "handler")
+        s.name
+        for s in plan.steps
+        if s.parent == 0 and s.relation == "calls" and s.context not in ("early_exit", "handler")
     ]
     return list(dict.fromkeys(names))[:_SHOWN_CALLS]
 
