@@ -31,14 +31,13 @@ import re
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
-from repowise.core.workspace.contract_places import add_place
 from repowise.core.workspace.origins import ContractOrigin
 from repowise.core.workspace.sql_text import opens_statement, reads_as_sql
 
 from ..base import ScanContext, line_at
 from ..langs import CPP, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PYTHON, RUBY
 from ..strings import match_paren, split_top_level
-from .dialect import build_table_consumer
+from .dialect import dedup_consumers
 from .names import split_qualified, strip_quotes
 
 if TYPE_CHECKING:
@@ -778,33 +777,19 @@ class SqlStringsDialect:
         return _cpp_might_have_sql(ctx.content) if ctx.suffix in CPP else ctx.has_any(cls.requires)
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
-        out: list[Contract] = []
-        seen: dict[str, Contract | None] = {}
-        for literal, line in self._sql_literals(ctx.content, ctx.suffix):
-            for table_raw, verb in self._tables_in(literal):
-                if (
-                    table_raw.lower().strip('"`[]') in _SQL_KEYWORDS
-                    or (ctx.suffix in CPP and _DYNAMIC_TABLE in table_raw.lower())
-                    or (ctx.suffix in _DOLLAR_NAMES and _DOLLAR_NAME_RE.search(table_raw))
-                ):
-                    continue
-                key = table_raw.lower()
-                if key in seen:
-                    if (first := seen[key]) is not None:
-                        add_place(first, verb, line)
-                    continue
-                contract = build_table_consumer(
-                    ctx,
-                    table_raw=table_raw,
-                    verb=verb,
-                    client=self.name,
-                    line=line,
-                    origin=ContractOrigin.SQL_STRING,
-                )
-                seen[key] = contract
-                if contract is not None:
-                    out.append(contract)
-        return out
+        found = [
+            (table_raw, verb, line)
+            for literal, line in self._sql_literals(ctx.content, ctx.suffix)
+            for table_raw, verb in self._tables_in(literal)
+            if not (
+                table_raw.lower().strip('"`[]') in _SQL_KEYWORDS
+                or (ctx.suffix in CPP and _DYNAMIC_TABLE in table_raw.lower())
+                or (ctx.suffix in _DOLLAR_NAMES and _DOLLAR_NAME_RE.search(table_raw))
+            )
+        ]
+        return dedup_consumers(
+            ctx, self.name, found, origin=ContractOrigin.SQL_STRING, per_verb=False
+        )
 
     @classmethod
     def _sql_literals(cls, content: str, suffix: str = "") -> list[tuple[str, int]]:

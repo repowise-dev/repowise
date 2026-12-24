@@ -27,6 +27,12 @@ def drop():
     run("DELETE FROM orders WHERE id = 1")
 run("SELECT id FROM orders")
 """,
+    "Mapper.java": """\
+interface Mapper {
+@Select({"SELECT *", "FROM orders"}) List<Order> load();
+@Delete({"DELETE", "FROM orders WHERE id = #{id}"}) void drop(long id);
+}
+""",
     "db.js": """\
 const knex = require("knex")(config);
 function load() { return knex("orders").select("id"); }
@@ -42,6 +48,7 @@ function save() { DB::table('orders')->insert(['id' => 1]); }
 }
 _LINES = {
     "db.py": {"load": (1, 3), "save": (4, 5), "drop": (6, 7)},
+    "Mapper.java": {"load": (2, 2), "drop": (3, 3)},
     "db.js": {"load": (2, 2), "list": (3, 3), "save": (4, 4)},
     "Db.php": {"load": (2, 2), "find": (3, 3), "save": (4, 4)},
 }
@@ -72,6 +79,7 @@ def _effects(contracts: list[Contract]) -> set[tuple[str, str, str]]:
     ("path", "rows", "uses"),
     [
         ("db.py", 1, {("load", "reads"), ("save", "writes"), ("drop", "writes")}),
+        ("Mapper.java", 1, {("load", "reads"), ("drop", "writes")}),
         ("db.js", 2, {("load", "reads"), ("list", "reads"), ("save", "writes")}),
         ("Db.php", 2, {("load", "reads"), ("find", "reads"), ("save", "writes")}),
     ],
@@ -93,6 +101,24 @@ async def test_a_second_use_in_one_function_and_one_in_no_function_add_no_place(
         {"line": 5, "verb": "insert", "symbol_id": "db.py::save"},
         {"line": 7, "verb": "delete", "symbol_id": "db.py::drop"},
     ]
+
+
+@pytest.mark.parametrize(
+    ("path", "comment", "select", "insert"),
+    [
+        ("db.py", "#", 'run("SELECT id FROM orders")', 'run("INSERT INTO orders (id) VALUES (1)")'),
+        ("db.js", "//", 'knex("orders").select("id");', 'knex("orders").select("name");'),
+    ],
+)
+def test_a_commented_out_use_is_no_place_and_hides_no_later_use(
+    tmp_path: Path, path: str, comment: str, select: str, insert: str
+) -> None:
+    header = 'const knex = require("knex")(config);' if path == "db.js" else "import db"
+    body = f"{header}\n{comment} {select}\n{insert}\n{comment} {insert}\n"
+    (tmp_path / path).write_text(body, encoding="utf-8")
+    (row,) = DataExtractor().extract(tmp_path, "shop", None)
+    assert row.line == 3
+    assert PLACES_KEY not in row.meta
 
 
 def test_without_an_index_no_place_is_stored(tmp_path: Path) -> None:

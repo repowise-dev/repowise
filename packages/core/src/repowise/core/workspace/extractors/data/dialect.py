@@ -220,20 +220,31 @@ def build_table_consumer(
 
 
 def dedup_consumers(
-    ctx: ScanContext, client: str, found: list[tuple[str, str, int]]
+    ctx: ScanContext,
+    client: str,
+    found: Iterable[tuple[str, str, int]],
+    *,
+    origin: ContractOrigin = ContractOrigin.CLIENT_CALL,
+    per_verb: bool = True,
 ) -> list[Contract]:
-    """One consumer per table and verb in *found*, ``(raw_table, verb, line)``.
+    """One consumer per table in *found*, ``(raw_table, verb, line)``, and per verb.
 
-    A later use is a place of the first one's row."""
+    A later use is a place of the first one's row. A use on a commented-out line is
+    neither, so it can't stand in for a real one after it.
+    """
     out: list[Contract] = []
     seen: dict[tuple[str, str], Contract | None] = {}
     for raw, verb, line in found:
-        key = (raw.lower(), verb)
+        if ctx.comment_only_line(line):
+            continue
+        key = (raw.lower(), verb if per_verb else "")
         if key in seen:
             if (first := seen[key]) is not None:
                 add_place(first, verb, line)
             continue
-        contract = build_table_consumer(ctx, table_raw=raw, verb=verb, client=client, line=line)
+        contract = build_table_consumer(
+            ctx, table_raw=raw, verb=verb, client=client, line=line, origin=origin
+        )
         seen[key] = contract
         if contract is not None:
             out.append(contract)
