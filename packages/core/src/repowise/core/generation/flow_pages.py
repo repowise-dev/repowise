@@ -278,8 +278,10 @@ def _rank(index: _CallIndex, node: str, score: float, mentions: int) -> float:
 
 
 def _walk_start(graph: Any, entry: Entry) -> str | None:
-    """The node a walk from *entry* begins at: a file's is its top-level code."""
-    for node in (entry.node, module_symbol_id(entry.node)):
+    """The function a walk from *entry* begins at, or a program's top-level code.
+    None for any other entry known by its file: that code belongs to all of them."""
+    top_level = (module_symbol_id(entry.node),) if entry.kind == PROGRAM else ()
+    for node in (entry.node, *top_level):
         if node in graph and graph.nodes[node].get("node_type") == "symbol":
             return node
     return None

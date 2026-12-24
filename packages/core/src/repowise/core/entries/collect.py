@@ -39,7 +39,10 @@ if TYPE_CHECKING:
 
 # File names that say "the program" and nothing about which one.
 _UNNAMED = frozenset({"main", "__main__", "program", "app", "index", "server"})
-_LIBRARY_STEMS = GLUE_STEMS | {"__init__"}
+# Where one file can be a program and a module of another. Elsewhere the language says.
+_MODULE_LANGUAGES = frozenset({"python", "typescript", "javascript", "vue", "svelte", "astro"})
+# ``Startup.cs`` is loaded by the ``Program.cs`` beside it.
+_LIBRARY_STEMS = GLUE_STEMS | {"__init__", "Startup"}
 _COMMAND_PARSERS = ("external:argparse", "external:commander")
 _ROLE_KINDS = {"scheduled_job": JOB, "event_consumer": CONSUMER}
 
@@ -129,9 +132,17 @@ def _programs(
         and not _runs_installed(graph, f.path, installed)
     )
     beside = Counter(services.service_of(path) for path in started)
+    same_name = Counter((services.service_of(p), PurePosixPath(p).name) for p in started)
     for path in started:
-        alone = beside[services.service_of(path)] == 1
-        name = _program_name(path, alone, services, repo_root)
+        service = services.service_of(path)
+        if same_name[service, (own := PurePosixPath(path).name)] > 1:
+            own = path.removeprefix(f"{service}/") if service else path
+        # A script beside other code says nothing about its service; a ``main`` does.
+        speaks = PurePosixPath(path).stem.lower() in _UNNAMED or (
+            graph.nodes[path].get("language") not in _MODULE_LANGUAGES
+        )
+        alone = speaks and beside[service] == 1
+        name = _program_name(path, alone, services, repo_root) or own
         yield Entry(_main_of(graph, path), PROGRAM, name, path, file=path)
 
 
@@ -155,9 +166,31 @@ def _starts_a_program(graph: Any, info: Any) -> bool:
         return False
     if PurePosixPath(info.path).stem in _LIBRARY_STEMS and not info.is_application_main:
         return False
-    return info.language not in ("typescript", "javascript", "vue", "svelte", "astro") or not any(
+    if info.language not in _MODULE_LANGUAGES:
+        return True
+    return not any(
         source.startswith("framework:") for source in graph.predecessors(info.path)
-    )
+    ) and not _part_of_another(graph, info.path)
+
+
+def _part_of_another(graph: Any, path: str) -> bool:
+    """Whether production code that *path* does not load itself imports it. An
+    ``app.py`` its own modules import back is still the program."""
+
+    def imports(edges: Iterable[tuple[str, str, Any]], end: int) -> set[str]:
+        return {e[end] for e in edges if e[2] == "imports" and e[end] != path}
+
+    importers = {
+        source
+        for source in imports(graph.in_edges(path, data="edge_type"), 0)
+        if not source.startswith("external:") and not _excluded(graph, source)
+    }
+    seen, queue = {path}, [path]
+    while importers - seen and queue:
+        new = imports(graph.out_edges(queue.pop(), data="edge_type"), 1) - seen
+        seen |= new
+        queue.extend(new)
+    return bool(importers - seen)
 
 
 def _runs_installed(graph: Any, path: str, installed: set[str]) -> bool:
@@ -183,22 +216,19 @@ def _main_of(graph: Any, path: str) -> str:
 def _program_name(
     path: str, alone: bool, services: RepoServices, repo_root: Path | str | None
 ) -> str:
-    """What to call the program a file starts: the binary its folder names, its
-    service or project when it is the only one there, else its file."""
+    """The binary a program's folder names, else its service or project when it is
+    the only one there; empty when only its file tells it apart."""
     p = PurePosixPath(path)
     parts = p.parts
     if len(parts) >= 3 and parts[-3] in ("cmd", "bin") and p.stem == "main":
         return parts[-2]
     if len(parts) >= 2 and parts[-2] == "bin" and p.suffix == ".rs":
         return p.stem
-    service = services.service_of(path)
-    if alone and p.stem.lower() in _UNNAMED:
-        if service is not None:
-            return services.name_of(service)
-        if repo_root:
-            return project_name(repo_root)
-    prefix = f"{service}/" if service and path.startswith(f"{service}/") else ""
-    return path[len(prefix) :]
+    if not alone:
+        return ""
+    if (service := services.service_of(path)) is not None:
+        return services.name_of(service)
+    return project_name(repo_root) if repo_root else ""
 
 
 # -- routes, jobs, consumers ------------------------------------------------------
