@@ -284,7 +284,9 @@ export function parseContractId(id: string): ContractIdParts {
       qualifier: parts[1] ?? null,
     };
   }
-  return { kind, method: null, label: parts.slice(1).join("::"), qualifier: null };
+  const label = parts.slice(1).join("::");
+  // `Service/*` is the whole gRPC service, which its name alone says.
+  return { kind, method: null, label: kind === "grpc" ? label.replace(/\/\*$/, "") : label, qualifier: null };
 }
 
 /** Why a consumer matched no provider, in words, with what to do about it. */

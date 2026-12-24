@@ -4,7 +4,6 @@
  */
 
 import { formatNumber } from "../../lib/format";
-import type { SystemEdge } from "@repowise-dev/types/workspace";
 import { nodeKindLabel } from "./node-kinds";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${formatNumber(n)} ${n === 1 ? one : many}`;
@@ -13,6 +12,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${formatNumber(n)}
 const UNIT: Record<string, [string, string]> = {
   http: ["route", "routes"],
   grpc: ["gRPC method", "gRPC methods"],
+  grpc_service: ["gRPC service", "gRPC services"],
   socket: ["socket channel", "socket channels"],
   event: ["topic", "topics"],
   db: ["table", "tables"],
@@ -116,8 +116,8 @@ export const SYSTEM_PAGE_COPY = {
   readsFrom: (what: string) => `receives ${what}`,
   usesTables: (what: string) => `uses ${what} it defines`,
   definesTables: (what: string) => `uses ${what} defined here`,
-  count: (edge: SystemEdge, n: number, atLeast: boolean) => {
-    const [one, many] = UNIT[edge.kind] ?? ["link", "links"];
+  count: (unit: string, n: number, atLeast: boolean) => {
+    const [one, many] = UNIT[unit] ?? ["link", "links"];
     return atLeast ? `${plural(n, one, many)} or more` : plural(n, one, many);
   },
 

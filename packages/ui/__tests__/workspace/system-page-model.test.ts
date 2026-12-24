@@ -93,6 +93,9 @@ describe("system view", () => {
     const repeats = { ...cut, contract_refs: Array.from({ length: 50 }, (_, i) => `r${i % 8}`) };
     const words = (e: SystemEdge) => linkWords({ id: "", user: "a", provider: "b", role: "calls", edges: [e] }, SYSTEM_PAGE_COPY);
     expect(words(some)).toBe("2 routes");
+    const grpc = { ...edge("a", "b", "grpc"), contract_refs: null, ref_count: 1 };
+    expect(words(grpc)).toBe("1 gRPC method");
+    expect(words({ ...grpc, whole_services: true })).toBe("1 gRPC service");
     expect(words(cut)).toBe("50 routes or more");
     expect(words(repeats)).toBe("8 routes or more");
   });
