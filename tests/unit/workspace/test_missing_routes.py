@@ -212,6 +212,20 @@ export function loadBadges(id) {
 """
 
 
+async def _name_nodes(repo: Path, symbols: dict[str, dict]) -> None:
+    """Give stored graph nodes the fields a symbol has."""
+    engine, sessions = await open_repo_db(repo)
+    async with sessions() as session:
+        for node_id, fields in symbols.items():
+            await session.execute(
+                update(GraphNode)
+                .where(GraphNode.node_id == node_id)
+                .values(node_type="symbol", **fields)
+            )
+        await session.commit()
+    await engine.dispose()
+
+
 async def _marked(
     root: Path,
     api: dict[str, str] | None = None,
@@ -220,6 +234,7 @@ async def _marked(
     importer: str = "src/page.ts",
     kind: str = "function",
     index_api: bool = True,
+    api_symbols: list[tuple[str, bool]] | None = None,
 ) -> MissingRoute | None:
     """What is said of the one missing call, over an ``api`` and a ``web`` checkout."""
     repos = {
@@ -228,7 +243,8 @@ async def _marked(
     }
     caller = CALLER if kind == "function" else f"{CLIENT}::Api::loadBadges"
     if index_api:
-        await make_repo_index(repos["api"], {}, alias="api")
+        await make_repo_index(repos["api"], {}, alias="api", graph_nodes=api_symbols or [])
+        await _name_nodes(repos["api"], {n: {"name": "loadBadges"} for n, _ in api_symbols or []})
     await make_repo_index(
         repos["web"],
         {},
@@ -236,27 +252,19 @@ async def _marked(
         graph_nodes=[(CLIENT, False), (CLIENT + "::Api", False), (caller, False)],
         graph_edges=[(importer, CLIENT, "imports"), *(edges or [])],
     )
-    engine, sessions = await open_repo_db(repos["web"])
-    async with sessions() as session:
-        await session.execute(
-            update(GraphNode)
-            .where(GraphNode.node_id == CLIENT + "::Api")
-            .values(node_type="symbol", kind="class", name="Api", start_line=1, end_line=5)
-        )
-        await session.execute(
-            update(GraphNode)
-            .where(GraphNode.node_id == caller)
-            .values(
-                node_type="symbol",
-                kind=kind,
-                name="loadBadges",
-                file_path=CLIENT,
-                start_line=2,
-                end_line=4,
-            )
-        )
-        await session.commit()
-    await engine.dispose()
+    await _name_nodes(
+        repos["web"],
+        {
+            f"{CLIENT}::Api": {"kind": "class", "name": "Api", "start_line": 1, "end_line": 5},
+            caller: {
+                "kind": kind,
+                "name": "loadBadges",
+                "file_path": CLIENT,
+                "start_line": 2,
+                "end_line": 4,
+            },
+        },
+    )
 
     store = _store(_call("/api/teams/{param}/badges", symbol_id=caller, line=2))
     found = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
@@ -367,6 +375,17 @@ METHOD_TEXT = """class Api {
 
 async def test_a_method_of_a_plain_class_can_be_unused(tmp_path: Path):
     missing = await _marked(tmp_path, web={CLIENT: METHOD_TEXT}, kind="method")
+    assert missing is not None
+    assert missing.usage == RouteCallerUsage.UNUSED
+
+
+async def test_another_repo_with_its_own_function_of_the_name_is_no_use(tmp_path: Path):
+    """Two clients that name a call alike say nothing of each other."""
+    missing = await _marked(
+        tmp_path,
+        api={"app/page.ts": "export const loadBadges = 1;\n"},
+        api_symbols=[("app/page.ts::loadBadges", False)],
+    )
     assert missing is not None
     assert missing.usage == RouteCallerUsage.UNUSED
 

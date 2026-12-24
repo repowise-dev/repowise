@@ -121,7 +121,7 @@ class RepoDiagnostics:
 class RouteCallerUsage:
     """Who uses the function that makes a call with no route."""
 
-    #: No caller, and its name is written nowhere else in its repo.
+    #: No caller in the workspace, nor any sign that a framework runs it.
     UNUSED = "unused"
     #: Called or referenced from code outside tests.
     USED = "used"

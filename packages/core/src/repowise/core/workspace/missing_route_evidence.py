@@ -13,7 +13,7 @@ import logging
 import re
 import subprocess
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +22,7 @@ from repowise.core.workspace.diagnostics import (
     ExtractionDiagnostics,
     MissingRoute,
     RouteCallerUsage,
+    UnmatchedConsumer,
 )
 from repowise.core.workspace.missing_routes import Suspect, find_suspects
 
@@ -78,10 +79,7 @@ async def mark_missing_routes(
     async def usages(
         alias: str, session: Any, repo_id: str
     ) -> list[tuple[str | None, str, list[str]]]:
-        others = [p for a, p in repo_paths.items() if a != alias]
-        return [
-            await _usage(repo_paths[alias], others, s, session, repo_id) for s in by_caller[alias]
-        ]
+        return [await _usage(repo_paths[alias], s, session, repo_id) for s in by_caller[alias]]
 
     callers = {a: repo_paths[a] for a in by_caller if a in repo_paths}
     known = await read_each_index(callers, usages)
@@ -96,6 +94,7 @@ async def mark_missing_routes(
                 usage=usage,
                 used_in=used_in,
             )
+    await _ask_other_repos([s.row for s in sure], repo_paths)
 
 
 # ---------------------------------------------------------------------------
@@ -148,7 +147,7 @@ def _is_prose(path: str) -> bool:
 
 
 async def _usage(
-    root: Path, others: list[Path], suspect: Suspect, session: Any, repo_id: str
+    root: Path, suspect: Suspect, session: Any, repo_id: str
 ) -> tuple[str | None, str, list[str]]:
     """``(function name, usage, the files outside tests that use it)``."""
     from sqlalchemy import select
@@ -184,12 +183,12 @@ async def _usage(
     if used_in:
         return function.name, RouteCallerUsage.USED, used_in
 
-    written = await asyncio.to_thread(_mentions, root, function.name)
+    written = await asyncio.to_thread(_mentions, root, [function.name])
     if written is None:
         return function.name, RouteCallerUsage.UNKNOWN, []
     mentions = {
         path
-        for path, line in written
+        for path, line in written.get(function.name, ())
         if path != function.file_path or not function.start_line <= line <= function.end_line
     }
     tests = {f for f, _ in users if origins[f] == "test"}
@@ -197,21 +196,63 @@ async def _usage(
         return function.name, RouteCallerUsage.TESTS_ONLY, []
     if users or mentions or await _may_be_run_by_framework(root, function, session, repo_id):
         return function.name, RouteCallerUsage.UNKNOWN, []
-    for other in others:
-        # A client one repo exports may be called from another.
-        if await asyncio.to_thread(_mentions, other, function.name) != []:
-            return function.name, RouteCallerUsage.UNKNOWN, []
     return function.name, RouteCallerUsage.UNUSED, []
 
 
-def _mentions(root: Path, name: str) -> list[tuple[str, int]] | None:
-    """Every ``(file, line)`` of the checkout that writes *name* as a word."""
-    found = _git(root, "grep", "--untracked", "-n", "-z", "-I", "-w", "-F", "-e", name)
+async def _ask_other_repos(rows: list[UnmatchedConsumer], repo_paths: Mapping[str, Path]) -> None:
+    """Take back "no use" of a function another repo names and does not define itself.
+
+    A client one repo exports may be called from another.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import GraphNode
+    from repowise.core.workspace.repo_index import read_each_index
+
+    quiet = {RouteCallerUsage.UNUSED, RouteCallerUsage.TESTS_ONLY}
+    asked = [
+        (row.repo, m)
+        for row in rows
+        if (m := row.missing_route) and m.function and m.usage in quiet
+    ]
+    if not asked:
+        return
+    names = {m.function for _, m in asked}
+    places = await asyncio.gather(
+        *[asyncio.to_thread(_mentions, root, names) for root in repo_paths.values()]
+    )
+    # A repo git cannot answer for may name them all.
+    written = {a: names if p is None else set(p) for a, p in zip(repo_paths, places, strict=True)}
+
+    async def defined(alias: str, session: Any, repo_id: str) -> set[str]:
+        found = await session.scalars(
+            select(GraphNode.name).where(
+                GraphNode.repository_id == repo_id, GraphNode.name.in_(written[alias])
+            )
+        )
+        return set(found)
+
+    own = await read_each_index({a: p for a, p in repo_paths.items() if written[a]}, defined)
+    for repo, missing in asked:
+        if any(
+            missing.function in found - own.get(alias, set())
+            for alias, found in written.items()
+            if alias != repo
+        ):
+            missing.usage = RouteCallerUsage.UNKNOWN
+
+
+def _mentions(root: Path, names: Iterable[str]) -> dict[str, list[tuple[str, int]]] | None:
+    """Every ``(file, line)`` of the checkout that writes each of *names* as a word."""
+    asked = [arg for name in sorted(names) for arg in ("-e", name)]
+    found = _git(root, "grep", "--untracked", "-n", "-o", "-z", "-I", "-w", "-F", *asked)
     if found is None:
         return None
-    # One "path NUL line NUL text" per line of output.
-    rows = [ln.split("\0", 2) for ln in found.split("\n") if ln]
-    return [(row[0], int(row[1])) for row in rows if len(row) == 3 and row[1].isdigit()]
+    places: dict[str, list[tuple[str, int]]] = defaultdict(list)
+    # One "path NUL line NUL name" per match.
+    for row in (ln.split("\0") for ln in found.split("\n") if ln):
+        places[row[-1]].append((row[0], int(row[1])))
+    return places
 
 
 async def _may_be_run_by_framework(root: Path, function: Any, session: Any, repo_id: str) -> bool:
