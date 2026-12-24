@@ -333,8 +333,9 @@ These appear only when repowise is running over a multi-repo workspace. See
 [Workspaces](../scale/WORKSPACES.md) for setup.
 
 - `/workspace`: repo cards across the workspace with per-repo status.
-- `/workspace/system-map`: the cross-repo dependency picture, including a
-  design-structure matrix and package dependencies.
+- `/workspace/system-map`: search for a service and see who calls it, what it
+  calls, its data and queues, and what a change to it can affect, with the file
+  and line behind each link.
 - `/workspace/conformance`: where repos diverge from the shared patterns.
 - `/workspace/contracts`: API contracts extracted on the producer side matched
   against their consumers, so a breaking change is visible before it ships.

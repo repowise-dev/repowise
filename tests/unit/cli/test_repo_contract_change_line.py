@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
 
 from repowise.cli.commands import _index_outcome
 from repowise.core.workspace.repo_contracts import repo_contracts_path
+from tests.unit.workspace._repo_index import store_units
 
 _USER_ROUTE = '@app.get("/users/{user_id}")\ndef get_user(user_id: int):\n    return {}\n'
 _ORDER_ROUTE = '@app.post("/orders")\ndef create_order():\n    return {}\n'
@@ -34,6 +36,7 @@ def mono(tmp_path: Path) -> Path:
     (repo / "services" / "api" / "app.py").write_text(_HEAD + _USER_ROUTE)
     (repo / "web" / "package.json").write_text('{"name": "web"}\n')
     (repo / "web" / "src" / "api.ts").write_text(_CALL)
+    asyncio.run(store_units(repo))
     return repo
 
 

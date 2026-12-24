@@ -10,9 +10,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from repowise.core.build_units.services import RepoServices
 from repowise.core.workspace.contracts import Contract, ContractLink
 from repowise.core.workspace.cross_repo import CrossRepoCoChange, CrossRepoOverlay
-from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
 from repowise.core.workspace.links_between import (
     A_TO_B,
     B_TO_A,
@@ -132,12 +132,8 @@ def _link(cid, consumer_file, provider_file):
 
 
 def _monorepo():
-    boundaries = {
-        "shop": [
-            ServiceBoundary(service_path="services/orders", service_name="orders"),
-            ServiceBoundary(service_path="services/orders/worker", service_name="worker"),
-            ServiceBoundary(service_path="services/cart", service_name="cart"),
-        ]
+    services = {
+        "shop": RepoServices.from_paths(["services/orders", "services/orders/worker", "services/cart"])
     }
     links = [
         _link("http::GET::/orders", "services/cart/api.py", "services/orders/routes.py"),
@@ -179,7 +175,7 @@ def _monorepo():
         symbol_name="orders",
         confidence=0.85,
     )
-    graph = build_system_graph([contract], links, overlay, boundaries).to_dict()
+    graph = build_system_graph([contract], links, overlay, services).to_dict()
     store = {"contracts": [contract.to_dict()], "contract_links": [lk.to_dict() for lk in links]}
     return graph, build_links_index(graph, store, overlay.to_dict())
 

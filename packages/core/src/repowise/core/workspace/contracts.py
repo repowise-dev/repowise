@@ -20,6 +20,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.build_units.services import NO_SERVICES, RepoServices
+from repowise.core.code_origin import NON_SERVING_ORIGINS
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
     WORKSPACE_DATA_DIR,
@@ -39,9 +41,10 @@ if TYPE_CHECKING:
     from collections.abc import Collection
 
     from repowise.core.workspace.code_api import CodeSurface
+    from repowise.core.workspace.extractors.http.file_reads import CallReads, RouteReads
     from repowise.core.workspace.extractors.masstransit import MessageTypeIndex
-    from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
     from repowise.core.workspace.matching.common import MatchState
+    from repowise.core.workspace.network_probe import ProbeHits
     from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex, WorkspaceIndex
     from repowise.core.workspace.service_names import ServiceNameMap
 
@@ -55,6 +58,8 @@ CONTRACTS_FILENAME = "contracts.json"
 
 #: ``repo_provenance`` key: "1" when the rows were read with wiki.db open.
 INDEXED_KEY = "indexed"
+#: ``repo_provenance`` key: which services the rows' files were placed in.
+SERVICES_FP_KEY = "services_fp"
 
 #: Artifact schema version. Bumped to 2 when contracts gained ``symbol_id``,
 #: to 3 when providers gained a signature-derived ``schema``, to 4 when a
@@ -180,7 +185,7 @@ class Contract:
     file_path: str  # relative to repo root
     symbol_name: str  # handler name, service.method, etc. — display only
     confidence: float  # the origin's confidence, see :data:`.origins.ORIGIN_CONFIDENCE`
-    service: str | None = None  # service boundary path (monorepo)
+    service: str | None = None  # path of its service, None for the repo itself
     #: 1-indexed line of the declaration or call this contract was read from.
     #: The key :func:`bind_symbol_ids` binds against, and what says *where* a
     #: contract that failed to bind actually is.
@@ -386,6 +391,13 @@ class ContractStore:
 _DECLARED_ABOVE = frozenset({"http", "grpc", "socket", "topic"})
 
 
+#: Node routers, whose route is a call that takes the handler (``app.get('/x', h)``).
+_NODE_ROUTERS = frozenset({"express", "hono", "koa", "elysia"})
+#: Frameworks routed by such a call. The symbol around the call registers the
+#: route and is never its handler.
+_REGISTERED_BY_CALL = _NODE_ROUTERS | {"go"}
+
+
 _CALLABLE_KINDS = frozenset({"method", "function"})
 
 
@@ -418,6 +430,28 @@ def _operation_handler(
     return found[0] if len(found) == 1 else None
 
 
+def _named_handler(
+    index: RepoIndex,
+    handler: str,
+    file_path: str,
+    meta: dict[str, Any],
+    importers: dict[str, set[str]],
+) -> IndexedSymbol | None:
+    """The symbol a provider's *handler* names, else None."""
+    if meta.get(EXTRACTION_LAYER_KEY) == "openapi":
+        return _operation_handler(index, handler, meta, importers)
+    if meta.get("framework") in _NODE_ROUTERS:
+        # Only a function of the file itself: a name taken from another module
+        # may be anyone's in the repo, and a method is never called by its bare name.
+        found = [
+            s
+            for s in index.symbols_for_file(file_path)
+            if s.name == handler and s.kind == "function"
+        ]
+        return found[0] if len(found) == 1 else None
+    return index.symbol_named(handler)
+
+
 def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[str, int]:
     """Give each contract in *contracts* the id of the symbol it belongs to.
 
@@ -430,6 +464,9 @@ def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[
     A provider whose ``meta`` names a ``handler`` binds to that symbol first: an
     ASP.NET minimal API declares the route in ``Program.cs`` and defines the
     handler elsewhere, so the line lookup would bind it to the registration site.
+    A route in :data:`_REGISTERED_BY_CALL` has no line lookup at all: when its
+    handler is not found it stays unbound, and ``meta["registered_in"]`` names
+    the symbol that registers it.
 
     Mutates *contracts* in place and returns the one counter the artifact
     cannot recover on its own: ``identity_unindexed_<role>``, contracts whose
@@ -446,18 +483,17 @@ def bind_symbol_ids(contracts: list[Contract], index: RepoIndex | None) -> dict[
         if contract.symbol_id is None and index is not None and handler:
             # The whole expression, qualifier included: the graph consumer reads
             # `OrderHandlers` out of it to find a file, this one needs the member.
-            symbol = (
-                _operation_handler(index, handler, meta, importers)
-                if meta.get(EXTRACTION_LAYER_KEY) == "openapi"
-                else index.symbol_named(handler)
-            )
+            symbol = _named_handler(index, handler, contract.file_path, meta, importers)
             if symbol is not None:
                 contract.symbol_id = symbol.symbol_id
         if contract.symbol_id is None and index is not None and contract.line is not None:
             declares = contract.role == "provider" and contract.contract_type in _DECLARED_ABOVE
             lookup = index.declared_symbol_at if declares else index.symbol_at
-            symbol = lookup(contract.file_path, contract.line)
-            if symbol is not None:
+            if declares and meta.get("framework") in _REGISTERED_BY_CALL:
+                registrar = index.symbol_at(contract.file_path, contract.line)
+                if registrar is not None:
+                    contract.meta["registered_in"] = registrar.symbol_id
+            elif (symbol := lookup(contract.file_path, contract.line)) is not None:
                 contract.symbol_id = symbol.symbol_id
         if contract.symbol_id is None and (
             index is None or not index.symbols_for_file(contract.file_path)
@@ -630,7 +666,7 @@ async def run_contract_extraction(
     ws_config: WorkspaceConfig,
     workspace_root: Path,
     changed_repos: list[str],
-    boundaries_by_repo: dict[str, list[ServiceBoundary]] | None = None,
+    services_by_repo: dict[str, RepoServices] | None = None,
     previous_store: ContractStore | None = None,
     workspace_index: WorkspaceIndex | None = None,
 ) -> ContractStore:
@@ -640,15 +676,15 @@ async def run_contract_extraction(
 
     1. Decide which repos need re-extraction; carry the rest forward verbatim
     2. For each re-extracted repo: walk once, then run every extractor over it
-    3. Assign service to each contract from the repo's boundaries
+    3. Give each of its contracts the service its file belongs to
     4. Run matching engine over the merged set
     5. Merge manual links from ``WorkspaceConfig``
     6. Save ``contracts.json``
 
-    *boundaries_by_repo* is the workspace-wide boundary map computed once by
+    *services_by_repo* is the workspace-wide service map loaded once by
     :func:`run_cross_repo_hooks` and shared with the system-graph build, which
-    needs the same answer. When None (a direct call, or a test), boundaries are
-    detected here instead.
+    needs the same answer. When None (a direct call), it is loaded here from
+    each repo's stored build units.
 
     *workspace_index* is the open read side of each repo's ``wiki.db``, held by
     :func:`run_cross_repo_hooks` across every phase. When None, or when a repo
@@ -673,12 +709,13 @@ async def run_contract_extraction(
     came from so that is auditable rather than implied.
 
     Reuse is **validated, never trusted**. A repo is carried forward only when
-    all four hold: its alias is absent from *changed_repos*; the provenance we
+    all five hold: its alias is absent from *changed_repos*; the provenance we
     persisted names the same HEAD it is at now; that provenance was written
-    under the same contract config; and its working tree is clean.
+    under the same contract config; its services, when known, are the ones its
+    rows were placed in; and its working tree is clean.
     ``changed_repos`` is computed upstream and can be wrong (a crashed run, a
     branch switch, a hook that fired on a partial set), so it is treated as a
-    hint and each of the other three is checked here against live state. HEAD
+    hint and each of the other four is checked here against live state. HEAD
     alone would not be enough: extraction reads the working tree, so uncommitted
     edits change the answer without moving the commit the stamp names. Every way
     of disagreeing resolves toward re-extraction, so the failure mode is a
@@ -701,6 +738,7 @@ async def run_contract_extraction(
     from .extractors import build_message_type_index
     from .extractors.base import make_exclude_predicate
     from .extractors.masstransit import MessageTypeIndex
+    from .repo_index import load_services_by_repo, services_or_last
     from .service_names import ServiceNameMap, build_service_name_map, service_names_fingerprint
 
     contract_config = ws_config.contracts
@@ -734,9 +772,13 @@ async def run_contract_extraction(
     config_fp = _extraction_config_fingerprint(
         contract_config, {p.name for p in packages[0]}, message_types, repo_paths
     )
+    if services_by_repo is None:
+        services_by_repo = await load_services_by_repo(repo_paths)
+    services_fps = {alias: s.fingerprint() for alias, s in services_by_repo.items()}
+    services_by_repo = services_or_last(services_by_repo, repo_paths, prior.contracts)
     heads: dict[str, str | None] = {}
     reusable = await _reusable_repos(
-        repo_paths, previous_store, prior, set(changed_repos), config_fp, heads
+        repo_paths, previous_store, prior, set(changed_repos), config_fp, heads, services_fps
     )
     to_extract = {alias: path for alias, path in repo_paths.items() if alias not in reusable}
     await _probe_missing_heads(to_extract, heads)
@@ -761,7 +803,7 @@ async def run_contract_extraction(
         exclude=exclude,
         code_surface=code_surface,
         message_types=message_types,
-        boundaries_by_repo=boundaries_by_repo,
+        services_by_repo=services_by_repo,
         workspace_index=workspace_index,
     )
     results = await asyncio.gather(
@@ -771,7 +813,7 @@ async def run_contract_extraction(
 
     now_iso = datetime.now(UTC).isoformat()
     all_contracts, extraction_stats, provenance = _merge_repo_results(
-        repo_paths, fresh, prior, heads, config_fp, now_iso, workspace_index
+        repo_paths, fresh, prior, heads, config_fp, now_iso, workspace_index, services_fps
     )
 
     # Resolve each consumer's target service / third-party host, then match.
@@ -880,6 +922,7 @@ async def _reusable_repos(
     changed: set[str],
     config_fp: str,
     heads: dict[str, str | None],
+    services_fps: dict[str, str],
 ) -> set[str]:
     """Aliases whose persisted rows can be carried forward; records each probed HEAD.
 
@@ -906,12 +949,14 @@ async def _reusable_repos(
         heads[alias] = head
         stamped = prior.repo_provenance.get(alias, {})
         # Upstream said it changed, HEAD is unreadable or moved, the config
-        # differs, or the tree is dirty (which HEAD cannot show): re-extract.
+        # or the repo's services differ, or the tree is dirty (which HEAD cannot
+        # show): re-extract.
         if (
             alias not in changed
             and head is not None
             and head == stamped.get("head")
             and stamped.get("config_fp") == config_fp
+            and services_fps.get(alias) in (None, stamped.get(SERVICES_FP_KEY))
             and not dirty
         ):
             reusable.add(alias)
@@ -935,12 +980,17 @@ class _RepoExtraction:
     exclude: Any
     code_surface: CodeSurface
     message_types: MessageTypeIndex
-    boundaries_by_repo: dict[str, list[ServiceBoundary]] | None
+    services_by_repo: Mapping[str, RepoServices]
     workspace_index: WorkspaceIndex | None
     # The caller keeps the HTTP routes alone: no client call is read or counted.
     routes_only: bool = False
     # Every file an index of the repo just walked, with its bytes: read instead of a walk.
     held: Mapping[str, bytes | None] | None = None
+    # Each file's HTTP routes and calls from the last read of this one repo,
+    # reused while they stand.
+    route_reads: RouteReads | None = None
+    call_reads: CallReads | None = None
+    probe_hits: ProbeHits | None = None
 
 
 def _enabled_extractors(contract_config: Any, routes_only: bool = False) -> list[Any]:
@@ -973,17 +1023,25 @@ def _enabled_extractors(contract_config: Any, routes_only: bool = False) -> list
 
 
 def _extractor_kwargs(
-    extractor: Any, repo_index: RepoIndex | None, stats: dict[str, int], message_types: Any
+    extractor: Any,
+    repo_index: RepoIndex | None,
+    stats: dict[str, int],
+    extraction: _RepoExtraction,
 ) -> dict[str, Any]:
     """Extra keyword arguments an extractor's ``extract`` takes."""
     from .extractors import HttpExtractor, MassTransitExtractor, OpenApiExtractor, TopicExtractor
 
     if isinstance(extractor, HttpExtractor):
-        return {"repo_index": repo_index, "stats": stats}
+        return {
+            "repo_index": repo_index,
+            "stats": stats,
+            "route_reads": extraction.route_reads,
+            "call_reads": extraction.call_reads,
+        }
     if isinstance(extractor, (OpenApiExtractor, TopicExtractor)):
         return {"stats": stats}
     if isinstance(extractor, MassTransitExtractor):
-        return {"message_types": message_types, "stats": stats}
+        return {"message_types": extraction.message_types, "stats": stats}
     return {}
 
 
@@ -994,9 +1052,7 @@ NON_PRODUCTION_ENDS_STAT = "contract_ends_not_production"
 #: routes. Generated code is the output of a contract and vendored code a copy
 #: of someone else's library, neither a party to one; a data folder's code is
 #: material the product reads by path.
-_NOT_CONTRACT_ORIGINS = frozenset(
-    {"test", "docs_example", "tooling", "generated", "vendored", "data"}
-)
+_NOT_CONTRACT_ORIGINS = NON_SERVING_ORIGINS
 
 
 async def stored_origins(paths: Collection[str], repo_index: RepoIndex | None) -> dict[str, str]:
@@ -1059,17 +1115,12 @@ async def _extract_one_repo(
     The counters are the denominator half of any coverage figure, so they
     travel with the contracts.
     """
-    from .extractors import assign_service, detect_service_boundaries, merge_openapi_providers
+    from .extractors import merge_openapi_providers
     from .extractors.base import held_source_files, iter_source_files
     from .unmounted_routes import UNMOUNTED_PROVIDERS_STAT, drop_unmounted_providers
 
     code_surface = extraction.code_surface
     contracts: list[Contract] = []
-
-    if extraction.boundaries_by_repo is not None:
-        boundaries = extraction.boundaries_by_repo.get(alias, [])
-    else:
-        boundaries = await asyncio.to_thread(detect_service_boundaries, repo_path)
 
     extractors = _enabled_extractors(extraction.contract_config, extraction.routes_only)
     code_rows = code_surface.for_repo(alias)
@@ -1103,19 +1154,16 @@ async def _extract_one_repo(
     stats["walks"] = 1
 
     for extractor in extractors:
-        kwargs = _extractor_kwargs(extractor, repo_index, stats, extraction.message_types)
+        kwargs = _extractor_kwargs(extractor, repo_index, stats, extraction)
         found = await asyncio.to_thread(
             lambda e=extractor, kw=kwargs: e.extract(repo_path, alias, exclude, files, **kw)
         )
         for c in found:
-            c.service = assign_service(c.file_path, boundaries)
             c.meta.setdefault(EXTRACTION_LAYER_KEY, LAYER_REGEX)
         contracts.extend(found)
 
     # Before binding, so a code provider's pre-set symbol id flows into
     # attach_signature_schemas and its parameter list becomes the schema.
-    for c in code_rows:
-        c.service = assign_service(c.file_path, boundaries)
     contracts.extend(code_rows)
     stats.update(code_surface.stats.get(alias, {}))
 
@@ -1130,6 +1178,10 @@ async def _extract_one_repo(
     if unmounted:
         stats[UNMOUNTED_PROVIDERS_STAT] = unmounted
 
+    services = extraction.services_by_repo.get(alias, NO_SERVICES)
+    for c in contracts:
+        c.service = services.service_of(c.file_path)
+
     # The OpenAPI document and a framework route describe one provider: keep the
     # code-backed identity, enriched with the spec's wire shape.
     contracts = merge_openapi_providers(contracts, stats)
@@ -1141,7 +1193,11 @@ async def _extract_one_repo(
     if not extraction.routes_only:
         stats.update(
             await asyncio.to_thread(
-                _probe_misses, files, read, extraction.contract_config.detect_topics
+                _probe_misses,
+                files,
+                read,
+                extraction.contract_config.detect_topics,
+                extraction.probe_hits,
             )
         )
 
@@ -1157,7 +1213,10 @@ async def _extract_one_repo(
 
 
 def _probe_misses(
-    files: list[Any], contracts: list[Contract], detect_topics: bool
+    files: list[Any],
+    contracts: list[Contract],
+    detect_topics: bool,
+    hits: ProbeHits | None = None,
 ) -> dict[str, int]:
     """The network probe's counts: HTTP calls, then messaging SDK calls, no dialect read."""
     from .network_probe import (
@@ -1168,12 +1227,16 @@ def _probe_misses(
     )
 
     consumer_files = {c.file_path for c in contracts if c.role == "consumer"}
-    out = {UNRECOGNISED_CALL_FILES_STAT: count_unrecognised_call_files(files, consumer_files)}
+    out = {
+        UNRECOGNISED_CALL_FILES_STAT: count_unrecognised_call_files(
+            files, consumer_files, hits=hits
+        )
+    }
     if detect_topics:
         # A publish is a provider, so any topic contract excuses a messaging file.
         topic_files = {c.file_path for c in contracts if c.contract_type == "topic"}
         out[UNRECOGNISED_MESSAGE_FILES_STAT] = count_unrecognised_call_files(
-            files, topic_files, MESSAGE_PROBE_ROWS
+            files, topic_files, MESSAGE_PROBE_ROWS, hits
         )
     return out
 
@@ -1186,6 +1249,7 @@ def _merge_repo_results(
     config_fp: str,
     now_iso: str,
     workspace_index: WorkspaceIndex | None,
+    services_fps: dict[str, str],
 ) -> tuple[list[Contract], dict[str, dict[str, int]], dict[str, dict[str, str]]]:
     """Merge fresh and carried-forward repos into ``(contracts, stats, provenance)``.
 
@@ -1203,6 +1267,7 @@ def _merge_repo_results(
                 "head": head or "",
                 "extracted_at": now_iso,
                 "config_fp": config_fp,
+                SERVICES_FP_KEY: services_fps.get(alias, ""),
                 INDEXED_KEY: "1" if workspace_index and workspace_index.get(alias) else "",
             }
         else:

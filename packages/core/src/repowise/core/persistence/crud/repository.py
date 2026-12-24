@@ -471,6 +471,20 @@ async def get_repository(session: AsyncSession, repo_id: str) -> Repository | No
     return await session.get(Repository, repo_id)
 
 
+async def own_store_repository(session: AsyncSession) -> Repository | None:
+    """The only row of a store that sits in the checkout the row names, else None.
+
+    Such a store has nothing to relocate, so a reader with no path in mind
+    (a workspace member opened under the root's path) needs no lookup by path.
+    Another spelling of the checkout does: the lookup rewrites it.
+    """
+    store_dir = _store_dir(session)
+    if store_dir is None:
+        return None
+    rows = (await session.scalars(select(Repository).limit(2))).all()
+    return rows[0] if len(rows) == 1 and rows[0].local_path == str(store_dir) else None
+
+
 async def get_repository_by_path(session: AsyncSession, local_path: str) -> Repository | None:
     """Return the Repository at *local_path*, or None.
 

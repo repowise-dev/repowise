@@ -365,12 +365,12 @@ async def load_file_facts(
     session: Any, repository_id: str, repo_root: Path | str, files: Iterable[str]
 ) -> FileFacts:
     """Components, declared owners and reachability for *files*."""
-    from repowise.core.components.store import load_repo_components, workspace_services
+    from repowise.core.components.store import load_repo_components
     from repowise.core.ownership.directory import team_directories
 
     root = Path(repo_root)
     wanted = set(files)
-    found = await load_repo_components(session, repository_id, root, services=workspace_services(root))
+    found = await load_repo_components(session, repository_id, root)
     facts = FileFacts(repo_root=root, declared=team_directories.get().load(root))
     for comp in found.resolved.components:
         facts.component_owner[comp.name] = comp.owner

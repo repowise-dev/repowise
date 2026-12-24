@@ -2177,6 +2177,9 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
     changed = [path for fd in run.file_diffs for path in (fd.path, fd.old_path) if path]
     if not all(map(_is_prose, changed)):
         return False
+    # A page can show a C# method being called, or embed its file.
+    if changed and any(path.endswith(".cs") for path in run.source_map):
+        return False
     # Index-only renders template wikis only.
     if run.index_only and resolve_docs_mode(run.state) != "deterministic":
         return True

@@ -507,10 +507,15 @@ def test_an_unknown_signature_effect_reads_uncertain_never_breaking():
         kind="function",
         signature_effect="unknown",
         signature_reason=None,
-        outside_production_callers_total=0,
+        outside_production_callers_total=3,
+        outside_production_guessed_total=0,
     )
-    rows = st.api_rows(SimpleNamespace(changes=[change]), inputs)
-    assert [(r["effect"], r["certainty"]) for r in rows] == [("unknown", "uncertain")]
+    (row,) = st.api_rows(SimpleNamespace(changes=[change]), inputs)
+    assert (row["effect"], row["certainty"]) == ("unknown", "uncertain")
+    assert row["callers"] == 3 and "guessed_callers" not in row
+    change.outside_production_guessed_total = 2
+    (row,) = st.api_rows(SimpleNamespace(changes=[change]), inputs)
+    assert (row["callers"], row["guessed_callers"]) == (3, 2)
 
 
 def test_code_no_outside_consumer_can_import_has_no_public_api():

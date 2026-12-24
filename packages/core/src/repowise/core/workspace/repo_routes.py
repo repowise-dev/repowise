@@ -23,6 +23,7 @@ version of the extractors.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -33,9 +34,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.build_units.services import NO_SERVICES, RepoServices, load_repo_services
+
 if TYPE_CHECKING:
     from repowise.core.ingestion.framework_routes import RouteMatch
     from repowise.core.workspace.contracts import Contract
+    from repowise.core.workspace.extractors.http.file_reads import RouteReads
     from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
 _log = logging.getLogger("repowise.workspace.repo_routes")
@@ -481,13 +485,18 @@ def _route_config() -> Any:
     )
 
 
-def routes_fingerprint(repo_path: Path) -> str:
-    """What the stored rows were read with: extractor versions and the repo's excludes."""
+def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) -> str:
+    """What the stored rows were read with: extractor versions, the repo's excludes and services."""
     from .contracts import CONTRACTS_VERSION
     from .repo_contracts import _repo_exclude_patterns
 
     raw = json.dumps(
-        [ROUTE_TABLE_VERSION, CONTRACTS_VERSION, _repo_exclude_patterns(repo_path)]
+        [
+            ROUTE_TABLE_VERSION,
+            CONTRACTS_VERSION,
+            _repo_exclude_patterns(repo_path),
+            services.fingerprint(),
+        ]
     ).encode()
     return hashlib.sha256(raw).hexdigest()[:16]
 
@@ -504,16 +513,18 @@ async def read_routes(
     repo_path: Path,
     index: RepoIndex | None,
     held: Mapping[str, bytes | None] | None = None,
+    services: RepoServices = NO_SERVICES,
+    route_reads: RouteReads | None = None,
 ) -> list[Route]:
     """Every route *repo_path* registers, handlers resolved in *index*.
 
     *held* is every file an index just walked with its bytes, where it has
-    them; None walks the repo.
+    them; None walks the repo. *services* names the service each route is in.
+    *route_reads* takes each file's routes as read, for the contracts of the same
+    index (see :mod:`.extractors.http.file_reads`).
 
     Raises on an extractor failure; nothing is written here.
     """
-    import asyncio
-
     from .code_api import CodeSurface
     from .contracts import _extract_one_repo, _RepoExtraction
     from .extractors.base import _decoded, make_exclude_predicate
@@ -532,11 +543,12 @@ async def read_routes(
         exclude=exclude,
         code_surface=CodeSurface(),
         message_types=MessageTypeIndex(),
-        boundaries_by_repo=None,
+        services_by_repo={alias: services},
         # Not closed here: the index belongs to the caller's session.
         workspace_index=WorkspaceIndex({alias: index} if index is not None else {}),
         routes_only=True,
         held=held,
+        route_reads=route_reads,
     )
     contracts, _stats = await _extract_one_repo(extraction, alias, repo_path)
     cache: dict[str, str | None] = {}
@@ -549,6 +561,20 @@ async def read_routes(
         return cache[rel]
 
     return await asyncio.to_thread(routes_from_contracts, contracts, index, read_file)
+
+
+def _reads_for_contracts(repo_path: Path, *, reuse: bool) -> RouteReads | None:
+    """Where this read leaves each file's routes, when the repo's contracts will read them next.
+    With *reuse*, a file whose routes still stand is not read here either."""
+    from repowise.core.settings.writers import current
+
+    from .extractors.http.file_reads import RouteReads
+
+    try:
+        wanted = bool(current(repo_path, "contracts.in_repo").value)
+    except Exception:
+        return None  # a broken config is reported by the command that owns it
+    return RouteReads(repo_path / ".repowise", reuse=reuse) if wanted else None
 
 
 async def refresh_route_table(
@@ -571,6 +597,7 @@ async def refresh_route_table(
     :func:`read_routes`'s.
     """
     from repowise.core.persistence.crud.http_routes import (
+        list_http_routes,
         replace_http_routes,
         stamp_routes_fingerprint,
         stored_routes_fingerprint,
@@ -581,15 +608,22 @@ async def refresh_route_table(
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
-    fingerprint = routes_fingerprint(repo_path)
-    if changed_paths is not None:
-        stored = await stored_routes_fingerprint(session, repo_id)
-        if stored == fingerprint and not routes_relevant(changed_paths):
-            return None
     try:
+        services = await load_repo_services(session, repo_id)
+        if services is None:
+            stored_routes = await list_http_routes(session, repo_id)
+            services = RepoServices.from_paths({r.service for r in stored_routes if r.service})
+        fingerprint = routes_fingerprint(repo_path, services)
+        if changed_paths is not None:
+            stored = await stored_routes_fingerprint(session, repo_id)
+            if stored == fingerprint and not routes_relevant(changed_paths):
+                return None
         index = RepoIndex(repo_path.name, repo_path.resolve(), session, None, repo_id=repo_id)
         await index._load(repo_id)
-        routes = await read_routes(repo_path, index, held)
+        reads = _reads_for_contracts(repo_path, reuse=changed_paths is not None)
+        routes = await read_routes(repo_path, index, held, services, reads)
+        if reads is not None:
+            await asyncio.to_thread(reads.save)
     except Exception as exc:
         _log.warning("route table not refreshed: %r", exc)
         async with session.begin_nested():
