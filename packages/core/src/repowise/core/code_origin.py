@@ -430,6 +430,20 @@ _ESBUILD_HELPER_RE = re.compile(
     r"(?:\"use strict\";\s*)?(?:(?:var|let|const)\s[\w$]+\s?=\s?)?(?:\(\(\)\s?=>\s?\{\s*)?"
     r"(?:\"use strict\";\s*)?var __(?:create = Object\.create|defProp = Object\.defineProperty);"
 )
+# browserify's prelude (browser-pack), in its older ``(function e(t,n,r){``
+# and newer ``(function(){function r(e,n,t){`` forms, optionally assigned to
+# ``require`` for an external bundle. Its module loader probes for an outer
+# ``require`` and throws ``MODULE_NOT_FOUND``; both must be in the head, so a
+# hand-written script that only mentions ``typeof require`` is not a bundle.
+_BROWSERIFY_PRELUDE_RE = re.compile(
+    r"(?:require\s*=\s*)?\(\s*function\s*"
+    r"(?:e\s*\(\s*t\s*,\s*n\s*,\s*r\s*\)|\(\s*\)\s*\{\s*function\s+r\s*\(\s*e\s*,\s*n\s*,\s*t\s*\))"
+    r"\s*\{"
+)
+_BROWSERIFY_REQUIRE_PROBE_RE = re.compile(
+    r"(?:typeof\s+require\s*==\s*[\"']function[\"']|[\"']function[\"']\s*==\s*typeof\s+require)"
+    r"\s*&&\s*require"
+)
 _SHEBANG_RE = re.compile(r"\A#![^\n]*\n")
 _EXTRACTED_LICENSE_RE = re.compile(
     r"\A﻿?\s*/\*!\s*For license information please see \S+\.LICENSE\.txt\s*\*/"
@@ -456,7 +470,17 @@ def _is_unminified_bundle(name: str, header: str) -> bool:
     code_at = _LEADING_COMMENTS_RE.match(body).end()
     # webpack's marker is itself a comment, so it sits inside the leading ones.
     return bool(
-        _WEBPACK_SCOPE_RE.search(body, 0, code_at) or _ESBUILD_HELPER_RE.match(body, code_at)
+        _WEBPACK_SCOPE_RE.search(body, 0, code_at)
+        or _ESBUILD_HELPER_RE.match(body, code_at)
+        or _is_browserify_prelude(body, code_at)
+    )
+
+
+def _is_browserify_prelude(body: str, code_at: int) -> bool:
+    return bool(
+        _BROWSERIFY_PRELUDE_RE.match(body, code_at)
+        and _BROWSERIFY_REQUIRE_PROBE_RE.search(body, code_at)
+        and "MODULE_NOT_FOUND" in body
     )
 
 

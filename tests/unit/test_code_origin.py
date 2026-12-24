@@ -2101,6 +2101,46 @@ def test_unminified_bundles_are_generated() -> None:
     assert code_origin("web/src/template.js", template) == "production"
 
 
+_BROWSERIFY_OLD = (
+    "(function e(t,n,r){function s(o,u){if(!n[o]){if(!t[o]){"
+    'var a=typeof require=="function"&&require;if(!u&&a)return a(o,!0);'
+    "if(i)return i(o,!0);var f=new Error(\"Cannot find module '\"+o+\"'\");"
+    'throw f.code="MODULE_NOT_FOUND",f}var l=n[o]={exports:{}};\n'
+    "module.exports = {};\n"
+)
+_BROWSERIFY_NEW = (
+    "(function(){function r(e,n,t){function o(i,f){if(!n[i]){if(!e[i]){"
+    'var c="function"==typeof require&&require;if(!f&&c)return c(i,!0);'
+    "if(u)return u(i,!0);var a=new Error(\"Cannot find module '\"+i+\"'\");"
+    'throw a.code="MODULE_NOT_FOUND",a}var p=n[i]={exports:{}};\n'
+    "module.exports = {};\n"
+)
+
+
+@pytest.mark.parametrize("prelude", [_BROWSERIFY_OLD, _BROWSERIFY_NEW, "require=" + _BROWSERIFY_OLD])
+def test_a_browserify_bundle_is_generated(prelude: str) -> None:
+    path = "lib/jekyll/commands/serve/livereload_assets/livereload.js"
+    assert code_origin(path, prelude) == "generated"
+    assert code_origin(path, prelude.encode()) == "generated"
+
+
+def test_a_browserify_prelude_counts_only_in_a_script() -> None:
+    assert code_origin("lib/notes/prelude.txt", _BROWSERIFY_OLD) == "production"
+
+
+def test_a_commonjs_module_probing_for_require_stays_production() -> None:
+    probe = (
+        "(function (root) {\n"
+        '  var req = typeof require == "function" && require;\n'
+        "  if (!req) throw new Error('MODULE_NOT_FOUND');\n"
+        "  module.exports = req('./lib');\n"
+        "})(this);\n"
+    )
+    assert code_origin("lib/loader.js", probe) == "production"
+    wrapper = "(function e(t,n,r){ return t + n + r; })(1, 2, 3);\n"
+    assert code_origin("lib/sum.js", wrapper) == "production"
+
+
 def test_a_workspace_packages_own_banner_stays_production() -> None:
     banner = "/*! SSO Widget 1.2.3 | Copyright Example Corp | MIT license */\n"
     assert code_origin("packages/sso/src/login.js", banner, project="acme") == "production"
