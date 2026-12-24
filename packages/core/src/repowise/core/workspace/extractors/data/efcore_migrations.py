@@ -5,14 +5,16 @@ context, its file name led by a timestamp. The ``Up`` methods are replayed in th
 order, so a table a later migration drops or renames is not declared under the old
 name. ``Down`` undoes ``Up`` and is not read.
 
-Ceiling: a name written by hand as a constant, and SQL in ``migrationBuilder.Sql``,
-is not read.
+Ceiling: only the named arguments the tool writes are read. A name written by hand as a
+constant or by position, a step in a helper method, and SQL in ``migrationBuilder.Sql``
+are not, and one context split over several directories is read as several.
 """
 
 from __future__ import annotations
 
 import posixpath
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -27,14 +29,18 @@ from .names import normalize_table_name
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
-# A method's start, or a step with its leading named string arguments:
+# A method's start, or a step with its leading named arguments, strings and plain names:
 # `CreateTable(name: "Orders", schema: "sales"`.
 _STEP_RE = re.compile(
     r"\bvoid\s+(?P<method>Up|Down)\s*\("
     r"|\.\s*(?P<op>CreateTable|DropTable|RenameTable)\s*\("
-    r'(?P<args>(?:\s*\w+:\s*"[^"\n]*",?)+)'
+    r'(?P<args>(?:\s*\w+:\s*(?:"[^"\n]*"|[\w.]+),?)+)'
 )
 _ARG_RE = re.compile(r'(\w+):\s*"([^"\n]*)"')
+
+# The provider an annotation is for: `.Annotation("Sqlite:Autoincrement", true)`. One set
+# of migrations may serve several.
+_PROVIDER_RE = re.compile(r'"(Sqlite|SqlServer|Npgsql|MySQL|Oracle):', re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -87,8 +93,10 @@ class _MigrationPass:
 
     def finish(self) -> list[Contract]:
         live: dict[tuple[str, str], Contract | None] = {}
+        providers: dict[str, set[str]] = defaultdict(set)
         for ctx, steps in sorted(self._files, key=lambda f: posixpath.split(f[0].rel_path)):
             context = posixpath.dirname(ctx.rel_path)
+            providers[context].update(p.lower() for p in _PROVIDER_RE.findall(ctx.content))
             for step in steps:
                 if step.removed is not None:
                     live.pop((context, step.removed), None)
@@ -101,7 +109,13 @@ class _MigrationPass:
                         origin=ContractOrigin.DDL,
                         schema="create",
                     )
-        return [c for c in live.values() if c is not None]
+        out: list[Contract] = []
+        for (context, _), contract in live.items():
+            if contract is not None:
+                if providers[context] == {"sqlite"}:
+                    contract.meta["embedded"] = "sqlite"
+                out.append(contract)
+        return out
 
 
 class EfCoreMigrationDialect:

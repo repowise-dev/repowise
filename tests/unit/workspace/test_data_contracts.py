@@ -386,7 +386,7 @@ class TestOrmProviders:
             tmp_path,
             M__1='b.CreateTable(name: "Users");\nb.CreateTable(name: "Plans");',
             M__2='b.RenameTable(name: "Users", newName: Names.Accounts);\n'
-            'b.RenameTable(name: "Plans", newSchema: "billing");',
+            'b.RenameTable(name: "Plans", schema: null, newSchema: "billing");',
         )
         assert found == [("M/2.cs", "data::billing.plans")]
 
@@ -398,10 +398,21 @@ class TestOrmProviders:
 
     def test_efcore_migrations_for_sqlite_are_embedded(self, tmp_path: Path) -> None:
         self._efcore(
-            tmp_path, M__1='b.CreateTable(name: "Tag"); // Annotation("Sqlite:Autoincrement", true)'
+            tmp_path,
+            M__1='b.CreateTable(name: "Tag").Annotation("Sqlite:Autoincrement", true);',
+            M__2='b.CreateTable(name: "BookTag");',
+        )
+        found = DataExtractor().extract(tmp_path, "svc")
+        assert [c.meta.get("embedded") for c in found] == ["sqlite", "sqlite"]
+
+    def test_efcore_migrations_for_several_servers_are_not_embedded(self, tmp_path: Path) -> None:
+        self._efcore(
+            tmp_path,
+            M__1='b.CreateTable(name: "Tag").Annotation("Sqlite:Autoincrement", true)'
+            '.Annotation("SqlServer:Identity", "1, 1");',
         )
         (tag,) = DataExtractor().extract(tmp_path, "svc")
-        assert tag.meta["embedded"] == "sqlite"
+        assert "embedded" not in tag.meta
 
     def test_activerecord_convention_and_override(self, tmp_path: Path) -> None:
         _write(tmp_path, "app/models/blog_post.rb", "class BlogPost < ApplicationRecord\nend\n")

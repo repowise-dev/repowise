@@ -273,7 +273,7 @@ def test_go_on_its_own_line_ends_a_batch() -> None:
 SET ANSI_NULLS ON
 GO
 CREATE TABLE [dbo].[A]([id] [int] NOT NULL) ON [PRIMARY]
-GO
+GO 1 -- next
 CREATE TABLE [dbo].[B]([go] [int] NOT NULL) ON [PRIMARY]
 go
 """
