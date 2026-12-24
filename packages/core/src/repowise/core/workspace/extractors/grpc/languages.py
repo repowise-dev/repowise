@@ -157,6 +157,7 @@ LANGUAGES: tuple[_Language, ...] = (
                   gate=re.compile(r"""['"](?:@grpc/grpc-js|grpc)['"]""")),
         ),
         requires=("@GrpcMethod", "addService", "createClient"),
+        false_prefixes=("mock", "test", "fake"),
     ),
     _Language(
         name="csharp",

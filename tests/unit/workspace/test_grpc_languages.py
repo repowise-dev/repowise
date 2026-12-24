@@ -241,6 +241,9 @@ class TestNodeConnectClient:
     def test_a_service_held_in_a_variable_is_not_guessed(self) -> None:
         assert not _extract(".ts", self._IMPORT + "const c = createClient(service, transport);\n")
 
+    def test_a_test_double_is_not_read(self) -> None:
+        assert not _extract(".ts", self._IMPORT + "const c = createClient(FakeUserService, transport);\n")
+
     def test_a_redis_create_client_is_not_read(self) -> None:
         content = 'import { createClient } from "redis";\nconst r = createClient({ url });\n'
         assert not _extract(".ts", content)
