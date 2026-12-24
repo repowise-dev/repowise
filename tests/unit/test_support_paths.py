@@ -9,6 +9,7 @@ from repowise.core.support_paths import (
     file_population,
     is_doc_or_config_path,
     is_example_path,
+    is_example_project_path,
     is_support_path,
 )
 
@@ -76,6 +77,47 @@ def test_doc_dirs_are_support_but_not_examples(path: str):
     """
     assert is_support_path(path)
     assert not is_example_path(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/main/java/com/example/demo/OrderService.java",
+        "app/src/main/java/com/example/myapp/MainActivity.kt",
+        "src/main/java/org/springframework/samples/petclinic/owner/Owner.java",
+        "lib/src/commonMain/kotlin/org/example/Shared.kt",
+    ],
+)
+def test_a_jvm_package_named_after_examples_is_not_an_example_project(path: str):
+    assert not is_example_project_path(path)
+    # Grouping and findings keep the folder-name answer.
+    assert is_example_path(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "examples/quickstart/main.go",
+        "examples/shop/src/main/java/com/shop/Cart.java",
+        "aeron-samples/src/main/java/io/aeron/samples/Ping.java",
+        "benchmark/run.py",
+        # A plain ``src/`` is no proof: these repos keep their samples in it.
+        "src/examples/WpfApp/MainWindow.xaml.cs",
+        "src/Security/samples/Identity/Program.cs",
+        # Next to the language folder, not below it.
+        "src/main/resources/examples/Demo.java",
+        # A benchmark package holds benchmarks.
+        "src/jmh/java/io/acme/benchmarks/ParseBenchmark.java",
+    ],
+)
+def test_example_projects(path: str):
+    assert is_example_project_path(path)
+    assert is_example_path(path)
+
+
+@pytest.mark.parametrize("path", ["src/main/java/com/acme/App.java", "src/examples.py", "main.go"])
+def test_other_paths_are_not_example_projects(path: str):
+    assert not is_example_project_path(path)
 
 
 def test_matching_is_case_insensitive():

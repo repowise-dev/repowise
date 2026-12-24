@@ -20,6 +20,7 @@ from .test_paths import is_test_related_path
 __all__ = [
     "CONFIG_EXTENSIONS",
     "DOC_EXTENSIONS",
+    "SOURCE_ROOT",
     "FilePopulation",
     "classification_token",
     "file_population",
@@ -28,6 +29,7 @@ __all__ = [
     "is_doc_or_config_path",
     "is_example_app_dir",
     "is_example_path",
+    "is_example_project_path",
     "is_support_path",
     "is_test_or_example_path",
 ]
@@ -37,20 +39,16 @@ __all__ = [
 # harnesses, not the system itself. Their files carry entry-style names
 # (main.go, index.js) by convention, so without demotion they flood entry
 # points and the tour on any repo that ships samples or benchmarks.
-EXAMPLE_DIR_TOKENS = frozenset(
-    {
-        "examples",
-        "_examples",
-        "example",
-        "samples",
-        "sample",
-        "demo",
-        "demos",
-        "bench",
-        "benches",
-        "benchmarks",
-    }
-)
+BENCHMARK_DIR_TOKENS = frozenset({"bench", "benches", "benchmarks"})
+EXAMPLE_DIR_TOKENS = BENCHMARK_DIR_TOKENS | {
+    "examples",
+    "_examples",
+    "example",
+    "samples",
+    "sample",
+    "demo",
+    "demos",
+}
 
 
 # Documentation directories: static-site trees and runnable doc snippets. Like
@@ -128,6 +126,36 @@ def is_example_path(path: str) -> bool:
             for s in PurePosixPath(path).parts[:-1]
         )
     )
+
+
+SOURCE_ROOT = "src"
+
+# The language folder of a Maven or Gradle source set (``src/main/java``,
+# ``src/commonMain/kotlin``). What is below it is a package path.
+_JVM_LANGUAGE_DIRS = frozenset({"java", "kotlin", "scala", "groovy"})
+
+
+def _without_jvm_package(path: str) -> str:
+    """*path* less its package folders: ``src/main/java/com/acme/A.java`` -> ``src/main/java/A.java``."""
+    parts = PurePosixPath(path).parts
+    for i in range(len(parts) - 3):
+        if parts[i].lower() == SOURCE_ROOT and parts[i + 2].lower() in _JVM_LANGUAGE_DIRS:
+            return "/".join((*parts[: i + 3], parts[-1]))
+    return path
+
+
+def is_example_project_path(path: str) -> bool:
+    """Whether *path* belongs to an example project or benchmarks, by its folders.
+
+    :func:`is_example_path`, except that a JVM package named after examples
+    (``src/main/java/com/example/``, the default of the project generators) is
+    the application itself. Use it to decide what starts or runs in the system.
+    Use :func:`is_example_path` to group files or judge findings.
+
+    Only that layout is read so. A plain ``src/`` proves nothing: .NET and
+    TypeScript repos keep real samples in ``src/examples/``.
+    """
+    return is_example_path(_without_jvm_package(path)) or _has_dir_token(path, BENCHMARK_DIR_TOKENS)
 
 
 def is_test_or_example_path(path: str) -> bool:
