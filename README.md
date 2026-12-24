@@ -181,6 +181,9 @@ For your own cloud, air-gapped networks, SSO or audit evidence, see
   Copilot CLI. Any other MCP client takes one snippet. [Agents](https://github.com/repowise-dev/repowise/blob/main/docs/agent/INTEGRATIONS.md)
 - **Languages:** 45 in all. 31 parsed in full, from Python, TypeScript, Java, Go, Rust, C# and C++ to
   COBOL. 6 more get an import graph and 8 get git history. [Languages](https://github.com/repowise-dev/repowise/blob/main/docs/layers/LANGUAGE_SUPPORT.md)
+- **Frameworks:** routes from 30+ web frameworks, including Express, Next.js, FastAPI, Django, Spring,
+  ASP.NET, Rails and Laravel, matched across repos with their callers. Also gRPC, Kafka, RabbitMQ and
+  shared database tables. [Full list](https://github.com/repowise-dev/repowise/blob/main/docs/scale/WORKSPACES.md#api-contract-extraction)
 - **Editor:** risk, health and callers inside [VS Code](https://github.com/repowise-dev/repowise/blob/main/docs/agent/VSCODE.md).
 - **Git and CI:** GitHub, GitLab, Bitbucket and any host you can clone from.
   [Git hosts](https://github.com/repowise-dev/repowise/blob/main/docs/start/GIT_HOSTS.md)
