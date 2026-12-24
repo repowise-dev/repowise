@@ -48,18 +48,17 @@ _DECLARED_RE = re.compile(
 _LIST_RE = re.compile(r"\bexport\s*\{([^{}]*)\}(?:\s*from\s*['\"]([^'\"\n]+)['\"])?")
 _STAR_RE = re.compile(rf"\bexport\s*\*\s*(?:as\s+({_IDENT})\s+)?from\s*['\"]([^'\"\n]+)['\"]")
 _ENTRY_RE = re.compile(rf"^(?:type\s+)?({_IDENT})(?:\s+as\s+({_IDENT}))?$")
-_WHOLE_RE = re.compile(r"(?:\bmodule\s*\.\s*exports\s*=(?!=)|\bexport\s+default\b)[ \t]*")
-_ALIAS_RE = re.compile(
-    rf"\b({_IDENT})\s*=\s*(?:module\s*\.\s*exports|exports)\b(?!\s*[.=\[(])"
+#: ``export default Users = {...}`` names the object as well.
+_WHOLE_RE = re.compile(
+    rf"(?:\bmodule\s*\.\s*exports\s*=(?![=>])|\bexport\s+default\b)[ \t]*(?:{_IDENT}\s*=(?![=>])\s*)?"
 )
-_KEY_RE = re.compile(
-    rf"(?:async\s+)?(?:\*\s*)?['\"]?({_IDENT})['\"]?\s*(?P<after>[:(]|$)"
-)
+_ALIAS_RE = re.compile(rf"\b({_IDENT})\s*=\s*(?:module\s*\.\s*exports|exports)\b(?!\s*[.=\[(])")
+_KEY_RE = re.compile(rf"(?:async\s+)?(?:\*\s*)?['\"]?({_IDENT})['\"]?\s*(?P<after>[:(]|$)")
 _NAME_RE = re.compile(rf"{_IDENT}(?:\s*\.\s*{_IDENT})*")
 _NEW_RE = re.compile(rf"new\s+({_IDENT})\s*(?:\(|$)")
 _REQUIRE_RE = re.compile(rf"require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)(?:\s*\.\s*({_IDENT}))?")
 #: ``wrap(list)``, ``wrap(auth(list))``: a function of the module passed through another.
-_WRAPPED_RE = re.compile(rf"(?:{_IDENT}(?:\.{_IDENT})*\s*\(\s*)+({_IDENT})[\s,)]*\)")
+_WRAPPED_RE = re.compile(rf"(?:{_IDENT}(?:\.{_IDENT})*\s*\(\s*)+({_IDENT}(?:\.{_IDENT})*)[\s,)]*\)")
 _CAST_RE = re.compile(r"\s+(?:as|satisfies)\s+[\w$.<>\[\], ]+$")
 #: How far an exported value is read for its shape; a longer one is a function's body.
 _VALUE_CHARS = 300
@@ -105,9 +104,7 @@ def js_exports(source: str) -> JsExports:
         if found:
             _read_object(source, found.end(), lines, out)
     holders = "|".join([r"module\s*\.\s*exports", "exports", *map(re.escape, sorted(objects))])
-    for m in re.finditer(
-        rf"(?<![\w$.])(?:{holders})\s*\.\s*({_IDENT})\s*=(?![=>])\s*", source
-    ):
+    for m in re.finditer(rf"(?<![\w$.])(?:{holders})\s*\.\s*({_IDENT})\s*=(?![=>])\s*", source):
         out.add(m[1], _ref(_value_at(source, m.end()), lines.at(m.start())))
     return out
 
@@ -153,7 +150,7 @@ def _ref(value: str, line: int, *, wrapped: bool = True) -> Ref:
     if m := _REQUIRE_RE.fullmatch(value):
         return Ref((m[2],) if m[2] else (), m[1])
     inner = _WRAPPED_RE.fullmatch(value) if wrapped else None
-    return Ref((inner[1],) if inner else (), line=line)
+    return Ref(tuple(inner[1].split(".")) if inner else (), line=line)
 
 
 class _Lines:

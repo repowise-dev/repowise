@@ -214,9 +214,7 @@ class _JsModules:
         imported = self._imported(file_path, name)
         return None if imported is None else self._exported_function(*imported, depth + 1)
 
-    def _exported_function(
-        self, file_path: str, name: str, depth: int = 0
-    ) -> IndexedSymbol | None:
+    def _exported_function(self, file_path: str, name: str, depth: int = 0) -> IndexedSymbol | None:
         """The function *file_path* exports as *name*."""
         file_path, ref = self._export(file_path, name, depth) or (file_path, None)
         if ref is None or depth > _MAX_MODULE_HOPS:

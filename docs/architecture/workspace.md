@@ -121,8 +121,10 @@ with `ScanContext.note_unresolved`, summed into `topic_names_unresolved`.
   route's line is it. No other framework binds by line: there that symbol is the
   function registering the route.
 - A name in a Node router call is a function of the file, or what a relative import
-  brings in: a function, or a member of a module, object or class instance, through
-  the modules in between. An aliased import (`@/users`) is not followed.
+  brings in, by what the other module exports under that name
+  (`ingestion/js_exports.py`: re-exports, `module.exports`, a member of an object or
+  class instance). A parameter or local that hides the import is not followed, nor is
+  an aliased import (`@/users`).
 - A name in a Go route is a function of the file's package or of an imported one, or
   a method of the type its value has: a receiver's field, a parameter, a package
   variable, or a local a constructor returned.

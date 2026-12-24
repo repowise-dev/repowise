@@ -149,6 +149,16 @@ _PRIVATE = "function real(req, res) {}\nfunction list(req, res) {}\n"
         ),
         # A function of the module exported through a wrapper is still that function...
         (_USE_MEMBER, _PRIVATE + "export default { list: wrap(real) };\n", "u.js::real"),
+        (
+            _USE_MEMBER,
+            "const Users = { list(req, res) {} };\nexport default { list: wrap(\n  Users.list\n) };\n",
+            "u.js::Users::list",
+        ),
+        (
+            _USE_MEMBER,
+            "let Users\nexport default Users = {\n  list(req, res) {},\n};\n",
+            "u.js::list",
+        ),
         # ...but the wrapper around a whole module is not its handler.
         (
             "import h from './u';\napp.get('/x', h);\n",
