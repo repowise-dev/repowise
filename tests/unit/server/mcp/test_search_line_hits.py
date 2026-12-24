@@ -1331,7 +1331,13 @@ def test_a_group_drops_its_tests_only_beside_shipped_code():
     groups = _line_hits._without_tests_beside_shipped([[shipped, test_row], only_tests], reasons)
 
     assert groups == [[shipped], only_tests]
-    assert reasons == ["1 lines in tests not shown beside shipped code: lines_omitted counts them"]
+    assert reasons == [
+        "every match outside tests is here, 1 test lines left out: lines_omitted counts them"
+    ]
+    # Something else is missing too, so the shipped matches may not all be here.
+    cut = ["over 50 lines"]
+    _line_hits._without_tests_beside_shipped([[shipped, test_row]], cut)
+    assert cut[1] == "1 lines in tests not shown beside shipped code: lines_omitted counts them"
 
 
 @pytest.mark.parametrize("query", ["backend_of", "pkg.catalog.backend_of"])

@@ -1356,7 +1356,12 @@ def _without_tests_beside_shipped(
             group = kept
         out.append(group)
     if cut:
-        reasons.append(f"{cut} lines in tests not shown beside shipped code: lines_omitted counts them")
+        # With nothing else missing, say so: an agent reading code need not search again.
+        reasons.append(
+            f"{cut} lines in tests not shown beside shipped code: lines_omitted counts them"
+            if reasons
+            else f"every match outside tests is here, {cut} test lines left out: lines_omitted counts them"
+        )
     return out
 
 
