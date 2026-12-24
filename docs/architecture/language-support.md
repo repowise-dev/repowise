@@ -526,6 +526,7 @@ The tiers, highest evidence first:
 
 | Confidence | Origins | Evidence |
 |:---:|---|---|
+| 1.0 | `pascal_property_accessor` | A Pascal property names the method in its `read` or `write` clause |
 | 0.95 | `same_file`, `self_scope`, `enclosing_class` | The callee is in this file, or on the caller's own class |
 | 0.93 | `receiver_same_file`, `receiver_typed_same_file`, `receiver_field_same_file`, `scoped_name`, `receiver_extension_same_file`, `receiver_chain_same_file`, `return_type_same_file`, `type_engine` | The receiver or returned type names a class in this file, every chained field stays in this file, the call names its class directly, or (C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript, JavaScript) the types of the receiver and the arguments say what the call runs |
 | 0.90 | `same_package`, `import_scoped`, `receiver_same_package`, `receiver_typed_same_package`, `receiver_field_same_package`, `return_type_same_package`, `self_inherited`, `enclosing_inherited` | A sibling file needing no import, an explicit import, or one unambiguous ancestor |
