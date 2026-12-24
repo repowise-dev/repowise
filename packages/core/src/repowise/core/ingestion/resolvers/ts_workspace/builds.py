@@ -153,12 +153,10 @@ def _built_source(
         return None
     rest = built[1].group(1)
     bases = [f"src/{rest}", rest] if rest.startswith("src/") else [f"src/{rest}"]
-    for base in bases:
-        stem = _normalize_repo_rel(f"{pkg_dir}/{base}")
-        for ext in _BUILD_SOURCE_EXTENSIONS:
-            if stem + ext in path_set:
-                return stem + ext if built[0] not in checked_in else None
-    return None
+    stems = [_normalize_repo_rel(f"{pkg_dir}/{base}") for base in bases]
+    sources = (stem + ext for stem in stems for ext in _BUILD_SOURCE_EXTENSIONS)
+    hit = next((source for source in sources if source in path_set), None)
+    return hit if hit is not None and built[0] not in checked_in else None
 
 
 def probe_manifest_target(
