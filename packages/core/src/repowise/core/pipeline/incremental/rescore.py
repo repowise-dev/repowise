@@ -293,6 +293,7 @@ async def _save_rescore(
     stage_timings: Any,
 ) -> None:
     """Write the report with the full-index writer, then what it derives from."""
+    from repowise.core.code_origin import origins_of
     from repowise.core.persistence.crud import replace_git_function_blame_for_files
     from repowise.core.pipeline.persist import (
         persist_graph_nodes,
@@ -322,7 +323,9 @@ async def _save_rescore(
             repo_path=repo_path,
             refresh_governance=True,
         )
-    if await _stored_origins(session, repo.id) != origins_before:
+    origins = await _stored_origins(session, repo.id)
+    # Judged as an earlier read would have, a file it had no row for by its path.
+    if origins_of(origins, origins_before) != origins:
         await _reread_by_origin(session, repo.id, repo_path)
     # Rows for the files blamed above, so the next re-score reads them.
     if report.function_blame_rows:
@@ -333,7 +336,7 @@ async def _save_rescore(
         await _save_reingested_coverage(session, repo, repo_path, coverage)
 
 
-async def _stored_origins(session: Any, repo_id: str) -> dict[str, str | None]:
+async def _stored_origins(session: Any, repo_id: str) -> dict[str, str]:
     """The stored ``code_origin`` of each scored file."""
     from sqlalchemy import select
 
@@ -344,7 +347,7 @@ async def _stored_origins(session: Any, repo_id: str) -> dict[str, str | None]:
             HealthFileMetric.repository_id == repo_id
         )
     )
-    return {path: origin for path, origin in rows}
+    return {path: origin for path, origin in rows if origin}
 
 
 async def _reread_by_origin(session: Any, repo_id: str, repo_path: Any) -> None:

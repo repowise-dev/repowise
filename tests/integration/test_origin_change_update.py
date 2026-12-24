@@ -20,6 +20,7 @@ from repowise.cli.main import cli
 from repowise.core import code_origin
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.persistence.crud import http_routes
+from repowise.core.workspace import repo_routes
 from repowise.core.workspace.contracts import CONTRACTS_VERSION
 from repowise.core.workspace.update import update_single_repo_index
 
@@ -113,10 +114,10 @@ def _index_under_the_old_rule(repo: Path) -> None:
     store_path.write_text(json.dumps(store), encoding="utf-8")
 
 
-def _commit_a_readme(repo: Path) -> None:
-    (repo / "README.md").write_text("# Shop\n", encoding="utf-8")
-    _git(repo, "add", "README.md")
-    _git(repo, "commit", "-qm", "readme")
+def _commit_a_route_file(repo: Path) -> None:
+    with (repo / "web" / "app.py").open("a", encoding="utf-8") as fh:
+        fh.write("\n\n# Shop\n")
+    _git(repo, "commit", "-qam", "comment")
 
 
 def _update_as_a_workspace_member(repo: Path) -> None:
@@ -125,13 +126,27 @@ def _update_as_a_workspace_member(repo: Path) -> None:
     assert result.health_rescored and result.security_rescanned
 
 
+@pytest.fixture
+def reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What each route read was judged against: the run's own graph or the stored index."""
+    seen: list[str] = []
+    real = repo_routes.read_routes
+
+    async def counted(root: Path, index: Any, *args: Any) -> Any:
+        seen.append("run" if index.graph is not None else "stored")
+        return await real(root, index, *args)
+
+    monkeypatch.setattr(repo_routes, "read_routes", counted)
+    return seen
+
+
 @pytest.mark.parametrize(
     "update",
     [lambda repo: _run("update", repo), _update_as_a_workspace_member],
     ids=["repo", "member"],
 )
 def test_an_update_leaves_no_rows_read_under_the_old_rule(
-    repo: Path, update: Callable[[Path], None]
+    repo: Path, reads: list[str], update: Callable[[Path], None]
 ) -> None:
     example = "web/samples/hello/app.py"
     _index_under_the_old_rule(repo)
@@ -140,7 +155,8 @@ def test_an_update_leaves_no_rows_read_under_the_old_rule(
     assert ("GET", "/hello/items", example) in old["routes"]
     assert {path for path, *_ in old["sites"]} == {"web/app.py", example}
     assert len({severity for *_, severity in old["findings"]}) == 1
-    _commit_a_readme(repo)
+    _commit_a_route_file(repo)
+    reads.clear()
 
     update(repo)
     updated = _stored(repo)
@@ -149,8 +165,52 @@ def test_an_update_leaves_no_rows_read_under_the_old_rule(
     assert updated["routes"] == [("GET", "/shop/items", "web/app.py")]
     assert {path for path, *_ in updated["sites"]} == {"web/app.py"}
     assert all(updated["read_with"])
+    assert reads == ["run", "stored"]  # by the re-score, after the run's own
     _run("init", repo)
     assert updated == _stored(repo)
+
+
+@pytest.mark.parametrize("change", ["added", "deleted"])
+def test_a_file_that_comes_or_goes_is_not_a_moved_origin(
+    repo: Path, reads: list[str], change: str
+) -> None:
+    _run("init", repo)
+    if change == "added":
+        (repo / "web" / "more.py").write_text(_APP.format(name="more"), encoding="utf-8")
+    else:
+        (repo / "web" / "samples" / "hello" / "app.py").unlink()
+    _git(repo, "add", "-A", "web")
+    _git(repo, "commit", "-qm", change)
+    reads.clear()
+
+    _update_as_a_workspace_member(repo)
+
+    assert reads == ["run"]
+    updated = _stored(repo)
+    _run("init", repo)
+    assert updated == _stored(repo)
+
+
+def test_a_new_file_its_path_does_not_place_is_read_again(repo: Path, reads: list[str]) -> None:
+    """The first read of the sites has no stored origin for it, and judges it by its path."""
+    (repo / ".gitattributes").write_text("web/copied/** linguist-vendored\n", encoding="utf-8")
+    _git(repo, "add", ".gitattributes")
+    _git(repo, "commit", "-qm", "attributes")
+    _run("init", repo)
+    copied = "web/copied/app.py"
+    (repo / "web" / "copied").mkdir()
+    (repo / copied).write_text(_APP.format(name="copied"), encoding="utf-8")
+    _git(repo, "add", "web")
+    _git(repo, "commit", "-qm", "copied")
+    reads.clear()
+
+    _update_as_a_workspace_member(repo)
+
+    updated = _stored(repo)
+    assert updated["origins"][copied] == "vendored"
+    assert reads == ["run", "stored"]
+    assert {path for path, *_ in updated["sites"]} == {"web/app.py"}
+    assert {path for *_, path in updated["routes"]} == {"web/app.py"}
 
 
 def test_a_read_that_fails_in_the_database_is_undone_alone(
@@ -158,7 +218,7 @@ def test_a_read_that_fails_in_the_database_is_undone_alone(
 ) -> None:
     _index_under_the_old_rule(repo)
     old = _stored(repo)
-    _commit_a_readme(repo)
+    _commit_a_route_file(repo)
 
     async def fails_halfway(session: Any, *_args: Any) -> None:
         await session.execute(text("DELETE FROM http_routes"))
