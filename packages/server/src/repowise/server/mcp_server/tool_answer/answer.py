@@ -121,6 +121,7 @@ from repowise.server.mcp_server._neighbor_rerank import (
 )
 from repowise.server.mcp_server._origin_rank import (
     demoted_origins,
+    file_origins,
     is_demoted_path,
     load_row_languages,
     load_row_origins,
@@ -510,13 +511,14 @@ async def _run_retrieval_pipeline(
     with contextlib.suppress(Exception):
         async with get_session(ctx.session_factory) as session:
             written = await files_written_in(session, repo_id, question, exclude_spec)
+            written_origins = await file_origins(session, repo_id, written)
         demoted = demoted_origins(question)
         written = [
             p
             for p in written
             if in_scope(p, scope)
             and p not in trace_files
-            and (p in question or not is_demoted_path(p, demoted, origins))
+            and (p in question or not is_demoted_path(p, demoted, written_origins))
         ]
         if written:
             hits = place_named_files(hits, written)

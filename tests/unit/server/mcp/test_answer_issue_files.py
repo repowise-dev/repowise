@@ -228,20 +228,31 @@ async def test_a_trace_keeps_its_own_file_order(setup_mcp, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_bare_file_name_does_not_place_a_fixture(setup_mcp, factory, monkeypatch):
+@pytest.mark.parametrize(
+    ("path", "stored_origin"),
+    [("tests/fixtures/app/setup.py", None), ("src/api/setup.py", "generated")],
+)
+async def test_a_bare_file_name_places_only_a_production_file(
+    setup_mcp, factory, monkeypatch, path, stored_origin
+):
     import repowise.server.mcp_server.tool_answer.answer as answer_mod
     from repowise.core.persistence.database import get_session
-    from repowise.core.persistence.models import GraphNode
+    from repowise.core.persistence.models import GraphNode, HealthFileMetric
 
-    fixture = "tests/fixtures/app/setup.py"
     async with get_session(factory) as session:
         session.add(
             GraphNode(
-                repository_id=setup_mcp, node_id=fixture, node_type="file", language="python"
+                repository_id=setup_mcp, node_id=path, node_type="file", language="python"
             )
         )
+        if stored_origin:
+            session.add(
+                HealthFileMetric(
+                    repository_id=setup_mcp, file_path=path, code_origin=stored_origin
+                )
+            )
     _patch_retrieval(monkeypatch, answer_mod)
     bare, _ = await _pool(answer_mod, "How does the parser read setup.py files?")
-    written, _ = await _pool(answer_mod, f"How does the parser read {fixture}?")
-    assert fixture not in bare
-    assert fixture in written[:5]
+    written, _ = await _pool(answer_mod, f"How does the parser read {path}?")
+    assert path not in bare
+    assert path in written[:5]
