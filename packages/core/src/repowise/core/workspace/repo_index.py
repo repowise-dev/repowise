@@ -240,7 +240,15 @@ class RepoIndex:
     def fingerprint(self) -> str:
         """Equal for two indexes with the same symbols and the same imports leaving the repo."""
         symbols = sorted(
-            (s.symbol_id, s.name, s.qualified_name, s.kind, s.start_line, s.end_line)
+            (
+                s.symbol_id,
+                s.name,
+                s.qualified_name,
+                s.kind,
+                s.signature,
+                s.start_line,
+                s.end_line,
+            )
             for held in self._by_file.values()
             for s in held
         )
