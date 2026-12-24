@@ -49,9 +49,27 @@ class TestHedgeMarkers:
         assert _answer_is_hedged("The material does not show the retry count.")
         assert _answer_is_hedged("The evidence does not specify which default ports it drops.")
 
+    @pytest.mark.parametrize(
+        "sentence",
+        [
+            "The excerpts do not establish which path runs first.",
+            "The provided evidence does not expose the handler's body.",
+            "The excerpts shown do not describe the retry.",
+            "The material here does not provide the timeout.",
+            "The excerpt does not show the return value.",
+        ],
+    )
+    def test_evidence_that_leaves_the_answer_out_detected(self, sentence: str) -> None:
+        assert _answer_is_hedged(sentence)
+
+    def test_evidence_without_line_numbers_is_not_a_gap(self) -> None:
+        assert not _answer_is_hedged("The excerpts do not describe line numbers.")
+
     def test_behaviour_described_with_the_same_verbs_not_hedged(self) -> None:
         assert not _answer_is_hedged("The validator does not show an error on empty input.")
         assert not _answer_is_hedged("The caller does not specify a timeout, so 5s applies.")
+        assert not _answer_is_hedged("The factory does not expose a setter for the limit.")
+        assert not _answer_is_hedged("The evidence store does not provide a delete call.")
 
     def test_direct_answer_not_hedged(self) -> None:
         assert not _answer_is_hedged("The default is 2, set in git_indexer/_constants.py.")

@@ -114,6 +114,14 @@ _BARE_GAP_RE = re.compile(
 )
 
 
+# "The excerpts do not establish ...". Only said of the retrieved material: bare,
+# "the validator does not show an error" describes the code.
+_EVIDENCE_LACKS_RE = re.compile(
+    r"\b(?:excerpts?|evidence|material|snippets?)(?: (?:shown|provided|retrieved|here|above))?"
+    r" (?:do|does) not (?:identify|show|specify|establish|expose|provide|describe)\b"
+)
+
+
 # "truncated in the (retrieved) excerpts", ending the clause or followed by a
 # preposition. "truncated in the excerpt builder" describes code instead.
 _TRUNCATED_GAP_RE = re.compile(
@@ -138,7 +146,8 @@ _LINE_CLAUSE_FILLER = frozenset((
     "include", "includes", "included", "show", "shows", "shown", "give", "gives", "carry",
     "carries", "have", "has", "provide", "provides", "provided", "list", "lists", "listed",
     "for", "in", "of", "with", "excerpt", "excerpts", "retrieved", "summary", "wiki",
-    "declaration", "declarations", "body", "available", "unknown",
+    "declaration", "declarations", "body", "available", "unknown", "identify", "specify",
+    "establish", "expose", "describe",
 ))
 # A clause going on with what else is missing (", nor the validator").
 _LIST_GOES_ON_RE = re.compile(r"\s*(?:nor|or|and|plus|as well as|along with|let alone)\b")
@@ -171,6 +180,7 @@ def _is_admission(sentence: str) -> bool:
     )
     return (
         _BARE_GAP_RE.search(low) is not None
+        or _EVIDENCE_LACKS_RE.search(low) is not None
         or _TRUNCATED_GAP_RE.search(low) is not None
         or any(marker in low for marker in _HEDGE_MARKERS)
         or any(marker in low for marker in _GAP_MARKERS)
