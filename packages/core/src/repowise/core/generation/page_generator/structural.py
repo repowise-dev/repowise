@@ -81,10 +81,9 @@ def oneline(value: object, limit: int = _ONELINE_LIMIT) -> str:
 # permissive pattern eats any "word:word:" that happens to precede a backtick,
 # which turns "O(n:m:`k`)" into "O(n`k`)".
 _REST_ROLE_RE = re.compile(
-    r":(?:py:)?(?:meth|class|func|attr|mod|ref|data|exc|obj|const|term|doc|file):`[~!]?\.?([^`]+)`"
+    r":(?:py:)?(?:(?:meth|class|func|attr|mod|data|exc|obj|const):`[~!]?\.?|(?:ref|term|doc|file):`~?)"
+    r"([^`]+)`"
 )
-# Javadoc and TSDoc: ``{@link Store#save the store}``, ``{@code x}``.
-_INLINE_TAG_RE = re.compile(r"\{@(?:link|linkplain|code|literal|value)\s+([^\s}]+)([^}]*)\}")
 # A directive owns its indented body, so dropping only the ``.. note::`` line
 # leaves the body dangling at +4 spaces, which markdown then renders as a code
 # block. Consume the body with it.
@@ -128,21 +127,12 @@ def as_markdown(value: object) -> str:
     # ``:meth:`Store.get``` -> ``Store.get``, keeping the reference visible as
     # code rather than dropping it.
     text = _REST_ROLE_RE.sub(r"`\1`", text)
-    text = _INLINE_TAG_RE.sub(_inline_tag, text)
     text = _DOUBLE_TICK_RE.sub(r"`\1`", text)
     text = dedent_body(text).strip()
     text = _REST_TITLE_RE.sub(_rest_title, text)
     for i, fence in enumerate(fences):
         text = text.replace(f"\x00FENCE{i}\x00", fence)
     return text
-
-
-def _inline_tag(match: re.Match[str]) -> str:
-    """What a ``{@link}`` shows: its label, else the name it points at, as code."""
-    target, label = match.group(1), match.group(2).strip(" |")
-    if match.group(0).startswith("{@link"):
-        return label or f"`{target.lstrip('#').replace('#', '.')}`"
-    return f"`{(target + match.group(2)).strip()}`"
 
 
 def _rest_title(match: re.Match[str]) -> str:

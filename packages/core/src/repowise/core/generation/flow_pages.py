@@ -444,7 +444,8 @@ def _step_maker(index: _CallIndex) -> Any:
     def method(node: str) -> Implementation:
         attrs = index.attrs(node)
         path = attrs.get("file_path") or _file_of(node)
-        return Implementation(node, _display_name(attrs, node), path, attrs.get("start_line"), attrs.get("end_line"))
+        name = _display_name(attrs, node)
+        return Implementation(node, name, path, attrs.get("start_line"), attrs.get("end_line"))
 
     def make(
         node: str,

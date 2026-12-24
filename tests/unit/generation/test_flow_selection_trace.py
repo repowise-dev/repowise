@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import networkx as nx
+import pytest
 
 from repowise.core.entries.model import CLI, TOOL, Entry
 from repowise.core.generation.flow_call_sites import call_context
@@ -469,6 +472,31 @@ def test_a_page_lists_the_alternatives_of_a_step_and_says_only_one_runs():
     assert line.endswith("`app/d.py:1-9` and 2 more")
 
 
+@pytest.mark.parametrize(
+    ("names", "said", "box"),
+    [
+        (("disk",), "An override can run instead: `disk.save`", "base.py, 1 override"),
+        (("cloud", "disk"), "One of these overrides can run instead: ", "base.py, 2 overrides"),
+    ],
+)
+def test_a_base_method_with_a_body_is_not_said_to_be_replaced(names, said, box):
+    from repowise.core.generation.page_generator.flow import flow_diagram
+
+    g = _with_implementations(*names, base="app/base.py")
+    assert said in _page(g)
+    assert "One of these runs" not in _page(g)
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    assert box in flow_diagram(plan, {})
+
+
+def test_the_diagram_counts_the_implementations_of_an_interface():
+    from repowise.core.generation.page_generator.flow import flow_diagram
+
+    g = _with_implementations("cloud", "disk")
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    assert "store.py, 2 implementations" in flow_diagram(plan, {})
+
+
 def test_a_page_shows_the_first_sentence_of_a_docstring_without_markup():
     g = _with_implementations("disk")
     g.nodes["app/disk.py::disk::save"]["docstring"] = (
@@ -480,9 +508,22 @@ def test_a_page_shows_the_first_sentence_of_a_docstring_without_markup():
 def test_the_reuse_subject_follows_the_implementations():
     from repowise.core.generation.page_generator.flow import _subject
 
-    def subject(*names: str) -> str:
-        g = _with_implementations(*names)
-        (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
-        return _subject(plan, {}, build_material(plan, g, lambda path: [], ()))
+    g = _with_implementations("a", "b")
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    material = build_material(plan, g, lambda path: [], ())
+    at = next(i for i, step in enumerate(plan.steps) if step.one_of)
+    step = plan.steps[at]
 
-    assert subject("a", "b") != subject("a", "b", "c")
+    def subject(**changed) -> str:
+        steps = [*plan.steps[:at], replace(step, **changed), *plan.steps[at + 1 :]]
+        return _subject(replace(plan, steps=tuple(steps)), {}, material)
+
+    # The files stay the same: another method of one file answers, or the base does.
+    other = replace(step.one_of[0], symbol_id=step.one_of[0].symbol_id + "2")
+    told = {
+        subject(),
+        subject(one_of=(other, *step.one_of[1:])),
+        subject(has_body=not step.has_body),
+        subject(via=step.one_of[0]),
+    }
+    assert len(told) == 4

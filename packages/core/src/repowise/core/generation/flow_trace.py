@@ -94,6 +94,8 @@ class FlowStep:
     other_calls: tuple[int, ...] = ()
     # The implementations or overrides that can run in this step's place.
     one_of: tuple[Implementation, ...] = ()
+    # Whether the step's own method can answer too; an interface method cannot.
+    has_body: bool = True
     # The interface or base method the code names, when this step is its one implementation.
     via: Implementation | None = None
 
@@ -170,13 +172,16 @@ class _Walk:
             return body_of(lines, attrs.get("start_line"), attrs.get("end_line"))
         return "none" if attrs.get("is_declaration") else "work"
 
+    def has_body(self, node: str) -> bool:
+        return self._body(node) != "none"
+
     def answer(self, method: str) -> str:
         """The method that runs when *method* is called; notes the choice when there is one."""
         seen = {method}
         while True:
             found = [c for c in self.index.successors(method) if self._dispatches(method, c)]
             real = _same_overload(
-                method, sorted(c for c in found if c not in seen and self._body(c) != "none")
+                method, sorted(c for c in found if c not in seen and self.has_body(c))
             )
             if len(real) != 1 or self._body(method) == "work":
                 break
@@ -299,6 +304,7 @@ def trace(
                 context=site.context,
                 other_calls=tuple(walk.other_calls.get(node, ())),
                 one_of=walk.one_of.get(node, ()),
+                has_body=node not in walk.one_of or walk.has_body(node),
                 via=site.named,
             )
         )

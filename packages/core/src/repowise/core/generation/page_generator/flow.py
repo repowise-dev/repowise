@@ -63,6 +63,16 @@ _HOW = {
 _ONE_OF_SHOWN = 4
 
 
+def _choice(step: FlowStep) -> str:
+    """How the list of a step's alternatives starts; "" when there are none."""
+    if not step.one_of:
+        return ""
+    if not step.has_body:
+        return "One of these runs"
+    many = len(step.one_of) > 1
+    return "One of these overrides can run instead" if many else "An override can run instead"
+
+
 def _cite(step: FlowStep | Implementation) -> str:
     if step.start_line is None:
         return step.path
@@ -86,6 +96,7 @@ def _step_rows(plan: FlowPlan, graph: Any, modules: ModuleIndex) -> list[dict[st
                 "how_called": step.context,
                 "how": _HOW.get(step.context, ""),
                 "via": step.via.name if step.via else "",
+                "choice": _choice(step),
                 "one_of": answers[:_ONE_OF_SHOWN],
                 "one_of_more": len(answers[_ONE_OF_SHOWN:]),
                 "module": module[1] if module else "",
@@ -149,7 +160,8 @@ def flow_diagram(plan: FlowPlan, modules: ModuleIndex) -> str:
         name = _clean(step.name, 3)
         file = _clean(step.path.rsplit("/", 1)[-1], 3)
         if step.one_of:
-            file += f", one of {len(step.one_of)}"
+            kind = "override" if step.has_body else "implementation"
+            file += f", {len(step.one_of)} {kind}{'s' if len(step.one_of) > 1 else ''}"
         lines.append(f'  S{number}["<b>{name}</b><br/><small>{file}</small>"]')
     for number, step in enumerate(plan.steps, start=1):
         if step.parent >= 0:
@@ -240,7 +252,7 @@ def _subject(plan: FlowPlan, source_map: Mapping[str, bytes], material: FlowMate
     """
     steps = "|".join(
         f"{s.symbol_id}@{s.start_line}-{s.end_line}:{s.context}"
-        f":{s.via.symbol_id if s.via else ''}:{','.join(m.symbol_id for m in s.one_of)}"
+        f":{s.has_body}:{s.via.symbol_id if s.via else ''}:{','.join(m.symbol_id for m in s.one_of)}"
         for s in plan.steps
     )
     extra = "\x00".join([material.surface, *(d.text for d in material.docs)])

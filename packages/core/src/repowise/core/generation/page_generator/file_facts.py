@@ -47,22 +47,41 @@ _KIND_ORDER = {
 _NOT_DEFINITIONS = frozenset({"impl", "property"})
 
 
-# Where a docstring stops being prose: ``@param x``, ``:returns:``.
-_DOC_TAG_RE = re.compile(
-    r"(?m)^\s*(?:@(?:param|returns?|throws|exception|see|since|author|deprecated|template|var"
-    r"|typeParam|remarks|example|internal|private|public|inheritdoc|constructor|type|async"
-    r"|extends|implements|mixin|noinspection|property(?:-read|-write)?\s[^\n]*\$)\b"
-    r"|:(?:param|type|returns?|rtype|raises?)\b[^:\n]*:)"
+# Tags that open a docstring and still leave its text to read: ``@internal``, ``\brief``.
+_LEADING_TAGS_RE = re.compile(
+    r"\A(?:\s*[@\\](?:internal|private|public|protected|async|static|constructor|override"
+    r"|remarks|brief|description|summary)\b)+",
+    re.IGNORECASE,
 )
-# A comment line written for a tool: ``swagger:route GET /x``, ``go:generate ..``, ``nolint:x``.
-_TOOL_LINE_RE = re.compile(r"(?m)^\s*(?:swagger|go|nolint|lint|eslint|pylint|noqa|nosec):\S.*$")
+# Where a docstring stops being prose: ``@param x``, ``:returns:``, swaggo's ``@Router``.
+_DOC_TAG_RE = re.compile(
+    r"^\s*(?:[@\\](?:params?|tparam|returns?|throws|exception|see|since|author|version|deprecated"
+    r"|template|var|typeParam|remarks|example|internal|private|public|protected|async|static"
+    r"|constructor|override|inheritdoc|type|extends|implements|mixin|noinspection|brief"
+    r"|description|summary|router|tags|accept|produce|success|failure|security"
+    r"|property(?:-read|-write)?\s[^\n]*\$)\b"
+    r"|:(?:param|type|returns?|rtype|raises?)\b[^:\n]*:)",
+    re.IGNORECASE | re.MULTILINE,
+)
+# A comment line written for a tool: ``swagger:route GET /x``, ``go:generate ..``, ``pylint: ..``.
+_TOOL_LINE_RE = re.compile(r"(?m)^\s*(?:(?:swagger|go|nolint):\S|(?:pylint|eslint|noqa):).*$")
 _BREAK_TAG_RE = re.compile(r"</?(?:p|br)\s*/?>|\{@?inheritdoc\}", re.IGNORECASE)
+# Javadoc and TSDoc: ``{@link Store#save(int, int) the store}``, ``{@code x}``.
+_LINK_TAG_RE = re.compile(r"\{@link(?:plain|code)?\s+([^\s{}(|]+)(?:\([^()]*\))?\s*\|?([^{}]*)\}")
+_CODE_TAG_RE = re.compile(r"\{@(?:code|literal|value)\s+((?:[^{}]|\{[^{}]*\})+)\}")
+
+
+def _link_text(match: re.Match[str]) -> str:
+    """What a ``{@link}`` shows: its label, else the name it points at, as code."""
+    return match.group(2).strip() or f"`{match.group(1).lstrip('#').replace('#', '.')}`"
 
 
 def first_sentence(text: object, limit: int = _SYMBOL_DOC_LIMIT) -> str:
     """The first sentence of a docstring's prose, without markup, tool lines and ``@param`` blocks."""
-    prose = _TOOL_LINE_RE.sub("", _DOC_TAG_RE.split(str(text or ""), maxsplit=1)[0])
-    prose = _BREAK_TAG_RE.sub(" ", prose)
+    prose = _LEADING_TAGS_RE.sub("", str(text or ""))
+    prose = _TOOL_LINE_RE.sub("", _DOC_TAG_RE.split(prose, maxsplit=1)[0])
+    prose = _LINK_TAG_RE.sub(_link_text, _BREAK_TAG_RE.sub(" ", prose))
+    prose = _CODE_TAG_RE.sub(lambda m: f"`{m.group(1).strip()}`", prose)
     return opening(as_markdown(prose), limit)
 
 
