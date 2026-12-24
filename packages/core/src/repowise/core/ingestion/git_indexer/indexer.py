@@ -1649,9 +1649,12 @@ class GitIndexer:
         if repo is None:
             return wanted
         try:
-            tracked = wanted.intersection(self._get_tracked_files(repo))
+            listed = self._get_tracked_files(repo)
         finally:
             repo.close()
+        if not listed:
+            return wanted
+        tracked = wanted.intersection(listed)
         return {fp for fp in tracked if not _should_skip_index(fp)} | _history_tier_files(
             self.repo_path, tracked, extra_exclude_patterns=self._exclude_patterns
         )
