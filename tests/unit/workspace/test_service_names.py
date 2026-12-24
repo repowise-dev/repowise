@@ -22,6 +22,7 @@ from repowise.core.workspace.service_names import (
     SOURCES,
     ServiceNameMap,
     build_service_name_map,
+    k8s_workload,
     service_names_fingerprint,
 )
 from repowise.core.workspace.service_names.base import (
@@ -810,3 +811,10 @@ def test_a_placeholder_never_closed_is_read_once(opening: str) -> None:
     assert service_names_base._PLACEHOLDER_RE.findall(name) == [name]
     assert (image_name(f"org/{name}"), known_image_name(f"org/{name}")) == ("", "")
     assert known_image_name("org/cart:" + opening) == "cart"
+
+
+def test_a_chart_expression_not_closed_on_its_line_stays_as_written() -> None:
+    line = "{{" * 20_000
+    assert k8s_workload._EXPRESSION_RE.findall(f"{line}\nx") == [line]
+    text = f"a: '{{{{ .Values.a }}}}-b'\nc: '{line}'"
+    assert list(k8s_workload._docs(text)) == [{"a": "$value-b", "c": line}]
