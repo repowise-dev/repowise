@@ -1031,11 +1031,6 @@ def _defer_docs_while_prune_held(run: UpdateRun) -> None:
 
     A clean prune advances ``last_sync_commit`` and leaves ``last_docs_commit`` where it is,
     so the first update after the hold regenerates the pages for the range.
-
-    Deliberately not a dry run of the floor first: a copy of the rule run on
-    the stored rows reads a different set than the prune does mid-transaction,
-    and the case where it says "clear" while the prune refuses is the case
-    that pays for pages again on every run.
     """
     console.print(
         "[yellow]The deleted-file prune is unresolved, so this update re-checks the "

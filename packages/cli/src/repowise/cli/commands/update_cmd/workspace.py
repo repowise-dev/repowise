@@ -748,7 +748,7 @@ def _update_docs_members(
         if outcome == UpdateOutcome.DEFERRED:
             tally.deferred += 1
         elif outcome == UpdateOutcome.PRUNE_REFUSED:
-            # Its docs were regenerated; only the sync pointers were held back.
+            # The index write was refused, so nothing was indexed or documented.
             tally.updated += 1
             tally.prune_held = True
         elif outcome == UpdateOutcome.REGENERATED:
