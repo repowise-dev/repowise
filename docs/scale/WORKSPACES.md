@@ -227,6 +227,8 @@ The system graph is one map of your services and the links between them. Every c
 | `package` | `build` | A code or package dependency |
 | `co_change` | `history` | Files that change together. Kept apart from the rest, so "these change together" never reads as "these call each other" |
 
+A dependency between two packages of the same repo is not an edge. The graph lists these apart, in `declared_packages`: what each manifest declares, with both packages and their folders. They do not change the architecture score, cycles, dependency rules or blast radius.
+
 Each edge also carries a match type (`exact`, `candidate`, `manual` or `inferred`), a confidence and pointers to its evidence.
 
 **Large estates are grouped.** Past 40 services, the map groups them by shared alias prefix (`ordering.api`, `ordering.worker`), then by how they call each other. Set a group yourself with a repo tag: `tags: [group:checkout]`.

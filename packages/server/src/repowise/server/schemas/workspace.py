@@ -535,6 +535,28 @@ class WorkspaceGraphEvidence(BaseModel):
     consumers: int = 0
 
 
+class WorkspacePackageDeclaration(BaseModel):
+    """A package whose manifest declares a dependency on another package of its repo.
+
+    Declared, not seen in use: for npm, shipped code also imports it.
+    """
+
+    repo: str
+    #: Id of the node of the package, None when the graph has none for it.
+    source: str | None
+    #: Id of the service, which a run view part has as its ``service_id``.
+    source_service: str
+    source_package: str
+    #: ``""`` for the repo root.
+    source_folder: str
+    target: str | None
+    target_service: str
+    target_package: str
+    target_folder: str
+    #: The file that declares it.
+    manifest: str
+
+
 class WorkspaceSystemGraphResponse(BaseModel):
     version: int = 1
     generated_at: str = ""
@@ -543,6 +565,9 @@ class WorkspaceSystemGraphResponse(BaseModel):
     diagnostics: WorkspaceExtractionDiagnostics = WorkspaceExtractionDiagnostics()
     #: Service groups; empty when the estate is too small to group.
     groups: list[WorkspaceServiceGroup] = []
+    #: Dependencies between the packages inside each repo. They do not feed the score,
+    #: cycles, dependency rules or blast radius. Empty in a graph an older release wrote.
+    declared_packages: list[WorkspacePackageDeclaration] = []
 
 
 class WorkspaceSystemMapEdge(WorkspaceSystemEdge):
@@ -566,6 +591,9 @@ class WorkspaceSystemGraphMapResponse(BaseModel):
     edges: list[WorkspaceSystemMapEdge] = []
     #: Service groups; empty when the estate is too small to group.
     groups: list[WorkspaceServiceGroup] = []
+    #: Dependencies between the packages inside each repo. They do not feed the score,
+    #: cycles, dependency rules or blast radius. Empty in a graph an older release wrote.
+    declared_packages: list[WorkspacePackageDeclaration] = []
 
 
 # ---------------------------------------------------------------------------
