@@ -641,6 +641,32 @@ def test_a_service_that_loses_its_links_keeps_its_earlier_name() -> None:
     assert [n.id for n in gone.unlinked] == ["novu::libs/internal-sdk"]
 
 
+def test_a_service_added_after_the_names_changed_has_no_earlier_name():
+    paths = {"shop": RepoServices(("api-old", "db", "cache"))}
+    db = SystemNode("shop::db", "shop", "db", "db")
+    first = _graph([SystemNode("shop::api-old", "shop", "api-old", "api-old"), db], [])
+    first.version = 2
+    second = _graph([SystemNode("shop::api-old", "shop", "api-old", "legacy"), db], [])
+    _keep_former_names(second, first, ["shop"], paths)
+    added = {"shop": RepoServices(("api-old", "db", "cache", "gw", "tools/api-old"))}
+    new = [
+        SystemNode("shop::gw", "shop", "gw", "api-gateway"),
+        SystemNode("shop::tools/api-old", "shop", "tools/api-old", "mock"),
+        SystemNode("shop::cache", "shop", "cache", "redis"),
+    ]
+    edges = [_edge(n.id, "shop::db") for n in new]
+    third = _graph([*[SystemNode.from_dict(n.to_dict()) for n in second.nodes], *new], edges)
+    _keep_former_names(third, SystemGraph.from_dict(second.to_dict()), ["shop"], added)
+    # Not linked until now, but there when the names changed: nobody knows.
+    assert [n.former for n in new] == [[], [], None]
+
+    rule = ConformanceRule(source="api*", target="db")
+    assert [v.source for v in check_conformance(third, [rule])] == ["shop::gw"]
+    (said,) = rule_matchers(third, [rule]).renamed
+    assert "'api*' is now called 'legacy' (api-old)" in said.sentence()
+    assert third.undated == {"shop": ["api-old", "cache", "db"]}
+
+
 def test_a_repo_the_update_did_not_read_holds_every_name_back():
     rules = [ConformanceRule(source="invoices", target="db")]
     check = rule_matchers(_shop(), rules, {"shop": [], "billing": []})

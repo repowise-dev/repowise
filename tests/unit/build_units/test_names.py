@@ -68,3 +68,10 @@ def test_a_folder_that_only_holds_code_steps_aside_for_the_service_above_it() ->
 
 def test_a_name_a_stored_graph_shows_is_kept() -> None:
     assert RepoServices(("cart/src",), {"cart/src": "src"}).name_of("cart/src") == "src"
+
+
+def test_the_repo_itself_gives_way_to_a_service_with_its_name() -> None:
+    services = RepoServices(("packages/medusa",), packages={"packages/medusa": "@medusajs/medusa"})
+    assert services.name_of("packages/medusa", "medusa") == "medusa"
+    assert services.name_of(None, "medusa") == "medusa-root"
+    assert services.name_of(None, "shop") == "shop"

@@ -40,7 +40,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from repowise.core.build_units.services import RepoServices
+from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
     WORKSPACE_DATA_DIR,
@@ -294,6 +294,14 @@ class SystemGraph:
     groups: list[ServiceGroup] = field(default_factory=list)
     #: Services no link reaches now that an earlier graph had, for their earlier names.
     unlinked: list[SystemNode] = field(default_factory=list)
+    #: The services of each repo that may be older than the first graph with package
+    #: names, so what they were called before is not known. Any other service is newer.
+    undated: dict[str, list[str]] = field(default_factory=dict)
+
+    @property
+    def known_nodes(self) -> list[SystemNode]:
+        """Every service this graph has a name for, linked or not."""
+        return [*self.nodes, *self.unlinked]
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -308,6 +316,8 @@ class SystemGraph:
             data["groups"] = [g.to_dict() for g in self.groups]
         if self.unlinked:
             data["unlinked"] = [n.to_dict() for n in self.unlinked]
+        if self.undated:
+            data["undated"] = self.undated
         return data
 
     @classmethod
@@ -321,6 +331,7 @@ class SystemGraph:
             diagnostics=ExtractionDiagnostics.from_dict(data.get("diagnostics", {})),
             groups=[ServiceGroup.from_dict(g) for g in data.get("groups", [])],
             unlinked=[SystemNode.from_dict(n) for n in data.get("unlinked", [])],
+            undated=data.get("undated", {}),
         )
 
     def adjacency(
@@ -455,7 +466,7 @@ class _GraphBuilder:
                 id=nid,
                 repo=repo,
                 service_path=service,
-                name=self._services[repo].name_of(service, repo) if service else repo,
+                name=self._services.get(repo, NO_SERVICES).name_of(service, repo),
             )
         return nid
 
@@ -676,7 +687,7 @@ def load_system_graph(workspace_root: Path) -> SystemGraph | None:
 
 def _keep_former_names(
     graph: SystemGraph,
-    last: SystemGraph,
+    last: SystemGraph | None,
     repos: Collection[str],
     loaded: Mapping[str, RepoServices],
 ) -> None:
@@ -684,17 +695,42 @@ def _keep_former_names(
 
     One of *repos* that is not in *loaded* could not be read, and keeps its services.
     """
-    before = {n.id: n for n in [*last.nodes, *last.unlinked]}
+    dated = last.undated if last and last.version >= _PACKAGE_NAMES else {}
+    graph.undated = _undated(dated, repos, loaded)
+    if last is None:
+        return
+    before = {n.id: n for n in last.known_nodes}
     linked = {n.id for n in graph.nodes}
     away = [n for n in before.values() if n.id not in linked and n.service_path and n.repo in repos]
     graph.unlinked = [now for was in away if (now := _unlinked(was, loaded.get(was.repo)))]
-    for node in [*graph.nodes, *graph.unlinked]:
-        if (was := before.get(node.id)) is None:
-            continue
-        # A graph from before the package names says what each folder was called.
-        if was.former is not None or was.name != node.name or last.version < _PACKAGE_NAMES:
-            names = dict.fromkeys([*(was.former or ()), was.name])
-            node.former = [n for n in names if n != node.name]
+    for node in graph.known_nodes:
+        if was := before.get(node.id):
+            node.former = _former(node, was, last.version)
+        elif node.service_path and node.repo in dated:
+            # One added since then never had another name.
+            node.former = None if node.service_path in dated[node.repo] else []
+
+
+def _former(node: SystemNode, was: SystemNode, version: int) -> list[str] | None:
+    """The earlier names of *node*, which a graph of *version* has as *was*."""
+    # A graph from before the package names says what each folder was called.
+    if was.former is None and was.name == node.name and version >= _PACKAGE_NAMES:
+        return None
+    return [n for n in dict.fromkeys([*(was.former or ()), was.name]) if n != node.name]
+
+
+def _undated(
+    dated: Mapping[str, list[str]], repos: Collection[str], loaded: Mapping[str, RepoServices]
+) -> dict[str, list[str]]:
+    """:attr:`SystemGraph.undated` after a build. A repo starts with all its services and only
+    loses some, so a later one is known to be new."""
+    out: dict[str, list[str]] = {}
+    for repo in repos:
+        paths = loaded[repo].paths if repo in loaded else dated.get(repo)
+        if paths is not None:
+            older = set(dated.get(repo, paths))
+            out[repo] = [p for p in paths if p in older]
+    return out
 
 
 def _unlinked(was: SystemNode, services: RepoServices | None) -> SystemNode | None:
@@ -710,7 +746,7 @@ def _unlinked(was: SystemNode, services: RepoServices | None) -> SystemNode | No
 def earlier_service_names(graph: SystemGraph, repo: str) -> dict[str, str]:
     """Each earlier name, lower case, that only one service of *repo* had, to its folder."""
     had: dict[str, set[str]] = defaultdict(set)
-    for node in [*graph.nodes, *graph.unlinked]:
+    for node in graph.known_nodes:
         if node.repo == repo and node.service_path:
             folder_name = [node.name] if graph.version < _PACKAGE_NAMES else []
             for name in (*(node.former or ()), *folder_name):
@@ -742,7 +778,7 @@ async def run_system_graph_build(
         services_by_repo,
         aliases,
         store.contracts,
-        services_from_nodes(n.to_dict() for n in last.nodes) if last else None,
+        services_from_nodes(n.to_dict() for n in last.known_nodes) if last else None,
     )
 
     diagnostics = build_diagnostics(store.contracts, store.contract_links, store.extraction_stats)
@@ -758,8 +794,7 @@ async def run_system_graph_build(
         repo_tags={entry.alias: entry.tags for entry in ws_config.repos},
     )
 
-    if last:
-        _keep_former_names(graph, last, aliases, loaded)
+    _keep_former_names(graph, last, aliases, loaded)
     out_path = save_system_graph(graph, workspace_root)
     _log.info(
         "System graph built: %d nodes, %d edges, %d unmatched consumers → %s",

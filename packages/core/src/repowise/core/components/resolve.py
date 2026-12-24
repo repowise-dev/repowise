@@ -50,8 +50,10 @@ from repowise.core.build_units.names import (
     ROUTE_SEGMENT,
     assign_names,
     folder_names,
+    folder_slug,
     hashed_name,
     package_slug,
+    root_name,
 )
 from repowise.core.components.catalog import Component
 from repowise.core.empty_matchers import Renaming
@@ -100,11 +102,13 @@ def derive_from_build_units(
     file_paths: Iterable[str],
     repo_name: str,
     services: Mapping[str, str] = MappingProxyType({}),
+    checkout: str = "",
 ) -> list[Component]:
     """Components for ``(name, root)`` build units, or none when they hold under half the code.
 
     A unit whose root is in *services* has the name given there, and the others
-    are named by the same rule (:mod:`repowise.core.build_units.names`).
+    are named by the same rule (:mod:`repowise.core.build_units.names`). *checkout*
+    is the repo's own folder, which named the repo up to 0.65.
 
     A unit at the repo root (``""``) takes every file no deeper unit holds and
     is named after the repo. Folders that keep their
@@ -121,7 +125,7 @@ def derive_from_build_units(
     named = _unit_roots(units, files, repo_name)
     if not _holds_most_code(named, files):
         return []
-    former = _former_names(named)
+    former = _former_names(named, checkout or repo_name)
     comps = [
         Component(
             name=name,
@@ -145,11 +149,13 @@ def derive_from_build_units(
     return comps
 
 
-def _former_names(named: dict[str, str]) -> dict[str, tuple[str, ...]]:
+def _former_names(named: dict[str, str], checkout: str) -> dict[str, tuple[str, ...]]:
     """What 0.65 called the component at each root of *named*: by its folder in a
     workspace, by its package's whole name in a repo alone."""
     folders = _assign_names([root for root in named if root])
     wholes = {root: package_slug(package) for root, package in named.items()}
+    if "" in wholes:
+        wholes[""] = wholes[""] or folder_slug(checkout) or "repo"
     first: dict[str, str] = {}
     for root in sorted(named, key=lambda r: (r.count("/") if r else -1, r)):
         first.setdefault(wholes[root].lower(), root)
@@ -210,8 +216,7 @@ def _unit_names(
     out = {root: services[root] for root in named if root in services}
     if "" in named:
         whole = package_slug(repo_name) or "repo"
-        taken = {name.lower() for name in out.values()}
-        out[""] = f"{whole}-root" if whole.lower() in taken else whole
+        out[""] = root_name(whole, out.values())
     rest = {root: name for root, name in named.items() if root not in out}
     return out | assign_names(rest, taken=[OUTSIDE_UNITS, *out.values()])
 
@@ -257,11 +262,12 @@ def derive_from_directories(file_paths: Iterable[str]) -> list[Component]:
 
 
 def repo_wide_when_flat(
-    derived: list[Component], file_paths: Iterable[str], repo_name: str
+    derived: list[Component], file_paths: Iterable[str], repo_name: str, checkout: str = ""
 ) -> list[Component]:
     """*derived*, or one component for the whole repo when *derived* does not
     divide it (see the module docstring). Dot-directories and root dot-files
-    stay unassigned, as they do under directory derivation."""
+    stay unassigned, as they do under directory derivation. Up to 0.65 that one
+    was called after *checkout*, the repo's own folder."""
     files = [p for p in file_paths if not p.startswith(".")]
     if not files:
         return derived
@@ -273,12 +279,15 @@ def repo_wide_when_flat(
     placed_code = sum(1 for p in placed if p.lower().endswith(code))
     if placed and at_root * 2 <= len(files) and root_code <= placed_code:
         return derived
+    name = package_slug(repo_name) or "repo"
+    was = folder_slug(checkout or repo_name) or "repo"
     return [
         Component(
-            name=package_slug(repo_name) or "repo",
+            name=name,
             paths=("**", "!/.*"),
             source="repo",
             root=REPO_ROOT,
+            former=(was,) if was != name else (),
         )
     ]
 

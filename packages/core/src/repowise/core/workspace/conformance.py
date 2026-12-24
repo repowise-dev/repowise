@@ -338,14 +338,14 @@ def _covering(
     if not was:
         return covers, None
     kept = not now or any(n.former for n in was)
+    # Of those covered now, the ones that only took the name are not meant.
+    took = [n for n in now if not kept or not (_covers_place(n, pattern) or had_it(n))]
     renaming = Renaming(
-        tuple((n.name, n.service_path or "") for n in was), tuple(n.id for n in now), kept
+        tuple((n.name, n.service_path or "") for n in was), tuple(n.id for n in took), kept
     )
     if not kept:
         return covers, renaming
-    # Of those covered now, the ones that only took the name are not meant.
-    ids = {n.id for n in was}
-    ids |= {n.id for n in now if _covers_place(n, pattern) or had_it(n)}
+    ids = {n.id for n in [*was, *now]} - {n.id for n in took}
     return (lambda node, _tags: node.id in ids), renaming
 
 
@@ -366,7 +366,7 @@ def _known_nodes(graph: SystemGraph, tags_by_repo: dict[str, list[str]]) -> list
     """Every service a rule may name: a repo no link was found for has no node, but it exists."""
     alone = sorted(set(tags_by_repo) - {n.repo for n in graph.nodes})
     repos = [SystemNode(id=r, repo=r, service_path=None, name=r) for r in alone]
-    return [*graph.nodes, *graph.unlinked, *repos]
+    return [*graph.known_nodes, *repos]
 
 
 def check_conformance(
@@ -465,7 +465,7 @@ def pattern_changes(
     reads the same as one written with the new names.
     """
     tags = tags_by_repo or {}
-    before = {n.id: n for n in [*last.nodes, *last.unlinked]}
+    before = {n.id: n for n in last.known_nodes}
     nodes = _known_nodes(graph, tags)
     renamed = [n for n in nodes if n.id in before and before[n.id].name != n.name]
     out: list[str] = []

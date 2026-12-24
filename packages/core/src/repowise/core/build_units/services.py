@@ -33,7 +33,7 @@ from repowise.core.build_units.model import (
     build_file_languages,
     path_language,
 )
-from repowise.core.build_units.names import assign_names
+from repowise.core.build_units.names import assign_names, root_name
 from repowise.core.code_origin import NON_SERVING_ORIGINS, path_origin
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.support_paths import is_example_path
@@ -105,11 +105,11 @@ class RepoServices:
     def name_of(self, service: str | None, repo: str = "") -> str:
         """What to call the service at *service* (:mod:`.names`), on every surface.
 
-        The repo itself goes by *repo*. A second package at the repo root that has
+        The repo itself goes by *repo* (:func:`.names.root_name`). A second package at the repo root that has
         the repo's name goes by its manifest.
         """
         if not service:
-            return repo
+            return root_name(repo, (self.name_of(path, repo) for path in self.paths))
         if service in self.names:
             return self.names[service]
         if not self._assigned:

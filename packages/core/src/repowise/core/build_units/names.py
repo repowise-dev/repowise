@@ -55,6 +55,11 @@ def _candidates(path: str, package: str) -> list[str]:
     return [n for n in (own or package_slug(leaf), *folders) if n]
 
 
+def root_name(repo: str, taken: Iterable[str]) -> str:
+    """What the repo itself goes by beside its parts in *taken*: *repo*, unless one has that."""
+    return f"{repo}-root" if repo.lower() in {name.lower() for name in taken} else repo
+
+
 def folder_beside(name: str, folder: str | None) -> str:
     """The folder to show beside *name*, or ``""`` when the name already says it."""
     if not folder or folder.rsplit("/", 1)[-1].lower() == name.lower():
@@ -126,5 +131,6 @@ __all__ = [
     "folder_slug",
     "hashed_name",
     "package_slug",
+    "root_name",
     "short_package_name",
 ]

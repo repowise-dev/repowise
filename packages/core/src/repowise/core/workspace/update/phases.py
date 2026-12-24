@@ -467,7 +467,7 @@ async def _run_view_phase(
         services_by_repo,
         {r.alias: (workspace_root / r.path).resolve() for r in ws_config.repos},
         workspace_root / WORKSPACE_DATA_DIR,
-        services_from_nodes(n.to_dict() for n in system_graph.nodes) if system_graph else None,
+        services_from_nodes(n.to_dict() for n in system_graph.known_nodes) if system_graph else None,
     )
     timings.on_phase_done("run_view")
     _log_phase(

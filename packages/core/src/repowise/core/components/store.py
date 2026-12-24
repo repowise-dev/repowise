@@ -69,7 +69,7 @@ async def load_repo_components(
     files = [r[0] for r in rows]
 
     repo_name = member_alias(root) or root.name
-    derived = await _build_unit_components(session, repository_id, files, repo_name)
+    derived = await _build_unit_components(session, repository_id, files, repo_name, root.name)
     if not derived:
         modules = (
             await session.execute(
@@ -83,7 +83,7 @@ async def load_repo_components(
         derived = derive_from_modules((m[0], m[1]) for m in modules) or derive_from_directories(
             files
         )
-        derived = repo_wide_when_flat(derived, files, repo_name)
+        derived = repo_wide_when_flat(derived, files, repo_name, root.name)
     meant = await _earlier_meanings(session, repository_id, root, catalog.components, derived)
     return RepoComponents(
         catalog=catalog,
@@ -170,7 +170,7 @@ def _earlier_service_names(root: Path) -> dict[str, str]:
 
 
 async def _build_unit_components(
-    session: Any, repository_id: str, files: list[str], repo_name: str
+    session: Any, repository_id: str, files: list[str], repo_name: str, checkout: str
 ) -> list[Component]:
     """Components for the repo's stored build units (:func:`derive_from_build_units`),
     each called what the service there is called."""
@@ -182,7 +182,7 @@ async def _build_unit_components(
         return []
     services = await services_of_units(session, repository_id, units)
     names = {path: services.name_of(path, repo_name) for path in services.paths}
-    return derive_from_build_units([(u.name, u.root) for u in units], files, repo_name, names)
+    return derive_from_build_units([(u.name, u.root) for u in units], files, repo_name, names, checkout)
 
 
 _GIT_COLUMNS = (
