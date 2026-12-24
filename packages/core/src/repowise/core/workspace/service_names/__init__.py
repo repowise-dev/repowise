@@ -397,7 +397,9 @@ def _code_folder(folder: str, code_folders: set[str]) -> str:
     module's ``src/main/docker`` builds the module, whatever scripts it holds.
     """
     if f"/{folder}".endswith(_MAVEN_DOCKER):
-        return folder[: -len(_MAVEN_DOCKER)]
+        module = folder[: -len(_MAVEN_DOCKER)]
+        if _holds_code(module, code_folders):
+            return module
     above = folder
     while above and not _holds_code(above, code_folders):
         above = posixpath.dirname(above)

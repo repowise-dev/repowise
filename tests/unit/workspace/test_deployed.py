@@ -178,6 +178,9 @@ def test_a_maven_module_is_the_program_of_its_dockerfiles(tmp_path: Path) -> Non
     ]
     root = {**code, **{f"src/main/docker/{name}": text for name, text in docker.items()}}
     assert _units(_deployment(tmp_path / "root", root)) == [("", "shop", "app")]
+    # A module without code packages the code above it.
+    packaging = {"app/main.py": "x = 1\n", "image/src/main/docker/Dockerfile": java}
+    assert _units(_deployment(tmp_path / "packaging", packaging)) == [("", "shop", "app")]
 
 
 def test_a_dockerfile_counts_alone_only_without_deploy_files(tmp_path: Path) -> None:
