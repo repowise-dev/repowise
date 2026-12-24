@@ -127,7 +127,7 @@ def with_resolved_calls(
             for line in range(call.lines[0], call.lines[1] + 1):
                 at_line[call.file_path, line].append(call.contract)
     kept: list[Contract] = []
-    read, completing = set[object](), set[object]()
+    read, completing, kept_whole = set[object](), set[object](), set[object]()
     for row in contracts:
         same = [c for c in at_line.get((row.file_path, row.line or 0), ()) if _same_verb(c, row)]
         if row.role != "consumer" or row.contract_type != "http":
@@ -137,8 +137,10 @@ def with_resolved_calls(
         if not longer:
             kept.append(row)
             read |= {_key(c) for c in same}
+            kept_whole |= {_key(c) for c in same if c.contract_id == row.contract_id}
     # A line can hold two calls: what completes one row is not a second reading of the other.
-    return [*kept, *(c for key, c in added.items() if key not in read - completing)]
+    known = (read - completing) | kept_whole
+    return [*kept, *(c for key, c in added.items() if key not in known)]
 
 
 def _key(call: Contract) -> tuple[object, ...]:

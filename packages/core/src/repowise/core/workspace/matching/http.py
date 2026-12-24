@@ -183,8 +183,10 @@ def _place_host(
 def _is_outside(host: str, repo_aliases: set[str], names: ServiceNameMap) -> bool:
     """Whether *host*, which names no repo, is surely not a machine of this deployment."""
     first = host.partition(".")[0]
-    if first.isdigit() or host.endswith(".svc") or _place_label(first, repo_aliases, names):
-        return False  # an IP address, or `orders.shop`: a service and its namespace
+    if first.isdigit() or host.endswith(".svc"):
+        return False  # an IP address, or a service and its namespace
+    if host.count(".") == 1 and _place_label(first, repo_aliases, names):
+        return False  # `orders.shop` can be both; `orders.shop.com` cannot
     return _place_host(host, repo_aliases, names)[1]
 
 
@@ -312,24 +314,30 @@ def annotate_consumer_targets(
         if target and c.meta.get("host_prefix"):
             c.meta[PREFIX_PLACED] = True
         base = _call_base_path(c, via, bases, tails)
-        # The code's own default goes once the setting's value, and so its path, is known.
-        given = via is not None and via.kind == ENV and via.value_path is not None
-        default = c.meta.get(DEFAULT_BASE_KEY, "") if given else ""
+        default = _replaced_default(c, via)
         if base or default or DECLARED_PATH in c.meta:
             put_base_path(c, base, default)
         if not external and names.routes:
             target, via = _apply_gateway_route(c, target, via, names)
         if external:
             c.meta["external"] = True
-            if via is not None:
-                c.meta[DEPLOYED_HOST] = via.name
         elif target:
-            c.meta["target_repo"] = target
-            if via is not None and target in repo_aliases:
-                c.meta["target_via"] = via.source
-                if via.file:
-                    c.meta["target_evidence"] = via.file
+            _stamp_target(c, target, via if target in repo_aliases else None)
     _place_public_hosts(contracts)
+
+
+def _replaced_default(consumer: Contract, via: ServiceName | None) -> str:
+    """The path of the code's own default, once the setting's value, and so its path, is known."""
+    given = via is not None and via.kind == ENV and via.value_path is not None
+    return str(consumer.meta.get(DEFAULT_BASE_KEY, "")) if given else ""
+
+
+def _stamp_target(consumer: Contract, target: str, via: ServiceName | None) -> None:
+    consumer.meta["target_repo"] = target
+    if via is not None:
+        consumer.meta["target_via"] = via.source
+        if via.file:
+            consumer.meta["target_evidence"] = via.file
 
 
 def _place_public_hosts(contracts: list[Contract]) -> None:
@@ -364,9 +372,7 @@ def _public_host(c: Contract) -> str | None:
     """The public host an HTTP call marked third-party names, ``None`` for any other contract."""
     if c.role != "consumer" or c.contract_type != "http" or not c.meta.get("external"):
         return None
-    host = c.meta.get(DEPLOYED_HOST)
-    if not host and not c.meta.get("base_token"):
-        host = c.meta.get("host")
+    host = c.meta.get("host") if not c.meta.get("base_token") else None
     return str(host) if host else None
 
 
@@ -509,8 +515,6 @@ def _serving_repo(calls: list[Contract], routes: _RouteIndex) -> str | None:
 #: Stamped when the start of a host is a known name. An unknown one leaves the
 #: call matched by its path, as if it named no host.
 PREFIX_PLACED = "host_prefix_placed"
-#: The host outside the workspace that a deploy file gives, where the code's default has another.
-DEPLOYED_HOST = "deployed_host"
 
 _TARGET_KEYS = (
     "target_repo",
@@ -519,7 +523,6 @@ _TARGET_KEYS = (
     "target_evidence",
     "route_path",
     PREFIX_PLACED,
-    DEPLOYED_HOST,
 )
 
 

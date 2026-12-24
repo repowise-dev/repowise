@@ -115,7 +115,7 @@ async def _read(contracts: Path, repo: str, repo_path: Path) -> dict[str, Any] |
     repos = {repo: repo_path}
     services = await load_services_by_repo(repos)
     named = None if repo in services else _last_named(contracts)
-    return await read_run_view(one_repo_store(store, repo), services, repos, named)
+    return await read_run_view(one_repo_store(store, repo, services), services, repos, named)
 
 
 def _last_named(contracts: Path) -> Mapping[str, RepoServices] | None:

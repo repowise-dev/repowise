@@ -1018,6 +1018,7 @@ def _resolved(path: str, lines: tuple[int, int]) -> ResolvedCall:
         # One of two readings of the line completes the row, and both are sent.
         (["/users"], ["/v1/users", "/users"], ["/v1/users", "/users"]),
         (["/users"], ["/v1/users", "/orders"], ["/v1/users", "/orders"]),
+        (["/v1/users", "/users"], ["/v1/users"], ["/v1/users"]),
     ],
 )
 def test_a_call_read_twice_keeps_one_reading(

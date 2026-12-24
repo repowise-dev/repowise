@@ -464,8 +464,9 @@ def test_a_deployed_address_and_what_the_call_keeps_of_it(tmp_path: Path) -> Non
     [
         ("https://api.partner.example/v1", {}, None),
         ("https://api.partner.example/v1", {"api.partner.example": "orders"}, "orders"),
-        # Its other calls are routes of `orders`.
-        ("https://api.acme.com/v1", {}, "orders"),
+        # The path read is the default's, so it does not say whose route it is.
+        ("https://api.acme.com/v1", {}, None),
+        ("https://orders.stripe.com/v1", {}, None),
         # A machine of the deployment that no file maps: the path still says whose route it is.
         ("http://10.0.0.5:8000", {}, ""),
         ("http://orders.shop:80", {}, ""),
