@@ -234,8 +234,7 @@ class Values:
         """The values ``a or b or c`` can have: an unset or unknown one leaves it to the next."""
         out: list[Value] = []
         unknown: list[Template] = []
-        for option in options:
-            found = self._of(option, frame, depth)
+        for found in (self._of(option, frame, depth) for option in options):
             unset = [v for v in found if self._may_be_unset(v)]
             unknown += [v for v in unset if isinstance(v, tuple) and any(v)]
             settled = [v for v in found if v not in unset]
@@ -245,6 +244,11 @@ class Values:
             out += settled
             if settled and not any(self._is_param(v) for v in settled):
                 break
+        return self._with_setting(unknown, out)
+
+    @staticmethod
+    def _with_setting(unknown: list[Template], out: list[Value]) -> list[Value]:
+        """*out*, the values of an ``or``, with the setting among its *unknown* ones in front."""
         given = [t for t in unknown if isinstance(t[0], Hole) and is_setting(t[0].name)]
         if given and len(out) == 1 and isinstance(out[0], tuple):
             return [or_else(given[0], out[0])]

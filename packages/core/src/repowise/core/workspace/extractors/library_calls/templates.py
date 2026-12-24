@@ -103,6 +103,10 @@ def sliced(template: Template, start: int, stop: int | None) -> Template:
             return (replace(template[0], unset=sliced(unset, start, stop)),)
     if len(template) == 1 and isinstance(template[0], str):
         return (template[0][start:stop],)
+    return _cut(template, start, stop)
+
+
+def _cut(template: Template, start: int, stop: int | None) -> Template:
     first, last = starts_with(template), template[-1] if template else ""
     if start >= 0 and stop is None and len(first) > start:
         return (first[start:], *template[1:])
@@ -149,29 +153,33 @@ def url_joined(base: Template, path: Template) -> Template:
         return (*base, *path)
     if re.match(r"\w+://", start):
         return path
-    match base:
-        case (Hole(unset=tuple() as unset) as setting,):
-            rooted = start.startswith("/")
-            folder = _host(unset) if rooted else url_joined(unset, (".",))
-            above = replace(setting, unset=trimmed(folder, "rstrip", ("/",)))
-            return (above, *path) if rooted else (above, "/", *path)
-    last = base[-1] if base else None
     if start.startswith("/"):
         return (*_host(base), *path)
-    if not isinstance(last, str):
-        return (*base, "/", *path)
-    host, own = _host_and_path(last) if len(base) == 1 else ("", last)
-    return (*base[:-1], host + (own[: own.rfind("/") + 1] or "/"), *path)
+    return (*_folder(base), "/", *path)
 
 
 def _host(base: Template) -> Template:
     """*base* up to its path. One that ends in a hole may be all host."""
+    match base:
+        case (Hole(unset=tuple() as unset) as setting,):
+            return (replace(setting, unset=_host(unset)),)
     if not base or not isinstance(base[-1], str):
         return base
     host, own = _host_and_path(starts_with(base))
     if own or len(base) == 1:
         return (host,)
     return base[: 2 if host else 1]
+
+
+def _folder(base: Template) -> Template:
+    """*base* up to the last ``/`` of its path."""
+    match base:
+        case (Hole(unset=tuple() as unset) as setting,):
+            return (replace(setting, unset=_folder(unset)),)
+        case (*before, str() as last):
+            host, own = _host_and_path(last) if not before else ("", last)
+            return (*before, host + own[: max(own.rfind("/"), 0)])
+    return base
 
 
 def trimmed(template: Template, operation: str, what: Template) -> Template:

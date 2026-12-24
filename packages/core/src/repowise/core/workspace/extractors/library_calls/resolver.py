@@ -399,29 +399,23 @@ class _Resolver:
         return request.filled(given)
 
     def _constructed(self, p: Param, this: Class | None, hops: int) -> Template:
+        """The one text that every construction of *this* gives *p*, else a hole."""
+        texts = {t for g, call in self._constructions(p, this) for t in self._passed(p, g, call)}
+        texts = texts or set(self._default(p))
+        if hops:
+            above = {q for t in texts for q in t if isinstance(q, Param) and q.fn.constructs}
+            given = {q: self._constructed(q, this, hops - 1) for q in above}
+            texts = {_filled(t, given) for t in texts}
+        only = texts.pop() if len(texts) == 1 else ()
+        written = bool(only) and all(isinstance(x, str) for x in written_out(only))
+        return only if written else (Hole(p.name),)
+
+    def _constructions(self, p: Param, this: Class | None) -> list[tuple[Function, Call]]:
         calls = [] if p.own else list(self._project.callers(p.fn))
         # `super().__init__(...)` gives the field to the objects of that class only.
         extending = {c for _, c in calls if isinstance(c.callee, Member) and c.callee.of == This()}
         chosen = [(g, c) for g, c in calls if c in extending and g.owner is this]
-        chosen = chosen or [(g, c) for g, c in calls if c not in extending] or calls
-        texts = {t for g, call in chosen for t in self._passed(p, g, call)}
-        texts = texts or set(self._default(p))
-        if hops:
-            texts = {
-                tuple(
-                    x
-                    for piece in text
-                    for x in (
-                        self._constructed(piece, this, hops - 1)
-                        if isinstance(piece, Param) and piece.fn.constructs
-                        else (piece,)
-                    )
-                )
-                for text in texts
-            }
-        only = texts.pop() if len(texts) == 1 else ()
-        written = bool(only) and all(isinstance(x, str) for x in written_out(only))
-        return only if written else (Hole(p.name),)
+        return chosen or [(g, c) for g, c in calls if c not in extending] or calls
 
     def _contract(self, request: _Request, sink: _Sink, method: str) -> Contract | None:
         url, path = _url(request.url), request.fn.path
