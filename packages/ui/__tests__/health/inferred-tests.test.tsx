@@ -208,7 +208,7 @@ describe("InferredTestsView", () => {
     // Both sides named, and the denominator is files rather than lines: there
     // is no line-level evidence behind this basis to count.
     expect(screen.getByText("1 of 2 files")).toBeInTheDocument();
-    expect(screen.getByText(/the graph finds no test for the other\s+1/)).toBeInTheDocument();
+    expect(screen.getByText(/the graph finds no\s+test for\s+1\./)).toBeInTheDocument();
   });
 
   it("reads in one line under the figure, the rest behind How this is counted", () => {
