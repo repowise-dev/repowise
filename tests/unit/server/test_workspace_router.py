@@ -476,6 +476,41 @@ async def test_contract_filters_without_rows():
     assert valid.json()["contracts"] == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["contracts", "co-changes", "test-impact", "breaking-changes", "conformance"])
+async def test_empty_repo_without_rows(route):
+    config = _make_ws_config()
+    config.get_repo.return_value = None
+    app = _make_workspace_app(ws_config=config)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(f"/api/workspace/{route}", params={"repo": "", "file": "a.py"})
+    assert response.status_code == 200
+    config.get_repo.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route", "params", "total_key", "expected_total"),
+    [
+        ("contracts", {"repo": ""}, "total_contracts", 4),
+        ("contracts", {"role": ""}, "total_contracts", 4),
+        ("contracts", {"repo": "", "role": ""}, "total_contracts", 4),
+        ("co-changes", {"repo": ""}, "total", 1),
+    ],
+)
+async def test_empty_filters_return_unfiltered_rows(tmp_path, route, params, total_key, expected_total):
+    config = _make_ws_config()
+    config.get_repo.return_value = None
+    app = _make_workspace_app(ws_config=config, enricher=_make_enricher(tmp_path))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        unfiltered = await client.get(f"/api/workspace/{route}")
+        response = await client.get(f"/api/workspace/{route}", params=params)
+    assert response.status_code == 200
+    assert response.json()[total_key] == expected_total
+    assert response.json() == unfiltered.json()
+    config.get_repo.assert_not_called()
+
+
 class TestGetContracts:
     @pytest.mark.asyncio
     async def test_not_workspace_mode(self) -> None:

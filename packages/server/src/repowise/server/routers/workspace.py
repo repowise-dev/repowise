@@ -74,7 +74,7 @@ _log = logging.getLogger("repowise.server.routers.workspace")
 
 def _require_repo(ws_config: Any, repo: str | None) -> None:
     _require_workspace(ws_config)
-    if repo is not None and ws_config.get_repo(repo) is None:
+    if repo and ws_config.get_repo(repo) is None:
         raise HTTPException(status_code=404, detail=f"Unknown repo alias '{repo}' in workspace.")
 
 
@@ -235,7 +235,7 @@ async def get_contracts(
         None, description="Filter: http, grpc, socket, topic, or data"
     ),
     repo: str | None = Query(None, description="Filter by repo alias"),
-    role: Literal["provider", "consumer"] | None = Query(None, description="Filter: provider or consumer"),
+    role: Literal["provider", "consumer", ""] | None = Query(None, description="Filter: provider or consumer"),
     q: str | None = Query(
         None,
         description="Case-insensitive search over id, file, symbol, repo and service. "
@@ -269,7 +269,7 @@ async def get_contracts(
             enricher.contract_links,
             contract_type=contract_type,
             repo=repo,
-            role=role,
+            role=role or None,
             q=q,
             linked=linked,
             include_links=include_links,
