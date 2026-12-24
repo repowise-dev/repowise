@@ -99,6 +99,22 @@ _FILES = {
     "web/ping.ts": (
         "import axios from 'axios';\nimport { ping } from './endpoints';\naxios.get(ping());\n"
     ),
+    # A base imported through a path alias and a re-export.
+    "tsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["./web/*"]}}}',
+    "web/env.ts": "export const API = '/base/v1';\n",
+    "web/config.ts": "export { API } from './env';\n",
+    "other/config.ts": "export const API = '/other';\n",
+    "web/orders.ts": (
+        "import axios from 'axios';\nimport { API } from '@/config';\naxios.get(`${API}/orders`);\n"
+    ),
+    # A wrapper on that base, and a file that calls it beside a `fetch` of its own.
+    "web/send.ts": (
+        "import { API } from '@/config';\n"
+        "export const send = (path, options) => fetch(`${API}${path}`, { method: 'PUT', ...options });\n"
+    ),
+    "web/save.ts": (
+        "import { send } from './send';\nsend('/carts');\nfetch('/health');\n"
+    ),
 }
 
 
@@ -229,6 +245,19 @@ def _move(rel: str, to: str) -> Callable[[Path], object]:
         _swap("web/endpoints.ts", "/v1/ping", "/v2/ping"),
         _drop("web/http.ts"),
         _move("web/endpoints.ts", "web/urls.ts"),
+        # A wrapper other files call: its method, its path, its own base.
+        _swap("web/send.ts", "'PUT'", "'PATCH'"),
+        _swap("web/send.ts", "${API}${path}", "${API}/shop${path}"),
+        _swap("web/send.ts", "{ method: 'PUT', ...options }", "build(path)"),
+        _swap("web/send.ts", "@/config", "../other/config"),
+        _drop("web/send.ts"),
+        # A base two files away, and what the import of it leads to.
+        _swap("web/env.ts", "/base/v1", "/base/v2"),
+        _swap("web/config.ts", "./env", "../other/config"),
+        _swap("tsconfig.json", "./web/*", "./other/*"),
+        _drop("tsconfig.json"),
+        _drop("web/env.ts"),
+        _move("web/config.ts", "web/settings.ts"),
         # A second mount of the same router: neither prefix stands.
         _add(
             "web/other.js",
@@ -534,8 +563,11 @@ def test_the_store_is_dropped_when_code_behind_a_route_changes() -> None:
     imported = set().union(*(_imports(p) for p in read))
     imported |= {p.relative_to(_CORE).as_posix() for p in read}
     #: The walk, its settings and a file listing: they decide which files are
-    #: read, never what one says.
-    elsewhere = {"fs_walk.py", "ingestion/traverser.py", "workspace/config.py"}
+    #: read, never what one says. An import is compared as the file it leads to.
+    elsewhere = {
+        "fs_walk.py", "ingestion/traverser.py", "workspace/config.py",
+        "analysis/import_drift.py", "ingestion/models.py",
+    }  # fmt: skip
     missing = {
         m
         for m in imported - elsewhere

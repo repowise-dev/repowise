@@ -18,6 +18,7 @@ import {
   getWorkspaceConformance,
   getWorkspaceArchitecture,
 } from "@/lib/api/workspace";
+import { folderBeside } from "@repowise-dev/ui/workspace/system-map";
 import { ConformanceAiPrompt } from "./conformance-ai-prompt";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -46,6 +47,13 @@ function reportState(
   if (!report.generated_at) return "never_ran";
   if ((report.rules_evaluated ?? 0) === 0) return "no_rules";
   return "checked";
+}
+
+/** A service's name, with its folder when the name does not say it. The id is `repo::folder`. */
+function nameAndFolder(name: string, id: string): string {
+  if (!name) return id;
+  const folder = folderBeside({ name, path: id.split("::")[1] ?? null });
+  return folder ? `${name} (${folder})` : name;
 }
 
 export default async function ConformancePage() {
@@ -208,13 +216,13 @@ export default async function ConformancePage() {
               >
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
                   <span className="font-medium text-[var(--color-text-primary)]">
-                    {v.source_name || v.source}
+                    {nameAndFolder(v.source_name, v.source)}
                   </span>
                   <span aria-hidden className="text-[var(--color-text-tertiary)]">
                     →
                   </span>
                   <span className="font-medium text-[var(--color-text-primary)]">
-                    {v.target_name || v.target}
+                    {nameAndFolder(v.target_name, v.target)}
                   </span>
                   <span className="font-mono text-[11px] text-[var(--color-text-tertiary)]">
                     {v.edge_kind}

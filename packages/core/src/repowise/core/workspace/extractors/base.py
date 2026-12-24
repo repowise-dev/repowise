@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from repowise.core.test_paths import is_skippable_test_path
 
@@ -25,6 +25,8 @@ from .langs import APEX, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PROTO, RUST
 
 if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import RepoIndex
+
+_T = TypeVar("_T")
 
 # Repowise's own contract-extractor sources. Their docstrings and comments spell
 # out the syntax each dialect matches (``@app.get("/path")``, ``topic::orders``,
@@ -105,9 +107,10 @@ def _comment_mask(suffix: str, content: str, strings: bool = False) -> str | Non
 
 class _FileMemo:
     """What one file's dialects share: each gate token's presence, the masks,
-    the offsets of calls located but not named, and whether a dialect failed."""
+    the offsets of calls located but not named, what :meth:`ScanContext.once`
+    read, and whether a dialect failed."""
 
-    __slots__ = ("failed", "lines", "masks", "tokens", "unresolved")
+    __slots__ = ("failed", "lines", "masks", "results", "tokens", "unresolved")
 
     def __init__(self) -> None:
         self.tokens: dict[str, bool] = {}
@@ -115,6 +118,7 @@ class _FileMemo:
         self.masks: dict[bool, str | None] = {}
         self.lines: tuple[list[str], list[str]] | None = None
         self.unresolved: set[int] = set()
+        self.results: dict[Callable[[ScanContext], Any], Any] = {}
         self.failed = False
 
 
@@ -132,6 +136,9 @@ class ScanContext:
     ``index`` is the repo's read-only symbol table, when the repo has one.
     Every dialect may ignore it and read ``content`` exactly as before.
 
+    ``imports`` says which file of the repo a JS or TS import names, from the importing
+    file and the specifier as written; None for a package or a module nobody has.
+
     Gates and comments are read here once per file, however many dialects
     ask: :meth:`has_any` memoizes each token, and the comment mask is built
     the first time a match asks about it, so a file nothing matches in never
@@ -146,6 +153,7 @@ class ScanContext:
     index: RepoIndex | None = None
     repo_root: Path | None = None
     sql_dialect: str | None = None
+    imports: Callable[[str, str], str | None] | None = None
     _memo: _FileMemo = field(default_factory=_FileMemo, init=False, repr=False, compare=False)
 
     def has_any(self, tokens: tuple[str, ...]) -> bool:
@@ -158,6 +166,13 @@ class ScanContext:
             if found:
                 return True
         return False
+
+    def once(self, read: Callable[[ScanContext], _T]) -> _T:
+        """What *read* makes of this file, read the first time a reader asks."""
+        results = self._memo.results
+        if read not in results:
+            results[read] = read(self)
+        return results[read]
 
     def note_unresolved(self, offset: int) -> None:
         """Record a call at *offset* whose destination this file cannot settle."""
@@ -191,6 +206,11 @@ class ScanContext:
             return False
         mask = self._mask(strings)
         return mask is not None and mask[offset] != content[offset]
+
+    @property
+    def uncommented(self) -> str:
+        """The content with its comments blanked at the same offsets."""
+        return self._mask() or self.content
 
     def in_comment(self, offset: int) -> bool:
         """Whether a match at *offset* (leading whitespace skipped) sits in a comment."""

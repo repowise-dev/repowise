@@ -1483,57 +1483,10 @@ def _full_rescore_interval_days() -> float:
 
 
 def parser_changed(repo_path: Path) -> bool:
-    """Whether the stored graph edges were written by a different parser.
+    """Whether the stored graph was built by other code (:func:`graph_outdated`)."""
+    from repowise.core.pipeline.persist import graph_outdated
 
-    Compares the fingerprint ``persist_incremental_edges`` stamped on the repo
-    row with the running ``graph_fingerprint()``. An unstamped row **is** a
-    change: ``init`` stamps a fresh store, so an unstamped one was written
-    before the stamp or re-indexed over older edges, and the re-parse this
-    triggers is the widen that reconciles and stamps it. Reading absence as
-    current let a parser-only release report "already up to date" on a quiet
-    checkout. A store that cannot be read, has no repository row, or has no
-    edges to reconcile, is not.
-
-    Also true when a test file was never checked for reaching code outside its
-    imports (an index built before that check): selection would run everything until
-    the re-parse stamps it, so a quiet repo must not take the shortcut.
-    """
-    from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.core.analysis.test_reachability import unscanned_test_files
-    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
-    from repowise.core.persistence import (
-        create_engine,
-        create_session_factory,
-        get_repository_by_path,
-        get_session,
-    )
-    from repowise.core.pipeline.persist import has_graph_edges
-
-    async def _stored() -> bool:
-        engine = create_engine(get_db_url_for_repo(repo_path))
-        try:
-            sf = create_session_factory(engine)
-            async with get_session(sf) as session:
-                repo = await get_repository_by_path(session, str(repo_path))
-                if repo is None:
-                    return False
-                stored = repo.graph_edges_parser_fingerprint
-                if stored is None:
-                    # Unstamped with no edges is a store nothing ever indexed
-                    # into: there is nothing a re-parse could reconcile.
-                    if await has_graph_edges(session, repo.id):
-                        return True
-                elif stored != graph_fingerprint():
-                    return True
-                return bool(await unscanned_test_files(session, repo.id))
-        finally:
-            await engine.dispose()
-
-    try:
-        return run_async(_stored())
-    except Exception as exc:
-        log.debug("parser_change_check_failed", error=str(exc))
-        return False
+    return graph_outdated(repo_path)
 
 
 def renderer_changed(

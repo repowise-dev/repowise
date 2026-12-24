@@ -5391,6 +5391,7 @@ export interface RunViewEdge {
   protocol: string | null;
   basis: "contract" | "config";
   count: number;
+  whole_services?: boolean;
   level: "guess" | "unmeasured" | "proven" | null;
   repos: string[];
   evidence: RunViewEvidence[];
@@ -5417,6 +5418,7 @@ export interface RunViewNode {
   basis: "deploy_file" | "runnable_code" | "contract" | "config";
   detail: Record<string, unknown>;
   libraries: string[];
+  provides?: Record<string, number>;
   evidence: RunViewEvidence[];
   evidence_total: number;
   evidence_more?: Record<string, number> | null;
@@ -7248,6 +7250,11 @@ export interface ZoomContainerResponse {
   file_count?: number;
 }
 
+export interface ZoomEntryFileResponse {
+  path: string;
+  walkthrough_page_id?: string | null;
+}
+
 export interface ZoomExternalResponse {
   id: string;
   name: string;
@@ -7305,6 +7312,7 @@ export interface ZoomNodeResponse {
   on_flow?: boolean;
   technologies?: string[];
   container_ids?: string[];
+  entry_files?: ZoomEntryFileResponse[];
 }
 
 export interface ZoomRelationResponse {

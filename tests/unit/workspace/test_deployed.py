@@ -160,6 +160,29 @@ def test_a_folder_with_no_code_builds_the_code_above_it(tmp_path: Path) -> None:
     assert declared_ports(found) == {("shop", None): frozenset({8000, 8080})}
 
 
+def test_a_maven_module_is_the_program_of_its_dockerfiles(tmp_path: Path) -> None:
+    java = "FROM eclipse-temurin\nCMD java -jar app.jar\n"
+    docker = {"Dockerfile": java, "run.sh": "x\n"}
+    code = {"src/main/java/App.java": "class App {}\n"}
+    files = {
+        **{f"{at}/{name}": text for at in ("chat", "mail") for name, text in code.items()},
+        **{f"{at}/src/main/docker/{n}": x for at in ("chat", "mail") for n, x in docker.items()},
+        # Beside it a program of its own.
+        "mail/src/main/docker/relay/Dockerfile": "FROM alpine\nCMD relay\n",
+        "mail/src/main/docker/relay/relay.sh": "x\n",
+    }
+    assert _units(_deployment(tmp_path / "modules", files, "chat", "mail")) == [
+        ("chat", "chat", "app"),
+        ("mail", "mail", "app"),
+        ("mail/src/main/docker/relay", "relay", "app"),
+    ]
+    root = {**code, **{f"src/main/docker/{name}": text for name, text in docker.items()}}
+    assert _units(_deployment(tmp_path / "root", root)) == [("", "shop", "app")]
+    # A module without code packages the code above it.
+    packaging = {"app/main.py": "x = 1\n", "image/src/main/docker/Dockerfile": java}
+    assert _units(_deployment(tmp_path / "packaging", packaging)) == [("", "shop", "app")]
+
+
 def test_a_dockerfile_counts_alone_only_without_deploy_files(tmp_path: Path) -> None:
     files = {
         "a/a.py": "x = 1\n",

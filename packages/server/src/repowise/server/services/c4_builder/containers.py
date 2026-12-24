@@ -8,19 +8,18 @@ model agrees.
 
 Each container's ``language``, ``file_count``, and ``symbol_count`` are
 aggregated from its files' ``graph_nodes`` rows; ``language`` counts code files
-only. The name is the manifest's declared package name when the checkout is
-readable.
+only. A container has the name its service has everywhere
+(:meth:`repowise.core.build_units.services.RepoServices.name_of`).
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.c4.containers import assign_containers, container_name
+from repowise.core.analysis.c4.containers import assign_containers
 from repowise.core.analysis.kg_inputs import _dominant_language as _most_common_language
 from repowise.core.build_units.services import NO_SERVICES, load_repo_services
 from repowise.core.ids import ContainerId, render
@@ -37,14 +36,10 @@ async def detect_containers(
     repository_id: str,
     *,
     root_name: str | None = None,
-    local_path: str | None = None,
 ) -> tuple[list[Container], dict[str, str], list[GraphNode]]:
     """The containers of ``repository_id``, the container id of each file in one, and all files.
 
-    A container is named by its manifest's package name, read from
-    ``local_path`` when that checkout exists. Otherwise ``root_name`` (the
-    repository name) labels the root container, which would serialize as the
-    uninformative ``"."``, and any other container is named by its path.
+    ``root_name`` (the repository name) labels the root container.
 
     Stable ordering by ``path`` so the C4 diagram doesn't reshuffle between
     requests.
@@ -59,16 +54,14 @@ async def detect_containers(
             grouped[owner[node.node_id]].append(node)
 
     fallback_root_name = (root_name or ".").strip() or "."
-    checkout = Path(local_path) if local_path else None
     containers: list[Container] = []
     for root in sorted(grouped):
         nodes = grouped[root]
         lang = _dominant_language(nodes)
-        name = container_name(checkout, services, root, fallback_root_name)
         containers.append(
             Container(
                 id=container_id(root),
-                name=name or root or fallback_root_name,
+                name=services.name_of(root, fallback_root_name),
                 path=root,
                 language=lang,
                 file_count=len(nodes),

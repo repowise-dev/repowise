@@ -653,6 +653,7 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     used to sit on a page of its own that described the same repository at the
     same altitude; that page retired and its id redirects here.
     """
+    from ..onboarding.introduction import introduction
     from ..overview_tables import select_capabilities
     from .system_map import build_run_system_map
 
@@ -709,11 +710,14 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
                     # directory the walker skipped reads as zero rather than
                     # going unmentioned.
                     parsed_files=run.parsed_files,
+                    page_titles=run.kept_titles(),
                     capabilities=capabilities,
                     # What a first-time reader needs: the README, the commands
                     # and walkthroughs, the parts. Only a model writes from it,
                     # so a keyless run does not build it.
                     material=material,
+                    # The page without a model quotes the README on what it is.
+                    introduction=introduction(_doc_sources(run)),
                     # Material that failed to build is not an empty repository:
                     # the page renders structurally and stays unwritten.
                     structural_only=unavailable,
@@ -896,6 +900,7 @@ def _present_slots(gen: Any, specs: list[Any], contexts: dict[str, Any]) -> set[
 
 async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
     """The shared inputs of the onboarding pages this run writes."""
+    from ...pipeline.held_routes import RunOrigins
     from .front_page import run_journeys, top_parts
 
     kg_layers: tuple[dict, ...] = ()
@@ -933,6 +938,14 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
         tour_stops=tuple(run.tour_stops),
         doc_sources=_doc_sources(run),
         journeys=tuple(run_journeys(run)),
+        flow_plans=tuple(run.titled_flow_plans()),
         parts=parts,
+        repo_path=Path(run.repo_path) if run.repo_path else None,
+        origins=(
+            RunOrigins(Path(run.repo_path), run.parsed_files, run.source_map)
+            if run.repo_path
+            else {}
+        ),
         surfaces=_surfaces(run),
+        page_titles=tuple(run.kept_titles()),
     )

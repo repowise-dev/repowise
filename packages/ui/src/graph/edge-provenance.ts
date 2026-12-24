@@ -277,8 +277,9 @@ const TERMINATIONS = {
     isLimit: true,
   },
   excluded_target: {
-    label: "Test or fixture",
-    sentence: "Every next step was a test, demo or fixture, which traces do not follow.",
+    label: "Not product code",
+    sentence:
+      "Every next step was in a test, a test double, an example, or a tooling or build file, which traces do not follow.",
     isLimit: false,
   },
   no_callees: {

@@ -30,6 +30,7 @@ Symbol-level edges (all carry a `confidence` score from 0.0 to 1.0):
 | `calls` | `CallResolver`, and a pass for Pascal property accessors (37 named resolution origins, each with a fixed confidence) | `validate_token` calls `hash_password` |
 | `dispatches_to` | Heritage pass | base `Handler.run` dispatches_to `JsonHandler.run` |
 | `references` | `@reference.name` captures | a dispatch table names `on_signal` without calling it |
+| `starts_job` | Celery sends (`delay`, `apply_async`) | `signup` queues the task `send_welcome` |
 | `framework_binds` | Framework handlers | a pytest fixture binds to the test that requests it |
 
 Framework edges are detected automatically when the tech stack includes Django, FastAPI, Flask, or pytest. They capture real runtime dependencies that static import resolution misses (e.g., `conftest.py` fixtures are loaded by pytest, not imported directly by test files).
@@ -93,7 +94,7 @@ so a wrong class of edge is found and fixed once for every call site that
 strategy touched. At the bottom of the ladder the resolver declines to guess,
 trading recall for precision.
 
-### Why `references` and `framework_binds` are separate edge types
+### Why `references`, `framework_binds` and `starts_job` are separate edge types
 
 A handler in a dispatch table is never called anywhere a parser can see.
 Counting that as "no use" would report whole registration layers as safe to
@@ -101,7 +102,8 @@ delete, so a handle to a function is a `references` edge. `framework_binds`
 separates the opposite case: a fixture nobody calls and a collaborator nobody
 constructs are both used, by the container, but an inferred wiring hop is not
 source, and rendering it as a call would put it into an execution flow as
-though someone had written it.
+though someone had written it. `starts_job` joins a function to the Celery task it
+queues: the send is in the source, but the task runs later, in a worker.
 
 ### How accuracy is measured
 

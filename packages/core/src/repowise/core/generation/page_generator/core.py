@@ -165,6 +165,9 @@ class PriorPage:
     #: Persisted ``title``: the name other pages call this one by. Retained
     #: even when bodies are not loaded.
     title: str = ""
+    #: Persisted ``updated_at`` (ISO-8601 UTC): when the text was written. A
+    #: page that reuses the text keeps the date.
+    updated_at: str = ""
 
 
 class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin):
@@ -659,6 +662,9 @@ class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin
         # exists byte-identically.
         if response.usage.get("reused_from_prior_run"):
             page.metadata["reused_from_prior_run"] = True
+            prior = self._prior_pages.get(page.page_id)
+            if prior is not None and prior.updated_at:
+                page.updated_at = prior.updated_at
         # A first attempt was rejected and the re-ask produced this page. Feeds
         # the report's "Self-repaired pages" row, so a run says how often the
         # backstop was load-bearing instead of only how often it failed.

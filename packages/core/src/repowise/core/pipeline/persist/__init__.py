@@ -18,6 +18,7 @@ from typing import Any
 import structlog
 
 from ..held_files import held_by_result
+from ..held_routes import routes_to_store
 from ..index_persistence import IndexWrite, apply_index_persistence
 from .analysis import (
     persist_analysis,
@@ -46,8 +47,8 @@ from .graph import (
     _edge_row,
     _prune_vanished_symbol_nodes,
     _stamp_betweenness_commit,
-    _stored_edges_parser_fingerprint,
     apply_stored_complexity,
+    graph_outdated,
     has_graph_edges,
     persist_graph_nodes,
     persist_incremental_edges,
@@ -58,6 +59,8 @@ from .graph import (
     prune_absent_synthetic_nodes,
     restore_stored_complexity,
     stamp_edges_parser_fingerprint,
+    stored_graph_fingerprint,
+    stored_graph_outdated,
     stored_symbol_complexity,
 )
 from .health import (
@@ -142,7 +145,8 @@ async def _refresh_commit_health(result: Any, session: Any, repo_id: str) -> Non
 
 
 async def persist_routes(result: Any, session: Any, repo_id: str) -> None:
-    """Store the repo's HTTP routes (``http_routes``) from its working tree.
+    """Store the repo's HTTP routes (``http_routes``): the ones the run holds
+    (:mod:`..held_routes`), else read from its working tree.
 
     After symbols and analysis: handlers bind to the stored symbols, and the
     ``code_origin`` rule reads the stored origins. A result with no
@@ -155,7 +159,13 @@ async def persist_routes(result: Any, session: Any, repo_id: str) -> None:
     from repowise.core.workspace.repo_routes import refresh_route_table
 
     try:
-        await refresh_route_table(session, repo_id, repo_path, held=held_by_result(result))
+        await refresh_route_table(
+            session,
+            repo_id,
+            repo_path,
+            held=held_by_result(result),
+            read=routes_to_store(getattr(result, "graph_builder", None)),
+        )
     except Exception as exc:  # a derived table never fails an index
         logger.warning("route_table_not_written", error=repr(exc))
 
@@ -364,6 +374,7 @@ async def persist_pipeline_result(
         graph_nodes=result.graph_builder.graph().number_of_nodes(),
         symbols=symbol_count,
         git_files=len(result.git_metadata_list),
+        routes_not_held=getattr(result.graph_builder, "routes_not_held", None),
     )
     await apply_index_persistence(
         session,

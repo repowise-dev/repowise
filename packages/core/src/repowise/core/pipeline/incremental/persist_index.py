@@ -451,6 +451,8 @@ async def refresh_route_table(ctx: IncrementalPersist) -> None:
             ctx.file_diffs,
             log=ctx.log,
             held=held_by_build(ctx.graph_builder, ctx.source_map),
+            graph_builder=ctx.graph_builder,
+            graph=ctx.graph_code(),
         )
 
 
@@ -464,6 +466,8 @@ async def refresh_statement_site_index(ctx: IncrementalPersist) -> None:
             ctx.file_diffs,
             log=ctx.log,
             held=held_by_build(ctx.graph_builder, ctx.source_map),
+            graph_builder=ctx.graph_builder,
+            graph=ctx.graph_code(),
         )
 
 

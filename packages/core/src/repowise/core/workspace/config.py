@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from functools import lru_cache
 from pathlib import Path
@@ -502,16 +503,37 @@ def find_workspace_root(start: Path | None = None, *, any_repo: bool = False) ->
         current = parent
 
 
-def _member_paths(ws_root: Path) -> frozenset[Path]:
-    """Where the members of the workspace at *ws_root* are, resolved. Kept per state
+def member_alias(repo_root: Path) -> str | None:
+    """What the workspace around *repo_root* calls it, None for a repo that is no member."""
+    ws_root = find_workspace_root(repo_root)
+    if ws_root is None:
+        return None
+    try:
+        return WorkspaceConfig.load(ws_root).alias_for_path(ws_root, repo_root)
+    except Exception:  # any broken config: callers report it as before
+        return None
+
+
+def _member_paths(ws_root: Path) -> Mapping[Path, str]:
+    """The alias of each member of the workspace at *ws_root*, by its resolved path. Kept per state
     of its file: tool calls ask each time, and a long list is slow to parse."""
     stat = (ws_root / WORKSPACE_CONFIG_FILENAME).stat()
     return _member_paths_at(ws_root, stat.st_mtime_ns, stat.st_size)
 
 
 @lru_cache(maxsize=16)
-def _member_paths_at(ws_root: Path, _mtime_ns: int, _size: int) -> frozenset[Path]:
-    return frozenset((ws_root / e.path).resolve() for e in WorkspaceConfig.load(ws_root).repos)
+def _member_paths_at(ws_root: Path, _mtime_ns: int, _size: int) -> Mapping[Path, str]:
+    return {(ws_root / e.path).resolve(): e.alias for e in WorkspaceConfig.load(ws_root).repos}
+
+
+def workspace_member(repo_path: Path | str) -> tuple[Path, str] | None:
+    """The workspace root and the alias of *repo_path* in it; None when it is no member.
+
+    The repo a workspace file sits in need not be one of its members.
+    """
+    ws_root = find_workspace_root(Path(repo_path))
+    alias = _member_paths(ws_root).get(Path(repo_path).resolve()) if ws_root else None
+    return (ws_root, alias) if ws_root and alias else None
 
 
 def in_repo_contracts(repo_path: Path | str) -> bool | None:
@@ -526,11 +548,8 @@ def in_repo_contracts(repo_path: Path | str) -> bool | None:
 
     try:
         setting = current(repo_path, "contracts.in_repo")
-        if setting.source is Source.DEFAULT:
-            ws_root = find_workspace_root(Path(repo_path))
-            # The repo a workspace file sits in need not be one of its members.
-            if ws_root and Path(repo_path).resolve() in _member_paths(ws_root):
-                return False
+        if setting.source is Source.DEFAULT and workspace_member(repo_path):
+            return False
     except Exception:
         return None
     return bool(setting.value)

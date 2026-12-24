@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   queryValues: {} as Record<string, unknown>,
   setView: vi.fn(),
+  replace: vi.fn(),
 }));
 
 vi.mock("nuqs", () => {
@@ -55,7 +56,7 @@ vi.mock("nuqs", () => {
 });
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: vi.fn() }),
+  useRouter: () => ({ replace: mocks.replace }),
 }));
 
 vi.mock("@/components/architecture/graph-view", () => ({
@@ -116,6 +117,11 @@ describe("Architecture page view routing", () => {
     await mount("tree");
     expect(screen.getByTestId("tree-view").textContent).toBe("tree:tree");
     expect(screen.queryByTestId("graph-view")).toBeNull();
+  });
+
+  it("sends a saved link to the layers to the code, not to the services", async () => {
+    await mount("layers");
+    expect(mocks.replace).toHaveBeenCalledWith("/repos/r1/knowledge-graph?view=code");
   });
 
   it("still mounts the canvas for the two scopes it draws", async () => {

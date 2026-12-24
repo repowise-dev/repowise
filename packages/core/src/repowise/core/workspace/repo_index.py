@@ -17,6 +17,7 @@ it holds — see :func:`.extractors.from_index.symbols_for_content`.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -119,6 +120,7 @@ class RepoIndex:
         self._by_name: dict[str, list[IndexedSymbol]] = {}
         self._externals: list[ExternalImport] = []
         self._origins: Mapping[str, str] | None = None
+        self._graph: Any = None
 
     @classmethod
     def from_symbols(
@@ -130,6 +132,8 @@ class RepoIndex:
         session: Any = None,
         names: Mapping[str, Sequence[IndexedSymbol]] | None = None,
         origins: Mapping[str, str] | None = None,
+        externals: Iterable[ExternalImport] = (),
+        graph: Any = None,
     ) -> RepoIndex:
         """An index over *symbols* the caller already holds, with no database.
 
@@ -140,6 +144,11 @@ class RepoIndex:
         *origins* maps a path to its stored ``code_origin``, for a caller whose
         *session* cannot read the health rows; contract extraction judges an
         end's origin by it in place of the session (see :attr:`origins`).
+        *externals* are the ``imports`` edges leaving the repo
+        (:meth:`external_import_edges`). *graph* is the repo's whole built graph,
+        for a caller whose graph is not stored yet. It wins over *session* where
+        both are given, and needs *origins*: without them a test's calls count as
+        production ones.
         """
         index = cls(alias, Path(), session, None, repo_id=repo_id)
         index._index(symbols)
@@ -147,6 +156,8 @@ class RepoIndex:
             index._by_name = names  # type: ignore[assignment]
         if origins is not None:
             index._origins = origins
+        index._externals = list(externals)
+        index._graph = graph
         return index
 
     # -- Loading -----------------------------------------------------------
@@ -226,6 +237,26 @@ class RepoIndex:
 
     # -- Public API --------------------------------------------------------
 
+    def fingerprint(self) -> str:
+        """Equal for two indexes with the same symbols and the same imports leaving the repo."""
+        symbols = sorted(
+            (
+                s.symbol_id,
+                s.name,
+                s.qualified_name,
+                s.kind,
+                s.signature,
+                s.start_line,
+                s.end_line,
+            )
+            for held in self._by_file.values()
+            for s in held
+        )
+        externals = sorted(
+            (e.source_file, e.external_name, sorted(e.imported_names)) for e in self._externals
+        )
+        return hashlib.sha256(repr((symbols, externals)).encode()).hexdigest()
+
     @property
     def session(self) -> AsyncSession | Any:
         """The connection the index holds; reachability queries run on it too."""
@@ -235,6 +266,11 @@ class RepoIndex:
     def origins(self) -> Mapping[str, str] | None:
         """Stored ``code_origin`` by path the caller handed in, or ``None`` (read the session)."""
         return self._origins
+
+    @property
+    def graph(self) -> Any:
+        """The repo's built graph the caller handed in, or ``None`` (read the session)."""
+        return self._graph
 
     def files(self) -> Collection[str]:
         """Every file with parsed symbols (POSIX, repo-relative)."""
@@ -300,9 +336,7 @@ class RepoIndex:
         found = self._by_name.get(parts[-1], ())
         if len(found) > 1 and len(parts) > 1:
             tail = parts[-2:]
-            found = [
-                s for s in found if _QUALIFIER_RE.split(s.qualified_name)[-2:] == tail
-            ]
+            found = [s for s in found if _QUALIFIER_RE.split(s.qualified_name)[-2:] == tail]
         return found[0] if len(found) == 1 else None
 
     def external_import_edges(self) -> list[ExternalImport]:
@@ -328,7 +362,9 @@ class WorkspaceIndex:
     reads two repos does not load the symbols of two hundred.
     """
 
-    def __init__(self, repos: dict[str, RepoIndex], openable: dict[str, Path] | None = None) -> None:
+    def __init__(
+        self, repos: dict[str, RepoIndex], openable: dict[str, Path] | None = None
+    ) -> None:
         self._repos = repos
         self._openable = dict(openable or {})
 

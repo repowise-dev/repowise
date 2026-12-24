@@ -104,33 +104,38 @@ def _short_error(name: str, exc: BaseException) -> str:
     return escape(f"{name}: {type(exc).__name__}" + (f": {first}" if first else ""))
 
 
-def refresh_stale_routes(repo_path: Any) -> None:
-    """Fill the route table when the stored one was read by other extractors.
+def refresh_stale_tables(repo_path: Any) -> None:
+    """Fill the route table and the statement sites when other extractors read the stored ones.
 
     Every update outcome runs this, the "already up to date" one included, so
-    an index written before the table (or by an older repowise) gets its routes
-    without waiting for a commit that touches one. When the stamp matches it
-    costs a read of the build units and one primary-key read. Best-effort.
+    an index written before a table (or by an older repowise) gets its rows
+    without waiting for a commit that touches one. When the stamps match it
+    costs a read of the build units and two primary-key reads. Best-effort.
     """
     from repowise.cli.helpers import repo_index_session
     from repowise.core.workspace.repo_routes import refresh_route_table
+    from repowise.core.workspace.statement_sites import refresh_statement_sites
 
     root = Path(repo_path)
 
-    async def _run() -> int | None:
+    async def _run(refresh: Any) -> int | None:
         async with repo_index_session(root) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
-            return await refresh_route_table(session, repo_id, root, changed_paths=())
+            return await refresh(session, repo_id, root, changed_paths=())
 
-    try:
-        written = run_async(_run())
-    except Exception as exc:
-        log.debug("route_table_not_refreshed", error=repr(exc))
-        return
-    if written is not None:
-        log.info("route_table_refreshed", routes=written)
+    for table, refresh in (
+        ("http_routes", refresh_route_table),
+        ("statement_sites", refresh_statement_sites),
+    ):
+        try:
+            written = run_async(_run(refresh))
+        except Exception as exc:
+            log.debug("stored_table_not_refreshed", table=table, error=repr(exc))
+            continue
+        if written is not None:
+            log.info("stored_table_refreshed", table=table, rows=written)
 
 
 def refresh_repo_contracts(repo_path: Any) -> None:
@@ -179,11 +184,12 @@ def refresh_repo_contracts(repo_path: Any) -> None:
         service_links=result.service_links,
         seconds=round(time.monotonic() - start, 3),
     )
-    if not result.contracts and not (result.previous and result.previous.contracts):
+    found = result.contracts or result.links or result.service_links
+    if not found and not (result.previous and result.previous.contracts):
         return
-    # Route links inside the repo (``contract_links``) and host-only links to
-    # another repo (``service_links``) are named apart, so a 0 in one is never
-    # read as the other.
+    # Links inside the repo (calls to its routes, a gateway to its services) and
+    # links to another repo known only by its host are named apart, so a 0 in one
+    # is never read as the other.
     counts = (
         f"Contracts: {result.contracts} found, {result.links} linked in this repo, "
         f"{result.service_links} to other repos"

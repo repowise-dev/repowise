@@ -10,8 +10,14 @@ from typing import Any
 import pytest
 
 from repowise.core.build_units.services import RepoServices
-from repowise.core.workspace.config import WORKSPACE_DATA_DIR, RepoEntry, WorkspaceConfig
+from repowise.core.workspace.config import (
+    WORKSPACE_DATA_DIR,
+    ManualContractLink,
+    RepoEntry,
+    WorkspaceConfig,
+)
 from repowise.core.workspace.contracts import Contract, ContractLink, ContractStore
+from repowise.core.workspace.extractors.masstransit import NAMED_HERE
 from repowise.core.workspace.repo_contracts import run_repo_contract_extraction
 from repowise.core.workspace.repo_index import load_libraries_by_repo, load_services_by_repo
 from repowise.core.workspace.run_view import (
@@ -25,7 +31,11 @@ from repowise.core.workspace.run_view import (
     write_run_view,
 )
 from repowise.core.workspace.run_view.build import MAX_EVIDENCE, is_public_host
-from repowise.core.workspace.service_names import build_service_name_map
+from repowise.core.workspace.service_names import (
+    BasePath,
+    ServiceNameMap,
+    build_service_name_map,
+)
 from repowise.core.workspace.update import analysis_config_changed, run_cross_repo_hooks
 from repowise.core.workspace.update.phases import ANALYSIS_CONFIG_FILENAME
 
@@ -76,7 +86,7 @@ def _view(
 ) -> View:
     """The run view of a workspace holding *files* (``<repo>/<path>``, or a file at its root)."""
     _write(root, files)
-    names = build_service_name_map({r: root / r for r in services}, root)
+    names = build_service_name_map({r: root / r for r in services}, root, services)
     store = ContractStore(
         contracts=contracts or [], contract_links=links or [], service_names=names.to_dict()
     )
@@ -137,6 +147,7 @@ def test_deploy_files_give_programs_stores_and_outside_systems(tmp_path: Path) -
         "file": "compose.yml",
         "line": None,
         "says": "orders builds orders",
+        "says_own": None,
     }
     # An address in a CORS list is one that may call in, so orders calls no web.
     edges = _edges(view)
@@ -163,7 +174,10 @@ def test_a_matched_contract_says_more_than_the_configuration(tmp_path: Path) -> 
         tmp_path,
         {**CODE, "shop/compose.yml": COMPOSE},
         SHOP,
-        [_contract("shop", "web", route, "consumer")],
+        [
+            _contract("shop", "web", route, "consumer"),
+            _contract("shop", "orders", route, "provider"),
+        ],
         [
             _link(route, ("shop", "web"), ("shop", "orders"), strategy="prefix_stripped"),
             _link(route, ("shop", "web"), ("shop", "orders")),
@@ -173,8 +187,43 @@ def test_a_matched_contract_says_more_than_the_configuration(tmp_path: Path) -> 
     assert (call["basis"], call["protocol"], call["count"]) == ("contract", "http", 1)
     assert call["level"] == "unmeasured"  # the best of its links
     assert call["evidence"] == [
-        {"repo": "shop", "file": "web/main.go", "line": 7, "says": "calls GET /orders"}
+        {"repo": "shop", "file": file, "line": 7, "says": says, "says_own": None}
+        for file, says in (
+            ("web/main.go", "calls GET /orders"),
+            ("orders/main.go", "serves GET /orders"),
+        )
     ]
+
+
+def test_a_program_says_what_its_service_provides_when_it_alone_runs_it(tmp_path: Path) -> None:
+    contracts = [
+        _contract("shop", "web", "grpc::shop.Web/*", "provider"),
+        # A copy of the .proto: not what the program serves.
+        _contract("shop", "web", "grpc::shop.Web/Get", "provider"),
+        _contract("shop", "web", "http::GET::/orders", "consumer"),
+        _contract("shop", "orders", "http::GET::/orders", "provider"),
+    ]
+    compose = {**CODE, "shop/compose.yml": COMPOSE}
+    nodes = _nodes(_view(tmp_path, compose, SHOP, contracts))
+    assert nodes["web"]["provides"] == {"grpc": 1}
+    # The mailer runs the same code, and which of the two serves it is not known.
+    assert nodes["orders"]["provides"] == nodes["mailer"]["provides"] == {}
+
+
+def test_a_link_from_the_host_alone_does_not_say_the_route_is_served(tmp_path: Path) -> None:
+    link = _link("http::GET::/x", ("shop", "web"), ("shop", "orders"), provider_file="")
+    view = _view(tmp_path, {**CODE, "shop/compose.yml": COMPOSE}, SHOP, [], [link])
+    call = _edges(view)[("web", "calls", "orders")]
+    assert [e["says"] for e in call["evidence"]] == ["calls GET /x"]
+
+
+def test_a_whole_grpc_service_is_named_without_its_wildcard(tmp_path: Path) -> None:
+    link = _link("grpc::shop.Orders/*", ("shop", "web"), ("shop", "orders"))
+    view = _view(tmp_path, {**CODE, "shop/compose.yml": COMPOSE}, SHOP, [], [link])
+    call = _edges(view)[("web", "calls", "orders")]
+    says = [e["says"] for e in call["evidence"]]
+    assert says == ["calls shop.Orders", "serves shop.Orders"]
+    assert call["whole_services"]
 
 
 def test_topics_join_the_programs_of_their_code(tmp_path: Path) -> None:
@@ -228,6 +277,23 @@ def test_a_gateway_routes_to_the_programs_it_names(tmp_path: Path) -> None:
     }
 
 
+def test_a_gateway_routes_to_the_program_of_the_service_on_a_localhost_port(tmp_path: Path) -> None:
+    clusters = {"o": {"Destinations": {"d": {"Address": "http://localhost:5001"}}}}
+    routes = {"o": {"ClusterId": "o", "Match": {"Path": "/orders/{**rest}"}}}
+    launch = {"profiles": {"http": {"applicationUrl": "http://localhost:5001"}}}
+    files = {
+        "shop/Proxy/Proxy.csproj": "<Project/>",
+        "shop/Proxy/appsettings.json": json.dumps(
+            {"ReverseProxy": {"Routes": routes, "Clusters": clusters}}
+        ),
+        "shop/Orders/Orders.csproj": "<Project/>",
+        "shop/Orders/Properties/launchSettings.json": json.dumps(launch),
+        "shop/compose.yml": "services:\n  edge: {build: Proxy}\n  orders-api: {build: Orders}\n",
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices(("Orders", "Proxy"))})
+    assert {k for k in _edges(view) if k[1] == "routes"} == {("Proxy", "routes", "Orders")}
+
+
 def test_code_nothing_deploys_can_run_when_it_serves(tmp_path: Path) -> None:
     route = "http::GET::/orders"
     view = _view(
@@ -243,6 +309,13 @@ def test_code_nothing_deploys_can_run_when_it_serves(tmp_path: Path) -> None:
     assert all(n["evidence"] for n in view["nodes"])
     assert view["services_first"]["show"] is False
     assert [n["code"] for n in view["notes"]] == ["no_deploy_files", "no_deploy_files"]
+
+
+def test_a_repo_with_nothing_in_the_view_is_named(tmp_path: Path) -> None:
+    files = {"shop/compose.yml": "services:\n  db: {image: 'postgres:16'}\n", "docs/a.md": ""}
+    view = _view(tmp_path, files, {"shop": RepoServices(), "docs": RepoServices()})
+    assert [(n["repo"], n["code"]) for n in view["notes"]] == [("docs", "nothing_found")]
+    assert visible_run_view(view, ["shop"])["notes"] == []
 
 
 def test_workloads_with_an_unreadable_image_are_counted_and_not_listed(tmp_path: Path) -> None:
@@ -265,6 +338,15 @@ def test_workloads_with_an_unreadable_image_are_counted_and_not_listed(tmp_path:
     text = "2 entries in the deploy files are not matched to a program (no image name in the file)."
     assert view["notes"] == [{"repo": None, "code": "unread_images", "text": text}]
     assert visible_run_view({**view, "repos": ["shop", "x"]}, ["shop"])["notes"] == []
+
+
+def test_deploy_files_that_fail_are_counted(tmp_path: Path) -> None:
+    deep = "services:\n  odd:\n    image: org/odd\n    x: " + "[" * 5000 + "]" * 5000
+    files = {**CODE, "shop/compose.yml": COMPOSE, "shop/deploy/compose.yml": deep}
+    view = _view(tmp_path, files, SHOP)
+    assert "orders" in _nodes(view)
+    text = "1 deploy or settings file could not be read"
+    assert view["notes"] == [{"repo": None, "code": "unread_files", "text": text}]
 
 
 def test_two_programs_on_one_store_are_connected(tmp_path: Path) -> None:
@@ -414,7 +496,24 @@ def test_code_in_the_folder_of_an_image_is_given_to_it_as_a_guess(tmp_path: Path
     }
     sent = _contract("shop", "tools", "topic::jobs", "provider", topic="jobs")
     view = _view(tmp_path, files, {"shop": RepoServices(("tools",))}, [sent])
-    assert _edges(view)[("web", "publishes", "jobs")]["level"] == "guess"
+    assert _edges(view)[("shop", "publishes", "jobs")]["level"] == "guess"
+
+
+def test_the_one_program_of_a_service_has_the_name_of_the_service(tmp_path: Path) -> None:
+    """The system map calls it that. Two programs of one service keep their deploy names."""
+    files = {
+        "shop/cart/src/main.go": "package main\n",
+        "shop/pay/main.go": "package main\n",
+        "shop/compose.yml": (
+            "services:\n  basket: {build: cart/src}\n"
+            "  pay-api: {build: pay, command: serve}\n  pay-jobs: {build: pay, command: work}\n"
+        ),
+    }
+    services = RepoServices(("cart/src", "pay"), packages={"cart/src": "github.com/acme/cart"})
+    view = _view(tmp_path, files, {"shop": services})
+    nodes = {n["name"]: n for n in view["nodes"]}
+    assert set(nodes) == {"cart", "pay-api", "pay-jobs"}
+    assert [e["says"] for e in nodes["cart"]["evidence"]] == ["basket builds cart/src"]
 
 
 def test_a_program_picked_from_several_on_one_folder_is_a_guess(tmp_path: Path) -> None:
@@ -554,6 +653,137 @@ def test_a_shared_topic_says_only_what_the_visible_repo_wrote(tmp_path: Path) ->
     assert not any("unwritten" in n or n["detail"] for n in seen.values())
 
 
+def _event(repo: str, role: str, *, named: bool, name: str = "Zz.My:OrderPlaced") -> Contract:
+    """A MassTransit end; *named* when *repo* writes or declares the full type name itself."""
+    mark = {NAMED_HERE: True} if named else {}
+    cid = f"topic::{name.lower()}"
+    return _contract(repo, None, cid, role, topic=name, broker="masstransit", **mark)
+
+
+def _view_of_events(root: Path, contracts: list[Contract]) -> View:
+    repos = {c.repo for c in contracts} | {"b"}
+    code = {f"{r}/main.go": "package main\n" for r in repos}
+    # It also calls out, so ``a`` is linked to more than the topic.
+    out = _contract("a", None, "http::GET::/x", "consumer", host="api.stripe.com", external=True)
+    return _view(root, code, {r: RepoServices() for r in sorted(repos)}, [*contracts, out])
+
+
+@pytest.mark.parametrize("role", ["provider", "consumer"])
+@pytest.mark.parametrize("both_ends", [False, True])
+def test_a_type_only_a_hidden_repo_declares_is_not_named(
+    tmp_path: Path, role: str, both_ends: bool
+) -> None:
+    other = "consumer" if role == "provider" else "provider"
+    rows = [_event("a", role, named=False)]
+    if both_ends:
+        rows.append(_event("b", other, named=True))
+    view = _view_of_events(tmp_path, rows)
+    assert "Zz.My:OrderPlaced" in _nodes(view)
+    seen = visible_run_view(view, ["a"])
+    assert set(_nodes(seen)) == {"a", "api.stripe.com"}
+    assert "orderplaced" not in repr(seen).lower()
+    # Its own code is still what lists the program, and what it provides is what it names.
+    program = _nodes(seen)["a"]
+    says = "sends a message" if role == "provider" else "reads messages"
+    assert [e["says"] for e in program["evidence"]] == [says]
+    assert program["provides"] == {}
+    assert visible_run_view(view, ["a", "b"]) is view
+
+
+def test_a_type_a_visible_repo_names_is_shown(tmp_path: Path) -> None:
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=False), _event("c", "consumer", named=True)]
+    )
+    seen = visible_run_view(view, ["a", "c"])
+    assert ("a", "publishes", "Zz.My:OrderPlaced") in _edges(seen)
+    assert ("Zz.My:OrderPlaced", "delivers", "c") in _edges(seen)
+    assert set(_nodes(visible_run_view(view, ["c"]))) == {"c", "Zz.My:OrderPlaced"}
+
+
+def test_a_view_stored_without_the_marks_names_nothing_of_a_hidden_repo(tmp_path: Path) -> None:
+    call = _contract(
+        "a", None, "http::GET::/ledger/x", "consumer", method="GET", declared_path="/x"
+    )
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=False), _event("c", "consumer", named=True), call]
+    )
+    for row in (*view["nodes"], *view["edges"]):
+        for key in ("named_by", "provides_own"):
+            row.pop(key, None)
+        for evidence in row["evidence"]:
+            del evidence["says_own"]
+    assert "Zz.My:OrderPlaced" in _nodes(visible_run_view(view, ["a", "b", "c"]))
+    seen = visible_run_view(view, ["a"])
+    assert set(_nodes(seen)) == {"a", "api.stripe.com"}
+    assert {e["says"] for e in _nodes(seen)["a"]["evidence"]} == {""}
+    assert not any(word in repr(seen).lower() for word in ("orderplaced", "ledger"))
+
+
+def test_a_view_that_was_cut_down_can_be_cut_down_again(tmp_path: Path) -> None:
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=False), _event("c", "consumer", named=True)]
+    )
+    assert visible_run_view(visible_run_view(view, ["a", "c"]), ["a"]) == visible_run_view(
+        view, ["a"]
+    )
+
+
+def test_the_base_path_of_a_hidden_server_is_not_told(tmp_path: Path) -> None:
+    placed = _contract(
+        "a", None, "http::GET::/ledger/x", "consumer", method="GET", declared_path="/x"
+    )
+    view = _view_of_events(tmp_path, [placed, _event("a", "provider", named=True)])
+    assert [e["says"] for e in _nodes(view)["a"]["evidence"]] == ["calls GET /ledger/x"]
+    seen = visible_run_view(view, ["a"])
+    assert [e["says"] for e in _nodes(seen)["a"]["evidence"]] == ["calls GET /x"]
+    assert "ledger" not in repr(seen)
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_a_base_path_is_told_when_a_visible_repo_gives_it(hidden: bool) -> None:
+    file = "cfg/auth.yml" if hidden else "a/svc/application.yml"
+    names = ServiceNameMap(
+        repos=frozenset({"a", "cfg"}),
+        base_paths=(BasePath("a", "", "/ledger", "spring_base_path", file),),
+    )
+    base = {"method": "GET", "path": "/ledger/x", "declared_path": "/x"}
+    contracts = [
+        _contract("a", "svc", "http::GET::/ledger/x", "provider", **base),
+        _contract("a", "web", "http::GET::/ledger/x", "consumer", **base),
+    ]
+    link = _link("http::GET::/ledger/x", ("a", "web"), ("a", "svc"))
+    store = ContractStore(contracts=contracts, contract_links=[link], service_names=names.to_dict())
+    services = {"a": RepoServices(("svc", "web")), "cfg": RepoServices()}
+    view = build_run_view(store, services, {}, services)
+    seen = visible_run_view(view, ["a"])
+    (edge,) = seen["edges"]
+    (whole,) = view["edges"]
+    assert {e["says"] for e in whole["evidence"]} == {"calls GET /ledger/x", "serves GET /ledger/x"}
+    if hidden:
+        assert "ledger" not in repr(seen)
+        assert {e["says"] for e in edge["evidence"]} == {"calls GET /x", "serves GET /x"}
+    else:
+        assert edge["evidence"] == whole["evidence"]
+
+
+def test_the_base_path_of_a_call_placed_by_its_host_is_not_told(tmp_path: Path) -> None:
+    code = {"a/main.go": "package main\n", "b/main.go": "package main\n"}
+    cid = "http::GET::/ledger/x"
+    contracts = [
+        _contract("a", None, cid, "consumer", method="GET", declared_path="/x"),
+        _contract("b", None, "http::GET::/other", "provider", method="GET"),
+    ]
+    link = _link(cid, ("a", None), ("b", None), provider_file="", strategy="host_only")
+    services = {"a": RepoServices(), "b": RepoServices(), "cfg": RepoServices()}
+    view = _view(tmp_path, code, services, contracts, [link])
+    (whole,) = view["edges"]
+    assert [e["says"] for e in whole["evidence"]] == ["calls GET /ledger/x"]
+    seen = visible_run_view(view, ["a", "b"])
+    (edge,) = seen["edges"]
+    assert [e["says"] for e in edge["evidence"]] == ["calls GET /x"]
+    assert "ledger" not in repr(seen)
+
+
 def test_a_hidden_caller_is_not_told_by_the_code_it_calls(tmp_path: Path) -> None:
     code = {"a/main.go": "package main\n", "b/main.go": "package main\n"}
     contracts = [
@@ -601,7 +831,7 @@ def test_what_a_hidden_repo_deploys_is_not_shown_by_name(tmp_path: Path) -> None
         ),
     }
     view = _view(tmp_path, files, {"a": RepoServices(), "b": RepoServices()})
-    assert ("web", "uses", "ledger") in _edges(view)
+    assert ("b", "uses", "ledger") in _edges(view)
     seen = visible_run_view(view, ["b"])
     assert {(n["kind"], n["repo"] or n["repos"][0]) for n in seen["nodes"]} == {
         ("app", "b"),
@@ -660,6 +890,22 @@ def test_a_program_needs_every_repo_it_was_read_from(tmp_path: Path) -> None:
     assert visible_run_view(view, ["cart"])["nodes"] == []
 
 
+def test_a_repo_that_could_not_be_read_keeps_the_last_names_of_its_services(tmp_path: Path) -> None:
+    files = {
+        "shop/cart/src/main.go": "package main\n",
+        "shop/cart/src/Dockerfile": "FROM scratch\nCOPY main.go /\nCMD cart\n",
+        "shop/compose.yml": "services:\n  cart: {build: cart/src}\n",
+    }
+    _write(tmp_path, files)
+    contract = _contract("shop", "cart/src", "http::GET::/cart", "provider")
+    last = {"shop": RepoServices(("cart/src",), {"cart/src": "cartservice"})}
+    repos = {"shop": tmp_path / "shop"}
+    names = build_service_name_map(repos, tmp_path)
+    store = ContractStore(contracts=[contract], service_names=names.to_dict())
+    view = asyncio.run(write_run_view(store, {}, repos, tmp_path, last))
+    assert view is not None and set(_nodes(view)) == {"cartservice"}
+
+
 def test_a_view_is_stored_and_a_failed_build_removes_the_old_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -674,7 +920,7 @@ def test_a_view_is_stored_and_a_failed_build_removes_the_old_one(
     def fail(*_: object) -> None:
         raise RuntimeError
 
-    monkeypatch.setattr("repowise.core.workspace.run_view.build_run_view", fail)
+    monkeypatch.setattr("repowise.core.workspace.run_view.member.build_run_view", fail)
     assert asyncio.run(write_run_view(ContractStore(), services, repos, tmp_path)) is None
     assert load_run_view(tmp_path) is None
 
@@ -740,6 +986,70 @@ def test_a_repo_s_own_view_is_kept_beside_its_contracts(tmp_path: Path) -> None:
     assert view is not None and set(_nodes(view)) == {"orders", "web"}
 
 
+def test_a_socket_message_goes_from_its_sender_to_its_receiver(tmp_path: Path) -> None:
+    server = """import { Server } from 'socket.io';
+const io = new Server(3000);
+io.of('/orders').emit('shipped', order);
+"""
+    client = """import { io } from 'socket.io-client';
+const socket = io('https://h/orders');
+socket.on('shipped', show);
+const updates = new WebSocket(`wss://${host}/ws/updates`);
+"""
+    endpoint = '@app.websocket("/ws/updates")\nasync def updates(): ...\n'
+    names = ("api", "live", "web")
+    _write(tmp_path, {"api/s.ts": server, "live/ws.py": endpoint, "web/c.ts": client})
+    for name in names:
+        _write(tmp_path / name, {".git/HEAD": ""})
+        asyncio.run(store_units(tmp_path / name))
+    programs = "".join(f"  {n}: {{build: {n}}}\n" for n in names)
+    _write(tmp_path, {"compose.yml": f"services:\n{programs}"})
+    config = WorkspaceConfig(repos=[RepoEntry(path=n, alias=n) for n in names])
+    asyncio.run(run_cross_repo_hooks(config, tmp_path, list(names)))
+    view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
+    assert view is not None
+    edges = _edges(view)
+    # The client opens the socket at an endpoint, and is sent the message.
+    assert set(edges) == {("api", "calls", "web"), ("web", "calls", "live")}
+    message = edges["api", "calls", "web"]
+    sent_by, sent_to = message["source"], message["target"]
+
+    def said(edge: dict[str, Any]) -> list[tuple[str, str, int, str]]:
+        return [(r["repo"], r["file"], r["line"], r["says"]) for r in edge["evidence"]]
+
+    assert said(message) == [
+        ("api", "s.ts", 3, "sends /orders#shipped"),
+        ("web", "c.ts", 3, "receives /orders#shipped"),
+    ]
+    assert said(edges["web", "calls", "live"]) == [
+        ("web", "c.ts", 4, "calls /ws/updates"),
+        ("live", "ws.py", 1, "serves /ws/updates"),
+    ]
+    assert view["services_first"]["connections"] == 2
+
+    # A request between the same two programs is an edge of its own.
+    _write(tmp_path, {"web/r.py": '@app.get("/ping")\ndef ping(): ...\n'})
+    _write(tmp_path, {"api/r.js": "await fetch('http://web:80/ping');\n"})
+    asyncio.run(run_cross_repo_hooks(config, tmp_path, list(names)))
+    view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
+    assert view is not None
+    both = [e for e in view["edges"] if (e["source"], e["target"]) == (sent_by, sent_to)]
+    assert {e["protocol"]: [(r["repo"], r["says"]) for r in e["evidence"]] for e in both} == {
+        "http": [("api", "calls GET /ping"), ("web", "serves GET /ping")],
+        "socket": [("api", "sends /orders#shipped"), ("web", "receives /orders#shipped")],
+    }
+    assert len({e["id"] for e in both}) == 2
+    assert view["services_first"]["connections"] == 2
+
+    # A link written by hand names no file, and the message still goes the same way.
+    config.contracts.manual_links = [
+        ManualContractLink("web", "api", "socket", "socket::/Orders#Shipped", "consumer")
+    ]
+    asyncio.run(run_cross_repo_hooks(config, tmp_path, list(names)))
+    view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)
+    assert view is not None and set(_edges(view)) == set(edges)
+
+
 def test_a_workspace_update_stores_the_view(tmp_path: Path) -> None:
     for name in ("api", "web"):
         _write(tmp_path / name, {"main.go": "package main\n", ".git/HEAD": ""})
@@ -796,7 +1106,7 @@ def test_an_up_to_date_workspace_without_the_view_is_given_one(
     if left == "a failed build":
         update()
         with monkeypatch.context() as broken:
-            broken.setattr("repowise.core.workspace.run_view.build_run_view", None)
+            broken.setattr("repowise.core.workspace.run_view.member.build_run_view", None)
             update()
         assert not stored.exists()
     elif left == "an older version":

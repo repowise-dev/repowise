@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 import repowise.core.workspace.service_names as service_names
+import repowise.core.workspace.service_names.base as service_names_base
 from repowise.core.workspace.contracts import Contract, ContractStore
 from repowise.core.workspace.cross_repo import CrossRepoOverlay
 from repowise.core.workspace.matching import annotate_consumer_targets, run_matching
@@ -21,14 +22,19 @@ from repowise.core.workspace.service_names import (
     SOURCES,
     ServiceNameMap,
     build_service_name_map,
+    k8s_workload,
     service_names_fingerprint,
 )
 from repowise.core.workspace.service_names.base import (
+    Claim,
     ServiceNameSource,
     address_path,
     host_of,
+    image_name,
     join_config_path,
+    known_image_name,
 )
+from repowise.core.workspace.service_names.yaml_docs import load_yaml_docs
 from repowise.core.workspace.system_graph import build_system_graph
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "service_names"
@@ -756,3 +762,116 @@ def test_terraform_refuses_unfinished_literals_and_nonliteral_containers(tmp_pat
     from repowise.core.workspace.service_names.terraform import read
 
     assert list(read(SourceFile(tmp_path / "main.tf", text))) == []
+
+
+# ---------------------------------------------------------------------------
+# Odd files
+# ---------------------------------------------------------------------------
+
+
+def test_a_number_too_long_for_a_port_leaves_the_rest_of_the_file(tmp_path: Path) -> None:
+    compose = "services:\n  {}:\n    image: org/shop\n    ports: ['{}:80']\n"
+    (tmp_path / "shop" / "good").mkdir(parents=True)
+    (tmp_path / "shop" / "compose.yml").write_text(compose.format("odd", "1" * 5000))
+    (tmp_path / "shop" / "good" / "compose.yml").write_text(compose.format("cart", "008080"))
+    found = build_service_name_map(_repos(tmp_path, "shop"))
+    ports = {w.name: (w.ports, w.host_ports) for w in found.workloads}
+    assert ports == {"odd": ((80,), ()), "cart": ((80,), (8080,))}
+    assert found.unread == ()
+
+
+def test_a_file_a_source_fails_on_is_counted_and_the_others_are_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def read(file):
+        yield Claim(name=file.text, aliases=("shop",))
+        if file.text == "odd":
+            raise RecursionError
+
+    source = ServiceNameSource(name="odd", filenames=("*.odd",), read=read)
+    monkeypatch.setattr(service_names, "SOURCES", (source,))
+    (tmp_path / "shop" / "tests").mkdir(parents=True)
+    (tmp_path / "shop" / "demo").mkdir()
+    for rel, text in {
+        "a.odd": "odd",
+        "shop/a.odd": "odd",
+        "shop/b.odd": "cart",
+        "shop/c.odd": "x" * 512_001,
+        "shop/demo/a.odd": "odd",
+    }.items():
+        (tmp_path / rel).write_text(text)
+    found = build_service_name_map(_repos(tmp_path, "shop"), tmp_path)
+    assert _mapped(found) == {"cart": ("shop", "odd")}
+    assert found.unread == ("shop/a.odd", "shop/c.odd", "a.odd")
+    assert ServiceNameMap.from_dict(found.to_dict()) == found
+
+
+@pytest.mark.parametrize(("opening", "closing"), [("[", "]"), ("{a: ", "}"), ("- ", "")])
+def test_yaml_nested_too_deeply_is_refused_before_it_is_built(opening: str, closing: str) -> None:
+    assert len(load_yaml_docs(opening * 100 + "x" + closing * 100)) == 1
+    with pytest.raises(RecursionError, match="nested deeper than 100"):
+        load_yaml_docs(opening * 100_000 + "x" + closing * 100_000)
+
+
+@pytest.mark.parametrize("opening", ["${", "{{"])
+def test_a_placeholder_never_closed_is_read_once(opening: str) -> None:
+    """The first opening takes the rest of the name, so no later one is scanned from again."""
+    name = opening * 20_000
+    assert service_names_base._PLACEHOLDER_RE.findall(name) == [name]
+    assert (image_name(f"org/{name}"), known_image_name(f"org/{name}")) == ("", "")
+    assert known_image_name("org/cart:" + opening) == "cart"
+
+
+def test_a_chart_expression_not_closed_on_its_line_stays_as_written() -> None:
+    line = "{{" * 20_000
+    assert k8s_workload._EXPRESSION_RE.findall(f"{line}\nx") == [line]
+    text = f"a: '{{{{ .Values.a }}}}-b'\nc: '{line}'"
+    assert list(k8s_workload._docs(text)) == [{"a": "$value-b", "c": line}]
+
+
+def test_a_manifest_name_maven_fills_in_names_nothing(tmp_path: Path) -> None:
+    (tmp_path / "shop" / "k8s").mkdir(parents=True)
+    for kind in ("Service", "Deployment"):
+        (tmp_path / "shop" / "k8s" / f"{kind}.yml").write_text(
+            f"kind: {kind}\nmetadata:\n  name: @project.artifactId@\n"
+            "spec: {template: {spec: {containers: [{name: main}]}}}\n"
+        )
+    m = build_service_name_map({"shop": tmp_path / "shop"})
+    assert not m.entries and not m.workloads
+
+
+def test_a_module_maven_names_keeps_its_base_path_and_takes_no_profiles_name(tmp_path: Path) -> None:
+    resources = tmp_path / "shop" / "src" / "main" / "resources"
+    resources.mkdir(parents=True)
+    (resources / "application.yml").write_text(
+        "spring:\n  application:\n    name: @project.artifactId@\n"
+        "server.servlet.context-path: /ord\n"
+        "---\nspring.config.activate.on-profile: k8s\nspring.application.name: orders-k8s\n"
+    )
+    m = build_service_name_map({"shop": tmp_path / "shop"})
+    assert not m.entries
+    assert [b.path for b in m.base_paths] == ["/ord"]
+
+
+def test_a_plain_at_sign_in_a_name_or_a_base_path_is_read(tmp_path: Path) -> None:
+    resources = tmp_path / "shop" / "src" / "main" / "resources"
+    resources.mkdir(parents=True)
+    (resources / "application.properties").write_text(
+        "spring.application.name=svc@1\nserver.servlet.context-path=/@team\n"
+    )
+    m = build_service_name_map({"shop": tmp_path / "shop"})
+    assert [name for _, name in m.entries] == ["svc@1"]
+    assert [b.path for b in m.base_paths] == ["/@team"]
+
+
+def test_a_base_path_maven_fills_in_is_not_read(tmp_path: Path) -> None:
+    resources = tmp_path / "shop" / "src" / "main" / "resources"
+    resources.mkdir(parents=True)
+    (resources / "application.yml").write_text(
+        "info.version: @project.version@  # filled in\n"
+        "spring.application.name: orders\n"
+        "server.servlet.context-path: /@project.artifactId@\n"
+    )
+    m = build_service_name_map({"shop": tmp_path / "shop"})
+    assert [name for _, name in m.entries] == ["orders"]
+    assert not m.base_paths

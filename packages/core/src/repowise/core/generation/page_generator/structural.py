@@ -81,7 +81,8 @@ def oneline(value: object, limit: int = _ONELINE_LIMIT) -> str:
 # permissive pattern eats any "word:word:" that happens to precede a backtick,
 # which turns "O(n:m:`k`)" into "O(n`k`)".
 _REST_ROLE_RE = re.compile(
-    r":(?:py:)?(?:meth|class|func|attr|mod|ref|data|exc|obj|const|term|doc|file):`~?([^`]+)`"
+    r":(?:py:)?(?:(?:meth|class|func|attr|mod|data|exc|obj|const):`[~!]?\.?|(?:ref|term|doc|file|envvar):`~?)"
+    r"([^`]+?)(?:\s+<[^<>`]*>)?`"
 )
 # A directive owns its indented body, so dropping only the ``.. note::`` line
 # leaves the body dangling at +4 spaces, which markdown then renders as a code
@@ -917,7 +918,12 @@ class StructuralRenderMixin:
         )
 
     def _stub_repo_overview(
-        self, ctx: Any, repo_name: str, title: str, repo_git_summary: dict | None
+        self,
+        ctx: Any,
+        repo_name: str,
+        title: str,
+        repo_git_summary: dict | None,
+        introduction: Any = None,
     ) -> GeneratedPage:
         return self._stub_page(
             page_type="repo_overview",
@@ -926,6 +932,7 @@ class StructuralRenderMixin:
             template="repo_overview.j2",
             ctx=ctx,
             repo_git_summary=repo_git_summary,
+            introduction=introduction,
         )
 
     def _stub_onboarding_page(self, spec: Any, ctx: Any, target_path: str) -> GeneratedPage:

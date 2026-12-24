@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import inspect
 from collections.abc import Awaitable, Callable
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -171,7 +172,7 @@ class _GenerationRun:
         self.git_meta_map = git_meta_map
         self.resume = resume
         self.repo_path = repo_path
-        self.external_systems = external_systems or []
+        self._given_systems = external_systems
         # Curated wiki modules from the IN-MEMORY pipeline result. The kg_ctx
         # file fallback below is one run stale on update and absent on a
         # fresh init (the artifact is written AFTER generation) — the live
@@ -248,10 +249,29 @@ class _GenerationRun:
         #: ``page id -> content`` of the walkthroughs this run wrote, read by
         #: the front page and How It Works.
         self.flow_page_contents: dict[str, str] = {}
+        self.flow_page_titles: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Setup
     # ------------------------------------------------------------------
+
+    @cached_property
+    def external_systems(self) -> list[dict]:
+        """The declared dependencies: the caller's rows, else read from the checkout.
+
+        Read here, so the pages say the same whichever command writes them.
+        """
+        if self._given_systems is not None or not self.repo_path:
+            return self._given_systems or []
+        from ...ingestion.external_systems import external_system_rows
+
+        try:
+            return external_system_rows(Path(self.repo_path))
+        except Exception as exc:
+            log.warning("generation.external_systems_failed", error=str(exc))
+            if self.on_warning is not None:
+                self.on_warning(f"Declared dependencies: {exc}")
+            return []
 
     def flow_plans(self) -> list[Any]:
         """The operations this run's flow pages walk, computed once.
@@ -264,6 +284,40 @@ class _GenerationRun:
 
             self._flow_plans = plans_for_index(self.graph_builder, self.parsed_files)
         return self._flow_plans
+
+    def titled_flow_plans(self) -> list[Any]:
+        """:meth:`flow_plans` as the pages are called once this run has written its own."""
+        from ..flow_titles import titled
+        from ..interlinking import stored_titles
+
+        return titled(
+            self.flow_plans(), {**stored_titles(self.gen._prior_pages), **self.flow_page_titles}
+        )
+
+    def kept_titles(self) -> list[str]:
+        """Titles of the stored pages that are still there once this run is stored.
+
+        A walkthrough or module page a full run no longer plans is removed after
+        it, too late for a page that names it now. A run over some pages, or the
+        update after it, removes only the walkthroughs no model wrote.
+        """
+        from repowise.core.providers.llm.template import TEMPLATE_PROVIDER_NAME
+
+        from ..interlinking import stored_titles
+
+        prior = self.gen._prior_pages
+        planned = {plan.page_id for plan in self.flow_plans()}
+        planned |= {compute_page_id("module_page", g.key) for g in self.sel_module_groups}
+
+        def goes(page_id: str) -> bool:
+            kind = page_id.partition(":")[0]
+            if page_id in planned or kind not in ("flow_page", "module_page"):
+                return False
+            return self.only_page_ids is None or (
+                kind == "flow_page" and prior[page_id].provider_name == TEMPLATE_PROVIDER_NAME
+            )
+
+        return [title for page_id, title in stored_titles(prior).items() if not goes(page_id)]
 
     def _flow_page_count(self) -> int:
         """Flow pages this run will emit; none on a file-pages-only update."""
@@ -931,6 +985,9 @@ class _GenerationRun:
             self.file_page_contexts.clear()
             return self._finalize(all_pages)
 
+        # Reads manifests over the checkout: not on the loop a server answers from.
+        await asyncio.to_thread(getattr, self, "external_systems")
+
         # Level 3 (scc_page).
         with timed(self.timings, "generation.llm.build.level3"):
             level3 = _levels.build_level3_coros(self)
@@ -975,6 +1032,9 @@ class _GenerationRun:
             p.page_id: p.content
             for p in walkthroughs
             if p.page_type == "flow_page" and p.provider_name != "template"
+        }
+        self.flow_page_titles = {
+            p.page_id: p.title for p in walkthroughs if p.page_type == "flow_page"
         }
         with timed(self.timings, "generation.llm.build.level6"):
             level6 = await _levels.build_level6_coros(self)

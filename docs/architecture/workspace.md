@@ -106,12 +106,7 @@ it is handed every gated file, then names its contracts once.
 After the dialects, `code_api.py` adds published-package contracts,
 `merge_openapi_providers` folds an OpenAPI operation into the code route it
 describes, `bind_symbol_ids` binds each contract to a symbol in the repo's index
-(a Go, Express, Hono, Koa or Elysia route whose handler is not found stays unbound: a
-Go handler's name must settle on one symbol of the repo, and a handler of the four
-Node routers must be a function of the registering file, so an imported or inline one
-is not bound. `meta.registered_in` then names the symbol around the registering call,
-when there is one, and `meta.handler_lines` holds the lines of a handler written
-inside a Node router call),
+(an HTTP route to the function that serves it, see [Route handlers](#route-handlers)),
 and `network_probe.count_unrecognised_call_files` counts the files that call out
 with no consumer contract read from them. It runs again over `MESSAGE_PROBE_ROWS`
 for files on a messaging SDK with no topic contract, kept apart from the HTTP
@@ -119,6 +114,51 @@ figure. A topic dialect that locates a call but cannot settle its name records i
 with `ScanContext.note_unresolved`, summed into `topic_names_unresolved`. A route
 dialect does the same for a route whose served path it cannot settle: the route is
 left out, and the per-repo count is `http_routes_unresolved`.
+
+#### Route handlers
+
+`route_handlers.py::RouteHandlers` is the one rule for which function serves a route.
+`bind_symbol_ids` asks it for the contracts, and the `http_routes` table
+(`repo_routes.py`) stores what the contract was bound to.
+
+- A decorator, annotation or exported verb sits on its handler, so the symbol at the
+  route's line is it. No other framework binds by line: there that symbol is the
+  function registering the route.
+- A name in a Node router call is a function of the file, or what a relative import
+  brings in, by what the other module exports under that name
+  (`ingestion/js_exports.py`: re-exports, `module.exports`, a member of an object or
+  class instance). A module exporting `list: wrap(list)` exports `list`; with another
+  name inside (`list: allow(isAdmin)`) the call made the handler, so nothing is bound.
+  A parameter or local that hides the import is not followed, nor is an
+  aliased import (`@/users`).
+- A name in a Go route is a function of the file's package or of an imported one, or
+  a method of the type its value has: a receiver's field, a parameter, a package
+  variable, or a local a constructor returned.
+- A Go route given several handlers is served by the last one with gin, Hertz and fiber,
+  which run them in order, and by the first with echo, where middleware follows. In a
+  file importing none of them, or both kinds, it is not settled.
+- A handler that is a call in a Node or Go route (`adminOnly(hasID(a.List))`) is the one
+  function or method among the names it is given, when each other name is settled as
+  a constant (`auth.PermRead`). A Node call given more than one name is not
+  settled. A call given no name (`login()`) stands for the function that makes the
+  handler, and one given a model or a schema (`factory.getAll(Tour)`) for nothing.
+  Either has to look the part: a Go function takes a request and returns nothing or an
+  error, alone or after a value (or it returns a handler). A Node function takes two
+  parameters or one context, does not take an error first, and does not call `next()`,
+  which passes the request on.
+- Any other name must settle on one symbol of the file, then of the repo.
+
+When the source does not settle it, the route stays unbound: an inline handler, an
+interface, a Node call holding both a written function and a named last argument, or
+one function that ends the Node routes of five files or more (`readUsers, respond`),
+which only sends what the step before it found. `meta.handler_wraps` then keeps the
+names a wrapped handler is given, `meta.registered_in` names the symbol around the
+registration, when there is one, and `meta.handler_lines` holds the lines of a
+handler written inside a Node router call.
+
+An imported name is read in files other than the route's own, so binding runs over the
+whole repo on every read and is never part of the rows `extractors/http/file_reads.py`
+keeps.
 
 An OpenAPI operation that no code route declares (a controller implementing a
 generated `OwnersApi` interface carries no route annotations) names its
@@ -193,7 +233,10 @@ links are appended after it.
    `contract_links`. A target that only equals a repo alias draws none. A gateway's
    edge to each service it routes to is a `gateway_route` service link, while a
    consumer call routed through that gateway to a served route is a `gateway_route`
-   link in `contract_links`.
+   link in `contract_links`. Both ends name their service, so a gateway beside its
+   services in one repo has edges too. A call takes such a route only when it reaches
+   the gateway's own service or is made there, and only the service the route names
+   may serve it.
 6. **Manual links** from `contracts.manual_links` are appended with strategy
    `manual`. A `package` link contributes a structural `package` edge. The link
    retains manual provenance; a manual-only edge has strategy `manual`.
@@ -449,7 +492,12 @@ support a score, a cycle verdict or an empty impact set.
    the source places there). Use `base.host_of` to read address values. A gateway
    states `route=Route(prefix, upstream)` claims instead, with `base.literal_prefix`
    for its path patterns; the engine settles them into `GatewayRoute` rows the HTTP
-   matcher applies (`matching/http.py::gateway_pass`).
+   matcher applies (`matching/http.py::gateway_pass`). A name also gets the service
+   `at` is in. A route's target that no file names is the one service of the gateway's
+   repo whose folder or package name it is (`catalog-api` is `Catalog.API`); a name two
+   services share is not placed. `base.address_target` reads a route's target: an
+   address on `localhost` is the one service of the gateway's repo that a `PORT` claim
+   (`launchSettings.json`) puts on that port.
 4. Add `SOURCE` to `SOURCES`, keeping it sorted by `name`.
 5. Copy a real config file into `tests/fixtures/service_names/<estate>/`, with
    `.keep` files for the repo directories it names, and add a test in
