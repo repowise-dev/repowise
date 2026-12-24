@@ -106,7 +106,7 @@ def test_unresolved_and_competing_sites_prevent_a_wrong_join(other: str) -> None
     assert _issuer(CALLS + "function other() { return " + other + "; }", EMAIL) == "ambiguous"
 
 
-def test_relations_keep_both_tables_open() -> None:
+def test_named_relations_give_both_tables() -> None:
     entities = """
     @Entity() class APIKey { @PrimaryGeneratedColumn() id: number;
        @ManyToOne(() => User) owner: User; }
@@ -116,7 +116,7 @@ def test_relations_keep_both_tables_open() -> None:
     sites = read_sites(
         {"models.ts": entities, "q.js": "ds.getRepository(User).find({relations: {keys: true}})"}
     )
-    assert {(s.name, s.via) for s in sites} == {("users", "open"), ("api_key", "open")}
+    assert {(s.name, s.via) for s in sites} == {("users", "model"), ("api_key", "model")}
 
 
 def test_projection_includes_hydration_key_and_implicit_relation_column() -> None:
@@ -211,3 +211,129 @@ def test_dynamic_projection_and_schema_are_not_guessed() -> None:
         _issuer(CALLS, EMAIL.replace('FROM "users"', 'FROM "private"."users"'), private)
         == "byEmail"
     )
+
+
+MODELS = """
+@Entity() class Post { @PrimaryGeneratedColumn() id: number; @Column() title: string;
+  @ManyToOne(() => User, user => user.posts, {eager: true}) author: User;
+  @OneToMany(() => Note, note => note.post, {cascade: true}) notes: Note[]; }
+@Entity('users') class User { @PrimaryGeneratedColumn() id: number; @Column() name: string;
+  @OneToMany(() => Post, post => post.author) posts: Post[]; }
+@Entity() class Note { @PrimaryGeneratedColumn() id: number;
+  @ManyToOne('Post', 'notes') post: Promise<Post>; }
+"""
+POSTS_AND_AUTHOR = {("post", "select"), ("users", "select")}
+
+
+def _named(code: str) -> tuple[set[tuple[str | None, str | None]], bool]:
+    """The tables and verbs a call names, and whether it leaves a table open."""
+    sites = read_sites({"models.ts": MODELS, "q.ts": code})
+    named = {(s.name, s.verb) for s in sites if s.via == "model"}
+    return named, any(s.via == "open" for s in sites)
+
+
+@pytest.mark.parametrize(
+    ("call", "tables", "is_open"),
+    [
+        ("findOne({where: {id: In(ids)}})", POSTS_AND_AUTHOR, False),
+        ("findOneOrFail({where: {id}, order: {id: 'ASC'}})", POSTS_AND_AUTHOR, False),
+        ("findAndCount({relations: ['notes']})", {*POSTS_AND_AUTHOR, ("note", "select")}, False),
+        ("find({relations: {notes: true}})", {*POSTS_AND_AUTHOR, ("note", "select")}, False),
+        ("count({where: {author: {id}}})", POSTS_AND_AUTHOR, False),
+        ("find({relations: ['notes.post']})", {("post", "select")}, True),
+        ("find(options)", {("post", "select")}, True),
+        ("exists({where: {id}})", {("post", "select")}, False),
+        ("increment({id}, 'views', 1)", {("post", "update")}, False),
+        ("softDelete(id)", {("post", "update")}, False),
+        ("clear()", {("post", "delete")}, False),
+        ("upsert(rows, ['id'])", {("post", "insert"), ("post", "update")}, False),
+        ("remove(post)", {("post", "select"), ("post", "delete")}, True),
+        ("create(row)", set(), False),
+    ],
+)
+def test_a_call_whose_shape_is_not_read_names_its_table_and_verb(
+    call: str, tables: set[tuple[str, str]], is_open: bool
+) -> None:
+    assert _named(f"getRepository(Post).{call}") == (tables, is_open)
+
+
+def test_a_save_that_cascades_leaves_the_other_tables_open() -> None:
+    own = {("post", "select"), ("post", "insert"), ("post", "update")}
+    assert _named("repo: { const repo = getRepository(Post); repo.save(post); }") == (own, True)
+    named, is_open = _named("getRepository(User).save(user)")
+    assert (named, is_open) == ({("users", v) for _, v in own}, False)
+
+
+def test_a_lazy_relation_is_open() -> None:
+    assert _named("getRepository(Note).find({order: {id: 1}})") == ({("note", "select")}, True)
+
+
+@pytest.mark.parametrize(
+    ("code", "tables", "is_open"),
+    [
+        (
+            "repo.createQueryBuilder('p').leftJoinAndSelect('p.notes', 'n').getMany()",
+            {("post", "select"), ("note", "select")},
+            False,
+        ),
+        (
+            "repo.createQueryBuilder().delete().where('id = :id', {id}).execute()",
+            {("post", "delete")},
+            False,
+        ),
+        ("repo.createQueryBuilder('p').leftJoin(join, 'n').getOne()", {("post", "select")}, True),
+        (
+            "let q = await repo.createQueryBuilder('p'); if (a) { q = q.andWhere(a); } q.getMany()",
+            {("post", "select")},
+            False,
+        ),
+        ("send(repo.createQueryBuilder('p'))", set(), True),
+    ],
+)
+def test_a_builder_is_read_through_its_links_and_its_variable(
+    code: str, tables: set[tuple[str, str]], is_open: bool
+) -> None:
+    code = f"function f(repo: Repository<Post>, a, id, join) {{ {code}; }}"
+    assert _named(code) == (tables, is_open)
+
+
+def test_a_builder_sent_elsewhere_keeps_its_table() -> None:
+    sites = read_sites(
+        {"m.ts": MODELS, "q.ts": "send(getRepository(User).createQueryBuilder('u'))"}
+    )
+    assert [(s.name, s.verb, s.via) for s in sites] == [("users", None, "open")]
+
+
+def test_a_repository_type_of_the_repo_names_its_entity() -> None:
+    texts = {
+        "models.ts": MODELS,
+        "types.ts": """
+export type PostsRepository = Repository<Post> & Extra<Post>;
+type Two = Repository<Post>;
+""",
+        "more.ts": "type Two = Repository<User>;",
+        "users.ts": """
+export class UserRepository extends Repository<User> {
+  byName(name) { return this.findOneBy({name: Like(name)}); }
+}
+""",
+        "q.ts": """
+class Service {
+  constructor(private posts: PostsRepository, private users: UserRepository, private two: Two) {}
+  a() { return this.posts.delete(this.id); }
+  b() { return this.users.exists({where: {name}}); }
+  c() { return this.two.clear(); }
+}
+""",
+    }
+    found = {(s.file_path, s.line, s.name, s.verb) for s in read_sites(texts)}
+    assert found == {
+        ("users.ts", 3, "users", "select"),
+        ("q.ts", 4, "post", "delete"),
+        ("q.ts", 5, "users", "select"),
+        ("q.ts", 6, None, None),
+    }
+
+
+def test_new_methods_are_not_read_on_a_receiver_nothing_settles() -> None:
+    assert _named("cache.manager.clear(); list.remove(x); manager.remove(key);") == (set(), False)

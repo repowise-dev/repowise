@@ -1,15 +1,16 @@
 """TypeORM 0.3 statement sites from decorated entities and direct calls.
 
-Resolve repository receivers in their lexical scope. A builder is followed
-outwards from createQueryBuilder, so an unknown link or an escaped builder
-leaves the table open rather than attributing a partial chain to its creator.
+Resolve repository receivers in their lexical scope. A call names its entity's table
+and what its method does to it, also when its columns or filters are not read. The
+relations it loads with it are named when the options, the entity's own eager mapping or
+a builder's joins say which; otherwise each table it may load is an open site.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from repowise.core.evidence.statement_join import Clauses, Columns, StatementSite
@@ -21,9 +22,88 @@ ENTITY_RE = re.compile(r"@Entity\s*\(")
 PREFILTER_RE = re.compile(
     r"Repository|EntityManager|createQueryBuilder|\bmanager\b|\.\s*query\s*\("
 )
+#: What a repository method sends. ``save`` and ``remove`` read the row first.
+_VERBS: dict[str, tuple[str, ...]] = {
+    **dict.fromkeys(
+        [
+            "find",
+            "findBy",
+            "findAndCount",
+            "findAndCountBy",
+            "findOne",
+            "findOneBy",
+            "findOneOrFail",
+            "findOneByOrFail",
+            "findOneById",
+            "findByIds",
+            "count",
+            "countBy",
+            "exist",
+            "exists",
+            "existsBy",
+            "existBy",
+            "preload",
+            "sum",
+            "average",
+            "minimum",
+            "maximum",
+            "findTrees",
+            "findRoots",
+            "findDescendants",
+            "findAncestors",
+        ],
+        ("select",),
+    ),
+    **dict.fromkeys(
+        ["update", "increment", "decrement", "softDelete", "softRemove", "restore", "recover"],
+        ("update",),
+    ),
+    "insert": ("insert",),
+    "upsert": ("insert", "update"),
+    "save": ("select", "insert", "update"),
+    "delete": ("delete",),
+    "remove": ("select", "delete"),
+    "clear": ("delete",),
+}
+#: Reads whose columns and filters :func:`_find` can say.
 _FINDS = {"find", "findBy", "findOne", "findOneBy", "count", "countBy"}
 _WRITES = {"insert", "update", "delete", "save"}
-_METHODS = _FINDS | _WRITES | {"createQueryBuilder", "query"}
+#: Methods taken on a receiver no type or binding settles; the others are too common.
+_KNOWN_ALONE = _WRITES | _FINDS
+#: Reads whose first argument is an options object, which can name relations to load.
+_OPTION_READS = {"find", "findAndCount", "findOne", "findOneOrFail", "count", "exist", "exists"}
+_METHODS = {*_VERBS, "createQueryBuilder", "query"}
+_GET_REPOSITORY = {"getRepository", "getTreeRepository"}
+_CASCADES = {"save", "remove", "softRemove", "recover"}
+#: What a builder's link says its statement does, and the links that send it.
+_BUILDER_VERBS = {
+    "insert": "insert",
+    "update": "update",
+    "softDelete": "update",
+    "restore": "update",
+    "delete": "delete",
+}
+_SENDS = frozenset(
+    [
+        "getOne",
+        "getOneOrFail",
+        "getMany",
+        "getManyAndCount",
+        "getRawOne",
+        "getRawMany",
+        "getRawAndEntities",
+        "getCount",
+        "getExists",
+        "stream",
+        "execute",
+    ]
+)
+#: A repository type of the repo's own: an alias, or a class whose ``this`` is one.
+_OWN_TYPE_RE = re.compile(
+    r"\b(?:type\s+(?P<alias>\w+)\s*=|class\s+(?P<cls>\w+)\s+extends)"
+    r"\s*(?:Tree)?Repository\s*<\s*(?P<entity>\w+)\s*>"
+)
+_JOIN_RE = re.compile(r"(?:left|inner)Join")
 _SCOPES = {
     "statement_block",
     "class_body",
@@ -73,6 +153,16 @@ def _decorators(node: Any) -> Iterator[tuple[str, list[Any]]]:
                 yield call.child_by_field_name("function").text.decode(), args
 
 
+@dataclass(frozen=True)
+class _Relation:
+    target: str
+    #: Loaded with every find of the entity holding it.
+    eager: bool
+    #: Loaded where the property is read, or the options do not say when.
+    lazy: bool
+    cascade: bool
+
+
 @dataclass
 class _Entity:
     table: str
@@ -80,7 +170,7 @@ class _Entity:
     columns: dict[str, str] = field(default_factory=dict)
     generated: set[str] = field(default_factory=set)
     primary: set[str] = field(default_factory=set)
-    relations: set[str] = field(default_factory=set)
+    relations: dict[str, _Relation] = field(default_factory=dict)
     foreign_keys: dict[str, str] = field(default_factory=dict)
     incomplete: bool = False
 
@@ -138,19 +228,39 @@ def _column(entity: _Entity, member: Any, kind: str, args: list[Any]) -> None:
         entity.generated.add(key)
 
 
+def _related_entity(args: list[Any]) -> str:
+    """The entity of ``@ManyToOne(() => User)`` or ``@ManyToOne('User')``."""
+    if not args:
+        return "?"
+    target = args[0].child_by_field_name("body")
+    return _string(args[0]) or (target.text.decode() if target is not None else "?")
+
+
+def _mapping(member: Any, args: list[Any]) -> _Relation:
+    options = [_object(arg) for arg in args if arg.type == "object"]
+    unread = None in options
+    said = {key: value for opts in options if opts for key, value in opts.items()}
+    typed = member.child_by_field_name("type")
+    return _Relation(
+        _related_entity(args),
+        eager="eager" in said and said["eager"].type == "true",
+        lazy=unread or "lazy" in said or (typed is not None and b"Promise" in typed.text),
+        cascade=unread or "cascade" in said,
+    )
+
+
 def _relation(entity: _Entity, member: Any, kind: str, args: list[Any]) -> None:
-    target = args[0].child_by_field_name("body") if args else None
-    related = target.text.decode() if target is not None else "?"
-    entity.relations.add(related)
+    prop = member.child_by_field_name("name")
+    relation = _mapping(member, args)
+    entity.relations[prop.text.decode() if prop is not None else "?"] = relation
     entity.incomplete |= kind not in {"ManyToOne", "OneToMany"} or any(
         arg.type == "object" for arg in args
     )
     if kind == "ManyToOne":
-        prop = member.child_by_field_name("name")
         if prop is None or prop.type != "property_identifier":
             entity.incomplete = True
             return
-        entity.foreign_keys[prop.text.decode()] = related
+        entity.foreign_keys[prop.text.decode()] = relation.target
 
 
 def _resolve_foreign_keys(models: dict[str, _Entity | None]) -> None:
@@ -180,6 +290,15 @@ def _method(call: Any) -> tuple[Any, str]:
     return None, ""
 
 
+def _repository(call: Any) -> str | None:
+    """The entity of ``getRepository(X)``, on a data source or imported on its own."""
+    fn = call.child_by_field_name("function") if call.type == "call_expression" else None
+    if fn is None:
+        return None
+    name = fn.text.decode() if fn.type == "identifier" else _method(call)[1]
+    return _target(_arg_values(call)) if name in _GET_REPOSITORY else None
+
+
 def _scopes(node: Any) -> Iterator[Any]:
     parent = node.parent
     while parent is not None:
@@ -192,10 +311,10 @@ def _target(args: list[Any] | None) -> str:
     return args[0].text.decode() if args and args[0].type == "identifier" else "?"
 
 
-def _binding(node: Any) -> tuple[str, str] | None:
+def _binding(node: Any, types: Mapping[str, str]) -> tuple[str, str] | None:
     value = node.child_by_field_name("value")
-    if _method(value)[1] == "getRepository":
-        return "repo", _target(_arg_values(value))
+    if value is not None and (entity := _repository(value)) is not None:
+        return "repo", entity
     if value is not None and value.type == "member_expression" and value.text.endswith(b".manager"):
         return "manager", ""
     for kind, args in _decorators(node):
@@ -206,15 +325,33 @@ def _binding(node: Any) -> tuple[str, str] | None:
         text = annotation.text.decode()
         if text.strip(": ") == "EntityManager":
             return "manager", ""
-        match = re.fullmatch(r":\s*Repository\s*<\s*(\w+)\s*>", text)
-        if match:
-            return "repo", match[1]
+        match = re.fullmatch(r":\s*(?:Tree)?Repository\s*<\s*(\w+)\s*>", text)
+        entity = match[1] if match else types.get(text.strip(": "))
+        if entity:
+            return "repo", entity
     return None
 
 
-def _bindings(file: _File) -> dict[tuple[Any, str], tuple[str, str] | None]:
-    bindings = {}
+def _own_types(texts: Iterable[str]) -> dict[str, str]:
+    """``{type: entity}`` of the repository types the repo names; ``"?"`` when two differ."""
+    types: dict[str, str] = {}
+    for text in texts:
+        for match in _OWN_TYPE_RE.finditer(text):
+            name, entity = match["alias"] or match["cls"], match["entity"]
+            types[name] = entity if types.get(name, entity) == entity else "?"
+    return types
+
+
+def _bindings(
+    file: _File, types: Mapping[str, str]
+) -> dict[tuple[Any, str], tuple[str, str] | None]:
+    bindings: dict[tuple[Any, str], tuple[str, str] | None] = {}
     for node in file.walk():
+        if node.type == "class_declaration":
+            own = _OWN_TYPE_RE.search(file.text(node).partition("{")[0])
+            if own is not None:
+                bindings[node.child_by_field_name("body"), "this"] = ("repo", own["entity"])
+            continue
         if node.type not in {
             "variable_declarator",
             "required_parameter",
@@ -226,7 +363,7 @@ def _bindings(file: _File) -> dict[tuple[Any, str], tuple[str, str] | None]:
             continue
         key = file.text(name)
         scope = next(_scopes(node), None)
-        bound = _binding(node)
+        bound = _binding(node, types)
         if node.type != "public_field_definition":
             bindings[scope, key] = bound
         if node.type == "public_field_definition" or any(
@@ -256,8 +393,8 @@ def _invalidate_reassignments(file: _File, bindings: dict) -> None:
 
 
 def _receiver(call: Any, receiver: Any, bindings: dict) -> tuple[str, str] | None:
-    if _method(receiver)[1] == "getRepository":
-        return "repo", _target(_arg_values(receiver))
+    if (entity := _repository(receiver)) is not None:
+        return "repo", entity
     name = receiver.text.decode()
     for scope in _scopes(call):
         if (scope, name) in bindings:
@@ -389,21 +526,129 @@ def _insert_or_save(entity: _Entity, op: str, row: Any) -> list[dict[str, Any]]:
     return sites
 
 
+def _child(node: Any, field_name: str) -> Any:
+    """*node*'s child of that field, None when either is missing."""
+    return node.child_by_field_name(field_name) if node is not None else None
+
+
+def _links(call: Any) -> tuple[list[tuple[str, list[Any] | None]], Any]:
+    """The methods called on *call*'s result, in order, and the outermost call."""
+    links = []
+    while call.parent is not None and call.parent.type == "member_expression":
+        outer = call.parent.parent
+        receiver, op = _method(outer)
+        if receiver != call:
+            break
+        links.append((op, _arg_values(outer)))
+        call = outer
+    return links, call
+
+
+def _builder_links(call: Any) -> list[tuple[str, list[Any] | None]]:
+    """Every method the builder made at *call* gets, also through the variable holding it."""
+    links, outermost = _links(call)
+    holder = outermost.parent
+    while holder.type in {"await_expression", "parenthesized_expression", "as_expression"}:
+        holder = holder.parent
+    name = _child(holder, "name") if holder.type == "variable_declarator" else None
+    if name is None or name.type != "identifier":
+        return links
+    scope = next(_scopes(holder), None)
+    pending = [scope] if scope is not None else []
+    while pending:
+        node = pending.pop()
+        pending.extend(reversed(node.named_children))
+        if node.type == "call_expression" and _method(node)[0] is not None:
+            receiver, op = _method(node)
+            if receiver.type == "identifier" and receiver.text == name.text:
+                links.append((op, _arg_values(node)))
+                links.extend(_links(node)[0])
+    return links
+
+
+def _builder_reads(
+    entity: _Entity, call: Any, args: list[Any] | None
+) -> tuple[str | None, list[str] | None]:
+    """A builder's verb (None when nothing seen sends it) and the entities it joins,
+    None when one of its joins is not read."""
+    links = _builder_links(call)
+    verb = next((_BUILDER_VERBS[op] for op, _ in links if op in _BUILDER_VERBS), None)
+    if verb is None and any(op in _SENDS for op, _ in links):
+        verb = "select"
+    alias = _string(args[0]) if args else None
+    joined: list[str] = []
+    for op, params in links:
+        if not _JOIN_RE.match(op):
+            continue
+        head = params[0] if params else None
+        owner, _, prop = (_string(head) or "").partition(".")
+        if head is not None and head.type == "identifier":
+            joined.append(head.text.decode())
+        elif prop in entity.relations and owner == alias:
+            joined.append(entity.relations[prop].target)
+        else:
+            return verb, None
+    return verb, joined
+
+
+def _asked(entity: _Entity, options: Any) -> list[str] | None:
+    """The entities a find's *options* load beside its own; None when they do not say."""
+    opts = _object(options)
+    if opts is None:
+        return None
+    props: set[str] = set()
+    where = _object(opts["where"]) if "where" in opts else {}
+    if where is None:
+        return None if entity.relations else []
+    props |= where.keys() & entity.relations.keys()
+    if (relations := opts.get("relations")) is not None:
+        if relations.type == "array":
+            names = [_string(item) for item in relations.named_children]
+        else:
+            tree = _object(relations)
+            if tree is None or any(value.type != "true" for value in tree.values()):
+                return None
+            names = list(tree)
+        if not all(name in entity.relations for name in names):
+            return None  # a computed name, or a path into a relation's own relations
+        props.update(name for name in names if name)
+    return [entity.relations[prop].target for prop in sorted(props)]
+
+
+def _related(entity: _Entity, op: str, args: list[Any] | None) -> list[str] | None:
+    """The other entities a repository call reads, None when it does not say which."""
+    if args is None:
+        return None
+    if op in _CASCADES:
+        return None if any(r.cascade for r in entity.relations.values()) else []
+    if _VERBS[op] != ("select",):
+        return []
+    if any(relation.lazy for relation in entity.relations.values()):
+        return None
+    asked = _asked(entity, args[0]) if args and op in _OPTION_READS else []
+    if asked is None or not op.startswith("find"):
+        return asked
+    return [*asked, *(r.target for r in entity.relations.values() if r.eager)]
+
+
 def _shapes(entity: _Entity, op: str, call: Any, args: list[Any]) -> list[dict[str, Any]]:
     if entity.incomplete or not entity.columns:
         return []
     if op in _WRITES:
         return _write(entity, op, args)
+    op = op.removesuffix("OrFail")
     if op == "createQueryBuilder":
         chain = _builder(call, args)
         select = _select(entity, *chain) if chain else None
     else:
-        select = _find(entity, op, args)
+        select = _find(entity, op, args) if op in _FINDS else None
     return [select] if select else []
 
 
-def _sites(file: _File, models: dict[str, _Entity | None]) -> Iterator[StatementSite]:
-    bindings = _bindings(file)
+def _sites(
+    file: _File, models: dict[str, _Entity | None], types: Mapping[str, str]
+) -> Iterator[StatementSite]:
+    bindings = _bindings(file, types)
     for call in file.walk():
         receiver, op = _method(call)
         if op not in _METHODS:
@@ -422,25 +667,86 @@ def _sites(file: _File, models: dict[str, _Entity | None]) -> Iterator[Statement
         if kind == "manager":
             name = _target(args)
             args = args[1:] if args else None
-        model = models.get(name)
-        if model is None:
+        if models.get(name) is not None:
+            yield from _entity_sites(file.path, call, op, args, name, models)
+        elif op in _KNOWN_ALONE or op == "createQueryBuilder" or kind == "repo":
             yield StatementSite(file.path, line, "sql", "table", None, None, "open")
-            continue
-        shapes = _shapes(model, op, call, args) if args is not None else []
-        if shapes:
-            for shape in shapes:
-                yield StatementSite(
-                    file.path,
-                    line,
-                    "sql",
-                    "table",
-                    model.table,
-                    via="model",
-                    schema=model.schema,
-                    **shape,
-                )
-            continue
-        yield from _open_sites(file.path, line, name, models)
+
+
+def _entity_sites(
+    path: str,
+    call: Any,
+    op: str,
+    args: list[Any] | None,
+    name: str,
+    models: dict[str, _Entity | None],
+) -> Iterator[StatementSite]:
+    """The sites of the repository method *op* on the entity *name*, a known one."""
+    entity = models[name]
+    assert entity is not None
+    line = call.start_point[0] + 1
+    shapes = _shapes(entity, op, call, args) if args is not None else []
+    for shape in shapes:
+        yield _model_site(path, line, entity, **shape)
+    if not shapes:
+        yield from _unread_sites(path, line, name, models, _unread(entity, op, call, args))
+
+
+def _unread(
+    entity: _Entity, op: str, call: Any, args: list[Any] | None
+) -> tuple[tuple[str, ...], list[str] | None]:
+    """The verbs of a call whose shape is not read, and the other entities it reads."""
+    if op != "createQueryBuilder":
+        return _VERBS[op], _related(entity, op, args)
+    verb, joined = _builder_reads(entity, call, args)
+    return ((verb,) if verb else ()), joined
+
+
+def _model_site(path: str, line: int, entity: _Entity, **shape: Any) -> StatementSite:
+    return StatementSite(
+        path, line, "sql", "table", entity.table, via="model", schema=entity.schema, **shape
+    )
+
+
+def _with_eager(
+    name: str, related: list[str], models: dict[str, _Entity | None]
+) -> list[_Entity] | None:
+    """The entities named in *related* and what each loads eagerly, without *name*'s own;
+    None when one of them is not read."""
+    loaded: dict[str, _Entity] = {}
+    pending = list(related)
+    while pending:
+        other = pending.pop(0)
+        model = models.get(other)
+        if model is None:
+            return None
+        if other not in loaded and other != name:
+            loaded[other] = model
+            pending.extend(r.target for r in model.relations.values() if r.eager)
+    return list(loaded.values())
+
+
+def _unread_sites(
+    path: str,
+    line: int,
+    name: str,
+    models: dict[str, _Entity | None],
+    says: tuple[tuple[str, ...], list[str] | None],
+) -> Iterator[StatementSite]:
+    """The sites of a call on *name*'s table for what :func:`_unread` *says* of it."""
+    verbs, related = says
+    entity = models[name]
+    assert entity is not None
+    for verb in verbs:
+        yield _model_site(path, line, entity, verb=verb)
+    loaded = _with_eager(name, related, models) if related is not None else None
+    if loaded is None:
+        yield from _open_sites(path, line, name, models)
+        return
+    if not verbs:  # a builder sent elsewhere, on this table whatever is added to it
+        yield replace(_model_site(path, line, entity, verb=None), via="open")
+    for model in loaded:
+        yield _model_site(path, line, model, verb="select")
 
 
 def _raw_query(
@@ -477,7 +783,7 @@ def _open_sites(
             schema=related.schema if related else None,
         )
         if related:
-            pending.extend(related.relations)
+            pending.extend(relation.target for relation in related.relations.values())
 
 
 def _entities(file: _File) -> Iterator[tuple[str, _Entity | None]]:
@@ -506,13 +812,12 @@ def read_typeorm_sites(
     if not models:
         return []
     _resolve_foreign_keys(models)
-    sites = []
-    for path, text in code.items():
-        if not PREFILTER_RE.search(text):
-            continue
+    calling = {path: text for path, text in code.items() if PREFILTER_RE.search(text)}
+    types = _own_types(calling.values())
+    sites: list[StatementSite] = []
+    for path, text in calling.items():
         files.add(path)
-        file = _File(path, text)
-        sites.extend(_sites(file, models))
+        sites.extend(_sites(_File(path, text), models, types))
     if inputs is not None:
         inputs["files"] = sorted({*inputs.get("files", ()), *files})
         inputs["typeorm"] = ["entities"]
