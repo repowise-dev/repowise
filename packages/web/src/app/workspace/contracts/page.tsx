@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Link2 } from "lucide-react";
 import { getTranslations } from "next-intl/server";
-import type { ExtractionDiagnostics, UnmatchedCounts } from "@repowise-dev/types/workspace";
+import type { ExtractionDiagnostics } from "@repowise-dev/types/workspace";
 import { PageShell } from "@repowise-dev/ui/shared";
 import { PageLede } from "@repowise-dev/ui/shared/page-lede";
 import { OverviewSection } from "@repowise-dev/ui/overview";
@@ -133,7 +133,7 @@ export default async function ContractsPage({ searchParams }: Props) {
     {
       label: t("ribbon.unmatched"),
       value: diagnostics?.unmatched_counts ? formatNumber(diagnostics.unmatched_counts.total) : "",
-      sub: unmatchedSub(t, diagnostics?.unmatched_counts),
+      sub: unmatchedReasonSub(t, diagnostics),
       hint: diagnostics ? unmatchedHint(tLinks, diagnostics) : undefined,
     },
     {
@@ -271,18 +271,32 @@ function listDescription(
     : t("list.filtered", { total });
 }
 
-/** What the unmatched count holds, and the calls to outside hosts it leaves out. */
-function unmatchedSub(t: Translator, counts: UnmatchedCounts | null | undefined): string {
-  if (!counts) return "";
-  const { http = 0, data = 0, ...rest } = counts.by_type;
-  const other = Object.values(rest).reduce((a, b) => a + b, 0);
-  const parts = [
-    http > 0 && t("unmatched.http", { count: http }),
-    data > 0 && t("unmatched.data", { count: data }),
-    other > 0 && t("unmatched.other", { count: other }),
-    counts.outside_hosts > 0 && t("unmatched.outsideHosts", { count: counts.outside_hosts }),
-  ].filter(Boolean);
-  return parts.length > 0 ? parts.join(", ") : t("unmatched.none");
+/**
+ * The unmatched-reason short labels. The reason codes come from the system
+ * graph; the prose in `@repowise-dev/ui` stays English, so the label the ribbon
+ * shows is named here instead.
+ */
+const REASON_KEYS: Record<string, string> = {
+  no_provider: "reasons.no_provider",
+  unlinked: "reasons.unlinked",
+  ambiguous_provider: "reasons.ambiguous_provider",
+};
+
+/**
+ * Name why consumers went unmatched, since the count alone invites the wrong read.
+ * Outside hosts are left out as they are from the count, so the parts add up to it.
+ */
+function unmatchedReasonSub(t: Translator, diagnostics: ExtractionDiagnostics | null): string {
+  if (!diagnostics?.unmatched_counts) return "";
+  const reasons = Object.entries(diagnostics.unmatched_by_reason)
+    .filter(([reason, n]) => n > 0 && reason !== "external_host")
+    .sort((a, b) => b[1] - a[1]);
+  if (reasons.length === 0) {
+    return diagnostics.unmatched_consumers.length === 0 ? t("reasons.everyMatched") : "";
+  }
+  return reasons
+    .map(([reason, n]) => `${n} ${t(REASON_KEYS[reason] ?? "reasons.unknown")}`)
+    .join(", ");
 }
 
 /**

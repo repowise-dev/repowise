@@ -3215,12 +3215,12 @@
       "topicRead": "已读取的主题调用",
       "topicSub": "{unresolved} 个名称无法解析，{files} 个文件使用了无提取器读取的消息 SDK"
     },
-    "unmatched": {
-      "http": "{count, plural, other {# 个 HTTP 调用}}",
-      "data": "{count, plural, other {# 个数据表读取}}",
-      "other": "{count, plural, other {# 个其他消费方}}",
-      "outsideHosts": "未计入：{count, plural, other {# 个对外部主机的调用}}",
-      "none": "每个消费方都匹配到了提供方"
+    "reasons": {
+      "no_provider": "未找到提供方",
+      "unlinked": "未建立链接",
+      "ambiguous_provider": "多个仓库提供",
+      "unknown": "未记录原因",
+      "everyMatched": "每个消费方都匹配到了提供方"
     },
     "filters": {
       "allTypes": "全部",

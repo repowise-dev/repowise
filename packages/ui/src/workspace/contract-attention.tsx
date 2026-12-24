@@ -93,9 +93,11 @@ export const ContractAttention = memo(function ContractAttention({
       {unmatched.length > 0 ? (
         <div className="flex flex-col gap-4">
           <SubHeading
-            title={unmatchedTotal === 0
+            title={
+              unmatchedTotal === 0
                 ? "Only calls to outside hosts are unmatched"
-                : `${formatNumber(unmatchedTotal)} ${unmatchedTotal === 1 ? "consumer matches" : "consumers match"} no provider`}
+                : `${formatNumber(unmatchedTotal)} ${unmatchedTotal === 1 ? "consumer matches" : "consumers match"} no provider`
+            }
             body="Grouped by the reason the matcher recorded. Calls to outside hosts have their own group and are not in this count. Open a row for the call site and the next step."
           />
           <div className="flex flex-col">

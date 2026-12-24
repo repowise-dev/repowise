@@ -3402,12 +3402,12 @@
       "topicRead": "Topic calls read",
       "topicSub": "{unresolved} names not resolvable, {files} files on a messaging SDK no extractor reads"
     },
-    "unmatched": {
-      "http": "{count, plural, one {# HTTP call} other {# HTTP calls}}",
-      "data": "{count, plural, one {# table read} other {# table reads}}",
-      "other": "{count, plural, one {# other consumer} other {# other consumers}}",
-      "outsideHosts": "not counted: {count, plural, one {# call to an outside host} other {# calls to outside hosts}}",
-      "none": "every consumer matched a provider"
+    "reasons": {
+      "no_provider": "no provider found",
+      "unlinked": "unlinked",
+      "ambiguous_provider": "several repos serve it",
+      "unknown": "no reason recorded",
+      "everyMatched": "every consumer matched a provider"
     },
     "filters": {
       "allTypes": "All",
