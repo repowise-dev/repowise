@@ -834,14 +834,20 @@ def _files_typed_by_roots(
     rows = unpack_rows(packed) if packed else {}
     if not asked <= rows.keys():
         return None
-    imports = {
-        key
-        for row in rows.values()
-        for key in row
-        if key[0] == "import" and (importer := parsed_files.get(key[1])) is not None
-        if (ecosystem := EXTERNAL_CALL_ECOSYSTEMS.get(importer.file_info.language)) is not None
-        if module_root(ecosystem, key[2]) in roots
-    }
+
+    def is_rooted(key: tuple) -> bool:
+        if (importer := parsed_files.get(key[1])) is None:
+            return False
+        ecosystem = EXTERNAL_CALL_ECOSYSTEMS.get(importer.file_info.language)
+        if ecosystem is None:
+            return False
+        # A name behind an ``export *`` asked for every import of the file.
+        modules = [key[2]] if key[0] == "import" else [i.module_path for i in importer.imports]
+        return any(module_root(ecosystem, module) in roots for module in modules)
+
+    # Each key once: thousands of files can read one barrel.
+    held = {key for row in rows.values() for key in row if key[0] in ("import", "imports")}
+    imports = {key for key in held if is_rooted(key)}
     return readers(rows, imports) & asked
 
 

@@ -2576,6 +2576,11 @@ _TYPED_CALLS = {
     "http.ts": "import axios from 'axios';\nimport ky from 'ky';\nexport const api = axios.create();\n",
     "use.ts": "import { api } from './http';\nexport function g() {\n  return api.get('x');\n}\n",
     "util.py": "def h():\n    return 1\n",
+    "barrel.ts": "export * from 'pg';\n",
+    "behind.ts": (
+        "import { Pool } from './barrel';\nexport function run() {\n"
+        "  const pool = new Pool();\n  return pool.query('select 1');\n}\n"
+    ),
 }
 
 
@@ -2601,6 +2606,7 @@ _TYPED_CALLS = {
             id="another-factory",
         ),
         pytest.param(_add("requests/README.md", "# r\n"), "use.py", set(), id="the-repo-takes-the-name"),
+        pytest.param(_add("pg/README.md", "# p\n"), "behind.ts", set(), id="the-name-behind-an-export-star"),
         pytest.param(
             _add(
                 "sub.py",
