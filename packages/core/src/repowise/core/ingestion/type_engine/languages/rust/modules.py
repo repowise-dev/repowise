@@ -173,7 +173,10 @@ class Modules:
             twins = self.twins(path) if path != at[0] else ()
             if twins and all(path != around[0] for around in self._ancestors(at)):
                 named = [(twin, twin + symbol[len(path) :]) for twin in twins]
-                self._index.log.ask(("callable", id_segment_name(symbol.rpartition("::")[2])))
+                name = id_segment_name(symbol.rpartition("::")[2])
+                # A type or function, what a file holds, what a type or module holds.
+                for kind in ("callable", "exporting", "declaring"):
+                    self._index.log.ask((kind, name))
                 found |= dict.fromkeys(s for twin, s in named if self._crates.has_symbol(twin, s))
         return tuple(found)
 

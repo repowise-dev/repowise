@@ -179,6 +179,7 @@ def test_an_edit_to_the_modules_of_a_crate_rebuilds(case: str, tmp_path: Path) -
     repo = PatchedRepo(tmp_path, _REPO)
     plan, wrong, _ = repo.update({**_REPO, path: _REPO.get(path, "") + text})
     assert not plan.eligible
+    assert "modules it declares changed" in plan.reason or "a Rust file was added" in plan.reason
     assert not wrong
 
 
@@ -211,20 +212,70 @@ mod imp;
 #[path = "windows.rs"]
 mod imp;
 pub mod user;
-=== src/unix.rs
-pub fn open() -> i32 { 1 }
-=== src/windows.rs
-pub fn close() -> i32 { 2 }
-=== src/user.rs
-pub fn user() -> i32 { crate::imp::open() }
 """)
 
+_SHOUT = "macro_rules! shout { () => {} }\npub(crate) use shout;\n"
 
-def test_an_update_of_one_file_of_a_module_with_two(tmp_path: Path) -> None:
-    """A call into a module with a file per build runs the function in each file that has it."""
-    repo = PatchedRepo(tmp_path, _BUILDS)
-    both = _BUILDS["src/windows.rs"] + "pub fn open() -> i32 { 2 }\n"
-    for files in ({**_BUILDS, "src/windows.rs": both}, _BUILDS):
+
+@pytest.mark.parametrize(
+    ("unix", "windows", "both", "call"),
+    [
+        pytest.param(
+            "pub fn open() -> i32 { 1 }\n",
+            "pub fn close() -> i32 { 2 }\n",
+            "pub fn close() -> i32 { 2 }\npub fn open() -> i32 { 2 }\n",
+            "crate::imp::open()",
+            id="function",
+        ),
+        pytest.param(
+            "pub struct Cmd;\nimpl Cmd { pub fn open() -> i32 { 1 } }\n",
+            "pub struct Cmd;\nimpl Cmd { pub fn close() -> i32 { 1 } }\n",
+            "pub struct Cmd;\nimpl Cmd { pub fn close() -> i32 { 1 } pub fn open() -> i32 { 1 } }\n",
+            "crate::imp::Cmd::open()",
+            id="method",
+        ),
+        pytest.param(
+            "pub struct Cmd(pub i32);\n",
+            "pub struct Other(pub i32);\n",
+            "pub struct Other(pub i32);\npub struct Cmd(pub i32);\n",
+            "crate::imp::Cmd(1).0",
+            id="type",
+        ),
+        pytest.param(
+            "pub enum Cmd { Open(i32) }\n",
+            "pub enum Cmd { Close(i32) }\n",
+            "pub enum Cmd { Close(i32), Open(i32) }\n",
+            "{ let _ = crate::imp::Cmd::Open(1); 1 }",
+            id="variant",
+        ),
+        pytest.param(
+            _SHOUT,
+            "pub fn close() {}\n",
+            "pub fn close() {}\n" + _SHOUT,
+            "{ crate::imp::shout!(); 1 }",
+            id="macro",
+        ),
+        pytest.param(
+            "pub fn open() -> i32 { 1 }\n",
+            "pub fn close() -> i32 { 2 }\n",
+            "pub fn close() -> i32 { 2 }\n#[allow(non_upper_case_globals)]\npub static open: fn() -> i32 = close;\n",
+            "crate::imp::open()",
+            id="static",
+        ),
+    ],
+)
+def test_an_update_of_one_file_of_a_module_with_two(
+    tmp_path: Path, unix: str, windows: str, both: str, call: str
+) -> None:
+    """A call into a module with a file per build runs what each file that has the name holds."""
+    start = {
+        **_BUILDS,
+        "src/unix.rs": unix,
+        "src/windows.rs": windows,
+        "src/user.rs": f"pub fn user() -> i32 {{ {call} }}\n",
+    }
+    repo = PatchedRepo(tmp_path, start)
+    for files in ({**start, "src/windows.rs": both}, start):
         plan, wrong, moved = repo.update(files)
         assert plan.eligible, plan.reason
         assert not wrong, "\n".join(wrong)
