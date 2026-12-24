@@ -123,6 +123,18 @@ def test_the_history_call_names_the_repo_that_was_asked() -> None:
     result = _unanswered(governing_decisions=[{"id": "d1", "title": "Rule"}])
     compact_unanswered(result, {**_call(), "repo": "worker"})
     assert 'repo="worker"' in result["more"]
+    # The path form cannot read "all".
+    result = _unanswered(governing_decisions=[{"id": "d1", "title": "Rule"}])
+    compact_unanswered(result, {**_call(), "repo": "all"})
+    assert "repo=" not in result["more"]
+
+
+def test_commits_already_on_the_card_leave_room_for_the_history_one() -> None:
+    result = _unanswered(governing_decisions=[{"id": "d1", "title": "Rule"}])
+    lane = result["target_context"][_TARGET]["git_archaeology"]["file_commits"]
+    lane.append({**lane[0], "sha": "dddddddd"})
+    compact_unanswered(result, _call())
+    assert [c["sha"] for c in result["key_commits"]] == ["bbbbbbbb"]
 
 
 def test_history_asked_for_is_served_whole() -> None:

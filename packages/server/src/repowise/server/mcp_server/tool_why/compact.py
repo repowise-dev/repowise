@@ -14,7 +14,7 @@ calls the tool directly and keeps its ``--full`` view.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
 from typing import Any
 
 from repowise.core.analysis.next_call import render_call
@@ -87,11 +87,11 @@ def _drop_history(result: dict[str, Any], call: Mapping[str, Any], targets: list
     cards = _cards(result)
     if not any("origin" in card for card in cards):
         return
-    picked = _key_commits(result, _query(result, call), fill=True)
+    shown = {_sha_key(row) for row in _archaeology(result)}
+    commits = _key_commits(result, _query(result, call), fill=True, shown=shown)
     for card in cards:
         card.pop("origin", None)
-    shown = {_sha_key(row) for row in _archaeology(result)}
-    if commits := [row for row in picked if _sha_key(row) not in shown]:
+    if commits:
         result["key_commits"] = commits
     result["more"] = _more(targets or list(result["target_context"]), call)
 
@@ -135,7 +135,8 @@ def _rationale_paths(rationale: list[Any]) -> list[str]:
 
 def _more(paths: list[str], call: Mapping[str, Any]) -> str:
     args: dict[str, Any] = {"targets": paths, "include": ["history"]}
-    if repo := call.get("repo"):
+    # A file's history is read from one repository, never from "all".
+    if (repo := call.get("repo")) and repo != "all":
         args["repo"] = repo
     return f"{render_call('get_why', args)} for the full file history"
 
@@ -180,14 +181,17 @@ def _rationale_row(row: Any) -> Any:
     return {k: row[k] for k in ("path", "lines", "comment") if k in row}
 
 
-def _key_commits(result: dict[str, Any], query: str, *, fill: bool) -> list[dict[str, Any]]:
+def _key_commits(
+    result: dict[str, Any], query: str, *, fill: bool, shown: Container[str] = ()
+) -> list[dict[str, Any]]:
     """The commits the question singled out, then the file's key commits it scores best.
 
     The archaeology lanes reaching here were already focused on the question,
     so they lead. A card's origin key commits are the file's most significant,
     whatever the question. They serve only when their messages carry its terms,
     and only beside evidence the question found (*fill*, or a focused commit):
-    they never turn a refusal into an answer.
+    they never turn a refusal into an answer. Commits in *shown* are served
+    elsewhere in the reply and take no place here.
     """
     focused, origin = _commit_pools(result)
     if not (fill or focused):
@@ -202,6 +206,7 @@ def _key_commits(result: dict[str, Any], query: str, *, fill: bool) -> list[dict
         key=lambda t: t[:2],
     )
     kept += [r for score, _, r in scored if score < 0]
+    kept = [r for r in kept if _sha_key(r) not in shown]
     rows = [_commit_row(r) for r in kept[:COMMITS_KEPT]]
     keep_one_excerpt({"key_commits": rows})
     return rows
