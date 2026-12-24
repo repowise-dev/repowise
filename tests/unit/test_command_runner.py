@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -79,15 +80,36 @@ def test_a_timeout_kills_the_children_the_command_started(tmp_path: Path) -> Non
 def test_a_timed_run_blocks_until_exit_instead_of_polling(monkeypatch) -> None:
     # Popen.wait(timeout=...) sleep-polls in steps up to 50 ms on POSIX, which
     # snapped perf measure walls to that step. The timeout is a watchdog's job.
+    cmd = _python("pass")
     timeouts: list[float | None] = []
     real_wait = subprocess.Popen.wait
 
     def spy(self, timeout=None):
-        timeouts.append(timeout)
+        if self.args == cmd:
+            timeouts.append(timeout)
         return real_wait(self, timeout)
 
+    stop = threading.Event()
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+    def wait_other() -> None:
+        while not stop.is_set():
+            try:
+                other.wait(timeout=0.01)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+
+    thread = threading.Thread(target=wait_other, daemon=True)
     monkeypatch.setattr(subprocess.Popen, "wait", spy)
-    run = run_command(_python("pass"), timeout=30)
+    thread.start()
+    try:
+        run = run_command(cmd, timeout=30)
+    finally:
+        stop.set()
+        other.kill()
+        thread.join(timeout=5)
+        real_wait(other)
     assert run.ok and not run.timed_out
     assert timeouts == [None]
 
