@@ -897,3 +897,75 @@ class WorkspaceEstateResponse(BaseModel):
     notice: str
     repos: list[WorkspaceEstateRepo] = []
     sections: list[WorkspaceEstateSection] = []
+
+
+class WorkspaceBriefingWindow(BaseModel):
+    """``7d`` and ``30d`` count back from the newest change of the whole
+    workspace, ``until``. All null when no repository has changes."""
+
+    kind: Literal["7d", "30d", "since"]
+    since: str | None = None
+    until: str | None = None
+    #: Send it back as ``after`` for "since last visit"; null while a
+    #: repository is being indexed.
+    cursor: str | None = None
+    #: A repository's history was rewritten or its index built afresh since ``after``.
+    history_reset: bool = False
+
+
+class WorkspaceBriefingRepo(BaseModel):
+    alias: str
+    #: What the repository is, from its overview page; empty when nothing says.
+    purpose: str
+    changes: int
+    #: How many of the changes have a written summary.
+    summaries: int
+    #: When its indexed history starts, if after the window's start.
+    history_from: str | None = None
+
+
+class WorkspaceBriefingLink(BaseModel):
+    """``source`` depends on ``target``; ``kind`` is a system graph edge kind."""
+
+    source: str
+    target: str
+    kind: str
+    count: int
+    #: The strongest link is equal table names alone: the tables may be in
+    #: separate databases.
+    same_name: bool = False
+
+
+class WorkspaceBriefingChange(BaseModel):
+    repo: str
+    id: str
+    #: As its forge names it (``#12``); null for a row stored before refs.
+    ref: str | None = None
+    title: str
+
+
+class WorkspaceBriefingWork(BaseModel):
+    """One piece of work, with its changes in two or more repositories."""
+
+    title: str
+    detail: str
+    changes: list[WorkspaceBriefingChange]
+
+
+class WorkspaceBriefingResponse(BaseModel):
+    """What the workspace's repositories are together, and the work that spanned
+    them in a window."""
+
+    window: WorkspaceBriefingWindow
+    repos: list[WorkspaceBriefingRepo]
+    links: list[WorkspaceBriefingLink]
+    #: Repositories whose index is missing or could not be read.
+    unread: list[str] = []
+    #: Written by the primary repository's model; null until written.
+    overview: str | None = None
+    #: Null until written; empty when no work spanned repositories.
+    changed: list[WorkspaceBriefingWork] | None = None
+    #: ``none``: the repositories have no links, so nothing is written.
+    #: ``off``: no model, offline or switched off. ``failed`` is tried again
+    #: after a wait. Kept text is served under every status.
+    prose_status: Literal["none", "off", "ready", "writing", "failed"]

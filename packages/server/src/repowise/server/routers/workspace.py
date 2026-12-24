@@ -11,12 +11,14 @@ import asyncio
 import logging
 import sqlite3
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from repowise.core.agent_prompts import Flavor
+from repowise.core.utc import as_utc
 from repowise.core.workspace import reads
 from repowise.core.workspace.registry import repo_db_path
 from repowise.core.workspace.repo_stats import db_stamp, member_stats, query_repo_stats
@@ -32,6 +34,7 @@ from repowise.server.schemas import (
     WorkspaceArchitectureResponse,
     WorkspaceBlastRadiusResponse,
     WorkspaceBreakingChangesResponse,
+    WorkspaceBriefingResponse,
     WorkspaceCoChangesResponse,
     WorkspaceCoChangeStructure,
     WorkspaceConformanceResponse,
@@ -1033,6 +1036,43 @@ async def get_estate(
     ws_root = getattr(request.app.state, "workspace_root", None)
     _require_workspace(ws_root)
     return WorkspaceEstateResponse(**await build_estate_document(Path(ws_root)))
+
+
+# ---------------------------------------------------------------------------
+# GET /api/workspace/briefing
+# ---------------------------------------------------------------------------
+
+
+@router.get("/briefing", response_model=WorkspaceBriefingResponse)
+async def get_briefing(
+    request: Request,
+    ws_config=Depends(get_workspace_config),
+    window: str = Query("7d", description="7d | 30d | since (with ``since``)"),
+    since: datetime | None = Query(None, description="ISO 8601 start of a ``since`` window"),
+    after: str | None = Query(
+        None,
+        description="A ``since`` window's cursor (``window.cursor`` of an earlier briefing):"
+        " each repository's changes stored after it; ``since`` is for the others",
+    ),
+) -> WorkspaceBriefingResponse:
+    """What the repositories are together and the work that spanned them.
+
+    Answers at once with what is ready. Text still to write carries on in the
+    background (``prose_status: "writing"``), and a later request reads it.
+    """
+    _require_workspace(ws_config)
+
+    from repowise.core.workspace import briefing_local
+
+    ws_root = getattr(request.app.state, "workspace_root", None)
+    _require_workspace(ws_root)
+    try:
+        req = briefing_local.Request(window=window, since=as_utc(since), after=after)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return WorkspaceBriefingResponse(
+        **await briefing_local.workspace_briefing(Path(ws_root), ws_config, req)
+    )
 
 
 # ---------------------------------------------------------------------------

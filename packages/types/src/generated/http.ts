@@ -6561,6 +6561,63 @@ export interface WorkspaceBreakingChangesResponse {
   total_impacted_consumers?: number;
 }
 
+export interface WorkspaceBriefingChange {
+  repo: string;
+  id: string;
+  ref?: string | null;
+  title: string;
+}
+
+/** ``source`` depends on ``target``; ``kind`` is a system graph edge kind. */
+export interface WorkspaceBriefingLink {
+  source: string;
+  target: string;
+  kind: string;
+  count: number;
+  same_name?: boolean;
+}
+
+export interface WorkspaceBriefingRepo {
+  alias: string;
+  purpose: string;
+  changes: number;
+  summaries: number;
+  history_from?: string | null;
+}
+
+/**
+ * What the workspace's repositories are together, and the work that spanned
+ * them in a window.
+ */
+export interface WorkspaceBriefingResponse {
+  window: WorkspaceBriefingWindow;
+  repos: WorkspaceBriefingRepo[];
+  links: WorkspaceBriefingLink[];
+  unread?: string[];
+  overview?: string | null;
+  changed?: WorkspaceBriefingWork[] | null;
+  prose_status: "none" | "off" | "ready" | "writing" | "failed";
+}
+
+/**
+ * ``7d`` and ``30d`` count back from the newest change of the whole
+ * workspace, ``until``. All null when no repository has changes.
+ */
+export interface WorkspaceBriefingWindow {
+  kind: "7d" | "30d" | "since";
+  since?: string | null;
+  until?: string | null;
+  cursor?: string | null;
+  history_reset?: boolean;
+}
+
+/** One piece of work, with its changes in two or more repositories. */
+export interface WorkspaceBriefingWork {
+  title: string;
+  detail: string;
+  changes: WorkspaceBriefingChange[];
+}
+
 export interface WorkspaceCoChangeEntry {
   source_repo: string;
   source_file: string;

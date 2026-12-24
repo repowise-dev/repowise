@@ -27,7 +27,6 @@ import asyncio
 import contextlib
 import hashlib
 import re
-import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -48,6 +47,7 @@ from repowise.core.changes.ranking import (
 from repowise.core.changes.structure import MEASURED
 from repowise.core.changes.structure import certainty_of as certainty
 from repowise.core.git_sha import is_full_sha
+from repowise.core.single_flight import RETRY_SECONDS, SingleFlight
 from repowise.core.utc import as_utc
 
 logger = structlog.get_logger(__name__)
@@ -976,17 +976,16 @@ def _briefing_text(text: str | None) -> str | None:
     return text if _filled(text, SHORT_SECTION) and _filled(text, WHAT_CHANGED) else None
 
 
-async def write_prose(provider: Any, text: str, depth: str) -> str | None:
-    """The model's briefing over *text*, or ``None`` when the call failed or the
-    reply was cut off at the token limit (a truncated briefing reads as whole)."""
+async def ask_model(provider: Any, system: str, text: str, max_tokens: int) -> str | None:
+    """The model's reply, or ``None`` when the call failed or the reply was cut
+    off at the token limit (a truncated briefing reads as whole)."""
     from repowise.core.providers.llm.base import light_reasoning
 
-    system = system_prompt(depth)
     try:
         reply = await provider.generate(
             system,
             text,
-            max_tokens=MAX_TOKENS,
+            max_tokens=max_tokens,
             temperature=0.2,
             reasoning=light_reasoning(provider),
         )
@@ -997,6 +996,11 @@ async def write_prose(provider: Any, text: str, depth: str) -> str | None:
         logger.debug("change_briefing_truncated")
         return None
     return reply.content or None
+
+
+async def write_prose(provider: Any, text: str, depth: str) -> str | None:
+    """The model's briefing over *text*, or ``None`` (:func:`ask_model`)."""
+    return await ask_model(provider, system_prompt(depth), text, MAX_TOKENS)
 
 
 # -- one request ----------------------------------------------------------------------
@@ -1015,6 +1019,7 @@ class Request:
     def __post_init__(self) -> None:
         if self.depth not in DEPTHS:
             raise ValueError(f"unknown depth {self.depth!r}; one of {', '.join(DEPTHS)}")
+        as_utc(self.since)  # refuses a time UTC cannot hold
         if self.after is not None:
             if self.window != SINCE:
                 raise ValueError("a cursor needs a 'since' window")
@@ -1025,8 +1030,8 @@ class Request:
 _Done = tuple[str, str] | None
 
 #: Work under way in this process, one per repository, window and depth, so
-#: readers asking for the same briefing share one.
-_TASKS: dict[tuple[str, str, str, str], asyncio.Task[_Done]] = {}
+#: readers asking for the same briefing share one; failures are by window key.
+_RUNS: SingleFlight[tuple[str, str]] = SingleFlight("change_briefing_task_failed")
 
 
 def prose_wanted(repo_root: Path | str) -> bool:
@@ -1145,7 +1150,7 @@ async def window_briefing(
     if window is None or facts is None or not facts.rows:
         return None
     built = await _built(root, window, facts, req.depth)
-    if _index_running(root):
+    if index_running(root):
         built.briefing["window"]["cursor"] = None
     return built
 
@@ -1211,10 +1216,10 @@ async def _complete(
     except Exception:
         # Any failure waits out the retry like a failed call: polling it must
         # not start a task per request and read "writing" for ever.
-        _failed(repo_id, key)
+        _RUNS.failed((repo_id, key))
         raise
     if text is None:
-        _failed(repo_id, key)
+        _RUNS.failed((repo_id, key))
     return (key, text) if text else None
 
 
@@ -1223,38 +1228,23 @@ def _may_write(repo_id: str, facts: WindowFacts, root: Path, key: str) -> bool:
     read would say nothing breaks, and be kept; nothing is spent or written
     beside a running index; prose written while change summaries are still
     being written would be over titles, and written again once they land; a
-    failed call waits out :data:`RETRY_SECONDS`."""
-    if facts.pending or not prose_wanted(root) or _held(root):
+    failed call waits out :data:`~repowise.core.single_flight.RETRY_SECONDS`."""
+    if facts.pending or not prose_wanted(root) or prose_held(root):
         return False
-    return not _cooling(repo_id, key)
+    return not _RUNS.cooling((repo_id, key))
 
 
-def _held(root: Path) -> bool:
+def prose_held(root: Path) -> bool:
     """An index or a change-summary run is under way: prose waits for both."""
     from repowise.core.changes.summary_job import just_started
     from repowise.core.update_lock import read_change_summary_lock
 
-    if _index_running(root) or just_started(root):
+    if index_running(root) or just_started(root):
         return True
     try:
         return read_change_summary_lock(root) is not None
     except Exception:
         return False
-
-
-def _cooling(repo_id: str, key: str | None) -> bool:
-    """Whether the model call for *key* failed within :data:`RETRY_SECONDS`."""
-    if key is None:
-        return False
-    return time.monotonic() - _FAILED.get((repo_id, key), -RETRY_SECONDS) < RETRY_SECONDS
-
-
-def _failed(repo_id: str, key: str) -> None:
-    """Remember a failed call for *key*, forgetting ones past their wait so the map stays small."""
-    now = time.monotonic()
-    for k in [k for k, t in _FAILED.items() if now - t >= RETRY_SECONDS]:
-        del _FAILED[k]
-    _FAILED[(repo_id, key)] = now
 
 
 async def _write_and_keep(
@@ -1315,46 +1305,8 @@ async def _drop_old(session: Any, repo_id: str) -> None:
     )
 
 
-#: When the model call for a briefing key last failed; it is not tried again for
-#: :data:`RETRY_SECONDS`, so a reader polling a failing briefing does not pay per poll.
-_FAILED: dict[tuple[str, str], float] = {}
-RETRY_SECONDS = 600.0
-
-
 def _key(repo_id: str, req: Request) -> tuple[str, str, str, str]:
     return (repo_id, req.window, f"{_iso(req.since) or ''}|{req.after or ''}", req.depth)
-
-
-def _finished(key: tuple[str, str, str, str], task: asyncio.Task[_Done]) -> None:
-    if _TASKS.get(key) is task:
-        _TASKS.pop(key, None)
-    _result(task)  # an error is logged whether or not a reader waited for it
-
-
-def _task(key: tuple[str, str, str, str], start: Any) -> asyncio.Task[_Done]:
-    task = _TASKS.get(key)
-    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
-        task = asyncio.create_task(start())
-        _TASKS[key] = task
-        task.add_done_callback(lambda t, k=key: _finished(k, t))
-    return task
-
-
-async def _waited(task: asyncio.Task[_Done], wait: float | None) -> bool:
-    """Whether *task* finished within *wait* seconds (``None``: however long it takes)."""
-    if wait is None or wait > 0:
-        await asyncio.wait({task}, timeout=wait)
-    return task.done()
-
-
-def _result(task: asyncio.Task[_Done]) -> _Done:
-    """A finished task's ``(key, prose)``; a failed one is logged and has none."""
-    if task.cancelled():
-        return None
-    if exc := task.exception():
-        logger.warning("change_briefing_task_failed", error=f"{type(exc).__name__}: {exc}")
-        return None
-    return task.result()
 
 
 def _status(
@@ -1371,7 +1323,7 @@ def _status(
     if not wanted:
         return "off"
     # Still running, or waiting out a running index or summary run (and the structure it kept from being kept).
-    if (task is not None and not task.done()) or facts.pending or _held(root):
+    if (task is not None and not task.done()) or facts.pending or prose_held(root):
         return "writing"
     return "failed"
 
@@ -1404,10 +1356,9 @@ async def briefing(
         kept = None
     wanted = prose and bool(facts.rows) and prose_wanted(root)
     # A key waiting out a failed call starts no task: polling it would read "writing" for ever.
-    task = _start(
-        factory, repo_id, root, req, facts, wanted and not kept and not _cooling(repo_id, key)
-    )
-    if task is not None and await _waited(task, wait):
+    write = wanted and not kept and not _RUNS.cooling((repo_id, key or ""))
+    task = _start(factory, repo_id, root, req, facts, write)
+    if task is not None and await _RUNS.waited(task, wait):
         window, facts, key, kept = await _read(factory, repo_id, root, req, prose)
         kept = (kept or _prose_for(task, key)) if prose else None
     if window is None or facts is None:  # the changes were dropped meanwhile
@@ -1417,7 +1368,7 @@ async def briefing(
     )
     out["prose"] = kept
     out["prose_status"] = _status(task, wanted, kept, facts, root)
-    if _index_running(root):
+    if index_running(root):
         # An index rewrites the store as it goes: no cursor is handed out
         # mid-run, so a reader's place never moves past what it has not written.
         out["window"]["cursor"] = None
@@ -1429,11 +1380,11 @@ async def briefing(
 def _prose_for(task: asyncio.Task[_Done], key: str | None) -> str | None:
     """The finished task's prose when it is about the window read now; prose
     about another set of changes (one landed meanwhile) is not this window's."""
-    done = _result(task)
+    done = _RUNS.result(task)
     return done[1] if done and done[0] == key else None
 
 
-def _index_running(root: Path) -> bool:
+def index_running(root: Path) -> bool:
     from repowise.core.pipeline.commit_health_drain import _run_active
 
     return _run_active(root)
@@ -1450,12 +1401,13 @@ def _start(
     # it must never wait on a reader's model call whose prose it throws away.
     # Ceiling: while both run, it and a prose task read the same shapes.
     key = (*_key(repo_id, req)[:3], req.depth if prose else "")
-    return _task(key, lambda: _complete(factory, repo_id, root, req, prose))
+    return _RUNS.start(key, lambda: _complete(factory, repo_id, root, req, prose))
 
 
 __all__ = [
     "DEPTHS",
     "PROMPT_VERSION",
+    "RETRY_SECONDS",
     "SINCE",
     "WINDOW_DAYS",
     "Request",

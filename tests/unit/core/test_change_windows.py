@@ -298,7 +298,7 @@ async def test_no_cursor_is_handed_out_while_an_index_runs(store, monkeypatch):
     r, factory, repo_id = store
     r.commit("src/a.py", "feat: a (#1)", at=T0)
     await _index(factory, repo_id, r, rebuild=True)
-    monkeypatch.setattr(br, "_index_running", lambda _root: True)
+    monkeypatch.setattr(br, "index_running", lambda _root: True)
     out = await br.briefing(factory, repo_id, r.root, br.Request(), wait=0)
     assert out["window"]["cursor"] is None
 
@@ -529,6 +529,8 @@ def test_a_cursor_is_checked():
         br.Request(window="since", since=datetime.now(UTC), after="garbage")
     with pytest.raises(ValueError):
         br.Request(window="7d", after=br.format_cursor(datetime.now(UTC), "ab" * 20))
+    with pytest.raises(ValueError):  # before the first year in UTC
+        br.parse_cursor(f"0001-01-01T00:00:00+05:00~{'ab' * 20}")
     at = datetime(2026, 3, 10, 12, 0, 0, 123456, tzinfo=UTC)
     assert br.parse_cursor(br.format_cursor(at, "ab" * 20)) == (at, "ab" * 20)
 
