@@ -358,7 +358,7 @@ async def _extract(
     for kept in (route_reads, call_reads, probe_hits):
         await asyncio.to_thread(kept.save)
     names = await asyncio.to_thread(build_service_name_map, repos, None, {alias: services})
-    matched = link_contracts(contracts, contract_config.service_bases, names)
+    matched = link_contracts(contracts, contract_config.service_bases, names, {alias: services})
     store = ContractStore(
         version=CONTRACTS_VERSION,
         generated_at=datetime.now(UTC).isoformat(),

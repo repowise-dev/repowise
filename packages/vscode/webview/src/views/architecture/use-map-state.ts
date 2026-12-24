@@ -45,7 +45,6 @@ export function useMapState(selectPath: string | undefined) {
   const [showExternal, setShowExternal] = useState(false);
   const [graphLimit, setGraphLimit] = useState<number | undefined>(undefined);
   const [moduleGroups, setModuleGroups] = useState<ModuleGroup[]>([]);
-  const [flowsRequested, setFlowsRequested] = useState(false);
 
   const tree = graphScope === "tree";
   const scope: Scope = graphScope === "communities" ? "communities" : "files";
@@ -87,10 +86,6 @@ export function useMapState(selectPath: string | undefined) {
 
   const handleViewModeChange = useCallback((mode: ViewMode) => setSignal(toSignal(mode)), []);
 
-  const handleFlowsVisibilityChange = useCallback((visible: boolean) => {
-    if (visible) setFlowsRequested(true);
-  }, []);
-
   return {
     initialNode,
     colorMode,
@@ -109,12 +104,10 @@ export function useMapState(selectPath: string | undefined) {
     setGraphLimit,
     moduleGroups,
     setModuleGroups,
-    flowsRequested,
     handleScopeChange,
     handleActiveCommunityChange,
     handleNarrowingChange,
     handleViewModeChange,
-    handleFlowsVisibilityChange,
   };
 }
 

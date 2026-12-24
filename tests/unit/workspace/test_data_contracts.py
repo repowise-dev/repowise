@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.contracts import normalize_contract_id
 from repowise.core.workspace.extractors.data import DataExtractor
 from repowise.core.workspace.extractors.data.names import (
@@ -325,6 +327,110 @@ class TestOrmProviders:
         ids = {c.contract_id for c in contracts}
         assert "data::users" in ids
         assert "data::legacy_orders" in ids
+
+    def test_efcore_migrations_declare_the_tables_they_leave(self, tmp_path: Path) -> None:
+        def migration(name: str, up: str, down: str = "") -> None:
+            _write(
+                tmp_path,
+                f"Data/Migrations/{name}.cs",
+                "public partial class M : Migration {\n"
+                "    protected override void Up(MigrationBuilder migrationBuilder) {\n"
+                f"{up}\n    }}\n"
+                "    protected override void Down(MigrationBuilder migrationBuilder) {\n"
+                f"{down}\n    }}\n}}\n",
+            )
+
+        def create(table: str) -> str:
+            return f"migrationBuilder.CreateTable(\n    name: {table},\n    columns: t => new {{ }});\n"
+
+        migration(
+            "20240101_First",
+            create('"Users"')
+            + create('"Drafts"')
+            + create('"Buyers",\n    schema: "sales"')
+            + '// migrationBuilder.CreateTable(name: "Old", columns: t => new { });',
+            'migrationBuilder.DropTable(\n    name: "Users");',
+        )
+        migration(
+            "20240202_Second",
+            'migrationBuilder.DropTable(\n    name: "Drafts");\n'
+            'migrationBuilder.RenameTable(\n    name: "Users",\n    newName: "Accounts");',
+            create('"Drafts"'),
+        )
+        tables = {c.contract_id: c for c in DataExtractor().extract(tmp_path, "svc")}
+        assert set(tables) == {"data::accounts", "data::sales.buyers"}
+        assert {c.meta["schema"] for c in tables.values()} == {"create"}
+        assert tables["data::sales.buyers"].file_path == "Data/Migrations/20240101_First.cs"
+
+    @staticmethod
+    def _efcore(tmp_path: Path, **files: str) -> list[tuple[str, str]]:
+        for name, steps in files.items():
+            path = f"{name.replace('__', '/')}.cs"
+            _write(
+                tmp_path,
+                path,
+                f"// Irreversible: void Down() throws.\nvoid Up(MigrationBuilder b) {{\n{steps}\n}}\n",
+            )
+        found = DataExtractor().extract(tmp_path, "svc")
+        return sorted((c.file_path, c.contract_id) for c in found)
+
+    def test_efcore_replays_each_migrations_directory_apart(self, tmp_path: Path) -> None:
+        found = self._efcore(
+            tmp_path,
+            A__1='b.CreateTable(name: "Outbox");',
+            B__1='b.CreateTable(name: "Outbox");',
+            B__2='b.DropTable(name: "outbox", schema: "dbo");',
+        )
+        assert found == [("A/1.cs", "data::outbox")]
+
+    def test_efcore_rename_to_an_unread_name_declares_neither(self, tmp_path: Path) -> None:
+        found = self._efcore(
+            tmp_path,
+            M__1='b.CreateTable(name: "Users");\nb.CreateTable(name: "Plans");\n'
+            'b.CreateTable(name: "Jobs");\nb.CreateTable(name: "Buyers", schema: Schemas.Sales);\n'
+            'b.CreateTable(name: "app_" + Suffix, columns: t => new { });\n'
+            'b.CreateTable(name: "Sellers", schema: $"{Prefix}_sales");\n'
+            'b.CreateTable(name: "Files");',
+            M__2='b.RenameTable(name: "Users", newName: Names.Accounts);\n'
+            'b.RenameTable(name: "Jobs", newName: Names.Tasks, newSchema: "ops");\n'
+            'b.RenameTable(name: "Plans", schema: null, newSchema: "billing");\n'
+            'b.RenameTable(name: "Files", newName: "old_" + Suffix, newSchema: "ops");',
+        )
+        assert found == [("M/2.cs", "data::billing.plans")]
+
+    def test_a_create_table_call_outside_a_migration_declares_nothing(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path, "Store.cs", 'class S { void Up() { cloud.CreateTable(name: "events"); } }\n'
+        )
+        assert DataExtractor().extract(tmp_path, "svc") == []
+
+    @pytest.mark.parametrize(
+        ("columns", "engine"),
+        [
+            ('b.AddColumn(name: "Id").Annotation("Sqlite:Autoincrement", true);', "sqlite"),
+            ('b.AddColumn(type: "TEXT"); b.AddColumn(type: "INTEGER");', "sqlite"),
+            ('b.AddColumn(type: "TEXT"); b.AddColumn(type: "nvarchar(max)");', None),
+            ('b.AddColumn(type: "text"); b.AddColumn(type: "integer");', None),
+            ('b.X("Sqlite:Autoincrement", true).X("SqlServer:Identity", "1, 1");', None),
+            ('b.AddColumn(type: "TEXT"); b.X("Sqlite:Autoincrement").X("MySql:Id");', "sqlite"),
+            ('b.AddColumn(type: "TEXT").Annotation("SqlServer:Identity", "1, 1");', None),
+        ],
+        ids=[
+            "annotation",
+            "types",
+            "other types",
+            "postgres types",
+            "two servers",
+            "stray annotation",
+            "server",
+        ],
+    )
+    def test_efcore_migrations_for_sqlite_only_are_embedded(
+        self, tmp_path: Path, columns: str, engine: str | None
+    ) -> None:
+        self._efcore(tmp_path, M__1='b.CreateTable(name: "BookTag");', M__2=columns)
+        (table,) = DataExtractor().extract(tmp_path, "svc")
+        assert table.meta.get("embedded") == engine
 
     def test_activerecord_convention_and_override(self, tmp_path: Path) -> None:
         _write(tmp_path, "app/models/blog_post.rb", "class BlogPost < ApplicationRecord\nend\n")

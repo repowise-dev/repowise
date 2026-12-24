@@ -31,7 +31,7 @@ from ..languages.godot_project import script_symbol_id
 from ..languages.pascal_names import spell_pascal_names
 from ..languages.python_modules import dotted_module_for
 from ..models import Import, ParsedFile, combine_load_kinds
-from ..nested_identity import declaring_types
+from ..nested_identity import owners_by_id
 from ..resolution_containment import Failure, failure_summary, resolve_contained
 from ..resolvers import ResolverContext
 from ..resolvers.cpp_workspace import _INDEX_KEY as CPP_INDEX_KEY
@@ -42,7 +42,6 @@ from ..resolvers.ruby_rails import get_or_build_rails_index
 from ..resolvers.typescript import detect_platform_files
 from ..symbol_identity import (
     MODULE_SYMBOL_NAME,
-    make_symbol_id,
     module_symbol_id,
     takes_shared_id,
 )
@@ -478,10 +477,10 @@ class GraphBuilder(
         # Resolved in a second pass over the file's symbols so declaration order in
         # the file (e.g. Go methods declared above structs, or Rust impl blocks) does
         # not drop containment edges when the method precedes its container.
-        owners = declaring_types(parsed.symbols)
+        owners = owners_by_id(parsed.symbols)
         for sym in parsed.symbols:
             if sym.parent_name and sym.kind == "method":
-                parent_id = owners.get(sym.id) or make_symbol_id(path, sym.parent_name)
+                parent_id = owners.get(sym.id)
                 if parent_id in self._graph and sym.id in self._graph:
                     self._graph.add_edge(
                         parent_id,

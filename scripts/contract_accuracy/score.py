@@ -127,8 +127,9 @@ def link_together(
     from repowise.core.workspace.service_names import build_service_name_map
 
     paths = {n: repos[n].resolve() for n in found}
-    names = build_service_name_map(paths, root.resolve(), {n: services[n] for n in found})
-    return link_contracts([c for rows in found.values() for c in rows], {}, names)
+    services = {n: services[n] for n in found}
+    names = build_service_name_map(paths, root.resolve(), services)
+    return link_contracts([c for rows in found.values() for c in rows], {}, names, services)
 
 
 def draw_links(

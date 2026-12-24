@@ -195,9 +195,6 @@ export function ZoomDetailPanel({
               tone="text-[var(--color-success)]"
             />
           )}
-          {m.on_flow_count > 0 && (
-            <Row label={t("detail.onFlow")} value={m.on_flow_count} />
-          )}
           {m.dead_count > 0 && <Row label={t("detail.dead")} value={m.dead_count} />}
         </div>
 
