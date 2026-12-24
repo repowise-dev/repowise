@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.extractors.http.go_register import served_prefixes
 
@@ -462,10 +464,12 @@ func c(r *gin.Engine) {{
     assert ("http::GET::/health", "main.go", 7) in _routes(tmp_path)
 
 
-def test_a_comment_naming_the_register_function_above_its_call(tmp_path: Path) -> None:
+@pytest.mark.parametrize("comment", ["Open to all. See registerArticles.", "The register func"])
+def test_a_comment_above_the_call(tmp_path: Path, comment: str) -> None:
     main = MAIN.replace(
         "\tarticles.Articles",
-        "\tarticles := v1.Group(\"/articles\")\n\t// Open to all. See registerArticles.\n"
+        "\tarticles := v1.Group(\"/articles\")\n"
+        f"\t// {comment}\n"
         "\tregisterArticles(articles)\n\tother.Articles",
     )
     helper = ARTICLES.replace("package articles", "package main").replace(
@@ -477,3 +481,9 @@ def test_a_comment_naming_the_register_function_above_its_call(tmp_path: Path) -
         "http::POST::/api/articles",
         "http::DELETE::/api/articles/{param}/comments/{param}",
     }
+
+
+def test_a_call_split_after_its_package(tmp_path: Path) -> None:
+    main = MAIN.replace("articles.Articles", "articles.\n\t\tArticles")
+    _write(tmp_path, {"main.go": main, "articles/routers.go": ARTICLES})
+    assert "http::GET::/api/articles/feed" in {route for route, _, _ in _routes(tmp_path)}
