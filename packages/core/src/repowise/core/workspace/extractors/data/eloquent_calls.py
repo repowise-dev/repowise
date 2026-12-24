@@ -6,7 +6,8 @@ a model or a query of one. The table is read from the model as Eloquent names it
 ``$table`` or that of a class it extends, else the snake-case plural of its name.
 
 Ceilings: a relation (``$user->posts()->delete()``, ``with('posts')``) names no class and
-is not read, nor is a model of a package. A query a function only builds reads here.
+is not read, nor is a model of a package or code inside a string. A query a function only
+builds reads here. A table named by a trait's ``getTable`` is not seen.
 """
 
 from __future__ import annotations
@@ -15,8 +16,6 @@ import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
-
-from repowise.core.ingestion.framework_routes import match_paren
 
 from ..langs import PHP
 from .model_calls import (
@@ -28,9 +27,11 @@ from .model_calls import (
     ModelUse,
     Uses,
     Variable,
+    after_arguments,
+    blanked,
     lineage,
 )
-from .names import pluralize
+from .names import plural_rules, pluralize
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -49,38 +50,23 @@ _PIVOT_ROOTS = frozenset(
 )
 
 
-# Words Laravel leaves as they are and Rails does not (the likely ones for a table).
-_UNCOUNTABLE = frozenset(
-    [
-        "audio",
-        "clothing",
-        "education",
-        "emoji",
-        "equipment",
-        "evidence",
-        "feedback",
-        "furniture",
-        "headquarters",
-        "homework",
-        "knowledge",
-        "luggage",
-        "management",
-        "music",
-        "nutrition",
-        "offspring",
-        "progress",
-        "recommended",
-        "related",
-        "research",
-        "sms",
-        "software",
-        "spam",
-        "staff",
-        "traffic",
-        "training",
-        "travel",
-        "weather",
-    ]
+_PLURALS = plural_rules(
+    "advice|aircraft|art|audio|baggage|butter|cattle|chassis|clothes|clothing|coal|compensation|"
+    "corps|cotton|data|debris|deer|education|emoji|equipment|evidence|feedback|fish|flour|food|"
+    "furniture|gold|headquarters|homework|information|innings|jeans|knowledge|leather|love|"
+    "luggage|management|metadata|money|music|news|nexus|nutrition|offspring|oil|pants|patience|"
+    "pokemon|police|polish|proceedings|progress|rain|recommended|related|research|rice|salmon|"
+    "sand|scissors|series|sheep|silk|sms|soap|spam|species|staff|sugar|talent|traffic|travel|"
+    "trivia|trousers|weather|wheat|wood|wool|[a-z]*ware|[a-z]*media",
+    (r"((?:^|_)(?:atlas|canvas|gas|iris|lens))$", r"\1es"),
+    (r"(alumn|bacill|cact|foc|fung|nucle|radi|stimul|syllab|termin)us$", r"\1i"),
+    (r"(^|_)genus$", r"\1genera"),
+    (r"us$", "uses"),
+    (r"(buffal|her|potat|tomat|volcan|ech|domin|mott|tornad)o$", r"\1oes"),
+    (r"criterion$", "criteria"),
+    (r"(^|_)foot$", r"\1feet"),
+    (r"(^|_)tooth$", r"\1teeth"),
+    (r"((?:^|_)(?:lea|loa|thie))f$", r"\1ves"),
 )
 
 
@@ -225,20 +211,16 @@ _NOT_QUERY = frozenset(
     ]
 )
 
-# White space and comments. Each comment has one possible end, so a failed match never
-# retries a shorter one (which is exponential in the comment's length).
-_GAP = r"(?:\s|(?://|\#)[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*"
-
-
-def _after_call(text: str, pos: int) -> int:
-    if text[pos - 1] != "(":
-        return pos
-    end = match_paren(text, pos - 1, hash_comments=True)
-    return len(text) if end == -1 else end + 1
-
+# No alternative can fail once its first character matched, so nothing is read twice.
+_LITERAL_RE = re.compile(
+    r"//[^\n]*|\#(?!\[)[^\n]*|/\*.*?(?:\*/|\Z)"
+    r"|\"(?:[^\"\\]|\\.)*+(?:\"|\Z)|'(?:[^'\\]|\\.)*+(?:'|\Z)"
+    r"|<<<[ \t]*([\"']?)(\w+)\1\n.*?(?:^[ \t]*\2\b|\Z)",
+    re.DOTALL | re.MULTILINE,
+)
 
 GRAMMAR = ModelGrammar(
-    link=re.compile(_GAP + r"(?:\?->|->|::)\s*(?P<name>[A-Za-z_]\w*)(?:\s*\()?"),
+    link=re.compile(r"\s*(?:\?->|->|::)\s*(?P<name>[A-Za-z_]\w*)(?:\s*(?=\())?"),
     is_query=lambda name: (
         name in _QUERY or (name not in _NOT_QUERY and _QUERY_RE.match(name) is not None)
     ),
@@ -262,12 +244,13 @@ GRAMMAR = ModelGrammar(
         ]
     ),
     builds=frozenset({"make"}),
-    after_call=_after_call,
+    literals=_LITERAL_RE,
+    comments=("//", "#", "/*"),
 )
 
-_NAMESPACE_RE = re.compile(r"^\s*namespace\s+([\w\\]+)\s*[;{]", re.MULTILINE)
+_NAMESPACE_RE = re.compile(r"^[ \t]*namespace\s+([\w\\]+)\s*[;{]", re.MULTILINE)
 _USE_RE = re.compile(r"^use\s+(?!function\b|const\b)([\w\\]+)(?:\s+as\s+(\w+))?\s*;", re.MULTILINE)
-_USE_GROUP_RE = re.compile(r"^use\s+([\w\\]+)\\\{([^}]*)\}", re.MULTILINE)
+_USE_GROUP_RE = re.compile(r"^use\s+([\w\\]+)\\\{([^}]{0,4000})\}", re.MULTILINE)
 _CLASS_RE = re.compile(
     r"^[ \t]*(?P<mods>(?:(?:final|abstract|readonly)\s+)*)(?P<kind>class|trait|interface|enum)\s+"
     r"(?P<name>\w+)(?:\s*:\s*\w+)?(?:\s+extends\s+(?P<parent>[\w\\]+))?",
@@ -294,20 +277,26 @@ _REF = r"\\?[A-Z]\w*(?:\\\w+)*"
 _CALLED = r"(?=::[A-Za-z_]\w*\s*\()"
 # Tried at every character of a file, so it opens with the characters an event can start with.
 _EVENT_RE = re.compile(
-    r"(?=[$\\A-Zcefinst])(?:"
+    r"(?=[$\\A-Z\[acefilnst])(?:"
     # A variable: read, given a value, or a property of the object.
     r"\$(?:this->(?P<held>\w+)(?=\s*(?:\?->|->|as\s))"
-    r"|(?<!->\$)(?<!::\$)(?P<assigned>\w+)\s*=(?![=>])\s*\(?(?:clone\s+)?"
+    r"|(?<!->\$)(?<!::\$)(?P<assigned>\w+)\s*(?:\?\?)?=(?![=>])\s*\(?(?:clone\s+)?"
     r"|(?P<var>\w+)(?=\s*(?:\?->|->|\s+as\s)))"
     # A class: the type of a parameter or property, or what a method is called on.
     rf"|(?<![\w\\$>:|&])(?:(?P<ref>{_REF})(?:(?:\|null)?\s+&?\$(?P<typed>\w+)|{_CALLED})"
     rf"|(?P<own>self|static){_CALLED}|new\s+(?P<new>{_REF}|self|static)\b"
-    r"|function\s+&?(?P<function>\w+)\s*\("
+    r"|(?P<function>function|fn)\b\s*&?\s*\w*\s*(?=\()"
+    # `foreach (... as $k => $x)`, and `[$a, $b] =` or `list($a, $b) =`.
+    r"|as\s+(?P<each>(?=[$\[&])[^){;]{1,200})\)"
+    r"|(?:\[|list\s*\()(?P<several>[\[\]()\s\w$,=>&]{0,300}?)[\])]\s*=(?![=>])"
     r"|(?:class|trait|interface|enum)\s+(?P<cls>\w+)(?=(?:\s*:\s*\w+)?(?:\s+extends\s+[\w\\]+)?"
     r"(?:\s+implements\s+[\w\\,\s]+)?\s*\{)))"
 )
 _PROPERTY_RE = re.compile(r"\b(?:public|protected|private|readonly)\s+\??$")
-_AS_RE = re.compile(r"\s*as\s+(?:\$\w+\s*=>\s*)?\$(\w+)")
+_NAME_RE = re.compile(r"\$(\w+)")
+_EACH_RE = re.compile(r"(?:\$\w+\s*=>\s*)?&?\$(\w+)\s*$")
+_BODY_RE = re.compile(r"\s*(?:use\s*\((?P<use>[^)]*)\)\s*)?(?::[\w\\|&?\s]+)?(?=\{)")
+_VALUE_END_RE = re.compile(r"[,;()\[\]{}]")
 
 
 class _Names:
@@ -336,16 +325,18 @@ class _Names:
         return self._space + name
 
 
-def _classes(text: str, names: _Names) -> dict[str, ModelClass]:
+def _classes(text: str, code: str, names: _Names) -> dict[str, ModelClass]:
+    """The classes of *code*. *text* has its strings, at the same offsets."""
     out: dict[str, ModelClass] = {}
-    heads = list(_CLASS_RE.finditer(text))
+    heads = list(_CLASS_RE.finditer(code))
     for i, head in enumerate(heads):
         if head.group("kind") != "class":
             continue
-        before = text[heads[i - 1].end() if i else 0 : head.start()]
-        body = text[head.end() : heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(code)
+        body = code[head.end() : end]
         parent = head.group("parent")
-        table = TABLE_ATTRIBUTE_RE.search(before) or _TABLE_RE.search(body)
+        table = TABLE_ATTRIBUTE_RE.search(text, heads[i - 1].end() if i else 0, head.start())
+        table = table or _TABLE_RE.search(text, head.end(), end)
         out[names.full(head.group("name"))] = ModelClass(
             parents=(names.full(parent),) if parent else (),
             table=table.group(1) if table else None,
@@ -383,15 +374,24 @@ def table_of(name: str, classes: Mapping[str, ModelClass]) -> str | None:
             return None
         if cls.table:
             return cls.table
-    return conventional_table(name.rsplit("\\", 1)[-1], plural=root in _MODEL_ROOTS)
+    cls_name = name.rsplit("\\", 1)[-1]
+    return conventional_table(cls_name) if root in _MODEL_ROOTS else _pivot_table(cls_name)
 
 
-def conventional_table(cls: str, *, plural: bool = True) -> str:
-    """Laravel's table of a class that names none: every capital starts a word."""
-    snake = re.sub(r"(.)(?=[A-Z])", r"\1_", cls).lower()
-    if not plural or snake.rsplit("_", 1)[-1] in _UNCOUNTABLE:
-        return snake
-    return pluralize(snake)
+def conventional_table(cls: str) -> str:
+    """Laravel's table of a class that names none."""
+    return pluralize(_snake(cls), _PLURALS)
+
+
+def _pivot_table(cls: str) -> str | None:
+    """The table of a pivot class: singular, so a plural name is not read."""
+    snake = _snake(cls)
+    return snake if not snake.endswith("s") or snake.endswith("ss") else None
+
+
+def _snake(cls: str) -> str:
+    """Every capital starts a word."""
+    return re.sub(r"(.)(?=[A-Z])", r"\1_", cls).lower()
 
 
 @dataclass
@@ -404,28 +404,66 @@ class _Reader(FileReader):
     names: _Names
     cls: tuple[str, ...] = ()
     props: dict[str, Variable] = field(default_factory=dict)
+    #: The functions around the position: where each ends, and the variables outside it.
+    _functions: list[tuple[int, dict[str, Variable]]] = field(default_factory=list)
 
     def _event(self, m: re.Match[str]) -> Variable | None:
+        while self._functions and self._functions[-1][0] < m.start():
+            self.uses.variables = self._functions.pop()[1]
         if m.group("cls"):
             self.cls = (self.names.full(m.group("cls")),)
             self.uses.variables.clear()
             self.props.clear()
         elif m.group("function"):
-            self.uses.variables.clear()
+            self._enter(m)
+        elif m.group("each"):
+            item = _EACH_RE.match(m.group("each"))
+            self._forget(m.group("each"))
+            if item:
+                self._bind(item.group(1), self._looped(m.start()))
+        elif m.group("several") is not None:
+            self._forget(m.group("several"))
         elif m.group("typed"):
             self._typed(m)
         else:
             return self._expression(m)
         return None
 
+    def _forget(self, names: str) -> None:
+        for name in _NAME_RE.findall(names):
+            self._bind(name, None)
+
+    def _enter(self, m: re.Match[str]) -> None:
+        """Go into a function: its variables are its own, but for what a closure takes."""
+        code, closes, outer = self.uses.code, self.uses.closes, self.uses.variables
+        after = closes.get(m.end(), len(code)) + 1
+        params = set(_NAME_RE.findall(code, m.end(), after))
+        if m.group("function") == "fn":
+            end, taken = self._value_end(after), set(outer)
+        else:
+            body = _BODY_RE.match(code, after)
+            end = closes.get(body.end(), len(code)) if body else after
+            taken = set(_NAME_RE.findall(body.group("use") or "")) if body else set()
+        self._functions.append((end, outer))
+        self.uses.variables = {n: v for n, v in outer.items() if n in taken - params}
+
+    def _value_end(self, pos: int) -> int:
+        """Where the expression at *pos* ends."""
+        code, closes = self.uses.code, self.uses.closes
+        while m := _VALUE_END_RE.search(code, pos):
+            if m.group() not in "([{":
+                return m.start()
+            pos = closes.get(m.start(), len(code)) + 1
+        return len(code)
+
     def _typed(self, m: re.Match[str]) -> None:
         value = Variable((self.names.full(m.group("ref")),), Held.MODEL)
         self.uses.variables[m.group("typed")] = value
-        if _PROPERTY_RE.search(self.ctx.content, max(0, m.start() - 24), m.start()):
+        if _PROPERTY_RE.search(self.uses.code, max(0, m.start() - 24), m.start()):
             self.props[m.group("typed")] = value
 
     def _expression(self, m: re.Match[str]) -> Variable | None:
-        text, at = self.ctx.content, m.start()
+        at = m.start()
         if cls := m.group("ref") or m.group("own"):
             value, end = self.uses.on_class(self._model(cls), at, m.end())
         elif new := m.group("new"):
@@ -436,9 +474,7 @@ class _Reader(FileReader):
             if held is None:
                 return None
             value, end = self.uses.on_value(held, at, m.end())
-        if item := _AS_RE.match(text, end):
-            loaded = value.held in (Held.MANY, Held.QUERY)
-            self._bind(item.group(1), Variable(value.models, Held.MODEL) if loaded else None)
+        self._last = value, end
         return value
 
     def _held(self, m: re.Match[str]) -> Variable | None:
@@ -453,9 +489,8 @@ class _Reader(FileReader):
 
     def _after_new(self, at: int, pos: int) -> int:
         """The position a chain on ``new X(...)`` starts at, past a ``(new X)``."""
-        text = self.ctx.content
-        if text[pos : pos + 1] == "(":
-            pos = _after_call(text, pos + 1)
+        text = self.uses.code
+        pos = after_arguments(text, pos, self.uses.closes)
         before = text[max(0, at - 2) : at]
         wrapped = before.endswith("(") and not re.match(r"[\w)]", before)
         if wrapped and text[pos : pos + 1] == ")":
@@ -464,9 +499,10 @@ class _Reader(FileReader):
 
 
 def _read(ctx: ScanContext) -> tuple[dict[str, ModelClass], list[ModelUse]]:
-    names = _Names(ctx.content)
-    reader = _Reader(ctx, Uses(ctx, GRAMMAR), names)
-    return _classes(ctx.content, names), reader.read()
+    code = blanked(ctx.content, GRAMMAR)
+    names = _Names(code)
+    text = blanked(ctx.content, GRAMMAR, strings=False)
+    return _classes(text, code, names), _Reader(Uses(code, GRAMMAR), names).read()
 
 
 class EloquentCallsDialect:

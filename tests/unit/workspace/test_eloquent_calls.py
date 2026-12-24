@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
 
 from repowise.core.workspace.contract_places import PLACES_KEY
+from repowise.core.workspace.extractors.base import ScanContext
 from repowise.core.workspace.extractors.data import DataExtractor
+from repowise.core.workspace.extractors.data.eloquent_calls import (
+    EloquentCallsDialect,
+    conventional_table,
+)
 from repowise.core.workspace.extractors.data.names import pluralize
 
 _IMPORT = "<?php\nnamespace App\\Models;\nuse Illuminate\\Database\\Eloquent\\Model;\n"
@@ -68,6 +74,15 @@ def _uses(root: Path, files: dict[str, str]) -> set[tuple[str, str]]:
         ("$q = Post::where('a', 1); $q->delete();", {("posts", "delete")}),
         ("foreach (Post::all() as $p) { $p->delete(); }", {("posts", "select"), ("posts", "delete")}),
         ("return Post::where('a', 1) // the first\n ->first();", {("posts", "select")}),
+        ("// old: Person $post\n $post->delete();", {("posts", "delete")}),
+        ("log('Person $post'); $post->delete();", {("posts", "delete")}),
+        ("$other->each(function (Person $post) {}); $post->delete();", {("posts", "delete")}),
+        ("$other->each(fn (Person $post) => $post->delete());", {("people", "delete")}),
+        ("$other->each(function () use ($post) { $post->delete(); });", {("posts", "delete")}),
+        ("$other->map(fn ($p) => $post->delete());", {("posts", "delete")}),
+        ("foreach (Post::all() as $k => $p) { $p->delete(); }",
+         {("posts", "select"), ("posts", "delete")}),
+        ("return Post::where('a', ')')->delete();", {("posts", "delete")}),
     ],
 )  # fmt: skip
 def test_a_call_names_the_table_of_its_model(
@@ -88,10 +103,73 @@ def test_a_call_names_the_table_of_its_model(
         "return $other->save();",
         "// Post::find($id);\n return 1;",
         "return Post::make($rows);",
+        "$s = 'Post::find(1)->delete()';",
+        "$s = <<<EOT\nit's Post::create([])\nEOT;",
+        "# it's Post::find($id)\n return 1;",
+        "/* Post::find($id) */ return 1;",
+        "foreach ($other as $post) { $post->delete(); }",
+        "foreach ($other as $key => $post) { $post->delete(); }",
+        "foreach ($other as [$post, $b]) { $post->delete(); }",
+        "[$post, $b] = $other; $post->delete();",
+        "['a' => $post] = $other; $post->delete();",
+        "list($b, $post) = $other; $post->delete();",
+        "$post ??= $other; $post->delete();",
+        "$post = $other ? $id : $rows; $post->delete();",
+        "$other->each(function ($post) { $post->delete(); });",
+        "$other->each(fn ($post) => $post->delete());",
+        "$other->each(function () { $post->delete(); });",
     ],
 )
 def test_a_call_that_names_no_table_gives_nothing(tmp_path: Path, code: str) -> None:
     assert _uses(tmp_path, {**_MODELS, "app/Services/S.php": _QUERY_FILE % code}) == set()
+
+
+def test_a_table_named_in_a_comment_is_not_the_models(tmp_path: Path) -> None:
+    model = _IMPORT + "class Song extends Model {\n    // protected $table = 'old_songs';\n}\n"
+    code = _QUERY_FILE.replace("Admin,", "Song,") % "return Song::count();"
+    files = {"app/Models/Song.php": model, "app/Services/S.php": code}
+    assert _uses(tmp_path, files) == {("songs", "select")}
+    tables = {c.contract_id for c in DataExtractor().extract(tmp_path, "shop", None)}
+    assert tables == {"data::songs"}
+
+
+def test_a_pivot_is_named_in_the_singular(tmp_path: Path) -> None:
+    pivot = _IMPORT.replace("\\Model;", "\\Relations\\Pivot;") + "class {} extends Pivot {{}}\n"
+    files = {
+        "app/Models/PostTag.php": pivot.format("PostTag"),
+        "app/Models/PostTags.php": pivot.format("PostTags"),
+        "app/run.php": "<?php\nuse App\\Models\\{PostTag, PostTags};\n"
+        "PostTag::count();\nPostTags::where('a', 1)->delete();\n",
+    }
+    assert _uses(tmp_path, files) == {("post_tag", "select")}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "P::find(",
+        "\n",
+        "use A\\{\n",
+        "$q=P::query();$q->get();",
+        "[",
+        '"',
+        "/*",
+        "<<<A\n",
+        "function($a){",
+        "fn($a)=>",
+        "$a=",
+        "class A ",
+    ],
+)
+def test_a_hostile_file_is_read_in_time(tmp_path: Path, text: str) -> None:
+    (tmp_path / "Post.php").write_text(_MODELS["app/Models/Post.php"], encoding="utf-8")
+    (tmp_path / "x.php").write_text("<?php\n" + text * (100_000 // len(text)), encoding="utf-8")
+    pass_ = EloquentCallsDialect().repo_pass()
+    started = time.process_time()
+    content = (tmp_path / "x.php").read_text(encoding="utf-8")
+    pass_.scan(ScanContext("shop", "x.php", ".php", content))
+    pass_.finish()
+    assert time.process_time() - started < 3
 
 
 def test_a_variable_ends_with_its_function(tmp_path: Path) -> None:
@@ -116,6 +194,7 @@ def test_a_model_reads_its_own_table_through_this_and_static(tmp_path: Path) -> 
         ("#[Table(name: 'song_lines')]", "song_lines"),
         ("#[Table(key: 'song_id', name: 'song_lines')]", "song_lines"),
         ("#[Table(key: 'song_id')]", "songs"),
+        ("// #[Table('old_songs')]", "songs"),
     ],
 )
 def test_a_model_declares_the_table_its_attribute_names(
@@ -145,3 +224,22 @@ def test_a_model_declares_the_table_its_attribute_names(
 )
 def test_a_table_is_named_with_the_plural_of_its_model(word: str, plural: str) -> None:
     assert pluralize(word) == plural
+
+
+@pytest.mark.parametrize(
+    ("cls", "table"),
+    [
+        ("Campus", "campuses"),
+        ("Bonus", "bonuses"),
+        ("Canvas", "canvases"),
+        ("Gas", "gases"),
+        ("SocialMedia", "social_media"),
+        ("UserFeedback", "user_feedback"),
+        ("Settings", "settings"),
+        ("OrderAddress", "order_addresses"),
+        ("Human", "humans"),
+        ("Focus", "foci"),
+    ],
+)
+def test_laravel_has_plurals_of_its_own(cls: str, table: str) -> None:
+    assert conventional_table(cls) == table

@@ -13,6 +13,7 @@ write reads. One held in a variable is followed inside its function.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
@@ -87,8 +88,39 @@ class ModelGrammar:
     record_same: frozenset[str]
     #: Class methods that build a record without storing it.
     builds: frozenset[str]
-    #: The position after a call's arguments, from the position after the method name.
-    after_call: Callable[[str, int], int]
+    #: The comments and the strings of the language. A match that starts with one of
+    #: ``comments`` is a comment.
+    literals: re.Pattern[str]
+    comments: tuple[str, ...]
+
+
+def blanked(text: str, grammar: ModelGrammar, *, strings: bool = True) -> str:
+    """*text* with its comments (and *strings*) blanked, at the same offsets."""
+
+    def blank(m: re.Match[str]) -> str:
+        if not strings and not m.group().startswith(grammar.comments):
+            return m.group()
+        return _NOT_NEWLINE.sub(" ", m.group())
+
+    return grammar.literals.sub(blank, text)
+
+
+_NOT_NEWLINE = re.compile(r"[^\n]")
+_BRACKET_RE = re.compile(r"[()\[\]{}]")
+_OPENS = {")": "(", "]": "[", "}": "{"}
+
+
+def closing_brackets(code: str) -> dict[int, int]:
+    """Where each bracket of *code* closes. One that never does is left out."""
+    closes: dict[int, int] = {}
+    held: list[tuple[str, int]] = []
+    for m in _BRACKET_RE.finditer(code):
+        opener = _OPENS.get(m.group())
+        if opener is None:
+            held.append((m.group(), m.start()))
+        elif held and held[-1][0] == opener:
+            closes[held.pop()[1]] = m.start()
+    return closes
 
 
 @dataclass(frozen=True)
@@ -103,7 +135,9 @@ class Chain:
     known: bool = True
 
 
-def read_chain(text: str, pos: int, held: Held | None, grammar: ModelGrammar) -> Chain:
+def read_chain(
+    text: str, pos: int, held: Held | None, grammar: ModelGrammar, closes: Mapping[int, int]
+) -> Chain:
     """The chain at *pos* on a value that holds *held*, or on the class itself (``None``)."""
     verbs: list[str] = []
     first, known = None, True
@@ -115,8 +149,15 @@ def read_chain(text: str, pos: int, held: Held | None, grammar: ModelGrammar) ->
             verb, held = _step(name, held, grammar)
             if verb:
                 verbs.append(verb)
-        pos = grammar.after_call(text, link.end())
+        pos = after_arguments(text, link.end(), closes)
     return Chain(tuple(verbs), held or Held.OTHER, pos, first, known)
+
+
+def after_arguments(text: str, pos: int, closes: Mapping[int, int]) -> int:
+    """The position after the arguments that open at *pos*, *pos* when none do."""
+    if text[pos : pos + 1] != "(":
+        return pos
+    return closes.get(pos, len(text)) + 1
 
 
 def _known(name: str, grammar: ModelGrammar) -> bool:
@@ -162,48 +203,58 @@ class Variable:
     #: The class method it came from (:class:`ModelUse`).
     first: str | None = None
     known: bool = True
-    #: The query it holds, stored as a read until something sends it.
-    pending: ModelUse | None = None
+    #: The use that builds the query it holds, a read until something sends it.
+    pending: int | None = None
 
 
 @dataclass
 class Uses:
     """The statements of one file, and what its variables hold at the current position."""
 
-    ctx: ScanContext
+    #: The file with its comments and strings blanked.
+    code: str
     grammar: ModelGrammar
-    found: list[ModelUse] = field(default_factory=list)
     variables: dict[str, Variable] = field(default_factory=dict)
+    closes: dict[int, int] = field(init=False)
+    _found: list[ModelUse | None] = field(default_factory=list)
+    _lines: list[int] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.closes = closing_brackets(self.code)
+        self._lines = [m.start() for m in re.finditer("\n", self.code)]
+
+    @property
+    def found(self) -> list[ModelUse]:
+        return [use for use in self._found if use is not None]
 
     def on_class(self, models: tuple[str, ...], at: int, pos: int) -> tuple[Variable, int]:
         """Read the chain at *pos* on the class *models*, named at *at*."""
-        chain = read_chain(self.ctx.content, pos, None, self.grammar)
+        chain = read_chain(self.code, pos, None, self.grammar, self.closes)
         value = Variable(models, chain.held, chain.first, chain.known)
         self._record(value, chain, at)
         return value, chain.end
 
     def on_value(self, held: Variable, at: int, pos: int) -> tuple[Variable, int]:
         """Read the chain at *pos* on what *held* holds."""
-        chain = read_chain(self.ctx.content, pos, held.held, self.grammar)
-        if held.pending in self.found and chain.verbs:
+        chain = read_chain(self.code, pos, held.held, self.grammar, self.closes)
+        if held.pending is not None and chain.verbs:
             # The query is sent here, so where it was built sends nothing.
-            self.found.remove(held.pending)
-            held.pending = None
+            self._found[held.pending] = None
         value = Variable(held.models, chain.held, held.first, held.known, held.pending)
         self._record(value, chain, at)
         return value, chain.end
 
     def _record(self, value: Variable, chain: Chain, at: int) -> None:
-        line = self.ctx.content.count("\n", 0, at) + 1
+        line = bisect_left(self._lines, at) + 1
         uses = [
             ModelUse(value.models, verb, at, line, value.first, value.known)
             for verb in chain.verbs or ("select",)
         ]
         if chain.verbs:
-            self.found.extend(uses)
+            self._found.extend(uses)
         elif chain.held is Held.QUERY and value.pending is None:
-            value.pending = uses[0]
-            self.found.append(uses[0])
+            value.pending = len(self._found)
+            self._found.append(uses[0])
 
 
 @dataclass
@@ -216,13 +267,14 @@ class FileReader:
     #: The text that ends a statement.
     statement_end: ClassVar[str]
 
-    ctx: ScanContext
     uses: Uses
     #: The variable an assignment just named, and where its value starts.
     _target: tuple[str, int] | None = field(default=None, init=False)
+    #: What the last chain gave and where it ended, for a loop over it.
+    _last: tuple[Variable, int] | None = field(default=None, init=False)
 
     def read(self) -> list[ModelUse]:
-        text = self.ctx.content
+        text = self.uses.code
         for m in self.event_re.finditer(text):
             if self._target and text.find(self.statement_end, self._target[1], m.start()) != -1:
                 self._assign(None)  # the statement ended on a value nothing here reads
@@ -243,6 +295,14 @@ class FileReader:
         if self._target is not None:
             self._bind(self._target[0], value)
             self._target = None
+
+    def _looped(self, at: int) -> Variable | None:
+        """One record of the chain that ends at *at* (white space apart), if it gives several."""
+        if self._last is None or self.uses.code[self._last[1] : at].strip():
+            return None
+        value = self._last[0]
+        several = value.held in (Held.MANY, Held.QUERY)
+        return Variable(value.models, Held.MODEL, value.first, value.known) if several else None
 
     def _bind(self, name: str, value: Variable | None) -> None:
         if value is None or value.held is Held.OTHER:
@@ -290,7 +350,7 @@ class ModelPass:
             named = [
                 (table, use.verb, use.line)
                 for use in sorted(uses, key=lambda u: u.offset)
-                if (table := self._table(use, tables)) and not ctx.in_comment(use.offset)
+                if (table := self._table(use, tables))
             ]
             out.extend(dedup_consumers(ctx, self._client, named))
         return out

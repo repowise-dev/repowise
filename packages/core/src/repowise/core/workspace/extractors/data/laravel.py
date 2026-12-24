@@ -58,13 +58,14 @@ class EloquentDialect:
     _ELOQUENT_IMPORT = ("Illuminate\\Database\\Eloquent", "Illuminate\\Foundation\\Auth")
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
-        found = found_names(self._TABLE_RE, ctx.content, ContractOrigin.EXPLICIT_TABLE)
-        if not found and any(i in ctx.content for i in self._ELOQUENT_IMPORT):
+        text = ctx.uncommented
+        found = found_names(self._TABLE_RE, text, ContractOrigin.EXPLICIT_TABLE)
+        if not found and any(i in text for i in self._ELOQUENT_IMPORT):
             found = found_names(
-                TABLE_ATTRIBUTE_RE, ctx.content, ContractOrigin.EXPLICIT_TABLE
+                TABLE_ATTRIBUTE_RE, text, ContractOrigin.EXPLICIT_TABLE
             ) or found_names(
                 self._MODEL_CLASS_RE,
-                ctx.content,
+                text,
                 ContractOrigin.NAME_CONVENTION,
                 conventional_table,
             )
