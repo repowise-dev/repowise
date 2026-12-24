@@ -62,7 +62,7 @@ file's page, Fix first, `get_risk` and `get_context`
 | State | Meaning |
 |---|---|
 | `reached` | Tests reach the file, or are named for it. The answer names them and how |
-| `cannot_tell` | Only a longer chain of imports links a test to the file, so it may be tested. A coverage report answers it. Java and C# load a class only when something uses it, so there such a file is `unreached` |
+| `cannot_tell` | Only a longer chain of imports links a test to the file, so it may be tested. A coverage report answers it. Java loads a class only when something uses it, so there such a file is `unreached` |
 | `unreached` | No walk reaches the file |
 | `new` | The index has not seen the file |
 | `no_signal` | The index holds no tests |

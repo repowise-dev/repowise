@@ -67,11 +67,11 @@ ReachState = Literal[
     "not_applicable",
 ]
 
-# Java and C# load a class when something uses it, so a chain of imports from a
-# test to a file runs nothing there: measured on public repositories with their
-# own coverage, such a file is one no test runs. Elsewhere importing runs the
-# module, or it was not measured.
-_LAZILY_LOADED = (".java", ".cs")
+# A chain of Java imports from a test to a file runs nothing: a class loads when
+# something uses it, and measured against the coverage of public repositories
+# such a file is one no test runs. C# loads the same way, but there tests did run
+# more than a quarter of those files, through code a framework starts.
+_LAZILY_LOADED = (".java",)
 
 
 def chain_says_nothing(path: str) -> bool:

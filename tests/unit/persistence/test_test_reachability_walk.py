@@ -776,19 +776,19 @@ async def test_any_reach_passes_through_the_package_entry_tests_import(tmp_path,
 
 
 async def test_a_chain_of_imports_alone_never_reads_as_tested(async_session):
-    """Python runs a module when it is imported, so the chain leaves it open; Java
-    loads a class when something uses it, so there the chain says nothing at all."""
+    """Python runs a module when it is imported, and C# starts code through its framework,
+    so the chain leaves it open; a Java class loads when used, so there it says nothing."""
     from repowise.core.analysis.pr_blast import file_tests
     from repowise.core.analysis.test_reachability import any_tests_reaching, clear_test_map_cache
 
     repo = await insert_repo(async_session)
     files = {}
     edges = []
-    for ext in ("py", "java"):
+    for ext in ("py", "cs", "java"):
         # One folder each: files of one package reach each other.
         chain = [f"src/{ext}/{n.lower()}/{n}.{ext}" for n in ("Top", "Mid", "Deep")]
         files |= dict.fromkeys(chain, False) | {f"src/{ext}/App.{ext}": False}
-        test = f"tests/{ext}/test_behaviour.py" if ext == "py" else "tests/java/BehaviourTest.java"
+        test = "tests/py/test_behaviour.py" if ext == "py" else f"tests/{ext}/BehaviourTest.{ext}"
         files[test] = True
         hops = [test, *chain]
         edges += [(a, b, "imports") for a, b in pairwise(hops)]
@@ -797,11 +797,11 @@ async def test_a_chain_of_imports_alone_never_reads_as_tested(async_session):
     await _seed(async_session, repo.id, nodes=files, edges=edges)
     clear_test_map_cache()
 
-    py, java = deep = ["src/py/deep/Deep.py", "src/java/deep/Deep.java"]
+    py, cs, java = deep = [f"src/{ext}/deep/Deep.{ext}" for ext in ("py", "cs", "java")]
     rows = await any_tests_reaching(async_session, repo.id, deep)
-    assert {p: row.state for p, row in rows.items()} == {py: "cannot_tell"}
+    assert {p: row.state for p, row in rows.items()} == dict.fromkeys((py, cs), "cannot_tell")
     states = {p: row.state for p, row in (await file_tests(async_session, repo.id, deep)).items()}
-    assert states == {py: "cannot_tell", java: "untested"}
+    assert states == {py: "cannot_tell", cs: "cannot_tell", java: "untested"}
 
 
 async def test_a_types_only_file_at_the_end_of_a_chain_needs_no_test(tmp_path, async_session):
