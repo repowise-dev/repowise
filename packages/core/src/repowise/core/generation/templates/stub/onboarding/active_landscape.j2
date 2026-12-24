@@ -4,10 +4,12 @@
     people, by design. -#}
 # Active Landscape
 
-Where the code of `{{ ctx.repo_name }}` has been changing{% if ctx.as_of %}, from git history up to {{ ctx.as_of }}{% endif %}. In the 90 days before that, {{ ctx.files_touched_90d }} code files changed, {{ ctx.total_commits_90d }} times in all, counting each commit once per file it touched{% if ctx.stable_file_count %}; {{ ctx.stable_file_count }} code files have not moved at all{% endif %}. Tests, documentation and examples are left out.
+Where the code of `{{ ctx.repo_name }}` has been changing{% if ctx.as_of %}, from git history up to {{ ctx.as_of }}{% endif %}. In the 90 days before that, {{ ctx.files_touched_90d }} code files changed, {{ ctx.total_commits_90d }} times in all, counting each commit once per file it touched{% if ctx.unchanged_files %}; the other {{ ctx.unchanged_files }} had no commit in that time{% endif %}. Tests, examples, documentation, configuration, tooling and generated or vendored files are left out.
 
 {% if ctx.hot_dirs %}
 ## Directories under active change
+
+Each row counts the files directly in that directory, not those in its subdirectories.
 
 | Directory | File commits (90d) | Files changed | Hotspots |
 | --- | --- | --- | --- |
@@ -25,7 +27,7 @@ Where the code of `{{ ctx.repo_name }}` has been changing{% if ctx.as_of %}, fro
 | `{{ f.path }}` | {{ f.commit_count_90d }} | {{ "yes" if f.is_hotspot else "no" }} |
 {% endfor %}
 
-A hotspot is a file that is both high-churn and structurally complex: the place a change is most likely to go wrong, and the place to read the history before editing.
+A hotspot is a file in the quarter of all code files, tests included, that changes most, with recent commits weighing more. It also has at least {{ ctx.hotspot_min_commits }} commits in the 90 days, and either {{ ctx.hotspot_high_commits }} of them or enough recently changed lines. It says where the changes are, not how complex the code is: read the file's history before editing it.
 {% endif %}
 
 {% if ctx.dead_code_in_hot_files %}

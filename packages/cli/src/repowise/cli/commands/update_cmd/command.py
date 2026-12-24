@@ -2055,7 +2055,11 @@ def _report_page_plan(run: UpdateRun) -> None:
 def _analyze_changes(run: UpdateRun) -> None:
     """Partial health, dead code and doc drift over the changed files."""
     # Unchanged files' pages need the complexity and git rows only the store still holds.
-    from .deterministic import hydrate_symbol_complexity, with_stored_git_meta
+    from .deterministic import (
+        hydrate_symbol_complexity,
+        repo_wide_git_meta,
+        with_stored_git_meta,
+    )
 
     hydrate_symbol_complexity(
         run.repo_path,
@@ -2073,8 +2077,13 @@ def _analyze_changes(run: UpdateRun) -> None:
     drop_transient_git_signals(list(run.git_meta_map.values()))
     # No new commit: an empty map keeps the persist from walking for commits.
     run.persisted_git_meta = {} if run.working_tree_only else run.git_meta_map
-    run.render_git_meta = with_stored_git_meta(
-        run.repo_path, run.git_meta_map, run.affected.regenerate
+    # The pages that count history repo-wide are among those of a full render.
+    run.render_git_meta = (
+        repo_wide_git_meta(
+            run.repo_path, run.git_meta_map, run.git_decay_map, run.exclude_patterns
+        )
+        if run.full_generation or run.renderer_changed
+        else with_stored_git_meta(run.repo_path, run.git_meta_map, run.affected.regenerate)
     )
     if run.render_git_meta is None:
         _keep_pages_without_git(run)
@@ -2338,6 +2347,7 @@ def _render_template_page_set(
                 graph_builder=run.graph_builder,
                 repo_structure=run.repo_structure,
                 git_meta_map=run.render_git_meta,
+                git_decay_map=run.git_decay_map,
                 page_ids=structure_ids,
                 cfg=run.cfg,
                 concurrency=opts.concurrency,
