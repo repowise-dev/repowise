@@ -90,7 +90,8 @@ _EVIDENCE = (
     r"(?: (?:shown|provided|retrieved|here|above)){0,2}"
 )
 # The same word in a code span names code: "`hit.snippet` does not expose an index".
-_EVIDENCE_AS_CODE_RE = re.compile(r"`([^`\s]*)\b(excerpts?|evidence|material|snippets?)\b(?=[^`\s]*`)")
+_CODE_SPAN_RE = re.compile(r"`[^`\n]+`")
+_EVIDENCE_WORD_RE = re.compile(r"excerpt|evidence|material|snippet")
 
 
 def _normalized(answer_text: str) -> str:
@@ -98,7 +99,9 @@ def _normalized(answer_text: str) -> str:
     spaces collapsed, so every phrase marker matches however the prose is styled.
     "The excerpts don't" reads as "the excerpts do not"; a contraction about the
     code ("the loop doesn't include a backoff") is left alone."""
-    text = _EVIDENCE_AS_CODE_RE.sub(r"`\1code_\2", (answer_text or "").lower())
+    text = _CODE_SPAN_RE.sub(
+        lambda m: _EVIDENCE_WORD_RE.sub(r"code_\g<0>", m[0]), (answer_text or "").lower()
+    )
     text = _MARKDOWN_MARKUP_RE.sub("", text)
     text = re.sub(r"\s+", " ", text.replace("\u2019", "'").replace("\u02bc", "'"))
     return _EXCERPT_CONTRACTION_RE.sub(r"\1 \2 not", text)

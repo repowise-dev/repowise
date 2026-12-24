@@ -79,6 +79,7 @@ class TestHedgeMarkers:
         assert not _answer_is_hedged("The evidence store does not provide a delete call.")
         assert not _answer_is_hedged("`snippet` does not expose a row index.")
         assert not _answer_is_hedged("`result.evidence` does not provide a timeout.")
+        assert not _answer_is_hedged("`self._snippet` does not expose a row index.")
 
     def test_direct_answer_not_hedged(self) -> None:
         assert not _answer_is_hedged("The default is 2, set in git_indexer/_constants.py.")
