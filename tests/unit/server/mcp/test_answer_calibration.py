@@ -58,7 +58,8 @@ class TestHedgeMarkers:
             "The material here does not provide the timeout.",
             "The excerpt does not show the return value.",
             "The excerpts shown here do not establish the order.",
-            "The excerpts provided above don't describe the retry.",
+            "The excerpts provided  above don't describe the retry.",
+            "The excerpts do not show line numbers for `snippet`.",
             # It names the code whose lines are missing, so that code may be missing too.
             "The excerpts do not provide line numbers for the retry loop.",
         ],
@@ -77,6 +78,7 @@ class TestHedgeMarkers:
         assert not _answer_is_hedged("The factory does not expose a setter for the limit.")
         assert not _answer_is_hedged("The evidence store does not provide a delete call.")
         assert not _answer_is_hedged("`snippet` does not expose a row index.")
+        assert not _answer_is_hedged("`result.evidence` does not provide a timeout.")
 
     def test_direct_answer_not_hedged(self) -> None:
         assert not _answer_is_hedged("The default is 2, set in git_indexer/_constants.py.")

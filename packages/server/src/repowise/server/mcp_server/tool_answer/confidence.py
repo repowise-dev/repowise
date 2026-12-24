@@ -89,8 +89,8 @@ _EVIDENCE = (
     r"(?:excerpts?|evidence|material|snippets?)"
     r"(?: (?:shown|provided|retrieved|here|above)){0,2}"
 )
-# The same word in a code span names code: "`snippet` does not expose an index".
-_EVIDENCE_AS_CODE_RE = re.compile(r"`(excerpts?|evidence|material|snippets?)`")
+# The same word in a code span names code: "`hit.snippet` does not expose an index".
+_EVIDENCE_AS_CODE_RE = re.compile(r"`([^`\s]*)\b(excerpts?|evidence|material|snippets?)\b(?=[^`\s]*`)")
 
 
 def _normalized(answer_text: str) -> str:
@@ -98,11 +98,10 @@ def _normalized(answer_text: str) -> str:
     spaces collapsed, so every phrase marker matches however the prose is styled.
     "The excerpts don't" reads as "the excerpts do not"; a contraction about the
     code ("the loop doesn't include a backoff") is left alone."""
-    text = _EVIDENCE_AS_CODE_RE.sub(r"\1()", (answer_text or "").lower())
+    text = _EVIDENCE_AS_CODE_RE.sub(r"`\1code_\2", (answer_text or "").lower())
     text = _MARKDOWN_MARKUP_RE.sub("", text)
-    text = text.replace("\u2019", "'").replace("\u02bc", "'")
-    text = _EXCERPT_CONTRACTION_RE.sub(r"\1 \2 not", text)
-    return re.sub(r"\s+", " ", text)
+    text = re.sub(r"\s+", " ", text.replace("\u2019", "'").replace("\u02bc", "'"))
+    return _EXCERPT_CONTRACTION_RE.sub(r"\1 \2 not", text)
 
 
 # "The (retrieved) excerpts don't ...": the contraction says what the evidence lacks.
