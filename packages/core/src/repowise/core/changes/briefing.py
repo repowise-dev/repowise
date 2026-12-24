@@ -750,7 +750,8 @@ def coverage_line(cov: Mapping[str, Any]) -> str:
     if partial := cov.get("api_partial"):
         line += f" In {partial} of them some files could not be compared."
     if outside := cov.get("api_outside"):
-        line += f" {outside} more came with commits outside this window's changes."
+        breaks = "1 break" if outside == 1 else f"{outside} breaks"
+        line += f" Not listed: {breaks} made by commits outside this window's changes."
     return line
 
 

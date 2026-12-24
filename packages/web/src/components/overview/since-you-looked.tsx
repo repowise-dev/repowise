@@ -248,6 +248,8 @@ type Coverage = Briefing["coverage"] & {
   api_eligible?: number;
   /** Checked changes with a file parsed on one side only, so compared in part. */
   api_partial?: number;
+  /** Breaks left out, as a commit that landed no change of the window made them. */
+  api_outside?: number;
   complete?: boolean;
 };
 
@@ -356,9 +358,11 @@ export function apiCoverage(
 export function coverageLine(b: Briefing, t: T): string {
   const cov = apiCoverage(b);
   if (!cov) return "";
-  return cov.partial > 0
+  const line = cov.partial > 0
     ? t("coverageCheckedPartial", { checked: cov.checked, eligible: cov.eligible, partial: cov.partial })
     : t("coverageChecked", { checked: cov.checked, eligible: cov.eligible });
+  const outside = (b.coverage as Coverage).api_outside ?? 0;
+  return outside > 0 ? `${line} ${t("coverageOutside", { count: outside })}` : line;
 }
 
 /** What an empty might-break list may honestly say: "nothing" only when every change was checked. */

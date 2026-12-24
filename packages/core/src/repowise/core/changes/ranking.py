@@ -416,16 +416,21 @@ async def _interface(
         return None, iface.Interface([])
     indexed = getattr(await get_repository(session, repo_id), "head_commit", None)
     root = str(repo_root)
+    unreadable = iface.Interface(reason=iface.UNREADABLE, failed=True)
     try:
         ends = await asyncio.to_thread(iface.window_ends, root, rows, indexed)
-        if ends is None:
-            return None, iface.Interface(reason=iface.NOT_HERE)
-        if (found := await iface.kept(session, repo_id, ends, SHAPE_VERSION)) is not None:
-            return ends, found
-        missing = await asyncio.to_thread(iface.missing_history, root, ends, rows)
     except Exception as exc:
         logger.debug("window_ends_failed", error=f"{type(exc).__name__}: {exc}")
-        return None, iface.Interface(reason=iface.UNREADABLE, failed=True)
+        return None, unreadable
+    if ends is None:
+        return None, iface.Interface(reason=iface.NOT_HERE)
+    if (found := await iface.kept(session, repo_id, ends, SHAPE_VERSION)) is not None:
+        return ends, found
+    try:
+        missing = await asyncio.to_thread(iface.missing_history, root, ends, rows)
+    except Exception as exc:
+        logger.debug("window_history_failed", error=f"{type(exc).__name__}: {exc}")
+        return ends, unreadable
     return ends, iface.Interface(reason=missing) if missing else None
 
 

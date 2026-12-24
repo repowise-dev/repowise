@@ -786,7 +786,7 @@ async def test_a_break_no_change_of_the_window_made_is_counted(store, monkeypatc
     cov = out["coverage"]
     assert (out["might_break"], cov["api_outside"], cov["complete"]) == ([], 1, False)
     text = "\n".join(brief_lines(out))
-    assert "1 more came with commits outside this window's changes." in text
+    assert "Not listed: 1 break made by commits outside this window's changes." in text
 
 
 @pytest.mark.asyncio

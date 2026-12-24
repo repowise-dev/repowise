@@ -2876,7 +2876,8 @@
       "healthSteady": "健康度 {score}，持平",
       "healthMove": "健康度 {score}（本周 {delta}）",
       "healthScoringChanged": "健康度 {score}（本周评分方式有变化）",
-      "coverageCheckedPartial": "已检查 {eligible} 个变更中的 {checked} 个是否破坏接口，其中 {partial} 个仅部分检查。"
+      "coverageCheckedPartial": "已检查 {eligible} 个变更中的 {checked} 个是否破坏接口，其中 {partial} 个仅部分检查。",
+      "coverageOutside": "未列出：{count} 个破坏性变更来自此时间窗口变更之外的提交。"
     },
     "currentChange": {
       "uncommitted": "{files, number} 个未提交的文件",
