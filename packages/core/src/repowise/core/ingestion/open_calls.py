@@ -123,6 +123,8 @@ class OpenCalls:
     def __init__(self, graph: Any) -> None:
         self._graph = graph
         self._named: dict[tuple[str, str], list[OpenCall]] = {}
+        #: Those written in a language that ignores case, whatever the callee's own does.
+        self._named_any_case: dict[tuple[str, str], list[OpenCall]] = {}
         self._naming: dict[str, list[OpenCall]] = {}
         unread: set[str] = set()
         for path, node in graph.nodes(data=True):
@@ -142,7 +144,10 @@ class OpenCalls:
         for candidate in call.candidates:
             self._naming.setdefault(candidate, []).append(call)
         if not call.closed:
-            self._named.setdefault(_key(language, call.name), []).append(call)
+            named, name = self._named, call.name
+            if language in _IGNORES_CASE:
+                named, name = self._named_any_case, name.lower()
+            named.setdefault((calling_family(language), name), []).append(call)
 
     def naming(self, symbol_id: str) -> tuple[OpenCall, ...]:
         """The open calls with *symbol_id* among their candidates."""
@@ -157,8 +162,10 @@ class OpenCalls:
         names = {name}
         if name in _CONSTRUCTORS and node.get("parent_name"):
             names.add(node["parent_name"].rpartition("::")[2])
+        family = calling_family(language)
         for written in sorted(names):
-            found += self._named.get(_key(language, written), ())
+            found += self._named.get((family, written), ())
+            found += self._named_any_case.get((family, written.lower()), ())
         return tuple(dict.fromkeys(found))
 
     def _overridden(self, symbol_id: str) -> list[str]:
@@ -173,10 +180,6 @@ class OpenCalls:
                     and base not in found
                 ]
         return found
-
-
-def _key(language: str, name: str) -> tuple[str, str]:
-    return calling_family(language), name.lower() if language in _IGNORES_CASE else name
 
 
 def _has_calls(language: str) -> bool:

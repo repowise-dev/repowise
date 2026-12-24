@@ -106,7 +106,7 @@ from .language_data import (
     get_builtin_methods,
     get_external_return_types,
 )
-from .languages.families import calling_family
+from .languages.families import can_call
 from .languages.receiver_types import _is_java_array, holds_function
 from .models import (
     TS_JS_LANGUAGES,
@@ -2790,11 +2790,6 @@ class CallResolver(
             return None
         return self._repo_wide_method(key, file_path)
 
-    def _can_call_into(self, caller_file: str, path: str) -> bool:
-        """Whether code in *caller_file* can name a type *path* declares."""
-        caller, other = self._language_of(caller_file) or "", self._language_of(path) or ""
-        return calling_family(caller) == calling_family(other)
-
     def _repo_wide_method(self, key: tuple[str, str], caller_file: str) -> tuple[str, str] | None:
         """The global tier: the one method *key* can name anywhere, or None.
 
@@ -2808,10 +2803,11 @@ class CallResolver(
         body), still does. A file in a language the caller cannot call is neither:
         a Java field ``instanceService`` is not the JavaScript object of that name.
         """
+        language = self._language_of(caller_file) or ""
         declared = [
             found
             for found in self._declared_types_named(key[0])
-            if self._can_call_into(caller_file, found[0])
+            if can_call(language, self._language_of(found[0]) or "")
         ]
         meant = {identity for _, identity, arity in declared if not arity}
         if len(meant) > 1:
@@ -2823,7 +2819,7 @@ class CallResolver(
             [
                 sym_id
                 for path, sym_id in self._global_methods[key]
-                if self._can_call_into(caller_file, path)
+                if can_call(language, self._language_of(path) or "")
                 and (len(owners.get(path, ())) != 1 or owners[path] <= meant)
             ]
         )

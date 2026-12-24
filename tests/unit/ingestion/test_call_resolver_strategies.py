@@ -1238,19 +1238,26 @@ class TestRepoWideReceiverTier:
             ("app/lib/clock.dart::Clock::tick", "receiver_global")
         ]
 
-    def test_languages_of_one_build_still_reach_each_other(self, tmp_path: Path) -> None:
-        files = {
-            "app/Use.java": (
-                "java",
-                "package a;\n\npublic class Use {\n    int use() { return Clock.tick(); }\n}\n",
+    @pytest.mark.parametrize(
+        ("caller", "callee"),
+        [
+            (
+                ("Use.swift", "swift", "func use() {\n    let c = Clock()\n    c.tick()\n}\n"),
+                ("Clock.kt", "kotlin", "package b\n\nclass Clock {\n    fun tick(): Int = 1\n}\n"),
             ),
-            "lib/Clock.kt": (
-                "kotlin",
-                "package b\n\nclass Clock {\n    fun tick(): Int = 1\n}\n",
+            (
+                ("Use.razor", "razor", "@inject Clock Clock\n@code {\n    void Go() { Clock.tick(); }\n}\n"),
+                ("Clock.cs", "csharp", "public class Clock\n{\n    public void tick() { }\n}\n"),
             ),
-        }
-        assert self._resolved(tmp_path, files, "tick") == [
-            ("lib/Clock.kt::Clock::tick", "receiver_global")
+        ],
+        ids=["swift-kotlin", "razor-csharp"],
+    )
+    def test_languages_of_one_build_still_reach_each_other(
+        self, tmp_path: Path, caller: tuple[str, str, str], callee: tuple[str, str, str]
+    ) -> None:
+        files = {name: (language, code) for name, language, code in (caller, callee)}
+        assert [found for found, _ in self._resolved(tmp_path, files, "tick")] == [
+            f"{callee[0]}::Clock::tick"
         ]
 
     def test_a_same_named_type_that_only_inherits_the_method_gives_no_edge(
