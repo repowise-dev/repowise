@@ -664,6 +664,7 @@ def slashed_otherwise(path):
 def slashes_otherwise():
     slashed_otherwise("users/five")  # -> GET /v2/users/five
     slashed_otherwise("/users/six")  # -> GET /v2/users/six
+    slashed_otherwise("/users/six?back=http://z/x")  # -> GET /v2/users/six
 
 
 class Reused:
@@ -673,7 +674,16 @@ class Reused:
 
     def two(self):
         self.url = API + "/two"
-        requests.get(self.url)  # -> GET /v2/two
+        self.one()
+        requests.get(self.url)  # -> GET /v2/one|/v2/two|/v2/three
+
+    def three(self):
+        self.url = API + "/three"
+        self.four()
+        requests.get(self.url)  # -> GET /v2/three
+
+    def four(self):
+        pass
 
 
 def one_condition_twice(prod):

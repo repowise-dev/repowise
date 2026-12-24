@@ -499,12 +499,13 @@ def _well_slashed(found: list[_Found]) -> list[_Found]:
     """
 
     def rank(url: str) -> tuple[bool, int]:
-        return "//" not in url.partition("://")[2], url.count("/")
+        path = url.partition("?")[0]
+        return "//" not in path.partition("://")[2], path.count("/")
 
     texts = [_url(request.url) for _, _, request in found]
     keys = [
-        (at, request.fn, request.call, request.verb, text.replace("/", ""))
-        for (_, at, request), text in zip(found, texts, strict=True)
+        (request.fn, request.call, request.verb, text.replace("/", ""))
+        for (_, _, request), text in zip(found, texts, strict=True)
     ]
     best: dict[tuple[object, ...], str] = {}
     for key, text in zip(keys, texts, strict=True):

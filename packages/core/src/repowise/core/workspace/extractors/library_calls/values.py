@@ -305,11 +305,12 @@ class Values:
         """Whether a method that runs between *live* and *frame* may give *name* another value."""
         fn = frame.fn
         fields = fn.owner.fields.get(name, ()) if fn.owner is not None else ()
-        elsewhere = any(g.fn not in (None, fn) and not g.fn.constructs for g in fields)
+        setters = {g.fn.name for g in fields if g.fn is not None and g.fn is not fn}
         since = min((a.line for a in live), default=0)
-        return elsewhere and any(
+        return any(
             isinstance(c.callee, Member)
             and isinstance(c.callee.of, This)
+            and c.name in setters
             and since < c.lines[0] < frame.line
             for c in fn.calls
         )
