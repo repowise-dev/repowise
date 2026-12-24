@@ -160,36 +160,46 @@ def test_a_folder_with_no_code_builds_the_code_above_it(tmp_path: Path) -> None:
     assert declared_ports(found) == {("shop", None): frozenset({8000, 8080})}
 
 
-def test_a_folder_that_packages_a_program_is_not_the_program(tmp_path: Path) -> None:
-    java = "FROM eclipse-temurin\nCMD java -jar app.jar\n"
+def test_the_scripts_of_a_docker_folder_are_not_its_program(tmp_path: Path) -> None:
+    files = {"main.py": "x = 1\n"}
+    for at in ("docker", "backup", "docker/cron"):
+        files |= {f"{at}/Dockerfile": "FROM python\nCMD run\n", f"{at}/run.sh": "x\n"}
+    # Another folder with a script is the program that script is.
+    build = "  {0}: {{build: {{context: ., dockerfile: {1}/Dockerfile}}}}\n".format
+    services = build("app", "docker") + build("backup", "backup") + build("cron", "docker/cron")
+    found = _deployment(tmp_path / "nested", {**files, "compose.yml": f"services:\n{services}"})
+    assert _units(found)[0] == ("backup", "backup", "app")
+    assert ("docker/cron", "cron", "app") in _units(found)
+    alone = {k: v for k, v in files.items() if "cron" not in k}
+    services = build("app", "docker") + build("backup", "backup")
+    found = _deployment(tmp_path / "alone", {**alone, "compose.yml": f"services:\n{services}"})
+    assert _units(found) == [("", "app", "app"), ("backup", "backup", "app")]
+
+
+def test_a_maven_module_is_the_program_of_its_dockerfiles(tmp_path: Path) -> None:
     found = _deployment(
         tmp_path,
         {
-            "main.py": "x = 1\n",
-            "docker/Dockerfile": "FROM python\nCOPY . /app\nCMD python main.py\n",
-            "docker/entry.sh": "x\n",
-            "backup/Dockerfile": "FROM alpine\nCMD ./run.sh\n",
-            "backup/run.sh": "x\n",
             "chat/src/main/java/Chat.java": "class Chat {}\n",
-            "chat/src/main/docker/Dockerfile": java,
+            "chat/src/main/docker/Dockerfile": "FROM eclipse-temurin\nCMD java -jar app.jar\n",
             "chat/src/main/docker/run.sh": "x\n",
-            "proxy/Dockerfile": "FROM caddy:2\nCOPY Caddyfile /etc/caddy/\n",
-            "compose.yml": (
-                "services:\n"
-                "  app: {build: {context: ., dockerfile: docker/Dockerfile}}\n"
-                "  backup: {build: backup}\n"
-                "  chat: {build: {context: chat, dockerfile: src/main/docker/Dockerfile}}\n"
-                "  proxy: {build: proxy}\n"
-            ),
         },
         "chat",
     )
-    assert _units(found) == [
-        ("", "app", "app"),
-        ("backup", "backup", "app"),
-        ("chat", "chat", "app"),
-        ("proxy", "proxy", "tool"),
-    ]
+    assert _units(found) == [("chat", "chat", "app")]
+
+
+def test_a_configured_caddy_is_a_tool(tmp_path: Path) -> None:
+    found = _deployment(
+        tmp_path,
+        {
+            "proxy/Dockerfile": "FROM caddy:2\nCOPY Caddyfile /etc/caddy/\n",
+            "site/Dockerfile": "FROM caddy:2\nCOPY . /srv\n",
+            "site/index.js": "x\n",
+            "compose.yml": "services:\n  proxy: {build: proxy}\n  site: {build: site}\n",
+        },
+    )
+    assert _units(found) == [("proxy", "proxy", "tool"), ("site", "site", "app")]
 
 
 def test_a_dockerfile_counts_alone_only_without_deploy_files(tmp_path: Path) -> None:
