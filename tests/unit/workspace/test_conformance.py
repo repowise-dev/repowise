@@ -621,6 +621,23 @@ def test_a_name_nothing_stored_explains_is_read_strictly() -> None:
     assert [v.source for v in check_conformance(known, [anyone, excuses])] == [sdk]
 
 
+@pytest.mark.parametrize("allow", [False, True])
+def test_a_repo_s_alias_always_covers_the_repo(allow: bool) -> None:
+    web = SystemNode("web", "web", None, "web")
+    dashboard = SystemNode("shop::apps/web", "shop", "apps/web", "dashboard")
+    db = SystemNode("db", "db", None, "db")
+    graph = _graph([web, dashboard, db], [_edge("web", "db"), _edge("shop::apps/web", "db")])
+    rules = [ConformanceRule(source="web", target="db", allow=allow)]
+    if allow:
+        rules.append(ConformanceRule(source="*", target="db"))
+    # Only the folder is in doubt: forbidden with the repo, and not excused with it.
+    found = [v.source for v in check_conformance(graph, rules)]
+    assert found == (["shop::apps/web"] if allow else ["shop::apps/web", "web"])
+    (said,) = rule_matchers(graph, rules).renamed
+    assert said.sentence().endswith("Write 'dashboard' if you mean the first.")
+    assert said.renaming.covers == ("current" if allow else "both")
+
+
 def test_a_pattern_says_which_services_new_names_brought_in(tmp_path: Path) -> None:
     last = _graph([_novu("apps/api", "api"), _novu("libs/sdk", "sdk"), _novu("libs/dal", "dal")], [])
     now = _graph(

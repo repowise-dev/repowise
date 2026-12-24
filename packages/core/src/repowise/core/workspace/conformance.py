@@ -35,7 +35,7 @@ import json
 import logging
 import posixpath
 from collections.abc import Callable, Collection
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -343,16 +343,20 @@ def _covering(
         return covers, None
     # Of those covered now, the ones that only took the name.
     took = [n for n in now if not (_covers_place(n, pattern) or had_it(n))]
+    recorded = any(n.former for n in was) or not now
     renaming = Renaming(
-        tuple((n.name, n.service_path or "") for n in was), tuple(n.id for n in took)
+        tuple((n.name, n.service_path or "") for n in was),
+        tuple(n.id for n in (took if recorded else took or now)),
     )
-    if took and not any(n.former for n in was):
+    if not recorded:
         renaming = renaming.strict(exempts=allow)
-    ids = {n.id for n in now} - {n.id for n in took}
-    if renaming.covers != "neither":
+        if allow and not took:
+            renaming = replace(renaming, covers="current")  # only what *was* is in doubt
+    ids = {n.id for n in now}
+    if renaming.covers != "both":
+        ids -= {n.id for n in took}
+    if renaming.covers in ("both", "earlier"):
         ids |= {n.id for n in was}
-    if renaming.covers == "both":
-        ids |= {n.id for n in took}
     return (lambda node, _tags: node.id in ids), renaming
 
 
@@ -478,11 +482,12 @@ def pattern_changes(
     nodes = _known_nodes(graph, tags)
     renamed = [n for n in nodes if n.id in before and before[n.id].name != n.name]
     out: list[str] = []
-    for text in dict.fromkeys(m.strip() for rule in rules for m in (rule.source, rule.target)):
+    ends = [(m.strip(), rule.allow) for rule in rules for m in (rule.source, rule.target)]
+    for text, allow in dict.fromkeys(ends):
         if not renamed or not is_pattern(text):
             continue
-        covered = _covering(text, list(before.values()), tags)[0]
-        covers = _covering(text, nodes, tags)[0]
+        covered = _covering(text, list(before.values()), tags, allow=allow)[0]
+        covers = _covering(text, nodes, tags, allow=allow)[0]
         came = [
             f"{n.id} ('{before[n.id].name}' to '{n.name}')"
             for n in renamed

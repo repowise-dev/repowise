@@ -64,6 +64,8 @@ class Renaming:
             )
         now = listed([f"'{one}'" for one in self.now])
         write = f"Write {names} for the first, or {now} for the other."
+        if text in self.now:  # a repo's alias, which has no longer form
+            write = f"Write {names} if you mean the first."
         if self.kept:
             return (
                 f"{where}: '{text}' meant {was} before the names changed, and it still "

@@ -682,7 +682,8 @@ rules:
   warning says so. A component's folder
   (`apps/api`) also works as its name, and always means that component.
 - The same holds for an entry with no paths in `.repowise/components.yaml` or
-  `catalog-info.yaml`. `repowise components list` prints the warning.
+  `catalog-info.yaml`, which with neither stays on the component that has the
+  name now. `repowise components list` prints the warning.
 - A wrapped gate runs exactly as the command alone. `doc_drift` is scoped to
   the change (`since`) unless set.
 - `require_owner_review` and `require_tests` are reported and exit 0. Only
