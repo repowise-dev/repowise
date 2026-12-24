@@ -573,7 +573,7 @@ def _callers_order(run: _CallGraphRun, shown: int, total: int) -> str:
     if in_tests := run.result_data.get("callers_in_tests"):
         parts.append(f"then {_TEST_ROW_CAP} of the {in_tests} in tests")
         if len(parts) == 1:
-            return f"{shown} of {total} callers: production code by confidence, {parts[0]}"
+            return f"{shown} of {total} callers: those outside tests by confidence, {parts[0]}"
     if not parts:
         return f"top {shown} of {total} callers, production code first, by confidence"
     return f"{shown} of {total} callers: direct callers by confidence, " + ", ".join(parts)

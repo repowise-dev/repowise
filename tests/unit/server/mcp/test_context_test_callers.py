@@ -65,7 +65,7 @@ async def test_many_test_callers_become_a_count_beside_production_ones(setup_mcp
     assert [c["symbol_id"] for c in reply["callers"]] == [VIEW, *_tests(5)]
     assert (reply["callers_total"], reply["callers_in_tests"]) == (13, 12)
     assert reply["_callers_note"].startswith(
-        "Showing 6 of 13 callers: production code by confidence, then 5 of the 12 in tests."
+        "Showing 6 of 13 callers: those outside tests by confidence, then 5 of the 12 in tests."
     )
 
 
