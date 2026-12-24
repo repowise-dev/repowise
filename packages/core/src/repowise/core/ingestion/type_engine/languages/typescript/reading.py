@@ -225,6 +225,9 @@ class TypeScriptReader(WrittenTypes):
         made = FACTORIES.get(target[1].replace(".default", ""))
         return Receiver(made, "returned") if made is not None else None
 
+    def members_of(self, t: Any) -> Type:
+        return self._ops.whole(t[1] if t[0] == "s" else t)
+
     def reader_of(self, path: str) -> TypeScriptReader:
         module = self.index.member(f"{path}::<module>#0")
         assert module is not None

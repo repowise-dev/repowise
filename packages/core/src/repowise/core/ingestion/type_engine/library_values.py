@@ -20,7 +20,7 @@ from .definitions import Definitions, Frame, arms
 from .evaluate import MAX_STEPS, Answer, LimitError, Receiver
 from .facts import Expr
 from .reads import Key
-from .types import NULL
+from .types import NULL, Type
 
 #: Forms that hand on the value of one part, to its place in the form.
 _SAME_VALUE = {"await": 1, "enter": 1, "nonnull": 1, "narrow": 1, "assigned": 2, "held": 2}
@@ -63,6 +63,10 @@ class LibraryValues(Definitions):
 
     def returned_by(self, function: Any) -> Given | None:
         """What the repo's *function* hands back, None where that is not all known."""
+        raise NotImplementedError
+
+    def members_of(self, t: Any) -> Type:
+        """The class whose members *t* has: that of ``self``, the one behind ``super()``."""
         raise NotImplementedError
 
     def stands_for_another(self, name: str) -> bool:
@@ -115,10 +119,11 @@ class LibraryValues(Definitions):
         return made if made is not None and made.type == name else Receiver(name, "declared")
 
     def _derives_from_one(self, t: Any) -> bool:
-        """Whether one library type at most is above *t*: nobody read them, so of two either
+        """Whether just one library type is above *t*: nobody read them, so of two either
         may have the member."""
-        line = self.index.ancestors(t)
-        return not line.unknown and len({at.type[1] for at in line.chain if at.type[0] == "x"}) < 2
+        line = self.index.ancestors(self.members_of(t))
+        above = {at.type[1] for at in line.chain if at.type is not None and at.type[0] == "x"}
+        return not line.unknown and len(above) == 1
 
     def _library_type(self, expr: Any, env: Frame, hops: int = 0) -> Receiver | None:
         """The library type of *expr*, by what it is written to be or what made it."""

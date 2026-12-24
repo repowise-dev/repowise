@@ -127,6 +127,9 @@ class PythonReader(LibraryValues):
             return Receiver(FACTORIES[target[1]], "returned")
         return Receiver(target[1], "constructed") if is_type(target[1]) else None
 
+    def members_of(self, t: Any) -> Type:
+        return self._ops.bound(("c", t[1], ()) if t[0] == "s" else t)
+
     def stands_for_another(self, name: str) -> bool:
         return _DESCRIPTORS.fullmatch(name) is not None
 
