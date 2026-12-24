@@ -198,18 +198,22 @@ changes, so opening another window never changes it.
 ### What might break
 
 "Might break for you" compares the window's two ends once: the main-line commit before its first
-change, and its newest. Every production file the window changed is read, whatever the size of the
-change that touched it (`interface.compare_window`), by the public API rules above.
+change, and its newest. The line read is the indexed commit's, so a checkout on another branch or
+behind the index changes nothing. The production files the window changed are read, whatever the
+size of the change that touched them (`interface.compare_window`), by the public API rules above.
 
 - A symbol added and removed inside the window, or changed and changed back, is no row: its reader
   never met it.
-- Each row names the window's newest change that touched a line naming the symbol in its file, or
-  the newest that touched the file when none does.
-- The compare is kept under its two ends, so a window with the same ends reads it back.
+- Each row names the window's newest change whose own patch touches the symbol's declaration in its
+  file, else a line naming the symbol, else the file. A break no change of the window lists the file
+  of came with a commit outside it, and is left out.
+- The compare is kept under its two ends and its changes, so the same window reads it back. One that
+  failed is made again after ten minutes.
 - A file that parses at one end only is compared at neither. The production changes that touched it
   are counted in `coverage.api_partial`.
-- A window with over 5,000 production code files, or one that starts before a shallow clone's
-  history, is not compared. A window that starts with the repository has nothing to break.
+- A window with over 5,000 production code files, one with a change that is not on the main line of
+  this clone, or one that starts before a shallow clone's history is not compared, and
+  `coverage.api_reason` says so. A window that starts with the repository has nothing to break.
 - `coverage.api_checked` of `coverage.api_eligible` says how many production changes the compare
   covered: all of them, or none.
 

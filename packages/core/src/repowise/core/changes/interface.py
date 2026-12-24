@@ -1,7 +1,7 @@
 """What a window of changes did to the public interface: its two ends, compared once.
 
-A reader who was on the window's first commit and moves to its last meets the
-difference between the two, whatever happened in between: a symbol added and
+A reader who was on the commit before the window and moves to its last meets
+the difference between the two, whatever happened in between: a symbol added and
 removed inside the window, or changed and changed back, breaks nobody. So the
 "Might break for you" section reads one base-versus-head compare by the rules
 of :mod:`.structure`, over every production file the window changed, instead
@@ -17,7 +17,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from collections.abc import Iterable, Mapping, Sequence
+import time
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,11 +42,14 @@ class Ends:
 
     base: str
     head: str
+    #: The window's change ids as one name: the rows are kept with the change
+    #: behind each, and a rebuild can split a merge into other changes.
+    changes: str = ""
 
     @property
     def key(self) -> str:
-        """The two ends as one name, in the length of a commit id."""
-        return hashlib.sha1(f"{self.base}..{self.head}".encode()).hexdigest()
+        """The compare's name, in the length of a commit id."""
+        return hashlib.sha1(f"{self.base}..{self.head} {self.changes}".encode()).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +60,8 @@ class Interface:
     rows: list[dict[str, Any]] | None = None
     #: Why it was not compared.
     reason: str | None = None
-    #: Production files that parsed on one side only, so were compared on neither.
+    #: Production files that parsed on one side only, so were compared on
+    #: neither, under both names of a renamed one.
     unparsed: list[str] = field(default_factory=list)
 
 
@@ -68,51 +74,85 @@ def _lines(root: str, args: list[str]) -> list[str]:
     return proc.stdout.splitlines()
 
 
-def window_ends(root: str, rows: Sequence[Any]) -> Ends | None:
+def window_ends(root: str, rows: Sequence[Any], indexed: str | None = None) -> Ends | None:
     """The main-line commits before and at the end of *rows*, a window's stored
-    changes; ``None`` when HEAD's main line holds none of them. Blocking (one
-    git read).
+    changes; ``None`` when one of them is not on the main line. Blocking (git reads).
 
-    The end is the newest of the window's commits on the main line. The start
-    is the parent of the deepest one. A change split out of a merge sits on a
-    side branch: its merge is found by time, being the first main-line commit
-    no older than it.
+    The line is the *indexed* commit's, as the checkout may be on another
+    branch or behind it; ``HEAD``'s when the store does not say or that commit
+    is gone. The end is the newest commit that landed one of *rows*, the start
+    the parent of the oldest.
     """
     if not rows:
         return None
     near = 2 * len(rows) + 200
-    line = _main_line(root, near)
-    spots = _spots(line, rows)
-    if spots and len(line) == near and max(spots) + 1 >= near:  # the window reaches further back
-        line = _main_line(root)
-        spots = _spots(line, rows)
-    if not spots:
-        return None
-    start = max(spots) + 1
-    return Ends(line[start][0] if start < len(line) else "", line[min(spots)][0])
+    for tip in dict.fromkeys(filter(None, (indexed, "HEAD"))):
+        try:
+            line = _main_line(root, tip, near)
+            spots = _spots(root, line, rows)
+            if len(line) == near and (spots is None or max(spots) + 1 == near):
+                line = _main_line(root, tip)  # the window reaches further back
+                spots = _spots(root, line, rows)
+        except ValueError as exc:
+            logger.debug("window_line_failed", tip=tip, error=str(exc)[:200])
+            continue
+        if spots is not None:
+            start = max(spots) + 1
+            base = line[start].sha if start < len(line) else ""
+            ids = " ".join(str(r.change_id) for r in rows)
+            named = hashlib.sha1(ids.encode()).hexdigest()
+            return Ends(base, line[min(spots)].sha, named)
+    return None
 
 
-def _main_line(root: str, newest: int | None = None) -> list[tuple[str, int]]:
-    """``(commit, its time)`` along HEAD's first parents, newest first."""
+@dataclass(frozen=True, slots=True)
+class _Landing:
+    """A main-line commit."""
+
+    sha: str
+    at: int
+    merge: bool
+
+
+def _main_line(root: str, tip: str, newest: int | None = None) -> list[_Landing]:
+    """*tip* and its first parents, newest first."""
     limit = [f"-n{newest}"] if newest else []
-    lines = _lines(root, ["log", "--first-parent", "--format=%H %ct", *limit, "HEAD"])
-    return [(sha, int(at)) for sha, at in (ln.split() for ln in lines)]
+    lines = _lines(root, ["log", "--first-parent", "--format=%H %ct %P", *limit, tip, "--"])
+    split = (ln.split() for ln in lines)
+    return [_Landing(sha, int(at), len(parents) > 1) for sha, at, *parents in split]
 
 
-def _spots(line: Sequence[tuple[str, int]], rows: Sequence[Any]) -> list[int]:
-    """Where on the main line each of *rows* landed."""
+def _spots(root: str, line: Sequence[_Landing], rows: Sequence[Any]) -> list[int] | None:
+    """Where on the main line each of *rows* landed; ``None`` when one did not.
+
+    A change split out of a merge is stored with the merge's time, so the merge
+    of that second landed it; of two in one second, the oldest that holds it.
+    """
     from repowise.core.utc import as_utc
 
-    place = {sha: i for i, (sha, _at) in enumerate(line)}
+    place = {c.sha: i for i, c in enumerate(line)}
+    merges: dict[int, list[int]] = defaultdict(list)
+    for i, c in enumerate(line):
+        if c.merge:
+            merges[c.at].append(i)
     spots = []
     for row in rows:
         spot = place.get(row.head_sha)
         if spot is None and row.merged_at is not None:
-            landed = as_utc(row.merged_at).timestamp()
-            spot = max((i for i, (_sha, at) in enumerate(line) if at >= landed), default=None)
-        if spot is not None:
-            spots.append(spot)
+            found = merges.get(int(as_utc(row.merged_at).timestamp()), [])
+            if len(found) > 1:
+                found = [i for i in found if _holds(root, line[i].sha, row.head_sha)]
+            spot = found[-1] if found else None
+        if spot is None:
+            return None
+        spots.append(spot)
     return spots
+
+
+def _holds(root: str, commit: str, sha: str) -> bool:
+    from repowise.core.analysis.git_cli import run_git
+
+    return run_git(["-C", root, "merge-base", "--is-ancestor", sha, commit]).returncode == 0
 
 
 async def compare_window(
@@ -124,7 +164,9 @@ async def compare_window(
 
     root = str(repo_root)
     if not ends.base:
-        if await asyncio.to_thread(_lines, root, ["rev-parse", "--is-shallow-repository"]) != ["false"]:
+        if await asyncio.to_thread(_lines, root, ["rev-parse", "--is-shallow-repository"]) != [
+            "false"
+        ]:
             return Interface(reason="the clone's history starts inside this window")
         return Interface([])  # its reader had nothing yet
     source = GitRevisionSource(root, hunks=False)
@@ -139,63 +181,129 @@ async def compare_window(
         return Interface(reason=inputs)
     api = await asyncio.to_thread(lambda: st.api_rows(st.api_impact(inputs), inputs))
     old_path = {new: old for old, new in pair.rename_map().items()}
-    behind = await asyncio.to_thread(change_behind, root, ends, api, rows, old_path)
-    named = [{**row, "change_id": cid} for row, cid in zip(api, behind, strict=True)]
-    return Interface(named, unparsed=list(inputs.unparsed))
+    behind = await asyncio.to_thread(change_behind, root, api, rows, old_path, _signatures(inputs))
+    # A row no change of the window accounts for came with a commit the window
+    # does not hold (one landed with an older date), so it is not the window's.
+    named = [{**row, "change_id": c} for row, c in zip(api, behind, strict=True) if c is not None]
+    unparsed = {p for new in inputs.unparsed for p in (new, old_path.get(new, new))}
+    return Interface(named, unparsed=sorted(unparsed))
+
+
+def _signatures(inputs: Any) -> dict[str, str]:
+    """``{symbol id: how its file declared it}``, at the base where it was there."""
+    return {
+        s.id: s.signature or ""
+        for pf in (*inputs.head_parsed, *inputs.base_parsed)
+        for s in pf.symbols or ()
+    }
 
 
 # -- the change behind a row --------------------------------------------------------
 
 #: One commit's patch in ``git log`` output starts at this mark.
 _COMMIT = "\x01"
+#: Changes whose patches are read per git call, newest first: enough to find
+#: most rows in one, few enough to hold in memory.
+_PATCHES = 50
 
 
 def change_behind(
     root: str,
-    ends: Ends,
     api: Sequence[Mapping[str, Any]],
     rows: Sequence[Any],
-    old_path: Mapping[str, str] = {},
-) -> list[str]:
-    """The id of the window change each of *api* comes from: the newest one that
-    touched a line naming the symbol in the row's file (for a removal, removed
-    one), else the newest that touched the file. Blocking (one git read).
+    old_path: Mapping[str, str] | None = None,
+    signatures: Mapping[str, str] | None = None,
+) -> list[str | None]:
+    """The id of the window change each of *api* comes from: the newest one
+    whose patch touches the symbol's declaration in the row's file (for a
+    removal, removes it), else a line naming the symbol, else the file.
+    ``None`` when no change lists the file. Blocking (git reads).
 
     Ceiling: a signature edited on a line that does not name the symbol (a
     parameter on its own line) falls back to the file's newest change.
     """
-    if not api:
-        return []
-    paths = {p for r in api for p in (r["path"], old_path.get(r["path"], r["path"]))}
-    touched = _touched_lines(root, ends, sorted(paths))
-    owner = _Owners(rows)
-    out = []
+    from repowise.core.changes.ranking import stored_files
+
+    old_path, signatures = old_path or {}, signatures or {}
+    files_of = {r.head_sha: {f["path"] for f in stored_files(r)} for r in rows}
+    seeks = []
     for row in api:
-        mine = {row["path"], old_path.get(row["path"], row["path"])}
-        name = re.compile(rf"(?<![\w$]){re.escape(row['symbol'])}(?![\w$])")
-        signs = "-" if row["change"] == "removed" else "+-"
-        edits = [(sha, text) for sha, path, text in touched if path in mine]
-        named = (sha for sha, text in edits if text[0] in signs and name.search(text))
-        sha = next(named, edits[0][0] if edits else None)
-        out.append(owner.of(sha, mine))
-    return out
+        paths = {row["path"], old_path.get(row["path"], row["path"])}
+        owners = [r for r in rows if paths & files_of[r.head_sha]]
+        seeks.append(_Seek(row, paths, owners, signatures.get(row.get("symbol_id") or "", "")))
+    # Only the files with a row, in the changes that list one of them.
+    listed = {r.head_sha for s in seeks for r in s.owners}
+    wanted = [r.head_sha for r in rows if r.head_sha in listed]
+    paths = sorted({p for s in seeks for p in s.paths})
+    for i in range(0, len(wanted), _PATCHES):
+        patches = _patches(root, wanted[i : i + _PATCHES], paths)
+        for seek in seeks:
+            seek.read(patches)
+        if all(s.declared for s in seeks):
+            break
+    return [s.found for s in seeks]
 
 
-def _touched_lines(root: str, ends: Ends, paths: Sequence[str]) -> list[tuple[str, str, str]]:
-    """``(commit, path, line with its sign)`` for each line of *paths* the main
-    line added or removed between *ends*, newest commit first."""
+class _Seek:
+    """One row's search for its change, over patches read newest first."""
+
+    def __init__(self, row: Mapping[str, Any], paths: set[str], owners: list, signature: str):
+        self.paths, self.owners = paths, owners
+        self.signs = "-" if row["change"] == "removed" else "+-"
+        name = re.escape(row["symbol"])
+        before = signature.split("\n")[0].partition(row["symbol"])[0].split()
+        lead = rf"(?<!\S){re.escape(before[-1])}\s+" if before else r"^\s*"
+        self.declares = re.compile(rf"{lead}{name}(?![\w$])")
+        self.names = re.compile(rf"(?<![\w$]){name}(?![\w$])")
+        self.declared: str | None = None
+        self.named: str | None = None
+        self.touched: str | None = None
+
+    @property
+    def found(self) -> str | None:
+        newest = self.owners[0].change_id if self.owners else None
+        return self.declared or self.named or self.touched or newest
+
+    def read(self, patches: Mapping[tuple[str, str], list[str]]) -> None:
+        for owner in self.owners:
+            if self.declared:
+                return
+            for line in (ln for p in self.paths for ln in patches.get((owner.head_sha, p), ())):
+                self.touched = self.touched or owner.change_id
+                if line[0] not in self.signs:
+                    continue
+                if self.declares.search(line[1:]):
+                    self.declared = owner.change_id
+                    return
+                if not self.named and self.names.search(line[1:]):
+                    self.named = owner.change_id
+
+
+def _patches(
+    root: str, shas: Sequence[str], paths: Sequence[str]
+) -> dict[tuple[str, str], list[str]]:
+    """``{(commit, path): its lines added and removed, with their sign}``, each
+    commit against its first parent; empty when git cannot say."""
     from repowise.core.analysis.git_cli import run_git
 
-    git = ["-C", root, "--literal-pathspecs", "-c", "core.quotePath=false", "log"]
-    walk = ["--first-parent", "--diff-merges=first-parent", "--no-renames", f"--format={_COMMIT}%H"]
-    patch = ["-p", "-U0", "--no-ext-diff", "--no-color"]
-    # Paths on stdin: a wide window names more than a Windows command line holds.
-    wanted = "\n".join([f"{ends.base}..{ends.head}", "--", *paths]) + "\n"
-    proc = run_git([*git, *walk, *patch, "--stdin"], input=wanted)
+    quiet = ["-c", "core.quotePath=false", "-c", "log.showRoot=true"]
+    walk = ["--no-walk=unsorted", "--first-parent", "--diff-merges=first-parent", "-M"]
+    patch = [f"--format={_COMMIT}%H", "-p", "-U0", "--no-ext-diff", "--no-color"]
+    prefixes = ["--src-prefix=a/", "--dst-prefix=b/"]
+    # On stdin: a wide window names more than a Windows command line holds.
+    wanted = "\n".join([*shas, "--", *paths]) + "\n"
+    try:
+        proc = run_git(
+            ["-C", root, "--literal-pathspecs", *quiet, "log", *walk, *patch, *prefixes, "--stdin"],
+            input=wanted,
+        )
+    except Exception as exc:  # the rows are measured whoever made them
+        logger.debug("window_patches_failed", error=f"{type(exc).__name__}: {exc}"[:200])
+        return {}
+    out: dict[tuple[str, str], list[str]] = defaultdict(list)
     if proc.returncode != 0:
-        logger.debug("window_blame_failed", error=(proc.stderr or "").strip()[:200])
-        return []
-    out: list[tuple[str, str, str]] = []
+        logger.debug("window_patches_failed", error=(proc.stderr or "").strip()[:200])
+        return out
     sha, path, in_hunk = "", "", False
     for line in proc.stdout.split("\n"):
         if line.startswith(_COMMIT):
@@ -205,39 +313,36 @@ def _touched_lines(root: str, ends: Ends, paths: Sequence[str]) -> list[tuple[st
         elif line.startswith("@@"):
             in_hunk = True
         elif in_hunk and line[:1] in ("+", "-"):
-            out.append((sha, path, line))
+            out[sha, path].append(line)
         elif not in_hunk and line.startswith(("--- a/", "+++ b/")):
             path = line[6:].rstrip("\t")
     return out
 
 
-class _Owners:
-    """Which window change a main-line commit belongs to."""
-
-    def __init__(self, rows: Sequence[Any]) -> None:
-        from repowise.core.changes.ranking import stored_files
-
-        self.rows = list(rows)  # newest first
-        self.by_head = {r.head_sha: r.change_id for r in reversed(self.rows)}
-        self.files = {r.change_id: {f["path"] for f in stored_files(r)} for r in self.rows}
-
-    def of(self, sha: str | None, paths: Iterable[str]) -> str:
-        """The change *sha* is, else the newest that lists one of *paths* (its
-        merge was split into the changes it carried), else the window's newest."""
-        if sha in self.by_head:
-            return self.by_head[sha]
-        wanted = set(paths)
-        holds = (r.change_id for r in self.rows if wanted & self.files[r.change_id])
-        return next(holds, self.rows[0].change_id)
-
-
 # -- kept between requests ------------------------------------------------------------
+
+
+#: Seconds before a compare that failed is made again: long enough that a page
+#: polling for it does not repeat it, and never stored, as git may recover.
+RETRY_SECONDS = 600
+_FAILED: dict[tuple[str, str], float] = {}
+
+
+def failed(repo_id: str, ends: Ends) -> None:
+    """Remember that the compare of *ends* failed, forgetting ones past their wait."""
+    now = time.monotonic()
+    for k in [k for k, at in _FAILED.items() if now - at >= RETRY_SECONDS]:
+        del _FAILED[k]
+    _FAILED[repo_id, ends.key] = now
 
 
 async def kept(session: Any, repo_id: str, ends: Ends, version: int) -> Interface | None:
     """The compare of *ends* a request already made, or ``None``."""
     from repowise.core.persistence.crud import get_change_shapes
 
+    at = _FAILED.get((repo_id, ends.key))
+    if at is not None and time.monotonic() - at < RETRY_SECONDS:
+        return Interface(reason="the window's two ends could not be read")
     data = (await get_change_shapes(session, repo_id, [ends.key], version)).get(ends.key)
     if data is None:
         return None
@@ -256,6 +361,7 @@ __all__ = [
     "Interface",
     "change_behind",
     "compare_window",
+    "failed",
     "keep",
     "kept",
     "window_ends",

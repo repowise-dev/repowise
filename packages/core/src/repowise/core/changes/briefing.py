@@ -390,7 +390,8 @@ def coverage(facts: WindowFacts) -> dict[str, Any]:
     the whole window, so ``api_checked`` is every production change or none.
     ``api_partial`` counts those with a file that parsed at one end only, so
     was not compared. ``structure_pending`` counts what a later read adds, the
-    compare included. ``complete`` only when every production file was compared."""
+    compare included (``api_pending``); ``api_reason`` says why there is none.
+    ``complete`` only when every production file was compared."""
     cov = facts.coverage
     eligible = [c for c in facts.changes if any(v > 0 for v in c.lines.values())]
     found = facts.interface
@@ -408,6 +409,8 @@ def coverage(facts: WindowFacts) -> dict[str, Any]:
         "api_eligible": len(eligible),
         "api_checked": checked,
         "api_partial": partial,
+        "api_pending": found is None,
+        "api_reason": found.reason if found else None,
         "complete": compared and not unparsed,
     }
 
@@ -734,6 +737,10 @@ def _is(section: str, heading: str) -> bool:
 def coverage_line(cov: Mapping[str, Any]) -> str:
     """What the interface check covered, said under every "Might break for you"."""
     checked, eligible = cov.get("api_checked", 0), cov.get("api_eligible", 0)
+    if cov.get("api_pending"):
+        return "The window's two ends are not compared for interface breaks yet."
+    if reason := cov.get("api_reason"):
+        return f"Interface breaks were not checked: {reason}."
     if cov.get("complete"):
         line = f"Checked all {eligible} production changes for interface breaks."
     else:
@@ -747,13 +754,23 @@ def coverage_line(cov: Mapping[str, Any]) -> str:
 UNCERTAIN_LISTED = 5
 
 
-def measured_breaks(rows: Sequence[Mapping[str, Any]], depth: str) -> str:
+def no_breaks(cov: Mapping[str, Any] | None) -> str:
+    """What stands for no rows under "Might break for you": nothing found, or
+    nothing compared."""
+    if cov and (cov.get("api_pending") or cov.get("api_reason")):
+        return "Not known."
+    return NOTHING_BREAKS
+
+
+def measured_breaks(
+    rows: Sequence[Mapping[str, Any]], depth: str, cov: Mapping[str, Any] | None = None
+) -> str:
     """The "Might break for you" body, written from the rows alone: the
     measured breaks, then the possible ones the comparison could not confirm."""
     sure = [r for r in rows if certainty(r) == MEASURED]
     unsure = [r for r in rows if certainty(r) != MEASURED]
     if not sure:
-        out = [NOTHING_BREAKS]
+        out = [no_breaks(cov)]
     elif depth == "plain":
         n = len(sure)
         out = [
@@ -926,7 +943,7 @@ def hold_prose(
     if shape is not None:
         changes = cov.get("changes") if cov is not None else None
         measured.append(f"{SHAPE}\n\n{shape_section(shape, depth, changes)}")
-    breaks = f"{MIGHT_BREAK}\n\n{measured_breaks(breaking, depth)}"
+    breaks = f"{MIGHT_BREAK}\n\n{measured_breaks(breaking, depth, cov)}"
     measured.append(breaks + (f"\n\n_{coverage_line(cov)}_" if cov is not None else ""))
     at = next((i for i, p in enumerate(parts) if _is(p, KEEP_IN_MIND)), len(parts))
     parts[at:at] = measured
@@ -1415,6 +1432,7 @@ __all__ = [
     "format_cursor",
     "hold_prose",
     "material",
+    "no_breaks",
     "parse_cursor",
     "prose_from",
     "resolve_window",

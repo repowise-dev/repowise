@@ -693,7 +693,7 @@ def _briefing_break(row: dict[str, Any]) -> dict[str, Any]:
 def _briefing_coverage(cov: dict[str, Any]) -> dict[str, Any]:
     """How much of the window was checked; pending and failed only when some are."""
     out = {k: cov[k] for k in ("api_checked", "api_eligible", "complete")}
-    keys = ("api_partial", "structure_pending", "structure_failed")
+    keys = ("api_partial", "api_reason", "structure_pending", "structure_failed")
     out.update({k: cov[k] for k in keys if cov.get(k)})
     return out
 

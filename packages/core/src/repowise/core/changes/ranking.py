@@ -380,21 +380,21 @@ async def fill_facts(
     session: Any, repo_id: str, repo_root: Path | str, facts: WindowFacts
 ) -> None:
     """Read and keep what *facts* still lacks: the pending shapes, and the
-    interface compare of the window's two ends. Like :func:`fill_shapes`,
-    nothing is kept while an index runs."""
+    interface compare of the window's two ends. No compare is made while an
+    index runs, as none is kept then (:func:`fill_shapes`)."""
     from repowise.core.pipeline.commit_health_drain import _run_active
 
     await fill_shapes(session, repo_id, repo_root, facts.pending)
-    if facts.interface is not None or facts.ends is None:
+    if facts.interface is not None or facts.ends is None or _run_active(Path(repo_root)):
         return
     try:
         found = await iface.compare_window(
             session, repo_id, repo_root, facts.ends, facts.rows
         )
     except Exception as exc:
-        # Kept as not compared, so no request repeats a failing read.
         logger.debug("window_interface_failed", error=f"{type(exc).__name__}: {exc}")
-        found = iface.Interface(reason="the window's two ends could not be read")
+        iface.failed(repo_id, facts.ends)
+        return
     if _run_active(Path(repo_root)):
         return
     try:
@@ -410,15 +410,18 @@ async def _interface(
 ) -> tuple[iface.Ends | None, iface.Interface | None]:
     """The window's two ends and the compare kept for them: ``None`` when it is
     still to make, a reason when it cannot be made."""
+    from repowise.core.persistence.crud import get_repository
+
     if not rows:
         return None, iface.Interface([])
+    indexed = getattr(await get_repository(session, repo_id), "head_commit", None)
     try:
-        ends = await asyncio.to_thread(iface.window_ends, str(repo_root), rows)
+        ends = await asyncio.to_thread(iface.window_ends, str(repo_root), rows, indexed)
     except Exception as exc:
         logger.debug("window_ends_failed", error=f"{type(exc).__name__}: {exc}")
         ends = None
     if ends is None:
-        return None, iface.Interface(reason="the window's commits are not on this checkout's main line")
+        return None, iface.Interface(reason="not every commit of this window is in this clone")
     return ends, await iface.kept(session, repo_id, ends, SHAPE_VERSION)
 
 
