@@ -614,7 +614,7 @@ repowise dead-code --safe-only --min-confidence 0.8 --repo backend
 |------|--------------|---------|
 | `--min-confidence` | Minimum confidence. | `0.4` |
 | `--safe-only` | Only safe-to-delete findings. | off |
-| `--kind` | `unreachable_file`, `unused_export`, `unused_internal`, `zombie_package`. | all |
+| `--kind` | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package`. | all |
 | `--format` | `table`, `json`, `md`. | `table` |
 | `--include-internals` / `--no-include-internals` | Private/underscore symbols. | off |
 | `--include-zombie-packages` / `--no-include-zombie-packages` | Unused declared packages. | on |

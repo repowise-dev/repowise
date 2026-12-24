@@ -23,7 +23,11 @@ from repowise.core.persistence.crud import (
     get_links_into,
 )
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
-from repowise.server.mcp_server._basis import call_resolution_basis, go_variant_basis
+from repowise.server.mcp_server._basis import (
+    call_resolution_basis,
+    callers_basis,
+    go_variant_basis,
+)
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line
 from repowise.server.mcp_server._graph_files import keep_projected_edge
@@ -567,14 +571,15 @@ def _relation_block(
 async def _attach_empty_bases(run: _CallGraphRun) -> None:
     """An empty ``callers``/``callees`` list earns a basis; a populated one is its own evidence."""
     result_data = run.result_data
-    for key in ("callers", "callees"):
-        if key in result_data and not result_data[key]:
-            result_data[f"{key}_basis"] = await call_resolution_basis(
-                run.session,
-                run.repository.id,
-                run.node.language,
-                cache_key=index_state_key(run.repository),
-            )
+    key = index_state_key(run.repository)
+    if result_data.get("callers") == []:
+        result_data["callers_basis"] = await callers_basis(
+            run.session, run.repository.id, run.node, cache_key=key
+        )
+    if result_data.get("callees") == []:
+        result_data["callees_basis"] = await call_resolution_basis(
+            run.session, run.repository.id, run.node.language, cache_key=key
+        )
     if (
         result_data.get("callers") == []
         and run.node.language == "go"

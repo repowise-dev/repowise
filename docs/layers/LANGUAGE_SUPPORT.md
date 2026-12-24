@@ -160,6 +160,14 @@ function a managed caller reaches has callers and is not reported as dead.
 Details in
 [GRAPH.md](GRAPH.md#calls-across-a-native-boundary).
 
+## Calls nothing decided
+
+A call that may run code of the repository, where the resolver could not say
+which, is kept with its name, calling function, first line and reason. The
+`open_calls` table holds these calls packed per file, for every language with
+calls. A code file without a record was not read, which is not the same as
+having no such call.
+
 ## References into packages
 
 References from repo code into packages and the standard library are kept in

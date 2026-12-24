@@ -1,39 +1,19 @@
 /**
- * Node-kind registry — maps each `SystemNode.kind` to a categorical tone key
- * and a display label. The single source
- * of truth for how a service node looks; adding a kind is one entry here plus
- * the union member in `@repowise-dev/types/workspace`.
+ * Node-kind registry: the display label of each `SystemNode.kind`. A new kind
+ * is one entry here plus the union member in `@repowise-dev/types/workspace`.
  */
 
 import type { SystemNode } from "@repowise-dev/types";
 
-type SystemNodeKind = SystemNode["kind"];
-
-export interface SystemNodeKindStyle {
-  kind: SystemNodeKind;
-  /** Display label shown in the node's kind band. */
-  label: string;
-  /** Categorical tone key for the kind. */
-  tone: string;
-}
-
-export const SYSTEM_NODE_KINDS: Record<SystemNodeKind, SystemNodeKindStyle> = {
-  service: { kind: "service", label: "Service", tone: "service" },
-  frontend: { kind: "frontend", label: "Frontend", tone: "container" },
-  worker: { kind: "worker", label: "Worker", tone: "pipeline" },
-  library: { kind: "library", label: "Library", tone: "module" },
-  external: { kind: "external", label: "External", tone: "external" },
+const LABELS: Record<SystemNode["kind"], string> = {
+  service: "Service",
+  frontend: "Frontend",
+  worker: "Worker",
+  library: "Library",
+  external: "External",
 };
 
-const FALLBACK_KIND: SystemNodeKindStyle = {
-  kind: "service",
-  label: "Service",
-  tone: "service",
-};
-
-export function nodeKindStyle(kind: string): SystemNodeKindStyle {
-  return SYSTEM_NODE_KINDS[kind as SystemNodeKind] ?? FALLBACK_KIND;
+/** An unknown future kind reads as a service. */
+export function nodeKindLabel(kind: string): string {
+  return LABELS[kind as SystemNode["kind"]] ?? LABELS.service;
 }
-
-/** Every node kind, in legend/display order. */
-export const NODE_KIND_ORDER: SystemNodeKind[] = ["service", "frontend", "worker", "library", "external"];

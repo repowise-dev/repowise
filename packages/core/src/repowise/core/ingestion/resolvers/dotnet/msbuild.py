@@ -77,6 +77,8 @@ class MSBuildProject:
     #: same as an explicit <IsPackable>false</IsPackable>.
     is_packable: bool | None = None
     generate_package_on_build: bool = False
+    #: An item marked ``Pack="true"`` (an icon, a readme): a file put into the package.
+    packs_items: bool = False
     #: Tri-state: True = explicitly set or MSTest SDK; False = explicitly set
     #: false; None = not set by the project (the default).  Using None as the
     #: default lets callers distinguish "explicitly opted out" from "silent",
@@ -132,7 +134,8 @@ class MSBuildProject:
         """
         if self.is_packable is False:
             return None
-        if not (self.is_packable or self.generate_package_on_build or self.package_id is not None):
+        opted_in = self.is_packable or self.generate_package_on_build or self.packs_items
+        if not opted_in and self.package_id is None:
             return None
         return self.package_id or self.assembly_name or self.path.stem
 
@@ -335,6 +338,7 @@ def parse_csproj(csproj_path: Path) -> MSBuildProject | None:
 
     for elem in root.iter():
         tag = _local(elem.tag)
+        project.packs_items |= _bool(elem.get("Pack"))
 
         if tag in _PROPERTY_TAGS:
             _apply_property(project, tag, elem, id(elem) in conditioned)
