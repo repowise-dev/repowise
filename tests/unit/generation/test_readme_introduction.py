@@ -33,12 +33,18 @@ _GENERIC = "Lens gives you a `Vec<T>` of images, documented at <https://lens.dev
         (f"# Lens\n\nEnglish | [Deutsch](README.de.md)\n\n## Intro\n{_SAYS}\n", _SAYS, (6, 6)),
         (f"<p>\n<img\n  src='a.png'\n  alt='The Lens window that shows an image'>\n</p>\n\n{_SAYS}\n", _SAYS, (7, 7)),
         (
-            f"<details>\n<summary>Contents of this very long document</summary>\n\n{_GENERIC}\n"
-            f"</details>\n\n{_SAYS}\n",
+            f"<details>\n<summary>Contents of this very long document</summary>\n\n<details>\n"
+            f"</details>\n{_GENERIC}\n</details>\n\n{_SAYS}\n",
             _SAYS,
-            (7, 7),
+            (9, 9),
         ),
-        (f"# Lens\n\n## Sponsors\n\n{_GENERIC}\n\n## About\n\n{_SAYS}\n", _SAYS, (9, 9)),
+        (
+            f"# Lens\n\n## Contents\n\n## Sponsors\n\n{_GENERIC}\n\n## News\n\n## About\n\n{_SAYS}\n",
+            _SAYS,
+            (13, 13),
+        ),
+        (f"# News Reader\n\n{_SAYS}\n", _SAYS, (3, 3)),
+        (f"{_SAYS} It folds `<details>` too.\n", f"{_SAYS} It folds `<details>` too.", (1, 1)),
         (f"# Lens\n\n{_SAYS}\n***\n", _SAYS, (3, 3)),
         ("# Lens\n\nLens 是一个用于浏览本地图片的工具。\n", "Lens 是一个用于浏览本地图片的工具。", (3, 3)),
         # A paragraph past the limit ends with its last whole sentence.

@@ -150,6 +150,7 @@ _HTML_MENU = re.compile(
 #: A word, or two letters of a script that may put no space between words.
 _PLAIN_WORD = re.compile(r"(?<![\w:/.])[A-Za-z][a-z'-]+(?![\w:/])|[^\W\d_A-Za-z]{2}")
 _NOT_PROSE = re.compile(r"[>|]|[-*+] |\d+[.)] |\.\. |\[[^\]]+\]:")
+_DETAILS = re.compile(r"^[ \t]*<details\b|(</details>)", re.MULTILINE | re.IGNORECASE)
 _SENTENCE_END = re.compile(r"[.!?](?=\s)|。")
 _LIST = re.compile(r"[-*+] |\d+[.)] ")
 _MENU = re.compile(r" [|·•] ")
@@ -175,8 +176,7 @@ def introduction(docs: Mapping[str, bytes]) -> DocSection | None:
     if lines and lines[0].strip() == "---" and "---" in lines[1:]:
         matter = lines.index("---", 1) + 1
         lines[:matter] = [""] * matter
-    text = _without("\n".join(lines), "<!--", "-->")
-    text = _without(text, "<details", "</details>")
+    text = _without_details(_without_comments("\n".join(lines)))
     # A tag over several lines goes on its last one, for the line by line reading below.
     text = _TAG.sub(lambda m: _blank(m) + m[0].replace("\n", " "), text)
     rst = path.lower().endswith(".rst")
@@ -192,8 +192,8 @@ def introduction(docs: Mapping[str, bytes]) -> DocSection | None:
                 and not block[0].startswith("##")
                 and not _AFTER_INTRO.fullmatch(heading)
             )
-            aside = _ASIDE.match(heading) is not None
-            headings += 1
+            aside = not named and _ASIDE.match(heading) is not None
+            headings += not aside
             if said or headings > _INTRO_BY_HEADING or (not named and _AFTER_INTRO.match(heading)):
                 break
             continue
@@ -226,13 +226,27 @@ def introduction(docs: Mapping[str, bytes]) -> DocSection | None:
     return DocSection(path, "", start, end, unwrap_markdown_links("\n\n".join(said)), ())
 
 
-def _without(text: str, opens: str, closes: str) -> str:
-    """*text* less what stands between two marks, line numbers kept; one never closed takes the rest."""
-    first, *parts = text.split(opens)
+def _without_details(text: str) -> str:
+    """*text* less its folded blocks, line numbers kept; one that never closes takes the rest."""
+    kept, at, depth = [], 0, 0
+    for mark in _DETAILS.finditer(text):
+        if not depth:
+            kept.append(text[at : mark.start()])
+            at = mark.start()
+        depth = max(depth + (-1 if mark[1] else 1), 0)
+        if not depth:
+            kept.append("\n" * text.count("\n", at, mark.end()))
+            at = mark.end()
+    return "".join([*kept, "" if depth else text[at:]])
+
+
+def _without_comments(text: str) -> str:
+    """*text* less its HTML comments, line numbers kept; one that never closes takes the rest."""
+    first, *parts = text.split("<!--")
     kept = [first]
     for part in parts:
-        inside, _, after = part.partition(closes)
-        kept.append("\n" * inside.count("\n") + after)
+        comment, _, after = part.partition("-->")
+        kept.append("\n" * comment.count("\n") + after)
     return "".join(kept)
 
 
