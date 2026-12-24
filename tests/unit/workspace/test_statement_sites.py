@@ -719,7 +719,7 @@ def test_a_helper_named_like_another_modules_function_closes_on_its_callers() ->
 
 
 async def test_an_up_to_date_update_rereads_sites_another_version_stored(tmp_path: Path) -> None:
-    from repowise.cli.commands.update_cmd.command import _reread_versioned_tables
+    from repowise.cli.commands._index_outcome import refresh_stale_tables
     from repowise.core.workspace.registry import open_repo_db
 
     repo = tmp_path / "svc"
@@ -733,7 +733,7 @@ async def test_an_up_to_date_update_rereads_sites_another_version_stored(tmp_pat
     finally:
         await index.close()
 
-    await _reread_versioned_tables(repo)
+    await asyncio.to_thread(refresh_stale_tables, repo)
 
     engine, session_factory = await open_repo_db(repo)
     try:
@@ -914,3 +914,26 @@ def test_only_equal_sites_tie(base: dict[str, object], other: dict[str, object])
     site = StatementSite("app.py", 1, "sql", "table", None, None, "model", **base)
     changed = replace(site, **other)
     assert sorted([site, changed], key=_site_order) == sorted([changed, site], key=_site_order)
+
+
+def test_a_label_is_no_statement_and_glued_sql_still_is() -> None:
+    source = """
+def label(router, name):
+    router.put(summary="Update an existing API")
+    log("update user " + name)
+    show("Select an item from the menu")
+
+
+def store(conn, order):
+    conn.execute("select u.id from users u " + "where u.name = %s")
+    conn.execute("select id from carts c " + "where c.total > 0")
+    conn.execute("SELECT id FROM items i " + order)
+    conn.execute("delete from roles " + order)
+"""
+    sites = read_python_sites({"app/api.py": source})
+    assert sorted((s.verb, s.name) for s in sites) == [
+        ("delete", "roles"),
+        ("select", "carts"),
+        ("select", "items"),
+        ("select", "users"),
+    ]

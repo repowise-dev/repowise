@@ -115,7 +115,7 @@ Which units exist is decided per manifest:
 |---|---|---|---|
 | .NET | `DotNetProjectIndex` (`ingestion/resolvers/dotnet`) | One unit per project, with its compiled files listed | `<ProjectReference>` |
 | Cargo | `CargoWorkspaceIndex` (`ingestion/resolvers/rust_workspace.py`), plus the package-root scan for crates outside the workspace | One unit per crate, in or out of the root workspace | `path` dependencies, `{ workspace = true }` resolved through the root's `[workspace.dependencies]` |
-| Gradle | `JvmGradleIndex` (`ingestion/resolvers/jvm_gradle.py`) | One unit per project, the root project included when it has a build script, also in a multi-project build; files listed from source sets | `project(":x")` arguments of configuration calls in the build script, string-named configurations included |
+| Gradle | `JvmGradleIndex` (`ingestion/resolvers/jvm_gradle.py`) | One unit per project, the root project included when it has a build script, also in a multi-project build; files listed from source sets | `project(":x")` arguments of configuration calls in the build script, string-named configurations included. A reference to a name the settings script gives a project (`it.name = "acme-${it.name}"`) is the project it renames |
 | npm, yarn, pnpm | The TypeScript resolver's workspace reader (`ingestion/resolvers/ts_workspace`) | One unit per workspace member; non-member `package.json` files are ruled out | Member names in `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies` |
 | Go | `GoPackageIndex` (`ingestion/resolvers/go_workspace.py`) and `scan_go_mod` | One unit per module (`go.mod`), not per package | `require` entries naming another module of the repo |
 | Maven | `load_maven_reactor` (`ingestion/external_systems/maven_model.py`) | One unit per module of the root `pom.xml` reactor, followed recursively, with coordinates inherited from local parents | `<dependencies>` naming another module's `groupId:artifactId`, inherited and at every scope |
@@ -140,6 +140,11 @@ answer:
   mode that declares it. Type-safe accessors (`projects.core`) and
   dependencies added by convention plugins are not read; reading Gradle's own
   model export is the upgrade path.
+- **Gradle renames are matched, not evaluated.** Every new name the settings
+  script declares from literals, the root project's name and the project's own
+  is tried on every project, and a reference counts only when one project
+  fits. A name built from any other variable is not read. Units keep the path
+  settings includes them under.
 - **Maven needs resolved coordinates.** A POM whose coordinates keep an
   unresolved `${...}`, a POM that does not parse, and any repo without a root
   `pom.xml` fall back to `manifest:` units.
@@ -234,21 +239,26 @@ services (`analysis/c4/containers.py`). A repo with no package shows its
 top-level directories beside the folders it deploys, and one whose index has no
 units yet the directories alone.
 
-- A **package unit** below the repo root is a service, named by its folder. The
+- A **package unit** below the repo root is a service, identified by its folder. The
   deepest folder holding a file wins, which is how the unit owning the file is
   decided too.
 - **Two package units on one root** (a Python server and its npm client) are
   told apart by the file's language. Of those with shipped code in their
   languages, the first by manifest name keeps the folder, and another with other
-  languages is named by its manifest path, `pyproject.toml`, and shown under the
-  last part of its package name, or the manifest path when another box has that
-  name. A unit with no such code adds nothing.
+  languages is identified by its manifest path, `pyproject.toml`. A unit with no
+  such code adds nothing.
 - A folder with a **`Dockerfile` and shipped code** outside every package is a
   service.
 - A folder whose code is a test, an example, vendored or tooling
   (`code_origin.NON_SERVING_ORIGINS`) is not a service.
 - A target of a build file (CMake, Bazel) is not a service: it is part of a
   program, not a package root.
+
+`RepoServices.name_of` says what a service is called, and every surface asks it,
+components included (`build_units/names.py`). It is the last part of the package
+name, else the folder. The shallowest folder keeps a name two of them want, and
+a second package on one root falls back to its manifest path. A repo itself goes
+by its name in the workspace. Paths, never names, are the ids.
 
 A service's path is enough to place a file, so a stored system graph gives the
 same answer from its nodes alone. Rows that carry a service are stamped with

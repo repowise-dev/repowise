@@ -26,6 +26,7 @@ class HttpLibrary:
 
 PYTHON_HTTP_LIBRARIES = (
     HttpLibrary("httpx", True, frozenset({"AsyncClient", "Client"})),
+    HttpLibrary("httpx2", True, frozenset({"AsyncClient", "Client"})),
     HttpLibrary("requests", True, frozenset({"Session"})),
     HttpLibrary("aiohttp", False, frozenset({"ClientSession"})),
 )

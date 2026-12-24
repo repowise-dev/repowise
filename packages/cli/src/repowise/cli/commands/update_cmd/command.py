@@ -27,7 +27,7 @@ from repowise.cli.commands._index_outcome import (
     record_index_outcome,
     refresh_read_snapshots,
     refresh_repo_contracts,
-    refresh_stale_routes,
+    refresh_stale_tables,
 )
 from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.exit_codes import EXIT_DEGRADED, IntendedExit
@@ -244,9 +244,9 @@ def _finish_outcome(
         with timed(timings, "read_snapshots"):
             refresh_read_snapshots(repo_path)
         with timed(timings, "routes"):
-            refresh_stale_routes(repo_path)
-        # Opt-in; off, it reads one setting and writes nothing (no timing row).
-        refresh_repo_contracts(repo_path)
+            refresh_stale_tables(repo_path)
+        with timed(timings, "contracts"):
+            refresh_repo_contracts(repo_path)
     with timed(timings, "editor_files"):
         _refresh_editor_stamp(repo_path, agents_md, degraded)
 
@@ -884,6 +884,7 @@ def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             concurrency=opts.concurrency,
             yes=opts.yes,
         )
+        refresh_repo_contracts(run.repo_path)
     return _emit_done(run, UpdateOutcome.REGENERATED)
 
 
@@ -1422,43 +1423,11 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
             save_state(repo_path, healed)
         stamp_head_commit(repo_path, head)
         heal_commit_offsets(repo_path)
-        run_async(_reread_versioned_tables(repo_path))
         _finish_outcome(repo_path, opts.agents_md)
         # Current index: any pending marker is caught up.
         consume_update_pending(repo_path, head)
     finally:
         release_update_lock(repo_path)
-
-
-async def _reread_versioned_tables(repo_path: Path) -> None:
-    """Re-read the route table and statement sites when this version reads them
-    differently from the stored rows (their fingerprint), with no file changed:
-    the update that installs a new version is often one at the same commit."""
-    from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.core.persistence import (
-        create_engine,
-        create_session_factory,
-        get_repository_by_path,
-        get_session,
-    )
-    from repowise.core.persistence.database import has_db_store
-    from repowise.core.pipeline.incremental import refresh_routes, refresh_sites
-
-    if not has_db_store(repo_path):
-        return
-    engine = create_engine(get_db_url_for_repo(repo_path))
-    try:
-        async with get_session(create_session_factory(engine)) as session:
-            repo = await get_repository_by_path(session, str(repo_path))
-            if repo is None:
-                return
-            # An empty diff reads on a fingerprint change alone.
-            await refresh_routes(session, repo.id, repo_path, [])
-            await refresh_sites(session, repo.id, repo_path, [])
-    except Exception as exc:  # a heal never turns a clean no-op into an error
-        log.warning("versioned_tables_not_reread", error=str(exc))
-    finally:
-        await engine.dispose()
 
 
 def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
@@ -2831,6 +2800,7 @@ def _run_cross_repo_hooks(run: UpdateRun) -> None:
     try:
         ws_root = find_workspace_root(run.repo_path)
         if ws_root is not None:
+            from repowise.cli.commands.workspace_cmd._shared import print_pattern_changes
             from repowise.core.workspace import WorkspaceConfig
             from repowise.core.workspace.update import run_cross_repo_hooks
 
@@ -2840,6 +2810,7 @@ def _run_cross_repo_hooks(run: UpdateRun) -> None:
                 console.print("Running cross-repo analysis...")
                 run_async(run_cross_repo_hooks(ws_config, ws_root, [alias]))
                 console.print("[green]Cross-repo analysis updated.[/green]")
+                print_pattern_changes(ws_root)
     except Exception as exc:
         # Never fails the update, but is not reported as clean either.
         run.degraded.append(f"Cross-repo analysis: {exc}")

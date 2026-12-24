@@ -91,7 +91,7 @@ describe("system page", () => {
       { loadImpact: impact({ total_impacted: 2, impacted: [{ id: "web", name: "web", distance: 1 }, { id: "orders", name: "orders", distance: 2 }] as never }) },
       { part: "cart" },
     );
-    expect(await screen.findByText("Can affect 2 parts.")).toBeInTheDocument();
+    expect(await screen.findByText("Can affect 2 services.")).toBeInTheDocument();
     expect(column("If it changes").getAllByRole("button").map((b) => b.textContent)).toEqual(["webdirectly", "orders2 steps away"]);
   });
 
@@ -105,7 +105,7 @@ describe("system page", () => {
 
   it("says when a linked part is not here any more, and still shows the page", () => {
     mount({}, { part: "retired" });
-    expect(screen.getByText("retired is not on this map any more.")).toBeInTheDocument();
+    expect(screen.getByText("What this link names is not on this map.")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Map" })).toBeInTheDocument();
   });
 
@@ -118,13 +118,13 @@ describe("system page", () => {
     fireEvent.click(within(first).getByRole("button"));
     expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ part: null, system: expect.any(String) }), true);
     expect(screen.getByRole("heading", { level: 2, name: first.textContent! })).toHaveFocus();
-    expect(screen.getByRole("navigation", { name: "All systems" })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Show all" })).toBeInTheDocument();
   });
 
   it("leads back from a system to the whole drawing, and keeps the focus on the page", () => {
     const graph = { ...shop, nodes: shop.nodes.map((n) => ({ ...n, group: n.id === "alone" ? null : "g" })), groups: [{ id: "g", label: "Shop", member_count: 3 }] } as unknown as SystemGraph;
     const changed = mount({ graph }, { system: "g" });
-    fireEvent.click(screen.getByRole("button", { name: "All systems" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
     expect(changed).toHaveBeenLastCalledWith(WHOLE_SYSTEM, false);
     expect(screen.getByRole("group", { name: "Map" })).toBeInTheDocument();
     expect(document.activeElement).not.toBe(document.body);
@@ -149,7 +149,7 @@ describe("system page", () => {
     const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(358);
     mount();
     expect(screen.getByText(/needs a wider screen/)).toBeTruthy();
-    expect(screen.queryByText(/Too many parts/)).toBeNull();
+    expect(screen.queryByText(/Too many services/)).toBeNull();
     width.mockRestore();
   });
 
@@ -159,9 +159,23 @@ describe("system page", () => {
     expect(screen.getByText("Nothing that calls or is called was found in docs.")).toBeTruthy();
   });
 
+  it("says once that a part is linked only by a package", () => {
+    const reason = { code: "services_without_runtime_edge", state: "partial", message: "server words", subjects: ["lib"] };
+    mount({
+      graph: {
+        ...shop,
+        nodes: [...shop.nodes, { ...shop.nodes[0], id: "lib", name: "lib", repo: "lib" }],
+        edges: [...shop.edges, { ...shop.edges[0], id: "p", source: shop.nodes[0]!.id, target: "lib", kind: "package", match_type: "exact" }],
+      } as SystemPageProps["graph"],
+      evidence: { state: "partial", summary: "server words", reasons: [reason] } as unknown as SystemPageProps["evidence"],
+    });
+    expect(screen.getByText(/Linked only as packages: lib/)).toBeTruthy();
+    expect(screen.queryByText(/server words/i)).toBeNull();
+  });
+
   it("goes back to the answer when the open part is chosen again, and writes nothing", () => {
     const onStateChange = mount({}, { part: "cart" });
-    fireEvent.click(column("All parts").getByRole("button", { name: "cart" }));
+    fireEvent.click(column("All services").getByRole("button", { name: "cart" }));
     expect(onStateChange).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "cart" }));
   });

@@ -23,6 +23,7 @@ from repowise.core.workspace.origins import ContractOrigin
 from ..calls import FileStrings, receiver_name
 from ..langs import JS_EXTENSION_RE, JS_TS
 from ..strings import (
+    ENV_READ_RE,
     JS_SYNTAX,
     call_arguments,
     inline_names,
@@ -391,8 +392,6 @@ _TEMPLATE_RE = re.compile(r"`[^`]*`")
 _FIRST_PARAM_RE = re.compile(r"\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)")
 # One leading base placeholder (`${API_BASE_URL}/api/x`).
 _LEAD_HOLE_RE = re.compile(r"\$\{([^{}]+)\}")
-# A field read from the environment is a host, the base placeholder it always was.
-_ENV_RE = re.compile(r"(?:process\.env|import\.meta\.env)\b")
 # Statement text before a template that makes it something other than the URL
 # the wrapper requests: a nested callback, a log line, an error message.
 _NOT_A_REQUEST_RE = re.compile(
@@ -486,7 +485,7 @@ def unsettled_field(text: str, fields: FieldScope) -> bool:
     if not name.startswith("this."):
         return False
     raw = fields.raw(name)
-    return raw is None or _ENV_RE.match(raw) is None
+    return raw is None or ENV_READ_RE.match(raw) is None
 
 
 def based_url(url: str | None, prefix: str | None, fields: FieldScope) -> str | None:

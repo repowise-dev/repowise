@@ -63,6 +63,8 @@ export interface WorkspaceCrossRepoSummary {
 export interface WorkspaceContractSummary {
   total_contracts: number;
   total_links: number;
+  /** The links whose two ends are in different repositories. Absent from an older server. */
+  links_between_repos?: number;
   by_type: Record<string, number>;
 }
 

@@ -67,6 +67,24 @@ def test_a_flat_or_layout_only_repo_is_one_repo_wide_component(files):
     assert resolved.unassigned == sorted(p for p in files if p.startswith("."))
 
 
+def test_a_repo_wide_component_answers_to_the_name_its_folder_gave_it():
+    files = ["main.go", "util.go"]
+    (comp,) = repo_wide_when_flat([], files, "shop.api", "my_app")
+    assert (comp.name, comp.former) == ("shop.api", ("my-app",))
+    (same,) = repo_wide_when_flat([], files, "cart", "cart")
+    assert same.former == ()
+    units = [("", ""), ("web", "web")]
+    comps = derive_from_build_units(units, ["web/a.ts", "b.ts"], "shop.api", {}, "my_app")
+    assert next(c for c in comps if c.root == ".").former == ("my-app",)
+
+
+def test_the_repo_s_own_component_gives_way_to_any_service_with_its_name():
+    services = {"docker/shop": "shop", "web": "web"}  # a Dockerfile folder is no unit
+    files = ["web/a.ts", "web/c.ts", "b.ts", "docker/shop/run.sh"]
+    comps = derive_from_build_units([("", ""), ("web", "web")], files, "shop", services)
+    assert sorted(c.name for c in comps) == ["shop", "shop-root", "web"]
+
+
 def test_a_module_page_matching_no_file_does_not_divide_the_repo():
     # The structural wiki's "root" module names root-level files, not a directory.
     files = ["service.go", "transport.go", "cmd/svc/main.go", "test/unit.py"]

@@ -30,6 +30,17 @@ def held_by_result(result: Any) -> HeldFiles | None:
     )
 
 
+def held_by_run(run: Any) -> HeldFiles | None:
+    """The files of a full index still running (:class:`~._run.state.PipelineRun`)."""
+    return _held(
+        run.repo_path,
+        run.walk_excludes,
+        (info.path for info in run.file_infos),
+        run.source_map,
+        run.traversal_stats,
+    )
+
+
 def held_by_build(graph_builder: Any, source_map: Mapping[str, bytes] | None) -> HeldFiles | None:
     """The files of an update's graph build, which notes its walk on the builder."""
     return _held(

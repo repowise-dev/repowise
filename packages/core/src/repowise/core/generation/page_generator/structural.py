@@ -81,7 +81,8 @@ def oneline(value: object, limit: int = _ONELINE_LIMIT) -> str:
 # permissive pattern eats any "word:word:" that happens to precede a backtick,
 # which turns "O(n:m:`k`)" into "O(n`k`)".
 _REST_ROLE_RE = re.compile(
-    r":(?:py:)?(?:meth|class|func|attr|mod|ref|data|exc|obj|const|term|doc|file):`~?([^`]+)`"
+    r":(?:py:)?(?:(?:meth|class|func|attr|mod|data|exc|obj|const):`[~!]?\.?|(?:ref|term|doc|file|envvar):`~?)"
+    r"([^`]+?)(?:\s+<[^<>`]*>)?`"
 )
 # A directive owns its indented body, so dropping only the ``.. note::`` line
 # leaves the body dangling at +4 spaces, which markdown then renders as a code

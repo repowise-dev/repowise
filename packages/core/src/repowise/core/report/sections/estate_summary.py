@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from repowise.core.build_units.names import folder_beside
 from repowise.core.report.model import (
     Section,
     WorkspaceReportContext,
@@ -20,11 +21,17 @@ _METHOD = (
 )
 
 
+def _shown(node: Any, *more: str) -> str:
+    """A service's name, with its folder when the name does not say it."""
+    said = [s for s in (folder_beside(node.name, node.service_path), *more) if s]
+    return f"{node.name} ({', '.join(said)})" if said else node.name
+
+
 def _repositories(ctx: WorkspaceReportContext, graph: Any) -> dict[str, Any]:
     walked = graph.repo_provenance
     services: dict[str, list[str]] = {}
     for node in graph.nodes:
-        services.setdefault(node.repo, []).append(node.name)
+        services.setdefault(node.repo, []).append(_shown(node))
     rows = []
     for entry in ctx.repos:
         alias = entry.get("alias") or entry.get("name")
@@ -95,13 +102,13 @@ def _repositories(ctx: WorkspaceReportContext, graph: Any) -> dict[str, Any]:
 def _services(graph: Any) -> dict[str, Any]:
     by_repo: dict[str, list[str]] = {}
     for node in graph.nodes:
-        by_repo.setdefault(node.repo, []).append(f"{node.name} ({node.kind})")
+        by_repo.setdefault(node.repo, []).append(_shown(node, node.kind))
     isolated = sorted(n.id for n in graph.nodes if n.is_isolated)
     providing = sum(1 for n in graph.nodes if n.provider_count)
     consuming = sum(1 for n in graph.nodes if n.consumer_count)
     details = capped([f"{repo}: {', '.join(sorted(names))}" for repo, names in sorted(by_repo.items())])
     if isolated:
-        details.append(f"no detected dependency either way: {capped_names(isolated)}")
+        details.append(f"no dependency on another service either way: {capped_names(isolated)}")
     return check(
         "services",
         reason=(

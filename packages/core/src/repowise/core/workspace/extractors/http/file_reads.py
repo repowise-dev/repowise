@@ -9,7 +9,7 @@ A changed prefix, a moved symbol or a new config file therefore re-reads the
 files that asked about it, and those only.
 
 The questions are heard because a dialect reaches outside its file through its
-:class:`..base.ScanContext` alone: ``mounts``, ``index`` and ``repo_root`` are
+:class:`..base.ScanContext` alone: ``mounts``, ``index``, ``imports`` and ``repo_root`` are
 handed over as listening stand-ins. One that asks something a stand-in cannot
 answer for later (a directory listing) is read with the real objects and never
 kept.
@@ -35,6 +35,7 @@ from repowise.core.file_facts import FileFacts, fact_fingerprint
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from repowise.core.analysis.import_drift import Resolve
     from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
     from ..base import ScanContext
@@ -62,6 +63,7 @@ ROUTE_SOURCES = (
     "ingestion/framework_routes_next_pages.py",
     "ingestion/commonjs_exports.py",
     "ingestion/languages",
+    "ingestion/parser/grammars.py",
     "ingestion/python_local_refs.py",
     "ingestion/resolvers/go.py",
     "ingestion/source_mask.py",
@@ -95,6 +97,8 @@ class _Asked:
     symbols: dict[tuple[str, str], bytes] = field(default_factory=dict)
     #: ``(question, path) -> answer``: is it a file, and the digest of its bytes.
     disk: dict[tuple[str, str], bool | bytes | None] = field(default_factory=dict)
+    #: ``(importing file, specifier) -> file`` of each JS or TS import followed.
+    imports: dict[tuple[str, str], str | None] = field(default_factory=dict)
     #: Something was asked that cannot be asked again.
     lost: bool = False
 
@@ -105,7 +109,7 @@ class FileRead:
 
     mounts: list[dict[str, str]]
     rows: Any = None
-    #: Asked while collecting ``mounts``, which only the disk can answer.
+    #: Asked while collecting ``mounts``, before the map of them stands.
     asked_for_mounts: _Asked = field(default_factory=lambda: _Asked(False))
     asked: _Asked = field(default_factory=lambda: _Asked(False))
 
@@ -204,12 +208,22 @@ class _Path:
         return getattr(self._real(), name)
 
 
+def _is_variant(other: str, plain: str) -> bool:
+    """Whether *other* is *plain* for one platform: ``api.native.js`` of ``api.js``."""
+    return other.startswith(plain.rpartition(".")[0] + ".")
+
+
 class World:
     """What a file's extraction can ask about, each question answered once per read."""
 
-    def __init__(self, root: Path, index: RepoIndex | None) -> None:
+    def __init__(
+        self, root: Path, index: RepoIndex | None, resolver: Callable[[], Resolve] | None = None
+    ) -> None:
         self.root = root
         self.index = index
+        #: Builds the import resolver, or gives the one already built.
+        self._resolver = resolver
+        self._imports: dict[tuple[str, str], str | None] = {}
         self.mounts: Mapping[str, str] = {}
         #: The mounts route dialects declare. A client dialect's keys never
         #: change a route, so a listing is compared without them.
@@ -251,13 +265,41 @@ class World:
                     self._disk[key] = None
         return self._disk[key]
 
+    def imported_file(self, rel_path: str, spec: str) -> str | None:
+        """The repo file that *spec* names in *rel_path*, resolved as the graph build does."""
+        key = (rel_path, spec)
+        if key not in self._imports:
+            self._imports[key] = self._resolve(rel_path, spec)
+        return self._imports[key]
+
+    def _resolve(self, rel_path: str, spec: str) -> str | None:
+        from repowise.core.ingestion.models import Import
+
+        if self._resolver is None:
+            return None
+        imp = Import("", spec, [], spec.startswith("."), None)
+        try:  # JS and TS imports resolve alike
+            found = self._resolver()(imp, rel_path, "typescript")
+        except Exception:  # a config the resolver cannot read leaves the import unread
+            return None
+        # A package has a target too, ``external:react``. Of one file per platform
+        # (``api.js``, ``api.native.js``) the plain one answers, and without it none does.
+        files = [f for f in found if not f.startswith("external:")]
+        return next((f for f in files if all(o == f or _is_variant(o, f) for o in files)), None)
+
     def listening(self, ctx: ScanContext, asked: _Asked, listed: Listing) -> ScanContext:
         """*ctx* with each way out of its file noted in *asked*."""
+
+        def imported_file(rel_path: str, spec: str) -> str | None:
+            found = asked.imports[rel_path, spec] = self.imported_file(rel_path, spec)
+            return found
+
         heard = replace(
             ctx,
             mounts=_Mounts(self, asked, listed),
             index=None if ctx.index is None else _Index(self, asked),  # type: ignore[arg-type]
             repo_root=_Path(self, asked),  # type: ignore[arg-type]
+            imports=imported_file,
         )
         # One file, one set of gates and masks, whichever context asks for them.
         object.__setattr__(heard, "_memo", ctx._memo)
@@ -270,6 +312,7 @@ class World:
             and asked.indexed == (self.index is not None)
             and all(self.disk(*key) == was for key, was in asked.disk.items())
             and all(self.mounts.get(key) == was for key, was in asked.mounts.items())
+            and all(self.imported_file(*key) == was for key, was in asked.imports.items())
             and all(self.symbols(*key) == was for key, was in asked.symbols.items())
             and (asked.every_mount is None or asked.every_mount == self.every_mount(listed))
         )

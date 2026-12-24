@@ -121,6 +121,16 @@ All of it is computed from the parse and git history.
 
 A continuous-zoom canvas over the full graph, from the repo down through
 modules and files to symbols. `?focus=<node>` lands zoomed on one node.
+Click a folder, a layer or the repo to open its panel. It names up to eight entry
+point files inside and counts the rest. Each opens the walkthrough that starts in it,
+or its file page when there is none.
+
+A repository whose deploy files start several connected services opens on **Services**
+first: what the files start, the queues and stores between, and the outside systems, on
+the same page as the workspace System Map. **Code** switches to the canvas
+(`?view=code`). With [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block)
+off, the page is the canvas alone. In a workspace, each repository's page shows its
+own services only, and links to the System Map for callers in other repositories.
 
 The **Since you looked** switch lights the components that changed most in a
 window (at most 7, never more than half of those touched) and keeps every

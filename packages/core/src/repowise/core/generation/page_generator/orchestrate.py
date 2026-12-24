@@ -233,6 +233,7 @@ class _GenerationRun:
         #: ``page id -> content`` of the walkthroughs this run wrote, read by
         #: the front page and How It Works.
         self.flow_page_contents: dict[str, str] = {}
+        self.flow_page_titles: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Setup
@@ -249,6 +250,15 @@ class _GenerationRun:
 
             self._flow_plans = plans_for_index(self.graph_builder, self.parsed_files)
         return self._flow_plans
+
+    def titled_flow_plans(self) -> list[Any]:
+        """:meth:`flow_plans` as the pages are called once this run has written its own."""
+        from ..flow_titles import titled
+        from ..interlinking import stored_titles
+
+        return titled(
+            self.flow_plans(), {**stored_titles(self.gen._prior_pages), **self.flow_page_titles}
+        )
 
     def _flow_page_count(self) -> int:
         """Flow pages this run will emit; none on a file-pages-only update."""
@@ -931,6 +941,9 @@ class _GenerationRun:
             for p in walkthroughs
             if p.page_type == "flow_page" and p.provider_name != "template"
         }
+        self.flow_page_titles = {
+            p.page_id: p.title for p in walkthroughs if p.page_type == "flow_page"
+        }
         with timed(self.timings, "generation.llm.build.level6"):
             level6 = await _levels.build_level6_coros(self)
         with timed(self.timings, "generation.llm.build.level8"):
@@ -996,16 +1009,18 @@ class _GenerationRun:
             except Exception as exc:
                 log.debug("mermaid_safety.failed", error=str(exc))
 
-            # Post-generation: resolve backtick refs into wiki links + backlinks.
+            # Post-generation: resolve refs and page names into wiki links + backlinks.
             try:
-                from ..interlinking import attach_wiki_links_and_backlinks
+                from ..interlinking import attach_wiki_links_and_backlinks, stored_titles
 
+                stored = stored_titles(self.gen._prior_pages)
                 attach_wiki_links_and_backlinks(
                     all_pages,
                     indexed_parsed_files(self.graph_builder, self.parsed_files).values(),
                     # On incremental updates only the affected pages are in
                     # all_pages; the persisted ids keep resolution repo-wide.
-                    prior_page_ids=list(self.gen._prior_pages or {}),
+                    prior_page_ids=stored,
+                    prior_titles=stored,
                 )
             except Exception as exc:
                 log.debug("interlinking.failed", error=str(exc))
@@ -1018,6 +1033,7 @@ class _GenerationRun:
             # interlinking so prose-derived wiki_links win dedup and related
             # entries only fill the gaps.
             try:
+                from ..interlinking import stored_titles
                 from ..related_pages import attach_related_pages
 
                 attach_related_pages(
@@ -1028,7 +1044,7 @@ class _GenerationRun:
                     pagerank=self.pagerank,
                     # On incremental updates only the affected pages are in
                     # all_pages; the persisted ids keep resolution repo-wide.
-                    prior_page_ids=list(self.gen._prior_pages or {}),
+                    prior_page_ids=stored_titles(self.gen._prior_pages),
                 )
             except Exception as exc:
                 log.debug("related_pages.failed", error=str(exc))

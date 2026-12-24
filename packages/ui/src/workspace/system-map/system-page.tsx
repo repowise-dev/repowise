@@ -11,7 +11,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import type { GraphEvidence, SystemGraph } from "@repowise-dev/types/workspace";
+import type { GraphEvidence, RunView, SystemGraph } from "@repowise-dev/types/workspace";
 import { claimCommandPaletteShortcut } from "../../lib/command-palette-scope";
 import { SYSTEM_PAGE_COPY, type SystemPageCopy } from "./page-copy";
 import { WHOLE_SYSTEM, type SystemPageState } from "./page-state";
@@ -23,11 +23,15 @@ import { SystemMapEvidenceNotice } from "./system-map-evidence-notice";
 import { SystemMapSearch } from "./system-map-search";
 import { SystemNeighbourhood } from "./system-neighbourhood";
 import { PartsTable, SystemsTable } from "./system-tables";
-import { buildSystemView, neighbours, unlinkedParts, type NeighbourRow, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
+import { buildRunSystemView } from "./run-view";
+import { buildSystemView, countRepos, isShared, namesOnly, neighbours, unlinkedParts, type NeighbourRow, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
 import { useSystemMapSearch } from "./use-system-map-search";
 
 export interface SystemPageProps extends SystemPageHost {
-  graph: SystemGraph;
+  /** The stored services and links. A host with only a run view has none. */
+  graph?: SystemGraph | undefined;
+  /** What runs, when it was worked out; the page then shows that instead of the graph's services. */
+  runView?: RunView | null | undefined;
   state: SystemPageState;
   /**
    * `navigates` is true when the change replaces what is on screen (a system or
@@ -39,6 +43,11 @@ export interface SystemPageProps extends SystemPageHost {
   evidence?: GraphEvidence | null | undefined;
   copy?: SystemPageCopy | undefined;
 }
+
+/** Images the note names before "and N more": it is the only place that lists them. */
+const UNPLACED_NAMES = 12;
+
+const NO_GRAPH = { nodes: [], edges: [] } as unknown as SystemGraph;
 
 /** The width before it can be measured, and where nothing has a size (tests). */
 const ASSUMED_WIDTH = 1100;
@@ -79,11 +88,11 @@ function useKeys(search: RefObject<HTMLInputElement | null>, clear: () => boolea
   }, [search]);
 }
 
-/** The part and the system the state names, and the name it asks for that is not here. */
+/** The part and the system the state names, and whether it names one that is not here. */
 function chosenIn(view: SystemView, state: SystemPageState) {
-  const part = state.part ? view.byId.get(state.part) : undefined;
+  const part = state.part ? (view.byId.get(state.part) ?? view.byService.get(state.part)?.[0]) : undefined;
   const system = state.system ? view.systemById.get(state.system) : undefined;
-  const missing = (state.part && !part) || (state.system && !system) ? (state.part ?? state.system) : null;
+  const missing = Boolean((state.part && !part) || (state.system && !system));
   return { part, system, missing };
 }
 
@@ -137,11 +146,11 @@ function useMoves(root: RefObject<HTMLElement | null>, state: SystemPageState, o
   return { go, show, openSystem, open, clear, leave, pick };
 }
 
-export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, copy = SYSTEM_PAGE_COPY, ...host }: SystemPageProps) {
+export function SystemPage({ graph = NO_GRAPH, runView, state, onStateChange, loadRoutes, evidence, copy = SYSTEM_PAGE_COPY, ...host }: SystemPageProps) {
   const root = useRef<HTMLDivElement>(null);
   const searchBox = useRef<HTMLInputElement>(null);
   const width = useWidth(root);
-  const view = useMemo(() => buildSystemView(graph), [graph]);
+  const view = useMemo(() => (runView ? buildRunSystemView(runView, graph) : buildSystemView(graph)), [runView, graph]);
   const drawing = useMemo(() => drawSystem(view, width), [view, width]);
   const { part, system, missing } = chosenIn(view, state);
   const { go, show, openSystem, open, clear, leave, pick } = useMoves(root, state, onStateChange, drawing !== null);
@@ -150,7 +159,7 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
     clear();
     return true;
   });
-  const search = useSystemMapSearch(graph, pick, loadRoutes);
+  const search = useSystemMapSearch(graph, view, pick, loadRoutes);
   const nameOf = useCallback((id: string) => view.byId.get(id)?.label ?? id, [view]);
   const chosen = part ?? system;
   const selected = part?.id ?? null;
@@ -162,7 +171,7 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
     <div ref={root} tabIndex={-1} className="flex flex-col gap-6 outline-none">
       <SystemMapSearch search={search} inputRef={searchBox} copy={copy} name={nameOf} />
       {!drawn && chosen && <Trail part={part} view={view} onAll={leave} onSystem={openSystem} copy={copy} />}
-      {missing && <p className={NOTE}>{copy.gone(missing)}</p>}
+      {missing && <p className={NOTE}>{copy.gone}</p>}
 
       {drawn && (
         <WholeDrawing drawing={drawn} view={view} selected={selected} evidence={evidence} onSelect={(id) => go({ part: id }, true)} onClear={clear} copy={copy} />
@@ -175,7 +184,7 @@ export function SystemPage({ graph, state, onStateChange, loadRoutes, evidence, 
           part={part}
           view={view}
           graph={graph}
-          openWith={state.with}
+          openWith={state.with && (view.byId.has(state.with) ? state.with : (view.byService.get(state.with)?.[0]?.id ?? null))}
           onOpenWith={(partner) => onStateChange({ part: part.id, with: partner, system: null }, false)}
           onShow={show}
           onClear={leave}
@@ -220,7 +229,7 @@ function SystemsList({ view, width, onOpen, copy }: { view: SystemView; width: n
   const systems = view.systems.filter((s) => s.parts.length > 1);
   return (
     <>
-      {view.links.length > 0 && <p className={NOTE}>{tooNarrow ? copy.tooNarrow : copy.tooLarge}</p>}
+      {view.links.length > 0 && <p className={NOTE}>{tooNarrow ? copy.tooNarrow : systems.length > 0 ? copy.tooLarge : copy.tooLargeParts}</p>}
       {systems.length > 0 && <SystemsTable systems={systems} onOpen={onOpen} copy={copy} />}
     </>
   );
@@ -228,22 +237,33 @@ function SystemsList({ view, width, onOpen, copy }: { view: SystemView; width: n
 
 /** The table of every part, or of the open system's. */
 function Parts({ view, system, ...rest }: { view: SystemView; system: SystemGroup | undefined; selected: string | null; onShow: (id: string) => void; copy: SystemPageCopy }) {
-  const parts = system ? system.parts.map((id) => view.byId.get(id)!) : view.parts;
-  return <PartsTable key={system?.id ?? ""} title={system ? rest.copy.partsIn(system.label) : rest.copy.allParts} parts={parts} view={view} {...rest} />;
+  const { copy } = rest;
+  // An image that was not placed has nothing to say in a row; the note under the map names it.
+  const parts = system ? system.parts.map((id) => view.byId.get(id)!) : view.parts.filter((p) => p.kind !== "unplaced");
+  const all = parts.some(isShared) ? copy.allWithOthers : copy.allParts;
+  return <PartsTable key={system?.id ?? ""} title={system ? copy.partsIn(system.label) : all} parts={parts} view={view} {...rest} />;
 }
 
 /** What was not found, in words, with how far the evidence reaches. */
 function Gaps({ view, evidence, copy }: { view: SystemView; evidence: GraphEvidence | null | undefined; copy: SystemPageCopy }) {
   const { packagesOnly, notFound } = useMemo(() => unlinkedParts(view), [view]);
-  // The parts nothing links to are named above; the notice keeps the other reasons.
-  const reasons = evidence?.reasons.filter((r) => r.code !== "isolated_services" || !notFound.length) ?? [];
+  const unplaced = view.parts.filter((p) => p.kind === "unplaced");
+  // The parts nothing links to, or only packages do, are named above; the notice keeps the other reasons.
+  const named: Record<string, boolean> = {
+    isolated_services: notFound.length > 0,
+    services_without_runtime_edge: packagesOnly.length > 0,
+  };
+  const reasons = evidence?.reasons.filter((r) => !named[r.code]) ?? [];
   const said = (r: GraphEvidence["reasons"][number]) =>
     r.code === "repos_without_contracts" && r.subjects.length ? copy.nothingRead(nameList(r.subjects, view, copy)) : r.message;
   const names = (parts: SystemPart[]) => nameList(parts.map((p) => p.id), view, copy);
+  if (namesOnly(view)) return <p className={NOTE}>{copy.namesOnly}</p>;
   return (
     <div className="flex flex-col gap-1">
       {notFound.length > 0 && <p className={NOTE}>{copy.notFound(names(notFound))}</p>}
+      {unplaced.length > 0 && <p className={NOTE}>{copy.notPlaced(nameList(unplaced.map((p) => p.id), view, copy, UNPLACED_NAMES))}</p>}
       {packagesOnly.length > 0 && <p className={NOTE}>{copy.packagesOnly(names(packagesOnly))}</p>}
+      {view.notes.length > 0 && <p className={NOTE}>{view.notes.join(". ")}.</p>}
       <SystemMapEvidenceNotice evidence={evidence && { ...evidence, summary: reasons.map(said).join("; ") }} partialLabel={copy.evidencePartial} insufficientLabel={copy.evidenceInsufficient} />
     </div>
   );
@@ -253,9 +273,9 @@ function Gaps({ view, evidence, copy }: { view: SystemView; evidence: GraphEvide
 function Trail({ part, view, onAll, onSystem, copy }: { part: SystemPart | undefined; view: SystemView; onAll: () => void; onSystem: (s: SystemGroup) => void; copy: SystemPageCopy }) {
   const system = part ? view.systemById.get(part.system) : undefined;
   return (
-    <nav aria-label={copy.allSystems} className="-mb-3 flex flex-wrap gap-x-1.5 text-xs">
+    <nav aria-label={copy.backToAll} className="-mb-3 flex flex-wrap gap-x-1.5 text-xs">
       <button type="button" onClick={onAll} className={TEXT_LINK}>
-        {copy.allSystems}
+        {copy.backToAll}
       </button>
       {system && system.parts.length > 1 && (
         <>
@@ -288,13 +308,13 @@ function Hood({ ids, view, ...rest }: HoodProps & { ids: readonly string[]; titl
 }
 
 function SystemHood({ system, ...rest }: HoodProps & { system: SystemGroup }) {
-  const repos = new Set(system.parts.map((id) => rest.view.byId.get(id)!.repo)).size;
+  const repos = countRepos(system.parts.map((id) => rest.view.byId.get(id)!));
   return <Hood heading ids={system.parts} title={system.label} detail={rest.copy.systemSize(system.parts.length, repos)} {...rest} />;
 }
 
 function PartHood({ part, ...rest }: HoodProps & { part: SystemPart }) {
   const ids = useMemo(() => [part.id], [part.id]);
-  return <Hood heading={false} ids={ids} title={part.name} detail={part.name === part.repo ? rest.copy.kind(part.kind) : rest.copy.inRepo(part.repo)} {...rest} />;
+  return <Hood heading={false} ids={ids} title={part.name} detail={!part.repo || part.name === part.repo ? rest.copy.kind(part.kind) : rest.copy.inRepo(part.repo)} {...rest} />;
 }
 
 /** The direct neighbours of the open system, or of a part that is on no drawing. */

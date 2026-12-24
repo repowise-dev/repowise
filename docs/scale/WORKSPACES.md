@@ -124,6 +124,8 @@ An OpenAPI 3 operation's route is its path under the path of the document's `ser
 
 A thin wrapper is a JS or TS function, or a member of an object literal, whose one request starts its path with a parameter: ``get: url => superagent.get(`${API_ROOT}${url}`)``, `request(method, path)` calling ``fetch(`${API_URL}/${path}`, { method })``, or `request(options)` calling `fetch(options.url, options)`. Each call to it (`requests.get('/user')`) is read as a request with the caller's arguments put in, through as many layers as the code stacks. Wrappers and the string constants they prefix travel to the files importing them by relative or `@/` paths. An exported constant read from the environment with a literal fallback (`process.env.API_URL || 'http://localhost:8080/api'`) takes the fallback.
 
+In Python, a `requests`, `httpx` or `aiohttp` call is also resolved through the index, when its URL is written somewhere else: in a constant or setting of another file, a field of the client's class, a function's return value, or the caller of the repo's own request helper. A helper's request then appears at each call that names a path (`_get("projects/all")`), with `hops` in its `meta` for the functions in between. A URL that takes more than 16 values, or that only exists at run time, is not listed, and a call that can send several verbs has the method `*`. A setting read with a default (`os.getenv("API_URL", "http://localhost:8000/api")`) takes the default's path, unless a deploy file sets another address on the program the call is in. This needs a repo indexed with its package calls, which any index made by 0.65 or later stores.
+
 **Database tables:**
 
 | Language | Providers (tables declared) | Consumers (tables queried) |
@@ -134,7 +136,7 @@ A thin wrapper is a JS or TS function, or a member of an object literal, whose o
 | PHP | Eloquent, Laravel migrations | SQL strings, `DB::table` |
 | Java / Kotlin | JPA | SQL strings |
 | Go | | SQL strings |
-| C# | EF Core | SQL strings |
+| C# | EF Core models and migrations | SQL strings |
 | Ruby | ActiveRecord | SQL strings |
 | C / C++ | | SQL strings |
 
@@ -222,6 +224,14 @@ repowise folds contracts, package dependencies and co-changes into one **system 
 
 **Nodes are services, not repos.** A monorepo with three services shows three nodes, each carrying its repo. A service is a package its build declares in a folder of its own (`package.json`, `.csproj`, `go.mod`, `pom.xml`, `Cargo.toml` and the like), or a folder with a `Dockerfile` and code but no package. Test, example, vendored and tooling folders are not services. When two packages share a folder, such as a Python server and its npm client, each file goes to the package of its language. A repo with none of these is one node.
 
+**A service has one name.** It is the last part of its package's name, so `src/cartservice/src` with the package `cartservice` is `cartservice`, and `github.com/acme/shop/checkout` is `checkout`. The maps, the run view, reports, components and rules all use it.
+
+- With no package name, it is the folder, or the folder above when its own is only `src` or `source`.
+- Where the name does not say the folder, the map and the reports show the folder beside it.
+- When two services in one repo want the same name, the one nearest the root keeps it and the other adds its parent folder (`api-legacy`).
+- A service that is a whole repo has the repo's name.
+- The id stays `repo::path`, so renaming a package breaks no link.
+
 **Edges are typed.** Every edge carries:
 
 - a `kind`: `http`, `grpc`, `socket`, `event`, `package`, `co_change`, or `db`
@@ -235,6 +245,34 @@ repowise folds contracts, package dependencies and co-changes into one **system 
 **Large estates are grouped.** Past 40 services, each service joins at most one group, recorded as `group` on the node and listed in a top-level `groups` array. Tag repos with `group:<name>` (`tags: [group:checkout]`) to set groups yourself. Otherwise repowise groups by shared alias prefix (`ordering.api`, `ordering.worker`), then by how services call each other.
 
 Fetch it with `GET /api/workspace/system-graph`, or explore it in the [Live System Map](#live-system-map).
+
+### What runs
+
+The system graph is about code: which service depends on which. The **run view** is about programs: what the deploy files start, and what each program talks to. A call goes from the program that makes it, and a socket message from the program that sends it. It is saved to `.repowise-workspace/run_view.json` on every workspace update and read with `GET /api/workspace/run-view`.
+
+| Kind | What it is |
+|------|------------|
+| `app`, `worker`, `job`, `gateway` | A program built from code in the workspace. `job` has a schedule, `gateway` forwards paths to several programs |
+| `client` | Code that calls a service and that no deploy file starts, such as a mobile app |
+| `topic` | A message topic, with who publishes to it and who it is delivered to |
+| `store` | A database, cache or broker the deploy files start |
+| `outside` | A public host the code or the configuration names |
+| `unplaced` | An image a deploy file starts that is neither code of the workspace nor a known store |
+
+A program has the name of its service. Two programs of one service keep the names their deploy file gives them. Programs come from compose files, Kubernetes manifests, Procfiles and [other files](../reference/WORKSPACE_CONTRACTS.md#what-the-deploy-files-run). A program is `basis: deploy_file` when one of them starts it, and `basis: runnable_code` when the code can run and no deploy file was found. Every program, link and store lists the files it was read from, so you can check it.
+
+Links come from matched contracts (`basis: contract`). Where the code gives none, a host in a program's configuration does (`basis: config`), such as `ORDERS_URL: http://orders:8080`. `uses` says a program is configured with a store. It does not say which way data goes, or that two programs share tables: two programs on one `store` share a server.
+
+A server and its worker often run the same folder. A call from that code is drawn from the program that has a port, a topic is delivered to the worker, and the link has `level: guess`, because the other one could be making it.
+
+What it leaves out:
+
+- A call in code that programs of several folders ship, such as a shared library. Nothing says which of them makes it.
+- Hosts that are only set outside the repository, such as in a secret store.
+- Programs that run once and end, such as a migration.
+- Entries of a deploy file that do not name their image, as in a Helm chart that takes it from its values, unless their own name is that of a listed program. `notes` says how many.
+
+One repository has the same view of its own services in `.repowise/run_view.json`, read with `GET /api/repos/{repo_id}/run-view`, unless [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block) is off. A workspace member stores none of its own by default: the same request then answers from what the workspace has stored of that repository alone, and names nothing of the other members.
 
 ### Manual links
 
@@ -299,9 +337,11 @@ The System Map answers what a service is connected to and what a change to it ca
 - **Answers for the selected service**, under the drawing: **Called by**, **Calls**, **Data and queues**, and **If it changes** (its [blast radius](#cross-repo-blast-radius)). Open a row for each route with the file and line of the call and of the code that serves it.
 - **A table** of every service, with or without links.
 
+When the workspace has a run view that finds at least two connected services, the page shows what your deploy files start instead: services, workers and jobs, the topics and data stores between them, and the outside systems they call. A line without an arrow head means the configuration names a store but not which way the data goes. It is read from files, not from a live system, and each service names the file it was read from. A call opens to the file and line it was read from, on both sides when the code that serves it was found. A link is worded as likely when another service on the same folder could be the one that makes it. A service no deploy file starts says "Can run, no deploy file found", and an image no code here was matched to is named as "Not placed" under the map.
+
 A service with no connection says "No connection found yet". That is a gap in what was read, not proof that nothing calls it. When nothing was found to or from a service, **If it changes** says it cannot tell instead of counting zero.
 
-The selection is in the URL, so a view can be shared. Links made for the earlier map open the same service or system.
+The selection is in the URL, so a view can be shared. Links made for the earlier map open the same service or system when it is on this one, and the page says so when it is not.
 
 ---
 
@@ -421,6 +461,10 @@ conformance:
 
 `allow: false` (the default) makes a **deny** rule, so a matching dependency is a violation. `allow: true` is an **exception** that permits an otherwise denied edge. Only structural edges (HTTP, gRPC, event, package, db) are checked, never co-change.
 
+Up to 0.65 a service was named by its folder. A rule written with that name still works, and `workspace check` prints the name to write now.
+
+A name can also move. When the package in `apps/api` is `api-service` and an SDK's package is `api`, a rule for `api` no longer says which one it means. The first update after the upgrade notes what every service was called, so the rule keeps covering `apps/api`. With no earlier graph, as in a clean CI checkout, the name could mean either service. Until you write which one, a rule that forbids covers both, a rule with `allow` covers neither, and the warning says so. To end the warning, write the new name, or the id (`shop::libs/internal-sdk`) for the other service. A name that is also a repo's alias always covers that repo too, so there the rule keeps its warning. A pattern (`api*`) keeps the services it covered in the same way. When it still matches all of them it can also gain one by a new name. The update that changes the names says which, once, and `workspace check` repeats it until the next update.
+
 A rule that names a repo covers each of its services, so it also applies to links between two services of that repo.
 
 ### Dependency cycles
@@ -456,11 +500,11 @@ Architecture metrics give one read of the whole system: how coupled it is, where
   - **Shared**: many services depend on it, it depends on few.
   - **Control**: it depends on many, few depend on it.
   - **Peripheral**: lightly coupled both ways.
-- **Architecture score**: a 1-10 roll-up from propagation cost, core ratio, cycle count and rule violation count. Higher is better.
+- **Architecture score**: a 1-10 roll-up from propagation cost, core ratio, cycle count and rule violation count. Higher is better. Every view shows its coverage beside it, for example "calls, events or shared data link 5 of 8 services". A dependency that was not detected could lower the score, so compare two scores only at similar coverage.
 
 ### Using it
 
-- **CLI**: `repowise workspace metrics` prints the score, propagation cost, cyclic core, cycle count and role breakdown.
+- **CLI**: `repowise workspace metrics` prints the score, its coverage, propagation cost, cyclic core, cycle count and role breakdown.
 
   ```bash
   repowise workspace metrics                # human-readable summary
@@ -522,6 +566,7 @@ my-workspace/
     cross_repo_edges.json          # Co-change pairs and package deps
     contracts.json                 # Extracted API contracts and links
     system_graph.json              # Service-granular system graph + diagnostics
+    run_view.json                  # What the deploy files start and what it talks to
     breaking_changes.json          # Breaking provider changes vs the last index
     conformance.json               # Architecture rule violations + dependency cycles
     workspace.db                   # Workspace store: symbol and path index, components,

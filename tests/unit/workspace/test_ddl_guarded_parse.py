@@ -247,6 +247,39 @@ def test_mysql_command_fallback_requires_a_literal_table_header() -> None:
     assert _tables(content) == ["data::store.accounts"]
 
 
+def test_a_table_whose_options_do_not_parse_is_named_by_its_header() -> None:
+    content = """
+    CREATE TABLE users (`email` String, `on` Int32) ENGINE = MergeTree ORDER BY (email);
+    CREATE TABLE IF NOT EXISTS logs.events ON CLUSTER '{cluster}' (`id` UInt64)
+      ENGINE = ReplicatedMergeTree ORDER BY id SETTINGS index_granularity = 8192;
+    CREATE TABLE [dbo].[Cipher] (
+        [Id] UNIQUEIDENTIFIER NOT NULL,
+        CONSTRAINT [PK] PRIMARY KEY CLUSTERED ([Id] ASC) WITH (PAD_INDEX = OFF) ON [PRIMARY]
+    ) ON [PRIMARY];
+    CREATE TABLE "Plan" (id NUMBER(10)) TABLESPACE x STORAGE (INITIAL 64K);
+    CREATE TEMPORARY TABLE scratch (`id` Int32) ENGINE = MergeTree ORDER BY id;
+    CREATE TABLE spans ?ON_CLUSTER (`id` UInt64) ENGINE = MergeTree ORDER BY id;
+    """
+    assert sorted(_tables(content)) == [
+        "data::cipher",
+        "data::logs.events",
+        "data::plan",
+        "data::users",
+    ]
+
+
+def test_go_on_its_own_line_ends_a_batch() -> None:
+    content = """
+SET ANSI_NULLS ON
+GO
+CREATE TABLE [dbo].[A]([id] [int] NOT NULL) ON [PRIMARY]
+GO 1 -- next
+CREATE TABLE [dbo].[B]([go] [int] NOT NULL) ON [PRIMARY]
+go
+"""
+    assert _tables(content) == ["data::a", "data::b"]
+
+
 def test_unknown_dialect_reads_block_comments_as_nesting() -> None:
     # Not at the top of the file, where leading comments are kept for engine detection. Read as
     # one nested comment, it stays in front of the statement it precedes.

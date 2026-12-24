@@ -53,30 +53,22 @@ from repowise.core.analysis.execution_flows import (
     reach_set,
 )
 from repowise.core.analysis.execution_graph import is_walkable_execution_edge
+from repowise.core.entries.declared import declared_entries
+from repowise.core.entries.model import CLI, FUNCTION, Entry
+from repowise.core.entries.programs import program_name, python_scripts
+from repowise.core.entries.source import LineReader, file_paths, line_reader
 from repowise.core.ids import file_path_of
-from repowise.core.support_paths import is_support_path
 
 from .concept_tree.grouping import package_root_of
 from .flow_entries import (
-    API,
-    CLI,
-    FUNCTION,
-    ROUTE,
-    TOOL,
     DocSection,
-    Entry,
-    LineReader,
-    declared_entries,
     doc_mentions,
     doc_sections,
-    file_paths,
     is_ui_path,
-    line_reader,
-    program_name,
-    python_scripts,
     quickstart_entries,
 )
-from .flow_trace import FlowStep, trace
+from .flow_titles import flow_titles
+from .flow_trace import FlowStep, Implementation, trace
 from .models import compute_page_id
 
 __all__ = [
@@ -128,7 +120,7 @@ class FlowPlan:
     steps: tuple[FlowStep, ...]
     reach: int
     score: float
-    # What a user runs or calls: entry kind (see :mod:`.flow_entries`) and name.
+    # What a user runs or calls: entry kind (:mod:`repowise.core.entries.model`) and name.
     kind: str = FUNCTION
     public: str = ""
     # Callees left out as presentation, logging or context setup.
@@ -140,8 +132,9 @@ class FlowPlan:
 
     @property
     def files(self) -> list[str]:
-        """Every file a step lives in, sorted: what makes the page stale."""
-        return sorted({s.path for s in self.steps if s.path})
+        """Every file a step or its alternatives live in, sorted: what makes the page stale."""
+        shown = [m for s in self.steps for m in (s, s.via, *s.one_of) if m]
+        return sorted({m.path for m in shown if m.path})
 
 
 @dataclass
@@ -212,9 +205,7 @@ def _is_candidate(index: _CallIndex, node: str, attrs: dict) -> bool:
         return False
     if index.out_deg.get(node, 0) < 2 or (attrs.get("name") or "") in _NOT_ROOTS:
         return False
-    return not (
-        is_excluded_node(index.graph, node) or is_support_path(attrs.get("file_path") or "")
-    )
+    return not is_excluded_node(index.graph, node)
 
 
 def _is_root(index: _CallIndex, node: str, attrs: dict) -> bool:
@@ -450,7 +441,22 @@ def _step_weight(index: _CallIndex, node: str) -> float:
 
 
 def _step_maker(index: _CallIndex) -> Any:
-    def make(node: str, depth: int, parent: int, call_line: int | None, **extra: Any) -> FlowStep:
+    def method(node: str) -> Implementation:
+        attrs = index.attrs(node)
+        path = attrs.get("file_path") or _file_of(node)
+        name = _display_name(attrs, node)
+        return Implementation(node, name, path, attrs.get("start_line"), attrs.get("end_line"))
+
+    def make(
+        node: str,
+        depth: int,
+        parent: int,
+        call_line: int | None,
+        *,
+        one_of: Iterable[str] = (),
+        via: str | None = None,
+        **extra: Any,
+    ) -> FlowStep:
         attrs = index.attrs(node)
         start = attrs.get("start_line")
         end = attrs.get("end_line")
@@ -463,6 +469,8 @@ def _step_maker(index: _CallIndex) -> Any:
             depth=depth,
             parent=parent,
             call_line=call_line,
+            one_of=tuple(map(method, one_of)),
+            via=method(via) if via else None,
             **extra,
         )
 
@@ -491,34 +499,6 @@ def _display_name(attrs: dict, node: str) -> str:
         return f"{parent}.{name}"
     tail = node.split("::", 1)[-1]
     return tail.replace("::", ".") if "::" in tail else name
-
-
-def flow_title(entry: FlowStep, *, with_path: bool = False) -> str:
-    """``How <operation> works``, with the file when the name says nothing alone."""
-    bare = entry.name.rsplit(".", 1)[-1]
-    if with_path or TIER1_NAMES.match(bare) or bare in {"App", "constructor", "handle", "index"}:
-        return f"How {entry.name} in {entry.path} works"
-    return f"How {entry.name} works"
-
-
-def _public_title(entry: Entry) -> str | None:
-    """The title a declared entry reads by: what the user types or calls."""
-    if entry.kind == TOOL:
-        return f"How the {entry.public} tool answers a call"
-    if entry.kind == ROUTE:
-        return f"How a request to {entry.public} is handled"
-    if entry.kind in (CLI, API):
-        return f"How {entry.public} works"
-    return None
-
-
-def _titles(entries: list[Entry], heads: list[FlowStep]) -> list[str]:
-    """One title per plan, naming the file wherever two would read the same."""
-    plain = [_public_title(e) or flow_title(h) for e, h in zip(entries, heads, strict=True)]
-    return [
-        t if plain.count(t) == 1 else (_public_title(e) or flow_title(h, with_path=True))
-        for e, h, t in zip(entries, heads, plain, strict=True)
-    ]
 
 
 def select_flow_plans(
@@ -550,7 +530,7 @@ def select_flow_plans(
     same = _sameness(index, roots, cands)
     picked = _pick_diverse(cands, roots, flow_page_limit(code_file_count), same)
     traced = [trace_steps(index, c.entry.node, read) for c in picked]
-    titles = _titles([c.entry for c in picked], [steps[0] for steps, _ in traced])
+    titles = flow_titles([c.entry for c in picked], [steps[0] for steps, _ in traced], graph)
     return [
         FlowPlan(
             entry_id=c.entry.node,

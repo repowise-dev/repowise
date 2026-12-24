@@ -283,7 +283,13 @@ async def refresh_route_table(ctx: FullUpdatePersist) -> None:
     from repowise.core.pipeline.incremental import refresh_routes
 
     with timed(ctx.timings, "persist.routes"):
-        await refresh_routes(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs)
+        await refresh_routes(
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            graph_builder=ctx.graph_builder,
+        )
 
 
 async def refresh_statement_site_index(ctx: FullUpdatePersist) -> None:

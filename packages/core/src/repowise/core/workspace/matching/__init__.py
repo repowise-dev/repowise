@@ -34,6 +34,8 @@ if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract, ContractLink
     from repowise.core.workspace.service_names import GatewayRoute
 
+    from .schemas import SchemaScripts
+
 
 @dataclass(frozen=True)
 class TypeMatcher:
@@ -50,13 +52,19 @@ class TypeMatcher:
     keys: Callable[[Contract, dict[str, list[Contract]]], list[str]] | None = None
     #: A consumer of the type reaches one provider: when its host or base does
     #: not place it and two or more repos serve its id, it links to none of
-    #: them (:meth:`.common.MatchState.refuse`). Off for broadcasts and shared
-    #: tables, where every repo on the id is a true end.
+    #: them (:meth:`.common.MatchState.refuse`). Off for broadcasts and for
+    #: tables, which several repos may share (:func:`.data.own_schema_first`).
     one_provider_repo: bool = False
+    #: Narrows the providers of a consumer's id before any is linked, those in
+    #: its own service included. Diagnostics reads the same rule.
+    narrow: Callable[[list[Contract], Contract, SchemaScripts], list[Contract]] | None = None
     #: A consumer this returns True for is served by a provider in its own
     #: service when one declares its id, and links to no other: a relative
     #: ``fetch`` reaches its own origin (a Next.js route handler in front of an API).
     own_service_first: Callable[[Contract], bool] | None = None
+    #: A consumer this returns True for is left to a later pass when only other repos
+    #: declare its id: its own repo serves it under a longer name.
+    own_repo_later: Callable[[MatchState, Contract], bool] | None = None
     #: Narrows the providers of an id to those likelier to run it.
     prefer: Callable[[list[Contract]], list[Contract]] | None = None
 
@@ -67,6 +75,7 @@ MATCHERS: dict[str, TypeMatcher] = {
         accepts=http.accepts,
         one_provider_repo=True,
         own_service_first=http.reaches_own_origin,
+        own_repo_later=http.own_repo_mounts,
         passes=(
             http.gateway_pass,
             http.base_resolved_pass,
@@ -83,7 +92,9 @@ MATCHERS: dict[str, TypeMatcher] = {
         keys=topic.matching_keys,
     ),
     "data": TypeMatcher(
-        accepts=data.accepts, passes=(data.shared_table_pass, data.qualified_table_pass)
+        accepts=data.accepts,
+        narrow=data.own_database,
+        passes=(data.shared_table_pass, data.qualified_table_pass),
     ),
 }
 
@@ -101,6 +112,8 @@ def _servers(state: MatchState, consumer: Contract, rules: TypeMatcher) -> list[
         providers = [p for k in keys for p in state.provider_index[k]]
     else:
         providers = state.providers_of(consumer)
+    if rules.narrow is not None:
+        providers = rules.narrow(providers, consumer, state.schema_scripts)
     servers: list[Contract] = []
     served = False
     for provider in prefer_target_repo(providers, consumer):
@@ -115,6 +128,15 @@ def _servers(state: MatchState, consumer: Contract, rules: TypeMatcher) -> list[
     return servers
 
 
+def _left_to_own_repo(
+    state: MatchState, consumer: Contract, rules: TypeMatcher, servers: list[Contract]
+) -> bool:
+    """Whether only other repos serve *consumer*'s id, and its own repo does in a later pass."""
+    if rules.own_repo_later is None or not servers:
+        return False
+    return all(p.repo != consumer.repo for p in servers) and rules.own_repo_later(state, consumer)
+
+
 def _exact_pass(state: MatchState) -> None:
     for consumer in state.consumers:
         rules = MATCHERS.get(consumer.contract_type, _NO_RULES)
@@ -125,6 +147,8 @@ def _exact_pass(state: MatchState) -> None:
             servers = rules.prefer(servers)
         if rules.one_provider_repo:
             servers = own_repo_first(servers, consumer)
+            if _left_to_own_repo(state, consumer, rules, servers):
+                continue
             if spans_repos(servers):
                 state.refuse(consumer)
                 continue

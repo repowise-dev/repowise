@@ -5,7 +5,7 @@ import { Check, Copy, Download, Maximize2, X, ZoomIn, ZoomOut, RotateCcw } from 
 import { resolveToken, useThemeVersion } from "../shared/use-theme-tokens";
 import { toFriendlyMessage } from "../lib/errors";
 import { Skeleton } from "../ui/skeleton";
-import { estimateDiagramSize, type DiagramSize } from "./mermaid-size";
+import { estimateDiagramSize, orientForColumn, type DiagramSize } from "./mermaid-size";
 
 type MermaidSecurityLevel = "strict" | "loose";
 
@@ -494,7 +494,8 @@ function MaximizedDialog({
 /** `p-4` on the frame, both sides — the width a diagram cannot use. */
 const FRAME_PADDING = 32;
 
-export function MermaidDiagram({ chart, securityLevel = "strict" }: MermaidDiagramProps) {
+export function MermaidDiagram({ chart: source, securityLevel = "strict" }: MermaidDiagramProps) {
+  const chart = useMemo(() => orientForColumn(source), [source]);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [maximized, setMaximized] = useState(false);
   const frameRef = useRef<HTMLDivElement | null>(null);

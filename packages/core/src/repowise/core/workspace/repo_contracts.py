@@ -1,11 +1,12 @@
-"""Contracts inside one repository: ``.repowise/contracts.json``, opt-in.
+"""Contracts inside one repository: ``.repowise/contracts.json``.
 
 The workspace run (:func:`.contracts.run_contract_extraction`) matches callers
 in one repo to routes in another. A monorepo holds both sides in one checkout,
 split into services by its build units, and the
 matcher already links across services within a repo. This runs the same
 extractors, the same matching and the same store format over that one repo,
-when ``contracts.in_repo`` is on, at the end of ``init`` and ``update``.
+at the end of ``init`` and ``update``, where
+:func:`.config.in_repo_contracts_on` says the repo keeps its own.
 
 Data and package-surface contracts stay off: a table two packages of one
 program share is not an API contract, and a package surface needs another repo
@@ -29,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.workspace.config import ContractConfig
 from repowise.core.workspace.contracts import (
@@ -67,7 +68,8 @@ class RepoContractsResult:
 
     extracted: bool
     contracts: int
-    #: Call-to-route links inside the repo (``contract_links``).
+    #: Links inside the repo: calls to routes (``contract_links``), and a gateway to the
+    #: services it forwards to.
     links: int
     path: Path
     #: The rows a re-extraction replaced, when they were read the same way (same
@@ -76,8 +78,26 @@ class RepoContractsResult:
     previous: ContractStore | None = None
     #: The rows a re-extraction wrote; None when the stored rows were kept.
     current: ContractStore | None = None
-    #: Host-only edges to another repo whose route is unread (``service_links``).
+    #: Edges to another repo known only by its host (the rest of ``service_links``).
     service_links: int = 0
+
+
+def _link_counts(store: ContractStore) -> tuple[int, int]:
+    """``(inside the repo, to other repos)`` of the links *store* holds."""
+    inside = sum(lk.provider_repo == lk.consumer_repo for lk in store.service_links)
+    return len(store.contract_links) + inside, len(store.service_links) - inside
+
+
+def drop_repo_contracts(repo_path: Path) -> None:
+    """Remove what :func:`run_repo_contract_extraction` stored, for a repo that keeps none now."""
+    from .extractors.http.file_reads import CALL_READS_FILENAME, ROUTE_READS_FILENAME
+    from .network_probe import PROBE_HITS_FILENAME
+    from .run_view import RUN_VIEW_FILENAME
+
+    stored = repo_contracts_path(repo_path)
+    for name in (RUN_VIEW_FILENAME, ROUTE_READS_FILENAME, CALL_READS_FILENAME, PROBE_HITS_FILENAME):
+        stored.with_name(name).unlink(missing_ok=True)
+    stored.unlink(missing_ok=True)
 
 
 async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
@@ -90,6 +110,7 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
     from .contracts import _extraction_config_fingerprint
     from .extractors.masstransit import MessageTypeIndex
     from .repo_index import load_services_by_repo, services_or_last
+    from .run_view import write_run_view
     from .update import get_head_commit
 
     repo_path = repo_path.resolve()
@@ -122,16 +143,20 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
     if (
         prior is not None
         and services_fp in (None, stamped.get(SERVICES_FP_KEY))
+        and _names_hold(prior.service_names, services_by_repo.get(alias))
         and _stamp_holds(stamped, prior, head, dirty_fp, config_fp, repo_path)
     ):
         assert head is not None
+        inside, outside = _link_counts(prior)
+        # The rows stand, and what the build files say of the code they ship may not.
+        await write_run_view(prior, {alias: services}, {alias: repo_path}, out_path.parent)
         if stamped["head"] == head:
             return RepoContractsResult(
                 False,
                 len(prior.contracts),
-                len(prior.contract_links),
+                inside,
                 out_path,
-                service_links=len(prior.service_links),
+                service_links=outside,
             )
         if await asyncio.to_thread(
             _commits_leave_contracts_alone, repo_path, stamped["head"], head, wanted
@@ -143,9 +168,9 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
             return RepoContractsResult(
                 False,
                 len(prior.contracts),
-                len(prior.contract_links),
+                inside,
                 out_path,
-                service_links=len(prior.service_links),
+                service_links=outside,
             )
 
     store, indexed = await _extract(repo_path, alias, contract_config, head, excludes, services)
@@ -161,20 +186,22 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     write_contract_store(store, out_path)
+    await write_run_view(store, {alias: services}, {alias: repo_path}, out_path.parent)
     comparable = (
         prior is not None
         and prior.version == CONTRACTS_VERSION
         and stamped.get("config_fp") == config_fp
         and (stamped.get(INDEXED_KEY) == "1") == indexed
     )
+    inside, outside = _link_counts(store)
     return RepoContractsResult(
         True,
         len(store.contracts),
-        len(store.contract_links),
+        inside,
         out_path,
         previous=prior if comparable else None,
         current=store,
-        service_links=len(store.service_links),
+        service_links=outside,
     )
 
 
@@ -221,6 +248,25 @@ def diff_repo_contracts(previous: ContractStore, current: ContractStore) -> Repo
     return RepoContractChange(changed=len(changed), breaking=list(breaking.values()))
 
 
+def _names_stamp(services: RepoServices | None) -> str:
+    """What the stored service names depend on besides HEAD: how this version reads them, and
+    what each service is called, which is how a gateway and its target are found."""
+    from .service_names import service_names_fingerprint, services_fingerprint
+
+    called = services_fingerprint(services) if services is not None else ""
+    return f"{service_names_fingerprint({}, None)}:{called}"
+
+
+def _names_hold(stored: dict[str, Any], services: RepoServices | None) -> bool:
+    """Whether *stored* names are what this version would read. What the services are called
+    counts only in a repo with gateway settings, and *services* None is an index that does
+    not say it now: what it said then stands."""
+    then, now = str(stored.get("fingerprint", "")), _names_stamp(services)
+    if stored.get("routed") and services is not None:
+        return then == now
+    return then.partition(":")[0] == now.partition(":")[0]
+
+
 def _stamp_holds(
     stamped: dict[str, str],
     prior: ContractStore,
@@ -265,7 +311,7 @@ async def _extract(
     from .extractors.masstransit import MessageTypeIndex
     from .network_probe import ProbeHits
     from .repo_index import WorkspaceIndex, open_repo_index
-    from .service_names import build_service_name_map, service_names_fingerprint
+    from .service_names import build_service_name_map
 
     exclude = _with_repo_excludes(
         make_exclude_predicate(tuple(contract_config.exclude_globs)), excludes
@@ -311,8 +357,8 @@ async def _extract(
 
     for kept in (route_reads, call_reads, probe_hits):
         await asyncio.to_thread(kept.save)
-    names = await asyncio.to_thread(build_service_name_map, repos, None)
-    matched = link_contracts(contracts, contract_config.service_bases, names)
+    names = await asyncio.to_thread(build_service_name_map, repos, None, {alias: services})
+    matched = link_contracts(contracts, contract_config.service_bases, names, {alias: services})
     store = ContractStore(
         version=CONTRACTS_VERSION,
         generated_at=datetime.now(UTC).isoformat(),
@@ -320,7 +366,7 @@ async def _extract(
         contract_links=matched.links,
         extraction_stats={alias: stats} if stats else {},
         service_links=matched.service_links,
-        service_names=names.to_dict(service_names_fingerprint({alias: head}, None)),
+        service_names=names.to_dict(_names_stamp(services)),
     )
     # Whether wiki.db was there to read, usable or not: an empty one is not
     # re-read on every run (see _stamp_holds).
@@ -387,6 +433,8 @@ class _Relevance:
             return True
         if name in (".gitignore", ".repowiseignore"):
             return True  # moves what the walk sees
+        if name == "go.mod" and ".go" in self.extensions:
+            return True  # says which directory an import, and so a route's handler, is in
         parents = tuple(p.lower() for p in path.parts[:-1])
         return any(source.gates(name, parents) for source in SOURCES)
 
