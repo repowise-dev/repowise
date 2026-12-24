@@ -350,7 +350,7 @@ class SystemGraph:
             _warn_unread("undated")
             undated = {}
         return cls(
-            version=int(data.get("version", 1)),
+            version=data.get("version", 1),
             generated_at=data.get("generated_at", ""),
             repo_provenance=data.get("repo_provenance", {}),
             nodes=[SystemNode.from_dict(n) for n in data.get("nodes", [])],
@@ -702,7 +702,10 @@ def load_system_graph(workspace_root: Path) -> SystemGraph | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return SystemGraph.from_dict(data)
+        graph = SystemGraph.from_dict(data)
+        # Without it nothing says what kind of names these are, so it is no earlier graph.
+        graph.version = int(graph.version)
+        return graph
     except Exception:
         _log.warning("Failed to load system graph from %s", path, exc_info=True)
         return None

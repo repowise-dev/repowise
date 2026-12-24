@@ -569,6 +569,16 @@ def test_a_repo_whose_services_are_not_known_keeps_their_names(tmp_path: Path) -
     assert names({}) == before  # the kept names are stored again
 
 
+@pytest.mark.parametrize("version", [None, "x"])
+def test_a_graph_whose_version_cannot_be_read_is_no_earlier_graph(tmp_path: Path, version) -> None:
+    data = {**SystemGraph().to_dict(), "version": version}
+    path = tmp_path / WORKSPACE_DATA_DIR / SYSTEM_GRAPH_FILENAME
+    path.parent.mkdir()
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_system_graph(tmp_path) is None
+    assert SystemGraph.from_dict(data).nodes == []  # a reader of the map still gets it
+
+
 @pytest.mark.parametrize(
     "damage",
     [
@@ -601,6 +611,7 @@ def test_the_next_build_replaces_a_graph_with_a_value_nothing_can_read(
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["nodes"][1]["id"] == "shop::web"
     data["nodes"][0]["former"] = ["api"]
+    data["nodes"][1]["former"] = []  # it never had another name
     damage(data)
     path.write_text(json.dumps(data), encoding="utf-8")
 
@@ -609,5 +620,7 @@ def test_the_next_build_replaces_a_graph_with_a_value_nothing_can_read(
     good = json.loads(path.read_text(encoding="utf-8"))
     assert good["nodes"][0]["former"] == ["api"]  # what can be read is kept
     assert good["undated"] == {"shop": ["api", "web"]}
-    assert not isinstance(good["nodes"][1].get("former"), int)
+    # Damage to `undated` alone leaves what each service was called as it was.
+    known = data["nodes"][1]["former"] == []
+    assert good["nodes"][1].get("former") == ([] if known else None)
     assert caplog.text.count("cannot be read") == 1
