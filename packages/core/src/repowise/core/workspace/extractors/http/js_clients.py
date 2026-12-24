@@ -49,7 +49,7 @@ from .node_clients import (
     client_calls,
     client_mounts,
 )
-from .thin_wrappers import thin_wrapper_calls, thin_wrapper_mounts
+from .thin_wrappers import imported_constants, thin_wrapper_calls, thin_wrapper_mounts
 from .url_builders import settle_url_builders, url_builder_mounts
 from .wrappers import GENERIC_ARGS
 
@@ -436,25 +436,26 @@ def _mounted_wrapper_prefixes(
 def with_bases(ctx: ScanContext, matches: list[ClientCallMatch]) -> list[ClientCallMatch]:
     """*matches* with the bases their URLs leave out composed back on.
 
-    Two places hold a base a call does not spell: a class field the URL reads
-    (`` `${this.baseUrl}/x` ``, set once to a constant), and a wrapper this
-    file defines that puts a prefix before its path argument (``apiRequest(path)``
+    Three places hold a base a call does not spell: a constant the file imports
+    (`` `${API}/x` ``), a class field the URL reads (`` `${this.baseUrl}/x` ``,
+    set once to a constant), and a wrapper this file defines that puts a prefix before its path argument (``apiRequest(path)``
     building `` `/api/resume${path}` ``). A call whose base is one of those but
     does not resolve is dropped and counted as unresolved, never matched on its
     path alone. A field read from the environment stays the host placeholder.
     """
     content = ctx.content
     callees = {m.callee for m in matches if m.client == "wrapper"}
-    if not callees and not any("this." in m.url for m in matches):
+    imported = imported_constants(ctx) if any("${" in m.url for m in matches) else {}
+    if not callees and not imported and not any("this." in m.url for m in matches):
         return matches
-    strings = FileStrings(content, JS_SYNTAX)
+    strings = FileStrings(content, JS_SYNTAX, settled=dict(imported))
     settle_url_builders(ctx, _imports(content), strings)
     fields = FieldScope(strings)
     prefixes = wrapper_prefixes(content, callees, strings, fields)
     _mounted_wrapper_prefixes(ctx, callees, prefixes)
     out: list[ClientCallMatch] = []
     for m in matches:
-        settled: dict[str, str] = {}
+        settled = imported
         if "this." in m.url:
             fields.enter(m.offset)
             text = strings.text(m.url)
@@ -684,18 +685,21 @@ class JsClientsDialect:
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
-        from_clients, clients = client_calls(ctx)
+        thin = thin_wrapper_calls(ctx)
+        from_clients, clients = client_calls(ctx, thin.answered)
         # A client named like `apifetch` is read with its base above, not as `fetch`.
         fetches = [
             m
             for m in fetch_calls(content)
-            if _callee(content, m.offset, m.offset + 5) not in clients
+            if m.offset not in thin.answered
+            and _callee(content, m.offset, m.offset + 5) not in clients
         ]
+        wrapped = [m for m in wrapper_calls(content, clients) if m.offset not in thin.answered]
         matches = factory_bases(
             ctx,
             with_bases(
                 ctx,
-                [*fetches, *http_resource_calls(content), *wrapper_calls(content, clients)],
+                [*fetches, *http_resource_calls(content), *wrapped],
             ),
         )
         # A `${BASE}` interpolation folds when the file binds BASE to a constant.
@@ -704,4 +708,4 @@ class JsClientsDialect:
         )
         found = from_clients + consumer_contracts(ctx, matches, JS_SYNTAX, constants=constants)
         seen = {(c.line, c.contract_id) for c in found}
-        return found + [c for c in thin_wrapper_calls(ctx) if (c.line, c.contract_id) not in seen]
+        return found + [c for c in thin.contracts if (c.line, c.contract_id) not in seen]

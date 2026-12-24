@@ -281,7 +281,8 @@ def _verbs(tmp_path: Path, wrapper: str, calls: str) -> list[str]:
     return sorted(c.meta["method"] for c in found if c.role == "consumer")
 
 
-_SPREADS = "const send = (url, options) => fetch(url, %s);\n"
+# An HTTP-like name, which the reader that goes by names would take for a GET.
+_SPREADS = "const request = (url, options) => fetch(url, %s);\n"
 
 
 @pytest.mark.parametrize(
@@ -295,14 +296,12 @@ _SPREADS = "const send = (url, options) => fetch(url, %s);\n"
         ("{ ...options, headers }", ", options", []),
         ("{ method: 'PUT', ...options }", "", ["PUT"]),
         ("{ method: 'PUT', ...options }", ", { method: 'PATCH' }", ["PATCH"]),
-        ("{ ...options, method: 'PUT' }", ", { body }", ["PUT"]),
+        ("{ ...options, method: 'PUT' }", ", { method: 'PATCH' }", ["PUT"]),
         ("{ ...options, 'method': 'PUT' }", "", ["PUT"]),
         ("{ ...(options || {}), headers }", ", { method: 'POST' }", ["POST"]),
         ("{ ...options ?? {} }", ", { method: 'POST' }", ["POST"]),
         ("{ ...options! /* the caller's */ }", ", { method: 'POST' }", ["POST"]),
         ("{ ...(options as RequestInit) }", ", { method: 'POST' }", ["POST"]),
-        ("{ ...options?.init }", ", { init: { method: 'POST' } }", []),
-        ("{ ...(body && { method: 'PUT', body }) }", "", []),
         ("{ ...defaults, headers }", "", ["GET"]),
         ("{ // the caller's\n ...options }", ", { method: 'POST' } as RequestInit", ["POST"]),
     ],
@@ -310,7 +309,21 @@ _SPREADS = "const send = (url, options) => fetch(url, %s);\n"
 def test_a_method_in_options_the_wrapper_spreads(
     tmp_path: Path, sent: str, passed: str, verbs: list[str]
 ) -> None:
-    assert _verbs(tmp_path, _SPREADS % sent, f"send('/orders'{passed});\n") == verbs
+    assert _verbs(tmp_path, _SPREADS % sent, f"request('/orders'{passed});\n") == verbs
+
+
+@pytest.mark.parametrize(
+    ("sent", "passed"),
+    [
+        ("{ ...options?.init }", ", { init: { method: 'POST' } }"),
+        ("{ ...(body && { method: 'PUT', body }) }", ""),
+    ],
+)
+def test_a_spread_that_may_hold_a_method_makes_no_wrapper(
+    tmp_path: Path, sent: str, passed: str
+) -> None:
+    wrapper = f"const send = (url, options) => fetch(url, {sent});\n"
+    assert _verbs(tmp_path, wrapper, f"send('/orders'{passed});\n") == []
 
 
 def test_options_spread_into_a_local_first_are_the_callers(tmp_path: Path) -> None:
@@ -352,10 +365,50 @@ def test_a_route_of_its_own_keeps_the_method_it_has_when_a_caller_may_add_option
     tmp_path: Path,
 ) -> None:
     wrapper = _SPREADS % "{ ...options }"
-    assert _verbs(tmp_path, wrapper, "const orders = (o) => send('/orders', o);\n") == ["GET"]
+    assert _verbs(tmp_path, wrapper, "const orders = (o) => request('/orders', o);\n") == ["GET"]
 
 
 def test_a_method_argument_that_names_no_verb_is_not_a_get(tmp_path: Path) -> None:
     wrapper = "const send = (method, url) => fetch(url, { method });\n"
     calls = "send('POST', '/orders');\nsend(verb, '/orders');\n"
     assert _verbs(tmp_path, wrapper, calls) == ["POST"]
+
+
+@pytest.mark.parametrize(
+    ("config", "path", "token"),
+    [
+        ("export const ROOT = '';\nexport const E = `${ROOT}/api/v1`;\n", "/api/v1/orders", ""),
+        ("export const E = '/api/v1';\n", "/api/v1/orders", ""),
+        ("export const E = process.env.API;\n", "/orders", "API"),
+        ("export const E = process.env.API || 'https://h.example.com/v2';\n", "/v2/orders", "API"),
+        ("export const E = base();\n", "/orders", "E"),
+    ],
+)
+def test_a_fetch_on_a_base_from_another_file(
+    tmp_path: Path, config: str, path: str, token: str
+) -> None:
+    files = {
+        "package.json": "{}",
+        "src/config.ts": config,
+        "src/a.ts": "import { E } from './config';\nawait fetch(`${E}/orders`);\n",
+    }
+    assert _tokens(_write(tmp_path, files)) == {("src/a.ts", path, token)}
+
+
+def test_a_constant_of_the_file_wins_over_an_import_elsewhere(tmp_path: Path) -> None:
+    files = {
+        "src/config.ts": "export const E = '/api/v1';\n",
+        "src/a.ts": "import { E as Base } from './config';\nconst E = '/own';\n"
+        "fetch(`${E}/orders`);\nfetch(`${Base}/orders`);\n",
+    }
+    found = {path for _file, path, _token in _tokens(_write(tmp_path, files))}
+    assert found == {"/own/orders", "/api/v1/orders"}
+
+
+def test_a_class_field_on_an_imported_base(tmp_path: Path) -> None:
+    files = {
+        "src/config.ts": "export const E = '/api/v1';\n",
+        "src/a.ts": "import { E } from './config';\nclass Orders {\n  private base = `${E}/orders`;\n"
+        "  list() { return fetch(`${this.base}/open`); }\n}\n",
+    }
+    assert _tokens(_write(tmp_path, files)) == {("src/a.ts", "/api/v1/orders/open", "")}
