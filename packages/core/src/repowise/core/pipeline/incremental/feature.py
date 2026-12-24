@@ -43,6 +43,8 @@ def stamp_graph_update(state: dict[str, Any], decision: dict[str, Any] | None = 
             ),
             "files": [],
         }
+    # Also after a failed node write: a rebuild owes a re-score (``owe_rescore``), which
+    # writes every node again and stays owed until it succeeds.
     state["graph_update"] = {**decision, "built_by": graph_fingerprint()}
 
 

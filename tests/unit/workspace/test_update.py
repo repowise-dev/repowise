@@ -573,6 +573,52 @@ class TestUpdateWorkspace:
         assert member.update().health_rescored is True
         assert member.update().skipped_reason == "up_to_date"
 
+    @pytest.mark.parametrize("failures", [1, 2])
+    def test_a_failed_node_write_after_a_rebuild_is_made_up_for(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int
+    ) -> None:
+        """The re-score a rebuild owes writes every node again, and stays owed if that fails."""
+        from repowise.core.pipeline import persist
+
+        def nodes() -> list[dict]:
+            with closing(sqlite3.connect(member.repo / ".repowise" / "wiki.db")) as db:
+                db.row_factory = sqlite3.Row
+                rows = [dict(r) for r in db.execute("SELECT * FROM graph_nodes ORDER BY node_id")]
+            unstable = {"id", "created_at", "updated_at"}
+            return [{k: v for k, v in row.items() if k not in unstable} for row in rows]
+
+        def age() -> None:
+            _store_as_older(member.repo)
+            with closing(sqlite3.connect(member.repo / ".repowise" / "wiki.db")) as db, db:
+                db.execute("UPDATE graph_nodes SET start_line = 999, language = 'old'")
+                db.execute("DELETE FROM graph_nodes WHERE node_id = 'b.py::beta'")
+
+        member = _QuietMember(tmp_path)
+        age()
+        assert member.update().health_rescored is True
+        without_failure = nodes()
+        age()
+        assert nodes() != without_failure
+
+        write = persist.persist_graph_nodes
+        calls = 0
+
+        async def _fails_at_first(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= failures:
+                raise RuntimeError("database is locked")
+            return await write(*args, **kwargs)
+
+        monkeypatch.setattr(persist, "persist_graph_nodes", _fails_at_first)
+        assert member.update().health_rescored is (failures == 1)
+        if failures == 2:
+            assert nodes() != without_failure
+            assert member.update().health_rescored is True
+        assert calls > failures
+        assert nodes() == without_failure
+        assert member.update().skipped_reason == "up_to_date"
+
     def test_a_store_without_a_newer_column_is_asked_all_the_same(self, tmp_path: Path) -> None:
         member = _QuietMember(tmp_path)
         _store_as_older(member.repo)
