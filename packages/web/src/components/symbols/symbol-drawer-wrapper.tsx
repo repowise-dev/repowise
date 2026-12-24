@@ -130,7 +130,6 @@ export function SymbolDrawerWrapper({ symbol, repoId, onClose }: Props) {
         betweenness_percentile: metrics?.betweenness_percentile ?? null,
         betweenness_scored: metrics?.betweenness_scored ?? true,
         community_label: metrics?.community_label ?? null,
-        entry_point_score: metrics?.entry_point_score ?? null,
       },
       git: git
         ? {

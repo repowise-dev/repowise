@@ -9,10 +9,10 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
-import { providesWords } from "./link-words";
+import { placeWords, providesWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
 import { TEXT_LINK, nameList } from "./system-answers";
-import { folderBeside, linkFrom, linkTo, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
+import { countRepos, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
 
 /** Rows a table lists before "Show all". */
 const TABLE_ROWS = 25;
@@ -108,6 +108,7 @@ export function PartsTable({ title, parts, view, selected, onShow, copy }: Parts
         .sort((a, b) => used(b.near) - used(a.near) || total(b.near) - total(a.near)),
     [parts, near],
   );
+  const repos = useMemo(() => countRepos(view.parts), [view]);
   const names = (ids: Set<string> | undefined) => (ids?.size ? nameList([...ids], view, copy, CELL_NAMES) : null);
   return (
     <FactTable
@@ -117,7 +118,7 @@ export function PartsTable({ title, parts, view, selected, onShow, copy }: Parts
       rows={rows.map(({ part, near: n }) => ({
         id: part.id,
         name: part.label,
-        detail: [folderBeside(part), copy.kind(part.kind), providesWords(part, copy)].filter(Boolean).join(", "),
+        detail: [copy.kind(part.kind), placeWords(part, part.label === part.name ? repos : 1, copy), part.run?.noDeployFile ? copy.noDeployFile : providesWords(part, copy)].filter(Boolean).join(", "),
         on: part.id === selected,
         onOpen: () => onShow(part.id),
         cells: [names(n?.calledBy), names(n?.calls), names(n?.data)],
@@ -146,7 +147,7 @@ function partNeighbours(view: SystemView): Map<string, PartNeighbours> {
   };
   for (const link of view.links) {
     at(link.provider).usedBy.add(link.user);
-    const [from, to] = [linkFrom(link), linkTo(link)];
+    const { from, to } = link;
     (link.role === "calls" ? at(from).calls : at(from).data).add(to);
     (link.role === "calls" ? at(to).calledBy : at(to).data).add(from);
   }

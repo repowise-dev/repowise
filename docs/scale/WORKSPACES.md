@@ -124,6 +124,8 @@ An OpenAPI 3 operation's route is its path under the path of the document's `ser
 
 A thin wrapper is a JS or TS function, or a member of an object literal, whose one request starts its path with a parameter: ``get: url => superagent.get(`${API_ROOT}${url}`)``, `request(method, path)` calling ``fetch(`${API_URL}/${path}`, { method })``, or `request(options)` calling `fetch(options.url, options)`. Each call to it (`requests.get('/user')`) is read as a request with the caller's arguments put in, through as many layers as the code stacks. Wrappers and the string constants they prefix travel to the files importing them by relative or `@/` paths. An exported constant read from the environment with a literal fallback (`process.env.API_URL || 'http://localhost:8080/api'`) takes the fallback.
 
+In Python, a `requests`, `httpx` or `aiohttp` call is also resolved through the index, when its URL is written somewhere else: in a constant or setting of another file, a field of the client's class, a function's return value, or the caller of the repo's own request helper. A helper's request then appears at each call that names a path (`_get("projects/all")`), with `hops` in its `meta` for the functions in between. A URL that takes more than 16 values, or that only exists at run time, is not listed, and a call that can send several verbs has the method `*`. A setting read with a default (`os.getenv("API_URL", "http://localhost:8000/api")`) takes the default's path, unless a deploy file sets another address on the program the call is in. This needs a repo indexed with its package calls, which any index made by 0.65 or later stores.
+
 **Database tables:**
 
 | Language | Providers (tables declared) | Consumers (tables queried) |
@@ -134,7 +136,7 @@ A thin wrapper is a JS or TS function, or a member of an object literal, whose o
 | PHP | Eloquent, Laravel migrations | SQL strings, `DB::table` |
 | Java / Kotlin | JPA | SQL strings |
 | Go | | SQL strings |
-| C# | EF Core | SQL strings |
+| C# | EF Core models and migrations | SQL strings |
 | Ruby | ActiveRecord | SQL strings |
 | C / C++ | | SQL strings |
 
@@ -335,9 +337,11 @@ The System Map answers what a service is connected to and what a change to it ca
 - **Answers for the selected service**, under the drawing: **Called by**, **Calls**, **Data and queues**, and **If it changes** (its [blast radius](#cross-repo-blast-radius)). Open a row for each route with the file and line of the call and of the code that serves it.
 - **A table** of every service, with or without links.
 
+When the workspace has a run view that finds at least two connected services, the page shows what your deploy files start instead: services, workers and jobs, the topics and data stores between them, and the outside systems they call. A line without an arrow head means the configuration names a store but not which way the data goes. It is read from files, not from a live system, and each service names the file it was read from. A call opens to the file and line it was read from, on both sides when the code that serves it was found. A link is worded as likely when another service on the same folder could be the one that makes it. A service no deploy file starts says "Can run, no deploy file found", and an image no code here was matched to is named as "Not placed" under the map.
+
 A service with no connection says "No connection found yet". That is a gap in what was read, not proof that nothing calls it. When nothing was found to or from a service, **If it changes** says it cannot tell instead of counting zero.
 
-The selection is in the URL, so a view can be shared. Links made for the earlier map open the same service or system.
+The selection is in the URL, so a view can be shared. Links made for the earlier map open the same service or system when it is on this one, and the page says so when it is not.
 
 ---
 

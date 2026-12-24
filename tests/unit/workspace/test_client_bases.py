@@ -201,10 +201,11 @@ def test_this_reads_static_fields_only_in_static_members(tmp_path: Path) -> None
     assert _paths(tmp_path, "src/api.ts", text) == set()
 
 
-def test_a_field_read_from_the_environment_stays_the_host(tmp_path: Path) -> None:
+@pytest.mark.parametrize("read", ["process.env.API_URL", "import.meta.env.API_URL"])
+def test_a_field_read_from_the_environment_stays_the_host(tmp_path: Path, read: str) -> None:
     text = (
         "class A {\n"
-        "  private baseUrl = process.env.API_URL;\n"
+        f"  private baseUrl = {read};\n"
         "  async g() { return fetch(`${this.baseUrl}/api/users`); }\n"
         "}\n"
     )

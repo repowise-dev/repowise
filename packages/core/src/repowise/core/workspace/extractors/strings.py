@@ -18,6 +18,15 @@ inlined; any other expression becomes ``${expr}``. An escaped brace (``{{``) is
 refused rather than corrupted, because no later step can tell it from a
 parameter.
 
+A JS condition ``host ? `${host}/api` : "/api"`` reads as ``${process.env.HOST}/api`` where
+``host`` is a setting: ``process.env.HOST`` with no default or an empty one, or a name the file
+sets once to it in a statement of one line. Refused: any other key, a negated, nested or
+several-line condition, branches that differ after the hole, a tail that holds the key again, a
+tail with no leading slash, a variable the bundler sets (``NODE_ENV``, ``import.meta.env.MODE``),
+``process.env.K as string`` and ``process.env.K!``, a statement with no ``;`` that a comment
+follows. A variable that the framework does not expose to the browser (no ``NEXT_PUBLIC_``) is
+undefined in a client component; it is still named.
+
 The bracket scanner here is quote- and template-aware and knows nothing about
 comments; ``ingestion.framework_routes`` keeps its own comment-aware scanner.
 """
@@ -343,8 +352,8 @@ def _literal_text(
     if syntax.refuse is not None and syntax.refuse.search(body):
         return None
     if syntax.interpolation is None:
-        if not constants:
-            return body
+        if len(constants) == getattr(constants, "settings", 0):
+            return body  # a setting is never inlined, so it alone folds no hole
         return _TEMPLATE_INTERP_RE.sub(lambda m: _fold(m.group(1), syntax, constants), body)
 
     def sub(m: re.Match[str]) -> str:
@@ -472,6 +481,63 @@ def _concat(text: str, syntax: StringSyntax, constants: dict[str, str]) -> str |
     return "".join(out)
 
 
+# The start of a JS read of the environment, and the operators that give a value a fallback.
+ENV_READ_RE = re.compile(r"(?:process\.env|import\.meta\.env)\b")
+FALLBACK_OP_RE = re.compile(r"\|\||\?\?")
+
+
+def fallback_operands(expr: str) -> list[str]:
+    """The operands of *expr* split at each ``||`` and ``??``: ``a || ""`` gives ``["a", '""']``."""
+    return [part.strip() for part in FALLBACK_OP_RE.split(expr)]
+
+
+def setting_text(expr: str) -> str | None:
+    """``${process.env.K}`` where the JS *expr* reads K with no default or an empty one."""
+    read, *rest = fallback_operands(expr)
+    if len(rest) > 1 or (rest and resolve_string(rest[0], JS_SYNTAX) != ""):
+        return None
+    return _env_hole(read)
+
+
+@dataclass(frozen=True)
+class Fallback:
+    """A JS value read from *key*, else the empty text, with *tail* after it."""
+
+    key: str
+    tail: str
+
+
+def fallback(text: str, syntax: StringSyntax, constants: dict[str, str]) -> Fallback | None:
+    """The key and tail of the JS condition ``key ? `${key}/tail` : "/tail"``, else ``None``."""
+    key, mark, rest = (part.strip() for part in text.partition("?"))
+    branches = split_top_level(rest, ":")
+    if not mark or not NAME_RE.fullmatch(key) or len(branches) != 2:
+        return None
+    then, other = (_parse_literal(branch, syntax) or ("", "", "") for branch in branches)
+    if then[1] != "`":
+        return None
+    hole = _TEMPLATE_INTERP_RE.match(then[2])
+    if hole is None or hole.group(1).strip() != key or not other[2].startswith("/"):
+        return None
+    if other[2] != then[2][hole.end() :] or (other[1] != "`" and "${" in other[2]):
+        return None  # compared unfolded; a plain quote sends `${` as written
+    if any(h.group(1).strip() == key for h in _TEMPLATE_INTERP_RE.finditer(other[2])):
+        return None  # the key is the host in one branch and empty in the other
+    tail = _literal_text(other, syntax, constants)
+    return Fallback(key, tail) if tail is not None else None
+
+
+def setting_of(key: str, constants: dict[str, str]) -> str | None:
+    """``${process.env.K}`` where the JS *key* reads K, or is one of *constants* that does."""
+    return setting_text(key) or setting_text(constants.get(key, ""))
+
+
+def _condition(text: str, syntax: StringSyntax, constants: dict[str, str]) -> str | None:
+    found = fallback(text, syntax, constants) if syntax is JS_SYNTAX else None
+    read = found and setting_of(found.key, constants)
+    return read + found.tail if found and read else None
+
+
 def resolve_string(
     expr: str, syntax: StringSyntax, constants: dict[str, str] | None = None
 ) -> str | None:
@@ -487,7 +553,7 @@ def resolve_string(
     parsed = _parse_literal(text, syntax)
     if parsed is not None:
         return _literal_text(parsed, syntax, constants)
-    for fold in (_format_template, _format_method, _join, _concat):
+    for fold in (_format_template, _format_method, _join, _concat, _condition):
         folded = fold(text, syntax, constants)
         if folded is not None:
             return folded
@@ -562,6 +628,31 @@ def _rebound_names(content: str) -> frozenset[str]:
     return frozenset(names).union(*(b.names for b in _js_bindings(content)))
 
 
+_JS_FUNCTION_RE = re.compile(r"\bfunction\b[^(){}\n]{0,120}\(([^()]{0,2000})")
+_JS_DECLARED_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)")
+
+
+def js_bound_names(code: str) -> frozenset[str]:
+    """Names the JS or TS *code*, its strings and comments blanked, declares or takes as parameters."""
+    names = {m.group(1) for m in _JS_DECLARED_RE.finditer(code)}
+    for pattern in (_JS_FUNCTION_RE, *_INNER_BINDING_RES[1:3]):
+        for m in pattern.finditer(code):
+            for parameter in split_top_level(m.group(1), ","):
+                names.update(_parameter_names(parameter))
+    return frozenset(names).union(*(b.names for b in _js_bindings(code)))
+
+
+def _parameter_names(parameter: str) -> Iterator[str]:
+    """The names one parameter binds: ``x`` of ``x: T = y``, ``a`` and ``c`` of ``{ a, b: c = d }``."""
+    parameter = parameter.strip().removeprefix("...").strip()
+    if parameter[:1] in ("{", "["):
+        end = match_paren(parameter, 0, closer="}" if parameter[0] == "{" else "]")
+        for entry in split_top_level(parameter[1:end], ","):
+            yield from _parameter_names(entry.partition("=")[0].rpartition(":")[2])
+    elif (name := re.match(r"[A-Za-z_$][\w$]*", parameter)) is not None:
+        yield name.group()
+
+
 def url_on_base(url: str, syntax: StringSyntax, constants: dict[str, str], content: str) -> str:
     """Resolved *url* with the path of the base it starts with, when *content* assigns that base one.
 
@@ -615,7 +706,9 @@ def string_constants(
         into = owned if m.groupdict().get("own") else seen
         # A second assignment retires the name whatever it assigns: the reader
         # cannot tell which one reaches the use site.
-        into[name] = None if name in into or resolve_string(rhs, syntax) is None else rhs
+        ends = _ends_statement(text, m.start("rhs"), m.end("rhs"))  # else `|| 'x'` may follow
+        settled = resolve_string(rhs, syntax) is not None or _setting_entry(rhs, syntax, ends)
+        into[name] = None if name in into or not settled else rhs
     for name, rhs in owned.items():
         # A `self.X` that does not settle, or that a class or module `X` also
         # assigns, blocks the `self.X` lookup alone: the bare `X` keeps folding.
@@ -634,7 +727,19 @@ def string_constants(
     for m in _MULTI_ASSIGN_RE.finditer(text):
         for name in m.group(1).replace(" ", "").split(","):
             seen[name.lstrip("$")] = None
-    return {name: text for name, text in seen.items() if text is not None}
+    out = _Constants((name, text) for name, text in seen.items() if text is not None)
+    out.settings = sum(_setting_entry(text, syntax) for text in out.values())
+    return out
+
+
+class _Constants(dict[str, str]):
+    # How many entries are settings or conditions, counted once per file for `_literal_text`.
+    settings = 0
+
+
+def _setting_entry(rhs: str, syntax: StringSyntax, ends: bool = True) -> bool:
+    # A setting, or a condition on a name, resolves only where its key is settled.
+    return ends and syntax is JS_SYNTAX and bool(setting_text(rhs) or fallback(rhs, syntax, {}))
 
 
 def _record_class_statics(content: str, seen: dict[str, str | None]) -> None:
@@ -868,12 +973,27 @@ _LITERAL_THEN_COMMENT_RE = re.compile(
 # The start of a value that is one whole read of the environment, ``${process.env.NAME}``.
 ENV_HOLE = "${process.env."
 _ENV_READ_RE = re.compile(
-    r"""process\.env(?:\.(?P<dot>[A-Za-z_]\w*)|\[\s*(?P<q>['"])(?P<index>[A-Za-z_]\w*)(?P=q)\s*\])"""
+    rf"""{ENV_READ_RE.pattern}(?:\.(?P<dot>[A-Za-z_]\w*)|\[\s*(?P<q>['"])(?P<index>[A-Za-z_]\w*)(?P=q)\s*\])"""
     r"""(?:\s*(?://[^\n]*|/\*(?:(?!\*/).)*\*/))*""",
     re.DOTALL,
 )
+# Variables that the bundler sets, not the deployment: Vite's own are on ``import.meta.env`` only.
+_BUILT_IN_VARIABLES = {
+    "process": frozenset({"NODE_ENV"}),
+    "import": frozenset({"NODE_ENV", "BASE_URL", "MODE", "DEV", "PROD", "SSR"}),
+}
+
+
+def _env_hole(read: str) -> str | None:
+    # ``${process.env.K}`` where *read* is one read of a variable the deployment sets.
+    m = _ENV_READ_RE.fullmatch(read)
+    key = m and (m.group("dot") or m.group("index"))
+    built_in = _BUILT_IN_VARIABLES[read.partition(".")[0]] if key else ()
+    return f"{ENV_HOLE}{key}}}" if key and key not in built_in else None
+
+
 # An entry that holds only comments, such as the one after a trailing comma.
-_NO_ENTRY_RE = re.compile(r"(?:\s|//[^\n]*|/\*(?:(?!\*/).)*\*/)*", re.DOTALL)
+COMMENTS_RE = re.compile(r"(?:\s|//[^\n]*|/\*(?:(?!\*/).)*\*/)*", re.DOTALL)
 
 
 def map_entry(entry: str) -> tuple[str, str, int] | None:
@@ -918,7 +1038,7 @@ def _fold_members(
         entry = content[start + 1 : end]
         member = map_entry(entry)
         if member is None:
-            if not _NO_ENTRY_RE.fullmatch(entry):
+            if not COMMENTS_RE.fullmatch(entry):
                 # A spread, a shorthand, a method, a getter or a computed key may set any key here.
                 seen[f"{prefix}.*"] = None
                 if keep_env:
@@ -930,8 +1050,8 @@ def _fold_members(
             _retire_env(seen, name)
         if value[0] in _QUOTES and "/" in value and len(value) <= _MEMBER_VALUE_MAX:
             value = _LITERAL_THEN_COMMENT_RE.sub(r"\g<lit>", value)
-        if keep_env and (env := _ENV_READ_RE.fullmatch(value)) is not None:
-            seen[name] = None if name in seen else f"{ENV_HOLE}{env.group('dot') or env.group('index')}}}"
+        if keep_env and (env := _env_hole(value)) is not None:
+            seen[name] = None if name in seen else env
             continue
         if value[0] not in _MEMBER_VALUE_START or len(value) > _MEMBER_VALUE_MAX:
             seen[name] = None
@@ -1623,8 +1743,11 @@ def syntax_for_suffix(suffix: str) -> StringSyntax | None:
 
 __all__ = [
     "APEX_SYNTAX",
+    "COMMENTS_RE",
     "CSHARP_SYNTAX",
     "ENV_HOLE",
+    "ENV_READ_RE",
+    "FALLBACK_OP_RE",
     "GO_SYNTAX",
     "JAVA_SYNTAX",
     "JS_SYNTAX",
@@ -1637,10 +1760,14 @@ __all__ = [
     "SCAN_LIMIT",
     "Arg",
     "ClassFields",
+    "Fallback",
     "StringSyntax",
     "call_arguments",
     "enclosing_local",
+    "fallback",
+    "fallback_operands",
     "inline_names",
+    "js_bound_names",
     "js_class_fields",
     "js_first_parameter_scope",
     "js_local_value",
@@ -1652,6 +1779,8 @@ __all__ = [
     "resolve_argument",
     "resolve_string",
     "select_argument",
+    "setting_of",
+    "setting_text",
     "split_first_arg",
     "split_top_level",
     "string_constants",
