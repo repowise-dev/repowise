@@ -47,6 +47,10 @@ UPDATE carts USE INDEX (i) SET n = 1
 UPDATE carts PARTITION (p0) SET n = 1
 SELECT id FROM users AS OF SYSTEM TIME '-1s' WHERE id = 1
 select name username from users order by name
+select id uid from users where email like ?
+select amount total from payments where deleted_at is null
+select balance current from accounts for update
+SELECT id FROM dbo..Orders WHERE id = 1
 UPDATE carts c JOIN users u ON u.id = c.user_id SET c.n = 1
 UPDATE carts WITH (ROWLOCK) SET n = 1
 UPDATE carts, users u SET carts.n = u.n

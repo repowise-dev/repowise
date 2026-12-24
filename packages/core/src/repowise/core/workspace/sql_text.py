@@ -31,7 +31,7 @@ _WORD = (
     r'(?:""[^"]+""|\\"[^"\\]+\\"|"[^"]+"|`[^`]+`|\[[^\]]+\]'
     r'|(?:%\[\d+\]\w|:(?=\w)|[^\s(),;:."`\[\]])+)'
 )
-_TABLE = rf"(?:{_WORD}(?:\.{_WORD})*)"
+_TABLE = rf"(?:{_WORD}(?:\.\.?{_WORD})*)"
 _COMMENTS_RE = re.compile(r"(?:--|#\s)[^\n]*(?:\n|$)|/\*.*?(?:\*/|\Z)", re.DOTALL)
 _VERB_RE = re.compile(r"[\s(]*(SELECT|INSERT|UPDATE|DELETE)\b\s*", re.IGNORECASE)
 
@@ -46,7 +46,7 @@ _CLAUSE = (
     r"|FOR\s+(?:UPDATE|SHARE|KEY|NO\s+KEY|SYSTEM_TIME|JSON|XML|BROWSE)\b"
     r"|(?:USE|FORCE|IGNORE)\s+(?:INDEX|KEY)\b|INDEXED\s+BY\b|START\s+WITH\b|OPTION\s*\("
     r"|(?:TABLE)?SAMPLE\b|(?:UN)?PIVOT\b|SETTINGS\b|FORMAT\s+\w+\s*;?\s*\Z|LOCK\s+IN\b|INTO\s|ALLOW\s+FILTERING\b"
-    r"|AS\s+OF\b|EMIT\s+CHANGES\b)"
+    r"|AS\s+OF\b|ON\s+CLUSTER\b|EMIT\s+CHANGES\b)"
 )  # fmt: skip
 _CLAUSE_RE = re.compile(_CLAUSE, re.IGNORECASE)
 _FROM_RE = re.compile(r"\bFROM\b\s*", re.IGNORECASE)
@@ -89,7 +89,9 @@ _ITEM_WORDS_RE = re.compile(
 )
 #: A select item that is no English: ``*``, ``u.name``, ``count(*)``.
 _COLUMN_RE = re.compile(r"\*|\w+\.(?:\w+|\*)|\w+\s*\(\s*\*\s*\)[^,]*")
-_SORTS_RE = re.compile(r"\b(?:ORDER|GROUP)\s+BY\b", re.IGNORECASE)
+_GOES_ON_RE = re.compile(
+    r"\b(?:(?:ORDER|GROUP)\s+BY|JOIN|FOR\s+UPDATE)\b|\bLIMIT\s+[\d:?$%]", re.IGNORECASE
+)
 _DELETE_WORDS_RE = re.compile(r"(?:TOP|LOW_PRIORITY|QUICK|IGNORE)\b", re.IGNORECASE)
 _QUANTIFIER_RE = re.compile(
     r"\s*(?:(?:DISTINCT|ALL|TOP\b\s*(?:\(\s*)?[^\s()]+(?:\s*\))?|SQL_\w+|STRAIGHT_JOIN)\s+)+",
@@ -153,10 +155,10 @@ def _select(rest: str, loud: bool, label: bool) -> bool:
     items = rest[: source.start()]
     listed = _items(items)
     if not loud and any(_is_sentence(item) for item in listed):
-        # ``id uid`` is a column and its name when the statement goes on to compare or sort.
+        # ``id uid`` is a column and its name when the statement goes on as SQL does.
         where = _WHERE_RE.search(rest, source.end())
-        compares = where is not None and re.search(r"[=<>]", rest[where.end() :])
-        if not compares and not _SORTS_RE.search(rest, source.end()):
+        compares = where is not None and _COMPARISON_RE.search(rest, where.end())
+        if not compares and not _GOES_ON_RE.search(rest, source.end()):
             return False
     # A sentence has no ``*`` and no ``u.name``, so its FROM may be cut short anywhere.
     marked = any(_COLUMN_RE.fullmatch(item) for item in listed)
