@@ -244,6 +244,16 @@ covering tests were matched by file is listed in `matched_by_file`, and the sele
 and the CLI name it. Function-scoped matching (a change wholly inside function bodies)
 and module-level matching (below) still need a map at the base or head.
 
+## Which files are tests
+
+Selection names a file as a test when its name says so (`test_a.py`, `a.spec.ts`,
+`CartTests.cs`). In a test tree the text decides for the rest
+(`analysis/test_case_text.py`): `test/app.js` with an `it('...')`, `tests/build.rs` with a
+`#[test]` or `CartTester.cs` with a `[Fact]` is a test, and a file with no case is a helper,
+whose importers run instead. This covers Python (outside a pytest config, or with a name its
+`python_files` takes), JavaScript and TypeScript, Java and Kotlin, C# and F#, C++ and Rust.
+Go, Ruby, PHP and Perl runners go by the file name, and so does selection.
+
 ## Module-level changes
 
 pytest-cov records a module's top-level lines (imports, constants, class bodies,
