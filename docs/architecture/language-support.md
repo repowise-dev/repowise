@@ -537,11 +537,12 @@ repositories, are the calls the compiler resolved:
 | C | `global_unique` | 1,094 of 1,124 | guess |
 | C++ | `receiver_field_global` | 1,065 of 1,100 | guess |
 | C++ | `receiver_typed_global` | 2,584 of 2,708 | guess |
-| C++ | `global_unique` | 790 of 1,425 | guess |
+| C++ | `global_unique` | 1,148 of 1,425 | guess |
 | Java | `receiver_field_global` | 351 of 363 | guess |
 | Java | `receiver_typed_global` | 2,025 of 2,326 | guess |
 
-Every other language and kind had fewer than 200 such calls, and stays a guess. The share of
+In the last C++ row, 358 of the right calls are macros linked to their definition in the other
+`#ifdef` branch. Every other language and kind had fewer than 200 such calls, and stays a guess. The share of
 guessed calls beside an empty list counts by kind alone, whatever the language.
 
 Every origin, highest evidence first:
