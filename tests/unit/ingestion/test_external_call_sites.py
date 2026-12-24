@@ -410,6 +410,17 @@ def test_a_value_of_no_certain_library_type_gives_no_row(tmp_path: Path, body: s
     assert _typed(_build(tmp_path, {"a.py": src})) == set()
 
 
+def test_a_method_that_two_library_classes_may_have_gives_no_row(tmp_path: Path) -> None:
+    src = (
+        "import httpx\nimport requests\n\n"
+        "class One(httpx.Client): pass\nclass Two(httpx.Client, requests.Session): pass\n\n"
+        "def f(x):\n    One().get(x)\n    Two().get(x)\n"
+    )
+    assert _typed(_build(tmp_path, {"a.py": src})) == {
+        ("a.py", 8, "One()", "httpx.Client", "get", "inherited")
+    }
+
+
 def test_a_typed_call_in_a_test_file_gives_no_row(tmp_path: Path) -> None:
     src = "import httpx\n\ndef f(x):\n    c = httpx.Client()\n    c.get(x)\n"
     built = _build(tmp_path, {"a.py": src, "tests/test_a.py": src})

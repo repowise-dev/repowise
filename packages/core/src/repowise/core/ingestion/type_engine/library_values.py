@@ -94,16 +94,24 @@ class LibraryValues(Definitions):
             return self._library_type(expr[1], env)
         if len(answer.outside) != 1 or answer.outside[0].startswith(NO_IMPORT):
             return None
-        held = {arm and arm[0] for arm in arms(self.value(expr[1], env)) if arm != NULL}
+        value = arms(self.value(expr[1], env))
+        held = {arm and arm[0] for arm in value if arm != NULL}
         name = answer.outside[0].removesuffix(f".{expr[2]}")
         if not held or name == answer.outside[0]:
             return None
         if held <= {"c", "v", "s"}:
-            return Receiver(name, "inherited")
+            only = all(self._derives_from_one(arm) for arm in value if arm != NULL)
+            return Receiver(name, "inherited") if only else None
         if held != {"x"} or not is_type(name):
             return None
         made = self._library_type(expr[1], env)
         return made if made is not None and made.type == name else Receiver(name, "declared")
+
+    def _derives_from_one(self, t: Any) -> bool:
+        """Whether one library type at most is above *t*: nobody read them, so of two either
+        may have the member."""
+        line = self.index.ancestors(t)
+        return not line.unknown and len({at.type[1] for at in line.chain if at.type[0] == "x"}) < 2
 
     def _library_type(self, expr: Any, env: Frame, hops: int = 0) -> Receiver | None:
         """The library type of *expr*, by what it is written to be or what made it."""
