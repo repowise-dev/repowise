@@ -57,7 +57,7 @@ def introduction(docs: Mapping[str, bytes]) -> DocSection | None:
     said: list[str] = []
     start = end = 0
     lines = _visible_lines(docs[path].decode("utf-8", errors="replace"))
-    for first, block in _before_usage(lines, rst=path.lower().endswith(".rst")):
+    for first, block in _before_usage(lines, said, rst=path.lower().endswith(".rst")):
         kept = _plain(block) if block else []
         if block and not kept:
             continue
@@ -89,15 +89,20 @@ def _visible_lines(readme: str) -> list[str]:
     return _TAG.sub(lambda m: _blank(m) + m[0].replace("\n", " "), text).splitlines()
 
 
-def _before_usage(lines: list[str], *, rst: bool) -> Iterator[tuple[int, list[str]]]:
-    """``(first line, lines)`` of each block up to the how-to part; a heading has no lines."""
+def _before_usage(
+    lines: list[str], said: list[str], *, rst: bool
+) -> Iterator[tuple[int, list[str]]]:
+    """``(first line, lines)`` of each block up to the how-to part; a heading has no lines.
+
+    *said* is what the caller has taken so far.
+    """
     headings = 0
     aside = False
     for first, block in _paragraphs(lines, rst=rst):
         heading = _heading_of(block, rst=rst)
         if not heading:
             # In reStructuredText an indented block belongs to the directive above it.
-            if not (aside or (rst and block[0][:1].isspace())):
+            if not (aside or (rst and not said and block[0][:1].isspace())):
                 yield first, block
             continue
         # The document's title is the project's name, whatever word it starts with.
@@ -207,7 +212,8 @@ def _paragraphs(lines: list[str], *, rst: bool) -> Iterator[tuple[int, list[str]
         if block and not code and _heading_of(block, rst=rst):
             yield number - len(block) + 1, block
             block = []
-    if block:
+    # A fence that never closes is no paragraph.
+    if block and not before:
         yield len(lines) - len(block) + 1, block
 
 
