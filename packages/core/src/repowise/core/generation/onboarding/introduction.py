@@ -21,8 +21,10 @@ _ASIDE = re.compile(
     r"\W*(?:(?:table of )?contents|sponsors?|backers|supporters|news|announcements?)\b",
     re.IGNORECASE,
 )
-_HTML = r"a|b|br|center|div|em|h[1-6]|hr|i|img|p|picture|source|span|strong|sub|sup|table|tbody|td|tr"
-_TAG = re.compile(rf"</?(?:{_HTML})\b[^<>]*>", re.IGNORECASE)
+_TAG = re.compile(
+    r"</?(?:a|b|br|center|code|div|em|h[1-6]|hr|i|img|kbd|li|ol|p|picture|small|source|span|strong"
+    r"|sub|summary|sup|table|tbody|td|th|thead|tr|ul)\b[^<>]*>", re.IGNORECASE
+)
 _TARGET = r"(?:\([^()]*\)|\[[^\[\]]*\])"
 _IMAGE = rf"!\[[^\[\]]*\]{_TARGET}?"
 #: Badges, images and HTML tags: how a README looks, not what it says.
@@ -56,7 +58,7 @@ def introduction(docs: Mapping[str, bytes]) -> DocSection | None:
         return None
     said: list[str] = []
     start = end = 0
-    lines = _visible_lines(docs[path].decode("utf-8", errors="replace"))
+    lines = _visible_lines(docs[path].decode("utf-8-sig", errors="replace"))
     for first, block in _before_usage(lines, said, rst=path.lower().endswith(".rst")):
         kept = _plain(block) if block else []
         if block and not kept:
@@ -120,11 +122,9 @@ def _text(kept: list[tuple[int, str]]) -> str:
 
 def _follows(said: list[str], block: list[str], kept: list[tuple[int, str]]) -> bool:
     """Whether *block* opens the introduction or goes on with what is *said*."""
-    if not block:
-        return False
     plain = _text(kept)
     listed = bool(said) and said[-1].endswith(":") and _LIST.match(plain) is not None
-    return listed or _is_prose(block, plain, _MORE_WORDS if said else _MIN_WORDS)
+    return bool(block) and (listed or _is_prose(block, plain, _MORE_WORDS if said else _MIN_WORDS))
 
 
 def _fitting(said: list[str], kept: list[tuple[int, str]]) -> list[tuple[int, str]]:
@@ -187,11 +187,11 @@ def _plain(block: list[str]) -> list[tuple[int, str]]:
     return [(place, line) for place, line in lines if re.search(r"\w", line)]
 
 
-def _code_blocks(lines: list[str]) -> Iterator[int]:
+def _code_blocks(lines: list[str], *, rst: bool) -> Iterator[int]:
     """The number of the fenced block each line belongs to, 0 outside of one."""
     number, fenced = 0, False
     for line in lines:
-        fence = line.lstrip().startswith(("```", "~~~"))
+        fence = not rst and line.lstrip().startswith(("```", "~~~"))
         number += fence and not fenced
         yield number if fence or fenced else 0
         fenced ^= fence
@@ -201,7 +201,7 @@ def _paragraphs(lines: list[str], *, rst: bool) -> Iterator[tuple[int, list[str]
     """``(first line, lines)`` of each block between blank lines; a fence or heading is its own."""
     block: list[str] = []
     before = 0
-    for number, (line, code) in enumerate(zip(lines, _code_blocks(lines), strict=True), 1):
+    for number, (line, code) in enumerate(zip(lines, _code_blocks(lines, rst=rst), strict=True), 1):
         ends = code != before or (not code and (not line.strip() or line.startswith("#")))
         if block and ends:
             yield number - len(block), block

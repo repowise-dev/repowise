@@ -44,6 +44,7 @@ _GENERIC = "Lens gives you a `Vec<T>` of images, documented at <https://lens.dev
             (13, 13),
         ),
         (f"<details>\nRun `lens`</details>\n\n{_SAYS}\n", _SAYS, (4, 4)),
+        ("Press <kbd>o</kbd> and <code>Lens</code> opens every small image.\n", "Press o and Lens opens every small image.", (1, 1)),
         (f"# News Reader\n\n{_SAYS}\n", _SAYS, (3, 3)),
         ("Lens opens these many kinds of images:\n\n```\n1. small\n", "Lens opens these many kinds of images:", (1, 1)),
         (f"{_SAYS} It folds `<details>` and `</details>` too.\n", f"{_SAYS} It folds `<details>` and `</details>` too.", (1, 1)),
@@ -65,6 +66,7 @@ def test_the_introduction_is_the_first_prose(readme: str, text: str, span: tuple
     [
         "",
         "## Installation\n\nRun the installer and wait until it has finished its work.\n",
+        f"\ufeff# Installation\n\n{_SAYS}\n",
         "# Lens\n\n    lens open the first image that is in this folder\n",
         "# Lens\n",
         "# Lens\n\n## Install\n\nRun the installer and wait until it has finished its work.\n",
@@ -77,6 +79,12 @@ def test_the_introduction_is_the_first_prose(readme: str, text: str, span: tuple
 )
 def test_a_readme_that_does_not_introduce_gives_nothing(readme: str) -> None:
     assert introduction({"README.md": readme.encode()}) is None
+
+
+def test_a_title_underlined_with_tildes_opens_no_code_block() -> None:
+    found = introduction({"README.rst": f"Lens\n~~~~\n\n{_SAYS}\n".encode()})
+    assert found is not None
+    assert (found.text, found.start) == (_SAYS, 4)
 
 
 def test_the_body_of_a_directive_is_no_introduction() -> None:
