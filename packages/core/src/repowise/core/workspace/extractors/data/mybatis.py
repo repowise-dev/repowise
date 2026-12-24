@@ -50,6 +50,25 @@ def _sql_text(body: str) -> str:
     body = _TAG_STRIP_RE.sub(" ", body)
     return _PARAM_RE.sub("?", body)
 
+
+def _xml_fragments(ctx: ScanContext, block: str, base: int) -> dict[str, tuple[str, int]]:
+    """A mapper body's ``<sql>`` fragments by id: their body and start line."""
+    fragments: dict[str, tuple[str, int]] = {}
+    for m in _SQL_FRAGMENT_RE.finditer(block):
+        start = base + m.start()
+        if ctx.in_comment(start):
+            continue
+        fid = _ID_ATTR_RE.search(m.group("attrs"))
+        if fid is not None:
+            fragments[fid.group(1)] = (m.group("body"), line_at(ctx.content, start))
+    return fragments
+
+
+def _nested_refids(frag_body: str, seen: set[str]) -> list[str]:
+    """The fragment ids *frag_body* includes that *seen* does not hold yet."""
+    return [r.group(1) for r in _INCLUDE_RE.finditer(frag_body) if r.group(1) not in seen]
+
+
 # Array-form MyBatis annotations: @Select({"...", "..."}), @Update({...}), etc.
 _ARRAY_ANN_RE = re.compile(
     r"@(?P<ann>Select|Insert|Update|Delete)\s*\(\s*(?:value\s*=\s*)?\{(?P<items>.*?)\}\s*\)",
@@ -96,24 +115,28 @@ class MyBatisDialect:
         block = mapper.group("body")
         base = mapper.start("body")
 
-        fragments: dict[str, tuple[str, int]] = {}
-        for m in _SQL_FRAGMENT_RE.finditer(block):
-            start = base + m.start()
-            if ctx.in_comment(start):
-                continue
-            fid = _ID_ATTR_RE.search(m.group("attrs"))
-            if fid is not None:
-                fragments[fid.group(1)] = (m.group("body"), line_at(ctx.content, start))
+        fragments = _xml_fragments(ctx, block, base)
+        out, included = self._statement_rows(ctx, sql_strings, namespace, block, base)
+        out.extend(self._fragment_rows(ctx, sql_strings, fragments, included))
+        return out
 
+    def _statement_rows(
+        self,
+        ctx: ScanContext,
+        sql_strings: SqlStringsDialect,
+        namespace: str | None,
+        block: str,
+        base: int,
+    ) -> tuple[list[Contract], list[str]]:
+        """A mapper body's statement rows, and the fragment ids they include."""
         out: list[Contract] = []
         included: list[str] = []
         for m in _XML_STATEMENT_RE.finditer(block):
             start = base + m.start()
             if ctx.in_comment(start):
                 continue
-            body = _sql_text(m.group("body"))
             line = line_at(ctx.content, start)
-            tag_verb = m.group("tag").lower()
+            verb = m.group("tag").lower()
             statement = _ID_ATTR_RE.search(m.group("attrs"))
             method = (
                 {"namespace": namespace, "id": statement.group(1)}
@@ -124,20 +147,27 @@ class MyBatisDialect:
 
             # One row per table per statement: two statements on a table are
             # two rows, each on the method that runs it.
-            for table_raw, verb in sql_strings._tables_in(body):
-                contract = build_table_consumer(
+            out.extend(
+                self._sql_rows(
                     ctx,
-                    table_raw=table_raw,
-                    verb=verb or tag_verb,
-                    client=self.name,
+                    sql_strings,
+                    _sql_text(m.group("body")),
+                    verb=verb,
                     line=line,
-                    origin=ContractOrigin.SQL_STRING,
+                    method=method,
                 )
-                if contract is None:
-                    continue
-                contract.meta.update(method)
-                out.append(contract)
+            )
+        return out, included
 
+    def _fragment_rows(
+        self,
+        ctx: ScanContext,
+        sql_strings: SqlStringsDialect,
+        fragments: dict[str, tuple[str, int]],
+        included: list[str],
+    ) -> list[Contract]:
+        """The rows of the included ``<sql>`` fragments, nested ones included."""
+        out: list[Contract] = []
         seen_fragments: set[str] = set()
         queue = list(dict.fromkeys(included))
         idx = 0
@@ -148,22 +178,45 @@ class MyBatisDialect:
                 continue
             seen_fragments.add(refid)
             frag_body, frag_line = fragments[refid]
-            for r in _INCLUDE_RE.finditer(frag_body):
-                nested = r.group(1)
-                if nested not in seen_fragments:
-                    queue.append(nested)
-            for table_raw, verb in sql_strings._tables_in(_sql_text(frag_body)):
-                # A fragment is a piece of a query, most often the read half.
-                contract = build_table_consumer(
+            queue.extend(_nested_refids(frag_body, seen_fragments))
+            # A fragment is a piece of a query, most often the read half.
+            out.extend(
+                self._sql_rows(
                     ctx,
-                    table_raw=table_raw,
-                    verb=verb or "select",
-                    client=self.name,
+                    sql_strings,
+                    _sql_text(frag_body),
+                    verb="select",
                     line=frag_line,
-                    origin=ContractOrigin.SQL_STRING,
+                    method={},
                 )
-                if contract is not None:
-                    out.append(contract)
+            )
+        return out
+
+    def _sql_rows(
+        self,
+        ctx: ScanContext,
+        sql_strings: SqlStringsDialect,
+        body: str,
+        *,
+        verb: str,
+        line: int,
+        method: dict[str, str],
+    ) -> list[Contract]:
+        """One SQL body's table rows, tagged with the mapper *method* if any."""
+        out: list[Contract] = []
+        for table_raw, sql_verb in sql_strings._tables_in(body):
+            contract = build_table_consumer(
+                ctx,
+                table_raw=table_raw,
+                verb=sql_verb or verb,
+                client=self.name,
+                line=line,
+                origin=ContractOrigin.SQL_STRING,
+            )
+            if contract is None:
+                continue
+            contract.meta.update(method)
+            out.append(contract)
         return out
 
     def _extract_java(self, ctx: ScanContext) -> list[Contract]:
