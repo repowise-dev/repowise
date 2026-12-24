@@ -53,6 +53,7 @@ export const PART_SHAPES: Readonly<Record<ShapeName, PartShape>> = {
     outline: (w, h) => rect(0, STACK, w - STACK, h - STACK, RADIUS),
     back: (w, h) =>
       `M${STACK} ${STACK}A${RADIUS} ${RADIUS} 0 0 1 ${STACK + RADIUS} 0H${w - RADIUS}a${RADIUS} ${RADIUS} 0 0 1 ${RADIUS} ${RADIUS}V${h - STACK - RADIUS}a${RADIUS} ${RADIUS} 0 0 1 ${-STACK} ${RADIUS - 1}V${STACK + RADIUS}a${RADIUS} ${RADIUS} 0 0 0 ${-RADIUS} ${-RADIUS}z`,
+    detail: (w, h) => `M${RADIUS} ${STACK}H${w - STACK - RADIUS}a${RADIUS} ${RADIUS} 0 0 1 ${RADIUS} ${RADIUS}V${h - RADIUS}`,
   },
   sheet: {
     inset: { left: 12, right: FOLD + 5, top: 9, bottom: 9 },
