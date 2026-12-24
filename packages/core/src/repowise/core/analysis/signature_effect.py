@@ -228,6 +228,8 @@ def _normalize(signature: str, lang: str | None) -> str:
     text = re.sub(r"\s+", " ", _strip_comments(signature or "", lang)).strip()
     if lang == "go":
         return _GO_EMPTY_INTERFACE.sub("any", text)
+    if lang in ("java", "kotlin", "csharp"):  # ``Map<K,V>`` is ``Map<K, V>``
+        text = re.sub(r"\s*,\s*", ", ", text)
     if lang in ("java", "kotlin"):
         return _JVM_ANNOTATION.sub("", text)
     if lang == "csharp":
@@ -844,8 +846,15 @@ def _compare_type(old: str, new: str, lang: str | None, subject: str | None, not
         notes.add(EFFECT_BREAKING, f"changed {what} from `{old}` to `{new}`")
 
 
+#: A bounded Java wildcard, which accepts the bare type argument and more.
+_WILDCARD = re.compile(r"\? (?:extends|super) ")
+
+
 def _widens(narrow: str, wide: str, lang: str | None) -> bool:
-    """Whether every member of the union *narrow* is a member of the union *wide*."""
+    """Whether every member of the union *narrow* is a member of the union
+    *wide*, or Java's *wide* is *narrow* with wildcards for its type arguments."""
+    if lang == "java" and _WILDCARD.sub("", narrow) == _WILDCARD.sub("", wide):
+        return len(_WILDCARD.findall(wide)) > len(_WILDCARD.findall(narrow))
     lhs, rhs = _split(narrow, lang, seps="|"), _split(wide, lang, seps="|")
     return lhs is not None and rhs is not None and set(lhs) < set(rhs)
 

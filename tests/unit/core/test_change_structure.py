@@ -396,8 +396,8 @@ def test_a_file_compared_on_neither_side_leaves_the_api_partly_known():
 
 def _sides(base: dict[str, str], head: dict[str, str], closed: frozenset[str] = frozenset()):
     """``(impact, inputs)`` from real parses of both sides."""
-    b = st._parse({p: t.encode() for p, t in base.items()})
-    h = st._parse({p: t.encode() for p, t in head.items()})
+    b = st.parse_files({p: t.encode() for p, t in base.items()})
+    h = st.parse_files({p: t.encode() for p, t in head.items()})
     inputs = st.ApiInputs(
         {"links": []}, b, h, st.public_ids(b), tuple(sorted({*base, *head})), (), closed, head
     )
@@ -573,6 +573,43 @@ def test_a_csharp_or_go_name_moved_to_another_file_of_its_namespace_is_no_remova
     assert _rows({"p/a.go": go}, {"p/a.go": "package p\n", "q/b.go": go}) == {"Open": "uncertain"}
 
 
+def test_a_csharp_namespace_written_without_its_block_moves_nothing():
+    block = "namespace N\n{\n public class A\n {\n  public void F() {}\n  public void G() {}\n }\n}\n"
+    flat = "namespace N;\n\npublic class A\n{\n public void F() {}\n}\n"
+    assert _rows({"A.cs": block}, {"A.cs": flat}) == {"A.G": "measured"}
+    assert _rows({"A.cs": flat}, {"A.cs": block}) == {}
+
+
+def test_a_partial_class_with_a_part_the_change_left_alone_is_not_removed(tmp_path):
+    from repowise.core.analysis.change_health.sources import GitRevisionSource
+
+    part = "namespace N;\npublic partial class %s { public void F() {} }\n"
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "commit.gpgsign", "false")
+    _write(tmp_path, {"A.cs": part % "A"})
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "feat: seed")
+    source = GitRevisionSource(str(tmp_path), hunks=False)
+    lost = {"A.One.cs": part % "A", "B.One.cs": part % "B"}
+    base = st.parse_files({p: t.encode() for p, t in lost.items()})
+    head = _git(tmp_path, "rev-parse", "HEAD")
+    assert st._partial_left(source, head, base, []) == {"A"}
+    assert st._partial_left(None, head, base, base) == frozenset()
+
+
+def test_what_an_anonymous_class_or_a_module_holds_for_itself_is_no_public_api():
+    field = "public class B {\n public static final Runnable R = new Runnable() { %s };\n}\n"
+    assert _rows({"B.java": field % "public void run() {}"}, {"B.java": field % ""}) == {}
+    assert _rows({"a.py": '__author__ = "x"\nOLD = 1\n'}, {"a.py": ""}) == {"OLD": "measured"}
+
+
+def test_overloads_that_share_an_id_break_nobody_when_each_still_fits():
+    java = "public class P {\n public int f(%s s) { return 1; }\n public int f(%s s) { return 2; }\n}\n"
+    base = {"P.java": java % ("String", "long[]")}
+    assert _rows(base, {"P.java": java % ("long[]", "String")}) == {}
+    assert len(_rows(base, {"P.java": java % ("int[]", "String")})) == 1
+
+
 def test_a_constructor_the_compiler_writes_is_no_removal():
     base = {"A.java": "public class A {\n public A() {}\n public void f() {}\n}\n"}
     assert _rows(base, {"A.java": "public class A {\n public void f() {}\n}\n"}) == {}
@@ -605,7 +642,7 @@ def test_a_private_python_module_counts_only_the_names_a_public_one_imports(tmp_
     _write(tmp_path, files)
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-q", "-m", "feat: seed")
-    base = st._parse({p: t.encode() for p, t in files.items()})
+    base = st.parse_files({p: t.encode() for p, t in files.items()})
     source, public = GitRevisionSource(str(tmp_path), hunks=False), st.public_ids(base)
     hidden = st._unpublished(source, _git(tmp_path, "rev-parse", "HEAD"), base, [], public)
     assert hidden == {"pkg/_impl.py::inner", "pkg/_impl.py::tested"}
@@ -614,15 +651,48 @@ def test_a_private_python_module_counts_only_the_names_a_public_one_imports(tmp_
 
 
 def test_a_star_import_publishes_what_the_private_module_lists():
-    from repowise.core.changes.private_modules import published_names
+    from repowise.core.changes.published_names import python_published
 
     star = {"pkg/__init__.py": "from ._a import *\n", "pkg/_a.py": '__all__ = ["one"]\n'}
-    assert published_names(star, ["pkg/_a.py"]) == {"pkg/_a.py": frozenset({"one"})}
+    assert python_published(star, ["pkg/_a.py"]) == {"pkg/_a.py": frozenset({"one"})}
     star["pkg/_a.py"] += '__all__ += extra\n'
-    assert published_names(star, ["pkg/_a.py"]) == {"pkg/_a.py": None}
+    assert python_published(star, ["pkg/_a.py"]) == {"pkg/_a.py": None}
     module = {"pkg/__init__.py": "from ._in import models\n"}
-    assert published_names(module, ["pkg/_in/models.py"]) == {"pkg/_in/models.py": None}
-    assert published_names({}, ["pkg/_a.py"]) == {"pkg/_a.py": frozenset()}
+    assert python_published(module, ["pkg/_in/models.py"]) == {"pkg/_in/models.py": None}
+    assert python_published({}, ["pkg/_a.py"]) == {"pkg/_a.py": frozenset()}
+
+
+def test_a_script_file_counts_only_the_names_its_package_entry_exports(tmp_path):
+    from repowise.core.analysis.change_health.sources import GitRevisionSource
+
+    env = "export const debug = 1;\nexport function inner() {}\nexport function named() {}\n"
+    files = {
+        "package.json": '{"name": "p", "main": "./dist/index.js", "exports": {".": "./dist/index.js", "./extra": "./dist/extra.js"}}',
+        "src/index.ts": 'export * from "./store";\nimport { named } from "./env";\nexport { named as shown };\n',
+        "src/store.ts": 'import { inner } from "./env";\nexport { debug } from "./env";\nexport function store() {}\n',
+        "src/extra.ts": "export function more() {}\n",
+        "src/env.ts": env,
+    }
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "commit.gpgsign", "false")
+    _write(tmp_path, files)
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "feat: seed")
+    source, sha = GitRevisionSource(str(tmp_path), hunks=False), _git(tmp_path, "rev-parse", "HEAD")
+    base = st.parse_files({p: t.encode() for p, t in files.items() if p.endswith(".ts")})
+    assert st._unpublished(source, sha, base, [], st.public_ids(base)) == {"src/env.ts::inner"}
+
+
+def test_a_package_whose_entries_are_not_plain_leaves_its_files_open():
+    from repowise.core.changes.published_names import npm_entry_files
+
+    files = {"src/index.ts", "src/a.ts"}
+    assert npm_entry_files("", {"main": "./dist/index.js"}, files) == {"src/index.ts"}
+    assert npm_entry_files("", {}, files) == {"src/index.ts"}
+    assert npm_entry_files("", {"exports": {"./*": "./dist/*.js"}}, files) is None
+    assert npm_entry_files("", {"exports": {".": "./dist/a.js", "./b": "./dist/b.js"}}, files) is None
+    styles = {"exports": {".": "./dist/index.js", "./x.css": "./dist/x.css"}}
+    assert npm_entry_files("", styles, files) == {"src/index.ts"}
 
 
 def test_a_private_root_package_that_lists_its_files_and_entry_is_published():

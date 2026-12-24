@@ -451,3 +451,16 @@ def test_go_parameter_renames_are_compatible():
 )
 def test_parameter_renames_follow_whether_callers_can_name_them(before, after, lang, effect):
     assert _effect(before, after, lang).effect == effect
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "effect"),
+    [
+        ("void f(Map<K,V> m)", "void f(Map<K, V> m)", EFFECT_NONE),
+        ("void f(Map<K, V> m)", "void f(Map<? extends K, ? extends V> m)", EFFECT_COMPATIBLE),
+        ("void f(Map<? extends K, V> m)", "void f(Map<K, V> m)", EFFECT_BREAKING),
+        ("void f(Map<K, V> m)", "void f(Map<? extends K, W> m)", EFFECT_BREAKING),
+    ],
+)
+def test_a_java_wildcard_added_to_a_parameter_keeps_every_call(before, after, effect):
+    assert _effect(before, after, "java").effect == effect
