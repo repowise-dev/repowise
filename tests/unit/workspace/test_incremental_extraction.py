@@ -591,6 +591,33 @@ async def test_walk_count_scales_with_changed_repos_not_workspace_size(
     assert second.extraction_stats["alpha"]["walks"] == 1  # still one walk per repo
 
 
+async def test_table_named_in_another_file_updates_like_a_full_run(
+    workspace: WorkspaceConfig, tmp_path: Path, no_save: None
+) -> None:
+    """Only the entity's file changes, and the row of its EF Core context follows."""
+    alpha = tmp_path / "alpha"
+    (alpha / "Db.cs").write_text(
+        "class Db : DbContext { public DbSet<User> Users { get; set; } }\n", encoding="utf-8"
+    )
+    user = alpha / "User.cs"
+    user.write_text("public class User { }\n", encoding="utf-8")
+    _commit_all(alpha, message="context")
+    first = await _first_run(workspace, tmp_path)
+
+    user.write_text('[Table("Customer")]\npublic class User { }\n', encoding="utf-8")
+    _commit_all(alpha, message="name the table")
+    updated = await run_contract_extraction(workspace, tmp_path, ["alpha"], None, first)
+    full = await _first_run(workspace, tmp_path)
+
+    def tables(store: ContractStore) -> list[tuple[str, str]]:
+        rows = store.rows_for_repo("alpha")
+        return sorted((c.file_path, c.contract_id) for c in rows if c.file_path.endswith(".cs"))
+
+    assert tables(first) == [("Db.cs", "data::users")]
+    assert tables(updated) == [("Db.cs", "data::customer"), ("User.cs", "data::customer")]
+    assert [c.to_dict() for c in updated.contracts] == [c.to_dict() for c in full.contracts]
+
+
 # ---------------------------------------------------------------------------
 # MassTransit: the message-type index is part of the extraction fingerprint
 # ---------------------------------------------------------------------------
