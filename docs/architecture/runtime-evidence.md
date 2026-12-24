@@ -2271,6 +2271,20 @@ entity and its reachable relations. Resolution uses unique class names across
 the checkout. It does not trace repository values through arbitrary helpers or
 custom naming strategies.
 
+### Drizzle
+
+In a repo that declares Drizzle tables (`pgTable`, `mysqlTable`, `sqliteTable`,
+`singlestoreTable`, or a table on a `pgSchema`, `mysqlSchema` or
+`singlestoreSchema`), a query in TypeScript or JavaScript is a site in the
+function holding it. `.select(...).from(t)`, `.insert(t)`, `.update(t)` and
+`.delete(t)` are read, including chains written over several lines. The table
+variable must resolve to one table declared in the same file or imported (under
+an alias, through a namespace import or through a re-export) from the file that
+declares it; a name that may mean two tables, an unrelated call such as
+`Array.from` or `map.delete`, a subquery in `.from(...)` or a shadowing
+parameter gives no site. Columns and filters stay unread, and relational
+queries and joins are not read yet.
+
 ### Prisma
 
 In a repo with a Prisma schema (a `.prisma` file that declares a model), the

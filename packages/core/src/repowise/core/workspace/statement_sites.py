@@ -76,6 +76,9 @@ from repowise.core.pyparse import parse_python
 from repowise.core.symbol_spans import symbol_at
 
 from .django_queries import read_django_sites
+from .drizzle_queries import PREFILTER_RE as _DRIZZLE_PREFILTER_RE
+from .drizzle_queries import TABLE_RE as _DRIZZLE_TABLE_RE
+from .drizzle_queries import read_drizzle_sites
 from .go_queries import FUNC_NAME_RE as _GO_FUNC_NAME_RE
 from .go_queries import PREFILTER_RE as _GO_PREFILTER_RE
 from .go_queries import SENDS as _GO_SENDS
@@ -103,7 +106,7 @@ from .unread_files import UnreadFiles
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 15
+STATEMENT_SITES_VERSION = 16
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -2796,6 +2799,7 @@ def read_sites(
         "python": partial(_read_python, graph=graph, origins=origins),
         "prisma": read_prisma_sites,
         "typeorm": read_typeorm_sites,
+        "drizzle": read_drizzle_sites,
         "go": read_go_sites,
         "java": read_java_sites,
     }
@@ -2837,6 +2841,7 @@ _READER_SUFFIXES: dict[str, tuple[str, ...]] = {
     "python": (".py",),
     "prisma": (*_PRISMA_SUFFIXES, ".prisma"),
     "typeorm": (*_PRISMA_SUFFIXES, ".prisma"),
+    "drizzle": _PRISMA_SUFFIXES,
     "go": (_GO_SUFFIX, ".sql"),
     "java": (_JAVA_SUFFIX, ".sql"),
 }
@@ -2928,6 +2933,10 @@ def _touches_js(path: str, text: str, inputs: Mapping[str, Any], helpers: set[st
         return False
     if _TYPEORM_ENTITY_RE.search(text) or (
         inputs.get("typeorm") and _TYPEORM_PREFILTER_RE.search(text)
+    ):
+        return True
+    if _DRIZZLE_TABLE_RE.search(text) or (
+        inputs.get("drizzle") and _DRIZZLE_PREFILTER_RE.search(text)
     ):
         return True
     return bool(
@@ -3101,8 +3110,15 @@ def _repo_texts(repo_path: Path, held: Mapping[str, bytes | None] | None = None)
 
     texts = {p: c for p, _suffix, c in read(suffixes)}
     prisma = any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items())
-    for path, _, source in read(_PRISMA_SUFFIXES):
-        if prisma or _TYPEORM_ENTITY_RE.search(source) or _TYPEORM_PREFILTER_RE.search(source):
+    js_files = list(read(_PRISMA_SUFFIXES))
+    drizzle = any(_DRIZZLE_TABLE_RE.search(source) for _, _, source in js_files)
+    for path, _, source in js_files:
+        if (
+            prisma
+            or drizzle
+            or _TYPEORM_ENTITY_RE.search(source)
+            or _TYPEORM_PREFILTER_RE.search(source)
+        ):
             texts[path] = source
     mods = {p: c for p, _suffix, c in read({".mod"})}
     mods = {p: c for p, c in mods.items() if posixpath.basename(p) == "go.mod"}
