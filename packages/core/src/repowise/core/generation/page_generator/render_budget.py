@@ -137,8 +137,6 @@ def _record_plan(run: Any, candidates: set[str], stale: list, budget: int) -> No
         if prior is not None and prior.provider_name != "template"
     }
     run.gen.render_stale_ids = {pid for _, pid in stale}
-    for pid in candidates:
-        prior_pages.setdefault(pid, None)
     members = {compute_page_id("module_page", group.key): list(group.file_paths)
                for group in run.sel_module_groups}
     titles = {compute_page_id("module_page", group.key): group.display
