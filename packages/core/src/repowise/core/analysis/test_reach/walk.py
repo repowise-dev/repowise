@@ -33,6 +33,7 @@ from .model import (
     ReachRow,
     capped,
     chain_says_nothing,
+    tests_named_for,
 )
 from .type_only import is_type_only
 
@@ -855,7 +856,6 @@ def reach_states(
     masks: Mapping[str, Collection[str]] | None = None,
     rank: bool = True,
     origins: Mapping[str, str | None] | None = None,
-    named: Mapping[str, ReachedBy] | None = None,
 ) -> dict[str, ReachRow]:
     """:func:`states_walk` over *maps*: whether tests reach each path, as a typed claim.
 
@@ -864,8 +864,7 @@ def reach_states(
     checks; a path without them skips both. *masks* maps a test to the files
     it replaces outright (:func:`~.mocks.replaced_files`). *origins* (stored
     ``code_origin`` per path) turns on the origin gate: code that owes no test
-    reads ``not_applicable``, never ``unreached``. *named* are the tests named
-    for a path (:func:`~.model.tests_named_for`).
+    reads ``not_applicable``, never ``unreached``.
     """
     return run(
         states_walk(
@@ -876,7 +875,7 @@ def reach_states(
             masks=masks,
             rank=rank,
             origins=origins,
-            named=named,
+            named=tests_named_for(paths, maps.test_files, maps.files),
         ),
         maps,
     )

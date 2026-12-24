@@ -252,6 +252,25 @@ describe("InferredTestsView", () => {
     expect(screen.getByText(/1 file that owes no test is left out/)).toBeInTheDocument();
   });
 
+  it("counts a file the graph cannot answer for apart, never as a gap", () => {
+    const files = [
+      row({ file_path: "src/a.py", reached: true, health_score: 8 }),
+      row({ file_path: "src/b.py", health_score: 3 }),
+      row({ file_path: "src/deep.py", health_score: 2, cannot_tell: true }),
+    ];
+    render(
+      <InferredTestsView
+        data={response({ files, files_not_reached: 1, files_cannot_tell: 1 })}
+        untestedFindings={[]}
+        onOpenFile={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByText("src/b.py").length).toBeGreaterThan(0);
+    expect(screen.queryAllByText("src/deep.py")).toHaveLength(0);
+    expect(screen.getByText(/For 1 more it cannot tell/)).toBeInTheDocument();
+  });
+
   it("says the ranking was trimmed rather than letting it read as the repo", () => {
     const data = response({ files_total: 900 });
     render(
@@ -411,6 +430,19 @@ describe("TestsReachingList", () => {
         screen.getByText(/could not load which tests reach this file/i),
       ).toBeInTheDocument(),
     );
+    expect(screen.queryByText(/No test reaches this file/)).not.toBeInTheDocument();
+  });
+
+  it("says the graph cannot tell when only a chain of imports leads to the file", async () => {
+    render(
+      <TestsReachingList
+        filePath="src/a.py"
+        cacheKey="k-chain"
+        fetcher={async () => answer({ reached: false, tests: [], via: null, cannot_tell: true })}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText(/The graph cannot tell/)).toBeInTheDocument());
     expect(screen.queryByText(/No test reaches this file/)).not.toBeInTheDocument();
   });
 

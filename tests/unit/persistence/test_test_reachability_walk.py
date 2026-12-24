@@ -13,6 +13,8 @@ and error on its missing arguments.
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import networkx as nx
 
 from repowise.core.analysis.test_reachability import (
@@ -773,6 +775,35 @@ async def test_any_reach_passes_through_the_package_entry_tests_import(tmp_path,
     assert rank_free.keys() == found.keys()
 
 
+async def test_a_chain_of_imports_alone_never_reads_as_tested(async_session):
+    """Python runs a module when it is imported, so the chain leaves it open; Java
+    loads a class when something uses it, so there the chain says nothing at all."""
+    from repowise.core.analysis.pr_blast import file_tests
+    from repowise.core.analysis.test_reachability import any_tests_reaching, clear_test_map_cache
+
+    repo = await insert_repo(async_session)
+    files = {}
+    edges = []
+    for ext in ("py", "java"):
+        chain = [f"src/{ext}/{n}.{ext}" for n in ("Top", "Mid", "Deep")]
+        files |= dict.fromkeys(chain, False) | {f"src/{ext}/App.{ext}": False}
+        test = f"tests/{ext}/test_behaviour.py" if ext == "py" else "tests/java/BehaviourTest.java"
+        files[test] = True
+        hops = [test, *chain]
+        edges += [(a, b, "imports") for a, b in pairwise(hops)]
+        # Production code imports the middle file too: it is no test helper.
+        edges.append((f"src/{ext}/App.{ext}", chain[1], "imports"))
+    await _seed(async_session, repo.id, nodes=files, edges=edges)
+    clear_test_map_cache()
+
+    deep = ["src/py/Deep.py", "src/java/Deep.java"]
+    rows = await any_tests_reaching(async_session, repo.id, deep)
+    assert rows.keys() == {"src/py/Deep.py"}
+    assert rows["src/py/Deep.py"].state == "cannot_tell"
+    states = {p: row.state for p, row in (await file_tests(async_session, repo.id, deep)).items()}
+    assert states == {"src/py/Deep.py": "cannot_tell", "src/java/Deep.java": "untested"}
+
+
 _SWAPPED = {
     "app/__init__.py": "",
     "app/core.py": "from app import util\n\ndef run():\n    return util.helper()\n",
@@ -986,7 +1017,7 @@ async def test_reached_files_a_reader_walks_are_stored_for_the_next_process(tmp_
     from repowise.core.analysis.test_reachability import (
         any_tests_reaching,
         clear_test_map_cache,
-        stored_reached_files,
+        stored_reach_states,
     )
     from repowise.core.persistence.crud.graph import batch_upsert_graph_edges
     from repowise.core.persistence.database import create_engine, init_db
@@ -1004,12 +1035,12 @@ async def test_reached_files_a_reader_walks_are_stored_for_the_next_process(tmp_
 
     async def stored() -> object:
         async with factory() as session:
-            return await session.get(ReadSnapshot, (repo.id, tr.REACHED_SNAPSHOT_KIND))
+            return await session.get(ReadSnapshot, (repo.id, tr.REACH_STATES_SNAPSHOT_KIND))
 
-    async def reached() -> frozenset[str]:
+    async def reached() -> dict[str, str]:
         clear_test_map_cache()
         async with factory() as session:
-            return await stored_reached_files(session, repo.id, seeds)
+            return await stored_reach_states(session, repo.id, seeds)
 
     try:
         async with factory() as session:
@@ -1020,7 +1051,8 @@ async def test_reached_files_a_reader_walks_are_stored_for_the_next_process(tmp_
             await session.commit()
         clear_test_map_cache()
         async with factory() as session:
-            expected = frozenset(await any_tests_reaching(session, repo.id, seeds))
+            rows = await any_tests_reaching(session, repo.id, seeds)
+        expected = {p: row.state for p, row in rows.items()}
         assert expected
 
         # No checkout (its masks would be missing): answered, nothing stored.
@@ -1038,7 +1070,7 @@ async def test_reached_files_a_reader_walks_are_stored_for_the_next_process(tmp_
         clear_test_map_cache()
         async with factory() as session:
             async with session.begin_nested():
-                assert await stored_reached_files(session, repo.id, seeds) == expected
+                assert await stored_reach_states(session, repo.id, seeds) == expected
             await session.rollback()
         assert await stored() is None
 
@@ -1055,7 +1087,7 @@ async def test_reached_files_a_reader_walks_are_stored_for_the_next_process(tmp_
         clear_test_map_cache()
         async with factory() as session:
             with pytest.raises(AssertionError, match="walked again"):
-                await stored_reached_files(session, repo.id, seeds[:1])
+                await stored_reach_states(session, repo.id, seeds[:1])
         # A new index state misses the stored answer: it walks.
         async with factory() as session:
             await session.execute(

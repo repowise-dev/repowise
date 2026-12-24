@@ -514,8 +514,8 @@ async def test_a_test_reaching_through_a_helper_turns_add_tests_into_simplify(as
     assert (core.tests_reaching, core.tests_reaching_via) == (1, "import-graph")
 
     # Once production code imports the middle file it is a hub, not test
-    # support, and the second hop no longer counts; the import closure still
-    # does, so the file is not claimed untested.
+    # support, and the second hop no longer counts. The test named for the file
+    # still does; without one the chain of imports leaves it unknown, never zero.
     async_session.add(GraphNode(repository_id=rid, node_id="src/app.py", node_type="file"))
     async_session.add(
         GraphEdge(repository_id=rid, source_node_id="src/app.py",
@@ -524,7 +524,30 @@ async def test_a_test_reaching_through_a_helper_turns_add_tests_into_simplify(as
     await async_session.commit()
     clear_test_map_cache()
     facts = await load_repo_facts(async_session, rid)
-    assert facts.files["src/core.py"].tests_reaching == 1
+    core = facts.files["src/core.py"]
+    assert (core.tests_reaching, core.tests_reaching_via) == (1, "name-match")
+
+    await _rename_test(async_session, rid, "tests/test_core.py", "tests/test_behaviour.py")
+    core = (await load_repo_facts(async_session, rid)).files["src/core.py"]
+    assert (core.tests_reaching, core.tests_reaching_via) == (None, None)
+
+
+async def _rename_test(session, rid: str, old: str, new: str) -> None:
+    from sqlalchemy import update
+
+    from repowise.core.analysis.test_reachability import clear_test_map_cache
+    from repowise.core.persistence.models import GraphEdge, GraphNode
+
+    await session.execute(
+        update(GraphNode).where(GraphNode.repository_id == rid, GraphNode.node_id == old)
+        .values(node_id=new)
+    )
+    await session.execute(
+        update(GraphEdge).where(GraphEdge.repository_id == rid, GraphEdge.source_node_id == old)
+        .values(source_node_id=new)
+    )
+    await session.commit()
+    clear_test_map_cache()
 
 
 async def test_a_file_only_replacing_tests_reach_reads_mocked_only(async_session, monkeypatch) -> None:

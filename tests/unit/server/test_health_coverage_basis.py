@@ -649,8 +649,9 @@ async def test_the_tab_and_the_file_page_agree_on_every_file(client, session, tm
     """A file is reached on the tab exactly when its own page lists tests.
 
     Covers each tier: a call, an import only, an import through a test-only
-    helper, one further up a chain of source imports, and a file whose only
-    test replaces it. A file a test only imports is reached on both surfaces.
+    helper, one further up a chain of source imports (which shows no test runs
+    it: neither reached nor a gap), a test only named for it, and a file whose
+    only test replaces it.
     """
     repo = await create_test_repo(client, tmp_path)
     # The replacing test's text is read from the checkout.
@@ -664,6 +665,7 @@ async def test_the_tab_and_the_file_page_agree_on_every_file(client, session, tm
         "src/imported.py",
         "src/behind_helper.py",
         "src/deep.py",
+        "src/titled.py",
         "app/swapped.py",
         "src/lonely.py",
     ]
@@ -674,6 +676,7 @@ async def test_the_tab_and_the_file_page_agree_on_every_file(client, session, tm
         nodes={
             "tests/test_a.py": True,
             "tests/test_mock.py": True,
+            "tests/test_titled.py": True,
             "app/__init__.py": False,
             "tests/support.py": False,
             "src/top.py": False,
@@ -705,17 +708,22 @@ async def test_the_tab_and_the_file_page_agree_on_every_file(client, session, tm
         "src/called.py": True,
         "src/imported.py": True,
         "src/behind_helper.py": True,
-        "src/deep.py": True,
+        "src/deep.py": False,
+        "src/titled.py": True,
         "app/swapped.py": True,
         "src/lonely.py": False,
     }
+    unsure = {f["file_path"] for f in tab["inferred"]["files"] if f.get("cannot_tell")}
+    assert unsure == {p for p, page in pages.items() if page.get("cannot_tell")} == {"src/deep.py"}
     assert tab["inferred"]["files_reached"] == 5
+    assert tab["inferred"]["files_cannot_tell"] == 1
     assert tab["inferred"]["files_not_reached"] == 1
     assert {p: page["via"] for p, page in pages.items()} == {
         "src/called.py": "call-graph",
         "src/imported.py": "import-graph",
         "src/behind_helper.py": "indirect-import",
-        "src/deep.py": "indirect-import",
+        "src/deep.py": None,
+        "src/titled.py": "name-match",
         "app/swapped.py": "mocked-only",
         "src/lonely.py": None,
     }
@@ -733,7 +741,7 @@ async def test_a_failed_walk_answers_unavailable_not_none(
         raise RuntimeError("walk failed")
 
     monkeypatch.setattr(coverage_routes, "any_tests_reaching", broken)
-    monkeypatch.setattr(coverage_routes, "stored_reached_files", broken)
+    monkeypatch.setattr(coverage_routes, "stored_reach_states", broken)
     monkeypatch.setattr(coverage_routes, "tests_reaching_by_tier", broken)
     repo = await create_test_repo(client, tmp_path)
     await save_health_metrics(session, repo["id"], [_metric("src/a.py")])
