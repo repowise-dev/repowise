@@ -334,8 +334,10 @@ async def _save_rescore(
         )
     origins = await _stored_origins(session, repo.id)
     # Judged as an earlier read would have, a file it had no row for by its path.
-    if origins_of(origins, origins_before) != origins:
-        await _reread_by_origin(session, repo.id, repo_path)
+    judged = origins_of(origins, origins_before)
+    moved = {path: origin for path, origin in origins.items() if judged[path] != origin}
+    if moved:
+        await _reread_by_origin(session, repo.id, repo_path, graph_builder, moved)
         await persist_entries(session, repo.id, graph_builder, parsed_files)
     # Rows for the files blamed above, so the next re-score reads them.
     if report.function_blame_rows:
@@ -358,8 +360,11 @@ async def _stored_origins(session: Any, repo_id: str) -> dict[str, str]:
     return {path: origin for path, origin in rows if origin}
 
 
-async def _reread_by_origin(session: Any, repo_id: str, repo_path: Any) -> None:
-    """Read the routes and the statement sites again.
+async def _reread_by_origin(
+    session: Any, repo_id: str, repo_path: Any, graph_builder: Any, moved: dict[str, str]
+) -> None:
+    """Read the routes and the statement sites again, unless this run already read
+    them by the origins that *moved*.
 
     Both leave out files by their stored origin, and this run may have read them
     before the re-score wrote the new ones. A read that fails is undone alone and
@@ -374,6 +379,9 @@ async def _reread_by_origin(session: Any, repo_id: str, repo_path: Any) -> None:
         ("http_routes", stamp_routes_fingerprint, refresh_route_table),
         ("statement_sites", stamp_sites_fingerprint, refresh_statement_sites),
     ):
+        read_by = graph_builder.origins_read_by.get(table)
+        if read_by is not None and all(read_by.get(p) == origin for p, origin in moved.items()):
+            continue
         await clear(session, repo_id, None)
         try:
             async with session.begin_nested():

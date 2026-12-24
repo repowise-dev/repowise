@@ -10,6 +10,8 @@ A name is settled only when its scope binds it once, to an expression made of pl
 strings, and nothing writes to it. A value that depends on the environment or a call
 (``process.env.X || 'api'``, ``getPrefix()``) stays unread. Modules are read from their
 syntax tree: a value read wrongly would put every route of an app at the wrong path.
+Calls need the setting itself as their base, so :func:`.thin_wrappers.imported_constants`
+reads theirs.
 
 A member counts as declared only while the file that uses it and the file that declares it
 do nothing but read the object: one assigned, aliased or passed to an unknown call is not.

@@ -70,6 +70,8 @@ class OnboardingSignals:
     surfaces: Any = None
     # What starts the code, by kind (``starts.StartGroup``).
     starts: tuple[Any, ...] = ()
+    # Titles of the stored pages a page of this run may name.
+    page_titles: tuple[str, ...] = ()
 
     def ships(self, path: str) -> bool:
         """Whether *path* is code this repository ships, by its origin."""

@@ -8,11 +8,11 @@ Private to the package.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Coroutine, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cache
-from typing import Any
+from typing import Any, TypeVar
 
 from sqlalchemy import bindparam, delete, insert, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +20,25 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import _new_uuid, _now_utc
+
+_T = TypeVar("_T")
+
+
+def run_sync(read: Callable[[], Coroutine[Any, Any, _T]]) -> _T:
+    """The result of *read*, for sync code that may itself run inside a loop.
+
+    ``asyncio.run`` refuses to nest, so such a caller gets a loop on a worker thread.
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(read())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(lambda: asyncio.run(read())).result()
+
 
 _VALID_JOB_STATUSES = frozenset(
     {"pending", "running", "completed", "failed", "cancelled", "paused"}

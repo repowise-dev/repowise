@@ -360,3 +360,38 @@ def consumer_meta(
     if host_prefix:
         meta["host_prefix"] = host_prefix
     return meta
+
+
+# Common API mount / version path prefixes. When exact matching fails, the
+# candidate pass strips these leading segments (plus unresolved base ``{param}``
+# segments) from both provider and consumer paths so a consumer that hits
+# ``/api/v1/users`` can still link to a provider mounted at ``/users`` (or vice
+# versa). Such links are emitted as lower-confidence ``candidate`` matches
+# (:attr:`LinkStrategy.PREFIX_STRIPPED`).
+#
+# Kept deliberately small: only segments that are almost never real resource
+# names. Words like ``internal``/``public``/``gateway`` are excluded because
+# they double as legitimate route segments and would conflate unrelated routes.
+MOUNT_PREFIX_SEGMENTS = frozenset({"api", "rest"})
+VERSION_SEGMENT_RE = re.compile(r"^v\d+$")
+
+
+def candidate_http_path(path: str) -> str:
+    """Reduce an HTTP path to its mount-agnostic core for candidate matching.
+
+    Strips leading unresolved base ``{param}`` segments and known mount/version
+    prefixes so routes that differ only by an API mount or version prefix
+    collapse to the same key:
+
+    - ``/api/v1/users`` → ``/users``
+    - ``/{param}/resource`` → ``/resource``
+    - ``/v1/resource`` → ``/resource``
+    """
+    segments = [s for s in path.split("/") if s]
+    while segments and (
+        segments[0] == "{param}"
+        or segments[0] in MOUNT_PREFIX_SEGMENTS
+        or VERSION_SEGMENT_RE.match(segments[0])
+    ):
+        segments.pop(0)
+    return "/" + "/".join(segments)

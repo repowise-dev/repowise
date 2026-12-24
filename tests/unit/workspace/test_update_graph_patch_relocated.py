@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 from repowise.core.pipeline.incremental.feature import stamp_graph_update
 from repowise.core.workspace.update import (
     RepoUpdateResult,
@@ -79,6 +80,7 @@ def test_full_index_stamp_follows_the_feature_switch(monkeypatch) -> None:
 
     monkeypatch.setenv("REPOWISE_INCREMENTAL_GRAPH", "0")
     stamp_graph_update(state)
+    assert state["graph_update"].pop("built_by")
     assert state["graph_update"] == {
         "enabled": False,
         "mode": "full",
@@ -91,7 +93,7 @@ def test_update_stamp_records_the_decision() -> None:
     decision = {"enabled": True, "mode": "patch", "reason": "x", "files": ["a.java"]}
     state: dict = {}
     stamp_graph_update(state, decision)
-    assert state["graph_update"] == decision
+    assert state["graph_update"] == {**decision, "built_by": graph_fingerprint()}
 
 
 def test_write_repo_state_stamps_the_graph_decision_and_keeps_it_otherwise(
@@ -102,11 +104,12 @@ def test_write_repo_state_stamps_the_graph_decision_and_keeps_it_otherwise(
     decision = {"enabled": True, "mode": "full", "reason": "r", "files": []}
 
     _write_repo_state(repo, "repo", "a" * 40, False, RepoUpdateResult("repo", True, graph_update=decision))
-    assert _state(repo)["graph_update"] == decision
+    recorded = _state(repo)["graph_update"]
+    assert recorded == {**decision, "built_by": graph_fingerprint()}
 
     # A run that rebuilt nothing leaves the record alone.
     _write_repo_state(repo, "repo", "b" * 40, False, RepoUpdateResult("repo", True))
-    assert _state(repo)["graph_update"] == decision
+    assert _state(repo)["graph_update"] == recorded
 
 
 def test_update_patches_the_graph_after_the_index_moves(tmp_path: Path) -> None:

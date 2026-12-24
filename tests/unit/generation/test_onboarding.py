@@ -929,7 +929,11 @@ async def test_onboarding_prompt_includes_configured_source_evidence() -> None:
 
 async def test_a_model_written_how_it_works_ends_with_what_starts_the_code_once() -> None:
     from repowise.core.entries.model import CLI, Entry, EntryList
-    from repowise.core.generation.onboarding.starts import start_groups
+    from repowise.core.generation.onboarding.starts import (
+        start_groups,
+        starts_section,
+        with_starts,
+    )
 
     spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
     assert spec is not None
@@ -954,6 +958,17 @@ async def test_a_model_written_how_it_works_ends_with_what_starts_the_code_once(
     again = await generator.generate_onboarding_page(spec, signals("app new"), next_title="Tests")
     assert again is not None and len(provider.calls) == 1
     assert again.content == page.content.replace("app old", "app new")
+
+    # The list of pages to read next is still the last thing the model wrote.
+    read_next = "## Where next\n\n" + "".join(f"- **{t}**: read it.\n" for t in ("A", "Gone", "B"))
+    stored = with_starts(read_next, starts_section(signals("app old").starts, "r"))
+    prior = {page.page_id: PriorPage(page.source_hash, page.model_name, stored)}
+    generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+    now = replace(signals("app new"), page_titles=("A", "B"))
+    again = await generator.generate_onboarding_page(spec, now, next_title="Tests")
+    assert again is not None and len(provider.calls) == 1
+    assert "**A**" in again.content and "**Gone**" not in again.content
+    assert again.content.count("## What starts this code") == 1
 
 
 async def test_how_it_works_balances_configured_and_distinct_exact_flow_evidence() -> None:
@@ -1086,7 +1101,8 @@ async def test_how_it_works_grounds_identifiers_found_only_in_exact_evidence() -
     response = GeneratedResponse(
         content=(
             "`ExactWorker.dispatch` hands work to `ExactQueue.finish`; "
-            "`FabricatedWorker.run` is not real."
+            "`FabricatedWorker.run` is not real. Full walkthrough: **Stored page**. "
+            "Full walkthrough: **Removed page**."
         ),
         input_tokens=100,
         output_tokens=30,
@@ -1095,10 +1111,12 @@ async def test_how_it_works_grounds_identifiers_found_only_in_exact_evidence() -
     config = GenerationConfig(source_evidence_token_budget=500)
 
     page = await PageGenerator(provider, ContextAssembler(config), config).generate_onboarding_page(
-        spec, signals
+        spec, replace(signals, page_titles=("Stored page",))
     )
 
     assert page is not None
+    assert "**Stored page**" in page.content
+    assert "Removed page" not in page.content
     assert "`ExactWorker.dispatch`" in page.content
     assert "`ExactQueue.finish`" in page.content
     assert "`FabricatedWorker.run`" not in page.content
