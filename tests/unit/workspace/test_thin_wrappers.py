@@ -221,6 +221,7 @@ def test_a_wrapper_base_imported_through_a_re_export_gives_its_variable(tmp_path
         {"src/config.ts": "let E = process.env.API;\nE = 'https://x';\nexport { E };\n"},
         {"src/config.ts": "export let E = process.env.API;\nE = 'https://x';\n"},
         {"src/config.ts": "export let E = '/v1';\nexport const use = v => { E = v; };\n"},
+        {"src/config.ts": "export let E: string = '/v1';\n[E] = pick();\n"},
         {"src/config.web.ts": _SETTING, "src/config.native.ts": "export const E = '/native';\n"},
         {"src/config.ts": _X + "export { X as Q };\nmodule.exports = { E: X };\n"},
         {"src/config.ts": _X + "export { X as Q };\nexports.E = X;\n"},
@@ -333,6 +334,8 @@ _SPREADS = "const send = (url, options) => fetch(url, %s);\n"
         ("{ ...build(options, raw ? 1 : 2) }", ", raw", []),
         ("{ ...(body && { ...merge(defaults, options) }) }", ", raw", []),
         ("{ ...(body && { [options.key]: 'POST' }) }", ", raw", []),
+        ("{ ...(!options?.headers.has('X') && { headers }) }", ", raw", ["GET"]),
+        ("{ ...(!isEmpty(Object.keys(options)) && { headers }) }", ", raw", ["GET"]),
         ("{ ...((raw || body) && { body: raw || body }) }", ", raw", ["GET"]),
         ("{ ...options }", ", { method: raw.method }", []),
         ("{ ...options }", ", { method: raw.method, ...rest }", []),
@@ -357,6 +360,10 @@ def test_a_method_in_options_the_wrapper_spreads(
         ("const { auth, ...rest }: Opts = options;\n  return fetch(url, { ...rest });", ["POST"]),
         ("const init: RequestInit = { ...options };\n  return fetch(url, { ...init });", ["POST"]),
         ("const init = { ...options };\n  init.method = 'PUT';\n  return fetch(url, init);", []),
+        ("const init = { ...options };\n  init['method'] = 'PUT';\n  return fetch(url, init);", []),
+        ("const init = { ...options };\n  Object.assign(init, x);\n  return fetch(url, init);", []),
+        ("let init: Opts = { headers };\n  if (a) init = { method: b };\n  return fetch(url, init);", []),
+        ("const { body = { method: 1 }, ...rest } = options;\n  return fetch(url, { ...rest });", ["POST"]),
     ],
 )
 def test_a_local_the_wrapper_makes_of_the_callers_options(
