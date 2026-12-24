@@ -68,6 +68,8 @@ HTTP routes match on their **full** path. Router mount prefixes (FastAPI `prefix
 
 Client calls are read with the base URL their client instance or registration sets (axios/ky/got/ofetch instances, Angular `environment.apiUrl`, C# typed, named and Refit `HttpClient` registrations). When the base is an unknown placeholder (`fetch(\`${API_BASE}/users\`)`), the call matches on its path. It is **exact** when one service serves that path (`unique_path`) and a **candidate** when several services of one repo do (`ambiguous_path`). When two or more repos serve it and nothing names one, the caller's own repo wins if another of its services serves the path. Otherwise the call links to none and is reported as `ambiguous_provider`. Map the base in `contracts.service_bases` to place it.
 
+A client wrapper may add a prefix that the call does not show (`/auth/login` for `/api/v1/auth/login`). When such a call names no host or base, and exactly one route in another service of the caller's own repo is its path behind a mount or version prefix, it links there as `prefix_stripped`, also when another repo serves the shorter path exactly. A native `fetch` writes its whole path and keeps the exact route. A call that its own service serves is not moved.
+
 A generic operational path (`/health`, `/healthz`, `/ready`, `/metrics`, `/status`, `/version`, `/actuator/info`, the root) links only to the repo its host or base names or, with neither, to the caller's own repo. It never links to another repo by path alone.
 
 ## Code contracts of Maven modules
@@ -105,7 +107,7 @@ A call through a setting gets the path of the setting's value in front of its ow
 
 Test, example, docs, vendored, generated and build-output files are skipped. Files at the workspace root are read too. A name two files place in different repos is left unmapped rather than guessed. To override or fill a gap, add the host or base token to `service_bases`, which always wins. A call on a member of a required `module.exports = { ... }` module that reads one environment variable (`billingUrl: process.env.BILLING_URL`) has that variable as its base token: `BILLING_URL`, not `billingUrl`.
 
-A gateway source states routes: a path prefix the gateway forwards to a service, and the path it forwards. Each route is a `gateway_route` edge from the gateway's repo to the service. A call that reaches the gateway (its host names the gateway, or a relative call from the gateway's own pages) is linked to the routed service on the forwarded path, or becomes a `host_only` edge when no route there serves it.
+A gateway source states routes: a path prefix the gateway forwards to a service, and the path it forwards. Each route is a `gateway_route` edge from the gateway to the service, also when both are services of one repo. There, a name no file places is the one service whose folder or package has it (`catalog-api` is `Catalog.API`), and a call takes the route only when it reaches the gateway's own service or is made there. A call that reaches the gateway (its host names the gateway, or a relative call from the gateway's own pages) is linked to the routed service on the forwarded path, or becomes a `host_only` edge when no route there serves it.
 
 ## What the deploy files run
 

@@ -599,6 +599,24 @@ class TestSqlStringConsumers:
             "data::audit_log",
         }
 
+    def test_labels_are_no_consumers_and_lower_case_sql_is(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "src/api.ts",
+            'const a = "UPDATE must run inside a transaction";\n'
+            'const b = "Select an item from the menu (or type one)";\n'
+            'const c = "Delete from the list; this cannot be undone";\n'
+            'const d = "delete from login_attempts";\n'
+            'const e = "INSERT INTO hits (id, n) VALUES (?, 1) ON DUPLICATE KEY UPDATE n = n + 1";\n'
+            'const f = "INSERT INTO hits (id, n) VALUES (?, 1) ON DUPLICATE KEY\\n UPDATE cnt = 1";\n'
+            'const g = "delete from users: %w";\n',
+        )
+        contracts = DataExtractor().extract(tmp_path, "web")
+        assert {(c.contract_id, c.meta["verb"]) for c in contracts if c.role == "consumer"} == {
+            ("data::login_attempts", "delete"),
+            ("data::hits", "insert"),
+        }
+
     def test_system_catalogs_and_alembic_version_skipped(self, tmp_path: Path) -> None:
         _write(
             tmp_path,

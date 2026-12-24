@@ -8,6 +8,8 @@ on that return itself, since the rescan does its own full parse.
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 
 from repowise.cli.commands.update_cmd import command as upd_cmd
@@ -281,6 +283,35 @@ def test_stale_scanner_rescans_when_the_config_fingerprint_also_moved(
     assert rescanned == [1]
     assert load_state(repo)["security_scanner_version"] == SECURITY_SCANNER_VERSION
     _assert_config_recorded(repo)
+
+
+def test_a_config_only_update_rereads_the_versioned_tables(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first update after an upgrade records the config and reads routes and sites anew."""
+    repo, _ = _indexed_repo(tmp_path)
+    _upgraded_state(
+        repo,
+        health_analyzer_version=HEALTH_ANALYZER_VERSION,
+        security_scanner_version=SECURITY_SCANNER_VERSION,
+    )
+    monkeypatch.setattr(upd_cmd, "parser_changed", lambda _p: False)
+
+    def stamps(age: bool = False) -> list[str]:
+        tables = ("http_routes_stamp", "statement_sites_stamp")
+        with sqlite3.connect(repo / ".repowise" / "wiki.db") as db:
+            if age:
+                for table in tables:
+                    db.execute(f"UPDATE {table} SET fingerprint = 'older'")
+            return [row[0] for t in tables for row in db.execute(f"SELECT fingerprint FROM {t}")]
+
+    current = stamps()
+    assert len(current) == 2
+    assert stamps(age=True) == ["older", "older"]
+
+    assert UP_TO_DATE not in _invoke_update(repo)
+
+    assert stamps() == current
 
 
 def _config_edit_run(**flags):
