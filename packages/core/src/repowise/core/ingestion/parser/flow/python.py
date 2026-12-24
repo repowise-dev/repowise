@@ -322,7 +322,8 @@ class DefinitionReader(BodyReader):
             while param.type in ("type", "constrained_type", "splat_type"):
                 parts = named(param)
                 if param.type == "constrained_type":
-                    found[text(parts[0])] = ("typevar", owner, text(parts[0]), self.type_text(parts[-1]))
+                    bound = self.unit.slice(self.type_text(parts[-1]))  # read again in other units
+                    found[text(parts[0])] = ("typevar", owner, text(parts[0]), bound)
                     break
                 param = parts[0]
             else:
