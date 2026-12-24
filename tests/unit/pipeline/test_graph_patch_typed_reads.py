@@ -363,6 +363,36 @@ def test_a_manual_mock_reaches_the_tests_and_no_other_file(tmp_path: Path) -> No
         assert set(plan.scope) - {mock} == {"src/app.test.ts"}
 
 
+_HANDED_OVER = _files("""
+=== app/__init__.py
+=== app/one.py
+def handle():
+    return 1
+=== app/two.py
+def handle():
+    return 2
+=== app/deep.py
+from app.one import handle
+=== app/hub.py
+from app.deep import handle
+=== app/use.py
+from app.hub import handle
+
+HANDLERS = {"a": handle}
+""")
+
+
+def test_an_edit_reaches_a_file_that_only_hands_a_function_over(tmp_path: Path) -> None:
+    repo = PatchedRepo(tmp_path, _HANDED_OVER)
+    rows = unpack_rows(load_cache(tmp_path / "patched" / ".repowise").engine_reads or b"")
+    assert ("export", "app/deep.py", "handle") in rows["app/use.py"]
+    edit = {"app/deep.py": "from app.two import handle\n"}
+    plan, wrong, moved = repo.update({**_HANDED_OVER, **edit})
+    assert plan.eligible, plan.reason
+    assert not wrong, "\n".join(wrong)
+    assert "app/use.py" in moved
+
+
 def test_an_import_nothing_is_typed_through_reaches_no_other_file(tmp_path: Path) -> None:
     repo = PatchedRepo(tmp_path, _SWITCHED)
     text = "import os\nfrom json import loads\n" + _SWITCHED["app/hold.py"]
@@ -379,7 +409,10 @@ def test_a_row_follows_answers_that_need_each_other() -> None:
         ("value", "a.py", "x"): {("value", "a.py", "y"), ("export", "a.py", "x")},
         ("value", "a.py", "y"): {("value", "a.py", "x"), ("export", "a.py", "y"), ("scope", "~typing")},
     }.items():
-        log.reads[reader] = asked
+        log.enter(reader)
+        for key in asked:
+            log.ask(key)
+        log.leave()
     both = {("export", "a.py", "x"), ("export", "a.py", "y")}
     for path in ("a.py", "b.py"):
         assert sorted(log.leaves(path)) == sorted(both)
