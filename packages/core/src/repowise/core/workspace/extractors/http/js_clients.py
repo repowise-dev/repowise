@@ -73,6 +73,7 @@ if TYPE_CHECKING:
 _FETCH_RE = re.compile(
     r"""fetch\s*\(\s*['"`]([^'"`]+)['"`]""",
 )
+_JOINED_RE = re.compile(r"\s*\+")
 _HTTP_RESOURCE_RE = re.compile(r"\bhttpResource\s*(?:<[^()\n]*>)?\s*\(")
 _URL_PROP_RE = re.compile(r"""(?<![\w$.])url\s*(?::\s*|(?=[,}\n]|$))""")
 _METHOD_PROP_RE = re.compile(r"""\bmethod\s*:\s*['"`]([A-Za-z]+)['"`]""")
@@ -253,6 +254,19 @@ def _enclosing_paren(content: str, before: int) -> int:
     return -1
 
 
+def _url_argument(content: str, m: re.Match[str]) -> str:
+    """The URL whose first literal *m* captured, with what is joined to it (``"/orders/" + id``).
+
+    A literal that reaches the query already holds the whole path.
+    """
+    literal = literal_span(content, m, 1)
+    end = m.start(1) - 1 + len(literal)
+    if _JOINED_RE.match(content, end) is None or "?" in _LEAD_HOLE_RE.sub("", literal):
+        return literal
+    args = call_arguments(content, content.index("(", m.start()))
+    return args[0] if args else literal
+
+
 def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
     """``fetch(url)`` and ``fetch(url, { method })``; no method option is a GET.
 
@@ -260,10 +274,11 @@ def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
     gives ``""``, which is not a GET.
     """
     for m in _FETCH_RE.finditer(content):
+        url = _url_argument(content, m)
         for method in fetch_methods(content, m.start()):
             yield ClientCallMatch(
                 client="fetch",
-                url=literal_span(content, m, 1),
+                url=url,
                 offset=m.start(),
                 callee="fetch",
                 method=method,
@@ -483,7 +498,7 @@ def wrapper_calls(content: str, clients: frozenset[str]) -> Iterator[ClientCallM
         # is, and `apiPost`/`apiDelete` carry it.
         yield ClientCallMatch(
             client="wrapper",
-            url=literal_span(content, m, 1),
+            url=_url_argument(content, m),
             offset=head.start(),
             callee=callee,
             method=method,

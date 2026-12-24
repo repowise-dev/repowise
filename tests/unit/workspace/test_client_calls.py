@@ -881,6 +881,31 @@ def test_jquery_calls(tmp_path: Path, source: str, found: list[str]) -> None:
 
 
 @pytest.mark.parametrize(
+    ("source", "found"),
+    [
+        ("fetch('/orders/' + id);", ["GET::/orders/{param}"]),
+        ("fetch('/orders/' + id, { method: 'DELETE' });", ["DELETE::/orders/{param}"]),
+        ("fetch('/orders/' +\n  id + '/lines', init);", ["GET::/orders/{param}/lines"]),
+        ("fetch('/orders/' + encodeURIComponent(order.id));", ["GET::/orders/{param}"]),
+        ("fetch(`/shops/${shop}/orders/` + id);", ["GET::/shops/{param}/orders/{param}"]),
+        ("apiFetch('/orders/' + id, { method: 'PUT' });", ["PUT::/orders/{param}"]),
+        ("axios.get('/orders/' + encodeURIComponent(id));", ["GET::/orders/{param}"]),
+        ("fetch('/orders?q=' + query());", ["GET::/orders"]),
+        ("fetch('/orders?' + $.param(extra), { method: 'POST' });", ["POST::/orders"]),
+        ("fetch('/orders/' + pick(id));", []),
+        ("fetch('/orders/' + (all ? 'all' : id));", []),
+        ("fetch('/orders').then(r => r.status + 1);", ["GET::/orders"]),
+    ],
+)
+def test_a_url_joined_from_parts_is_read_whole(
+    tmp_path: Path, source: str, found: list[str]
+) -> None:
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    calls = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert calls == [f"http::{f}" for f in found]
+
+
+@pytest.mark.parametrize(
     ("name", "source"),
     [
         (
