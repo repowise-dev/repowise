@@ -175,25 +175,26 @@ describe("GraphFlow shell", () => {
   it("keeps the toolbar mounted across the load and puts the banner below the map", () => {
     const banner = <p>Showing the 1,500 most-connected files.</p>;
     const { rerender } = render(
-      <GraphFlow {...baseProps} viewMode="full" isLoadingFullGraph banner={banner} />,
+      <GraphFlow {...baseProps} viewMode="full" isLoadingFullGraph banner={banner} renderPathFinder={() => null} />,
     );
     // The toolbar is there from the first paint, so it never fills the title
     // row late; the banner waits for the map it describes.
     const search = screen.getByRole("textbox", { name: "Search graph nodes" });
     expect(screen.queryByText("Showing the 1,500 most-connected files.")).toBeNull();
-    // Trace stays inert until there is a graph to trace: a panel opened early
+    // The path finder stays inert until there is a graph: a panel opened early
     // would land beside the map and squeeze it.
-    expect((screen.getByRole("button", { name: "Trace" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Find dependency path" }) as HTMLButtonElement).disabled).toBe(true);
     rerender(
       <GraphFlow
         {...baseProps}
         viewMode="full"
         fullGraph={{ nodes: [fileNode("app.py", "python")], links: [] } as never}
         banner={banner}
+        renderPathFinder={() => null}
       />,
     );
     expect(screen.getByRole("textbox", { name: "Search graph nodes" })).toBe(search);
-    expect((screen.getByRole("button", { name: "Trace" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Find dependency path" }) as HTMLButtonElement).disabled).toBe(false);
     // Below the canvas, so arriving with the graph pushes nothing down.
     const canvas = document.querySelector('[aria-label="Dependency graph"]')!;
     const caption = screen.getByText("Showing the 1,500 most-connected files.");
@@ -238,15 +239,16 @@ describe("GraphFlow shell", () => {
     expect(screen.queryByText("Python")).toBeNull();
   });
 
-  it("keeps the header row to Trace and Search: no layout, colour or fit glyphs", () => {
+  it("keeps the header row to the path finder and Search: no layout, colour or fit glyphs", () => {
     render(
       <GraphFlow
         {...baseProps}
         initialViewMode="full"
+        renderPathFinder={() => null}
         fullGraph={{ nodes: [fileNode("a.py", "python")], links: [] } as never}
       />,
     );
-    expect(screen.getByRole("button", { name: "Trace" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Find dependency path" })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Search graph nodes" })).toBeTruthy();
     for (const gone of ["Hierarchical", "Force (FA2)", "Language", "Community", "Fit view"]) {
       expect(screen.queryByRole("button", { name: gone })).toBeNull();
