@@ -238,8 +238,8 @@ def change_behind(
 
     Ceilings: a signature edited on a line that does not name the symbol (a
     parameter on its own line) falls back to the file's newest change, two
-    classes' methods of one name are not told apart, and a file renamed twice
-    is not followed through the name between.
+    classes' methods of one name are not told apart, and what was done under
+    the name between two renames is credited to one of the renames.
     """
     from repowise.core.changes.ranking import stored_files
 

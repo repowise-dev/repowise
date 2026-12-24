@@ -784,3 +784,18 @@ def test_a_symbol_whose_name_is_part_of_its_keyword_still_finds_its_declaration(
     seek.read("newer", "a.ts", ["-  call(on);"])
     seek.read("older", "a.ts", ["-export function on(x: string) {"])
     assert seek.found == "older"
+
+
+@pytest.mark.asyncio
+async def test_a_break_made_between_two_renames_is_kept(store):
+    r, factory, repo_id = store
+    body = _TWO + "\n\ndef three():\n    return [1, 2, 3]\n"
+    _write(r, {"src/a.py": body}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    r.git("mv", "src/a.py", "src/b.py")
+    _write(r, {}, "refactor: b (#2)", at=T0 - 60)
+    _write(r, {"src/b.py": body.replace("def two():\n    pass\n\n\n", "")}, "fix: drop two (#3)", at=T0)
+    r.git("mv", "src/b.py", "src/c.py")
+    _write(r, {}, "refactor: c (#4)", at=T0 + 60)
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(factory, repo_id, r)
+    assert [b["symbol"] for b in out["might_break"]] == ["two"]
