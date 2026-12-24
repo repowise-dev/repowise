@@ -198,3 +198,50 @@ async def test_a_copy_that_does_not_ship_is_not_a_defining_file():
     assert await _defining_files(_Session(shared), "r", ["get_context"]) == ["src/tools/context.py"]
     only_test = [("make_user", "tests/factories.py")]
     assert await _defining_files(_Session(only_test), "r", ["make_user"]) == ["tests/factories.py"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "written", ["src/auth/middleware.py", "auth\\middleware.py", "`middleware.py`"]
+)
+async def test_a_path_the_question_writes_places_its_file(setup_mcp, monkeypatch, written):
+    import repowise.server.mcp_server.tool_answer.answer as answer_mod
+
+    _patch_retrieval(monkeypatch, answer_mod)
+    _, hits = await _pool(answer_mod, f"How long does {written} wait before it gives up?")
+    # Below the top three: the words may still be about something else.
+    assert hits[:3] == _FAKE_FILES[:3]
+    assert "src/auth/middleware.py" in hits
+
+
+@pytest.mark.asyncio
+async def test_a_trace_keeps_its_own_file_order(setup_mcp, monkeypatch):
+    import repowise.server.mcp_server.tool_answer.answer as answer_mod
+
+    _patch_retrieval(monkeypatch, answer_mod)
+    trace = TRACE.replace(
+        "/usr/lib/python3.12/asyncio/base_events.py", "/srv/app/src/auth/service.py"
+    )
+    pool, _ = await _pool(answer_mod, trace)
+    # The innermost frame leads, although the text writes middleware.py first.
+    assert pool[:2] == ["src/auth/service.py", "src/auth/middleware.py"]
+
+
+@pytest.mark.asyncio
+async def test_a_bare_file_name_does_not_place_a_fixture(setup_mcp, factory, monkeypatch):
+    import repowise.server.mcp_server.tool_answer.answer as answer_mod
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import GraphNode
+
+    fixture = "tests/fixtures/app/setup.py"
+    async with get_session(factory) as session:
+        session.add(
+            GraphNode(
+                repository_id=setup_mcp, node_id=fixture, node_type="file", language="python"
+            )
+        )
+    _patch_retrieval(monkeypatch, answer_mod)
+    bare, _ = await _pool(answer_mod, "How does the parser read setup.py files?")
+    written, _ = await _pool(answer_mod, f"How does the parser read {fixture}?")
+    assert fixture not in bare
+    assert fixture in written[:5]
