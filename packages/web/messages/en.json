@@ -3245,7 +3245,7 @@
       "dangling": "Dangling calls",
       "danglingSub": "matched no provider in another service",
       "architecture": "Architecture score",
-      "architectureSub": "out of 10, a fixed formula",
+      "architectureSub": "a fixed formula",
       "architectureCoverage": "out of 10, a fixed formula: {coverage}",
       "notDetermined": "not determined"
     },

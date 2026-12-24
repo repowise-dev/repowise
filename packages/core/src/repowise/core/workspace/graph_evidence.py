@@ -79,8 +79,8 @@ class GraphEvidence:
     @property
     def coverage(self) -> str:
         """How much of the workspace a score rests on, in words. Every view prints this one."""
-        if not self.services:
-            return "no services to score"
+        if self.services < 2:
+            return "too few services to score"
         covered = (
             f"all {self.services}"
             if self.services_covered == self.services
@@ -185,7 +185,7 @@ def _services_without_runtime_edge(facts: _Facts) -> EvidenceReason | None:
         code="services_without_runtime_edge",
         state=EVIDENCE_PARTIAL,
         message=(
-            f"{len(unread)} of {len(facts.services)} services are linked only by a package "
+            f"{len(unread)} of {len(facts.services)} services {'is' if len(unread) == 1 else 'are'} linked only by a package "
             f"or project reference: {_named(unread)}"
         ),
         subjects=unread,

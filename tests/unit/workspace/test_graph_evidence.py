@@ -89,6 +89,7 @@ def test_coverage_counts_services_with_a_runtime_edge_and_repos_without_contract
     )
     assert part.to_dict()["coverage"] == part.coverage
     assert part.to_dict()["services_covered"] == 2
+    assert graph_evidence(_graph(["web"], [])).coverage == "too few services to score"
 
 
 def test_an_isolated_service_and_a_repo_without_contracts_are_partial():
@@ -99,6 +100,9 @@ def test_an_isolated_service_and_a_repo_without_contracts_are_partial():
     assert evidence.state == EVIDENCE_PARTIAL
     assert _codes(evidence) == ["isolated_services", "repos_without_contracts"]
     assert evidence.reasons[0].subjects == ["batch"]
+    assert evidence.reasons[0].message == (
+        "1 of 3 services has no dependency on another service in either direction: batch"
+    )
     assert evidence.reasons[1].subjects == ["infra"]
 
 

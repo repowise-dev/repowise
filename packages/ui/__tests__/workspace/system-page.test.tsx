@@ -159,6 +159,20 @@ describe("system page", () => {
     expect(screen.getByText("Nothing that calls or is called was found in docs.")).toBeTruthy();
   });
 
+  it("says once that a part is linked only by a package", () => {
+    const reason = { code: "services_without_runtime_edge", state: "partial", message: "server words", subjects: ["lib"] };
+    mount({
+      graph: {
+        ...shop,
+        nodes: [...shop.nodes, { ...shop.nodes[0], id: "lib", name: "lib", repo: "lib" }],
+        edges: [...shop.edges, { ...shop.edges[0], id: "p", source: shop.nodes[0]!.id, target: "lib", kind: "package", match_type: "exact" }],
+      } as SystemPageProps["graph"],
+      evidence: { state: "partial", summary: "server words", reasons: [reason] } as unknown as SystemPageProps["evidence"],
+    });
+    expect(screen.getByText(/Linked only as packages: lib/)).toBeTruthy();
+    expect(screen.queryByText(/server words/)).toBeNull();
+  });
+
   it("goes back to the answer when the open part is chosen again, and writes nothing", () => {
     const onStateChange = mount({}, { part: "cart" });
     fireEvent.click(column("All parts").getByRole("button", { name: "cart" }));
