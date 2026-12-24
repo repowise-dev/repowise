@@ -82,9 +82,9 @@ def test_a_readme_that_does_not_introduce_gives_nothing(readme: str) -> None:
 
 
 def test_a_title_underlined_with_tildes_opens_no_code_block() -> None:
-    found = introduction({"README.rst": f"Lens\n~~~~\n\n{_SAYS}\n".encode()})
+    found = introduction({"README.rst": f"Lens\n~~~~\n\n```\n\n{_GENERIC}\n\n```\n{_SAYS}\n".encode()})
     assert found is not None
-    assert (found.text, found.start) == (_SAYS, 4)
+    assert (found.text, found.start) == (_SAYS, 9)
 
 
 def test_the_body_of_a_directive_is_no_introduction() -> None:

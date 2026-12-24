@@ -192,7 +192,7 @@ def _code_blocks(lines: list[str], *, rst: bool) -> Iterator[int]:
     """The number of the fenced block each line belongs to, 0 outside of one."""
     number, fenced = 0, False
     for line in lines:
-        fence = not rst and line.lstrip().startswith(("```", "~~~"))
+        fence = line.lstrip().startswith("```" if rst else ("```", "~~~"))
         number += fence and not fenced
         yield number if fence or fenced else 0
         fenced ^= fence
