@@ -22,7 +22,8 @@ import networkx as nx
 import pytest
 from structlog.testing import capture_logs
 
-from repowise.core.entries.model import FUNCTION, ROUTE
+from repowise.core.code_origin import code_origin
+from repowise.core.entries.model import API, CLI, FUNCTION, ROUTE
 from repowise.core.generation import onboarding
 from repowise.core.generation.context.token_budget import estimate_tokens
 from repowise.core.generation.context_assembler import ContextAssembler
@@ -38,6 +39,7 @@ from repowise.core.generation.onboarding.slots import (
     SLOT_HOW_IT_WORKS,
     target_path,
 )
+from repowise.core.generation.onboarding.surface import Surface, Surfaces
 from repowise.core.generation.page_generator import PageGenerator
 from repowise.core.generation.page_generator.core import PriorPage
 from repowise.core.ingestion.models import (
@@ -155,6 +157,7 @@ def _signals(
         completed_page_summaries=completed_page_summaries or {},
         tour_stops=tour_stops,
         flow_plans=plans,
+        origins={p: code_origin(p, text) for p, text in (source_map or {}).items()},
     )
 
 
@@ -247,11 +250,11 @@ def test_active_landscape_is_dated_by_its_newest_commit_and_groups_by_directory(
 
     spec = onboarding.get_spec(SLOT_ACTIVE_LANDSCAPE)
     assert spec is not None
-    paths = ["setup.py", *(f"pkg/core/f{i}.py" for i in range(11))]
+    paths = ["main.py", *(f"pkg/core/f{i}.py" for i in range(11))]
     git_meta = {
         path: {
             "commit_count_90d": 10,
-            "is_hotspot": path == "setup.py",
+            "is_hotspot": path == "main.py",
             "last_commit_at": datetime(2026, 3, 1, tzinfo=UTC),
         }
         for path in paths
@@ -623,9 +626,9 @@ def test_how_it_works_fires_on_service_archetype() -> None:
     assert ctx.archetype == "service"
 
 
-def test_how_it_works_reads_an_application_main_as_a_service() -> None:
-    # No dependency manifest inventoried (a Gradle repo): the Boot main alone
-    # says service.
+def test_how_it_works_reads_an_application_main_as_an_application() -> None:
+    # No dependency manifest inventoried (a Gradle repo): the main says it runs,
+    # and only an operation it answers says it is a service.
     from dataclasses import replace
 
     spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
@@ -635,8 +638,13 @@ def test_how_it_works_reads_an_application_main_as_a_service() -> None:
     sig = replace(sig, repo_structure=replace(sig.repo_structure, application_mains=[main]))
     ctx = spec.build_context(sig)
     assert ctx is not None
-    assert ctx.archetype == "service"
+    assert ctx.archetype == "application"
     assert ctx.archetype_evidence == [f"application main: `{main}`"]
+    route = _plan(["org/acme/Users.java::list"], kind=ROUTE, public="GET /users")
+    served = spec.build_context(replace(sig, flow_plans=(route,)))
+    assert served is not None
+    assert served.archetype == "service"
+    assert served.archetype_evidence[1] == "answers HTTP requests, such as `GET /users`"
 
     # So does one in the package project generators name by default.
     main = "src/main/java/com/example/demo/DemoApplication.java"
@@ -645,11 +653,69 @@ def test_how_it_works_reads_an_application_main_as_a_service() -> None:
     assert ctx is not None
     assert ctx.archetype_evidence == [f"application main: `{main}`"]
 
-    # A sample main shipped with a library does not make the repo a service.
+    # A sample main shipped with a library does not make the repo an application.
     sample = "examples/demo/src/main/java/org/acme/DemoApplication.java"
     sig = replace(sig, repo_structure=replace(sig.repo_structure, application_mains=[sample]))
     ctx = spec.build_context(sig)
-    assert ctx is None or ctx.archetype != "service"
+    assert ctx is None or ctx.archetype not in ("service", "application")
+
+
+def test_a_schema_file_alone_does_not_make_a_repository_a_service() -> None:
+    """A repository may call the API a schema describes; code that declares operations serves them."""
+    def kind(path: str, language: str) -> tuple[str, list[str]]:
+        entry = _file("src/app/__main__.py", is_entry_point=True)
+        contract = _file(path, language=language)
+        contract = replace(contract, file_info=replace(contract.file_info, is_api_contract=True))
+        ctx = onboarding.get_spec(SLOT_HOW_IT_WORKS).build_context(_signals(files=[entry, contract]))
+        return ctx.archetype, ctx.archetype_evidence
+
+    assert kind("api/users.proto", "proto")[0] == "cli"
+    assert kind("api/openapi.yaml", "openapi")[0] == "cli"
+    assert kind("examples/demo_app.py", "python")[0] == "cli"
+    assert kind("app/routes.py", "python") == ("service", ["answers HTTP requests, in 1 file"])
+
+
+def test_a_program_whose_first_operation_is_a_command_is_a_cli_with_a_server() -> None:
+    routes = _file("server/routes.py")
+    routes = replace(routes, file_info=replace(routes.file_info, is_api_contract=True))
+    build = _plan(["cli/build.py::build", "core/run.py::run"], kind=CLI, public="tool build")
+    serve = _plan(["server/routes.py::list_items", "core/run.py::run"], kind=ROUTE, public="/items")
+    spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
+
+    def kind(*plans: FlowPlan) -> tuple[str, list[str]]:
+        ctx = spec.build_context(
+            _signals(
+                files=[routes],
+                external_systems=({"name": "Django", "ecosystem": "pypi"},),
+                plans=plans,
+            )
+        )
+        return ctx.archetype, ctx.archetype_evidence
+
+    assert kind(build, serve) == (
+        "cli",
+        ["its main operation is the command `tool build`", "also answers HTTP requests, in 1 file"],
+    )
+    assert kind(serve, build)[0] == "service"
+    # A command that starts the server says the repository is one.
+    assert kind(replace(build, public="tool serve"), serve)[0] == "service"
+    # A main operation that other code calls says library, server parts or not.
+    call = _plan(["pkg/client.py::call", "core/run.py::run"], kind=API, public="Client.call")
+    sig = _signals(
+        files=[routes], external_systems=({"name": "uvicorn", "ecosystem": "pypi"},), plans=(call,)
+    )
+    assert spec.build_context(sig).archetype == "service"
+    named = Surfaces(api=[Surface("Client", "", "pkg/client.py:1-9")])
+    assert spec.build_context(replace(sig, surfaces=named)).archetype == "library"
+    # The same with no framework or declared operation read from the code.
+    alone = spec.build_context(_signals(files=[_file("cli/build.py")], plans=(build, serve)))
+    assert alone.archetype == "cli"
+    server = replace(build, public="server")
+    alone = spec.build_context(_signals(files=[_file("cmd/server.go")], plans=(server,)))
+    assert alone.archetype == "service"
+    timer = replace(build, public="start")
+    alone = spec.build_context(_signals(files=[_file("cmd/start.go")], plans=(timer,)))
+    assert alone.archetype == "cli"
 
 
 def test_how_it_works_fires_on_cli_archetype_via_entry_point() -> None:
@@ -1405,7 +1471,6 @@ def test_an_application_with_entry_points_is_not_a_library() -> None:
     ]
     sig = replace(sig, repo_structure=replace(sig.repo_structure, packages=packages))
     assert _classify_archetype(sig)[0] != "library"
-    from repowise.core.generation.onboarding.surface import Surfaces
 
     assert _classify_archetype(replace(sig, surfaces=Surfaces(programs=["tool"])))[0] == "cli"
 
@@ -1444,6 +1509,34 @@ def test_active_landscape_counts_code_only() -> None:
     assert {h.path for h in ctx.hot_files} <= set(code)
     assert all(not d.path.startswith(("tests", "docs")) for d in ctx.hot_dirs)
     assert ctx.files_touched_90d == 12
+
+
+def test_active_landscape_leaves_out_generated_code_and_counts_the_unchanged() -> None:
+    """A generated file is judged by its content; a file is unchanged when the window has no commit."""
+    spec = onboarding.get_spec(SLOT_ACTIVE_LANDSCAPE)
+    assert spec is not None
+    code = [f"src/f{i}.py" for i in range(12)]
+    git_meta = {p: {"commit_count_90d": 10} for p in code}
+    git_meta["src/client.ts"] = {"commit_count_90d": 99}
+    # Never the "stable" flag: that one needs a long history too.
+    git_meta["src/old.py"] = {"commit_count_90d": 0, "is_stable": True}
+    git_meta["src/new_but_quiet.py"] = {"commit_count_90d": 0, "is_stable": False}
+    git_meta["assets/logo.svg"] = {"commit_count_90d": 0, "history_only": True}
+    git_meta["docs/quiet.md"] = {"commit_count_90d": 0, "last_commit_at": "2026-06-01"}
+    # Git has a row for a file the index left out.
+    not_indexed = {"src/generated/api.py": {"commit_count_90d": 50}}
+    ctx = spec.build_context(
+        _signals(
+            files=[_file(p) for p in git_meta],
+            git_meta={**git_meta, **not_indexed},
+            source_map={"src/client.ts": b"// Code generated by openapi-gen. DO NOT EDIT.\n"},
+        )
+    )
+    assert ctx is not None
+    assert {h.path for h in ctx.hot_files} == set(code)
+    assert ctx.unchanged_files == 2
+    # The window ends at the newest commit, also when that one touched no code.
+    assert ctx.as_of == "2026-06-01"
 
 
 def test_a_tombstoned_page_is_not_a_next_link_target() -> None:

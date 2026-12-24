@@ -359,6 +359,56 @@ class TestStructure:
         assert [(n.name, n.role) for n in shared] == [("Shared libraries", "2 TypeScript files")]
         assert _tier_of(sm)["core"] == "engine"
 
+    def test_a_shared_client_library_keeps_its_own_arrow_to_the_server(self):
+        """A web app and an editor extension share a UI kit and the API client that calls out."""
+        files = {
+            **dict.fromkeys(["web/a.ts", "editor/a.ts", "client/a.ts"], "typescript"),
+            **{f"ui/{n}.ts": "typescript" for n in "abc"},
+            **dict.fromkeys(["icons/a.ts"], "typescript"),
+            **dict.fromkeys(["api/routes.py", "core/a.py"], "python"),
+        }
+        edges = [(f"{app}/a.ts", f"{lib}/a.ts", "imports")
+                 for app in ("web", "editor") for lib in ("ui", "client", "icons")]
+        edges += [("ui/a.ts", "client/a.ts", "imports"), ("api/routes.py", "core/a.py", "imports")]
+        sm = build_system_map(
+            files,
+            edges,
+            repo_name="demo",
+            services=services_at(
+                f"{d}/package.json"
+                for d in ("web", "editor", "client", "ui", "icons", "api", "core")
+            ),
+            route_files={"api/routes.py"},
+            http_links=[("client/a.ts", "api/routes.py")],
+        )
+        calls = [(e.source, e.target) for e in sm.edges if e.verb == "calls over HTTP"]
+        assert calls == [("n_client", "n_api")]
+        shared = {n.path: (n.name, n.role) for n in sm.nodes if n.tier == "shared"}
+        assert shared == {
+            "ui": ("Shared libraries", "4 TypeScript files"),
+            "client": ("client", "1 TypeScript file"),
+        }
+
+    def test_many_shared_clients_leave_room_for_the_server(self):
+        clients = [f"client{i}" for i in range(8)]
+        files = {
+            **dict.fromkeys(["web/a.ts", "editor/a.ts"], "typescript"),
+            **{f"{c}/{n}.ts": "typescript" for c in clients for n in "ab"},
+            "api/routes.py": "python",
+        }
+        sm = build_system_map(
+            files,
+            [(f"{app}/a.ts", f"{c}/a.ts", "imports") for app in ("web", "editor") for c in clients],
+            repo_name="demo",
+            services=services_at(f"{d}/package.json" for d in ("web", "editor", "api", *clients)),
+            route_files={"api/routes.py"},
+            http_links=[(f"{c}/a.ts", "api/routes.py") for c in clients],
+        )
+        names = {n.id: n.name for n in sm.nodes}
+        assert [
+            (names[e.source], names[e.target]) for e in sm.edges if e.verb == "calls over HTTP"
+        ] == [("Shared clients", "api")]
+
     @pytest.mark.timeout(30)
     def test_a_dense_library_graph_folds_in_linear_time(self):
         """Libraries that each import every later one, behind a single way in.

@@ -19,13 +19,13 @@ from .ddl import DdlDialect
 from .dialect import repo_embedded_engine
 from .drizzle import DrizzleDialect
 from .efcore_migrations import EfCoreMigrationDialect
+from .efcore_models import EfCoreDialect
 from .knex import KnexDialect
 from .laravel import EloquentDialect, LaravelMigrationDialect, LaravelQueryDialect
 from .mybatis import MyBatisDialect
 from .names import normalize_table_name
 from .orm_models import (
     ActiveRecordDialect,
-    EfCoreDialect,
     JpaDialect,
     SqlAlchemyDjangoDialect,
 )
