@@ -101,7 +101,12 @@ def _workspace(root: Path, *, edges: bool = True, dangling: int = 1) -> Path:
             ContractLink(
                 "http::GET::/users", "http", "exact", 0.9,
                 "api", "routes.py", "users", None, "web", "client.py", "call", None,
-            )
+            ),
+            # Two services of one repository.
+            ContractLink(
+                "http::GET::/jobs", "http", "exact", 0.9,
+                "api", "jobs/routes.py", "jobs", "jobs", "api", "web/client.py", "call", "web",
+            ),
         ],
     )
     save_contract_store(store, root)
@@ -233,7 +238,8 @@ async def test_dangling_calls_are_named_capped_and_counted(tmp_path):
     assert len(dangling["data"]["dangling"]) == 25  # the JSON keeps every row
     assert all("self" not in r["contract_id"] for r in dangling["data"]["dangling"])
     contracts = found["estate-contracts"]["contracts"]
-    assert "1 cross-repo link(s) (exact 1)" in contracts["reason"]
+    assert "2 link(s) (exact 2), 1 of them between repositories" in contracts["reason"]
+    assert contracts["data"]["links_between_repos"] == 1
     assert "web -> api: 1 http link(s)" in contracts["details"]
     calls = found["estate-contracts"]["http-calls"]
     assert calls["reason"] == (

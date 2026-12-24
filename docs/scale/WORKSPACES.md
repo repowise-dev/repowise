@@ -270,7 +270,7 @@ What it leaves out:
 - Programs that run once and end, such as a migration.
 - Entries of a deploy file that do not name their image, as in a Helm chart that takes it from its values, unless their own name is that of a listed program. `notes` says how many.
 
-One repository has the same view of its own services in `.repowise/run_view.json`, read with `GET /api/repos/{repo_id}/run-view`. It needs [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block).
+One repository has the same view of its own services in `.repowise/run_view.json`, read with `GET /api/repos/{repo_id}/run-view`, unless [`contracts.in_repo`](../reference/CONFIG.md#the-contracts-block) is off. A workspace member has none of its own by default: the workspace's covers it.
 
 ### Manual links
 

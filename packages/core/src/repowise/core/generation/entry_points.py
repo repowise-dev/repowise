@@ -51,7 +51,7 @@ from repowise.core.entry_candidacy import (
     entry_point_depth,
 )
 from repowise.core.ids import is_external
-from repowise.core.support_paths import is_example_path
+from repowise.core.support_paths import is_example_project_path
 
 
 def _name_bucket(path: str, conventional_stems: frozenset[str]) -> int:
@@ -93,7 +93,7 @@ def entry_point_rank_key(
       0. **tier** — a file a package manifest names (``bin``, ``main``,
          ``exports["."]``, a console script) or that boots a framework
          application is declared, not guessed, so it outranks every filename
-         guess. Example, demo and benchmark code (``is_example_path``) ranks
+         guess. Example, demo and benchmark code (``is_example_project_path``) ranks
          after the system's own entries in either case: a sample's
          ``Main.java`` demonstrates the system rather than starting it.
       1. **name bucket** — a conventional entry name (``main``/``app``/``cli``/
@@ -111,7 +111,7 @@ def entry_point_rank_key(
       5. **path** — deterministic final tiebreak.
     """
     return (
-        (0 if path in manifest_entries else 1) + (2 if is_example_path(path) else 0),
+        (0 if path in manifest_entries else 1) + (2 if is_example_project_path(path) else 0),
         _name_bucket(path, conventional_stems),
         -max(reach, 0).bit_length(),
         entry_point_depth(path),
