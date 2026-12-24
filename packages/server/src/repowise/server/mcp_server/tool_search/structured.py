@@ -33,7 +33,7 @@ from repowise.server.mcp_server._query_shape import (
     _names_a_path,
 )
 from repowise.server.mcp_server._query_terms import content_terms
-from repowise.server.mcp_server._search_scope import search_scope, searched
+from repowise.server.mcp_server._search_scope import scope_phrase, search_scope, searched
 from repowise.server.mcp_server.tool_search_symbols import (
     _MAX_CANDIDATES,
     ALTERNATIVE,
@@ -335,7 +335,8 @@ def _directory_action(plan: _SearchPlan, pools: _Pools) -> str | None:
     """The directory a path query names, else None."""
     if plan.mode != "path" or plan.multi:
         return None
-    return _named_directory(plan.query, pools.indexed_paths)
+    folder = _named_directory(plan.query, pools.indexed_paths)
+    return folder if folder and searched(folder) else None
 
 
 def _add_directory_hit(response: dict, folder: str, limit: int) -> None:
@@ -355,7 +356,8 @@ async def attach_directory_hit(response: dict, query: str, repo: str | None, lim
     ctx = await _pkg._resolve_repo_context(repo)
     async with get_session(ctx.session_factory) as session:
         paths = (await file_path_index(session, (await _get_repo(session)).id)).paths
-    if folder := _named_directory(q, [p for p in paths if searched(p)]):
+    folder = _named_directory(q, [p for p in paths if searched(p)])
+    if folder and searched(folder):
         _add_directory_hit(response, folder, limit)
 
 
@@ -382,7 +384,7 @@ def _missing_note(missing: list[str], has_results: bool, grep_hint: str | None) 
     pages = f" Any page here is {NOT_THE_NAMED_SYMBOL}." if has_results else ""
     sweep = "" if (grep_hint and not has_results) else " " + EXHAUSTIVE_SWEEP_HINT
     return (
-        f"No indexed symbol is named {shown}, so no symbol is returned "
+        f"No indexed symbol{scope_phrase()} is named {shown}, so no symbol is returned "
         f"for it.{pages} Recheck the spelling, or search a shorter part "
         f"of the name.{sweep}"
     )
@@ -410,7 +412,7 @@ def _exact_match_note(
     elif not exact and candidates and (has_results or not hidden):
         shown = ", ".join(repr(c) for c in candidates[:3])
         notes.append(
-            f"No indexed symbol exactly matches {shown}. The results are "
+            f"No indexed symbol{scope_phrase()} exactly matches {shown}. The results are "
             "fuzzy neighbours ranked by token overlap — confirm a hit names "
             "what you meant before relying on it. If you expected an exact "
             "symbol, recheck spelling/casing. " + EXHAUSTIVE_SWEEP_HINT

@@ -16,7 +16,7 @@ from typing import Any
 
 from sqlalchemy import func, or_, true
 
-from repowise.server.mcp_server._page_paths import SCOPE_SEPARATOR, in_scope
+from repowise.server.mcp_server._page_paths import SCOPE_SEPARATOR, in_scope, scope_label
 
 _SCOPE: ContextVar[str | None] = ContextVar("search_scope", default=None)
 
@@ -34,6 +34,11 @@ def searching_in(scope: str | None) -> Iterator[None]:
 def search_scope() -> str | None:
     """The canonical scope of the running search, ``None`` when it has none."""
     return _SCOPE.get()
+
+
+def scope_phrase() -> str:
+    """The running search's scope as a note names it (`` under pkg/a/``), else ``""``."""
+    return f" under {scope_label(scope)}" if (scope := _SCOPE.get()) else ""
 
 
 def searched(path: str | None) -> bool:

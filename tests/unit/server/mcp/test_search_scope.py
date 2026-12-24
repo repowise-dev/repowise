@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 
 from repowise.core.persistence.models import GraphNode, Page, WikiSymbol
+from repowise.server.mcp_server._line_hits import _in_scope_lines
+from repowise.server.mcp_server._search_scope import searching_in
 from tests.unit.server.test_mcp_workspace import workspace_mcp  # noqa: F401
 
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
@@ -139,6 +141,34 @@ async def test_uses_in_the_scope_are_listed_for_a_name_defined_outside_it(monore
     # The new file is not indexed, so only a read of the scope can find it.
     assert [(r["path"], r["line"]) for r in result["lines"]] == [("packages/ui/view.py", 1)]
     assert result["complete"] is True and "hint" not in result
+
+
+async def test_reading_the_scope_leaves_the_uses_under_another_name_unsettled(monorepo, tmp_path):
+    renamed = "renamed on import or export: packages/ui/view.py"
+    served = ([], [renamed, "over 40 files import it"])
+
+    with searching_in("packages/ui"):
+        _rows, reasons = await _in_scope_lines(served, tmp_path, ["settle_account"])
+
+    assert reasons == [renamed]
+
+
+async def test_a_qualified_name_does_not_list_the_scope_s_other_symbols(
+    monorepo, session, tmp_path
+):
+    session.add_all(_symbol("repo1", _API, "Engine.run", 5))
+    await session.commit()
+    (tmp_path / "packages/ui/job.py").write_text("def run():\n    pass\n", encoding="utf-8")
+
+    result = await _search("Engine.run", scope="packages/ui")
+
+    assert not result.get("lines")
+
+
+async def test_a_directory_above_the_scope_is_not_a_hit(monorepo):
+    for mode in ("auto", "path"):
+        result = await _search("packages", scope="packages/ui", mode=mode)
+        assert all(r.get("path") != "packages" for r in result["results"])
 
 
 async def test_a_name_defined_outside_the_scope_is_said_to_be_indexed(monorepo):

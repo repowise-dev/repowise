@@ -45,6 +45,7 @@ from repowise.server.mcp_server._edit_sites import (
     _MAX_FILE_BYTES,
     MAX_REFERENCES_PER_FILE,
     MAX_TEXT_CHARS,
+    OTHER_NAME_REASONS,
     SMALL_SET_LINES,
     _bare_name,
     _cap_references_per_file,
@@ -77,7 +78,7 @@ from repowise.server.mcp_server._query_shape import (
     query_pattern,
     required_literal,
 )
-from repowise.server.mcp_server._search_scope import search_scope, searched
+from repowise.server.mcp_server._search_scope import scope_phrase, search_scope, searched
 from repowise.server.mcp_server._symbol_lookup import symbol_id_variants
 from repowise.server.mcp_server._verify import name_at_line
 
@@ -1442,7 +1443,9 @@ async def _repo_line_rows(
     if served is not None and unindexed:
         served = await _with_unindexed_definitions(served, root, names, unindexed)
     if served is not None and search_scope():
-        served = await _in_scope_lines(served, root, names)
+        # A qualified query (``Engine.run``) is not every line spelling ``run``.
+        spelled = names if set(names) <= set(candidates) else []
+        served = await _in_scope_lines(served, root, spelled)
     return None if served is None else (*served, not sets)
 
 
@@ -1453,13 +1456,13 @@ async def _in_scope_lines(
 
     An edit set spans the repo, so a symbol's uses in the scope are kept
     wherever it is defined. Its reasons span the repo too: where it may miss a
-    line, the scope's own files are read for *names*, and the reasons are
-    then what that read left out.
+    line, the scope's own files are read for *names*, and the reasons are then
+    what that read left out and what no reading of the name can find.
     """
     rows, reasons = [r for r in served[0] if searched(r["path"])], served[1]
     if not (reasons and names):
         return rows, reasons
-    reasons = []
+    reasons = [r for r in reasons if r.startswith(OTHER_NAME_REASONS)]
     seen = {(r["path"], r["line"]) for r in rows}
     for name in names:
         found, why = await asyncio.to_thread(_scan_listed, root, name, True)
@@ -1572,7 +1575,7 @@ async def _line_rows(
 ) -> tuple[list[dict[str, Any]], list[str]] | None:
     """``(rows, reasons)`` from the edit sets, a shared name's definitions, or a
     literal scan; ``None`` when there is nothing to read."""
-    if sets is None and (nodes := [n for n in nodes if searched(n.file_path)]):
+    if sets is None:
         return await asyncio.to_thread(_ambiguous_rows, root, nodes, response, alias)
     if sets:
         return _merge(sets)
@@ -1637,7 +1640,7 @@ def _reconcile_symbol_miss(response: dict, *, literal_scan: bool, query: str = "
         return
     if response.get("results"):
         response["note"] = (
-            "No indexed symbol has this exact name: the results are other "
+            f"No indexed symbol{scope_phrase()} has this exact name: the results are other "
             "symbols, and `lines` are where the text occurs."
         )
     else:

@@ -1912,6 +1912,16 @@ async def _dispatch_kin(
     return bases, overrides
 
 
+#: How each reason starts that a read of every line spelling the name leaves
+#: standing: the symbol is reached there under another name.
+OTHER_NAME_REASONS = (
+    "renamed on import or export: ",
+    "default export: ",
+    "calls through the base method ",
+    "dynamic use of the symbol",
+)
+
+
 def _dispatch_reasons(bases: list[str], overrides: list[str]) -> list[str]:
     """Why a method that answers for a base method, or is overridden, has sites
     the name scan cannot attribute: calls written against the base type, and
