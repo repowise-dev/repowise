@@ -68,4 +68,5 @@ async def dependency_path(
         "path": found.nodes,
         "distance": len(found.nodes) - 1,
         "explanation": found.explanation,
+        **({"guessed_hops": found.guessed_hops} if found.guessed_hops else {}),
     }

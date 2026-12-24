@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Any
@@ -240,9 +241,9 @@ class CodeGraph:
     """The repository's code graph after the exclude rules: read-only, shared.
 
     ``graph`` holds every surviving node and one arc per surviving code edge
-    pair (``edge_type`` is the last row's, ``guess`` says that no row of the pair
-    is more than a name match). ``edges`` keeps every row, parallel edge types
-    included, as :data:`_EDGE_COLUMNS` rows. A call that cannot carry a claim
+    pair, with the ``edge_type`` of its last row that is no guess; ``guess`` is true
+    when every row is one. ``edges`` keeps every row, parallel edge types
+    included, as :data:`_EDGE_COLUMNS` rows. A link that cannot carry a claim
     (``supports_claim``) is in neither.
     """
 
@@ -281,8 +282,6 @@ async def load_code_graph(session: AsyncSession, repo_id: str, exclude_spec: Any
 
 
 async def _build_code_graph(session: AsyncSession, repo_id: str, exclude_spec: Any) -> CodeGraph:
-    import networkx as nx
-
     from repowise.server.mcp_server._helpers import filter_graph_nodes
 
     node_rows = (
@@ -303,23 +302,27 @@ async def _build_code_graph(session: AsyncSession, repo_id: str, exclude_spec: A
         for e in edge_rows
         if e.source_node_id not in excluded
         and e.target_node_id not in excluded
-        and (e.edge_type != "calls" or supports_claim(e.resolution_origin, e.source_node_id))
+        and supports_claim(e.resolution_origin, e.source_node_id)
     ]
+
+    return CodeGraph(link_graph(nodes, edge_rows), nodes, edge_rows)
+
+
+def link_graph(nodes: Iterable[str], edge_rows: Iterable[Any]) -> Any:
+    """One arc per linked pair of *edge_rows*; see :class:`CodeGraph` for its attributes."""
+    import networkx as nx
 
     graph = nx.DiGraph()
     # Every indexed node, not just edge endpoints: a file whose only edges were
     # temporal is still indexed and must not read as "not found".
     graph.add_nodes_from(nodes)
     for e in edge_rows:
-        guess = e.edge_type == "calls" and link_level(e.resolution_origin) == "guess"
-        known = graph.get_edge_data(e.source_node_id, e.target_node_id)
-        graph.add_edge(
-            e.source_node_id,
-            e.target_node_id,
-            edge_type=e.edge_type,
-            guess=guess and (known is None or known["guess"]),
-        )
-    return CodeGraph(graph, nodes, edge_rows)
+        source, target = e.source_node_id, e.target_node_id
+        guess = link_level(e.resolution_origin) == "guess"
+        if guess and graph.has_edge(source, target) and not graph[source][target]["guess"]:
+            continue
+        graph.add_edge(source, target, edge_type=e.edge_type, guess=guess)
+    return graph
 
 
 @dataclass(frozen=True)
@@ -333,10 +336,15 @@ class DependencyPath:
     def explanation(self) -> str:
         nodes = self.nodes
         text = f"Shortest path from {nodes[0]} to {nodes[-1]} has {len(nodes) - 1} hops"
-        if self.guessed_hops:
-            links = ", ".join(f"{nodes[i]} -> {nodes[i + 1]}" for i in self.guessed_hops)
-            text += f". Guessed, matched by name with no import or scope to confirm it: {links}"
-        return text
+        return f"{text}. {self.guess_note}" if self.guessed_hops else text
+
+    @property
+    def guess_note(self) -> str:
+        """The guessed links in words, empty when there are none."""
+        if not self.guessed_hops:
+            return ""
+        links = ", ".join(f"{self.nodes[i]} -> {self.nodes[i + 1]}" for i in self.guessed_hops)
+        return f"Guessed, matched by name with no import or scope to confirm it: {links}"
 
 
 def shortest_dependency_path(graph: Any, source: str, target: str) -> DependencyPath:

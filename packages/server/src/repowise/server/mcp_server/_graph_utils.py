@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Collection
 from typing import Any
 
 from sqlalchemy import select
@@ -241,27 +242,26 @@ def build_visual_context(
     graph: Any,
     source: str,
     target: str,
-    nodes: list,
+    nodes: Collection[Any],
     nx: Any,
 ) -> dict:
-    """Build diagnostic context when no directed path exists.
+    """What the REST and MCP path lookups answer when no directed path exists."""
+    # graph_views imports this module.
+    from repowise.server.services.graph_views import shortest_dependency_path
 
-    Used by the REST API router (routers/graph.py) for dependency path queries.
-    Moved here from tool_dependency.py to avoid importing the @mcp.tool()-decorated
-    module just for this helper.
-    """
     node_meta = {n.node_id: n for n in nodes}
     context: dict[str, Any] = {}
 
     # --- Reverse path check ---
     try:
-        rev_path = nx.shortest_path(graph, target, source)
+        reverse = shortest_dependency_path(graph, target, source)
         context["reverse_path"] = {
             "exists": True,
-            "path": rev_path,
-            "distance": len(rev_path) - 1,
+            "path": reverse.nodes,
+            "distance": len(reverse.nodes) - 1,
             "note": f"A path exists in the reverse direction ({target} -> {source}). "
-            "The dependency flows the other way.",
+            "The dependency flows the other way."
+            + (f" {reverse.guess_note}" if reverse.guessed_hops else ""),
         }
     except nx.NetworkXNoPath:
         context["reverse_path"] = {"exists": False}
