@@ -129,11 +129,15 @@ def _end(role: str, repo: str, file: str, line: int, service: str | None = None,
     )
 
 
-def _link(source: str, target: str, kind: str = "http"):
+def _link(source: str, target: str, kind: str = "http", service: str | None = None):
     ends = [*source.split(":"), *target.split(":")]
     names = ("consumer_repo", "consumer_file", "provider_repo", "provider_file")
     return SimpleNamespace(
-        **dict(zip(names, ends, strict=True)), contract_type=kind, contract_id="x"
+        **dict(zip(names, ends, strict=True)),
+        consumer_service=None,
+        provider_service=service,
+        contract_type=kind,
+        contract_id="x",
     )
 
 
@@ -170,9 +174,18 @@ def test_links_that_are_no_pair() -> None:
     assert (result.found, result.wrong, result.unplaced) == (set(), {}, 1)
 
 
-def test_a_link_to_a_repository_shows_a_service_that_lives_there() -> None:
-    assert _grade(_link("shop:web/a.ts", "shop:")).wrong == {}
+def test_a_link_to_a_repository_of_one_service_shows_that_service() -> None:
     assert set(_grade(_link("jobs:j.py", "bank:")).wrong) == {"shop: jobs -> bank/ledger (http)"}
+
+
+def test_a_link_with_no_file_is_placed_by_the_service_it_names() -> None:
+    link = _link("shop:web/a.ts", "shop:", service="api")
+    assert _grade(link).found == {"shop: web -> api (http)"}
+
+
+def test_a_link_to_a_repository_of_several_services_shows_no_pair() -> None:
+    result = _grade(_link("shop:web/a.ts", "shop:"), _link("jobs:j.py", "shop:"))
+    assert (result.found, result.wrong, result.unplaced) == (set(), {}, 2)
 
 
 def test_only_services_whose_home_is_in_the_workspace_count() -> None:
