@@ -35,6 +35,7 @@ from ..architecture_mermaid import (
 from ..context.assembler import build_concept_index
 from ..context.module_facts import CONNECTIONS_HEADING, connections_markdown, module_base
 from ..context_assembler import FilePageContext
+from ..interlinking import stored_titles
 from ..models import (
     GENERATION_LEVELS,
     STUB_FALLBACK_ERROR,
@@ -59,6 +60,7 @@ from ..report import ORIENTATION_PROSE_WORD_BUDGET
 from ..structural_labels import structural_page_title
 from ..styles.registry import DEFAULT_STYLE
 from .reuse import files_digest, group_material, model_reuse_key
+from .written_check import check_written
 
 log = structlog.get_logger(__name__)
 
@@ -621,6 +623,9 @@ class PerTypeGenerationMixin:
         # A fresh reply carries the names block; a reused one takes the names
         # the stored page kept.
         prose, names = split_names(response.content)
+        prose = check_written(
+            prose, user_prompt, evidence.included, stored_titles(self._prior_pages).values()
+        )
         response = replace(response, content=prose)
         names = names or prior_names
         overview_grounding_evidence: dict[str, str] = {}
@@ -783,6 +788,13 @@ class PerTypeGenerationMixin:
             stub = self._stub_onboarding_page(spec, ctx, target)
             page = _stub_fallback(stub, "onboarding", exc)
             return self._attach_source_evidence(page, page_key, evidence)
+        written = check_written(
+            response.content,
+            user_prompt,
+            evidence.included,
+            stored_titles(self._prior_pages).values(),
+        )
+        response = replace(response, content=written)
         # Grounding post-check: strip ungrounded path/symbol citations from the
         # output. Runs on fresh AND reused content (``response.content`` carries
         # the prior page's bytes on a cache hit), so an existing user's cached
