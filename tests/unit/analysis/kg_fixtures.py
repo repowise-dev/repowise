@@ -27,6 +27,7 @@ class FakeFileInfo:
     is_config: bool = False
     is_api_contract: bool = False
     is_entry_point: bool = False
+    is_application_main: bool = False
     line_count: int = 100
 
 

@@ -37,6 +37,7 @@ class FakeFileInfo:
     is_config: bool = False
     is_api_contract: bool = False
     is_entry_point: bool = False
+    is_application_main: bool = False
     line_count: int = 100
 
 
@@ -438,7 +439,7 @@ class TestEntryPointPrecision:
 
     def test_flag_off_leaves_entry_points_untouched(self, entry_repo):
         kg = _curate(entry_repo, enabled=False)
-        assert "entry_points" not in kg.project
+        assert set(kg.project["entry_points"]) == set(entry_repo.repo_structure.entry_points)
 
     def test_ruby_spec_dir_entry_excluded_via_language(self):
         # A Ruby file under spec/ is RSpec material whatever its name; ruby

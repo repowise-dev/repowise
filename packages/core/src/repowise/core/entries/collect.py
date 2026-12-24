@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -74,14 +74,17 @@ def collect_entries(
     repo_root: Path | str | None,
     services: RepoServices = NO_SERVICES,
     origins: Mapping[str, str] = MappingProxyType({}),
+    programs: list[Entry] | None = None,
 ) -> EntryList:
     """Every known entry of the repository. *files* are its ``FileInfo``, *origins*
-    their ``code_origin``: what is generated or vendored has no entry of ours."""
+    their ``code_origin``: what is generated or vendored has no entry of ours.
+    *programs* are its programs when they are known already."""
 
     def ours(path: str) -> bool:
         return origins.get(path) not in UNMAINTAINED_ORIGINS
 
-    programs = _our_programs(graph, files, read, repo_root, services, origins)
+    if programs is None:
+        programs = _our_programs(graph, files, read, repo_root, services, origins)
     started = {e.node for e in programs}
     named = {e.file for e in programs if e.source != e.file}
     program = program_name(repo_root, graph)
@@ -241,6 +244,8 @@ def _is_run_index(info: Any, read: LineReader) -> bool:
     if info.language not in TS_JS_LANGUAGES:
         return False
     lines = read(info.path)
+    if not any(map(str.strip, lines)):  # empty, or no longer there
+        return False
     return any(map(_JS_RUNS.match, lines)) or not any(map(_JS_EXPORT.match, lines))
 
 
@@ -451,38 +456,40 @@ def entries_of_build(
     graph_builder: Any, parsed_files: Collection[Any], routes: Iterable[Route]
 ) -> EntryList:
     """:func:`collect_entries` over a built index and *routes*, once per graph and routes."""
-    if not getattr(graph_builder, "_built", False):
-        return _collect(graph_builder, parsed_files, routes)
-    graph = graph_builder.graph()
-    key = (id(graph), len(graph), graph.number_of_edges(), id(routes), len(parsed_files))
-    cached = graph_builder._entry_list_cache
-    if cached is None or cached[0] != key:
+
+    def collect() -> tuple[Any, EntryList]:
+        inputs = _inputs(graph_builder, parsed_files)
+        programs = _programs_of_build(graph_builder, parsed_files)
         # The routes ride along so the id in the key stays unique while cached.
-        cached = (key, routes, _collect(graph_builder, parsed_files, routes))
-        graph_builder._entry_list_cache = cached
-    return cached[2]
+        return routes, collect_entries(routes=routes, programs=programs, **inputs)
+
+    return _once(graph_builder, "list", (id(routes), len(parsed_files)), collect)[1]
 
 
-def programs_by_service(
-    graph_builder: Any, parsed_files: Collection[Any]
-) -> dict[str | None, list[str]]:
-    """The files of the programs of a built index, under the service each belongs to.
-
-    Asks for no routes, so it answers before they are read.
-    """
-    inputs = _inputs(graph_builder, parsed_files)
-    services = inputs["services"]
-    found: dict[str | None, dict[str, None]] = {}
-    for entry in _our_programs(**inputs):
-        path = file_of_symbol(entry.node)
-        found.setdefault(services.service_of(path), {})[path] = None
-    return {service: list(files) for service, files in found.items()}
+def program_files(graph_builder: Any, parsed_files: Collection[Any]) -> list[str]:
+    """The files of the programs of a built index. Asks for no routes, so it
+    answers before they are read."""
+    programs = _programs_of_build(graph_builder, parsed_files)
+    return list(dict.fromkeys(file_of_symbol(entry.node) for entry in programs))
 
 
-def _collect(
-    graph_builder: Any, parsed_files: Collection[Any], routes: Iterable[Route]
-) -> EntryList:
-    return collect_entries(routes=routes, **_inputs(graph_builder, parsed_files))
+def _programs_of_build(graph_builder: Any, parsed_files: Collection[Any]) -> list[Entry]:
+    def collect() -> list[Entry]:
+        return _our_programs(**_inputs(graph_builder, parsed_files))
+
+    return _once(graph_builder, "programs", (len(parsed_files),), collect)
+
+
+def _once(graph_builder: Any, what: str, extra: tuple[int, ...], make: Callable[[], Any]) -> Any:
+    """What *make* gives, kept on the builder while its graph stays as it is."""
+    if not getattr(graph_builder, "_built", False):
+        return make()
+    graph = graph_builder.graph()
+    key = (id(graph), len(graph), graph.number_of_edges(), *extra)
+    cached = graph_builder._entry_cache.get(what)
+    if cached is None or cached[0] != key:
+        cached = graph_builder._entry_cache[what] = (key, make())
+    return cached[1]
 
 
 def _inputs(graph_builder: Any, parsed_files: Collection[Any]) -> dict[str, Any]:

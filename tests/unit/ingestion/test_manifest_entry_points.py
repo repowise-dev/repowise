@@ -71,6 +71,7 @@ def _index(repo: Path) -> SimpleNamespace:
         info={pf.file_info.path: pf.file_info for pf in parsed},
         graph=graph,
         project=kg.project,
+        tags={n["filePath"]: n["tags"] for n in kg.nodes if n["id"].startswith("file:")},
     )
 
 
@@ -113,11 +114,14 @@ def test_pnpm_bin_dist_to_src(pnpm_bin_dist_to_src: Path) -> None:
     for path in declared:
         assert idx.info[path].is_entry_point
         assert idx.graph.nodes[path]["is_entry_point"]
-    # Declared entries lead, the deep glue ``index.ts`` included; the stem
-    # guesses (``run.mjs``, a keyring ``entry.ts``) follow.
-    assert set(idx.project["entry_points"][:3]) == declared
-    assert idx.project["entry_points"][2] == "packages/tools/cli/src/index.ts"
-    assert "harness/run.mjs" in idx.project["entry_points"][3:]
+    # The CLI's service and the root each show their best file first; then the
+    # rest of what the package declares, its deep glue ``index.ts`` included.
+    shown = idx.project["entry_points"]
+    assert shown[0] == "packages/tools/cli/src/cli.ts"
+    root = {"harness/run.mjs", "packages/keyring/src/entry.ts"}
+    assert shown[1] in root
+    assert set(shown) == declared | root
+    assert shown[-1] == "packages/tools/cli/src/index.ts"
 
 
 def test_npm_exports_only_dist(tmp_path: Path) -> None:
@@ -620,3 +624,38 @@ public class ShopApplication {
 """
     repo = _write(tmp_path, {f"{root}/ShopApplication.java": text})
     assert _index(repo).project["entry_points"] == [f"{root}/ShopApplication.java"]
+
+
+def test_a_helper_program_does_not_hide_the_front_of_a_library(tmp_path: Path) -> None:
+    server = "const http = require('http');\nhttp.createServer().listen(80);\n"
+    files = {
+        "package.json": json.dumps({"name": "lib", "main": "src/index.js"}),
+        "src/index.js": "export { add } from './add';\n",
+        "src/add.js": "export function add(a, b) {\n  return a + b;\n}\n",
+        "dev/server.js": server,
+        "website/server.js": server,
+    }
+    shown = _index(_write(tmp_path, files)).project["entry_points"]
+    assert shown == ["src/index.js", "dev/server.js"]
+
+
+def test_a_service_whose_first_program_is_tooling_keeps_its_turn(tmp_path: Path) -> None:
+    files = _service("services/s0", "scripts/main", "seed")
+    for i in range(1, 8):
+        files |= _service(f"services/s{i}", "seed")
+    shown = _index(_write(tmp_path, files)).project["entry_points"]
+    assert sorted(shown) == [f"services/s{i}/server.py" for i in range(8)]
+
+
+def test_an_index_file_that_is_run_is_shown_and_is_no_barrel(tmp_path: Path) -> None:
+    idx = _index(
+        _write(
+            tmp_path,
+            {
+                "public/index.php": "<?php\nrequire __DIR__ . '/../app/kernel.php';\n",
+                "app/kernel.php": "<?php\nfunction boot() {\n    return 1;\n}\n",
+            },
+        )
+    )
+    assert idx.project["entry_points"] == ["public/index.php"]
+    assert "barrel" not in idx.tags["public/index.php"]

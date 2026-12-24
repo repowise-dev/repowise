@@ -185,3 +185,7 @@ def test_dotenv_dotfile_is_not_production():
     # The fallback matches the dotfile name against the sets; it does not
     # promote every dotfile, so an unnamed one stays production.
     assert file_population(".gitignore", is_test=False) == "production"
+
+
+def test_a_jvm_benchmark_package_is_support():
+    assert is_support_path("src/main/java/org/acme/benchmarks/MapBench.java")

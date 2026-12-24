@@ -21,8 +21,8 @@ from __future__ import annotations
 
 import logging
 import os
-from collections import defaultdict
-from collections.abc import Callable
+from collections import Counter, defaultdict
+from collections.abc import Callable, Collection
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -52,7 +52,8 @@ from repowise.core.analysis.kg_validation import (
     validate_kg,
 )
 from repowise.core.analysis.knowledge_graph import KnowledgeGraphResult, _slugify
-from repowise.core.entries.collect import programs_by_service
+from repowise.core.build_units.services import services_of_build
+from repowise.core.entries.collect import program_files
 from repowise.core.entry_candidacy import (
     conventional_entry_stems,
     not_an_execution_start,
@@ -344,17 +345,14 @@ def _modules_hold_invariants(modules: list[dict], id_to_path: dict[str, str]) ->
         for nid in m["nodeIds"]:
             if nid in seen or nid not in id_to_path:
                 logger.warning(
-                    "kg_curation: derived modules failed partition invariant; "
-                    "exporting no modules"
+                    "kg_curation: derived modules failed partition invariant; exporting no modules"
                 )
                 return False
             seen.add(nid)
     names = [m["name"] for m in modules]
     ids = [m["id"] for m in modules]
     if len(set(names)) != len(names) or len(set(ids)) != len(ids):
-        logger.warning(
-            "kg_curation: derived module names/ids not unique; exporting no modules"
-        )
+        logger.warning("kg_curation: derived module names/ids not unique; exporting no modules")
         return False
     return True
 
@@ -370,25 +368,48 @@ def _curate_entry_points(
     """Set ``project.entry_points``: the files a reader starts at, best first.
 
     They are the programs of the repository's known entries
-    (:mod:`repowise.core.entries`). Each service shows its best one before any
-    shows a second, so a repository with nine services shows nine. A library,
-    which starts nothing, shows the files its packages declare, else those named
-    like an entry.
+    (:mod:`repowise.core.entries`) and the fronts its packages declare. Each
+    service with a program shows its best file before any shows a second, so a
+    repository with nine services shows nine; packages that start nothing come
+    after them. Where nothing starts, the flagged files are shown, else those
+    named like an entry.
 
     A flagged re-export barrel loses the ``entry_point`` tag here, in the
     presentation view only: dead code relies on the graph's flag.
     """
     pf_by_path = {pf.file_info.path: pf for pf in parsed_files if getattr(pf, "file_info", None)}
-    flagged = _flagged_entry_paths(kg, pf_by_path)
-    services = list(programs_by_service(graph_builder, parsed_files).values()) or [
-        flagged or _entry_named_paths(kg, parsed_files, pf_by_path, graph_builder)
-    ]
-    ranked = _ranked_entries([p for paths in services for p in paths], pf_by_path, graph_builder)
-    place = {path: i for i, path in enumerate(ranked)}
-    groups = [sorted(paths, key=place.__getitem__) for paths in services if paths]
-    turns = sorted((turn, place[path], path) for paths in groups for turn, path in enumerate(paths))
-    limit = min(max(len(groups), _FEWEST_ENTRY_POINTS), _MAX_ENTRY_POINTS)
-    kg.project["entry_points"] = orientation_entry_points_view(p for *_, p in turns)[:limit]
+    programs = shown_programs(graph_builder, parsed_files)
+    flagged = _flagged_entry_paths(kg, pf_by_path, programs)
+    # Filtered before the turns are given, or a service could lose its only one.
+    shown = orientation_entry_points_view(dict.fromkeys([*sorted(programs), *flagged]))
+    if not programs.isdisjoint(shown):
+        shown = [p for p in shown if p in programs or _is_declared(pf_by_path[p])]
+    elif not shown:
+        named = _entry_named_paths(kg, parsed_files, pf_by_path, graph_builder)
+        shown = orientation_entry_points_view(named)
+    ranked = _ranked_entries(shown, pf_by_path, graph_builder)
+
+    service_of = services_of_build(graph_builder).service_of
+    running = {service_of(path) for path in ranked if path in programs}
+    seen: Counter[str | None] = Counter()
+    turns: dict[str, tuple[bool, int]] = {}
+    for path in ranked:
+        service = service_of(path)
+        turns[path] = (service not in running, seen[service] if service in running else 0)
+        seen[service] += 1
+    limit = min(max(len(running), _FEWEST_ENTRY_POINTS), _MAX_ENTRY_POINTS)
+    kg.project["entry_points"] = sorted(ranked, key=turns.__getitem__)[:limit]
+
+
+def shown_programs(graph_builder: Any, parsed_files: list[Any]) -> frozenset[str]:
+    """The files of the known programs that are the system's own, not a test or a sample."""
+    language = {
+        pf.file_info.path: (pf.file_info.language or "").lower()
+        for pf in parsed_files
+        if getattr(pf, "file_info", None)
+    }
+    paths = program_files(graph_builder, parsed_files)
+    return frozenset(p for p in paths if not _off_the_entry_path(p, language.get(p, "")))
 
 
 def _ranked_entries(paths: list[str], pf_by_path: dict[str, Any], graph_builder: Any) -> list[str]:
@@ -448,12 +469,14 @@ def _betweenness(graph_builder: Any) -> dict[str, float]:
         return {}
 
 
-def _flagged_entry_paths(kg: KnowledgeGraphResult, pf_by_path: dict[str, Any]) -> list[str]:
+def _flagged_entry_paths(
+    kg: KnowledgeGraphResult, pf_by_path: dict[str, Any], programs: Collection[str]
+) -> list[str]:
     """Ingestion-flagged entry files that survive candidacy, in node order.
 
     A flagged re-export barrel is retagged ``barrel`` in the presentation view
     (the AST graph's flag is untouched) and dropped, unless a manifest declares
-    it. Test and example paths are dropped either way.
+    it or it is one of *programs* (an ``index`` file that is run). Test and example paths are dropped either way.
     """
     paths: list[str] = []
     for node in kg.nodes:
@@ -463,7 +486,7 @@ def _flagged_entry_paths(kg: KnowledgeGraphResult, pf_by_path: dict[str, Any]) -
         language = (node.get("language") or "").lower()
         if _off_the_entry_path(path, language):
             continue
-        if _is_declared(pf_by_path.get(path)):
+        if path in programs or _is_declared(pf_by_path.get(path)):
             paths.append(path)
             continue
         if _is_barrel_path(path, pf_by_path):

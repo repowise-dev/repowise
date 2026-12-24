@@ -213,8 +213,8 @@ class GraphBuilder(
         self._execution_flow_cache: Any | None = None
         # (key, parsed files, plans) of ``flow_pages.plans_for_index``.
         self._flow_plan_cache: tuple[Any, ...] | None = None
-        # (key, routes, list) of ``entries.collect.entries_of_build``.
-        self._entry_list_cache: tuple[Any, ...] | None = None
+        # What ``entries.collect`` read of this graph: name -> (key, value).
+        self._entry_cache: dict[str, tuple[Any, ...]] = {}
         # The run's routes (``pipeline.held_routes``), read against this graph.
         self.held_routes: Any | None = None
         # Why the run holds none, for its log line.
@@ -264,7 +264,7 @@ class GraphBuilder(
         state["_centrality_subgraph_cache"] = None
         # Its key holds object ids, meaningless in another process.
         state["_flow_plan_cache"] = None
-        state["_entry_list_cache"] = None
+        state["_entry_cache"] = {}
         # Held for the run that read them only.
         state["held_routes"] = None
         return state
@@ -283,7 +283,7 @@ class GraphBuilder(
         self.__dict__.setdefault("_implicit_imports", {})
         self.__dict__.setdefault("held_routes", None)
         self.__dict__.setdefault("routes_not_held", None)
-        self.__dict__.setdefault("_entry_list_cache", None)
+        self.__dict__.setdefault("_entry_cache", {})
 
     def set_tsconfig_resolver(self, resolver: Any) -> None:
         """Attach a :class:`TsconfigResolver` for TS/JS path-alias resolution."""
@@ -305,7 +305,7 @@ class GraphBuilder(
         # Set when a kernel fell back to an empty answer; see ``metric_memo``.
         self._metric_failed = False
         self._flow_plan_cache = None
-        self._entry_list_cache = None
+        self._entry_cache = {}
         self.held_routes = None
         self.routes_not_held = None
         self._file_subgraph_cache = None

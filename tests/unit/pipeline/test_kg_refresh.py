@@ -21,6 +21,9 @@ from repowise.core.analysis.knowledge_graph import (
     KnowledgeGraphResult,
     compute_kg_fingerprint,
 )
+from repowise.core.ingestion.graph import GraphBuilder
+from repowise.core.ingestion.parser import ASTParser
+from repowise.core.ingestion.traverser import FileTraverser
 from repowise.core.pipeline.incremental import (
     _carry_forward_kg_enrichment,
     refresh_knowledge_graph,
@@ -269,6 +272,49 @@ async def test_unchanged_shape_matches_a_rebuild_for_the_changed_file(tmp_path, 
     assert patched is not None and patched.fingerprint == fp
     assert _a_nodes(patched) == _a_nodes(rebuilt)
     assert "function:src/a.py:renamed" in _a_nodes(patched)["nodes"]
+
+
+def _built(repo_path: Path):
+    traverser = FileTraverser(repo_path)
+    infos = list(traverser.traverse())
+    builder, parser, parsed = GraphBuilder(repo_path), ASTParser(), []
+    for info in infos:
+        parsed.append(parser.parse_file(info, Path(info.abs_path).read_bytes()))
+        builder.add_file(parsed[-1])
+    builder.build()
+    return parsed, builder, traverser.get_repo_structure(infos)
+
+
+@pytest.mark.asyncio
+async def test_a_module_that_becomes_a_program_is_shown_as_a_rebuild_shows_it(tmp_path):
+    """The main guard moves no tag and no edge of the changed file."""
+    server = "def start():\n    print('up')\n\n\nstart()\n"
+    guard = "\n\nif __name__ == '__main__':\n    pass\n"
+    (tmp_path / "server.py").write_text(server, encoding="utf-8")
+    (tmp_path / "worker.py").write_text(f"import server\n\nprint(server){guard}", encoding="utf-8")
+
+    async def refresh(prior):
+        parsed, builder, structure = _built(tmp_path)
+        return compute_kg_fingerprint(builder), await refresh_knowledge_graph(
+            tmp_path,
+            parsed,
+            builder,
+            structure,
+            {},
+            None,
+            prior_fingerprint=prior,
+            changed_paths=["server.py"],
+        )
+
+    before, kg = await refresh(None)
+    assert kg.project["entry_points"] == ["worker.py"]
+    _write_kg_json(tmp_path, kg.to_dict())
+    (tmp_path / "server.py").write_text(server + guard, encoding="utf-8")
+    after, updated = await refresh(before)
+    _, full = await refresh(None)
+    assert after == before
+    assert sorted(full.project["entry_points"]) == ["server.py", "worker.py"]
+    assert updated.project["entry_points"] == full.project["entry_points"]
 
 
 def test_carry_forward_layer_names_and_tour():

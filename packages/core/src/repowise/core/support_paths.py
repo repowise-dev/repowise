@@ -244,5 +244,6 @@ def is_support_path(path: str) -> bool:
     not in its documentation or sample harnesses. A JVM package named
     ``samples`` or ``docs`` is the system itself.
     """
-    path = without_jvm_package(path)
-    return is_example_path(path) or _has_dir_token(path, DOC_DIR_TOKENS)
+    return is_example_project_path(path) or _has_dir_token(
+        without_jvm_package(path), DOC_DIR_TOKENS
+    )
