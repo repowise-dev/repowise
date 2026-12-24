@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import networkx as nx
 
-from repowise.core.generation.flow_entries import program_name
+from repowise.core.entries.programs import program_name
 from repowise.core.generation.onboarding.docs import (
     doc_sections,
     doc_sources,

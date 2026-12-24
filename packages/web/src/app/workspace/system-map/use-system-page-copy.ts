@@ -14,7 +14,7 @@ const PLAIN = (Object.keys(SYSTEM_PAGE_COPY) as (keyof SystemPageCopy)[]).filter
 const REASONS = new Set(["no_provider", "external_host", "internal_only", "unlinked", "ambiguous_provider"]);
 const PROVIDED = new Set(["http", "grpc", "socket", "topic", "data"]);
 const KINDS = new Set(["service", "frontend", "worker", "library", "external"]);
-const UNITS = new Set(["http", "grpc", "socket", "event", "db"]);
+const UNITS = new Set(["http", "grpc", "grpc_service", "socket", "event", "db"]);
 
 /** The system page's words from the catalog. */
 export function useSystemPageCopy(): SystemPageCopy {
@@ -55,8 +55,8 @@ export function useSystemPageCopy(): SystemPageCopy {
       readsFrom: (what) => t("readsFrom", { what }),
       usesTables: (what) => t("usesTables", { what }),
       definesTables: (what) => t("definesTables", { what }),
-      count: (edge, n, atLeast) => {
-        const what = t(`unit.${UNITS.has(edge.kind) ? edge.kind : "other"}`, { n });
+      count: (unit, n, atLeast) => {
+        const what = t(`unit.${UNITS.has(unit) ? unit : "other"}`, { n });
         return atLeast ? t("atLeast", { what }) : what;
       },
       impactCount: (n) => t("impactCount", { n }),

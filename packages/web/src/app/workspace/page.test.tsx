@@ -148,6 +148,18 @@ describe("the workspace page", () => {
     );
   });
 
+  it("counts only links between repositories where it says so", async () => {
+    mocks.getWorkspace.mockResolvedValue({
+      workspace_name: "estate",
+      repos: [repo("a")],
+      contract_summary: { total_contracts: 40, total_links: 23, links_between_repos: 1, by_type: { http: 40 } },
+    });
+    mocks.getWorkspaceCoChanges.mockResolvedValue({ co_changes: [], total: 0, total_mined: 0 });
+    render(await WorkspaceDashboardPage());
+    expect(screen.getByText(/1 link matches a provider in one repository to a consumer in another/)).toBeTruthy();
+    expect(screen.queryByText(/23/)).toBeNull();
+  });
+
   it("still counts an index whose re-sync failed as indexed", async () => {
     mocks.getWorkspace.mockResolvedValue({
       workspace_name: "estate",
