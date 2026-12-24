@@ -280,12 +280,13 @@ def test_routes_that_share_a_function_are_not_all_the_same_walkthrough() -> None
     ]
 
 
-def test_a_cut_list_leaves_the_page_as_it_is_while_nothing_left() -> None:
+def test_a_cut_list_leaves_the_rows_of_the_page_while_nothing_left() -> None:
     routes = [_route("GET /a", file="a.py"), _route("GET /z", file="z.py")]
-    groups = start_groups(_listed(*routes))
+    old, new = _plan(routes[1], "How z works"), _plan(routes[0], "How a works")
+    metadata = {STARTS_KEY: stored_starts(start_groups(_listed(*routes), [old]))}
     run = _holding("a.py", "z.py")
     run.stored_entries = _listed(routes[0], route=1)
-    assert run_starts(run, [], {STARTS_KEY: stored_starts(groups)}, []) == groups
+    assert run_starts(run, [], metadata, [new]) == start_groups(_listed(*routes), [new])
 
 
 def test_a_cut_list_does_not_vouch_for_a_file_it_lost() -> None:
