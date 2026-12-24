@@ -23,8 +23,7 @@ export async function removeOrder(db) { return db.delete(ordersTable); }
 
 def _sites(texts: dict[str, str]) -> list[tuple[str | None, str | None, str, int, str]]:
     return [
-        (site.verb, site.name, site.file_path, site.line, site.via)
-        for site in read_sites(texts)
+        (site.verb, site.name, site.file_path, site.line, site.via) for site in read_sites(texts)
     ]
 
 
@@ -140,9 +139,7 @@ def test_checkout_with_drizzle_and_incremental_changes(tmp_path: Path) -> None:
     )
     inputs: dict[str, list[str]] = {}
     sites = read_sites(_repo_texts(tmp_path), inputs)
-    assert [(s.verb, s.name, s.file_path) for s in sites] == [
-        ("delete", "orders", "orders.ts")
-    ]
+    assert [(s.verb, s.name, s.file_path) for s in sites] == [("delete", "orders", "orders.ts")]
     assert _touches(tmp_path, ["schema.ts"], inputs)
     assert _touches(tmp_path, ["orders.ts"], inputs)
     (tmp_path / "new.ts").write_text(

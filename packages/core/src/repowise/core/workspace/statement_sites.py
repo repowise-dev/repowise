@@ -2931,14 +2931,31 @@ def _touches_js(path: str, text: str, inputs: Mapping[str, Any], helpers: set[st
         return True
     if not path.lower().endswith(_PRISMA_SUFFIXES):
         return False
-    if _TYPEORM_ENTITY_RE.search(text) or (
-        inputs.get("typeorm") and _TYPEORM_PREFILTER_RE.search(text)
-    ):
-        return True
-    if _DRIZZLE_TABLE_RE.search(text) or (
-        inputs.get("drizzle") and _DRIZZLE_PREFILTER_RE.search(text)
-    ):
-        return True
+    return (
+        _touches_typeorm(text, inputs)
+        or _touches_drizzle(text, inputs)
+        or _touches_prisma(text, inputs, helpers)
+    )
+
+
+def _touches_typeorm(text: str, inputs: Mapping[str, Any]) -> bool:
+    """A TypeORM entity, or a query once TypeORM was read."""
+    return bool(
+        _TYPEORM_ENTITY_RE.search(text)
+        or (inputs.get("typeorm") and _TYPEORM_PREFILTER_RE.search(text))
+    )
+
+
+def _touches_drizzle(text: str, inputs: Mapping[str, Any]) -> bool:
+    """A Drizzle table or schema, or a query once Drizzle was read."""
+    return bool(
+        _DRIZZLE_TABLE_RE.search(text)
+        or (inputs.get("drizzle") and _DRIZZLE_PREFILTER_RE.search(text))
+    )
+
+
+def _touches_prisma(text: str, inputs: Mapping[str, Any], helpers: set[str]) -> bool:
+    """A Prisma query or a helper once a schema was read."""
     return bool(
         inputs.get("prisma")
         and (_PRISMA_PREFILTER_RE.search(text) or helpers & set(_WORD_RE.findall(text)))
@@ -3083,6 +3100,24 @@ _READ_SUFFIXES = (
 )
 
 
+def _js_paths(read: Any, texts: Mapping[str, str]) -> dict[str, str]:
+    """The TypeScript and JavaScript files to read beside the Python and SQL ones.
+
+    With a Prisma schema holding a model, every script file; otherwise only
+    those declaring a TypeORM entity or a Drizzle table or schema.
+    """
+    js_files = list(read(_PRISMA_SUFFIXES))
+    if any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items()):
+        return {path: source for path, _, source in js_files}
+    if any(_DRIZZLE_TABLE_RE.search(source) for _, _, source in js_files):
+        return {path: source for path, _, source in js_files}
+    return {
+        path: source
+        for path, _, source in js_files
+        if _TYPEORM_ENTITY_RE.search(source) or _TYPEORM_PREFILTER_RE.search(source)
+    }
+
+
 def _repo_texts(repo_path: Path, held: Mapping[str, bytes | None] | None = None) -> dict[str, str]:
     """The files sites are read from: Python and SQL, TypeORM candidates,
     with a Prisma schema the remaining TypeScript and JavaScript too,
@@ -3109,17 +3144,7 @@ def _repo_texts(repo_path: Path, held: Mapping[str, bytes | None] | None = None)
         return read_source_files(walked, frozenset(extensions), exclude)
 
     texts = {p: c for p, _suffix, c in read(suffixes)}
-    prisma = any(p.lower().endswith(".prisma") and "model" in c for p, c in texts.items())
-    js_files = list(read(_PRISMA_SUFFIXES))
-    drizzle = any(_DRIZZLE_TABLE_RE.search(source) for _, _, source in js_files)
-    for path, _, source in js_files:
-        if (
-            prisma
-            or drizzle
-            or _TYPEORM_ENTITY_RE.search(source)
-            or _TYPEORM_PREFILTER_RE.search(source)
-        ):
-            texts[path] = source
+    texts.update(_js_paths(read, texts))
     mods = {p: c for p, _suffix, c in read({".mod"})}
     mods = {p: c for p, c in mods.items() if posixpath.basename(p) == "go.mod"}
     if mods:

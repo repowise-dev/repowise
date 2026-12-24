@@ -45,6 +45,8 @@ _BLOCKS = frozenset(
 _COLLECTION_CTORS = frozenset({"Map", "Set", "WeakMap", "WeakSet", "Array"})
 _COLLECTION_TYPE_RE = re.compile(r"\b(?:Map|Set|WeakMap|WeakSet|Array)\b")
 _MEMBER_OPS = frozenset({"from", "insert", "update", "delete"})
+#: ``(module spec, imported name, namespace)`` for one local import binding.
+_ImportRef = tuple[str, str | None, bool]
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,18 @@ def _string(node: Any, file: _File) -> str | None:
     if len(raw) < 2 or "\\" in raw:
         return None
     return raw[1:-1]
+
+
+def _identifier_text(file: _File, node: Any) -> str | None:
+    """*node*'s text when it is an identifier, else ``None``."""
+    if node is not None and node.type == "identifier":
+        return file.text(node)
+    return None
+
+
+def _is_named(file: _File, node: Any, name: str) -> bool:
+    """Whether *node* is the identifier *name*."""
+    return node is not None and node.type == "identifier" and file.text(node) == name
 
 
 def _call_member(call: Any, file: _File) -> tuple[Any, str] | None:
@@ -146,6 +160,32 @@ def _scope_declarators(scope: Any) -> list[Any]:
     return out
 
 
+def _matching_declarators(decls: list[Any], file: _File, name: str) -> list[Any]:
+    """The declarators in *decls* that bind *name*."""
+    return [d for d in decls if name in _declarator_names(file, d)]
+
+
+def _enclosing_declarators(file: _File, node: Any, name: str) -> tuple[list[Any], bool]:
+    """The declarators binding *name* in the nearest enclosing block.
+
+    Returns ``(decls, shadowed)``: *shadowed* says a parameter in an enclosing
+    function hides *name*; an empty *decls* that is not shadowed means the name
+    reads at module level.
+    """
+    scope = node.parent
+    while scope is not None:
+        if scope.type in _FUNCTIONS and name in _param_names(scope, file):
+            return [], True
+        if scope.type in _BLOCKS:
+            decls = _matching_declarators(_scope_declarators(scope), file, name)
+            if decls:
+                return decls, False
+        if scope.type == "program":
+            break
+        scope = scope.parent
+    return [], False
+
+
 def _param_names(fn: Any, file: _File) -> set[str]:
     params = fn.child_by_field_name("parameters")
     if params is None:
@@ -154,9 +194,7 @@ def _param_names(fn: Any, file: _File) -> set[str]:
     out: set[str] = set()
     for param in params.named_children:
         target = (
-            param.child_by_field_name("pattern")
-            if param.type.endswith("_parameter")
-            else param
+            param.child_by_field_name("pattern") if param.type.endswith("_parameter") else param
         )
         out |= _pattern_names(target, file)
     return out
@@ -177,19 +215,103 @@ def _has_select_call(node: Any, file: _File) -> bool:
     return False
 
 
+def _is_collection_ctor(file: _File, value: Any) -> bool:
+    """Whether a ``new`` expression constructs a ``Map``/``Set``/``Array``."""
+    ctor = _unwrap(value.child_by_field_name("constructor"))
+    return ctor is not None and ctor.type == "identifier" and file.text(ctor) in _COLLECTION_CTORS
+
+
+def _collection_value(file: _File, node: Any) -> bool:
+    """Whether a declarator's value is an array literal or a collection constructor."""
+    value = _unwrap(node.child_by_field_name("value"))
+    if value is None:
+        return False
+    if value.type == "array":
+        return True
+    return value.type == "new_expression" and _is_collection_ctor(file, value)
+
+
 def _collection_declarator(file: _File, node: Any) -> bool:
     if node is None or node.type != "variable_declarator":
         return False
-    value = _unwrap(node.child_by_field_name("value"))
-    if value is not None:
-        if value.type == "array":
-            return True
-        if value.type == "new_expression":
-            ctor = _unwrap(value.child_by_field_name("constructor"))
-            if ctor is not None and ctor.type == "identifier" and file.text(ctor) in _COLLECTION_CTORS:
-                return True
+    if _collection_value(file, node):
+        return True
     annotation = node.child_by_field_name("type")
-    return bool(annotation is not None and _COLLECTION_TYPE_RE.search(file.text(annotation)))
+    return annotation is not None and bool(_COLLECTION_TYPE_RE.search(file.text(annotation)))
+
+
+def _without_suffix(spec: str) -> str:
+    """*spec* without a script extension."""
+    for suffix in SUFFIXES:
+        if spec.lower().endswith(suffix):
+            return spec[: -len(suffix)]
+    return spec
+
+
+def _matches_module(path: str, rest: str) -> bool:
+    """Whether *path* names module *rest*, on a path-segment boundary."""
+    stem = _stem(path)
+    return stem.endswith((f"/{rest}", f"/{rest}/index")) or stem in (rest, f"{rest}/index")
+
+
+def _import_source(stmt: Any, file: _File) -> str | None:
+    source = stmt.child_by_field_name("source")
+    return _string(source, file) if source is not None else None
+
+
+def _import_clause(stmt: Any) -> Any:
+    return next((c for c in stmt.named_children if c.type == "import_clause"), None)
+
+
+def _named_import_refs(file: _File, spec: str, named: Any, local: str) -> list[_ImportRef]:
+    """``{ a as local }`` bindings of *local* in one ``named_imports`` node."""
+    refs: list[_ImportRef] = []
+    for item in named.named_children:
+        if item.type != "import_specifier":
+            continue
+        orig = item.child_by_field_name("name")
+        bound = item.child_by_field_name("alias") or orig
+        if orig is not None and bound is not None and file.text(bound) == local:
+            refs.append((spec, file.text(orig), False))
+    return refs
+
+
+def _clause_refs(file: _File, spec: str, clause: Any, local: str) -> list[_ImportRef]:
+    """How *clause* binds *local*: one entry per binding."""
+    refs: list[_ImportRef] = []
+    for child in clause.named_children:
+        if _is_named(file, child, local):
+            refs.append((spec, "default", False))
+        elif child.type == "namespace_import":
+            if any(_is_named(file, n, local) for n in child.named_children):
+                refs.append((spec, None, True))
+        elif child.type == "named_imports":
+            refs.extend(_named_import_refs(file, spec, child, local))
+    return refs
+
+
+def _schema_declaration(file: _File, decl: Any) -> tuple[str, str] | None:
+    """``(name, schema)`` for a top-level ``pgSchema('x')`` declaration."""
+    name = _identifier_text(file, decl.child_by_field_name("name"))
+    init = _unwrap(decl.child_by_field_name("value"))
+    if name is None or init is None or init.type != "call_expression":
+        return None
+    fn = _identifier_text(file, init.child_by_field_name("function"))
+    if fn not in SCHEMA_FUNCS:
+        return None
+    args = _arg_values(init)
+    schema = _string(args[0], file) if args else None
+    return (name, schema) if schema else None
+
+
+def _exported_name(file: _File, item: Any) -> tuple[str, str] | None:
+    """``(original, exported)`` names of one ``export_specifier``."""
+    orig = item.child_by_field_name("name")
+    if orig is None:
+        return None
+    alias = item.child_by_field_name("alias")
+    exported = file.text(alias) if alias is not None else file.text(orig)
+    return file.text(orig), exported
 
 
 class _Reader:
@@ -211,19 +333,9 @@ class _Reader:
         file = self.file(path)
         out: dict[str, str] = {}
         for decl in _top_declarators(file):
-            name = decl.child_by_field_name("name")
-            init = _unwrap(decl.child_by_field_name("value"))
-            if name is None or name.type != "identifier" or init is None:
-                continue
-            if init.type != "call_expression":
-                continue
-            fn = init.child_by_field_name("function")
-            args = _arg_values(init)
-            if fn is None or fn.type != "identifier" or file.text(fn) not in SCHEMA_FUNCS:
-                continue
-            schema = _string(args[0], file) if args else None
-            if schema:
-                out[file.text(name)] = schema
+            found = _schema_declaration(file, decl)
+            if found is not None:
+                out[found[0]] = found[1]
         self._schemas_cache[path] = out
         return out
 
@@ -238,77 +350,50 @@ class _Reader:
         table = _string(args[0], file)
         if not table:
             return None
+        return self._named_table(file, path, fn, table)
+
+    def _named_table(self, file: _File, path: str, fn: Any, table: str) -> _Table | None:
+        """The table a ``fn('name', ...)`` call declares, when *fn* names one."""
         if fn.type == "identifier":
-            if file.text(fn) in TABLE_FUNCS:
-                return _Table(table.lower())
-            return None
+            return _Table(table.lower()) if file.text(fn) in TABLE_FUNCS else None
         if fn.type == "member_expression":
-            obj = fn.child_by_field_name("object")
-            prop = fn.child_by_field_name("property")
-            if obj is None or prop is None or obj.type != "identifier":
-                return None
-            if file.text(prop) != "table":
-                return None
-            schema = self.schemas(path).get(file.text(obj))
-            if schema:
-                return _Table(table.lower(), schema.lower())
+            return self._member_table(file, path, fn, table)
         return None
+
+    def _member_table(self, file: _File, path: str, member: Any, table: str) -> _Table | None:
+        """``auth.table('users', ...)``: *table* in the schema *member* names."""
+        obj = _identifier_text(file, member.child_by_field_name("object"))
+        prop = member.child_by_field_name("property")
+        if obj is None or prop is None or file.text(prop) != "table":
+            return None
+        schema = self.schemas(path).get(obj)
+        return _Table(table.lower(), schema.lower()) if schema else None
 
     # -- module and export resolution ----------------------------------------
 
     def _module_files(self, importer: str, spec: str) -> list[str] | None:
-        for suffix in SUFFIXES:
-            if spec.lower().endswith(suffix):
-                spec = spec[: -len(suffix)]
-                break
+        spec = _without_suffix(spec)
         if spec.startswith("."):
             base = posixpath.normpath(posixpath.join(posixpath.dirname(importer), spec))
             return [p for p in self.texts if _stem(p) in (base, f"{base}/index")]
         rest = re.sub(r"^[@~#][^/]*/", "", spec)
         if rest == spec and not spec.startswith(("src/", "app/", "lib/")):
             return None
-        return [
-            p
-            for p in self.texts
-            if _stem(p).endswith((f"/{rest}", f"/{rest}/index")) or _stem(p) in (
-                rest,
-                f"{rest}/index",
-            )
-        ]
+        return [p for p in self.texts if _matches_module(p, rest)]
 
-    def _import_refs(self, file: _File, local: str) -> list[tuple[str, str | None, bool]]:
+    def _import_refs(self, file: _File, local: str) -> list[_ImportRef]:
         """``(module spec, imported name, namespace)`` for each binding of *local*."""
         if file.root is None:
             return []
-        refs: list[tuple[str, str | None, bool]] = []
+        refs: list[_ImportRef] = []
         for stmt in file.root.named_children:
             if stmt.type != "import_statement":
                 continue
-            source = stmt.child_by_field_name("source")
-            spec = _string(source, file) if source is not None else None
-            if spec is None:
+            spec = _import_source(stmt, file)
+            clause = _import_clause(stmt)
+            if spec is None or clause is None:
                 continue
-            clause = next((c for c in stmt.named_children if c.type == "import_clause"), None)
-            if clause is None:
-                continue
-            for child in clause.named_children:
-                if child.type == "identifier" and file.text(child) == local:
-                    refs.append((spec, "default", False))
-                elif child.type == "namespace_import":
-                    if any(
-                        n.type == "identifier" and file.text(n) == local
-                        for n in child.named_children
-                    ):
-                        refs.append((spec, None, True))
-                elif child.type == "named_imports":
-                    for item in child.named_children:
-                        if item.type != "import_specifier":
-                            continue
-                        orig = item.child_by_field_name("name")
-                        alias = item.child_by_field_name("alias")
-                        bound = alias or orig
-                        if orig is not None and bound is not None and file.text(bound) == local:
-                            refs.append((spec, file.text(orig), False))
+            refs.extend(_clause_refs(file, spec, clause, local))
         return refs
 
     def _single(self, tables: set[_Table], other: bool) -> _Table | None:
@@ -327,6 +412,16 @@ class _Reader:
             out |= self._resolve_export(path, exported, depth + 1, stack)
         return out
 
+    def _spec_tables(self, path: str, spec: str, name: str, depth: int) -> tuple[set[_Table], bool]:
+        """Tables *name* exports under *spec*, and whether a module went unread."""
+        files = self._module_files(path, spec)
+        if not files:
+            return set(), True
+        out: set[_Table] = set()
+        for target in files:
+            out |= self._resolve_export(target, name, depth + 1)
+        return out, False
+
     def _resolve_export(
         self, path: str, name: str, depth: int = 0, stack: frozenset = frozenset()
     ) -> set[_Table]:
@@ -339,61 +434,97 @@ class _Reader:
         stack = stack | {key}
         out: set[_Table] = set()
         for stmt in file.root.named_children:
-            if stmt.type != "export_statement":
-                continue
-            decl = stmt.child_by_field_name("declaration")
-            source = stmt.child_by_field_name("source")
-            value = stmt.child_by_field_name("value")
-            if decl is not None:
-                for decl_node in _declarators_in_declaration(decl):
-                    decl_name = decl_node.child_by_field_name("name")
-                    if (
-                        decl_name is None
-                        or decl_name.type != "identifier"
-                        or file.text(decl_name) != name
-                    ):
-                        continue
-                    table = self._init_table(path, decl_node, decl_node.child_by_field_name("value"), depth)
-                    if table is not None:
-                        out.add(table)
-                continue
-            if value is not None:
-                if name == "default":
-                    table = self._init_table(path, None, value, depth)
-                    if table is not None:
-                        out.add(table)
-                continue
-            clause = next((c for c in stmt.named_children if c.type == "export_clause"), None)
-            spec = _string(source, file) if source is not None else None
-            if clause is not None:
-                for item in clause.named_children:
-                    if item.type != "export_specifier":
-                        continue
-                    orig = item.child_by_field_name("name")
-                    alias = item.child_by_field_name("alias")
-                    if orig is None:
-                        continue
-                    exported = file.text(alias) if alias is not None else file.text(orig)
-                    if exported != name:
-                        continue
-                    if spec is not None:
-                        out |= self._resolve_from_spec(path, spec, file.text(orig), depth, stack)
-                    else:
-                        tables, other = self._resolve_name(path, file.text(orig), depth + 1)
-                        if not other:
-                            out |= tables
-                continue
-            if source is not None and name != "default" and not any(
-                c.type == "namespace_export" for c in stmt.named_children
-            ):
-                spec = _string(source, file)
-                if spec is not None:
-                    out |= self._resolve_from_spec(path, spec, name, depth, stack)
+            if stmt.type == "export_statement":
+                out |= self._exported(path, file, stmt, name, depth, stack)
         return out
 
-    def _init_table(
-        self, path: str, decl: Any, init: Any, depth: int
-    ) -> _Table | None:
+    def _exported(
+        self, path: str, file: _File, stmt: Any, name: str, depth: int, stack: frozenset
+    ) -> set[_Table]:
+        """The tables *stmt* exports under *name*."""
+        decl = stmt.child_by_field_name("declaration")
+        if decl is not None:
+            return self._exported_declaration(path, file, decl, name, depth)
+        value = stmt.child_by_field_name("value")
+        if value is not None:
+            if name != "default":
+                return set()
+            table = self._init_table(path, None, value, depth)
+            return {table} if table is not None else set()
+        clause = next((c for c in stmt.named_children if c.type == "export_clause"), None)
+        source = stmt.child_by_field_name("source")
+        if clause is not None:
+            spec = _string(source, file) if source is not None else None
+            return self._exported_clause(path, file, clause, spec, name, depth, stack)
+        return self._exported_star(path, file, stmt, source, name, depth, stack)
+
+    def _exported_declaration(
+        self, path: str, file: _File, decl: Any, name: str, depth: int
+    ) -> set[_Table]:
+        """``export const name = ...`` in *decl*."""
+        out: set[_Table] = set()
+        for decl_node in _declarators_in_declaration(decl):
+            if not _is_named(file, decl_node.child_by_field_name("name"), name):
+                continue
+            table = self._init_table(path, decl_node, decl_node.child_by_field_name("value"), depth)
+            if table is not None:
+                out.add(table)
+        return out
+
+    def _exported_clause(
+        self,
+        path: str,
+        file: _File,
+        clause: Any,
+        spec: str | None,
+        name: str,
+        depth: int,
+        stack: frozenset,
+    ) -> set[_Table]:
+        """``export { a as name } [from './spec']`` in *clause*."""
+        out: set[_Table] = set()
+        for item in clause.named_children:
+            if item.type != "export_specifier":
+                continue
+            names = _exported_name(file, item)
+            if names is None or names[1] != name:
+                continue
+            out |= self._exported_target(path, spec, names[0], depth, stack)
+        return out
+
+    def _exported_target(
+        self,
+        path: str,
+        spec: str | None,
+        orig: str,
+        depth: int,
+        stack: frozenset,
+    ) -> set[_Table]:
+        """What a re-exported name *orig* resolves to, from *spec* or locally."""
+        if spec is not None:
+            return self._resolve_from_spec(path, spec, orig, depth, stack)
+        tables, other = self._resolve_name(path, orig, depth + 1)
+        return set() if other else tables
+
+    def _exported_star(
+        self,
+        path: str,
+        file: _File,
+        stmt: Any,
+        source: Any,
+        name: str,
+        depth: int,
+        stack: frozenset,
+    ) -> set[_Table]:
+        """``export * from './spec'`` re-exports *name*."""
+        if source is None or name == "default":
+            return set()
+        if any(c.type == "namespace_export" for c in stmt.named_children):
+            return set()
+        spec = _string(source, file)
+        return set() if spec is None else self._resolve_from_spec(path, spec, name, depth, stack)
+
+    def _init_table(self, path: str, decl: Any, init: Any, depth: int) -> _Table | None:
         if depth > 8:
             return None
         file = self.file(path)
@@ -404,72 +535,78 @@ class _Reader:
         if table is not None:
             return table
         if init.type == "identifier":
-            name = file.text(init)
-            if decl is not None:
-                own = decl.child_by_field_name("name")
-                if own is not None and own.type == "identifier" and file.text(own) == name:
-                    return None
-            tables, other = self._resolve_name_at(path, init, name, depth + 1)
-            return self._single(tables, other)
+            return self._identifier_table(path, file, decl, init, depth)
         if init.type == "member_expression":
             return self._resolve_member(path, init, depth + 1)
         return None
 
+    def _identifier_table(
+        self, path: str, file: _File, decl: Any, init: Any, depth: int
+    ) -> _Table | None:
+        """An identifier initialiser: a name, unless the declaration rebinds itself."""
+        name = file.text(init)
+        if decl is not None and _is_named(file, decl.child_by_field_name("name"), name):
+            return None
+        tables, other = self._resolve_name_at(path, init, name, depth + 1)
+        return self._single(tables, other)
+
+    def _namespace_imports(self, file: _File, local: str) -> list[str]:
+        """The module specs *file* imports as namespace *local*."""
+        return [spec for spec, _imported, namespace in self._import_refs(file, local) if namespace]
+
     def _resolve_member(self, path: str, node: Any, depth: int) -> _Table | None:
         file = self.file(path)
-        obj = node.child_by_field_name("object")
+        obj = _identifier_text(file, node.child_by_field_name("object"))
         prop = node.child_by_field_name("property")
-        if obj is None or prop is None or obj.type != "identifier":
+        if obj is None or prop is None:
+            return None
+        specs = self._namespace_imports(file, obj)
+        if not specs:
             return None
         tables: set[_Table] = set()
         other = False
-        matched = False
-        for spec, _imported, namespace in self._import_refs(file, file.text(obj)):
-            if not namespace:
-                continue
-            matched = True
-            files = self._module_files(path, spec)
-            if not files:
+        for spec in specs:
+            got, missing = self._spec_tables(path, spec, file.text(prop), depth)
+            tables |= got
+            other = other or missing
+        return self._single(tables, other)
+
+    def _decl_tables(self, path: str, decls: list[Any], depth: int) -> tuple[set[_Table], bool]:
+        """The tables *decls* initialise, and whether one did not resolve."""
+        tables: set[_Table] = set()
+        other = False
+        for decl in decls:
+            table = self._init_table(path, decl, decl.child_by_field_name("value"), depth)
+            if table is None:
+                other = True
+            else:
+                tables.add(table)
+        return tables, other
+
+    def _import_tables(
+        self, path: str, refs: list[_ImportRef], depth: int
+    ) -> tuple[set[_Table], bool]:
+        """The tables *refs* resolve to, and whether any binding is unread."""
+        tables: set[_Table] = set()
+        other = False
+        for spec, imported, namespace in refs:
+            if namespace or imported is None:
                 other = True
                 continue
-            for target in files:
-                tables |= self._resolve_export(target, file.text(prop), depth + 1)
-        return self._single(tables, other) if matched else None
+            got, missing = self._spec_tables(path, spec, imported, depth)
+            if missing or not got:
+                other = True
+            tables |= got
+        return tables, other
 
-    def _resolve_name(
-        self, path: str, name: str, depth: int = 0
-    ) -> tuple[set[_Table], bool]:
+    def _resolve_name(self, path: str, name: str, depth: int = 0) -> tuple[set[_Table], bool]:
         file = self.file(path)
-        decls = [d for d in _top_declarators(file) if name in _declarator_names(file, d)]
+        decls = _matching_declarators(_top_declarators(file), file, name)
         if decls:
-            tables: set[_Table] = set()
-            other = False
-            for decl in decls:
-                table = self._init_table(path, decl, decl.child_by_field_name("value"), depth)
-                if table is None:
-                    other = True
-                else:
-                    tables.add(table)
-            return tables, other
+            return self._decl_tables(path, decls, depth)
         refs = self._import_refs(file, name)
         if refs:
-            tables = set()
-            other = False
-            for spec, imported, namespace in refs:
-                if namespace or imported is None:
-                    other = True
-                    continue
-                files = self._module_files(path, spec)
-                if not files:
-                    other = True
-                    continue
-                got: set[_Table] = set()
-                for target in files:
-                    got |= self._resolve_export(target, imported, depth + 1)
-                if not got:
-                    other = True
-                tables |= got
-            return tables, other
+            return self._import_tables(path, refs, depth)
         return set(), False
 
     def _resolve_name_at(
@@ -478,34 +615,14 @@ class _Reader:
         if depth > 12:
             return set(), True
         file = self.file(path)
-        scope = node.parent
-        while scope is not None:
-            if scope.type in _FUNCTIONS and name in _param_names(scope, file):
-                return set(), True
-            if scope.type in _BLOCKS:
-                decls = [
-                    d for d in _scope_declarators(scope) if name in _declarator_names(file, d)
-                ]
-                if decls:
-                    tables: set[_Table] = set()
-                    other = False
-                    for decl in decls:
-                        table = self._init_table(
-                            path, decl, decl.child_by_field_name("value"), depth + 1
-                        )
-                        if table is None:
-                            other = True
-                        else:
-                            tables.add(table)
-                    return tables, other
-            if scope.type == "program":
-                break
-            scope = scope.parent
+        decls, shadowed = _enclosing_declarators(file, node, name)
+        if shadowed:
+            return set(), True
+        if decls:
+            return self._decl_tables(path, decls, depth + 1)
         return self._resolve_name(path, name, depth + 1)
 
-    def _resolve_argument(
-        self, path: str, call: Any, node: Any, depth: int = 0
-    ) -> _Table | None:
+    def _resolve_argument(self, path: str, call: Any, node: Any, depth: int = 0) -> _Table | None:
         file = self.file(path)
         node = _unwrap(node)
         if node is None:
@@ -519,33 +636,50 @@ class _Reader:
 
     def _is_collection_receiver(self, path: str, node: Any, receiver: Any) -> bool:
         file = self.file(path)
-        receiver = _unwrap(receiver)
-        if receiver is None:
+        name = _identifier_text(file, _unwrap(receiver))
+        if name is None:
             return False
-        if receiver.type != "identifier":
-            return False
-        name = file.text(receiver)
         if name in {"Array", "Object"}:
             return True
-        scope = node.parent
-        while scope is not None:
-            if scope.type in _FUNCTIONS and name in _param_names(scope, file):
-                return False
-            if scope.type in _BLOCKS:
-                decls = [
-                    d for d in _scope_declarators(scope) if name in _declarator_names(file, d)
-                ]
-                if decls:
-                    return all(_collection_declarator(file, d) for d in decls)
-            if scope.type == "program":
-                break
-            scope = scope.parent
-        decls = [
-            d for d in _top_declarators(file) if name in _declarator_names(file, d)
-        ]
-        if decls:
-            return all(_collection_declarator(file, d) for d in decls)
-        return False
+        decls, shadowed = _enclosing_declarators(file, node, name)
+        if shadowed:
+            return False
+        if not decls:
+            decls = _matching_declarators(_top_declarators(file), file, name)
+        return bool(decls) and all(_collection_declarator(file, d) for d in decls)
+
+
+def _site_table(
+    reader: _Reader, file: _File, path: str, call: Any, receiver: Any, op: str
+) -> _Table | None:
+    """The one table the query chain *call* names, or ``None``."""
+    if op not in _MEMBER_OPS:
+        return None
+    args = _arg_values(call)
+    if args is None or len(args) != 1:
+        return None
+    if op == "from":
+        if not _has_select_call(receiver, file):
+            return None
+    elif reader._is_collection_receiver(path, call, receiver):
+        return None
+    return reader._resolve_argument(path, call, args[0])
+
+
+def _site(file: _File, path: str, call: Any, op: str, table: _Table) -> StatementSite:
+    fn = call.child_by_field_name("function")
+    prop = fn.child_by_field_name("property")
+    line = prop.start_point[0] + 1 if prop is not None else call.start_point[0] + 1
+    return StatementSite(
+        path,
+        line,
+        "sql",
+        "table",
+        table.name,
+        "select" if op == "from" else op,
+        "model",
+        schema=table.schema,
+    )
 
 
 def _sites(reader: _Reader, path: str) -> Iterator[StatementSite]:
@@ -555,32 +689,9 @@ def _sites(reader: _Reader, path: str) -> Iterator[StatementSite]:
         if member is None:
             continue
         receiver, op = member
-        if op not in _MEMBER_OPS:
-            continue
-        args = _arg_values(call)
-        if args is None or len(args) != 1:
-            continue
-        if op == "from":
-            if not _has_select_call(receiver, file):
-                continue
-        elif reader._is_collection_receiver(path, call, receiver):
-            continue
-        table = reader._resolve_argument(path, call, args[0])
-        if table is None:
-            continue
-        fn = call.child_by_field_name("function")
-        prop = fn.child_by_field_name("property")
-        line = prop.start_point[0] + 1 if prop is not None else call.start_point[0] + 1
-        yield StatementSite(
-            path,
-            line,
-            "sql",
-            "table",
-            table.name,
-            "select" if op == "from" else op,
-            "model",
-            schema=table.schema,
-        )
+        table = _site_table(reader, file, path, call, receiver, op)
+        if table is not None:
+            yield _site(file, path, call, op, table)
 
 
 def read_drizzle_sites(
