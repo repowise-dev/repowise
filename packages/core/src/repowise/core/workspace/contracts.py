@@ -150,7 +150,8 @@ SERVICES_FP_KEY = "services_fp"
 # migrations leave are read.
 # A string is a SQL consumer only when it has a statement's form. A table's row also
 # lists the other functions of its file that use the table (:mod:`.contract_places`).
-CONTRACTS_VERSION = 21
+# Version 22 reads the Rust routes of poem-openapi's ``#[OpenApi]`` blocks (#8192).
+CONTRACTS_VERSION = 22
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans

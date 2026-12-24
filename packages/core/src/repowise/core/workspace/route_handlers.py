@@ -42,7 +42,7 @@ NODE_ROUTERS = frozenset({"express", "hono", "koa", "elysia"})
 _DECLARATIVE = frozenset(
     {
         "spring", "jaxrs", "micronaut", "aspnet", "azure-functions", "nestjs",
-        "apex-rest", "rocket", "rust-attr", "next-app", "next-pages",
+        "apex-rest", "rocket", "rust-attr", "poem", "next-app", "next-pages",
     }
 )  # fmt: skip
 #: Python decorators sit outside the function's span, so there the handler

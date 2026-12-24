@@ -8,6 +8,7 @@ import pytest
 
 from repowise.core.workspace.contracts import (
     CONTRACTS_FILENAME,
+    ROUTES_UNRESOLVED_STAT,
     Contract,
     ContractLink,
     ContractStore,
@@ -655,6 +656,123 @@ async def me(): ...
         assert "http::POST::/path" in ids
         assert "http::GET::/systems/{param}" in ids
         assert "http::GET::/health" in ids
+
+    def _poem_routes(self, tmp_path: Path, source: str) -> list[tuple[str, str, int | None]]:
+        """``(contract id, handler, line)`` of each route in a file that uses poem-openapi."""
+        self._write_file(tmp_path, "src/main.rs", "use poem_openapi::OpenApi;\n" + source)
+        found = HttpExtractor().extract(tmp_path, "rust-svc")
+        assert {c.meta["framework"] for c in found} <= {"poem"}
+        return [(c.contract_id, c.meta["handler"], c.line) for c in found]
+
+    def test_rust_poem_openapi_provider(self, tmp_path: Path) -> None:
+        assert self._poem_routes(tmp_path, """
+            struct Api;
+
+            #[OpenApi(prefix_path = "/v1")]
+            impl Api {
+                #[oai(path = "/pets/:id", method = "get")]
+                async fn get_pet(&self, id: Path<i64>) -> PlainText<String> {
+                    PlainText(id.0.to_string())
+                }
+
+                #[oai(path = "/pets", method = "post")]
+                async fn create_pet(&self) -> PlainText<String> {
+                    PlainText("ok".into())
+                }
+            }
+        """) == [
+            ("http::GET::/v1/pets/{param}", "get_pet", 7),
+            ("http::POST::/v1/pets", "create_pet", 12),
+        ]
+
+    def test_rust_poem_openapi_attribute_shapes(self, tmp_path: Path) -> None:
+        assert self._poem_routes(tmp_path, """
+            #[poem_openapi::OpenApi]
+            impl<T: Store> Api<T> where T: Send {
+                /// Lists `[pets, (all`.
+                #[oai(
+                    operation_id = "list) path = \\"/wrong\\"",
+                    method = "get", // and
+                    method = "head",
+                    tag = "Tags::Pets",
+                    /* where */
+                    path = r"/pets", // here
+                )]
+                #[tracing::instrument(skip(self))]
+                pub async fn list(&self, #[oai(name = "path")] q: Query<String>) -> Listed { todo!() }
+
+                #[oai(path = "/", method = "put", hidden = true)]
+                async fn root(&self) {}
+            }
+
+            #[OpenApi(tag = "Tags::Admin", prefix_path = "/admin/:org/")]
+            #[allow(dead_code)]
+            impl Admin {
+                #[oai(method = "delete", path = "/pets/:id")]
+                async fn remove(&self) {}
+            }
+        """) == [
+            ("http::GET::/pets", "list", 6),
+            ("http::HEAD::/pets", "list", 6),
+            ("http::PUT::/", "root", 17),
+            ("http::DELETE::/admin/{param}/pets/{param}", "remove", 24),
+        ]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            pytest.param(
+                "#[derive(ApiResponse)]\nenum Answer {\n    #[oai(status = 200)]\n    Ok,\n}\n"
+                "#[derive(Object)]\nstruct Pet {\n"
+                '    #[oai(rename = "path", validator(pattern = "get"))]\n    id: String,\n}\n',
+                id="responses-and-fields",
+            ),
+            pytest.param(
+                "#[OpenApi]\nimpl Api {\n"
+                '    // #[oai(path = "/x", method = "get")]\n'
+                '    /* #[oai(path = "/x", method = "get")] */\n'
+                "    async fn x(&self) {}\n"
+                '    const HELP: &str = r#"#[oai(path = "/x", method = "get")] async fn x()"#;\n'
+                "}\n",
+                id="in-a-comment-or-string",
+            ),
+            pytest.param(
+                'impl Api {\n    #[oai(path = "/x", method = "get")]\n    async fn x(&self) {}\n}\n'
+                "#[OpenApi]\nimpl Other {}\n"
+                'impl Api {\n    #[oai(path = "/y", method = "get")]\n    async fn y(&self) {}\n}\n',
+                id="outside-an-openapi-block",
+            ),
+            pytest.param(
+                "#[OpenApi(prefix_path = BASE)]\nimpl Api {\n"
+                '    #[oai(path = "/x", method = "get")]\n    async fn x(&self) {}\n}\n'
+                'const BASE: &str = "/v1";\n',
+                id="prefix-not-a-literal",
+            ),
+            pytest.param(
+                "#[OpenApi]\nimpl Api {\n"
+                '    #[oai(path = "/x")]\n    async fn x(&self) {}\n'
+                '    #[oai(method = "get")]\n    async fn y(&self) {}\n'
+                '    #[oai(path = Z, method = "get")]\n    async fn z(&self) {}\n}\n',
+                id="path-or-method-missing",
+            ),
+        ],
+    )
+    def test_rust_poem_openapi_reads_no_route(self, tmp_path: Path, source: str) -> None:
+        assert self._poem_routes(tmp_path, source) == []
+
+    def test_rust_poem_openapi_counts_the_routes_of_a_prefix_it_cannot_read(
+        self, tmp_path: Path
+    ) -> None:
+        self._write_file(tmp_path, "src/main.rs", """
+            #[OpenApi(prefix_path = BASE)]
+            impl Api {
+                #[oai(path = "/x", method = "get")]
+                async fn x(&self) {}
+            }
+        """)
+        stats: dict[str, int] = {}
+        assert HttpExtractor().extract(tmp_path, "rust-svc", stats=stats) == []
+        assert stats == {ROUTES_UNRESOLVED_STAT: 1}
 
     def test_rust_axum_chained_methods(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "src/routes.rs", """

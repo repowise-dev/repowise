@@ -8,6 +8,8 @@ Covers the route-declaration shapes used by the common Rust web frameworks:
   the same call for its handler argument;
 * **Actix-web** — ``.route("/path", web::get().to(handler))`` and
   ``web::resource("/path").route(web::get().to(handler))``;
+* **poem-openapi** — ``#[oai(path = "/path", method = "get")]`` on the methods of an
+  ``#[OpenApi]`` block (:mod:`.rust_poem`);
 * **Actix-web / Rocket** — attribute-macro routes (``#[get("/path")]``). Both write
   the same macro, so the file's own mention of a crate says which one it is.
 
@@ -28,6 +30,7 @@ from ..calls import code_matches, outside_comments
 from ..langs import RUST
 from .dialect import build_provider_contract
 from .rust_mounts import MOUNT_TOKENS, Routers, collect
+from .rust_poem import poem_routes
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -76,6 +79,7 @@ class RustAxumDialect:
         for framework, routes in (
             ("axum", axum_routes(content)),
             ("actix", actix_routes(content)),
+            ("poem", poem_routes(content)),
         ):
             for route in outside_comments(ctx, routes):
                 # `on(MethodFilter::GET, h)` names no literal verb.
