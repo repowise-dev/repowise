@@ -45,6 +45,8 @@ _VERB_TOKENS = frozenset(METHODS.split("|"))
 
 # Identifier tokens, splitting camelCase and acronym runs: ``apiJSONPost`` ->
 # ``api``, ``JSON``, ``Post``.
+# A base ending in ``/`` before a path starting with one; a URL inside the path keeps its ``://``.
+_DOUBLED_SLASH_RE = re.compile(r"(?<!:)/{2,}")
 _CAMEL_TOKEN_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+")
 
 
@@ -166,6 +168,7 @@ def build_consumer_contract(
     path, base_token = strip_leading_base_expr(path)
     if "${" in path:
         path = flatten_interpolations(path)
+    path = _DOUBLED_SLASH_RE.sub("/", path)
     if offset is not None and ctx.suffix in JS_TS:
         tail = trailing_glued_name(path)
         if tail and js_first_parameter_scope(ctx.content, tail, offset):

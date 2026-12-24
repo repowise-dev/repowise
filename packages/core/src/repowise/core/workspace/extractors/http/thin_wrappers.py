@@ -856,19 +856,22 @@ def _exported_constant(expr: str, strings: FileStrings) -> str | None:
 
     A fallback on a public host is what runs where nobody sets the variable, so
     the variable stays the base and only the fallback's path is put after it.
+    A lone ``/`` says no more than that the calls go to the page's own host, so
+    it is not kept.
     """
     text = strings.text(expr)
     if text is not None:
-        return text if "${" not in text else None
+        return text if "${" not in text and text != "/" else None
     fallback = _ENV_FALLBACK_RE.match(expr.strip())
     text = strings.text(fallback.group("value")) if fallback else None
-    if text is None or "${" in text:
+    if text is None or "${" in text or text == "/":
         return None
     setting = setting_text(fallback_operands(expr)[0])
     host = absolute_host(text)
     if setting is None or host is None or host in LOCALHOST_HOSTS:
         return text
-    return setting + extract_path_from_url(text).rstrip("/")
+    path = extract_path_from_url(text)
+    return setting + path if text.endswith(path) else setting
 
 
 def thin_wrapper_mounts(ctx: ScanContext) -> dict[str, str]:
