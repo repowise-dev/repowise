@@ -13,6 +13,7 @@ declared in file B. Byte-prefiltered so a repo with no ORM pays nothing.
 
 from __future__ import annotations
 
+import ast
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -774,6 +775,42 @@ class DjangoModels:
         """Whether *base*, not a repo class, may add to *cls* (``models.Model`` adds nothing)."""
         return base not in _PLAIN_BASES and not (base == "Model" and cls.django_file)
 
+    @staticmethod
+    def _app_config_labels(apps: str) -> list[str | None]:
+        """Return class-body ``label`` assignments from *apps* (``None`` for non-literals)."""
+        if not apps:
+            return []
+        try:
+            tree = ast.parse(apps)
+        except SyntaxError:
+            return []
+        found: list[str | None] = []
+        for node in tree.body:
+            if not isinstance(node, ast.ClassDef):
+                continue
+            for stmt in node.body:
+                if isinstance(stmt, ast.Assign):
+                    if not any(isinstance(t, ast.Name) and t.id == "label" for t in stmt.targets):
+                        continue
+                    val = stmt.value
+                elif isinstance(stmt, ast.AnnAssign):
+                    if not (isinstance(stmt.target, ast.Name) and stmt.target.id == "label"):
+                        continue
+                    if stmt.value is None:
+                        continue
+                    val = stmt.value
+                else:
+                    continue
+                if (
+                    isinstance(val, ast.Constant)
+                    and isinstance(val.value, str)
+                    and re.fullmatch(r"\w+", val.value)
+                ):
+                    found.append(val.value)
+                else:
+                    found.append(None)
+        return found
+
     def label(self, path: str) -> str | None:
         """The app label of the module at *path*: ``Meta.app_label`` aside, the
         package holding ``models.py`` (or the ``models/`` package), renamed by
@@ -789,15 +826,12 @@ class DjangoModels:
         if not pkg:
             return None
         apps = self._texts.get("/".join([*pkg, "apps.py"])) or ""
-        assigned = re.findall(r"^\s+label\s*=(?!=)\s*([^\n#]+)", apps, re.MULTILINE)
+        assigned = self._app_config_labels(apps)
         if not assigned:
             return pkg[-1]
-        literals: set[str] = set()
-        for raw in assigned:
-            match = re.fullmatch(r"['\"](\w+)['\"]", raw.strip())
-            if match is None:
-                return None
-            literals.add(match.group(1))
+        if any(value is None for value in assigned):
+            return None
+        literals = {value for value in assigned if value is not None}
         return next(iter(literals)) if len(literals) == 1 else None
 
     def _table(self, cls: DjangoClass, label: str | None) -> str | None:

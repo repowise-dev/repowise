@@ -346,6 +346,32 @@ class TestOrmProviders:
         assert {c.contract_id for c in providers} == {"data::store_cart", "data::finance_ledger"}
         assert all(c.origin == ContractOrigin.NAME_CONVENTION for c in providers)
 
+    def test_django_app_config_ignores_method_local_label_assignment(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "accounts/apps.py",
+            "from django.apps import AppConfig\n"
+            "\n"
+            "class AccountsConfig(AppConfig):\n"
+            '    name = "accounts"\n'
+            '    label = "accounts"\n'
+            "\n"
+            "    def ready(self):\n"
+            "        label = self.get_label()\n"
+            "        return label\n",
+        )
+        _write(
+            tmp_path,
+            "accounts/models.py",
+            "from django.db import models\n"
+            "\n"
+            "class Profile(models.Model):\n"
+            "    bio = models.TextField()\n",
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert [c.contract_id for c in providers] == ["data::accounts_profile"]
+        assert providers[0].origin == ContractOrigin.NAME_CONVENTION
+
     def test_django_abstract_proxy_and_unmanaged_models(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
