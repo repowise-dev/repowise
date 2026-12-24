@@ -373,6 +373,33 @@ def test_only_a_direct_production_call_lifts_the_grade():
 
 
 @pytest.mark.asyncio
+async def test_a_job_start_is_named_as_one_and_never_as_a_call(session, populated_db):
+    rid = populated_db
+    task = "app/tasks.py::sync_users"
+    py = {"language": "python"}
+    session.add_all(
+        [
+            _sym(rid, task, **py),
+            _sym(rid, "app/views.py::save_user", lines=(8, 20), **py),
+            _sym(rid, "tests/test_tasks.py::test_queues_it", lines=(4, 9), **py),
+            _edge(rid, "app/views.py::save_user", task, edge_type="starts_job"),
+            _edge(rid, "tests/test_tasks.py::test_queues_it", task, edge_type="starts_job"),
+        ]
+    )
+    await session.flush()
+    ev = await callers.caller_evidence(session, rid, "What triggers sync_users?", {"sync_users"}, [])
+    assert [(r["caller"].split("::")[1], r["edge_type"]) for r in ev.rows] == [
+        ("save_user", "starts_job"),
+        ("test_queues_it", "starts_job"),
+    ]
+    assert ev.graph_answered
+    assert callers.caller_sentence(ev.rows) == (
+        "From the call graph: save_user (app/views.py:8) starts sync_users as a job, "
+        "which runs separately; 1 test starts it as a job."
+    )
+
+
+@pytest.mark.asyncio
 async def test_unresolvable_target_yields_nothing(session, populated_db):
     rid = populated_db
     ev = await callers.caller_evidence(

@@ -10,6 +10,7 @@ question is untouched.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
@@ -83,6 +84,8 @@ _WEAK_IMPACT_QUESTION = re.compile(
 )
 
 _TARGET_KINDS = ("function", "method", "class")
+#: Links whose source makes the target run: a call, or code queueing it for a worker.
+TRIGGER_EDGE_TYPES = ("calls", "starts_job")
 #: A name with more definitions than this is too generic to answer for.
 _MAX_DEFS_PER_NAME = 4
 _MAX_TARGETS = 4
@@ -97,20 +100,20 @@ _MAX_ROWS = 8
 
 
 class CallerEvidence(NamedTuple):
-    """Graph caller rows, production first, and whether the question named the target."""
+    """Rows for what calls or starts a target, production first; whether the question named it."""
 
     rows: list[dict]
     named: bool = False
 
     @property
     def graph_answered(self) -> bool:
-        """A named target with a direct production call: enough to grade on.
+        """A named target production code calls or starts directly: enough to grade on.
 
         Hop and importer rows are leads, and a target resolved from retrieval
         may be the wrong symbol, so neither lifts a grade.
         """
         return self.named and any(
-            r["edge_type"] == "calls" and "via_wrapper" not in r and not r.get("test")
+            r["edge_type"] in TRIGGER_EDGE_TYPES and "via_wrapper" not in r and not r.get("test")
             for r in self.rows
         )
 
@@ -307,7 +310,8 @@ async def _direct_edges(
     cross_file: bool,
     exclude_spec: Any = None,
 ) -> list[GraphEdge]:
-    """One target's inbound calls, capped on their own so a hub cannot starve the rest.
+    """One target's inbound calls and job starts, capped on their own so a hub cannot
+    starve the rest.
 
     Callers in excluded files are dropped before the cap, so they never take an
     allowed caller's place.
@@ -317,7 +321,7 @@ async def _direct_edges(
         .where(
             GraphEdge.repository_id == repo_id,
             GraphEdge.target_node_id == target.node_id,
-            GraphEdge.edge_type == "calls",
+            GraphEdge.edge_type.in_(TRIGGER_EDGE_TYPES),
             GraphEdge.confidence >= MIN_CALL_CONFIDENCE,
         )
         .order_by(GraphEdge.confidence.desc(), GraphEdge.source_node_id, GraphEdge.id)
@@ -447,7 +451,7 @@ async def caller_evidence(
                     src.file_path if src else file_of_symbol(e.source_node_id),
                     src.start_line if src else None,
                     target.node_id,
-                    "calls",
+                    e.edge_type,
                     first_call_line(e.call_lines_json),
                 )
             )
@@ -587,6 +591,10 @@ def _phrase(row: dict) -> str:
         return f"{row['file']} imports {target}"
     if wrapper:
         return f"{short_id(row['caller'])} ({where}) calls {target} via wrapper {short_id(wrapper)}"
+    if row["edge_type"] == "starts_job":
+        return (
+            f"{short_id(row['caller'])} ({where}) starts {target} as a job, which runs separately"
+        )
     if row.get("via"):
         # A construction row: ``constructs Foo``.
         return f"{short_id(row['caller'])} ({where}) {row['via']}"
@@ -599,12 +607,14 @@ def caller_lines(rows: list[dict]) -> list[str]:
 
 
 def caller_sentence(rows: list[dict]) -> str | None:
-    """The keyless ``answer`` lead: production rows, then the count of test callers."""
+    """The keyless ``answer`` lead: production rows, then the counts of test rows."""
     production = [r for r in rows if not r.get("test")]
-    tests = sum(1 for r in rows if r.get("test") and r["edge_type"] == "calls")
+    tests = Counter(r["edge_type"] for r in rows if r.get("test"))
     parts = [_phrase(r) for r in production[:_MAX_ROWS]]
-    if tests:
-        parts.append(f"{tests} test caller{'s' if tests != 1 else ''}")
+    if calls := tests["calls"]:
+        parts.append(f"{calls} test caller{'s' if calls != 1 else ''}")
+    if starts := tests["starts_job"]:
+        parts.append(f"{starts} test{'s start' if starts != 1 else ' starts'} it as a job")
     if not parts:
         return None
     return "From the call graph: " + "; ".join(parts) + "."

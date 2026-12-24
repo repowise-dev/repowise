@@ -2,9 +2,9 @@
 
 Impact questions are mostly phrased by behaviour, so no named symbol resolves
 and ``graph_callers`` stays empty. The file the answer leads with still has
-users in the graph: callers of its symbols (and one hop past forwarding
-wrappers), files importing it, and value references. They are served as
-``graph_neighbors``, one row per user file, production first.
+users in the graph: code calling its symbols (and one hop past forwarding
+wrappers) or starting them as a job, files importing it, and value references.
+They are served as ``graph_neighbors``, one row per user file, production first.
 """
 
 from __future__ import annotations
@@ -31,10 +31,14 @@ from repowise.server.mcp_server._wrapper_callers import (
     forwarding_wrapper_callers,
     imported_names,
 )
-from repowise.server.mcp_server.tool_answer.callers import caller_row, short_id
+from repowise.server.mcp_server.tool_answer.callers import (
+    TRIGGER_EDGE_TYPES,
+    caller_row,
+    short_id,
+)
 
 #: Kinds of use, strongest first; a file using the lead several ways keeps its strongest row.
-_USE_RANK = {"calls": 0, "dynamic_imports": 1, "references": 2, "imports": 3}
+_USE_RANK = {"calls": 0, "starts_job": 1, "dynamic_imports": 2, "references": 3, "imports": 4}
 #: Inbound symbol edges read for one file, best confidence first, so a hub stays bounded.
 _MAX_EDGES = 200
 #: Question-relevant symbols read on their own first, so a hub's popular symbols
@@ -65,10 +69,10 @@ def _relevance(hits: list[dict], lead: str) -> dict[str, float]:
 
 
 def _focus(symbols: dict[str, GraphNode], edges: list[GraphEdge], relevance: dict[str, float]):
-    """The lead's symbols ranked by the question's terms, then by how many other files call them."""
+    """The lead's symbols ranked by the question's terms, then by how many other files run them."""
     callers: dict[str, set[str]] = {}
     for e in edges:
-        if e.edge_type == "calls":
+        if e.edge_type in TRIGGER_EDGE_TYPES:
             callers.setdefault(e.target_node_id, set()).add(file_of_symbol(e.source_node_id))
     ranked = sorted(
         callers,
@@ -80,7 +84,7 @@ def _focus(symbols: dict[str, GraphNode], edges: list[GraphEdge], relevance: dic
 async def _inbound(
     session: AsyncSession, repo_id: str, targets: list[str], limit: int, exclude_spec: Any = None
 ) -> list[GraphEdge]:
-    """Calls and value references into *targets*, best confidence first.
+    """Calls, job starts and value references into *targets*, best confidence first.
 
     Sources in excluded files are dropped before the cap, so they never take
     the place of allowed users or steer focus and wrapper discovery.
@@ -92,7 +96,7 @@ async def _inbound(
         .where(
             GraphEdge.repository_id == repo_id,
             GraphEdge.target_node_id.in_(targets),
-            GraphEdge.edge_type.in_(("calls", "references")),
+            GraphEdge.edge_type.in_((*TRIGGER_EDGE_TYPES, "references")),
             GraphEdge.confidence >= MIN_CALL_CONFIDENCE,
         )
         .order_by(GraphEdge.confidence.desc(), GraphEdge.source_node_id, GraphEdge.id)
@@ -239,6 +243,8 @@ def _use(row: dict) -> str:
     if kind == "calls":
         via = f" via wrapper {short_id(row['via_wrapper'])}" if row.get("via_wrapper") else ""
         return f"{where} calls {symbol}{via}"
+    if kind == "starts_job":
+        return f"{where} starts {symbol} as a job, which runs separately"
     if kind == "dynamic_imports":
         return f"{where} loads it with a dynamic import"
     if kind == "references":
