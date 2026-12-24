@@ -124,20 +124,21 @@ def _named_by(parsed: Any, code: str) -> dict[str, set[str]]:
     """``{top-level name: the words it names}``, what stands outside them under :data:`ANY`."""
     from repowise.core.changes.structure import _CALLABLES, _CONTAINERS
 
-    lines = code.split("\n")
-    top = [s for s in parsed.symbols or () if s.parent_name is None]
+    symbols = parsed.symbols or ()
     named: dict[str, set[str]] = defaultdict(set)
-    for s in parsed.symbols or ():
+    for s in symbols:
         if s.parent_name is None or s.visibility != "private":
             named[s.parent_name or s.name] |= set(_NAME.findall(s.signature or ""))
     for h in parsed.heritage or ():
         named[h.child_name] |= set(_NAME.findall(h.parent_name))
-    for s in top:
-        if s.kind in _CALLABLES | _CONTAINERS:
-            span = slice(s.start_line - 1, s.end_line)
-            named[s.name] |= set(_TYPE_NAME.findall("\n".join(lines[span])))
-            if s.end_line > s.start_line or not _STATEMENT_AFTER.search("".join(lines[span])):
-                lines[span] = [""] * len(lines[span])
+    lines = code.split("\n")
+    for s in symbols:
+        if s.parent_name is not None or s.kind not in _CALLABLES | _CONTAINERS:
+            continue
+        span = slice(s.start_line - 1, s.end_line)
+        named[s.name] |= set(_TYPE_NAME.findall("\n".join(lines[span])))
+        if s.end_line > s.start_line or not _STATEMENT_AFTER.search("".join(lines[span])):
+            lines[span] = [""] * len(lines[span])
     named[ANY] |= set(_NAME.findall("\n".join(lines)))
     return named
 

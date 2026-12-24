@@ -517,12 +517,7 @@ def _unpublished(
     """
     from repowise.core.changes import published_python as python
 
-    kept = {(s.id, s.signature) for pf in head for s in pf.symbols or ()}
-    moved: dict[str, list[Any]] = {}
-    for pf in base:
-        mine = [s for s in pf.symbols or () if s.id in public]
-        if any((s.id, s.signature) not in kept for s in mine):
-            moved[pf.file_info.path] = mine
+    moved = _with_a_row(base, head, public)
     # A renamed file is parsed under its new name, and stood at its old one.
     renamed = _base_names(pair)
     was = {p: renamed.get(p, p) for p in moved}
@@ -533,7 +528,7 @@ def _unpublished(
     shown = python.read_python_published(source, pair.base_sha, private) if private else {}
     still: set[tuple[str, str]] = set()
     if scripts:
-        there = {sid for sid, _signature in kept}
+        there = {s.id for pf in head for s in pf.symbols or ()}
         # A member removed from a class that stayed is a removal, wherever it is exported.
         gone = {
             old: {top for s in moved[path] if f"{path}::{(top := _top(s))}" not in there}
@@ -553,6 +548,20 @@ def _unpublished(
         for s in symbols
         if hidden(was[path], _top(s))
     )
+
+
+def _with_a_row(
+    base: Sequence[Any], head: Sequence[Any], public: frozenset[str]
+) -> dict[str, list[Any]]:
+    """``{path: its public symbols}`` of each file where *head* lacks one, or
+    declares it with another signature."""
+    kept = {(s.id, s.signature) for pf in head for s in pf.symbols or ()}
+    out: dict[str, list[Any]] = {}
+    for pf in base:
+        mine = [s for s in pf.symbols or () if s.id in public]
+        if any((s.id, s.signature) not in kept for s in mine):
+            out[pf.file_info.path] = mine
+    return out
 
 
 def _npm_offers(

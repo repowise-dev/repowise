@@ -81,11 +81,7 @@ def npm_entry_files(package_dir: str, manifest: Mapping[str, Any], files: set[st
     Ceiling: a bundle named after nothing in the source reads as the package's
     ``index`` for its main entry, and leaves the whole package open for a subpath.
     """
-    published = manifest.get("publishConfig")
-    renamed = isinstance(published, dict) and not published.keys().isdisjoint(
-        ("exports", *_MAIN_KEYS)
-    )
-    if not manifest or renamed:
+    if not manifest or _published_as_another(manifest):
         return None
     main = [t for k in _MAIN_KEYS for t in _targets(manifest.get(k))]
     keys, own_paths = _export_keys(manifest)
@@ -95,8 +91,7 @@ def npm_entry_files(package_dir: str, manifest: Mapping[str, Any], files: set[st
     if not (keys or main or any(manifest.get(k) for k in _PUBLISH_KEYS)):
         found = _index_files(package_dir, files)
         return {".": found} if found else {}
-    keys["."] = (*keys.get(".", ()), *main)
-    for key, targets in _typed_paths(manifest.get("typesVersions")):
+    for key, targets in ((".", main), *_typed_paths(manifest.get("typesVersions"))):
         keys[key] = (*keys.get(key, ()), *targets)
     out: dict[str, set[str]] = {}
     for key, targets in keys.items():
@@ -108,6 +103,12 @@ def npm_entry_files(package_dir: str, manifest: Mapping[str, Any], files: set[st
             return None
         out[key] = loaded
     return out
+
+
+def _published_as_another(manifest: Mapping[str, Any]) -> bool:
+    """Whether ``publishConfig`` names other entries for the published package."""
+    config = manifest.get("publishConfig")
+    return isinstance(config, dict) and not config.keys().isdisjoint(("exports", *_MAIN_KEYS))
 
 
 def _export_keys(manifest: Mapping[str, Any]) -> tuple[dict[str, tuple[str, ...]], bool]:
@@ -383,25 +384,26 @@ class _ScriptFiles(NameFiles):
 
     def _read(self, path: str, parsed: Any, text: str) -> None:
         code = _uncommented(text)
-        shown = _exported_as(code, parsed.export_aliases or {})
+        aliases = parsed.export_aliases or {}
+        shown = _exported_as(code, aliases)
         own = {s.name for s in parsed.symbols or () if s.parent_name is None}
-        names = {*(parsed.exports or ()), *(parsed.export_aliases or {})}
+        names = {*(parsed.exports or ()), *aliases}
         names |= {n for m in _EXPORT_LIST.finditer(code) for n in _listed(m[1]).values()}
         passed: list[Edge] = [(path, a, n) for a in own for n in shown(a) if n != a]
         imported: dict[str, list[tuple[str, str]]] = defaultdict(list)
-        for imp in parsed.imports or ():
+        imports = parsed.imports or ()
+        for imp in imports:
             target = self._target(imp.module_path, path)
-            passes_on = imp.raw_statement.lstrip().startswith("export")
-            for there, here in map(_binding, imp.bindings):
-                if passes_on:
-                    names |= {here} - {ALL}
-                if target is None:
-                    continue
-                if not passes_on:
+            bound = [_binding(b) for b in imp.bindings]
+            if imp.raw_statement.lstrip().startswith("export"):
+                names |= {here for _there, here in bound} - {ALL}
+                passed += [] if target is None else [(target, *b) for b in bound]
+            elif target is not None:
+                for there, here in bound:
                     imported[here].append((target, there))
-                passed += [(target, there, n) for n in ([here] if passes_on else shown(here))]
+                    passed += [(target, there, n) for n in shown(here)]
         passed += [(t, ALL, ANY) for t in self._unnamed(path, code, bool(parsed.parse_errors))]
-        rest = _uncommented(without(text, (i.raw_statement for i in parsed.imports or ())))
+        rest = _uncommented(without(text, (i.raw_statement for i in imports)))
         rest = _EXPORT_LIST.sub(blank, rest)
         self.names[path], self.passed[path] = names, passed
         self.known[path] = [*passed, *handed_out(path, parsed, rest, imported)]
