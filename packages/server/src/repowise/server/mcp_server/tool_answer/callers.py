@@ -57,11 +57,16 @@ _CALLER_QUESTION = re.compile(
 #: Caller verbs that also describe ordinary "where is X done" questions, so they
 #: count only when the question names the symbol itself.
 _NAMED_CALLER_QUESTION = re.compile(
-    _SUBJECT + r"(?:uses?|registers?|references?|imports?|depends?\s+on|starts?|queues?|"
-    r"enqueues?|schedules?)\b"
-    r"|\bwhere\s+(?:is|are|was|were)\s+[^?]{1,80}?\s+(?:used|registered|referenced|imported|"
-    r"started|queued|enqueued|scheduled)\b"
+    _SUBJECT + r"(?:uses?|registers?|references?|imports?|depends?\s+on)\b"
+    r"|\bwhere\s+(?:is|are|was|were)\s+[^?]{1,80}?\s+(?:used|registered|referenced|imported)\b"
     r"|\bdepend(?:s|ing)?\s+on\b|\bused\s+by\b",
+    re.IGNORECASE,
+)
+#: Asks who queues a job. These words describe much else, so they count only when the
+#: question names the symbol and the graph holds a start of it.
+_START_QUESTION = re.compile(
+    _SUBJECT + r"(?:starts?|queues?|enqueues?)\b"
+    r"|\bwhere\s+(?:is|are|was|were)\s+[^?]{1,80}?\s+(?:started|queued|enqueued)\b",
     re.IGNORECASE,
 )
 
@@ -127,6 +132,13 @@ def is_caller_question(question: str, question_ids: set[str]) -> bool:
     if _CALLER_QUESTION.search(question):
         return True
     return bool(_named_ids(question_ids)) and bool(_NAMED_CALLER_QUESTION.search(question))
+
+
+def may_ask_for_callers(question: str, question_ids: set[str]) -> bool:
+    """A caller question, or one asking who starts a named symbol as a job."""
+    return is_caller_question(question, question_ids) or (
+        bool(_named_ids(question_ids)) and bool(_START_QUESTION.search(question))
+    )
 
 
 def is_impact_question(question: str, question_ids: set[str]) -> bool:
@@ -325,7 +337,13 @@ async def _direct_edges(
             GraphEdge.edge_type.in_(TRIGGER_EDGE_TYPES),
             GraphEdge.confidence >= MIN_CALL_CONFIDENCE,
         )
-        .order_by(GraphEdge.confidence.desc(), GraphEdge.source_node_id, GraphEdge.id)
+        # Calls first, so job starts never push one past the cap.
+        .order_by(
+            GraphEdge.edge_type,
+            GraphEdge.confidence.desc(),
+            GraphEdge.source_node_id,
+            GraphEdge.id,
+        )
     )
     found = await fetch_allowed_edges(
         session,
@@ -410,7 +428,7 @@ async def caller_evidence(
     files importing it by name, which is how a handler or extension gets
     registered. Served call rows carry ``call_line`` and its live ``text``.
     """
-    if not is_caller_question(question, question_ids):
+    if not may_ask_for_callers(question, question_ids):
         return NO_EVIDENCE
     named = _named_ids(question_ids)
     targets = await _named_targets(session, repo_id, named, question, exclude_spec) if named else []
@@ -442,7 +460,8 @@ async def caller_evidence(
     for target in targets:
         mine = edges[target.node_id]
         for e in mine:
-            if e.source_node_id in seen:
+            # A function calling one target may queue another: that start is a row of its own.
+            if e.source_node_id in seen and e.edge_type == "calls":
                 continue
             seen.add(e.source_node_id)
             src = nodes.get(e.source_node_id)
@@ -492,6 +511,10 @@ async def caller_evidence(
         if is_test_path(row["file"]):
             row["test"] = True
     rows = filter_dicts_by_key(rows, "file", exclude_spec)
+    if not is_caller_question(question, question_ids) and not any(
+        r["edge_type"] == "starts_job" for r in rows
+    ):
+        return NO_EVIDENCE
     rows.sort(key=lambda r: bool(r.get("test")))
     await attach_call_text(repo_root, rows[:_MAX_ROWS])
     # Unserved rows are never checked against the live file.

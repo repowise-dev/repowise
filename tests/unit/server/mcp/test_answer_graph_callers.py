@@ -65,8 +65,6 @@ def _edge(rid, source, target, *, edge_type="calls", confidence=0.9, names=None)
         ("Which file triggers the nightly sweep?", set()),
         ("Which module registers renderWidget as a plugin?", {"renderWidget"}),
         ("Which handlers depend on load_config?", {"load_config"}),
-        ("What starts sync_users?", {"sync_users"}),
-        ("Where is sync_users queued?", {"sync_users"}),
     ],
 )
 def test_caller_questions_are_recognised(question, ids):
@@ -432,6 +430,35 @@ async def test_a_job_start_shows_its_line_and_who_imports_the_code_that_queues_i
     assert ev.rows[0]["call_line"] == 2
     assert ev.rows[0]["text"] == "sync_users.delay(u.id)"
 
+    # The line now calls the function directly, so it is no longer evidence of a start.
+    (tmp_path / "app/views.py").write_text("def save_user(u):\n    sync_users(u.id)\n")
+    ev = await callers.caller_evidence(
+        session, rid, "What starts sync_users?", {"sync_users"}, [], repo_root=tmp_path
+    )
+    assert "call_line" not in ev.rows[0] and "text" not in ev.rows[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "question", ["What starts UserStore?", "Which service queues events for UserStore?"]
+)
+async def test_a_start_question_gets_rows_only_where_a_job_is_started(
+    session, populated_db, question
+):
+    rid = populated_db
+    store = "src/store.ts::UserStore"
+    session.add_all(
+        [
+            _sym(rid, store, kind="class"),
+            _sym(rid, "src/app.ts::main"),
+            _edge(rid, "src/app.ts::main", store),
+        ]
+    )
+    await session.flush()
+    ev = await callers.caller_evidence(session, rid, question, {"UserStore"}, [])
+    assert ev.rows == []
+    assert not callers.is_impact_question(question, {"UserStore"})
+
 
 @pytest.mark.asyncio
 async def test_unresolvable_target_yields_nothing(session, populated_db):
@@ -610,7 +637,7 @@ async def test_other_answers_are_byte_identical(setup_mcp, factory, monkeypatch,
     monkeypatch.setattr(answer_mod, "_resolve_provider_for_answer", lambda _p: None)
 
     with_feature = await get_answer(question)
-    monkeypatch.setattr(answer_mod, "is_caller_question", lambda *_a: False)
+    monkeypatch.setattr(answer_mod, "may_ask_for_callers", lambda *_a: False)
     without = await get_answer(question)
     assert "graph_callers" not in with_feature
     assert _comparable(with_feature) == _comparable(without)

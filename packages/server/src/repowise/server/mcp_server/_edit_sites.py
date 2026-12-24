@@ -268,11 +268,9 @@ def _renames(
 _JOB_START_AFTER = re.compile(rf"\.(?:{'|'.join(sorted(START_METHODS))})\s*\(")
 
 
-def _runs(text: str, name: str) -> bool:
-    """Whether *text* calls *name*, or queues it as a job."""
-    return _calls(text, name) or any(
-        _JOB_START_AFTER.match(text, m.end()) for m in _word(name).finditer(text)
-    )
+def _starts(text: str, name: str) -> bool:
+    """Whether *text* queues *name* as a job."""
+    return any(_JOB_START_AFTER.match(text, m.end()) for m in _word(name).finditer(text))
 
 
 def _calls(text: str, name: str) -> bool:
@@ -288,13 +286,13 @@ def _calls(text: str, name: str) -> bool:
 
 def _call_texts(
     root: Path,
-    wanted: dict[str, set[tuple[int, str]]],
-    defs: dict[str, set[tuple[int, str]]],
-) -> tuple[dict[tuple[str, int, str], str], set[tuple[str, int, str]]]:
-    """``(file, line, name) -> text`` for each line that still calls *name* or its
-    import alias, and the *defs* ``(file, line, name)`` whose live line no longer
+    wanted: dict[str, set[tuple[Any, ...]]],
+    defs: dict[str, set[tuple[Any, ...]]],
+) -> tuple[dict[tuple[str, int, str, bool], str], set[tuple[str, int, str]]]:
+    """``(file, line, name, starts) -> text`` for each line that still calls *name* or
+    its import alias (queues it as a job where *starts*), and the *defs* ``(file, line, name)`` whose live line no longer
     defines *name*. A file that cannot be read answers neither."""
-    out: dict[tuple[str, int, str], str] = {}
+    out: dict[tuple[str, int, str, bool], str] = {}
     moved: set[tuple[str, int, str]] = set()
     for rel in wanted.keys() | defs.keys():
         lines = _read_lines(root, rel)
@@ -304,18 +302,19 @@ def _call_texts(
             (rel, n, name) for n, name in defs.get(rel, ()) if not name_at_line(lines, name, n)
         )
         imports: set[int] | None = None
-        for n, name in wanted.get(rel, ()):
+        for n, name, starts in wanted.get(rel, ()):
             if not 0 < n <= len(lines):
                 continue
             text = lines[n - 1]
-            if not _runs(text, name):
+            runs = _starts if starts else _calls
+            if not runs(text, name):
                 if imports is None:
                     imports = _import_lines(lines)
                 python = Path(rel).suffix in _PYTHON_EXTENSIONS
                 _, local = _renames(lines, name, imports, python)
-                if not any(_runs(text, a) for a in local):
+                if not any(runs(text, a) for a in local):
                     continue
-            out[(rel, n, name)] = text.strip()[:MAX_TEXT_CHARS]
+            out[(rel, n, name, starts)] = text.strip()[:MAX_TEXT_CHARS]
     return out, moved
 
 
@@ -325,16 +324,18 @@ def _leaf(symbol_id: str) -> str:
 
 def _row_checks(
     rows: list[dict[str, Any]], callee_id: str | None
-) -> tuple[dict[int, tuple[str, int, str]], dict[int, tuple[str, int, str]]]:
-    """Per row index, ``(file, call_line, callee)`` and ``(file, line, caller)`` to check live."""
-    asks: dict[int, tuple[str, int, str]] = {}
+) -> tuple[dict[int, tuple[str, int, str, bool]], dict[int, tuple[str, int, str]]]:
+    """Per row index, ``(file, call_line, callee, starts)`` and ``(file, line, caller)`` to
+    check live."""
+    asks: dict[int, tuple[str, int, str, bool]] = {}
     defs: dict[int, tuple[str, int, str]] = {}
     for i, row in enumerate(rows):
         if not row.get("file"):
             continue
         callee = row.get("via_wrapper") or row.get("target") or callee_id
         if row.get("call_line") and callee:
-            asks[i] = (row["file"], row["call_line"], _leaf(callee))
+            starts = row.get("edge_type") == "starts_job"
+            asks[i] = (row["file"], row["call_line"], _leaf(callee), starts)
         caller = row.get("symbol_id") or row.get("caller") or ""
         # A name too short to tell apart on a line is left unchecked, as in get_symbol.
         name = _leaf(caller) if "::" in caller else ""
@@ -343,10 +344,10 @@ def _row_checks(
     return asks, defs
 
 
-def _by_file(keys: Iterable[tuple[str, int, str]]) -> dict[str, set[tuple[int, str]]]:
-    out: dict[str, set[tuple[int, str]]] = {}
-    for rel, n, name in keys:
-        out.setdefault(rel, set()).add((n, name))
+def _by_file(keys: Iterable[tuple[Any, ...]]) -> dict[str, set[tuple[Any, ...]]]:
+    out: dict[str, set[tuple[Any, ...]]] = {}
+    for rel, *rest in keys:
+        out.setdefault(rel, set()).add(tuple(rest))
     return out
 
 
@@ -365,7 +366,7 @@ async def attach_call_text(
     asks, defs = _row_checks(rows, callee_id)
     if not asks and not defs:
         return
-    texts: dict[tuple[str, int, str], str] = {}
+    texts: dict[tuple[str, int, str, bool], str] = {}
     moved: set[tuple[str, int, str]] = set()
     if repo_root:
         texts, moved = await asyncio.to_thread(
