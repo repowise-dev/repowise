@@ -28,6 +28,7 @@ from repowise.core.workspace.contracts import (
 )
 from repowise.core.workspace.diagnostics import build_diagnostics
 from repowise.core.workspace.extractors.http import HttpExtractor
+from repowise.core.workspace.extractors.http.rust_axum import RustAxumDialect
 
 from ._repo_index import make_repo_index
 
@@ -480,3 +481,35 @@ def test_only_an_inline_handler_has_lines(
     (tmp_path / "a.ts").write_text(f"const app = express();\n{route}\n", encoding="utf-8")
     [row] = HttpExtractor().extract(tmp_path)
     assert row.meta.get("handler_lines") == lines
+
+
+async def test_a_repo_with_an_unreadable_file_keeps_its_other_contracts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mount pass that raises costs one file, not the repo or the one beside it."""
+    collect = RustAxumDialect.collect_mounts
+
+    def fails_on_one(self, ctx):
+        if ctx.rel_path.endswith("deep.rs"):
+            raise RecursionError
+        return collect(self, ctx)
+
+    monkeypatch.setattr(RustAxumDialect, "collect_mounts", fails_on_one)
+    route = 'fn app() -> Router { Router::new().route("/ok", get(ok)) }\n'
+    files = {
+        "broken/src/deep.rs": 'fn app() -> Router { Router::new().nest("/a", users()) }\n',
+        "broken/src/ok.rs": route,
+        "healthy/src/ok.rs": route,
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+        (tmp_path / rel.partition("/")[0] / ".repowise").mkdir(exist_ok=True)
+    config = WorkspaceConfig(
+        repos=[RepoEntry(path=name, alias=name) for name in ("broken", "healthy")]
+    )
+    store = await run_contract_extraction(config, tmp_path, [])
+    assert {(c.repo, c.contract_id) for c in store.contracts} == {
+        ("broken", "http::GET::/ok"),
+        ("healthy", "http::GET::/ok"),
+    }

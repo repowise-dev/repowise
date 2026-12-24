@@ -320,6 +320,10 @@ def _find_rust_crate_root(importer_path: str, ctx: ResolverContext) -> str:
     return _find_rust_crate_root_cached(importer_path, _get_frozen_parsed_keys(ctx))
 
 
+#: No module sits deeper; building every prefix of a longer path is quadratic work.
+_MAX_MODULE_DEPTH = 32
+
+
 @lru_cache(maxsize=8192)
 def _probe_rust_path_cached(
     base_dir: str,
@@ -369,7 +373,7 @@ def _probe_rust_path(
     path_set: frozenset[str],
 ) -> str | None:
     """Probe for a Rust module path, trying ``.rs`` and ``mod.rs`` variants."""
-    return _probe_rust_path_cached(base_dir, tuple(path_parts), path_set)
+    return _probe_rust_path_cached(base_dir, tuple(path_parts[:_MAX_MODULE_DEPTH]), path_set)
 
 
 def add_macro_rules_mod_imports(ctx: ResolverContext) -> int:

@@ -357,6 +357,7 @@ class FileReads(FileFacts[FileRead]):
         found = collect(world.listening(ctx, asked, self.listed))
         if asked.lost:
             found = collect(ctx)
+        asked.lost = asked.lost or ctx.failed  # as in :meth:`rows`
         self._stored.pop(key, None)
         self._fresh[key] = FileRead(found, asked_for_mounts=asked)
         return found

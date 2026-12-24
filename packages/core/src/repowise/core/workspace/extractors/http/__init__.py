@@ -25,7 +25,7 @@ from repowise.core.code_origin import NON_SERVING_ORIGINS, path_origin
 from repowise.core.workspace.contracts import ROUTES_UNRESOLVED_STAT
 
 from ..base import ScanContext, select_files
-from ..dialect import ContractDialect, run_dialect, union_extensions
+from ..dialect import ContractDialect, read_or_skip, run_dialect, union_extensions
 from ..langs import JS_COMPONENTS, PYTHON
 from .aiohttp_web import AiohttpWebDialect
 from .apex_callouts import ApexCalloutsDialect
@@ -163,7 +163,7 @@ def _file_mounts(dialects: tuple[ContractDialect, ...], ctx: ScanContext) -> lis
             continue
         # A collector may gate its repo-wide pass apart from extraction.
         if ctx.has_any(getattr(dialect, "mount_requires", dialect.requires)):
-            found = collect(ctx)
+            found = read_or_skip(dialect, collect, ctx)
             if found:
                 out.append(found)
     return out

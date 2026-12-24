@@ -102,6 +102,9 @@ _RELATIVE = frozenset({"crate", "self", "super"})
 
 # A function reached through a chain of `use` is a few hops away; a longer one is a cycle.
 _MAX_HOPS = 4
+# Calls written inside each other's arguments. Nobody wraps a router this deep, and a
+# generated file that nests thousands would end the read of the whole file.
+_MAX_NESTED_CALLS = 100
 
 
 @dataclass(frozen=True)
@@ -286,7 +289,7 @@ class RustMounts:
             u.start <= offset < u.end for u in self.unders
         )
 
-    def _take(self, offset: int) -> None:
+    def _take(self, offset: int, depth: int = 0) -> None:
         """Take what is named at *offset*; of a call, also what it is given:
         `with_auth(users::router())`."""
         m = _PATH_RE.match(self.code, offset)
@@ -295,12 +298,12 @@ class RustMounts:
         call = _OPEN_RE.match(self.code, m.end())
         path = "".join(m["path"].split())
         self.taken.append(_Taken(path, m.start("path"), called=call is not None))
-        if call is None:
+        if call is None or depth >= _MAX_NESTED_CALLS:
             return
         close = _close(self.code, call.end() - 1)
         pos = call.end()
         while 0 <= pos < close:
-            self._take(pos)
+            self._take(pos, depth + 1)
             comma = _comma(self.code, pos, close)
             pos = comma + 1 if comma >= 0 else close
 
