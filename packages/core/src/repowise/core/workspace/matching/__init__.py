@@ -20,7 +20,14 @@ from repowise.core.workspace.contracts import normalize_contract_id
 from repowise.core.workspace.origins import LinkStrategy
 
 from . import data, http, topic
-from .common import MatchState, find_matching_keys, internal, prefer_target_repo, spans_repos
+from .common import (
+    MatchState,
+    internal,
+    own_repo_first,
+    prefer_target_repo,
+    registered_first,
+    spans_repos,
+)
 from .http import annotate_consumer_targets
 
 if TYPE_CHECKING:
@@ -52,6 +59,8 @@ class TypeMatcher:
     #: service when one declares its id, and links to no other: a relative
     #: ``fetch`` reaches its own origin (a Next.js route handler in front of an API).
     own_service_first: Callable[[Contract], bool] | None = None
+    #: Narrows the providers of an id to those likelier to run it.
+    prefer: Callable[[list[Contract]], list[Contract]] | None = None
 
 
 MATCHERS: dict[str, TypeMatcher] = {
@@ -68,7 +77,7 @@ MATCHERS: dict[str, TypeMatcher] = {
             http.service_pass,
         ),
     ),
-    "grpc": TypeMatcher(one_provider_repo=True),
+    "grpc": TypeMatcher(one_provider_repo=True, prefer=registered_first),
     "topic": TypeMatcher(
         deferred=topic.is_binding,
         accepts=topic.accepts,
@@ -93,9 +102,9 @@ def _servers(state: MatchState, consumer: Contract, rules: TypeMatcher) -> list[
     """
     if rules.keys is not None:
         keys = rules.keys(consumer, state.provider_index)
+        providers = [p for k in keys for p in state.provider_index[k]]
     else:
-        keys = find_matching_keys(consumer.contract_id, state.provider_index)
-    providers = [p for k in keys for p in state.provider_index[k]]
+        providers = state.providers_of(consumer)
     if rules.narrow is not None:
         providers = rules.narrow(providers, consumer)
     servers: list[Contract] = []
@@ -118,9 +127,13 @@ def _exact_pass(state: MatchState) -> None:
         if rules.deferred is not None and rules.deferred(consumer):
             continue
         servers = _servers(state, consumer, rules)
-        if rules.one_provider_repo and spans_repos(servers):
-            state.refuse(consumer)
-            continue
+        if rules.prefer is not None:
+            servers = rules.prefer(servers)
+        if rules.one_provider_repo:
+            servers = own_repo_first(servers, consumer)
+            if spans_repos(servers):
+                state.refuse(consumer)
+                continue
         own = normalize_contract_id(consumer.contract_id)
         # A host or base token that names the provider's repo is what joined them.
         target = consumer.meta.get("target_repo") if consumer.meta.get("target_via") else None

@@ -82,6 +82,40 @@ class Claim:
 
 
 @dataclass(frozen=True)
+class Workload:
+    """A program a deploy file starts, and what the file says about its code.
+
+    ``at`` is the folder it is built from and ``dockerfile`` the file that
+    builds it; without either, ``image`` (as written, defaults applied) is all
+    there is to place it by. ``ports`` are the ones it listens on and
+    ``host_ports`` the ones the machine publishes for them. ``hosts`` are its
+    configuration entries that name a host.
+    """
+
+    name: str
+    at: Path | None = None
+    dockerfile: Path | None = None
+    image: str = ""
+    command: str = ""
+    #: A CronJob's schedule.
+    schedule: str = ""
+    #: Runs once and ends (a Kubernetes Job, a Procfile's ``release``).
+    once: bool = False
+    ports: tuple[int, ...] = ()
+    host_ports: tuple[int, ...] = ()
+    hosts: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class Image:
+    """What a Dockerfile builds: its last ``FROM``, the program it starts, its ``EXPOSE`` ports."""
+
+    base: str
+    command: str = ""
+    ports: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
 class SourceFile:
     """A gated file handed to a source's ``read``."""
 
@@ -102,7 +136,7 @@ class ServiceNameSource:
 
     name: str
     filenames: tuple[str, ...]
-    read: Callable[[SourceFile], Iterable[Claim]]
+    read: Callable[[SourceFile], Iterable[Claim | Workload | Image]]
     under: frozenset[str] = frozenset()
     marker: str = ""
     _gate: re.Pattern[str] = field(init=False, repr=False, compare=False)
@@ -196,6 +230,7 @@ def template_upstream(pattern: str, forwarded: str) -> str | None:
     return heads[1] if tails[0] == tails[1] else None
 
 
+_PLACEHOLDER_RE = re.compile(r"\$\{[^}]*\}|\{\{.*?\}\}")
 _DEFAULT_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^${}]*)\}")
 
 
@@ -221,6 +256,29 @@ def host_of(key: str, value: str) -> str | None:
     if m is None and _ADDRESS_KEY_RE.search(key):
         m = _BARE_HOST_RE.match(value)
     return m.group(1).lower() if m else None
+
+
+def config_hosts(entries: Iterable[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
+    """``(key, host)`` of each config entry whose value is an address, in order."""
+    return tuple((key, host) for key, value in entries if (host := host_of(key, value)))
+
+
+def image_name(image: str) -> str:
+    """The last part of an image's name: ``org/cart:1.2`` is ``cart``, ``""`` when it is a variable."""
+    name = _PLACEHOLDER_RE.sub("", with_defaults(image)).rsplit("/", 1)[-1]
+    return name.split("@", 1)[0].split(":", 1)[0].strip().lower()
+
+
+def known_image_name(image: str) -> str:
+    """:func:`image_name`, or ``""`` when a variable or a template fills in part of the name."""
+    last = _PLACEHOLDER_RE.sub("$", with_defaults(image)).rsplit("/", 1)[-1]
+    return "" if "$" in last.split("@", 1)[0].split(":", 1)[0] else image_name(image)
+
+
+def port_numbers(values: Iterable[object]) -> tuple[int, ...]:
+    """The port numbers among *values*, in order, once each."""
+    found = [int(v) for v in values if str(v).isdecimal()]
+    return tuple(dict.fromkeys(p for p in found if 0 < p < 65536))
 
 
 def address_path(address: str) -> str | None:
@@ -257,14 +315,20 @@ __all__ = [
     "PARTIAL",
     "PREFIX",
     "Claim",
+    "Image",
     "Route",
     "ServiceNameSource",
     "SourceFile",
+    "Workload",
     "address_path",
+    "config_hosts",
     "env_claims",
     "host_of",
+    "image_name",
     "join_config_path",
+    "known_image_name",
     "literal_prefix",
+    "port_numbers",
     "template_upstream",
     "with_defaults",
 ]
