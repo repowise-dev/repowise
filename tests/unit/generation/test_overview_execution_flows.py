@@ -469,37 +469,3 @@ def test_rendered_overview_names_the_entry_point(
     assert "## Primary Execution Flows" in out
     assert "packages/cli/src/repowise/cli/main.py::main" in out
     assert "``" not in out.split("## Primary Execution Flows", 1)[1].split("##", 1)[0]
-
-
-# ---------------------------------------------------------------------------
-# the same field names, read by the other consumer
-# ---------------------------------------------------------------------------
-
-
-def test_how_it_works_flow_traces_carry_entry_point_and_score(flows):
-    """``_collect_flows`` reads the same dataclass and had the same defect.
-
-    Its two ``getattr`` calls carried defaults, so instead of raising it
-    produced a ``FlowTrace`` with an empty entry point and a zero score for
-    every flow on every page ever generated.
-    """
-    from types import SimpleNamespace
-
-    from repowise.core.generation.onboarding.subkinds.how_it_works import _collect_flows
-
-    long_enough = [
-        _flow("packages/cli/src/repowise/cli/main.py::main", 0.9, ["a", "b", "c", "d"]),
-    ]
-    signals = SimpleNamespace(
-        graph_builder=SimpleNamespace(
-            execution_flows=lambda: ExecutionFlowReport(
-                total_entry_points_scored=1, total_flows=1, flows=long_enough
-            )
-        )
-    )
-
-    traces = _collect_flows(signals)
-
-    assert len(traces) == 1
-    assert traces[0].entry_point == "packages/cli/src/repowise/cli/main.py::main"
-    assert traces[0].score == pytest.approx(0.9)

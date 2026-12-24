@@ -630,6 +630,10 @@ class _Builder:
             for repo in sorted(self._services)
             if self._services[repo].paths and repo not in self._shipped
         ]
+        if unread := len(self._names.unread):
+            files = "1 deploy or settings file" if unread == 1 else f"{unread} deploy or settings files"
+            text = f"{files} could not be read"
+            notes.append({"repo": None, "code": "unread_files", "text": text})
         left_out = (
             ("unread_images", self._deployment.unread, "no image name in the file"),
             ("unmatched", len(self._deployment.unmatched), "several programs run the same code"),
