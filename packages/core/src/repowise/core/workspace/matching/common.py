@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import cached_property
+from itertools import chain
 from typing import TYPE_CHECKING
 
 from repowise.core.workspace.contracts import (
@@ -13,6 +15,8 @@ from repowise.core.workspace.contracts import (
     same_service,
 )
 from repowise.core.workspace.origins import LinkStrategy, link_confidence, match_type_for
+
+from .schemas import SchemaScripts
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -111,6 +115,10 @@ class MatchState:
             return found
         own = self.own_index.get(consumer.repo, {})
         return [*(p for k in find_matching_keys(own_id, own) for p in own[k]), *found]
+
+    @cached_property
+    def schema_scripts(self) -> SchemaScripts:
+        return SchemaScripts(chain(self.consumers, *self.provider_index.values()))
 
     def unmatched(self, contract_type: str) -> list[Contract]:
         """Consumers of *contract_type* no pass has linked yet."""
