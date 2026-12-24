@@ -643,7 +643,7 @@ def _tests_words(row: Mapping[str, Any]) -> str:
         return "tests not mapped"
     if tests:
         return f"{'test that ran it' if ran else 'nearest test by call graph'} {tests[0]}"
-    return "no test ran it" if ran else "no test reaches it"
+    return "no test ran it" if ran else "no test found by call graph"
 
 
 def _facts(row: Mapping[str, Any]) -> str:

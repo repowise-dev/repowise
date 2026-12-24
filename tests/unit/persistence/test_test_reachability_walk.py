@@ -596,7 +596,7 @@ async def test_a_hub_plan_lists_only_tests_reaching_the_changed_symbol(async_ses
     assert lonely.tests == []
     assert lonely.commands == []
     assert lonely.prerequisite == (
-        "No test reaches `lonely`; add a characterization test before the edit."
+        "Check whether a test runs `lonely`; if none does, add a characterization test before the edit."
     )
 
 

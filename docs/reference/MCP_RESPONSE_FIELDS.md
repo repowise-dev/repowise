@@ -596,7 +596,7 @@ One ranked queue across refactoring, performance and code-shape work, the same o
 | `order` | The sort key in one line. `gain` is not the key |
 
 - **Paging:** with `only=["fix_first"]`, `items` pages from `cursor` (`recovery.fix_first` names the next page), `limit` up to 25. Add `include=["backlog"]` to page the backlog instead.
-- **Due items:** a `now`/`next` lead carries `first_step` (`action`, `line`, `file`) and `verify` (`command`, or `prerequisite` when no test reaches it). `get_health(fix_id=...)` returns one in full.
+- **Due items:** a `now`/`next` lead carries `first_step` (`action`, `line`, `file`) and `verify` (`command`, or `prerequisite` when no test is found for it). `get_health(fix_id=...)` returns one in full.
 - **`counts`:** `inventory`, `in_scope`, `eligible`, `due`, `shown`, `excluded` (by reason: `gated_off`, `unreachable`, `history_only`), `gated` (always 0). Lists named in `only` carry the same object as `top_findings_counts`, `performance_opportunities_counts`, `refactoring_plans_counts`.
 - Always production code, whatever `scope`. `limit` never changes the lead.
 

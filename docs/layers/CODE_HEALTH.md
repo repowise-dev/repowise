@@ -104,7 +104,7 @@ gain, the effort and the tests to run.
 | Queue and backlog | The queue is the `now` and `next` items. The rest is the backlog, shown apart: `get_health(include=["backlog"])` lists it |
 | First step | A ready Extract Method plan leads when it shrinks the function, else "Break up" with what splitting buys ([how](../architecture/code-health.md#fix-first-steps)) |
 | Effort | `S` is up to 40 lines touched, `M` up to 150, `L` up to 400 and `XL` beyond, or `not sized` when no stored measure bounds the fix |
-| Verify | When no test reaches the code, the first step is to add a characterization test |
+| Verify | When no test is found for the code, the first step is to check whether one runs it, and to add a characterization test if none does |
 | Counts | The dashboard, `get_health` and `repowise health --format json` (`queue_counts`) show the same counts, with each exclusion by reason |
 
 Do next, `repowise next`, `get_overview` and the generated agent files read the
