@@ -795,9 +795,12 @@ class PerTypeGenerationMixin:
             stub = self._stub_onboarding_page(spec, ctx, target)
             page = _stub_fallback(stub, "onboarding", exc)
             return self._attach_source_evidence(page, page_key, evidence)
-        written = check_written(
+        own = response.content
+        if hasattr(ctx, "finish"):
             # Not the model's, and it would hide the reading list a stored page ends with.
-            with_starts(response.content, ""),
+            own = with_starts(own, "")
+        written = check_written(
+            own,
             user_prompt,
             evidence.included,
             signals.page_titles,
