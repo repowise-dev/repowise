@@ -691,7 +691,12 @@ def _may_give_method(content: str, change: re.Match[str]) -> bool:
     if change.group(2):  # `Object.assign(init, { headers })`
         close = match_paren(content, content.index("(", change.start()))
         given = split_top_level(content[change.end() : close], ",") if close > 0 else [""]
-        return any(not g.strip().startswith("{") or "method" in g for g in given)
+        entries = [e.strip() for g in given for e in split_top_level(g.strip()[1:-1], ",")]
+        return not all(g.strip().startswith("{") for g in given) or any(
+            (named := _ENTRY_RE.fullmatch(e)) is None or named.group("key") == "method"
+            for e in entries
+            if e
+        )
     key = re.search(r"""\[\s*(['"])(.*?)\1\s*\]""", content[change.start() : change.end()])
     return key is None or key.group(2) == "method"
 

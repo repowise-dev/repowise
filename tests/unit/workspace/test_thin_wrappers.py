@@ -242,6 +242,7 @@ def test_an_exported_setting_that_no_code_settles_keeps_its_name(
         "const f = host => axios.get(`${host}/orders`);\n",
         "function f(host: string) {\n  axios.get(`${host}/orders`);\n}\n",
         "function f() {\n  const host = pick();\n  axios.get(`${host}/orders`);\n}\n",
+        "const f = ({ params = {}, host }) => axios.get(`${host}/orders`);\n",
         "function f() {\n  const { host } = pick();\n  axios.get(`${host}/orders`);\n}\n",
     ],
 )
@@ -261,6 +262,7 @@ def test_an_imported_name_bound_again_is_not_the_import(tmp_path: Path, use: str
         "const f = ({ base = host }) => base;\n",
         "const f = (x, base = host) => base;\n",
         "const f = (x: host) => x;\n",
+        "const fn = wrap(host);\nfn(host);\n",
         "// host = the base\nconst a = 'host = missing';\n",
     ],
 )
@@ -399,6 +401,8 @@ def test_a_method_in_options_the_wrapper_spreads(
         ("const init = { ...options };\n  init['method'] = 'PUT';\n  return fetch(url, init);", []),
         ("const init = { ...options };\n  init['body'] = b;\n  return fetch(url, init);", ["POST"]),
         ("const init = { ...options };\n  Object.assign(init, { a });\n  return fetch(url, init);", ["POST"]),
+        ("const init = { a };\n  Object.assign(init, { ...options });\n  return fetch(url, init);", []),
+        ("const init = { a };\n  Object.assign(init, { [k]: 'PUT' });\n  return fetch(url, init);", []),
         ("const init = { ...options };\n  Object.assign(init, x);\n  return fetch(url, init);", []),
         ("let init: Opts = { headers };\n  if (a) init = { method: b };\n  return fetch(url, init);", []),
         ("const { body = { method: 1 }, ...rest } = options;\n  return fetch(url, { ...rest });", ["POST"]),
