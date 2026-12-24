@@ -94,6 +94,10 @@ _GDSCRIPT_CONSTRUCTOR = "_init"
 _PRIVATE_IS_NOT_DISPATCHED = frozenset({"java", "csharp", "kotlin", "swift", "cpp", "pascal"})
 
 
+_CSHARP_OVERRIDABLE = frozenset({"virtual", "abstract", "override"})
+_JAVA_NOT_OVERRIDABLE = frozenset({"final", "static"})
+
+
 def _methods_by_name(graph, type_id: str) -> dict[str, list[str]]:
     """``{method name: [symbol ids]}`` for one type node, dispatchable only.
 
@@ -195,11 +199,33 @@ def _same_labels(base: dict, impl: dict) -> bool:
     return first is None or second is None or first == second
 
 
+def _is_override(base: dict, impl: dict, owner: dict) -> bool:
+    """Whether the language lets *impl* answer a call of *base*, a member of *owner*.
+
+    A C# class says it on both methods. A type answers for any member of a C#
+    interface but a ``sealed`` or a plain ``static`` one, and for a Java method
+    unless it is ``final`` or ``static``. Another namesake only hides the base.
+    """
+    modifiers = frozenset(base.get("modifiers") or ())
+    language = base.get("language")
+    if language == "java":
+        return modifiers.isdisjoint(_JAVA_NOT_OVERRIDABLE)
+    if language != "csharp":
+        return True
+    if owner.get("kind") == "interface":
+        plain = modifiers.isdisjoint(_CSHARP_OVERRIDABLE)
+        return "sealed" not in modifiers and not ("static" in modifiers and plain)
+    return not modifiers.isdisjoint(_CSHARP_OVERRIDABLE) and "override" in (
+        impl.get("modifiers") or ()
+    )
+
+
 def _may_run(graph, base: str, impl: str, ancestor: str) -> bool:
     """Whether a call of *base*, a method of *ancestor*, may run its namesake *impl*."""
     node = graph.nodes[impl]
     return (
         impl != base
+        and _is_override(graph.nodes[base], node, graph.nodes[ancestor])
         and not is_constructor(node["name"], ancestor, node.get("language"))
         and _same_overload(base, impl)
         and _same_labels(graph.nodes[base], node)

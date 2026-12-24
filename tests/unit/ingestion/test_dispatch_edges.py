@@ -822,3 +822,42 @@ def test_super_call_in_a_class_without_bases_resolves_to_nothing(tmp_path: Path)
         "python",
     )
     assert _calls_from(graph, "a.py::Plain::__init__") == set()
+
+
+def test_only_an_overridable_csharp_member_dispatches(tmp_path: Path) -> None:
+    source = (
+        "namespace P;\npublic interface IJob {\n"
+        "    void Go();\n    static abstract void Make();\n"
+        "    static void Shared() { }\n    sealed void Fixed() { }\n}\n"
+        "public class Quick : IJob {\n"
+        "    public void Go() { }\n    public static void Make() { }\n"
+        "    public static void Shared() { }\n    public void Fixed() { }\n}\n"
+        "public abstract class Job {\n"
+        "    public void Plain() { }\n    public static void Shared() { }\n"
+        "    public virtual void Open() { }\n    public abstract void Must();\n}\n"
+        "public class Print : Job {\n"
+        "    public void Plain() { }\n    public static void Shared() { }\n"
+        "    public override void Open() { }\n    public sealed override void Must() { }\n}\n"
+        "public class Fast : Print {\n"
+        "    public override void Open() { }\n    public new void Must() { }\n}\n"
+    )
+    pairs = _dispatch_pairs(_build(tmp_path, {"J.cs": source}, "csharp"))
+    assert {(a.partition("::")[2], b.partition("::")[2]) for a, b in pairs} == {
+        ("IJob::Go", "Quick::Go"),
+        ("IJob::Make", "Quick::Make"),
+        ("Job::Open", "Print::Open"),
+        ("Job::Open", "Fast::Open"),
+        ("Print::Open", "Fast::Open"),
+        ("Job::Must", "Print::Must"),
+    }
+
+
+def test_a_final_or_static_java_method_does_not_dispatch(tmp_path: Path) -> None:
+    source = (
+        "package p;\nabstract class Job {\n"
+        "    final void done() { }\n    static void shared() { }\n    void open() { }\n}\n"
+        "class Print extends Job {\n"
+        "    void done(int n) { }\n    static void shared() { }\n    @Override void open() { }\n}\n"
+    )
+    pairs = _dispatch_pairs(_build(tmp_path, {"p/Job.java": source}, "java"))
+    assert pairs == {("p/Job.java::Job::open", "p/Job.java::Print::open")}
