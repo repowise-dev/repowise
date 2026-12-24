@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
@@ -85,7 +86,11 @@ def _jobs(step: FlowStep) -> str:
     """The sentence that names the jobs a step starts; "" when it starts none."""
     if not step.jobs:
         return ""
-    names = [f"`{name}`" for name in step.jobs[:_JOBS_SHOWN]]
+    shared = Counter(job.name for job in step.jobs)
+    names = [
+        f"`{job.name}` (`{job.path}`)" if shared[job.name] > 1 else f"`{job.name}`"
+        for job in step.jobs[:_JOBS_SHOWN]
+    ]
     if more := len(step.jobs) - len(names):
         names.append(f"{more} more")
     if len(names) == 1:
@@ -261,7 +266,7 @@ def _subject(plan: FlowPlan, source_map: Mapping[str, bytes], material: FlowMate
     steps = "|".join(
         f"{s.symbol_id}@{s.start_line}-{s.end_line}:{s.parent}:{s.relation}:{s.context}"
         f":{s.has_body}:{s.via.symbol_id if s.via else ''}:{','.join(m.symbol_id + _cite(m) for m in s.one_of)}"
-        f":{','.join(s.jobs)}"
+        f":{','.join(j.symbol_id for j in s.jobs)}"
         for s in plan.steps
     )
     extra = "\x00".join([material.surface, *(d.text for d in material.docs)])

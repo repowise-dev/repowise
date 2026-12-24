@@ -507,7 +507,7 @@ def _step_maker(index: _CallIndex) -> Any:
             call_line=call_line,
             one_of=tuple(map(method, one_of)),
             via=method(via) if via else None,
-            jobs=tuple(dict.fromkeys(_display_name(index.attrs(j), j) for j in index.jobs(node))),
+            jobs=tuple(map(method, index.jobs(node))),
             **extra,
         )
 

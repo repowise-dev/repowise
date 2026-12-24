@@ -14,7 +14,7 @@ import pytest
 from repowise.core import generation
 from repowise.core.generation.flow_given import body_code, given_site, is_read
 from repowise.core.generation.flow_pages import FlowPlan, _CallIndex, trace_steps
-from repowise.core.generation.flow_trace import FlowStep
+from repowise.core.generation.flow_trace import FlowStep, Implementation
 from repowise.core.generation.onboarding.subkinds.how_it_works import _called, _first_calls
 from repowise.core.generation.page_generator.flow import flow_context, flow_diagram
 
@@ -424,7 +424,7 @@ def test_a_step_names_the_jobs_it_starts_and_the_walk_stays_the_same(calls):
         g.add_edge("app.py::run", f"app.py::{name}", edge_type="starts_job", confidence=1.0,
                    call_lines=[line])
     after = list(_steps(g, "app.py::run").values())
-    assert after[0].jobs == ("load", "work")
+    assert [job.name for job in after[0].jobs] == ["load", "work"]
     assert [replace(s, jobs=()) for s in after] == before
 
 
@@ -434,7 +434,7 @@ def test_a_job_that_is_also_called_is_a_step_and_is_still_named():
     g.add_edge("app.py::run", "app.py::work", edge_type="starts_job", confidence=1.0, call_lines=[3])
     g.add_edge("app.py::load", "app.py::work", edge_type="calls", confidence=1.0, call_lines=[21])
     steps = _steps(g, "app.py::run")
-    assert steps["run"].jobs == ("work",)
+    assert [job.name for job in steps["run"].jobs] == ["work"]
     assert steps["work"].relation == "calls"
 
 
@@ -445,9 +445,12 @@ def test_a_job_that_is_also_called_is_a_step_and_is_still_named():
         (("a", "b"), "Starts jobs `a` and `b`, which run separately."),
         (("a", "b", "c"), "Starts jobs `a`, `b` and `c`, which run separately."),
         (("a", "b", "c", "d", "e"), "Starts jobs `a`, `b`, `c` and 2 more, which run separately."),
+        # Two apps can each have a ``send``.
+        (("a", "b", "b"), "Starts jobs `a`, `b` (`t1.py`) and `b` (`t2.py`), which run separately."),
     ],
 )
 def test_the_page_ends_a_step_with_the_jobs_it_starts(jobs, said):
+    jobs = tuple(Implementation(f"t{n}.py::{j}", j, f"t{n}.py", 1) for n, j in enumerate(jobs))
     root = FlowStep("app.py::run", "run", "app.py", 1, 2, 0, -1, None, jobs=jobs)
     load = FlowStep("app.py::load", "load", "app.py", 3, 4, 1, 0, 2, jobs=jobs)
     plan = FlowPlan("app.py::run", "Run", (root, load), 1, 1.0)
