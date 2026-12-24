@@ -28,6 +28,7 @@ from repowise.core.generation.selection.selector import structure_ids_for_increm
 
 # Helper files per package: five undeclared roots, three undeclared slots.
 _SIZES = {"alpha": 9, "bravo": 8, "charlie": 7, "delta": 6, "echo": 5}
+_HOW = "onboarding:onboarding/how_it_works"
 
 
 def _flow_id(pkg: str) -> str:
@@ -180,7 +181,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     selected = {_flow_id(pkg) for pkg in ("alpha", "bravo", "charlie")}
     assert _flow_ids(index) == selected
     degraded: list[str] = []
-    pages = _render(root, index, selected, degraded)
+    pages = _render(root, index, selected | {_HOW}, degraded)
     assert degraded == []
     assert asyncio.run(_store(root, index, pages)) == selected
     return root
@@ -212,9 +213,6 @@ def test_one_update_renders_the_new_entry_and_retires_the_dropped_one(repo: Path
     assert left == {_flow_id(pkg) for pkg in ("alpha", "bravo", "echo")}
 
 
-_HOW = "onboarding:onboarding/how_it_works"
-
-
 def test_how_it_works_after_an_update_reads_as_a_full_run_writes_it(repo: Path) -> None:
     from repowise.cli.commands.update_cmd.stale_targets import stale_flow_pages
 
@@ -243,6 +241,16 @@ def test_how_it_works_after_an_update_reads_as_a_full_run_writes_it(repo: Path) 
     # A page a model wrote is marked and waits for its next generation.
     asyncio.run(_edit_page(repo, _HOW, provider_name="mock", freshness_status="fresh"))
     assert queued(after, "echo/entry.py") == set()
+
+
+def test_the_first_walkthrough_brings_the_page_that_lists_it(repo: Path) -> None:
+    index = _index(repo)
+    assert _HOW not in structure_ids_to_render(_run(repo, index), ())
+    asyncio.run(_edit_page(repo, _HOW, freshness_status="tombstone"))
+    assert _HOW in structure_ids_to_render(_run(repo, index), ())
+
+    (repo / ".repowise" / "config.yaml").write_text("enable_onboarding: false\n")
+    assert _HOW not in structure_ids_to_render(_run(repo, index), ())
 
 
 def test_an_update_that_renders_nothing_still_retires_the_dropped_page(repo: Path) -> None:
@@ -315,7 +323,7 @@ def test_an_entry_selected_again_gets_a_page_over_its_tombstone(repo: Path) -> N
         try:
             async with get_session(create_session_factory(engine)) as session:
                 row = await get_repository_by_path(session, str(repo))
-                kept = {_flow_id("alpha"), _flow_id("bravo")}
+                kept = {_flow_id("alpha"), _flow_id("bravo"), _HOW}
                 assert await tombstone_pages_outside_generation(session, row.id, kept) == [
                     _flow_id("charlie")
                 ]

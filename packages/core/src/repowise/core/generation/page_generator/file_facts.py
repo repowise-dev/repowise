@@ -30,7 +30,7 @@ _NAMED_IN_SENTENCE = 3
 _LIST_IN_FULL = 3
 # One line of a symbol's docstring beside its signature.
 _SYMBOL_DOC_LIMIT = 140
-_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s")
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?])(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bvs\.)\s")
 # The opening names types first, then callables, then values: a module's
 # classes say what it is about, its type variables and constants rarely do.
 _KIND_ORDER = {
@@ -168,7 +168,11 @@ def symbol_entries(symbols: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]
             continue
         if sym.get("kind") == "impl" and name in by_name:
             continue
-        if name in by_name and not by_name[name]["doc"] and by_name[name]["declared"] == code_span(name):
+        if (
+            name in by_name
+            and not by_name[name]["doc"]
+            and by_name[name]["declared"] == code_span(name)
+        ):
             # A stand-in made for members seen before their type: fill it in.
             by_name[name].update({k: entry[k] for k in ("declared", "doc", "callers")})
             continue

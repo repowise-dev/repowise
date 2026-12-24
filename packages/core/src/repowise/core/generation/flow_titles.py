@@ -13,8 +13,9 @@ from .flow_trace import FlowStep
 
 # A longer sentence is a description, not a name to list and link by.
 _TITLE_CHARS = 72
-# Markup, a tag or a signature: text that does not read as a title.
-_NOT_PROSE = re.compile(r"[*\[\]<>{}|@=]|^\W")
+# Markup, a tag, a signature or a section label ("Args:", "Deprecated:"): text
+# that does not say what the function does.
+_NOT_PROSE = re.compile(r"[*\[\]<>{}|@=]|\b_\w+_\b|^\W|^\w+:")
 
 
 def public_title(entry: Entry) -> str | None:
@@ -29,7 +30,7 @@ def public_title(entry: Entry) -> str | None:
 
 
 def doc_line(attrs: Mapping[str, Any]) -> str:
-    """The first sentence of a function's docstring as plain text, "" without one.
+    """The first sentence of a function's docstring as plain text, "" when it has none.
 
     Go comments open with the function's own name, which the reader has already.
     """
@@ -40,15 +41,15 @@ def doc_line(attrs: Mapping[str, Any]) -> str:
     head, _, rest = text.partition(" ")
     if name and head == name and rest:
         text = rest
+    if _NOT_PROSE.search(text):
+        return ""
     return text[:1].upper() + text[1:]
 
 
 def _does(attrs: Mapping[str, Any]) -> str:
     """:func:`doc_line` when it can stand as a title."""
     line = doc_line(attrs)
-    if len(line) > _TITLE_CHARS or " " not in line or _NOT_PROSE.search(line):
-        return ""
-    return line
+    return line if len(line) <= _TITLE_CHARS and " " in line else ""
 
 
 def _code_title(head: FlowStep, attrs: Mapping[str, Any], *, with_path: bool = False) -> str:

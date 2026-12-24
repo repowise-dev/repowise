@@ -34,7 +34,11 @@ def _title(name: str, doc: str = "") -> str:
         # A Go comment opens with the name.
         ("API.CreateUser", "CreateUser creates a user", "Creates a user (API.CreateUser)"),
         ("run", "Run ``build`` on *every* file.", "How run in orders.py works"),
+        ("run", "Use _FAST_ mode.", "How run in orders.py works"),
         ("run", "Runs.", "How run in orders.py works"),
+        ("run", "Args:\n    x: the value", "How run in orders.py works"),
+        ("run", "Deprecated: use Serve.", "How run in orders.py works"),
+        ("run", "Load files, e.g. from disk. More.", "Load files, e.g. from disk (run)"),
         ("run", "word " * 40, "How run in orders.py works"),
         ("run", "", "How run in orders.py works"),
         ("Orders.create", "", "How Orders.create works"),

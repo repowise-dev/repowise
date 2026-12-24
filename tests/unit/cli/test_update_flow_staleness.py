@@ -10,6 +10,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+import networkx as nx
 import pytest
 
 from repowise.cli.commands.update_cmd import stale_targets
@@ -86,6 +87,8 @@ def run(tmp_path: Path, monkeypatch):
         file_diffs=[SimpleNamespace(path="b.py", old_path=None)],
         stale_deterministic_ids=set(),
         degraded=[],
+        parsed_files=[],
+        graph_builder=SimpleNamespace(graph=nx.DiGraph),
     )
 
 
@@ -103,6 +106,15 @@ def test_a_changed_step_file_decays_every_flow_page_walking_through_it(run):
 def test_only_keyless_pages_are_queued_for_a_free_re_render(run):
     stale_targets.stale_flow_pages(run)
     assert run.stale_deterministic_ids == {"flow_page:a.py::run"}
+
+
+def test_a_page_another_operation_renamed_is_rendered_again(run, monkeypatch):
+    # Titles are told apart among all flow pages, so one can change with no file of its own.
+    titles = {"flow_page:d.py::serve": "Serve (serve in d.py)", "flow_page:old.py::gone": "New"}
+    monkeypatch.setattr(stale_targets, "_graph_operations", lambda _run: (titles, ""))
+    run.file_diffs = [SimpleNamespace(path="z.py", old_path=None)]
+    assert stale_targets.stale_flow_pages(run) == 1
+    assert run.stale_deterministic_ids == {"flow_page:d.py::serve"}
 
 
 def test_a_rename_matches_on_the_old_path(run):
