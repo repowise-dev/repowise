@@ -31,6 +31,7 @@ from repowise.core.entries.model import ROUTE
 from ....support_paths import is_example_project_path
 from ...entry_points import orientation_entry_points
 from ...flow_titles import doc_line, in_markdown
+from ...flow_trace import reached_by_calls
 from ..docs import DocSection, doc_sections, rank_by_overlap, terms
 from ..registry import SubkindSpec, register
 from ..signals import OnboardingSignals, file_layer_map
@@ -241,11 +242,15 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
 
 
 def _first_calls(plan: FlowPlan) -> list[str]:
-    """What the entry itself calls on its main path, in the order the code calls it."""
-    names = [
-        s.name for s in plan.steps if s.parent == 0 and s.context not in ("early_exit", "handler")
+    """The heaviest calls of the entry's main path, in the order the code makes them."""
+    calls = [
+        s
+        for s in plan.steps
+        if s.parent == 0 and s.relation == "calls" and s.context not in ("early_exit", "handler")
     ]
-    return list(dict.fromkeys(names))[:_SHOWN_CALLS]
+    heaviest = dict.fromkeys(s.name for s in sorted(calls, key=lambda s: s.rank))
+    shown = set(list(heaviest)[:_SHOWN_CALLS])
+    return list(dict.fromkeys(s.name for s in calls if s.name in shown))
 
 
 def walkthroughs(plans: Sequence[FlowPlan], graph: Any) -> list[Walkthrough]:
@@ -273,12 +278,17 @@ def walkthrough_digest(rows: Sequence[Walkthrough]) -> str:
     return hashlib.sha256(repr(list(rows)).encode()).hexdigest()[:16]
 
 
+def _called(plan: FlowPlan) -> list[str]:
+    """The steps the entry reaches by calls alone, which is how the prompt reads them."""
+    return [plan.steps[at].symbol_id for at in sorted(reached_by_calls(plan.steps))]
+
+
 def _flows(plans: Sequence[FlowPlan], layers: dict[str, str]) -> list[FlowTrace]:
     """The same operations as symbol ids, for the prompt written without walkthroughs."""
     return [
         FlowTrace(
             entry_point=plan.entry_id,
-            hops=[s.symbol_id for s in plan.steps[:_TRACE_DISPLAY_HOPS]],
+            hops=_called(plan)[:_TRACE_DISPLAY_HOPS],
             score=plan.score,
             lifecycle_breadth=len(
                 {
