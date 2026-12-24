@@ -376,6 +376,21 @@ class Service {
     }
 
 
+def test_a_type_name_the_repo_uses_twice_names_no_entity() -> None:
+    texts = {
+        "m.ts": MODELS,
+        "a.ts": "class CacheRepository extends Repository<User> {}",
+        "b.ts": "export class CacheRepository implements Cache { clear() {} }",
+        "c.ts": "class S { constructor(private c: CacheRepository) {} f() { this.c.clear(); } }",
+    }
+    assert not [s for s in read_sites(texts) if s.name]
+
+
+def test_a_default_value_does_not_shadow_the_name_it_reads() -> None:
+    code = "const repo = getRepository(User); function f({a = repo}, [b = repo]) { repo.clear(); }"
+    assert _named(code)[0] == {("users", "delete")}
+
+
 def test_new_methods_are_not_read_on_a_receiver_nothing_settles() -> None:
     assert _named("cache.manager.clear(); list.remove(x); manager.remove(key);") == (set(), False)
 

@@ -9,6 +9,7 @@ a builder's joins say which; otherwise each table it may load is an open site.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
@@ -112,6 +113,7 @@ _OWN_TYPE_RE = re.compile(
     r"\b(?:type\s+(?P<alias>\w+)\s*=|class\s+(?P<cls>\w+)\s+extends)"
     r"\s*(?:Tree)?Repository\s*<\s*(?P<entity>\w+)\s*>"
 )
+_DECLARED_RE = re.compile(r"\b(?:type|class|interface)\s+(\w+)\s*(?=[={<]|extends\b|implements\b)")
 #: The options ``@Entity`` has in TypeORM. Another ORM's decorator names its table by its own.
 _ENTITY_OPTIONS = {"name", "schema", "database", "orderBy", "engine", "synchronize", "comment"} | {
     "withoutRowid"
@@ -404,13 +406,19 @@ def _binding(node: Any, types: Mapping[str, str]) -> tuple[str, str] | None:
     return None
 
 
-def _own_types(texts: Iterable[str]) -> dict[str, str]:
-    """``{type: entity}`` of the repository types the repo names; ``"?"`` when two differ."""
+def _own_types(texts: Iterable[str], code: Iterable[str]) -> dict[str, str]:
+    """``{type: entity}`` of the repository types *texts* name. ``"?"`` when two differ, or
+    when one of *code*, all files of the repo, gives the name to something else."""
     types: dict[str, str] = {}
+    own: Counter[str] = Counter()
     for text in texts:
         for match in _OWN_TYPE_RE.finditer(text):
             name, entity = match["alias"] or match["cls"], match["entity"]
             types[name] = entity if types.get(name, entity) == entity else "?"
+            own[name] += 1
+    if types:
+        declared = Counter(name for text in code for name in _DECLARED_RE.findall(text))
+        types.update((name, "?") for name in types if declared[name] > own[name])
     return types
 
 
@@ -476,12 +484,10 @@ def _pattern_names(pattern: Any) -> list[Any]:
         node = pending.pop()
         if node.type in {"identifier", "shorthand_property_identifier_pattern"}:
             names.append(node)
-        elif node.type in _PATTERNS | {
-            "rest_pattern",
-            "assignment_pattern",
-            "object_assignment_pattern",
-        }:
+        elif node.type in _PATTERNS | {"rest_pattern"}:
             pending.extend(node.named_children)
+        elif node.type in {"assignment_pattern", "object_assignment_pattern"}:
+            pending.append(node.child_by_field_name("left"))  # not the default value
         elif node.type == "pair_pattern":
             pending.append(node.child_by_field_name("value"))
     return names
@@ -1027,7 +1033,7 @@ def read_typeorm_sites(
         return []
     _resolve_foreign_keys(models)
     calling = {path: text for path, text in code.items() if PREFILTER_RE.search(text)}
-    types = _own_types(calling.values())
+    types = _own_types(calling.values(), code.values())
     sites: list[StatementSite] = []
     for path, text in calling.items():
         files.add(path)
