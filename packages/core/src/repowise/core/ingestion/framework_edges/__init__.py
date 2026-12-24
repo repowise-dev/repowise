@@ -61,6 +61,7 @@ from . import (
     salesforce_metadata,
     spring,
     symfony,
+    tauri,
     test_path_strings,
     test_runner_setup,
     trpc,
@@ -124,6 +125,7 @@ _HANDLERS: list[FrameworkHandler] = [
     *godot.HANDLERS,
     *gtest.HANDLERS,
     *rust.HANDLERS,
+    *tauri.HANDLERS,
     *typo3.HANDLERS,
     *aws_lambda.HANDLERS,
     # Salesforce Aura bundles: markup names its Apex controller, controller
