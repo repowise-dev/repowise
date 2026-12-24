@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -130,6 +131,12 @@ def update_pending_since(repo_path: Path, since: float) -> bool:
         return _update_pending_path(repo_path).stat().st_mtime >= since - 0.1
     except OSError:
         return False
+
+
+def touch_update_pending(repo_path: Path) -> None:
+    """Date the pending marker now, whatever commit it names; no marker is made."""
+    with contextlib.suppress(OSError):
+        os.utime(_update_pending_path(repo_path))
 
 
 def clear_update_pending(repo_path: Path) -> None:

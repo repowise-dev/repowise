@@ -15,9 +15,8 @@ from repowise.cli.helpers import (
     console,
     load_state,
     pending_commit_ahead,
-    read_update_pending,
+    touch_update_pending,
     update_pending_since,
-    write_update_pending,
 )
 
 
@@ -56,11 +55,12 @@ def _waiting(start: Path, since: float) -> Iterator[tuple[Path, str]]:
         release_own_update_lock(path)
     if root is not None and read_workspace_update_lock(root) is not None:
         # The update holding it now looks for them when it ends, but only for ones
-        # written since it began: written again, this run's count as that.
+        # written since it began: touched, this run's count as that.
         for path in repos:
             if update_pending_since(path, since):
-                write_update_pending(path, read_update_pending(path))
-        return
+                touch_update_pending(path)
+        if read_workspace_update_lock(root) is not None:
+            return  # else it may have looked before they were touched
     for path in repos:
         if read_update_lock(path) is not None:
             continue

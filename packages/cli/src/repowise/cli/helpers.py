@@ -157,6 +157,9 @@ from repowise.cli._helpers.markers import (
     rotate_update_log_if_needed as rotate_update_log_if_needed,
 )
 from repowise.cli._helpers.markers import (
+    touch_update_pending as touch_update_pending,
+)
+from repowise.cli._helpers.markers import (
     update_log_path as update_log_path,
 )
 from repowise.cli._helpers.markers import (
