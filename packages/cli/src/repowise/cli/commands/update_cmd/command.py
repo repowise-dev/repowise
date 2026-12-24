@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import click
 import structlog
@@ -135,6 +135,9 @@ from .stale_targets import (
 )
 from .wiki_rebuild import record_wiki_rebuilt, resolve_wiki_rebuild
 from .workspace import _print_member_error, _workspace_update
+
+if TYPE_CHECKING:
+    from .full_persist import IndexSave
 
 log = structlog.get_logger(__name__)
 
@@ -1024,13 +1027,9 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
 
 
 def _defer_docs_while_prune_held(run: UpdateRun) -> None:
-    """Run a held retry index-only, so no model is paid for a write that may roll back.
+    """Run a held retry index-only: its commit is stamped only once all of it is published.
 
-    The prune decides inside the persist transaction, after generation. If it
-    refuses again, the transaction rolls back and every page this run paid
-    for is thrown away, on every commit the hook sees until the hold clears.
-    Index-only, the prune still decides on the index alone. A clean prune
-    advances ``last_sync_commit`` and leaves ``last_docs_commit`` where it is,
+    A clean prune advances ``last_sync_commit`` and leaves ``last_docs_commit`` where it is,
     so the first update after the hold regenerates the pages for the range.
 
     Deliberately not a dry run of the floor first: a copy of the rule run on
@@ -2580,25 +2579,23 @@ def _embed_config_pages(vector_store, pages: list) -> tuple[int, str | None]:
 
 
 def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
-    """Model-backed update: decisions, page generation, persist, then state."""
+    """Model-backed update: save the index, then decisions, pages, and save those."""
     repo_path = run.repo_path
+    # Before the provider, so a missing key or a stopped model run costs no index.
+    index = _save_index(run)
     docs = _start_docs_pass(opts, run)
+    docs.index = index
+    docs.failed_steps = index.failed_steps
     run_decision_passes(opts, run, docs)
     generate_pages(opts, run, docs)
     render_stale_structure(opts, run, docs)
 
-    # One transaction, outside the contended generation window.
     from repowise.cli.providers import flush_cost_tracker
 
+    # Cost rows go through their own connection, so before the docs write.
     flush_cost_tracker(docs.cost_tracker)
     _enrich_knowledge_graph(run, docs)
     _persist_docs(run, docs)
-    _rescore_after_persist(run, docs)
-
-    # The persist above only rescanned the changed files.
-    if run.scanner_changed:
-        with timed(run.timings, "security_rescan"):
-            rescan_security_if_changed(repo_path, run.state, run.exclude_patterns)
 
     if run.full_git_summaries:
         _stamp_git_history(run.state, run.full_git_summaries[0], docs.failed_steps)
@@ -2622,6 +2619,57 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if not opts.skip_cross_repo_hooks:
         _run_cross_repo_hooks(run)
     return _report_docs_outcome(opts, run, docs)
+
+
+def _covered_paths(run: UpdateRun) -> list[str]:
+    """The files this run writes rows for: a config scope change re-covers every one."""
+    if run.config.traversal_changed:
+        return [parsed.file_info.path for parsed in run.parsed_files]
+    return persisted_paths(run.file_diffs, run.graph_builder)
+
+
+def _save_index(run: UpdateRun) -> IndexSave:
+    """Commit the rebuilt index, its re-scores and its sync pointer.
+
+    One short transaction before the first model call: held open across
+    generation it would block every write a model call makes.
+    """
+    from .full_persist import IndexSave, save_index
+    from .persistence import save_index_state
+
+    write = IndexSave(
+        repo_path=run.repo_path,
+        graph_builder=run.graph_builder,
+        git_meta_map=run.persisted_git_meta,
+        dead_code_report=run.dead_code_report,
+        dead_code_failed=run.dead_code_failed,
+        partial_health_report=run.partial_health_report,
+        doc_drift_report=run.doc_drift_report,
+        file_diffs=run.file_diffs,
+        changed_paths=_covered_paths(run),
+        parsed_files=run.parsed_files,
+        source_map=run.source_map,
+        git_decay_map=run.git_decay_map,
+        full_git_summary=(run.full_git_summaries[0] if run.full_git_summaries else None),
+        history_window_changed=run.config.git_changed,
+        reconcile_full_scope=run.config.traversal_changed,
+        rewritten_paths=run.affected.regenerate,
+        require_config_rebuild_success=run.config.rebuild_required,
+        log=console.print,
+        degraded=run.degraded,
+        failed_steps=[],
+        timings=run.timings,
+    )
+    _stage(run, "persist")
+    with _errors_reported(run):
+        run_async(save_index(write))
+    _rescore_after_persist(run, write.failed_steps)
+    # The write above only rescanned the changed files.
+    if run.scanner_changed:
+        with timed(run.timings, "security_rescan"):
+            rescan_security_if_changed(run.repo_path, run.state, run.exclude_patterns)
+    save_index_state(run, write.failed_steps)
+    return write
 
 
 def _start_docs_pass(opts: UpdateOptions, run: UpdateRun) -> DocsPass:
@@ -2722,43 +2770,44 @@ def _enrich_knowledge_graph(run: UpdateRun, docs: DocsPass) -> None:
 
 def _persist_docs(run: UpdateRun, docs: DocsPass) -> None:
     """Persist in one transaction: pages fail loudly, derived layers degrade."""
-    from .persistence import _persist_full_update
+    from .full_persist import DocsSave, save_docs
 
-    config = run.config
+    write = DocsSave(
+        repo_path=run.repo_path,
+        repo_name=run.repo_path.name,
+        generated_pages=docs.generated_pages,
+        pending_page_ids=docs.index.pending_page_ids,
+        captured_shas=docs.index.captured_shas,
+        # Again: only this write has the configured store, the index write no
+        # more than the one on disk.
+        vector_cleanup_ids=set(docs.index.vector_cleanup_ids),
+        file_diffs=run.file_diffs,
+        git_meta_map=run.persisted_git_meta,
+        changed_paths=_covered_paths(run),
+        new_decision_markers=[*docs.new_decision_markers, *docs.session_decisions],
+        decision_vector_store=docs.decision_vector_store,
+        provider=docs.provider,
+        graph_builder=run.graph_builder,
+        knowledge_graph_result=run.knowledge_graph_result,
+        decay_paths=run.affected.decay_only,
+        parsed_files=run.parsed_files,
+        source_map=run.source_map,
+        reconcile_full_generation=run.full_generation,
+        full_generation_page_ids=(
+            {page.page_id for page in docs.generated_pages} if run.full_generation else None
+        ),
+        require_config_rebuild_success=run.config.rebuild_required,
+        # Only a full re-mine replaces the mined history records; without
+        # one (update mining off) they are kept as they are.
+        require_decision_persist_success=docs.git_history_remined,
+        log=console.print,
+        degraded=run.degraded,
+        failed_steps=docs.failed_steps,
+        timings=run.timings,
+    )
     _stage(run, "persist")
     with _errors_reported(run), timed(run.timings, "persist"):
-        docs.db_total_pages = _persist_full_update(
-            repo_path=run.repo_path,
-            repo_name=run.repo_path.name,
-            generated_pages=docs.generated_pages,
-            file_diffs=run.file_diffs,
-            git_meta_map=run.persisted_git_meta,
-            new_decision_markers=[*docs.new_decision_markers, *docs.session_decisions],
-            decision_vector_store=docs.decision_vector_store,
-            provider=docs.provider,
-            partial_health_report=run.partial_health_report,
-            dead_code_report=run.dead_code_report,
-            dead_code_failed=run.dead_code_failed,
-            graph_builder=run.graph_builder,
-            knowledge_graph_result=run.knowledge_graph_result,
-            degraded=run.degraded,
-            doc_drift_report=run.doc_drift_report,
-            decay_paths=run.affected.decay_only,
-            parsed_files=run.parsed_files,
-            source_map=run.source_map,
-            git_decay_map=run.git_decay_map,
-            full_git_summary=(run.full_git_summaries[0] if run.full_git_summaries else None),
-            reconcile_full_scope=config.traversal_changed,
-            reconcile_full_generation=run.full_generation,
-            require_config_rebuild_success=config.rebuild_required,
-            # Only a full re-mine replaces the mined history records; without
-            # one (update mining off) they are kept as they are.
-            require_decision_persist_success=docs.git_history_remined,
-            history_window_changed=config.git_changed,
-            failed_steps=docs.failed_steps,
-            retry_prune=PRUNE_REFUSED_AT in run.state,
-            timings=run.timings,
-        )
+        docs.db_total_pages = run_async(save_docs(write))
 
 
 def _full_rescore_this_run(run: UpdateRun) -> bool:
@@ -2772,7 +2821,7 @@ def _full_rescore_this_run(run: UpdateRun) -> bool:
     )
 
 
-def _rescore_after_persist(run: UpdateRun, docs: DocsPass) -> None:
+def _rescore_after_persist(run: UpdateRun, failed_steps: list[str]) -> None:
     """Re-score every file off this run's graph: weekly, or forced by a config or parser change."""
     from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 
@@ -2791,7 +2840,7 @@ def _rescore_after_persist(run: UpdateRun, docs: DocsPass) -> None:
             )
     # Scored over git rows that did not land: not stamped, so the next update
     # re-scores after the repair.
-    if rescored and "Git persist" not in docs.failed_steps:
+    if rescored and "Git persist" not in failed_steps:
         # No timestamp (git unavailable): keep the existing stamp.
         if run.head_ts is not None:
             run.state["last_full_rescore_at"] = run.head_ts

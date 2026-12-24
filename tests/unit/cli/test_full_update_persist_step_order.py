@@ -1,7 +1,7 @@
-"""The docs-mode update persister runs its steps in one pinned order.
+"""The two writes of a docs-mode update run their steps in one pinned order.
 
-``_persist_full_update_async`` mirrors the index-only persister and adds the
-docs-only steps (pages, stale decay, decisions, generation job, FTS indexing).
+The index write is the index-only persister without its page steps; the docs
+write adds pages, stale decay, decisions, the generation job and FTS indexing.
 Every step is a recorder here, so these tests prove a refactor kept the
 sequence and the degraded entries, and that the steps both persisters share
 receive the same inputs from the same update.
@@ -16,8 +16,8 @@ from typing import Any
 
 import pytest
 
-from repowise.cli.commands.update_cmd.persistence import _persist_full_update_async
 from repowise.core.pipeline.incremental import persist_incremental_index
+from tests.unit._docs_update import write_docs_update
 from tests.unit._persist_step_recorders import (
     FAILURE,
     GIT_META,
@@ -44,6 +44,10 @@ class _Marker:
 
 HAPPY_ORDER = [
     *INDEX_ORDER,
+    "mark_pages_pending",
+    # The index write closes and cleans up before the docs write opens.
+    "fts.ensure_index",
+    "fts.delete_many",
     "upsert_pages_from_generated",
     "tombstone_pages_outside_generation",
     "sweep_store_hygiene",
@@ -84,6 +88,7 @@ HAPPY_ORDER = [
     "fts.index_pages",
     "fts.delete_many",
     "vectors.delete_many",
+    # Only now: the scan would compete with the page writes.
     "refresh_commit_health_after_update",
 ]
 
@@ -102,6 +107,7 @@ def _install(rec: StepRecorder, *, prune_ret: tuple[int, list[str]] = (1, [])) -
     install_decision_chain(rec)
     rec.patch(persistence, "upsert_pages_from_generated")
     rec.patch(persist, "mark_page_ids_stale")
+    rec.patch(persist, "mark_pages_pending", ret=[])
     rec.patch(crud, "upsert_generation_job", ret=SimpleNamespace())
 
     # Inputs of the stale decay, not steps: stubbed without recording.
@@ -145,7 +151,7 @@ async def _persist_full(
     degraded: list[str],
     failed_steps: list[str] | None = None,
 ) -> int:
-    return await _persist_full_update_async(
+    return await write_docs_update(
         repo_path=repo,
         repo_name=repo.name,
         generated_pages=inputs.pages,
@@ -186,13 +192,14 @@ async def test_every_step_runs_in_the_pinned_order(repo, monkeypatch):
         "changelog",
     ]
     assert rec.args_of("vectors.delete_many") == [(([SWEPT],), {}), (([TOMBSTONED],), {})]
-    assert rec.args_of("fts.delete_many") == [((sorted([SWEPT, TOMBSTONED]),), {})]
+    assert rec.args_of("fts.delete_many") == [(([TOMBSTONED],), {}), (([SWEPT],), {})]
 
 
 # Steps left working when every other one fails.
 _SURVIVORS = {
     # Pages have no net: a failure here fails the update.
     "upsert_pages_from_generated",
+    "mark_pages_pending",
     "tombstone_candidates",
     "file_import_edges",
     "prune_deleted_file_rows",
@@ -214,6 +221,7 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
 
     assert rec.order == [
         *INDEX_ORDER_FAILING,
+        "mark_pages_pending",
         "upsert_pages_from_generated",
         "tombstone_pages_outside_generation",
         "sweep_store_hygiene",
@@ -310,7 +318,7 @@ async def test_a_failing_repair_fails_a_required_decision_persist(repo, monkeypa
     inputs = _Inputs()
 
     with pytest.raises(RuntimeError, match=FAILURE):
-        await _persist_full_update_async(
+        await write_docs_update(
             repo_path=repo,
             repo_name=repo.name,
             generated_pages=inputs.pages,

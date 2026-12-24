@@ -17,11 +17,9 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-from repowise.cli.commands.update_cmd.persistence import (
-    PageCheckpointer,
-    _persist_full_update_async,
-)
+from repowise.cli.commands.update_cmd.persistence import PageCheckpointer
 from repowise.core.generation.models import GeneratedPage
+from tests.unit._docs_update import write_docs_update
 
 
 def _page(page_id: str) -> GeneratedPage:
@@ -77,7 +75,7 @@ def test_torn_full_persist_rolls_back_all_pages(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="torn mid-persist"):
         asyncio.run(
-            _persist_full_update_async(
+            write_docs_update(
                 repo_path=tmp_path,
                 repo_name="repo",
                 generated_pages=[_page("file_page:a.py"), _page("file_page:b.py"), _BombPage()],
@@ -103,7 +101,7 @@ def test_full_persist_collects_degraded_steps(tmp_path: Path) -> None:
     degraded: list[str] = []
 
     asyncio.run(
-        _persist_full_update_async(
+        write_docs_update(
             repo_path=tmp_path,
             repo_name="repo",
             generated_pages=[_page("file_page:a.py")],
@@ -130,7 +128,7 @@ def test_required_config_persist_rejects_any_degraded_dependency(tmp_path: Path)
 
     with pytest.raises(RuntimeError, match="did not update every dependent store"):
         asyncio.run(
-            _persist_full_update_async(
+            write_docs_update(
                 repo_path=tmp_path,
                 repo_name="repo",
                 generated_pages=[_page("file_page:a.py")],
@@ -180,7 +178,7 @@ def test_failed_fts_cleanup_debt_retries_on_next_persist(tmp_path: Path, monkeyp
     )
 
     async def _persist_once() -> None:
-        await _persist_full_update_async(
+        await write_docs_update(
             repo_path=tmp_path,
             repo_name="repo",
             generated_pages=[],
@@ -221,7 +219,7 @@ def test_required_git_decision_persist_failure_rolls_back(tmp_path: Path, monkey
 
     with pytest.raises(RuntimeError, match="decision store down"):
         asyncio.run(
-            _persist_full_update_async(
+            write_docs_update(
                 repo_path=tmp_path,
                 repo_name="repo",
                 generated_pages=[_page("file_page:a.py")],
@@ -550,7 +548,7 @@ def test_update_decay_paths_use_cascade_dependents(
     )
 
     asyncio.run(
-        _persist_full_update_async(
+        write_docs_update(
             repo_path=tmp_path,
             repo_name="repo",
             # The SCC was recovered deterministically in this same update. It
@@ -658,7 +656,7 @@ def test_update_decay_paths_leaves_seed_file_page_stale(
     )
 
     asyncio.run(
-        _persist_full_update_async(
+        write_docs_update(
             repo_path=tmp_path,
             repo_name="repo",
             generated_pages=[_page("file_page:a.py")],
@@ -717,7 +715,7 @@ def test_update_sweeps_pages_retired_since_the_index_was_built(tmp_path: Path) -
     asyncio.run(_seed_pages(tmp_path, "repo", [*retired, survivor]))
 
     asyncio.run(
-        _persist_full_update_async(
+        write_docs_update(
             repo_path=tmp_path,
             repo_name="repo",
             generated_pages=[_page("file_page:a.py")],
@@ -825,7 +823,7 @@ def test_full_update_leaves_no_rows_for_a_deleted_file(tmp_path: Path) -> None:
     vectors = _RecordingVectors()
     degraded: list[str] = []
     asyncio.run(
-        _persist_full_update_async(
+        write_docs_update(
             repo_path=tmp_path,
             repo_name="repo",
             generated_pages=[_page(f"file_page:{KEPT}")],
