@@ -521,9 +521,12 @@ class WorkspaceGraphEvidence(BaseModel):
 
     state: Literal["measured", "partial", "insufficient"]
     determined: bool
+    #: What an architecture score rests on, in words, shown wherever the score is.
+    coverage: str = ""
     summary: str = ""
     reasons: list[WorkspaceEvidenceReason] = []
     services: int = 0
+    services_covered: int = 0
     runtime_edges: int = 0
     build_edges: int = 0
     providers: int = 0
