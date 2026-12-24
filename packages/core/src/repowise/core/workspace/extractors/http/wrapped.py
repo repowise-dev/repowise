@@ -45,21 +45,28 @@ def wrapped_names(code: str) -> tuple[str, ...]:
         if called.endswith(_BIND):
             names.append(called.removesuffix(_BIND))
             continue
-        arguments = [a.strip() for a in split_top_level(code[call.end() : -1], ",")]
-        given = [a for a in arguments if not _LITERAL_RE.fullmatch(a)]
+        given = _given(split_top_level(code[call.end() : -1], ","))
+        if given is None:
+            return ()
         if not given:  # ``login()`` and ``serve("admin.css")`` make the handler
             names.append(called + MADE)
-            continue
-        collections = [a for a in given if _COLLECTION_RE.fullmatch(a)]
-        given = [a for a in given if a not in collections]
-        if not given or any("(" in c or _HOLDS_NAME_RE.search(c) for c in collections):
-            return ()
         for argument in given:
             if _NAME_RE.fullmatch(argument):
                 names.append(_plain(argument))
             else:
                 calls.append(argument)  # read as a call, or not at all
     return tuple(dict.fromkeys(names))
+
+
+def _given(arguments: list[str]) -> list[str] | None:
+    """The *arguments* that are neither a literal nor a collection of options; None when a
+    collection may hold the handler, or is all there is."""
+    given = [a for a in map(str.strip, arguments) if not _LITERAL_RE.fullmatch(a)]
+    collections = [a for a in given if _COLLECTION_RE.fullmatch(a)]
+    if any("(" in c or _HOLDS_NAME_RE.search(c) for c in collections):
+        return None
+    rest = [a for a in given if a not in collections]
+    return rest if rest or not collections else None
 
 
 def _plain(name: str) -> str:
