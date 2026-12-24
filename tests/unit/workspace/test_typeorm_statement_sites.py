@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -116,7 +117,7 @@ def test_named_relations_give_both_tables() -> None:
     sites = read_sites(
         {"models.ts": entities, "q.js": "ds.getRepository(User).find({relations: {keys: true}})"}
     )
-    assert {(s.name, s.via) for s in sites} == {("users", "model"), ("api_key", "model")}
+    assert {(s.name, s.via) for s in sites} == {("users", "call"), ("api_key", "call")}
 
 
 def test_projection_includes_hydration_key_and_implicit_relation_column() -> None:
@@ -228,7 +229,7 @@ POSTS_AND_AUTHOR = {("post", "select"), ("users", "select")}
 def _named(code: str) -> tuple[set[tuple[str | None, str | None]], bool]:
     """The tables and verbs a call names, and whether it leaves a table open."""
     sites = read_sites({"models.ts": MODELS, "q.ts": code})
-    named = {(s.name, s.verb) for s in sites if s.via == "model"}
+    named = {(s.name, s.verb) for s in sites if s.via in ("model", "call")}
     return named, any(s.via == "open" for s in sites)
 
 
@@ -246,7 +247,8 @@ def _named(code: str) -> tuple[set[tuple[str | None, str | None]], bool]:
         ("increment({id}, 'views', 1)", {("post", "update")}, False),
         ("softDelete(id)", {("post", "update")}, False),
         ("clear()", {("post", "delete")}, False),
-        ("upsert(rows, ['id'])", {("post", "insert"), ("post", "update")}, False),
+        ("upsert(rows, ['id'])", {("post", "insert")}, False),
+        ("find({loadEagerRelations: false})", {("post", "select")}, True),
         ("remove(post)", {("post", "select"), ("post", "delete")}, True),
         ("create(row)", set(), False),
     ],
@@ -288,6 +290,19 @@ def test_a_lazy_relation_is_open() -> None:
             False,
         ),
         ("send(repo.createQueryBuilder('p'))", set(), True),
+        (
+            "repo.createQueryBuilder().insert().into(User).values(a).execute()",
+            {("users", "insert")},
+            False,
+        ),
+        ("repo.createQueryBuilder().update(User).set(a).execute()", {("users", "update")}, False),
+        ("repo.createQueryBuilder().update(a).execute()", {("post", "update")}, False),
+        ("repo.createQueryBuilder().delete().from(Other).execute()", set(), True),
+        (
+            "const q = repo.createQueryBuilder('p'); { const q = a(); q.delete(); } q.getMany()",
+            {("post", "select")},
+            False,
+        ),
     ],
 )
 def test_a_builder_is_read_through_its_links_and_its_variable(
@@ -361,8 +376,57 @@ def test_new_methods_are_not_read_on_a_receiver_nothing_settles() -> None:
             {("users", "select"), ("users", "insert"), ("users", "update")},
         ),
         ("let u = new User(); u = other(); this.manager.remove(u);", set()),
+        ("let u = new User(); [u] = other(); this.manager.remove(u);", set()),
+        ("let u = new User(); ({u} = other()); this.manager.remove(u);", set()),
+        ("const u = new User(); xs.forEach(u => this.manager.remove(u));", set()),
+        ("const u = new User(); for (const u of xs) { this.manager.remove(u); }", set()),
+        (
+            "const {u} = xs; const v = () => { const u = new User(); }; this.manager.remove(u);",
+            set(),
+        ),
+        ("tx(manager => manager.clear(User));", {("users", "delete")}),
         ("const users = await this.manager.find(User); users.find(isOpen);", {("users", "select")}),
     ],
 )
 def test_a_manager_is_followed_to_the_entity(body: str, tables: set[tuple[str, str]]) -> None:
     assert _named(f"class S {{ run(given?: EntityManager) {{ {body} }} }}")[0] == tables
+
+
+@pytest.mark.parametrize(
+    ("call", "statement"),
+    [
+        (
+            "repo.findOne({where: {name: Like(x)}})",
+            'SELECT "u"."id", "u"."name" FROM "users" "u" WHERE "u"."id" IN ($1)',
+        ),
+        ("repo.save(x)", 'UPDATE "users" SET "seen" = now()'),
+        ("repo.clear()", 'DELETE FROM "users" WHERE "id" = $1'),
+    ],
+)
+def test_a_call_whose_statement_is_not_read_claims_no_runtime_statement(
+    call: str, statement: str
+) -> None:
+    code = f"function f(repo: Repository<User>, x) {{ return {call}; }}"
+    assert _issuer(code, statement, MODELS) != "f"
+
+
+def test_the_entity_of_another_orm_names_no_table() -> None:
+    call = "const em: EntityManager = x; em.find(User, {});"
+    for entity in (
+        "@Entity({tableName: 'accounts'}) class User { @Column() name: string; }",
+        "import {Entity} from '@mikro-orm/core'; @Entity() class User { @Column() name: string; }",
+    ):
+        assert not [s for s in read_sites({"m.ts": entity, "q.ts": call}) if s.name]
+
+
+def test_long_expressions_and_many_builders_are_read_in_time() -> None:
+    code = "const text = " + " + ".join(["'a'"] * 3000) + ";\n"
+    code += "const other = " + " ?? ".join(["a"] * 3000) + ";\n"
+    code += "\n".join(
+        f"const q{i} = getRepository(User).createQueryBuilder(); q{i}.getMany();"
+        for i in range(500)
+    )
+    started = time.process_time()
+    sites = read_sites({"models.ts": MODELS, "q.ts": code})
+    assert sum(s.verb == "select" for s in sites) == 500
+    assert time.process_time() - started < 5

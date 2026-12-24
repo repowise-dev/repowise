@@ -59,7 +59,7 @@ _VERBS: dict[str, tuple[str, ...]] = {
         ("update",),
     ),
     "insert": ("insert",),
-    "upsert": ("insert", "update"),
+    "upsert": ("insert",),  # one ``INSERT ... ON CONFLICT``
     "save": ("select", "insert", "update"),
     "delete": ("delete",),
     "remove": ("select", "delete"),
@@ -111,6 +111,10 @@ _OWN_TYPE_RE = re.compile(
     r"\b(?:type\s+(?P<alias>\w+)\s*=|class\s+(?P<cls>\w+)\s+extends)"
     r"\s*(?:Tree)?Repository\s*<\s*(?P<entity>\w+)\s*>"
 )
+#: The options ``@Entity`` has in TypeORM. Another ORM's decorator names its table by its own.
+_ENTITY_OPTIONS = {"name", "schema", "database", "orderBy", "engine", "synchronize", "comment"} | {
+    "withoutRowid"
+}
 _JOIN_RE = re.compile(r"(?:left|inner)Join")
 _SCOPES = {
     "statement_block",
@@ -195,7 +199,11 @@ def _entity(cls: Any, args: list[Any]) -> _Entity | None:
     table = _string(args[0]) if args else None
     options = args[1:] if table else args
     opts = _object(options[0]) if options else {}
-    if opts is None or ("schema" in opts and not _string(opts["schema"])):
+    if (
+        opts is None
+        or opts.keys() - _ENTITY_OPTIONS
+        or ("schema" in opts and not _string(opts["schema"]))
+    ):
         return None
     if "name" in opts:
         table = _string(opts["name"])
@@ -319,7 +327,11 @@ def _target(args: list[Any] | None) -> str:
     return args[0].text.decode() if args and args[0].type == "identifier" else "?"
 
 
-def _held(value: Any) -> tuple[str, str] | None:
+#: How many choices inside one another a value is read through.
+_MAX_CHOICES = 8
+
+
+def _held(value: Any, depth: int = 0) -> tuple[str, str] | None:
     """What *value* is: ``repo`` of an entity, ``manager``, or ``row`` of an entity."""
     while value.type in _TRANSPARENT and value.named_children:
         value = value.named_children[0]
@@ -328,9 +340,11 @@ def _held(value: Any) -> tuple[str, str] | None:
     if value.type == "member_expression" and value.text.endswith(b".manager"):
         return "manager", ""
     if value.type in {"binary_expression", "ternary_expression"}:
+        if depth == _MAX_CHOICES:
+            return None
         # ``given ?? this.manager``: the branch that is read says what the other is.
         sides = [
-            _held(side)
+            _held(side, depth + 1)
             for name in ("left", "right", "consequence", "alternative")
             if (side := value.child_by_field_name(name)) is not None
         ]
@@ -388,6 +402,9 @@ def _bindings(
 ) -> dict[tuple[Any, str], tuple[str, str] | None]:
     bindings: dict[tuple[Any, str], tuple[str, str] | None] = {}
     for node in file.walk():
+        for scope, name in _shadows(node):
+            key = file.text(name)
+            bindings[scope, key] = ("manager", "") if key.lower().endswith("manager") else None
         if node.type == "class_declaration":
             own = _OWN_TYPE_RE.search(file.text(node).partition("{")[0])
             if own is not None:
@@ -400,7 +417,7 @@ def _bindings(
         }:
             continue
         name = node.child_by_field_name("name") or node.child_by_field_name("pattern")
-        if name is None:
+        if name is None or name.type in _PATTERNS:
             continue
         key = file.text(name)
         scope = next(_scopes(node), None)
@@ -416,21 +433,61 @@ def _bindings(
     return bindings
 
 
+_PATTERNS = {"object_pattern", "array_pattern"}
+
+
+def _shadows(node: Any) -> Iterator[tuple[Any, Any]]:
+    """``(scope, name)`` of the names *node* declares without saying what they hold."""
+    if node.type == "arrow_function":
+        if (only := node.child_by_field_name("parameter")) is not None:
+            yield node, only
+    elif node.type == "for_in_statement":
+        body, left = node.child_by_field_name("body"), node.child_by_field_name("left")
+        if left is not None:
+            scope = body if body.type == "statement_block" else next(_scopes(node), None)
+            yield from ((scope, name) for name in _pattern_names(left))
+    elif node.type in {"variable_declarator", "required_parameter"}:
+        name = node.child_by_field_name("name") or node.child_by_field_name("pattern")
+        if name is not None and name.type in _PATTERNS:
+            yield from ((next(_scopes(node), None), n) for n in _pattern_names(name))
+
+
+def _pattern_names(pattern: Any) -> list[Any]:
+    """The names a target binds: ``x``, ``[a, b]`` or ``{a, b: c}``."""
+    names, pending = [], [pattern]
+    while pending:
+        node = pending.pop()
+        if node.type in {"identifier", "shorthand_property_identifier_pattern"}:
+            names.append(node)
+        elif node.type in _PATTERNS | {
+            "rest_pattern",
+            "assignment_pattern",
+            "object_assignment_pattern",
+        }:
+            pending.extend(node.named_children)
+        elif node.type == "pair_pattern":
+            pending.append(node.child_by_field_name("value"))
+    return names
+
+
 def _invalidate_reassignments(file: _File, bindings: dict) -> None:
     """A reassignment can change the table even for calls in a nested closure."""
     for node in file.walk():
         if node.type != "assignment_expression":
             continue
         left = node.child_by_field_name("left")
-        if left is None or left.type not in {"identifier", "member_expression"}:
+        if left is None:
             continue
-        key = file.text(left)
-        for scope in _scopes(node):
-            binding = (scope, key)
-            if binding in bindings:
-                if (was := bindings[binding]) is not None:
-                    bindings[binding] = ("repo", "?") if was[0] != "row" else None
-                break
+        for target in [left] if left.type == "member_expression" else _pattern_names(left):
+            _invalidate(node, file.text(target), bindings)
+
+
+def _invalidate(node: Any, key: str, bindings: dict) -> None:
+    for scope in _scopes(node):
+        if (scope, key) in bindings:
+            if (was := bindings[scope, key]) is not None:
+                bindings[scope, key] = ("repo", "?") if was[0] != "row" else None
+            return
 
 
 def _receiver(call: Any, receiver: Any, bindings: dict) -> tuple[str, str] | None:
@@ -596,7 +653,33 @@ def _links(call: Any) -> tuple[list[tuple[str, list[Any] | None]], Any]:
     return links, call
 
 
-def _builder_links(call: Any) -> list[tuple[str, list[Any] | None]]:
+@dataclass
+class _Calls:
+    """What the names of one file hold, and the calls made on each."""
+
+    bindings: dict[tuple[Any, str], tuple[str, str] | None]
+    _made: dict[Any, dict[bytes, list[Any]]] = field(default_factory=dict)
+
+    def on(self, scope: Any, name: Any) -> list[Any]:
+        """The calls on the variable *name* of *scope*, in order."""
+        if scope not in self._made:
+            made = self._made[scope] = {}
+            pending = [scope]
+            while pending:
+                node = pending.pop()
+                pending.extend(reversed(node.named_children))
+                receiver = _method(node)[0] if node.type == "call_expression" else None
+                if receiver is not None and receiver.type == "identifier":
+                    made.setdefault(receiver.text, []).append(node)
+        return [c for c in self._made[scope].get(name.text, ()) if self._scope(c, name) == scope]
+
+    def _scope(self, call: Any, name: Any) -> Any:
+        """The scope that declares the *name* a call is made on."""
+        key = name.text.decode()
+        return next((s for s in _scopes(call) if (s, key) in self.bindings), None)
+
+
+def _builder_links(call: Any, calls: _Calls) -> list[tuple[str, list[Any] | None]]:
     """Every method the builder made at *call* gets, also through the variable holding it."""
     links, outermost = _links(call)
     holder = outermost.parent
@@ -605,25 +688,31 @@ def _builder_links(call: Any) -> list[tuple[str, list[Any] | None]]:
     name = _child(holder, "name") if holder.type == "variable_declarator" else None
     if name is None or name.type != "identifier":
         return links
-    scope = next(_scopes(holder), None)
-    pending = [scope] if scope is not None else []
-    while pending:
-        node = pending.pop()
-        pending.extend(reversed(node.named_children))
-        if node.type == "call_expression" and _method(node)[0] is not None:
-            receiver, op = _method(node)
-            if receiver.type == "identifier" and receiver.text == name.text:
-                links.append((op, _arg_values(node)))
-                links.extend(_links(node)[0])
+    for node in calls.on(next(_scopes(holder), None), name):
+        links.append((_method(node)[1], _arg_values(node)))
+        links.extend(_links(node)[0])
     return links
 
 
+def _builder_target(links: list[tuple[str, list[Any] | None]], models: Mapping[str, Any]) -> str:
+    """The entity a builder's links point it at: ``into(X)``, ``from(X)``, ``update(X)``.
+    ``""`` when none does, ``"?"`` when the entity is not read."""
+    for op, params in links:
+        if op not in {"into", "from", "update"} or not params:
+            continue
+        name = _target(params[:1])
+        if name in models or op != "update":
+            return name
+        if params[0].type in {"string", "member_expression"} or name[:1].isupper():
+            return "?"
+    return ""
+
+
 def _builder_reads(
-    entity: _Entity, call: Any, args: list[Any] | None
+    entity: _Entity, links: list[tuple[str, list[Any] | None]], args: list[Any] | None
 ) -> tuple[str | None, list[str] | None]:
     """A builder's verb (None when nothing seen sends it) and the entities it joins,
     None when one of its joins is not read."""
-    links = _builder_links(call)
     verb = next((_BUILDER_VERBS[op] for op, _ in links if op in _BUILDER_VERBS), None)
     if verb is None and any(op in _SENDS for op, _ in links):
         verb = "select"
@@ -677,6 +766,8 @@ def _related(entity: _Entity, op: str, args: list[Any] | None) -> list[str] | No
         return []
     if any(relation.lazy for relation in entity.relations.values()):
         return None
+    if args and b"loadEagerRelations" in args[0].text:
+        return None
     asked = _asked(entity, args[0]) if args and op in _OPTION_READS else []
     if asked is None or not op.startswith("find"):
         return asked
@@ -701,6 +792,7 @@ def _sites(
     file: _File, models: dict[str, _Entity | None], types: Mapping[str, str]
 ) -> Iterator[StatementSite]:
     bindings = _bindings(file, types)
+    calls = _Calls(bindings)
     for call in file.walk():
         receiver, op = _method(call)
         if op not in _METHODS:
@@ -722,8 +814,10 @@ def _sites(
                 name = entity  # ``manager.save(user)`` names no entity itself
             else:
                 args = args[1:] if args else None
+        links = _builder_links(call, calls) if op == "createQueryBuilder" else []
+        name = _builder_target(links, models) or name
         if models.get(name) is not None:
-            yield from _entity_sites(file.path, call, op, args, name, models)
+            yield from _entity_sites(file.path, call, op, args, name, models, links)
         elif op in _KNOWN_ALONE or op == "createQueryBuilder" or kind == "repo":
             yield StatementSite(file.path, line, "sql", "table", None, None, "open")
 
@@ -735,6 +829,7 @@ def _entity_sites(
     args: list[Any] | None,
     name: str,
     models: dict[str, _Entity | None],
+    links: list[tuple[str, list[Any] | None]],
 ) -> Iterator[StatementSite]:
     """The sites of the repository method *op* on the entity *name*, a known one."""
     entity = models[name]
@@ -744,16 +839,19 @@ def _entity_sites(
     for shape in shapes:
         yield _model_site(path, line, entity, **shape)
     if not shapes:
-        yield from _unread_sites(path, line, name, models, _unread(entity, op, call, args))
+        yield from _unread_sites(path, line, name, models, _unread(entity, op, links, args))
 
 
 def _unread(
-    entity: _Entity, op: str, call: Any, args: list[Any] | None
+    entity: _Entity,
+    op: str,
+    links: list[tuple[str, list[Any] | None]],
+    args: list[Any] | None,
 ) -> tuple[tuple[str, ...], list[str] | None]:
     """The verbs of a call whose shape is not read, and the other entities it reads."""
     if op != "createQueryBuilder":
         return _VERBS[op], _related(entity, op, args)
-    verb, joined = _builder_reads(entity, call, args)
+    verb, joined = _builder_reads(entity, links, args)
     return ((verb,) if verb else ()), joined
 
 
@@ -761,6 +859,12 @@ def _model_site(path: str, line: int, entity: _Entity, **shape: Any) -> Statemen
     return StatementSite(
         path, line, "sql", "table", entity.table, via="model", schema=entity.schema, **shape
     )
+
+
+def _call_site(path: str, line: int, entity: _Entity, verb: str | None) -> StatementSite:
+    """A site that names a table and what is done to it, and no more of its statement."""
+    via = "call" if verb else "open"
+    return replace(_model_site(path, line, entity, verb=verb), via=via)
 
 
 def _with_eager(
@@ -793,15 +897,15 @@ def _unread_sites(
     entity = models[name]
     assert entity is not None
     for verb in verbs:
-        yield _model_site(path, line, entity, verb=verb)
+        yield _call_site(path, line, entity, verb)
     loaded = _with_eager(name, related, models) if related is not None else None
     if loaded is None:
         yield from _open_sites(path, line, name, models)
         return
     if not verbs:  # a builder sent elsewhere, on this table whatever is added to it
-        yield replace(_model_site(path, line, entity, verb=None), via="open")
+        yield _call_site(path, line, entity, None)
     for model in loaded:
-        yield _model_site(path, line, model, verb="select")
+        yield _call_site(path, line, model, "select")
 
 
 def _raw_query(
@@ -859,7 +963,7 @@ def read_typeorm_sites(
     models: dict[str, _Entity | None] = {}
     files = set()
     for path, text in code.items():
-        if not ENTITY_RE.search(text):
+        if not ENTITY_RE.search(text) or "@mikro-orm/" in text:
             continue
         files.add(path)
         for name, model in _entities(_File(path, text)):
