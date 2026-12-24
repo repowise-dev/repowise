@@ -486,7 +486,7 @@ def _members(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, st
             return {}  # it may set any key
         if key is None:
             continue
-        member = "." + (_string(key) if key.type == "string" else _text(key) or "")
+        member = "." + (_string(key) or _text(key))
         value = entry.child_by_field_name("value")
         if member in taken:
             out = {k: v for k, v in out.items() if not f"{k}.".startswith(f"{member}.")}
