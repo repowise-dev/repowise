@@ -416,6 +416,7 @@ class TestImportedConstants:
             ("const c = K.app; c.p = x", False),
             ("f(K[name])", False),
             ("Object.values(K).forEach(f)", False),
+            ("const c = Object.freeze(K); c.app.p = x", False),
             ("f(K.app.p, K.q)", True),
             ("const c = K.other; c.p = x", True),
             ("K.app.q = x", True),
@@ -430,6 +431,15 @@ class TestImportedConstants:
         repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
         assert _left_out(repo) == (0 if settled else 2)
         assert _routes(repo) == ({("GET", "/api/cats"), ("GET", "/api/cats/b")} if settled else set())
+
+    @pytest.mark.parametrize(
+        ("use", "settled"), [("registerEnumType(K, { name })", True), ("(K as any).P = x", False)]
+    )
+    def test_an_enum_handed_on_stays_as_declared(self, tmp_path: Path, use: str, settled: bool) -> None:
+        main = f"import {{ K }} from './k';\n{use};\napp.setGlobalPrefix(K.P);\n"
+        module = "export enum K { P = 'api' }\nIsEnum(K);\n"
+        repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
+        assert _left_out(repo) == (0 if settled else 2)
 
     def test_an_instance_that_sets_its_own_fields_leaves_the_statics(self, tmp_path: Path) -> None:
         module = "export class K { static P = 'api'; constructor(a) { this.P = a; } }\n"

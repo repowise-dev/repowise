@@ -49,8 +49,11 @@ _NAMES = (
     "shorthand_property_identifier_pattern",
 )
 #: Calls that only read the object handed to them, and those that hand on its members.
-_READING_CALL_RE = re.compile(r"Object\.(?:keys|freeze|isFrozen)|JSON\.stringify|console\.\w+")
-_LISTING_CALL_RE = re.compile(r"Object\.(?:values|entries)")
+_READING_CALL_RE = re.compile(r"Object\.(?:keys|isFrozen)|JSON\.stringify|console\.\w+")
+_LISTING_CALL_RE = re.compile(r"Object\.(?:values|entries|freeze)")
+#: Marks the members of an enum, which TypeScript lets no code write to by accident:
+#: `IsEnum(K)` hands an enum on and leaves it as declared.
+_ENUM = "\0"
 _INDEX_FILES = ("/index.ts", "/index.tsx", "/index.js")
 _MODULE_FILES = (".ts", ".tsx", ".js", ".jsx", ".mjs", *_INDEX_FILES)
 #: The files an import that spells an extension may mean: a compiled name is its source.
@@ -151,7 +154,9 @@ class ImportingStrings(FileStrings):
         self._looked_up |= names
         found = False
         for name in names:
-            for member, text in _named(self._ctx, self._ctx.rel_path, self.content, name).items():
+            settled = _named(self._ctx, self._ctx.rel_path, self.content, name)
+            settled.pop(_ENUM, None)
+            for member, text in settled.items():
                 self.constants[name + member] = f"'{text}'"
                 found = True
         return found
@@ -232,8 +237,8 @@ def _read_module(content: str, tsx: bool) -> _Module | None:
             module.bound[_text(node)].append(_Binding())
         elif node.type in ("identifier", "shorthand_property_identifier"):
             _read_identifier(node, module)
-        elif node.type == "this" and _opened(node) is not None:
-            for owner in _owners(node):
+        elif node.type == "this" and (opened := _opened(node)) is not None:
+            for owner in _owners(node, by_constructor=opened.path.startswith(".constructor")):
                 module.open[owner].add(_Open("", 0))
     for node in root.named_children:
         if node.type == "export_statement":
@@ -279,16 +284,15 @@ def _read_identifier(node: Node, module: _Module) -> None:
 
 def _opened(node: Node) -> _Open | None:
     """What the use of an object at *node* leaves open, None for a plain read."""
-    parent, path, named = node.parent, "", True
-    while parent is not None and parent.type in _REACHES:
+    path, named = "", True
+    while (parent := node.parent) is not None and parent.type in _REACHES:
         if parent.type != "type_assertion" and parent.named_children[0] != node:
             return None  # an index, `other[NAME]`
-        if parent.type not in _TRANSPARENT and parent.type != "type_assertion":
-            key = parent.child_by_field_name("property")
-            step = _text(key) or _string(parent.child_by_field_name("index"))
+        if parent.type in ("member_expression", "subscript_expression"):
+            step = _step(parent)
             named = named and bool(step)
             path += f".{step}" if named else ""
-        node, parent = parent, parent.parent
+        node = parent
     if parent is None:
         return None
     if _is_assigned(node, parent) and (path or not named or parent.type not in _PATTERNS):
@@ -297,6 +301,12 @@ def _opened(node: Node) -> _Open | None:
         return None
     listed = parent.type == "arguments" and _LISTING_CALL_RE.fullmatch(_callee(parent))
     return _Open(path, 0 if named and not listed else 1)
+
+
+def _step(reach: Node) -> str | None:
+    """The member ``K.p`` or ``K['p']`` reaches, None when it is computed."""
+    named = _text(reach.child_by_field_name("property"))
+    return named or _string(reach.child_by_field_name("index"))
 
 
 def _is_assigned(node: Node, parent: Node) -> bool:
@@ -318,15 +328,15 @@ def _callee(arguments: Node) -> str:
     return _text(call.child_by_field_name("function")) if call is not None else ""
 
 
-def _owners(this: Node) -> Iterator[str]:
-    """The names whose object *this* may be: the class of a static member, and what an
-    object literal around it is declared or exported as."""
+def _owners(this: Node, *, by_constructor: bool) -> Iterator[str]:
+    """The names whose object *this* may be: the class of a static member (or of any,
+    *by_constructor*), and what an object literal around it is declared or exported as."""
     node, on_instance = this.parent, False
     while node is not None:
         if node.type in ("method_definition", "public_field_definition"):
             on_instance = all(child.type != "static" for child in node.children)
         if node.type in _DECLARES_MEMBERS:
-            if not on_instance:
+            if by_constructor or not on_instance:
                 yield _text(node.child_by_field_name("name"))
             return
         if node.type == "variable_declarator":
@@ -433,6 +443,8 @@ def _named(
 
 
 def _settled(values: dict[str, str], opened: Iterable[_Open]) -> dict[str, str]:
+    if _ENUM in values:
+        opened = [o for o in opened if o.depth < 0]
     return {k: v for k, v in values.items() if not any(o.covers(k) for o in opened)}
 
 
@@ -528,6 +540,10 @@ def _value(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, str]
     return _members(node, named)
 
 
+def _under(member: str, values: dict[str, str]) -> dict[str, str]:
+    return {member + rest: text for rest, text in values.items() if rest != _ENUM}
+
+
 #: Members spelled without a value: ``{ prefix }``, ``enum { A }``.
 _BARE_MEMBERS = ("shorthand_property_identifier", "property_identifier", "string")
 
@@ -542,7 +558,7 @@ def _members(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, st
     body = node if node.type == "object" else node.child_by_field_name("body")
     if (node.type != "object" and node.type not in _DECLARES_MEMBERS) or body is None:
         return {}
-    out: dict[str, str] = {}
+    out: dict[str, str] = {_ENUM: ""} if node.type == "enum_declaration" else {}
     taken: set[str] = set()
     own = _text(node.child_by_field_name("name"))
 
@@ -566,7 +582,7 @@ def _members(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, st
         if member in taken:
             out = {k: v for k, v in out.items() if not f"{k}.".startswith(f"{member}.")}
         elif value is not None:
-            out |= {member + rest: v for rest, v in _value(value, inside).items()}
+            out |= _under(member, _value(value, inside))
         taken.add(member)
     return out
 
