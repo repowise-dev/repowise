@@ -22,6 +22,7 @@ from .paths import (
     consumer_meta,
     extract_path_from_url,
     flatten_interpolations,
+    host_prefix,
     is_opaque_url,
     is_unusable_consumer_path,
     names_a_target,
@@ -148,7 +149,8 @@ def build_consumer_contract(
     call to it is kept when its host, or a base placeholder one of
     *bound_bases* names, places it on a target (:func:`names_a_target`), so the
     matcher can resolve it. A root call with neither is still dropped, as the
-    path alone would match any service.
+    path alone would match any service. So is one with only the start of a host
+    (:func:`host_prefix`): whether that names a service is known when matching.
 
     A JS call at *offset* whose URL ends in the first parameter of the
     function holding it (`` baseFetch(`/api/v1${endpoint}`) `` inside
@@ -182,5 +184,5 @@ def build_consumer_contract(
         symbol_name=f"{client}:{method} {url}",
         origin=origin,
         line=line,
-        meta=consumer_meta(method, norm_path, client, base_token, host),
+        meta=consumer_meta(method, norm_path, client, base_token, host, host_prefix(url)),
     )
