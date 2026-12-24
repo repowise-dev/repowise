@@ -25,7 +25,6 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
 
 from ..calls import FileStrings
-from ..langs import JS_EXTENSION_RE
 from ..strings import JS_SYNTAX
 
 if TYPE_CHECKING:
@@ -41,9 +40,18 @@ _NAME_RE = re.compile(r"(?<![\w$.])[A-Za-z_$][\w$]*")
 _WRITING_CALL_RE = re.compile(
     r"Object\.(?:assign|definePropert(?:y|ies))|Reflect\.(?:set|defineProperty|deleteProperty)"
 )
-_MODULE_FILES = (".ts", ".tsx", ".js", ".mjs", "/index.ts", "/index.js")
-#: How many names, across modules, one value is followed through.
-_MAX_STEPS = 12
+_INDEX_FILES = ("/index.ts", "/index.tsx", "/index.js")
+_MODULE_FILES = (".ts", ".tsx", ".js", ".jsx", ".mjs", *_INDEX_FILES)
+#: The files an import that spells an extension may mean: a compiled name is its source.
+_SPELLED = {
+    ".js": (".ts", ".tsx", ".js", ".jsx"),
+    ".jsx": (".tsx", ".jsx"),
+    ".mjs": (".mts", ".mjs"),
+    ".cjs": (".cts", ".cjs"),
+    ".ts": (".ts",),
+}
+#: How many bindings, across modules, one value may be made of.
+_MAX_BINDINGS = 40
 #: Wrappers that leave a value what it is.
 _TRANSPARENT = {
     "parenthesized_expression",
@@ -68,7 +76,18 @@ _BINDS = {
     "function_signature": "name",
     "internal_module": "name",
 }
+#: The parents under which a member (``K.p``) is a target: ``[K.p] = ...``.
+_PATTERNS = (
+    "array_pattern",
+    "object_pattern",
+    "pair_pattern",
+    "assignment_pattern",
+    "rest_pattern",
+)
+_REACHES = ("member_expression", "subscript_expression", "type_assertion", *_TRANSPARENT)
+_ALIASES = {"variable_declarator": "value", "assignment_expression": "right"}
 _WRITERS = {
+    "for_in_statement": "left",
     "assignment_expression": "left",
     "augmented_assignment_expression": "left",
     "update_expression": "argument",
@@ -117,7 +136,8 @@ class _Module(NamedTuple):
     bound: dict[str, list[_Binding]]  # every binding of a name, at any depth
     exports: dict[str, str | _Binding]  # exported name -> its local name, or what it is
     stars: list[str]  # `export * from` specifiers
-    written: set[str]  # names a member of which is assigned
+    written: set[str]  # names whose members may be assigned
+    unread: list[Node]  # exports of a shape this does not know: a name may be one of them
 
 
 def _text(node: Node | None) -> str:
@@ -143,7 +163,7 @@ def _walk(node: Node) -> Iterator[Node]:
 
 @lru_cache(maxsize=32)
 def _read_module(content: str, tsx: bool) -> _Module | None:
-    """*content*'s bindings and exports, None when no grammar can parse it."""
+    """*content*'s bindings and exports, None when it does not parse cleanly."""
     from tree_sitter import Parser
 
     from repowise.core.ingestion.parser import _get_language
@@ -152,7 +172,9 @@ def _read_module(content: str, tsx: bool) -> _Module | None:
     if grammar is None:
         return None
     root = Parser(grammar).parse(content.encode("utf-8")).root_node
-    module = _Module(defaultdict(list), {}, [], set())
+    if root.has_error:
+        return None
+    module = _Module(defaultdict(list), {}, [], set(), [])
     for node in _walk(root):
         if node.type == "import_statement":
             _read_import(node, module)
@@ -162,6 +184,8 @@ def _read_module(content: str, tsx: bool) -> _Module | None:
             module.bound[_text(node)].append(_Binding())
         elif node.type == "identifier":
             _read_identifier(node, module)
+        elif node.type == "this" and _is_written(node) and (owner := _enclosing_class(node)):
+            module.written.add(owner)
     for node in root.named_children:
         if node.type == "export_statement":
             _read_export(node, module)
@@ -200,22 +224,38 @@ def _read_identifier(node: Node, module: _Module) -> None:
     ):
         module.bound[_text(node)].append(_Binding(_constant_value(parent)))
         return
-    while parent.type in ("member_expression", "subscript_expression", *_TRANSPARENT):
-        if parent.type.endswith("expression") and parent.named_children[0] != node:
-            return  # an index, `other[NAME]`
+    # `const c = K`: a write to `c.p` is one to `K.p`.
+    if _is_written(node) or _is_field(node, parent, _ALIASES.get(parent.type)):
+        module.written.add(_text(node))
+
+
+def _is_written(node: Node) -> bool:
+    """Whether *node*, or a member reached from it, is assigned where it stands."""
+    parent, member = node.parent, False
+    while parent is not None and parent.type in _REACHES:
+        if parent.type != "type_assertion" and parent.named_children[0] != node:
+            return False  # an index, `other[NAME]`
+        member = member or parent.type not in _TRANSPARENT
         node, parent = parent, parent.parent
-        if parent is None:
-            return
-    first = node
-    while first.named_children:
-        first = first.named_children[0]
+    if parent is None:
+        return False
+    if member and parent.type in _PATTERNS:
+        return True
+    if _is_field(node, parent, _WRITERS.get(parent.type)):
+        return True
     call = parent.parent if parent.type == "arguments" else None
-    if _is_field(node, parent, _WRITERS.get(parent.type)) or (
+    return (
         call is not None
         and parent.named_children[0] == node
-        and _WRITING_CALL_RE.fullmatch(_text(call.child_by_field_name("function")))
-    ):
-        module.written.add(_text(first))
+        and _WRITING_CALL_RE.fullmatch(_text(call.child_by_field_name("function"))) is not None
+    )
+
+
+def _enclosing_class(node: Node) -> str:
+    parent = node.parent
+    while parent is not None and parent.type not in _DECLARES_MEMBERS:
+        parent = parent.parent
+    return _text(parent.child_by_field_name("name")) if parent is not None else ""
 
 
 def _constant_value(declarator: Node) -> Node | None:
@@ -234,7 +274,8 @@ def _read_export(node: Node, module: _Module) -> None:
     if clause is not None:
         for part in clause.named_children:
             name = _text(part.child_by_field_name("name"))
-            alias = _text(part.child_by_field_name("alias")) or name
+            renamed_to = part.child_by_field_name("alias")
+            alias = _string(renamed_to) or _text(renamed_to) or name
             module.exports[alias] = (
                 name if source is None else _Binding(imported=(spec, name) if spec else None)
             )
@@ -243,27 +284,27 @@ def _read_export(node: Node, module: _Module) -> None:
         renamed = next((c for c in node.named_children if c.type == "namespace_export"), None)
         if renamed is not None:
             module.exports[_text(renamed.named_children[0])] = _Binding()
-        elif spec:
+        elif spec and all(child.type != "type" for child in node.children):
             module.stars.append(spec)
         return
     if (value := node.child_by_field_name("value")) is not None:
         module.exports["default"] = _Binding(value)
         return
     declared = node.child_by_field_name("declaration")
-    if declared is None:
-        return
+    known = len(module.exports)
     is_default = any(child.type == "default" for child in node.children)
-    for part in declared.named_children if "name" not in _fields(declared) else [declared]:
+    parts = [] if declared is None else [declared]
+    if declared is not None and declared.child_by_field_name("name") is None:
+        parts = declared.named_children
+    for part in parts:
         name = part.child_by_field_name("name")
         for bound in _walk(name) if name is not None else ():
             if bound.type in ("identifier", "type_identifier") or bound.type.startswith(
                 "shorthand_property_identifier"
             ):
                 module.exports["default" if is_default else _text(bound)] = _text(bound)
-
-
-def _fields(node: Node) -> set[str]:
-    return {f for i in range(node.child_count) if (f := node.field_name_for_child(i))}
+    if len(module.exports) == known:
+        module.unread.append(node)
 
 
 def _module_file(ctx: ScanContext, importer: str, spec: str) -> str | None:
@@ -279,41 +320,58 @@ def _module_file(ctx: ScanContext, importer: str, spec: str) -> str | None:
     path = posixpath.normpath(posixpath.join(base, spec))
     if path.startswith(".."):
         return None
-    stem = JS_EXTENSION_RE.sub("", path)
-    return next(
-        (stem + end for end in _MODULE_FILES if (ctx.repo_root / (stem + end)).is_file()), None
-    )
+    stem, extension = posixpath.splitext(path)
+    if posixpath.basename(spec) in ("", ".", ".."):  # a directory, never `boot.ts`
+        stem, ends = path, _INDEX_FILES
+    elif extension in _SPELLED:
+        ends = _SPELLED[extension]
+    else:
+        stem, ends = path, _MODULE_FILES
+    return next((f for end in ends if (ctx.repo_root / (f := stem + end)).is_file()), None)
 
 
-def _named(ctx: ScanContext, path: str, content: str, name: str, steps: int = 0) -> dict[str, str]:
+#: ``(path, where the binding is) -> its members``. A binding still being read has none, so
+#: a cycle settles nothing.
+_Seen = dict[tuple[str, object], dict[str, str]]
+
+
+def _named(
+    ctx: ScanContext, path: str, content: str, name: str, seen: _Seen | None = None
+) -> dict[str, str]:
     """``member suffix -> text`` for *name* as *content*, the file at *path*, binds it.
 
     The suffix is ``""`` for a string and ``.PREFIX`` for a member of an object, enum or
     class. Empty when no text is settled.
     """
     module = _read_module(content, path.endswith((".tsx", ".jsx")))
-    if module is None or name in module.written or len(module.bound.get(name, ())) != 1:
+    if module is None or len(module.bound.get(name, ())) != 1:
         return {}
-    return _bound(ctx, path, content, module.bound[name][0], steps)
+    values = _bound(ctx, path, content, module.bound[name][0], {} if seen is None else seen)
+    # Only a member can be written to: a string bound by `const` stays what it is.
+    return {k: v for k, v in values.items() if not k} if name in module.written else values
 
 
 def _bound(
-    ctx: ScanContext, path: str, content: str, binding: _Binding, steps: int
+    ctx: ScanContext, path: str, content: str, binding: _Binding, seen: _Seen
 ) -> dict[str, str]:
-    if steps > _MAX_STEPS:
+    if binding.imported is None and binding.value is None:
         return {}
+    at = (path, binding.imported or (binding.value.start_byte if binding.value else None))
+    if at in seen or len(seen) > _MAX_BINDINGS:
+        return seen.get(at, {})
+    seen[at] = {}
     if binding.imported is not None:
         spec, exported = binding.imported
         target = _module_file(ctx, path, spec)
-        return (_exported(ctx, target, exported, steps + 1) or {}) if target else {}
-    if binding.value is None:
-        return {}
-    values = _value(binding.value, lambda name: _named(ctx, path, content, name, steps + 1))
-    return {k: v for k, v in values.items() if not re.search(r"[$'\\\n]", v)}
+        values = (_exported(ctx, target, exported, seen) if target else None) or {}
+    else:
+        values = _value(binding.value, lambda name: _named(ctx, path, content, name, seen))
+    seen[at] = {k: v for k, v in values.items() if not re.search(r"[$'\\\n]", v)}
+    return seen[at]
 
 
 def _exported(
-    ctx: ScanContext, path: str, name: str, steps: int, starred: set[str] | None = None
+    ctx: ScanContext, path: str, name: str, seen: _Seen, starred: set[str] | None = None
 ) -> dict[str, str] | None:
     """:func:`_named` for what the module at *path* exports as *name*; None when it does not.
 
@@ -321,7 +379,7 @@ def _exported(
     each other, and a module reached twice is one declaration.
     """
     starred = starred if starred is not None else set()
-    if steps > _MAX_STEPS or ctx.repo_root is None:
+    if ctx.repo_root is None:
         return {}
     if path in starred:
         return None
@@ -335,13 +393,15 @@ def _exported(
         return {}
     own = module.exports.get(name)
     if isinstance(own, str):
-        return _named(ctx, path, content, own, steps)
+        return _named(ctx, path, content, own, seen)
     if own is not None:
-        return _bound(ctx, path, content, own, steps)
+        return _bound(ctx, path, content, own, seen)
+    if module.unread:
+        return {}
     declared: list[dict[str, str]] = []
     for spec in module.stars if name != "default" else ():
         target = _module_file(ctx, path, spec)
-        found = _exported(ctx, target, name, steps, starred) if target else None
+        found = _exported(ctx, target, name, seen, starred) if target else None
         if found is not None:
             declared.append(found)
     if not declared:
@@ -383,6 +443,10 @@ def _value(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, str]
     return _members(node, named)
 
 
+#: Members spelled without a value: ``{ prefix }``, ``enum { A }``.
+_BARE_MEMBERS = ("shorthand_property_identifier", "property_identifier", "string")
+
+
 def _joined(parts: list[dict[str, str]]) -> dict[str, str]:
     texts = [part.get("") for part in parts]
     return {} if None in texts else {"": "".join(t for t in texts if t is not None)}
@@ -394,12 +458,24 @@ def _members(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, st
     if (node.type != "object" and node.type not in _DECLARES_MEMBERS) or body is None:
         return {}
     out: dict[str, str] = {}
-    seen: set[str] = set()
+    taken: set[str] = set()
+    own = _text(node.child_by_field_name("name"))
+
+    def inside(name: str) -> dict[str, str]:
+        """*name* where a member's value stands: the class or enum itself, its members so far."""
+        if own and name == own:
+            return out
+        if node.type == "enum_declaration" and "." + name in taken:
+            return {"": out["." + name]} if "." + name in out else {}
+        return named(name)
+
     for entry in body.named_children:
         if entry.type == "spread_element":
             return {}  # it may set any key
         key = entry.child_by_field_name("key") or entry.child_by_field_name("name")
-        if key is None or entry.type == "method_definition":
+        if entry.type in _BARE_MEMBERS:
+            key = entry
+        if key is None:
             continue
         if key.type == "computed_property_name":
             return {}
@@ -409,11 +485,12 @@ def _members(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, st
             continue
         member = "." + (_string(key) if key.type == "string" else _text(key) or "")
         value = entry.child_by_field_name("value")
-        if member in seen or value is None:
-            out = {k: v for k, v in out.items() if k != member}
-            continue
-        seen.add(member)
-        out |= {member + rest: text for rest, text in _value(value, named).items()}
+        if member in taken:
+            for k in [k for k in out if k == member or k.startswith(member + ".")]:
+                del out[k]
+        elif value is not None:
+            out.update({member + rest: v for rest, v in _value(value, inside).items()})
+        taken.add(member)
     return out
 
 

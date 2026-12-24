@@ -350,6 +350,8 @@ class TestImportedConstants:
             "export * from './x';\nexport const { PREFIX } = env;\n",
             "export * from './x';\nexport const Q = 1, PREFIX = env.x;\n",
             "export * from './x';\nexport function PREFIX() {}\n",
+            "export * from './x';\nexport declare const PREFIX: string;\n",
+            "export type * from './x';\n",
             "export * from './x';\nexport * as PREFIX from './y';\n",
             "export const PREFIX = 'api/'\n  + process.env.X;\n",
             "export const PREFIX = 'api'\n  .concat(x);\n",
@@ -382,6 +384,13 @@ class TestImportedConstants:
             ("", "export const K = { p: 'api', ...over };\n"),
             ("", "export const K = { p: 'api', [k]: 'x' };\n"),
             ("", "export const K = { p: 'api' } || x;\n"),
+            ("", "export const K = { p: 'api', get p() { return x; } };\n"),
+            ("", "export const K = { p: 'api', p };\n"),
+            ("", "export const K = { p: 'api' };\nconst c = K;\nc.p = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\n(<any>K).p = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\n[K.p] = f();\n"),
+            ("", "export class K { static p = 'api'; static { this.p = process.env.P; } }\n"),
+            ("", "export const K = { p: 'api' 'x' };\n"),
             ("K.p = process.env.P;\n", "export const K = { p: 'api' };\n"),
         ],
     )
@@ -407,6 +416,36 @@ class TestImportedConstants:
         repo = _write(tmp_path, {**files, "src/c.controller.ts": _GET})
         assert _routes(repo) == set()
         assert _left_out(repo) == 2
+
+    @pytest.mark.parametrize("module", ["enum K { A = 'api', P = A }", "class K { static A = 'api'; static P = K.A }"])
+    def test_a_member_names_the_one_beside_it(self, tmp_path: Path, module: str) -> None:
+        main = "import { K } from './k';\napp.setGlobalPrefix(K.P);\n"
+        files = {"src/main.ts": main, "src/k.ts": f"const A = 'outer';\nexport {module}\n"}
+        repo = _write(tmp_path, {**files, "src/c.controller.ts": _GET})
+        assert _routes(repo) == {("GET", "/api/cats"), ("GET", "/api/cats/b")}
+
+    def test_members_built_from_each_other_do_not_multiply_the_work(self, tmp_path: Path) -> None:
+        lines = ["export const K0 = { p: 'a', q: 'b' };\n"]
+        lines += [
+            f"export const K{n} = {{ p: `${{K{n - 1}.p}}${{K{n - 1}.q}}`, q: K{n - 1}.q }};\n"
+            for n in range(1, 30)
+        ]
+        main = "import { K29 } from './k';\napp.setGlobalPrefix(K29.q);\n"
+        repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": "".join(lines), "src/c.controller.ts": _GET})
+        assert _routes(repo) == {("GET", "/b/cats"), ("GET", "/b/cats/b")}
+
+    @pytest.mark.parametrize("spec", [".", "./", "../boot/"])
+    def test_a_directory_is_its_index_not_the_file_beside_it(self, tmp_path: Path, spec: str) -> None:
+        repo = _write(
+            tmp_path,
+            {
+                "src/boot/main.ts": f"import {{ P }} from '{spec}';\napp.setGlobalPrefix(P);\n",
+                "src/boot/index.ts": "export const P = 'api';\n",
+                "src/boot.ts": "export const P = 'wrong';\n",
+                "src/c.controller.ts": _GET,
+            },
+        )
+        assert _routes(repo) == {("GET", "/api/cats"), ("GET", "/api/cats/b")}
 
     def test_a_barrel_a_controller_reads_its_path_and_version_through(self, tmp_path: Path) -> None:
         head = "import { V, ROUTES } from '../common';\n@Controller({ path: ROUTES.CATS, version: V.TWO })"
