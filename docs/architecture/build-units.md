@@ -239,21 +239,26 @@ services (`analysis/c4/containers.py`). A repo with no package shows its
 top-level directories beside the folders it deploys, and one whose index has no
 units yet the directories alone.
 
-- A **package unit** below the repo root is a service, named by its folder. The
+- A **package unit** below the repo root is a service, identified by its folder. The
   deepest folder holding a file wins, which is how the unit owning the file is
   decided too.
 - **Two package units on one root** (a Python server and its npm client) are
   told apart by the file's language. Of those with shipped code in their
   languages, the first by manifest name keeps the folder, and another with other
-  languages is named by its manifest path, `pyproject.toml`, and shown under the
-  last part of its package name, or the manifest path when another box has that
-  name. A unit with no such code adds nothing.
+  languages is identified by its manifest path, `pyproject.toml`. A unit with no
+  such code adds nothing.
 - A folder with a **`Dockerfile` and shipped code** outside every package is a
   service.
 - A folder whose code is a test, an example, vendored or tooling
   (`code_origin.NON_SERVING_ORIGINS`) is not a service.
 - A target of a build file (CMake, Bazel) is not a service: it is part of a
   program, not a package root.
+
+`RepoServices.name_of` says what a service is called, and every surface asks it,
+components included (`build_units/names.py`). It is the last part of the package
+name, else the folder. The shallowest folder keeps a name two of them want, and
+a second package on one root falls back to its manifest path. A repo itself goes
+by its name in the workspace. Paths, never names, are the ids.
 
 A service's path is enough to place a file, so a stored system graph gives the
 same answer from its nodes alone. Rows that carry a service are stamped with
@@ -265,6 +270,59 @@ system graph had, until it is indexed again.
 
 Ceiling: a `package.json` or other manifest read only by the fallback shares its
 root's one unit, so its files are not told apart from another package's there.
+
+## Components from build units
+
+With no declaration file, [components](../layers/REPORTS.md#components-and-ownership) are
+derived from build units, then from module pages or top-level directories
+(`components/resolve.py`).
+
+- The units are the projects and modules build files declare, plus each folder that keeps
+  its members in type folders, such as a mainframe application's `cbl`, `cpy` and `jcl`
+  folders.
+- They are used when the units below the repo root hold at least half of the code files,
+  so a lone root manifest divides nothing.
+- Files outside every unit form one component, `outside-build-units`, so bus factor and
+  test reach still count them.
+- A component has the name its service has, so a Go module's component is `cart`, not its
+  whole path.
+- A repo those do not divide (every file at the root, or only layout and test directories
+  such as `src` and `test`) is one component named after the repo.
+
+## Third-party packages
+
+Units list in-repo dependencies only. Third-party packages are kept in a registry of
+their own, read by `ingestion/external_systems` from the manifests during indexing. No
+package is downloaded and no build tool runs.
+
+| Ecosystem | Manifests read |
+|-----------|----------------|
+| npm | `package.json` |
+| PyPI | `pyproject.toml` (PEP 621, optional dependencies, Poetry groups), `requirements*.txt` |
+| Composer | `composer.json` |
+| RubyGems | `Gemfile`, `*.gemspec` |
+| vcpkg, Conan | `vcpkg.json`, `conanfile.txt` |
+| Cargo | `Cargo.toml` |
+| Go | `go.mod` |
+| NuGet | `*.csproj`, `packages.config` |
+| Maven | `pom.xml`, Gradle build scripts |
+| CMake | `find_package(...)` calls in `CMakeLists.txt` |
+
+Each declaration keeps its name, version, the manifest it came from, and whether it is a
+dev dependency. A dependency on the repo's own packages is dropped. Two tags come from
+built-in name lists:
+
+- **Category**: `framework` (fastapi, react, spring, gin), `service` (a network dependency
+  such as stripe, openai, a cloud SDK, a database driver), `tool` (eslint, pytest, vite) or
+  `library`, the default for unknown packages.
+- **I/O kind**: `db`, `network`, `filesystem`, `subprocess` or `lock`, when the package is a
+  known boundary of that kind.
+
+The **Packages** tab lists them with the communities that import them and drills down to
+the importing files. The C4 view uses the same registry for its external boxes. It does
+not resolve transitive dependencies or lockfiles, and it does not match a package to a
+sibling workspace repo (that is
+[package matching](../reference/WORKSPACE_CONTRACTS.md#package-matching)).
 
 ## Declared versions
 

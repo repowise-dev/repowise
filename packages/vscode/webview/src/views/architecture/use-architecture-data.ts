@@ -17,7 +17,6 @@ import type {
   ArchitectureGraph,
   CommunitySlice,
   CommunitySummaryItem,
-  ExecutionFlows,
   GraphExport,
   GraphPopulation,
 } from "@repowise-dev/types/graph";
@@ -102,8 +101,6 @@ export interface ArchitectureDataInput {
   narrowingPopulation: GraphPopulation | undefined;
   activeCommunity: number | null;
   graphLimit: number | undefined;
-  /** Latched once the flows panel opens; traces are never fetched unasked. */
-  flowsRequested: boolean;
 }
 
 export interface ArchitectureData {
@@ -114,7 +111,6 @@ export interface ArchitectureData {
   communitySlice: QueryState<CommunitySlice>;
   communities: QueryState<CommunitySummaryItem[]>;
   narrowingCommunities: QueryState<CommunitySummaryItem[]>;
-  executionFlows: QueryState<ExecutionFlows>;
   /** First error among the slices the active scope draws, already presentable. */
   error: string | null;
 }
@@ -140,7 +136,6 @@ export function sliceKeys(input: ArchitectureDataInput) {
     ),
     communities: canvas(true, `communities:${pop}`),
     narrowing: canvas(true, `communities:${populationKey(narrowingPopulation)}`),
-    flows: canvas(input.flowsRequested && viewMode !== "architecture", "flows"),
   };
 }
 
@@ -189,11 +184,6 @@ export function useArchitectureData(
     () => api.communities(narrowingPopulation),
     refreshToken,
   );
-  const executionFlows = useHostQuery(
-    keys.flows,
-    () => api.executionFlows() as Promise<ExecutionFlows>,
-    refreshToken,
-  );
 
   return {
     fullGraph,
@@ -203,7 +193,6 @@ export function useArchitectureData(
     communitySlice,
     communities,
     narrowingCommunities,
-    executionFlows,
     error: firstError(fullGraph, constellationGraph, deadCodeGraph, hotFilesGraph, communitySlice),
   };
 }

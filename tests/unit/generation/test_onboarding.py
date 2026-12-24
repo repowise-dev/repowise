@@ -10,6 +10,7 @@ Covers:
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,13 +18,16 @@ from types import SimpleNamespace
 from typing import Any
 
 import jinja2
+import networkx as nx
 import pytest
 from structlog.testing import capture_logs
 
-from repowise.core.analysis.execution_flows import ExecutionFlow
+from repowise.core.code_origin import code_origin
+from repowise.core.entries.model import API, CLI, FUNCTION, ROUTE
 from repowise.core.generation import onboarding
 from repowise.core.generation.context.token_budget import estimate_tokens
 from repowise.core.generation.context_assembler import ContextAssembler
+from repowise.core.generation.flow_pages import FlowPlan, FlowStep
 from repowise.core.generation.models import GENERATION_LEVELS, GeneratedPage, GenerationConfig
 from repowise.core.generation.onboarding.signals import OnboardingSignals
 from repowise.core.generation.onboarding.slots import (
@@ -35,6 +39,7 @@ from repowise.core.generation.onboarding.slots import (
     SLOT_HOW_IT_WORKS,
     target_path,
 )
+from repowise.core.generation.onboarding.surface import Surface, Surfaces
 from repowise.core.generation.page_generator import PageGenerator
 from repowise.core.generation.page_generator.core import PriorPage
 from repowise.core.ingestion.models import (
@@ -116,16 +121,16 @@ def _signals(
     entry_points: list[str] | None = None,
     tour_stops: tuple[dict, ...] = (),
     completed_page_summaries: dict[str, str] | None = None,
-    flows: tuple[object, ...] = (),
+    plans: tuple[FlowPlan, ...] = (),
+    docstrings: dict[str, str] | None = None,
 ) -> OnboardingSignals:
     paths = [f.file_info.path for f in files]
     pr = pagerank or {p: 0.1 for p in paths}
     com = community or dict.fromkeys(paths, 0)
-    # Minimal fake graph_builder — community_info / execution_flows return empty.
-    graph_builder = SimpleNamespace(
-        community_info=lambda: {},
-        execution_flows=lambda: SimpleNamespace(flows=list(flows)),
-    )
+    graph = nx.DiGraph()
+    for node, text in (docstrings or {}).items():
+        graph.add_node(node, name=node.rsplit("::", 1)[-1], docstring=text)
+    graph_builder = SimpleNamespace(community_info=lambda: {}, graph=lambda: graph)
     repo_structure = RepoStructure(
         is_monorepo=False,
         packages=[],
@@ -151,6 +156,36 @@ def _signals(
         external_systems=external_systems,
         completed_page_summaries=completed_page_summaries or {},
         tour_stops=tour_stops,
+        flow_plans=plans,
+        origins={p: code_origin(p, text) for p, text in (source_map or {}).items()},
+    )
+
+
+def _plan(
+    symbols: Sequence[str], *, title: str = "", kind: str = FUNCTION, public: str = ""
+) -> FlowPlan:
+    """An operation whose first symbol calls each of the others."""
+    steps = tuple(
+        FlowStep(
+            symbol_id=symbol,
+            name=symbol.rsplit("::", 1)[1],
+            path=symbol.split("::", 1)[0],
+            start_line=1,
+            end_line=2,
+            depth=min(i, 1),
+            parent=0 if i else -1,
+            call_line=None,
+        )
+        for i, symbol in enumerate(symbols)
+    )
+    return FlowPlan(
+        entry_id=symbols[0],
+        title=title or f"How {steps[0].name} works",
+        steps=steps,
+        reach=20,
+        score=0.5,
+        kind=kind,
+        public=public,
     )
 
 
@@ -215,11 +250,11 @@ def test_active_landscape_is_dated_by_its_newest_commit_and_groups_by_directory(
 
     spec = onboarding.get_spec(SLOT_ACTIVE_LANDSCAPE)
     assert spec is not None
-    paths = ["setup.py", *(f"pkg/core/f{i}.py" for i in range(11))]
+    paths = ["main.py", *(f"pkg/core/f{i}.py" for i in range(11))]
     git_meta = {
         path: {
             "commit_count_90d": 10,
-            "is_hotspot": path == "setup.py",
+            "is_hotspot": path == "main.py",
             "last_commit_at": datetime(2026, 3, 1, tzinfo=UTC),
         }
         for path in paths
@@ -524,9 +559,7 @@ def test_getting_started_does_not_render_manifest_content_as_prompt_instructions
         _signals(
             files=[_file("src/a.ts", language="typescript")],
             source_map={
-                "package.json": json.dumps(
-                    {"scripts": {hostile_key: hostile_command}}
-                ).encode()
+                "package.json": json.dumps({"scripts": {hostile_key: hostile_command}}).encode()
             },
         )
     )
@@ -593,9 +626,9 @@ def test_how_it_works_fires_on_service_archetype() -> None:
     assert ctx.archetype == "service"
 
 
-def test_how_it_works_reads_an_application_main_as_a_service() -> None:
-    # No dependency manifest inventoried (a Gradle repo): the Boot main alone
-    # says service.
+def test_how_it_works_reads_an_application_main_as_an_application() -> None:
+    # No dependency manifest inventoried (a Gradle repo): the main says it runs,
+    # and only an operation it answers says it is a service.
     from dataclasses import replace
 
     spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
@@ -605,8 +638,13 @@ def test_how_it_works_reads_an_application_main_as_a_service() -> None:
     sig = replace(sig, repo_structure=replace(sig.repo_structure, application_mains=[main]))
     ctx = spec.build_context(sig)
     assert ctx is not None
-    assert ctx.archetype == "service"
+    assert ctx.archetype == "application"
     assert ctx.archetype_evidence == [f"application main: `{main}`"]
+    route = _plan(["org/acme/Users.java::list"], kind=ROUTE, public="GET /users")
+    served = spec.build_context(replace(sig, flow_plans=(route,)))
+    assert served is not None
+    assert served.archetype == "service"
+    assert served.archetype_evidence[1] == "answers HTTP requests, such as `GET /users`"
 
     # So does one in the package project generators name by default.
     main = "src/main/java/com/example/demo/DemoApplication.java"
@@ -615,11 +653,69 @@ def test_how_it_works_reads_an_application_main_as_a_service() -> None:
     assert ctx is not None
     assert ctx.archetype_evidence == [f"application main: `{main}`"]
 
-    # A sample main shipped with a library does not make the repo a service.
+    # A sample main shipped with a library does not make the repo an application.
     sample = "examples/demo/src/main/java/org/acme/DemoApplication.java"
     sig = replace(sig, repo_structure=replace(sig.repo_structure, application_mains=[sample]))
     ctx = spec.build_context(sig)
-    assert ctx is None or ctx.archetype != "service"
+    assert ctx is None or ctx.archetype not in ("service", "application")
+
+
+def test_a_schema_file_alone_does_not_make_a_repository_a_service() -> None:
+    """A repository may call the API a schema describes; code that declares operations serves them."""
+    def kind(path: str, language: str) -> tuple[str, list[str]]:
+        entry = _file("src/app/__main__.py", is_entry_point=True)
+        contract = _file(path, language=language)
+        contract = replace(contract, file_info=replace(contract.file_info, is_api_contract=True))
+        ctx = onboarding.get_spec(SLOT_HOW_IT_WORKS).build_context(_signals(files=[entry, contract]))
+        return ctx.archetype, ctx.archetype_evidence
+
+    assert kind("api/users.proto", "proto")[0] == "cli"
+    assert kind("api/openapi.yaml", "openapi")[0] == "cli"
+    assert kind("examples/demo_app.py", "python")[0] == "cli"
+    assert kind("app/routes.py", "python") == ("service", ["answers HTTP requests, in 1 file"])
+
+
+def test_a_program_whose_first_operation_is_a_command_is_a_cli_with_a_server() -> None:
+    routes = _file("server/routes.py")
+    routes = replace(routes, file_info=replace(routes.file_info, is_api_contract=True))
+    build = _plan(["cli/build.py::build", "core/run.py::run"], kind=CLI, public="tool build")
+    serve = _plan(["server/routes.py::list_items", "core/run.py::run"], kind=ROUTE, public="/items")
+    spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
+
+    def kind(*plans: FlowPlan) -> tuple[str, list[str]]:
+        ctx = spec.build_context(
+            _signals(
+                files=[routes],
+                external_systems=({"name": "Django", "ecosystem": "pypi"},),
+                plans=plans,
+            )
+        )
+        return ctx.archetype, ctx.archetype_evidence
+
+    assert kind(build, serve) == (
+        "cli",
+        ["its main operation is the command `tool build`", "also answers HTTP requests, in 1 file"],
+    )
+    assert kind(serve, build)[0] == "service"
+    # A command that starts the server says the repository is one.
+    assert kind(replace(build, public="tool serve"), serve)[0] == "service"
+    # A main operation that other code calls says library, server parts or not.
+    call = _plan(["pkg/client.py::call", "core/run.py::run"], kind=API, public="Client.call")
+    sig = _signals(
+        files=[routes], external_systems=({"name": "uvicorn", "ecosystem": "pypi"},), plans=(call,)
+    )
+    assert spec.build_context(sig).archetype == "service"
+    named = Surfaces(api=[Surface("Client", "", "pkg/client.py:1-9")])
+    assert spec.build_context(replace(sig, surfaces=named)).archetype == "library"
+    # The same with no framework or declared operation read from the code.
+    alone = spec.build_context(_signals(files=[_file("cli/build.py")], plans=(build, serve)))
+    assert alone.archetype == "cli"
+    server = replace(build, public="server")
+    alone = spec.build_context(_signals(files=[_file("cmd/server.go")], plans=(server,)))
+    assert alone.archetype == "service"
+    timer = replace(build, public="start")
+    alone = spec.build_context(_signals(files=[_file("cmd/start.go")], plans=(timer,)))
+    assert alone.archetype == "cli"
 
 
 def test_how_it_works_fires_on_cli_archetype_via_entry_point() -> None:
@@ -634,176 +730,98 @@ def test_how_it_works_fires_on_cli_archetype_via_entry_point() -> None:
     assert ctx.archetype == "cli"
 
 
-def test_how_it_works_prefers_declared_broad_lifecycle_over_narrow_high_score() -> None:
+def _how_it_works(signals: OnboardingSignals):
     spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
     assert spec is not None
-    narrow = ExecutionFlow(
-        entry_point_id="analysis/dead.py::scan",
-        entry_point_name="scan",
-        entry_point_score=1.0,
-        trace=[
-            "analysis/dead.py::scan",
-            "analysis/dead.py::walk",
-            "analysis/dead.py::report",
-        ],
-        depth=2,
-        crosses_community=False,
-        communities_visited=[0],
-        termination="no_callees",
-    )
-    broad = ExecutionFlow(
-        entry_point_id="cli/main.py::main",
-        entry_point_name="main",
-        entry_point_score=0.2,
-        trace=[
-            "cli/main.py::main",
-            "ingestion/parser.py::parse",
-            "analysis/graph.py::analyze",
-            "persistence/store.py::save",
-        ],
-        depth=3,
-        crosses_community=True,
-        communities_visited=[0, 1, 2, 3],
-        termination="no_callees",
-    )
-    signals = _signals(
-        files=[_file("cli/main.py", is_entry_point=True)],
-        entry_points=["cli/main.py"],
-        flows=(narrow, broad),
-    )
+    return spec.build_context(signals)
 
-    ctx = spec.build_context(signals)
 
+def _how_it_works_stub(signals: OnboardingSignals) -> str:
+    ctx = _how_it_works(signals)
     assert ctx is not None
-    assert ctx.flows[0].entry_point == "cli/main.py::main"
-    assert ctx.flows[0].lifecycle_breadth == 4
+    return _jinja_env().get_template("stub/onboarding/how_it_works.j2").render(ctx=ctx)
 
 
-def test_how_it_works_walks_the_flow_that_drives_the_most_code() -> None:
-    """Reach leads the order, ahead of a declared entry point and breadth; a
-    declared entry point then beats breadth when reach ties."""
-    spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
-    assert spec is not None
+_INIT = (
+    "cli/main.py::init",
+    "ingestion/parser.py::parse",
+    "analysis/graph.py::analyze",
+    "db/s.py::save",
+)
+_SERVE = ("web/app.py::serve", "web/app.py::routes")
 
-    def flow(entry: str, hops: list[str], reach: int) -> ExecutionFlow:
-        return ExecutionFlow(
-            entry_point_id=entry,
-            entry_point_name=entry.rsplit("::", 1)[1],
-            entry_point_score=0.9,
-            trace=[entry, *hops],
-            depth=len(hops),
-            crosses_community=False,
-            communities_visited=[0],
-            termination="no_callees",
-            reach=reach,
-        )
 
-    view = flow("ui/view.py::render", ["ui/a.py::a", "lib/b.py::b", "db/c.py::c"], reach=20)
-    update = flow("cli/update.py::run_update", ["cli/x.py::x", "cli/y.py::y"], reach=500)
-    entry = flow("cli/main.py::main", ["cli/p.py::p", "cli/q.py::q"], reach=20)
-    signals = _signals(
-        files=[_file("cli/main.py", is_entry_point=True)],
-        entry_points=["cli/main.py"],
-        flows=(view, entry, update),
-    )
-
-    ctx = spec.build_context(signals)
-
+def test_how_it_works_follows_the_operations_the_walkthroughs_follow() -> None:
+    ctx = _how_it_works(_signals(files=[_file("cli/main.py")], plans=(_plan(_INIT), _plan(_SERVE))))
     assert ctx is not None
-    assert [f.entry_point for f in ctx.flows] == [
-        "cli/update.py::run_update",
-        "cli/main.py::main",
-        "ui/view.py::render",
+    # Same operations, in the order the pages were chosen.
+    assert [f.entry_point for f in ctx.flows] == [_INIT[0], _SERVE[0]]
+    assert ctx.flows[0].hops == list(_INIT)
+    assert ctx.page_metadata()["walkthroughs"] == [
+        f"flow_page:{_INIT[0]}",
+        f"flow_page:{_SERVE[0]}",
     ]
-
-
-def test_collect_flows_ranks_filters_and_limits_the_candidates() -> None:
-    """End to end over ``_collect_flows``: a trace under ``_MIN_TRACE_HOPS`` is
-    dropped, only the ``_FLOW_CANDIDATE_LIMIT`` highest-reach flows are
-    considered, and the top ``_TOP_FLOWS`` come back in reach order."""
-    from repowise.core.generation.onboarding.subkinds import how_it_works as hiw
-
-    def flow(i: int, reach: int, hops: int = 3) -> ExecutionFlow:
-        entry = f"pkg/m{i}.py::f{i}"
-        trace = [entry, *(f"pkg/h{i}_{k}.py::h" for k in range(hops - 1))]
-        return ExecutionFlow(
-            entry_point_id=entry,
-            entry_point_name=f"f{i}",
-            entry_point_score=0.5,
-            trace=trace,
-            depth=len(trace) - 1,
-            crosses_community=False,
-            communities_visited=[0],
-            termination="no_callees",
-            reach=reach,
-        )
-
-    short = flow(0, reach=10_000, hops=2)  # most reach, but too short to walk
-    ranked = [flow(i, reach=1_000 - i) for i in range(1, hiw._FLOW_CANDIDATE_LIMIT + 5)]
-    signals = _signals(files=[_file("pkg/m1.py")], flows=(short, *reversed(ranked)))
-
-    chosen = hiw._collect_flows(signals)
-
-    assert [f.entry_point for f in chosen] == [
-        f"pkg/m{i}.py::f{i}" for i in range(1, hiw._TOP_FLOWS + 1)
-    ]
-    assert all(len(f.hops) >= hiw._MIN_TRACE_HOPS for f in chosen)
-
-
-def test_collect_flows_looks_only_at_the_candidate_limit() -> None:
-    """A flow past the limit by reach is never considered, even if it would
-    win a later tie-break."""
-    from repowise.core.generation.onboarding.subkinds import how_it_works as hiw
-
-    def flow(entry: str, reach: int) -> ExecutionFlow:
-        return ExecutionFlow(
-            entry_point_id=entry,
-            entry_point_name=entry.rsplit("::", 1)[1],
-            entry_point_score=0.5,
-            trace=[entry, "lib/a.py::a", "lib/b.py::b"],
-            depth=2,
-            crosses_community=False,
-            communities_visited=[0],
-            termination="no_callees",
-            reach=reach,
-        )
-
-    inside = [flow(f"pkg/m{i}.py::f{i}", reach=100) for i in range(hiw._FLOW_CANDIDATE_LIMIT)]
-    outside = flow("cli/main.py::main", reach=1)  # declared entry point, lowest reach
-    signals = _signals(
-        files=[_file("cli/main.py", is_entry_point=True)],
-        entry_points=["cli/main.py"],
-        flows=(outside, *inside),
-    )
-
-    chosen = hiw._collect_flows(signals)
-
-    assert "cli/main.py::main" not in {f.entry_point for f in chosen}
-    assert len(chosen) == hiw._TOP_FLOWS
+    assert [f.lifecycle_breadth for f in ctx.flows] == [4, 1]
 
 
 def test_how_it_works_treats_flat_repo_files_as_one_region() -> None:
-    spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
-    assert spec is not None
-    flat = ExecutionFlow(
-        entry_point_id="main.py::main",
-        entry_point_name="main",
-        entry_point_score=1.0,
-        trace=["main.py::main", "config.py::load", "app.py::run"],
-        depth=2,
-        crosses_community=False,
-        communities_visited=[0],
-        termination="no_callees",
-    )
-
-    ctx = spec.build_context(
-        _signals(
-            files=[_file("main.py", is_entry_point=True)], entry_points=["main.py"], flows=(flat,)
-        )
-    )
-
+    flat = _plan(("main.py::main", "config.py::load", "app.py::run"))
+    ctx = _how_it_works(_signals(files=[_file("main.py")], plans=(flat,)))
     assert ctx is not None
     assert ctx.flows[0].lifecycle_breadth == 1
+
+
+def test_how_it_works_without_a_model_names_each_walkthrough() -> None:
+    signals = _signals(
+        files=[_file("cli/main.py")],
+        plans=(
+            _plan(_INIT, title="How app init works"),
+            _plan(_SERVE, title="Serve the app (serve)"),
+        ),
+        docstrings={_INIT[0]: "Build the index.\n\nLong text.", _SERVE[0]: "Serve the app."},
+    )
+    page = _how_it_works_stub(signals)
+    assert (
+        "- **How app init works**: Build the index. Starts in `init` (`cli/main.py`)"
+        " and calls `parse`, `analyze` and `save`."
+    ) in page
+    # The title says it already.
+    assert (
+        "- **Serve the app (serve)**: Starts in `serve` (`web/app.py`) and calls `routes`." in page
+    )
+    assert "::" not in page  # no raw symbol id
+    assert "looks like" not in page  # nothing recognised is nothing to say
+
+
+@pytest.mark.parametrize("context", ["early_exit", "handler", "cleanup"])
+def test_how_it_works_leaves_calls_beside_the_main_path_out(context: str) -> None:
+    plan = _plan(_INIT)
+    exits = tuple(replace(s, context=context) if s.name == "parse" else s for s in plan.steps)
+    ctx = _how_it_works(_signals(files=[_file("cli/main.py")], plans=(replace(plan, steps=exits),)))
+    assert ctx.walkthroughs[0].calls == ["analyze", "save"]
+
+
+def test_a_repository_that_answers_requests_is_a_service() -> None:
+    route = _plan(_SERVE, kind=ROUTE, public="/orders")
+    ctx = _how_it_works(_signals(files=[_file("web/app.py")], plans=(route,)))
+    assert ctx.archetype == "service"
+    assert ctx.archetype_evidence == ["answers HTTP requests, such as `/orders`"]
+    assert "a **service** (answers HTTP requests, such as `/orders`)." in _how_it_works_stub(
+        _signals(files=[_file("web/app.py")], plans=(route,))
+    )
+
+
+def test_the_digest_follows_what_the_page_says() -> None:
+    from repowise.core.generation.onboarding.subkinds.how_it_works import WALKTHROUGH_DIGEST_KEY
+
+    def digest(plan: FlowPlan) -> str:
+        ctx = _how_it_works(_signals(files=[_file("cli/main.py")], plans=(plan,)))
+        return ctx.page_metadata()[WALKTHROUGH_DIGEST_KEY]
+
+    plan = _plan(_INIT)
+    moved = replace(plan, steps=tuple(replace(s, start_line=9) for s in plan.steps))
+    assert digest(moved) == digest(plan)  # the page shows no lines
+    assert digest(_plan(_INIT[:3])) != digest(plan)
 
 
 async def test_how_it_works_without_a_detected_flow_preserves_generic_fallback() -> None:
@@ -854,17 +872,8 @@ async def test_how_it_works_without_usable_exact_source_preserves_generic_fallba
         references.append(f"{path}::{symbol_name}")
         if include_source:
             source_map[path] = f"def {symbol_name}():\n    return None\n".encode()
-    flow = ExecutionFlow(
-        entry_point_id=references[0],
-        entry_point_name="main",
-        entry_point_score=0.9,
-        trace=references,
-        depth=2,
-        crosses_community=False,
-        communities_visited=[0],
-        termination="no_callees",
-    )
-    signals = _signals(files=files, source_map=source_map, flows=(flow,))
+    flow = _plan(references)
+    signals = _signals(files=files, source_map=source_map, plans=(flow,))
     config = GenerationConfig(
         cache_enabled=False,
         source_evidence_token_budget=token_budget,
@@ -918,6 +927,69 @@ async def test_onboarding_prompt_includes_configured_source_evidence() -> None:
     assert provenance["skipped"] == []
 
 
+async def test_a_model_written_how_it_works_ends_with_what_starts_the_code_once() -> None:
+    from repowise.core.entries.model import CLI, Entry, EntryList
+    from repowise.core.generation.onboarding.starts import (
+        start_groups,
+        starts_section,
+        with_starts,
+    )
+
+    spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
+    assert spec is not None
+    path = "src/cli/__main__.py"
+
+    def signals(name: str) -> OnboardingSignals:
+        listed = EntryList((Entry(f"{path}::x", CLI, name, file=path),), {CLI: 1})
+        base = _signals(files=[_file(path, is_entry_point=True)], entry_points=[path])
+        return replace(base, starts=tuple(start_groups(listed)))
+
+    config = GenerationConfig()
+    provider = MockProvider()
+    generator = PageGenerator(provider, ContextAssembler(config), config)
+    page = await generator.generate_onboarding_page(spec, signals("app old"), next_title="Tests")
+    assert page is not None and provider.calls
+    assert page.content.count("## What starts this code") == 1
+    assert page.content.index("`app old`") < page.content.index("Next: **Tests**")
+
+    # The stored text is used again when nothing the model was told changed.
+    prior = {page.page_id: PriorPage(page.source_hash, page.model_name, page.content)}
+    generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+    again = await generator.generate_onboarding_page(spec, signals("app new"), next_title="Tests")
+    assert again is not None and len(provider.calls) == 1
+    assert again.content == page.content.replace("app old", "app new")
+
+    # The list of pages to read next is still the last thing the model wrote.
+    read_next = "## Where next\n\n" + "".join(f"- **{t}**: read it.\n" for t in ("A", "Gone", "B"))
+    stored = with_starts(read_next, starts_section(signals("app old").starts, "r"))
+    prior = {page.page_id: PriorPage(page.source_hash, page.model_name, stored)}
+    generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+    now = replace(signals("app new"), page_titles=("A", "B"))
+    again = await generator.generate_onboarding_page(spec, now, next_title="Tests")
+    assert again is not None and len(provider.calls) == 1
+    assert "**A**" in again.content and "**Gone**" not in again.content
+    assert again.content.count("## What starts this code") == 1
+
+
+async def test_another_page_keeps_a_section_of_the_same_name() -> None:
+    spec = onboarding.get_spec(SLOT_GETTING_STARTED)
+    assert spec is not None
+    provider = MockProvider()
+    config = GenerationConfig()
+    pytest_dep = {"name": "pytest", "ecosystem": "pypi", "is_dev_dep": True}
+    signals = _signals(files=[_file("src/a.py")], external_systems=(pytest_dep,))
+    first = await PageGenerator(
+        provider, ContextAssembler(config), config
+    ).generate_onboarding_page(spec, signals)
+    assert first is not None
+    text = "## Setup\n\nInstall it.\n\n## What starts this code\n\nRun the server.\n"
+    prior = {first.page_id: PriorPage(first.source_hash, first.model_name, text)}
+    generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+    again = await generator.generate_onboarding_page(spec, signals)
+    assert again is not None and len(provider.calls) == 1
+    assert "Run the server." in again.content
+
+
 async def test_how_it_works_balances_configured_and_distinct_exact_flow_evidence() -> None:
     spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
     assert spec is not None
@@ -936,21 +1008,12 @@ async def test_how_it_works_balances_configured_and_distinct_exact_flow_evidence
         files.append(parsed)
         source_map[path] = source
         references.append(f"{path}::{symbol_name}")
-    execution_flow = ExecutionFlow(
-        entry_point_id=references[0],
-        entry_point_name="main",
-        entry_point_score=1.0,
-        trace=references,
-        depth=2,
-        crosses_community=True,
-        communities_visited=[0, 1],
-        termination="no_callees",
-    )
+    execution_flow = _plan(references)
     signals = _signals(
         files=files,
         source_map=source_map,
         entry_points=["src/cli.py"],
-        flows=(execution_flow,),
+        plans=(execution_flow,),
     )
     config = GenerationConfig(
         source_evidence_token_budget=500,
@@ -1003,7 +1066,7 @@ async def test_how_it_works_balances_configured_and_distinct_exact_flow_evidence
         files=files,
         source_map=changed_source_map,
         entry_points=["src/cli.py"],
-        flows=(execution_flow,),
+        plans=(execution_flow,),
     )
     changed_provider = MockProvider()
     changed_generator = PageGenerator(
@@ -1042,16 +1105,7 @@ async def test_how_it_works_grounds_identifiers_found_only_in_exact_evidence() -
         "src/router.py::finish",
         "src/router.py::exit",
     )
-    flow = ExecutionFlow(
-        entry_point_id=references[0],
-        entry_point_name="entry",
-        entry_point_score=1.0,
-        trace=list(references),
-        depth=2,
-        crosses_community=False,
-        communities_visited=[0],
-        termination="no_callees",
-    )
+    flow = _plan(references)
     signals = _signals(
         files=[parsed],
         source_map={
@@ -1061,12 +1115,13 @@ async def test_how_it_works_grounds_identifiers_found_only_in_exact_evidence() -
                 b"return response\n"
             )
         },
-        flows=(flow,),
+        plans=(flow,),
     )
     response = GeneratedResponse(
         content=(
             "`ExactWorker.dispatch` hands work to `ExactQueue.finish`; "
-            "`FabricatedWorker.run` is not real."
+            "`FabricatedWorker.run` is not real. Full walkthrough: **Stored page**. "
+            "Full walkthrough: **Removed page**."
         ),
         input_tokens=100,
         output_tokens=30,
@@ -1075,10 +1130,12 @@ async def test_how_it_works_grounds_identifiers_found_only_in_exact_evidence() -
     config = GenerationConfig(source_evidence_token_budget=500)
 
     page = await PageGenerator(provider, ContextAssembler(config), config).generate_onboarding_page(
-        spec, signals
+        spec, replace(signals, page_titles=("Stored page",))
     )
 
     assert page is not None
+    assert "**Stored page**" in page.content
+    assert "Removed page" not in page.content
     assert "`ExactWorker.dispatch`" in page.content
     assert "`ExactQueue.finish`" in page.content
     assert "`FabricatedWorker.run`" not in page.content
@@ -1430,7 +1487,43 @@ def test_how_it_works_is_told_from_the_walkthroughs() -> None:
     assert ctx is not None
     assert [j.title for j in ctx.journeys] == ["How `tool cmd0` works", "How `tool cmd1` works"]
     assert [s.path for s in ctx.arch_docs] == ["docs/architecture.md"]
-    assert spec.build_context(replace(sig, journeys=_journeys(4))).word_budget > ctx.word_budget
+    more = spec.build_context(replace(sig, journeys=_journeys(4)))
+    assert more.word_budget > ctx.word_budget
+    assert more.subject() != ctx.subject()
+
+    def told(stages: str) -> str:
+        journeys = (replace(_journeys(1)[0], stages=stages),)
+        return spec.build_context(replace(sig, journeys=journeys)).subject()
+
+    # A diagram can be repaired after its page is written; other fenced text cannot.
+    assert told("One.\n``` mermaid\na.b --> c\n```") == told(
+        'One.\n``` mermaid\nab["a.b"] --> c\n```'
+    )
+    assert told("One.\n```text\nqueued\n```") != told("One.\n```text\nsent\n```")
+
+
+async def test_a_written_how_it_works_is_told_again_when_its_walkthroughs_change() -> None:
+    spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
+    assert spec is not None
+    config = GenerationConfig()
+    signals = replace(_signals(files=[_file("src/a.py")]), journeys=_journeys(2))
+
+    async def generate(sig: OnboardingSignals, prior: dict | None = None):
+        provider = MockProvider()
+        generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+        return await generator.generate_onboarding_page(spec, sig), provider.call_count
+
+    page, _ = await generate(signals)
+    prior = {
+        page.page_id: PriorPage(
+            source_hash=page.source_hash,
+            model_name=page.model_name,
+            content=page.content,
+            content_hash=page.content_hash,
+        )
+    }
+    assert (await generate(signals, prior))[1] == 0
+    assert (await generate(replace(signals, journeys=_journeys(3)), prior))[1] == 1
 
 
 def test_an_application_with_entry_points_is_not_a_library() -> None:
@@ -1438,10 +1531,13 @@ def test_an_application_with_entry_points_is_not_a_library() -> None:
     from repowise.core.ingestion.models import PackageInfo
 
     sig = _signals(files=[_file("src/app/main.py", is_entry_point=True)])
-    packages = [PackageInfo(name="app", path="src/app", language="python", manifest_file=None, entry_points=[])]
+    packages = [
+        PackageInfo(
+            name="app", path="src/app", language="python", manifest_file=None, entry_points=[]
+        )
+    ]
     sig = replace(sig, repo_structure=replace(sig.repo_structure, packages=packages))
     assert _classify_archetype(sig)[0] != "library"
-    from repowise.core.generation.onboarding.surface import Surfaces
 
     assert _classify_archetype(replace(sig, surfaces=Surfaces(programs=["tool"])))[0] == "cli"
 
@@ -1482,6 +1578,34 @@ def test_active_landscape_counts_code_only() -> None:
     assert ctx.files_touched_90d == 12
 
 
+def test_active_landscape_leaves_out_generated_code_and_counts_the_unchanged() -> None:
+    """A generated file is judged by its content; a file is unchanged when the window has no commit."""
+    spec = onboarding.get_spec(SLOT_ACTIVE_LANDSCAPE)
+    assert spec is not None
+    code = [f"src/f{i}.py" for i in range(12)]
+    git_meta = {p: {"commit_count_90d": 10} for p in code}
+    git_meta["src/client.ts"] = {"commit_count_90d": 99}
+    # Never the "stable" flag: that one needs a long history too.
+    git_meta["src/old.py"] = {"commit_count_90d": 0, "is_stable": True}
+    git_meta["src/new_but_quiet.py"] = {"commit_count_90d": 0, "is_stable": False}
+    git_meta["assets/logo.svg"] = {"commit_count_90d": 0, "history_only": True}
+    git_meta["docs/quiet.md"] = {"commit_count_90d": 0, "last_commit_at": "2026-06-01"}
+    # Git has a row for a file the index left out.
+    not_indexed = {"src/generated/api.py": {"commit_count_90d": 50}}
+    ctx = spec.build_context(
+        _signals(
+            files=[_file(p) for p in git_meta],
+            git_meta={**git_meta, **not_indexed},
+            source_map={"src/client.ts": b"// Code generated by openapi-gen. DO NOT EDIT.\n"},
+        )
+    )
+    assert ctx is not None
+    assert {h.path for h in ctx.hot_files} == set(code)
+    assert ctx.unchanged_files == 2
+    # The window ends at the newest commit, also when that one touched no code.
+    assert ctx.as_of == "2026-06-01"
+
+
 def test_a_tombstoned_page_is_not_a_next_link_target() -> None:
     """A slot this run did not build counts as present only when its kept row is live."""
     from repowise.core.generation.page_generator.levels import _present_slots
@@ -1497,3 +1621,49 @@ def test_a_tombstoned_page_is_not_a_next_link_target() -> None:
     contexts = {SLOT_GETTING_STARTED: object()}
     assert SLOT_HOW_IT_WORKS in _present_slots(gen("fresh"), [started, how], contexts)
     assert SLOT_HOW_IT_WORKS not in _present_slots(gen("tombstone"), [started, how], contexts)
+
+
+def _getting_started(files: dict[str, bytes], tmp_path: Path | None = None) -> tuple[Any, str]:
+    spec = onboarding.get_spec(SLOT_GETTING_STARTED)
+    sig = replace(_signals(files=[_file("a.py")], source_map=files), repo_path=tmp_path)
+    ctx = spec.build_context(sig)
+    if ctx is None:
+        return None, ""
+    template = _jinja_env().get_template("onboarding/getting_started.j2")
+    return ctx, template.render(ctx=ctx, slot=spec.slot, word_budget=None)
+
+
+def test_getting_started_always_reads_the_top_of_the_readme(tmp_path: Path) -> None:
+    """A README with no install heading still says what the project is and how to run it."""
+    plain = b"# Lens\n\nA tiny image viewer.\n\n    lens photo.png\n"
+    (tmp_path / "Makefile").write_text("test:\n\tpytest\n", encoding="utf-8")
+    ctx, prompt = _getting_started({"README.md": plain}, tmp_path)
+    assert ctx.user_docs == []
+    assert [s.cite for s in ctx.introduction] == ["README.md:1-5"]
+    assert "lens photo.png" in prompt
+    assert "`make test` `Makefile:1`" in prompt
+    # Nothing to say about these, so the prompt names neither.
+    assert "Contributor documentation (" not in prompt
+    assert "None written" not in prompt
+    assert "about 250 to 500 words" in prompt
+    # That is enough for a page on its own; a README that shows nothing to type is not.
+    alone = {name: _getting_started({"README.md": text}, tmp_path / "empty")[0]
+             for name, text in (("shown", plain), ("bare", b"# Lens\n\nA viewer.\n"))}
+    assert alone["shown"] is not None and alone["bare"] is None
+
+
+def test_getting_started_quotes_a_readme_section_once() -> None:
+    readme = b"# Lens\n\nA viewer.\n\n## Install\n\nRun `pip install lens`.\n"
+    ctx, prompt = _getting_started({"README.md": readme})
+    assert [s.heading for s in ctx.introduction] == ["Lens"]
+    assert [s.heading for s in ctx.user_docs] == ["Install"]
+    assert prompt.count("pip install lens") == 1
+
+
+def test_getting_started_is_told_again_when_a_command_changes() -> None:
+    def subject(readme: bytes) -> str:
+        return _getting_started({"README.md": readme})[0].subject()
+
+    first = subject(b"# Lens\n\n## Install\n\nRun `pip install lens`.\n")
+    assert subject(b"# Lens\n\n## Install\n\nJust run `pip install lens`.\n") == first
+    assert subject(b"# Lens\n\n## Install\n\nRun `uv add lens`.\n") != first

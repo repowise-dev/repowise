@@ -67,6 +67,8 @@ def _parse_language(parser: ASTParser, language: str) -> dict:
             # Keep Java-only mention metadata out of other languages' snapshots.
             for mention in row["type_mentions"]:
                 assert mention.pop("header_of") is None
+        if info.language != "python":
+            assert not row.pop("celery_names") and not row.pop("task_uses")
         # What the type engine reads has its own tests.
         packed = row.pop("flow")
         assert (packed is not None) == (info.language in _LOWERED)

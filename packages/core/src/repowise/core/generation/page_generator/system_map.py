@@ -15,7 +15,7 @@ from typing import Any
 
 import structlog
 
-from repowise.core.analysis.c4.containers import assign_containers, container_name
+from repowise.core.analysis.c4.containers import assign_containers
 from repowise.core.analysis.external_systems import build_declaration_links
 from repowise.core.build_units.services import NO_SERVICES, RepoServices, services_of_index
 from repowise.core.code_origin import code_origin
@@ -47,13 +47,8 @@ def build_run_system_map(run: Any) -> SystemMap | None:
         if units is not None
         else NO_SERVICES
     )
-    repo_root = Path(run.repo_path) if run.repo_path else None
     links, routes = _http_links(run, files, services)
-    package_names = {
-        root: name
-        for root in services.manifests
-        if (name := container_name(repo_root, services, root, run.repo_name))
-    }
+    package_names = {path: services.name_of(path, run.repo_name) for path in services.paths}
     return build_system_map(
         files,
         ((s, t, d.get("edge_type", "")) for s, t, d in graph.edges(data=True)),

@@ -17,6 +17,10 @@ A base resolves through the strings layer. One it cannot read
 builder records as the call's base token, exactly as for a hand-written
 ``${API_URL}/users``. ``ofetch(url)`` itself is the ``fetch`` reader's.
 
+Ceilings: a call on an imported constant whose environment read has a default
+(``process.env.API ?? "/x"``) takes the default and no token, as in any reader here;
+a default on a public host gives the variable and the default's path.
+
 Angular's ``HttpClient`` is a type, not a callable: its clients are the
 receivers declared with it (:func:`.angular.http_client_receivers`). URLs also fold
 what the file imports from an environment module (``environment.apiUrl``) and
@@ -27,7 +31,7 @@ class fields set once (``private base = `${environment.apiUrl}/users```), so
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache, partial
 from typing import TYPE_CHECKING
 
@@ -39,21 +43,32 @@ from ..langs import JS_EXTENSION_RE, JS_TS
 from ..strings import (
     NAME_RE,
     Arg,
+    Fallback,
     call_arguments,
+    fallback,
     js_class_fields,
     js_local_value,
     match_paren,
     select_argument,
+    setting_of,
+    setting_text,
 )
 from .angular import ANGULAR_HTTP, http_client_receivers, imported_environment
 from .client_calls import VERBS, is_rooted_url, join_base, method_from_argument, method_from_options
 from .commonjs import imported_exports
 from .dialect import build_consumer_contract, js_first_parameter_scope
+from .thin_wrappers import (
+    _import_keys,
+    _imported_constant,
+    _imported_module,
+    _module_path,
+    imported_constants,
+)
 from .url_builders import settle_url_builders
 from .wrappers import GENERIC_ARGS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from repowise.core.workspace.contracts import Contract
 
@@ -132,6 +147,8 @@ _MOUNT_DEFAULT = "http-client-default:"
 # Present when any file of the repo exports an instance, so a file importing
 # none of the libraries is only read for imports then.
 _MOUNT_ANY = "http-client-exports"
+_MOUNT_SETTING = "http-client-setting:"
+_SETTING_ANY = "http-client-settings"
 
 
 @dataclass(frozen=True)
@@ -139,6 +156,7 @@ class _Client:
     library: _Library
     base: str  # "" for none; an unreadable base is a `${...}` placeholder
     direct: bool = False  # the library itself, not an instance of it
+    fallback: Fallback | None = None  # a base that is a condition on a name the file imports
 
 
 _NO_CLIENT = _Client(_Library(""), "")
@@ -307,18 +325,39 @@ def _calls_for(names: tuple[str, ...]) -> tuple[Call, ...]:
     return (Call(head, JS_TS),)
 
 
-def _base(args: list[str], library: _Library, strings: FileStrings) -> str | None:
-    """The base a factory call's options name; ``None`` when they name none."""
-    if not library.base_key:
-        return None
-    raws = select_argument(args, Arg(keys=(library.base_key,)))
+def _base(
+    args: list[str], library: _Library, strings: FileStrings
+) -> tuple[str | None, Fallback | None]:
+    """The base a factory call's options name, ``None`` for none; and a condition it leaves open."""
+    raws = library.base_key and select_argument(args, Arg(keys=(library.base_key,)))
     if not raws:
-        return None
-    text = strings.text(raws[0])
+        return None, None
+    expr = strings.constants.get(raws[0].strip(), raws[0])
+    found = fallback(expr, strings.syntax, strings.constants)
+    text = strings.text(raws[0]) if found is None else None  # the setting has an entry of its own
     if text is not None:
-        return text
+        return text, None
     name = NAME_RE.match(raws[0])
-    return f"${{{name.group(0) if name else 'base'}}}"
+    return f"${{{name.group(0) if name else 'base'}}}", found
+
+
+def _own_setting(client: _Client, strings: FileStrings) -> _Client:
+    if (found := client.fallback) is None:
+        return client
+    setting = setting_of(found.key, strings.constants) or strings.settled.get(found.key)
+    return replace(client, base=setting + found.tail) if _is_setting(setting) else client
+
+
+def _is_setting(text: str | None) -> bool:
+    return text is not None and text == setting_text(text[2:-1])
+
+
+def _settled(ctx: ScanContext, client: _Client, spec: str, imported: str) -> _Client:
+    module = _imported_module(ctx, spec) if _SETTING_ANY in ctx.mounts else None
+    entry = ctx.mounts.get(f"{_MOUNT_SETTING}{module}:{imported}", "") if module else ""
+    key, _, tail = entry.partition("\n")
+    setting = key if _is_setting(key) else _imported_constant(ctx.mounts, key)
+    return replace(client, base=setting + tail) if _is_setting(setting) else client
 
 
 @dataclass
@@ -343,7 +382,7 @@ def _imported_and_global_clients(
         elif not _is_package(spec):
             value = ctx.mounts.get(_key(_module_name(spec), imported))
             if value is not None:
-                clients[local] = _decode(value)
+                clients[local] = _settled(ctx, _decode(value), spec, imported)
     for name, library in _GLOBALS:
         if name not in clients and (f"{name}." in content or f"{name}(" in content):
             clients[name] = _Client(library, "", direct=True)
@@ -441,12 +480,12 @@ def _file_clients(
         if args is None or binding is None:
             continue
         name, is_export, is_default = binding
-        base = _base(args, parent.library, strings)
-        client = _Client(parent.library, parent.base if base is None else base)
+        base, found = _base(args, parent.library, strings)
+        client = _Client(parent.library, parent.base if base is None else base, fallback=found)
         _register_factory_client(client, name, is_export, is_default, locals_, exported)
     if locals_:
         _export_local_clients(content, locals_, exported)
-        clients.update(locals_)
+        clients.update({name: _own_setting(c, strings) for name, c in locals_.items()})
     return _FileClients(clients, exported)
 
 
@@ -457,11 +496,20 @@ def client_mounts(ctx: ScanContext) -> dict[str, str]:
         return {}
     if not any(s in content for s in _SPECIFIERS) and "axios.create" not in content:
         return {}  # no library here, so no instance of one (imported ones are not re-read)
-    exported = _file_clients(ctx, _imports(content), file_strings(ctx)).exported
+    strings = file_strings(ctx)
+    exported = _file_clients(ctx, _imports(content), strings).exported
     module = _module_name(ctx.rel_path)
     out = {_key(module, name): _encode(client) for name, client in exported.items()}
     if out:
         out[_MOUNT_ANY] = ""
+    path = _module_path(ctx.rel_path)  # not its name: two apps may each hold a `client.ts`
+    for name, client in exported.items():
+        if (found := client.fallback) is None:
+            continue
+        # A setting of the file itself is its text; one it imports is the key of its constant.
+        key = setting_of(found.key, strings.constants) or dict(_import_keys(ctx)).get(found.key)
+        if key:
+            out |= {f"{_MOUNT_SETTING}{path}:{name}": f"{key}\n{found.tail}", _SETTING_ANY: ""}
     return out
 
 
@@ -512,8 +560,10 @@ def _request(
     url = strings.text(local(url_raws[0])) if url_raws else None
     if url is None:
         return None
-    base = _base(options, library, strings)
-    return method, join_base(client.base if base is None else base, url)
+    base, found = _base(options, library, strings)
+    if base is not None:
+        client = _own_setting(_Client(library, base, fallback=found), strings)
+    return method, join_base(client.base, url)
 
 
 class FieldScope:
@@ -673,8 +723,13 @@ def _extract_client_call_contract(
     )
 
 
-def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
-    """Consumer contracts for the library and instance calls in *ctx*, and the names read."""
+def client_calls(
+    ctx: ScanContext, answered: Collection[int] = ()
+) -> tuple[list[Contract], frozenset[str]]:
+    """Consumer contracts for the library and instance calls in *ctx*, and the names read.
+
+    A call that starts at one of *answered* is another reader's.
+    """
     content = ctx.content
     if not _should_scan_clients(ctx):
         return [], frozenset()
@@ -682,6 +737,7 @@ def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
     if strings is None:
         return [], frozenset()
     imports = _imports(content)
+    strings.settled.update(imported_constants(ctx))
     strings.settled.update(imported_environment(ctx, imports))
     strings.settled.update(imported_exports(ctx, imports))
     settle_url_builders(ctx, imports, strings)
@@ -695,7 +751,7 @@ def client_calls(ctx: ScanContext) -> tuple[list[Contract], frozenset[str]]:
     for _call, args, m, _strings in call_sites(ctx, _calls_for(names), strings):
         if any("this." in a for a in args[:3]):
             fields.enter(m.start())  # read only for a call whose URL may name a field
-        if not receiver_at(content, m.start(), _QUALIFIER_RE):
+        if m.start() in answered or not receiver_at(content, m.start(), _QUALIFIER_RE):
             continue
         c = _extract_client_call_contract(
             ctx, clients[m.group("recv")], m.group("verb"), args, m.start(), strings

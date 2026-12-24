@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import click
 from rich.markup import escape
 
+from repowise.cli.commands.workspace_cmd._shared import print_pattern_changes
 from repowise.cli.helpers import CommandTarget, console, run_async
 from repowise.core.pipeline.incremental.prune import PRUNE_REFUSED_AT
 
@@ -124,6 +125,11 @@ def _workspace_update(
     up_to_date = scan.up_to_date_count - len(failed)
     if up_to_date and not verbose:
         console.print(f"  [dim]{up_to_date} repo(s) up to date[/dim]")
+    if scan.outdated_graphs:
+        console.print(
+            f"  [yellow]Another Repowise version built the graph of {scan.outdated_graphs} "
+            "repo(s): each is rebuilt once, so this update takes longer.[/yellow]"
+        )
     console.print()
 
     if scan.stale_count == 0:
@@ -219,7 +225,7 @@ def _rerun_analysis_if_config_changed(ws_root: Path, ws_config: Any, started_at:
         console.print(f"[yellow]Cross-repo analysis failed: {exc}[/yellow]")
         return
     console.print("[green]Cross-repo analysis updated.[/green]")
-    _print_breaking_changes(ws_root, started_at)
+    _print_analysis_findings(ws_root, started_at)
 
 
 @dataclass
@@ -233,6 +239,8 @@ class _WorkspaceScan:
     #: Stale, indexed repos whose effective mode is docs. Everything else stale,
     #: never-indexed repos included, takes the fast index-only path.
     docs_aliases: set[str] = field(default_factory=set)
+    #: Stale, indexed repos whose graph another version built.
+    outdated_graphs: int = 0
 
 
 @dataclass
@@ -255,6 +263,8 @@ def _scan_workspace(
     verbose: bool,
 ) -> _WorkspaceScan:
     """Print each repo's staleness and sort the stale ones into docs and index-only."""
+    from repowise.core.pipeline.persist import graph_outdated
+
     scan = _WorkspaceScan()
     for entry in ws_config.repos:
         if repo_alias and entry.alias != repo_alias:
@@ -263,6 +273,7 @@ def _scan_workspace(
         repo = _repo_staleness(abs_path, entry.last_commit_at_index, include_working_tree)
         if repo.is_stale:
             scan.stale_count += 1
+            scan.outdated_graphs += repo.indexed and graph_outdated(abs_path)
             if repo.indexed and _wants_docs_update(repo.state, index_only, docs_flag):
                 scan.docs_aliases.add(entry.alias)
         # Up-to-date repos collapse into one count line unless -v lists them.
@@ -446,7 +457,7 @@ def _workspace_index_only_update(
 
     from .reporting import show_workspace_completion
 
-    _print_breaking_changes(ws_root, started_at)
+    _print_analysis_findings(ws_root, started_at)
 
     show_workspace_completion(
         ws_name=ws_root.name,
@@ -465,6 +476,15 @@ def _workspace_index_only_update(
 _BREAKING_DETAIL_LINES = 3
 
 
+def _print_analysis_findings(ws_root: Path, started_at: datetime) -> None:
+    """What this update's cross-repo analysis has to tell: rules first, then contracts."""
+    from repowise.core.workspace.conformance import load_conformance_report
+
+    if _report_is_ours(load_conformance_report(ws_root), started_at):
+        print_pattern_changes(ws_root)
+    _print_breaking_changes(ws_root, started_at)
+
+
 def _print_breaking_changes(ws_root: Path, started_at: datetime) -> None:
     """One line naming the contracts this update broke, if any.
 
@@ -475,7 +495,7 @@ def _print_breaking_changes(ws_root: Path, started_at: datetime) -> None:
     from repowise.core.workspace.breaking_change import load_breaking_change_report
 
     report = load_breaking_change_report(ws_root)
-    if not _report_is_ours(report, started_at):
+    if not _report_is_ours(report, started_at) or not report.changes:
         return
     gating = _gating_changes(report)
     repos = sorted(
@@ -509,8 +529,8 @@ def _print_breaking_changes(ws_root: Path, started_at: datetime) -> None:
 
 
 def _report_is_ours(report: Any, started_at: datetime) -> bool:
-    """A report with changes, stamped by this run's cross-repo hooks."""
-    if report is None or not report.ran or not report.changes:
+    """A report stamped by this run's cross-repo hooks."""
+    if report is None or not report.ran:
         return False
     try:
         return not datetime.fromisoformat(report.generated_at or "") < started_at
@@ -785,7 +805,7 @@ def _print_docs_update_summary(
             f"[green]Workspace update complete[/green]: {summary} "
             f"[dim]({time.monotonic() - start:.1f}s)[/dim]"
         )
-        _print_breaking_changes(ws_root, started_at)
+        _print_analysis_findings(ws_root, started_at)
 
 
 def _deferred_tail(core_results: list[Any]) -> str:

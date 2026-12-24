@@ -6,8 +6,9 @@ of ``statement_sites``. :func:`entry_effects` walks the stored call graph from o
 function to those places. Neither looks for a library call or reads a URL itself, and
 nothing is stored: both inputs are kept current by an update, so the answer is too.
 
-Ceiling: contract extraction keeps one row per file, id and role, so two functions of
-one file that send the same topic count as the first. Code at module level belongs to no
+Ceiling: contract extraction keeps one row per file, id and role. A table's row names the
+other functions that use it (:mod:`.contract_places`); two functions of one file that send
+the same topic count as the first. Code at module level belongs to no
 function and is in no walk.
 """
 
@@ -24,11 +25,13 @@ from repowise.core.analysis.execution_graph import (
     is_walkable_execution_edge,
 )
 from repowise.core.ingestion.dispatch_edges import is_constructor
-from repowise.core.ingestion.external_calls import CALL_KINDS
+from repowise.core.ingestion.external_calls import CALL_KINDS, only_declares_types
 from repowise.core.ingestion.resolution_basis import LinkLevel, link_level
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.persistence.batches import rows_in
+from repowise.core.workspace.contract_places import rows_by_function
 from repowise.core.workspace.extractors.data.names import normalize_table_name
+from repowise.core.workspace.extractors.socket.dialect import is_event
 
 #: ``requests`` an HTTP, gRPC or socket endpoint; ``sends`` a message or event;
 #: ``runs`` a database function, or a statement whose verb the code does not show.
@@ -125,8 +128,7 @@ def _contract_effect(contract: Mapping[str, Any]) -> EffectKind | None:
     if kind == "topic":
         return "sends" if role == "provider" else None
     if kind == "socket":
-        # An event is provided by whoever emits it, an endpoint by whoever serves it.
-        if "event" in meta:
+        if is_event(meta):
             return "sends" if role == "provider" else None
         return "requests" if role == "consumer" else None
     if kind == "data":
@@ -171,7 +173,7 @@ def call_effects(
     """
     out = _statement_effects(statements)
     named = {(effect.symbol_id, effect.ref) for effect in out}
-    for contract in contracts:
+    for contract in (row for stored in contracts for row in rows_by_function(stored)):
         symbol_id, ref = contract.get("symbol_id"), contract.get("contract_id")
         effect_kind = _contract_effect(contract)
         if not symbol_id or effect_kind is None or (symbol_id, ref) in named:
@@ -333,7 +335,11 @@ async def entry_effects(
         ExternalCallSiteRow.file_path,
         {file_of_symbol(s) for s in symbols},
     )
-    result.packages = Counter(package for package, caller in calls if caller in reached)
+    result.packages = Counter(
+        package
+        for package, caller in calls
+        if caller in reached and not only_declares_types(package)
+    )
 
     nearest: dict[tuple[str, str], tuple[tuple[int, int, str, int], ReachedEffect]] = {}
     # A helper called with one table by several callers has a row for each, at one place.

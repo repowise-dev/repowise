@@ -37,7 +37,7 @@ It is a recommendation, not a requirement. Nothing is wiped until you run it.
 
 ### 0.65.0: one refresh on update
 
-- Run `repowise update` once. No re-indexing is needed, and the refresh itself calls no model. It re-scores health (`HEALTH_ANALYZER_VERSION` 49, Fix first 6, actions 6), rescans security (`SECURITY_SCANNER_VERSION` 11), re-walks git history (`GIT_HISTORY_VERSION` 7), re-parses each file (`PARSER_SCHEMA_VERSION` 17), rebuilds external call sites (`EXTERNAL_CALL_SITES_VERSION` 3) and re-extracts routes, and contracts where they are on (`CONTRACTS_VERSION` 20). `STORE_FORMAT_VERSION` is unchanged at 3. Database migrations 0164 to 0167 apply on their own.
+- Run `repowise update` once. No re-indexing is needed, and the refresh itself calls no model. It re-scores health, rescans security, re-walks git history, re-parses each file and re-extracts routes, and contracts where they are on.
 - Health scores move where copied, generated, build or test-helper code stops counting as production. Its findings leave production health and Fix first.
 
 ### 0.65.0: smaller behaviour changes
@@ -145,6 +145,9 @@ pip install -U "repowise[litellm]"      # pip
 - `brain_method` is listed without a deduction.
 - Run `repowise update --full` to take a fast index to a full one.
 
+<details>
+<summary>0.57.0 and older</summary>
+
 ### 0.57.0: a wider git window and one provider order
 
 - Git history reads the newest 5,000 commits by default. An existing index keeps the `commit_limit` its `.repowise/config.yaml` records. Set `commit_limit: 5000` there to read the wider window.
@@ -183,6 +186,8 @@ pip install -U "repowise[litellm]"      # pip
 - Transcript mining is off by default. Turn it on with `repowise decision source set session --on`.
 - `repowise decision confirm` refuses a record whose body only restates its title. Add a reason with `repowise decision add --rationale`, or re-record it.
 
+</details>
+
 ### Git history is re-read once when its rules change
 
 When a release changes how git history becomes stored rows, the first `update` re-reads the full history once, with no page generation and no model calls. See [GIT_HOSTS.md](../start/GIT_HOSTS.md#upgrading).
@@ -206,4 +211,4 @@ When a release changes how git history becomes stored rows, the first `update` r
 
 ## See also
 
-- `docs/CHANGELOG.md` for full release notes.
+- [CHANGELOG.md](../CHANGELOG.md) for full release notes.

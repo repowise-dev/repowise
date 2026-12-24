@@ -8,9 +8,9 @@ its own forms as ``_read_<form>``.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import Any
+from typing import Any, NamedTuple
 
 from .facts import Expr
 from .index import Index, MemberInfo, TypeInfo
@@ -46,6 +46,16 @@ class LimitError(Exception):
     """The body took more steps than one may."""
 
 
+class Receiver(NamedTuple):
+    """The library type that a call is on."""
+
+    #: Its full name (``httpx.Client``).
+    type: str
+    #: How that is known: ``declared``, ``constructed``, ``returned`` by a function known to
+    #: make one, or ``inherited`` by a class of the repo.
+    known_by: str
+
+
 @dataclass(frozen=True, slots=True)
 class Answer:
     """What one site calls."""
@@ -60,6 +70,11 @@ class Answer:
     closed: bool = False
     #: The full names of the one callee outside the repo, where the language gives them.
     outside: tuple[str, ...] = ()
+    #: The library type it is called on, which says nothing about what is unknown.
+    receiver: Receiver | None = None
+
+    def on(self, receiver: Receiver) -> Answer:
+        return replace(self, receiver=receiver)
 
 
 OUTSIDE = Answer()

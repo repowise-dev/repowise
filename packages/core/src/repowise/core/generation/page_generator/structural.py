@@ -37,6 +37,7 @@ from ..models import (
     compute_source_hash,
 )
 from ..onboarding.slots import slot_metadata
+from ..prose import rest_inline
 from ..public_api import is_public_api
 from .helpers import _extract_summary, _now_iso
 
@@ -73,16 +74,6 @@ def oneline(value: object, limit: int = _ONELINE_LIMIT) -> str:
     return text
 
 
-# reStructuredText roles (:meth:`x`, :class:`~pkg.X`) and the double-backtick
-# literal. Our docstrings are predominantly Sphinx flavoured, and markdown
-# renders none of it: ``:meth:`foo``` shows the role name as body text and the
-# double backticks come out as a stray empty code span.
-# Allow-listed rather than ``:[a-z:]+:`` so ordinary prose is left alone. A
-# permissive pattern eats any "word:word:" that happens to precede a backtick,
-# which turns "O(n:m:`k`)" into "O(n`k`)".
-_REST_ROLE_RE = re.compile(
-    r":(?:py:)?(?:meth|class|func|attr|mod|ref|data|exc|obj|const|term|doc|file):`~?([^`]+)`"
-)
 # A directive owns its indented body, so dropping only the ``.. note::`` line
 # leaves the body dangling at +4 spaces, which markdown then renders as a code
 # block. Consume the body with it.
@@ -96,8 +87,6 @@ _REST_TITLE_RE = re.compile(
     r"^(?:([=\-~^\"'*+#])\1{2,}[ \t]*\n)?([^\n]*\S)[ \t]*\n([=\-~^\"'*+#])\3{2,}[ \t]*$",
     re.MULTILINE,
 )
-# Not preceded or followed by a third backtick, so a ``` fence is left intact.
-_DOUBLE_TICK_RE = re.compile(r"(?<!`)``([^`\n]+)``(?!`)")
 _FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 
 
@@ -123,10 +112,7 @@ def as_markdown(value: object) -> str:
 
     text = _FENCE_RE.sub(_stash, text)
     text = _REST_DIRECTIVE_RE.sub("", text)
-    # ``:meth:`Store.get``` -> ``Store.get``, keeping the reference visible as
-    # code rather than dropping it.
-    text = _REST_ROLE_RE.sub(r"`\1`", text)
-    text = _DOUBLE_TICK_RE.sub(r"`\1`", text)
+    text = rest_inline(text)
     text = dedent_body(text).strip()
     text = _REST_TITLE_RE.sub(_rest_title, text)
     for i, fence in enumerate(fences):
@@ -917,7 +903,12 @@ class StructuralRenderMixin:
         )
 
     def _stub_repo_overview(
-        self, ctx: Any, repo_name: str, title: str, repo_git_summary: dict | None
+        self,
+        ctx: Any,
+        repo_name: str,
+        title: str,
+        repo_git_summary: dict | None,
+        introduction: Any = None,
     ) -> GeneratedPage:
         return self._stub_page(
             page_type="repo_overview",
@@ -926,6 +917,7 @@ class StructuralRenderMixin:
             template="repo_overview.j2",
             ctx=ctx,
             repo_git_summary=repo_git_summary,
+            introduction=introduction,
         )
 
     def _stub_onboarding_page(self, spec: Any, ctx: Any, target_path: str) -> GeneratedPage:

@@ -44,23 +44,9 @@ async def refresh_external_systems(
     if not any(affects_packages(p) for p in paths):
         return False
 
-    from repowise.core.ingestion.external_systems import extract_external_systems
+    from repowise.core.ingestion.external_systems import external_system_rows
 
-    records = await asyncio.to_thread(extract_external_systems, Path(repo_path))
-    systems = [
-        {
-            "name": r.name,
-            "display_name": r.display_name,
-            "ecosystem": r.ecosystem,
-            "category": r.category,
-            "io_kind": r.io_kind,
-            "version": r.version,
-            "declared_in": r.declared_in,
-            "is_dev_dep": r.is_dev_dep,
-            "package": r.package,
-        }
-        for r in records
-    ]
+    systems = await asyncio.to_thread(external_system_rows, Path(repo_path))
 
     from repowise.core.persistence.crud import (
         build_external_system_link_map,

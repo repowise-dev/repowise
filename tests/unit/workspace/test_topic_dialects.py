@@ -632,6 +632,11 @@ class TestAws:
             ("consumer", "topic::orders", "sqs"),
         }
 
+    def test_a_queue_url_written_as_a_condition_on_a_setting(self, tmp_path: Path) -> None:
+        url = "process.env.Q ? `${process.env.Q}/orders` : '/orders'"
+        src = f"new SendMessageCommand({{ QueueUrl: {url}, MessageBody: b }});\n"
+        assert _one(_extract(tmp_path, "q.ts", src), "provider").contract_id == "topic::orders"
+
     def test_a_queue_url_from_the_environment_is_refused(self, tmp_path: Path) -> None:
         src = "new SendMessageCommand({ QueueUrl: process.env.QUEUE_URL, MessageBody: b });\n"
         assert _extract(tmp_path, "q.ts", src) == []

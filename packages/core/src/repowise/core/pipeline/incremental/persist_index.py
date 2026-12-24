@@ -451,7 +451,17 @@ async def refresh_route_table(ctx: IncrementalPersist) -> None:
             ctx.file_diffs,
             log=ctx.log,
             held=held_by_build(ctx.graph_builder, ctx.source_map),
+            graph_builder=ctx.graph_builder,
+            graph=ctx.graph_code(),
         )
+
+
+async def refresh_entry_list(ctx: IncrementalPersist) -> None:
+    # Joins the routes just stored with the graph.
+    from repowise.core.pipeline.persist import persist_entries
+
+    with timed(ctx.timings, "persist.entries"):
+        await persist_entries(ctx.session, ctx.repo_id, ctx.graph_builder, ctx.parsed_files)
 
 
 async def refresh_statement_site_index(ctx: IncrementalPersist) -> None:
@@ -464,6 +474,8 @@ async def refresh_statement_site_index(ctx: IncrementalPersist) -> None:
             ctx.file_diffs,
             log=ctx.log,
             held=held_by_build(ctx.graph_builder, ctx.source_map),
+            graph_builder=ctx.graph_builder,
+            graph=ctx.graph_code(),
         )
 
 
@@ -698,6 +710,7 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
     Step("Document sections persist", persist_document_sections, guarded=False),
     # After the prune, so a handler never binds to a deleted file's symbol.
     Step("Route table refresh", refresh_route_table),
+    Step("Entry list", refresh_entry_list),
     Step("Statement site refresh", refresh_statement_site_index),
     Step("Git rollups", refresh_git_rollups, when=_has_git_input),
     Step(

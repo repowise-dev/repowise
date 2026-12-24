@@ -852,3 +852,11 @@ export interface WorkspaceTestImpactResponse {
    */
   summary: Record<string, unknown>;
 }
+
+/** What the deploy files start and what it talks to, for a workspace or one repository. */
+export type {
+  RunViewEdge as RunEdge,
+  RunViewEvidence as RunEvidence,
+  RunViewNode as RunNode,
+  RunViewResponse as RunView,
+} from "./generated/http.js";

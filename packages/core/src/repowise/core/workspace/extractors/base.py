@@ -17,14 +17,16 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from repowise.core.test_paths import is_skippable_test_path
 
-from .langs import APEX, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PROTO, RUST
+from .langs import APEX, CSHARP, GO, JAVA, JS_COMPONENTS, JS_TS, KOTLIN, PHP, PROTO, RUST
 
 if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import RepoIndex
+
+_T = TypeVar("_T")
 
 # Repowise's own contract-extractor sources. Their docstrings and comments spell
 # out the syntax each dialect matches (``@app.get("/path")``, ``topic::orders``,
@@ -105,9 +107,10 @@ def _comment_mask(suffix: str, content: str, strings: bool = False) -> str | Non
 
 class _FileMemo:
     """What one file's dialects share: each gate token's presence, the masks,
-    the offsets of calls located but not named, and whether a dialect failed."""
+    the offsets of calls located but not named, what :meth:`ScanContext.once`
+    read, and whether a dialect failed."""
 
-    __slots__ = ("failed", "lines", "masks", "tokens", "unresolved")
+    __slots__ = ("failed", "lines", "masks", "results", "tokens", "unresolved")
 
     def __init__(self) -> None:
         self.tokens: dict[str, bool] = {}
@@ -115,6 +118,7 @@ class _FileMemo:
         self.masks: dict[bool, str | None] = {}
         self.lines: tuple[list[str], list[str]] | None = None
         self.unresolved: set[int] = set()
+        self.results: dict[Callable[[ScanContext], Any], Any] = {}
         self.failed = False
 
 
@@ -132,6 +136,9 @@ class ScanContext:
     ``index`` is the repo's read-only symbol table, when the repo has one.
     Every dialect may ignore it and read ``content`` exactly as before.
 
+    ``imports`` says which file of the repo a JS or TS import, or a Rust path, names, from the
+    importing file and the specifier as written; None for a package or a module nobody has.
+
     Gates and comments are read here once per file, however many dialects
     ask: :meth:`has_any` memoizes each token, and the comment mask is built
     the first time a match asks about it, so a file nothing matches in never
@@ -146,6 +153,7 @@ class ScanContext:
     index: RepoIndex | None = None
     repo_root: Path | None = None
     sql_dialect: str | None = None
+    imports: Callable[[str, str], str | None] | None = None
     _memo: _FileMemo = field(default_factory=_FileMemo, init=False, repr=False, compare=False)
 
     def has_any(self, tokens: tuple[str, ...]) -> bool:
@@ -158,6 +166,13 @@ class ScanContext:
             if found:
                 return True
         return False
+
+    def once(self, read: Callable[[ScanContext], _T]) -> _T:
+        """What *read* makes of this file, read the first time a reader asks."""
+        results = self._memo.results
+        if read not in results:
+            results[read] = read(self)
+        return results[read]
 
     def note_unresolved(self, offset: int) -> None:
         """Record a call at *offset* whose destination this file cannot settle."""
@@ -191,6 +206,11 @@ class ScanContext:
             return False
         mask = self._mask(strings)
         return mask is not None and mask[offset] != content[offset]
+
+    @property
+    def uncommented(self) -> str:
+        """The content with its comments blanked at the same offsets."""
+        return self._mask() or self.content
 
     def in_comment(self, offset: int) -> bool:
         """Whether a match at *offset* (leading whitespace skipped) sits in a comment."""
@@ -232,10 +252,12 @@ def select_files(
     traversed and every matching file re-read once per extractor. The
     orchestrator now walks once and passes the result down; *files* being None
     keeps the standalone call (and every direct test) working unchanged.
+    A component goes only to a caller whose *extensions* name it, not to all that read ``.ts``.
     """
     if files is None:
         return list(iter_source_files(repo_path, extensions, exclude))
-    return [f for f in files if f[1] in extensions]
+    unasked = tuple(JS_COMPONENTS.keys() - extensions)
+    return [f for f in files if f[1] in extensions and not f[0].lower().endswith(unasked)]
 
 
 def iter_source_files(
@@ -259,7 +281,8 @@ def iter_source_files(
     nested git repos and honours ``.gitignore``, so the scanned set matches the
     repo's actual index.
 
-    Only files whose lower-cased suffix is in *extensions* are yielded.
+    Only files whose lower-cased suffix is in *extensions* are yielded, a
+    component file (``.vue``, ``.svelte``) with the suffix ``.ts``.
     Oversized, binary, generated, and ignored files are already excluded by the
     traverser. Unreadable files are silently skipped.
 
@@ -307,6 +330,16 @@ def walk_source_files(
             yield info
 
 
+def _as_code(suffix: str, raw: bytes) -> tuple[str, bytes]:
+    """The suffix and bytes a dialect reads: a component is TypeScript, its markup blanked in place."""
+    language = JS_COMPONENTS.get(suffix)
+    if language is None:
+        return suffix, raw
+    from repowise.core.ingestion.sfc_source import prepare_source
+
+    return ".ts", prepare_source(language, raw)
+
+
 def _decoded(raw: bytes) -> str:
     """UTF-8 text with universal newlines, as ``read_text`` applied before this read moved
     to bytes. Dialect regexes are written against ``\\n``."""
@@ -335,6 +368,7 @@ def held_source_files(
                 raw = (root / path).read_bytes()
             except OSError:
                 continue
+        suffix, raw = _as_code(suffix, raw)
         yield path, suffix, _decoded(raw)
 
 
@@ -354,9 +388,11 @@ def read_source_files(
         if exclude is not None and exclude(info.path):
             continue
         try:
-            content = _decoded(Path(info.abs_path).read_bytes())
+            raw = Path(info.abs_path).read_bytes()
         except OSError:
             continue
+        suffix, raw = _as_code(suffix, raw)
+        content = _decoded(raw)
         if compact_sql and suffix == ".sql":
             from .data.dialect import compact_sql_source
 

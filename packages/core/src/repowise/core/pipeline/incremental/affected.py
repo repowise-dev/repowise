@@ -153,6 +153,7 @@ def _resolvable(parsed: Any) -> bool:
             parsed.type_mentions,
             parsed.references,
             parsed.registrars,
+            parsed.celery_names,
             parsed.schema_refs,
         )
     )
@@ -651,18 +652,25 @@ def _scope_refusal(scope: set[str], parsed_files: dict[str, Any]) -> str | None:
     return None
 
 
+def _files_with_reads(parsed_files: dict[str, Any], skip: Collection[str]) -> set[str]:
+    """The files outside *skip* a build saves the reads of."""
+    from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT
+
+    return {
+        path
+        for path, parsed in parsed_files.items()
+        if path not in skip and parsed.file_info.language in READS_KEPT
+    }
+
+
 def _files_resting_on(
     parsed_files: dict[str, Any], packed: bytes | None, changed: Collection[tuple], skip: Collection[str]
 ) -> set[str] | None:
     """Files outside *skip* whose typed calls rest on a declaration in *changed*, or
     ``None`` when the last build did not save what one of them read."""
-    from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, readers, unpack_rows
+    from repowise.core.ingestion.type_engine.stored_reads import readers, unpack_rows
 
-    asked = {
-        path
-        for path, parsed in parsed_files.items()
-        if path not in skip and parsed.file_info.language in READS_KEPT
-    }
+    asked = _files_with_reads(parsed_files, skip)
     if not changed or not asked:
         return set()
     rows = unpack_rows(packed) if packed else {}
@@ -810,6 +818,33 @@ def files_calling_roots(
     return found
 
 
+def _files_typed_by_roots(
+    parsed_files: dict[str, Any], packed: bytes | None, roots: Collection[str], skip: Collection[str]
+) -> set[str] | None:
+    """Files outside *skip* whose typed calls rest on an import, of any file, rooted in one
+    of *roots*: a call on a value of a package's type is kept by the same rule, and
+    another file may have imported the type. ``None`` as in :func:`_files_resting_on`."""
+    from repowise.core.ingestion.call_external import module_root
+    from repowise.core.ingestion.external_calls import EXTERNAL_CALL_ECOSYSTEMS
+    from repowise.core.ingestion.type_engine.stored_reads import readers, unpack_rows
+
+    asked = _files_with_reads(parsed_files, skip)
+    if not asked:
+        return set()
+    rows = unpack_rows(packed) if packed else {}
+    if not asked <= rows.keys():
+        return None
+    imports = {
+        key
+        for row in rows.values()
+        for key in row
+        if key[0] == "import" and (importer := parsed_files.get(key[1])) is not None
+        if (ecosystem := EXTERNAL_CALL_ECOSYSTEMS.get(importer.file_info.language)) is not None
+        if module_root(ecosystem, key[2]) in roots
+    }
+    return readers(rows, imports) & asked
+
+
 def _calls_through_root(parsed: Any, saved: list[tuple], ecosystem: str, roots: Collection[str]) -> bool:
     """Whether a call of *parsed* can go through a package import rooted in *roots*."""
     from repowise.core.ingestion.call_external import module_root
@@ -826,7 +861,9 @@ def _calls_through_root(parsed: Any, saved: list[tuple], ecosystem: str, roots: 
     )
 
 
-def with_root_changes(graph_builder: Any, plan: Any, resolutions: dict[str, tuple]) -> Any:
+def with_root_changes(
+    graph_builder: Any, plan: Any, resolutions: dict[str, tuple], engine_reads: bytes | None = None
+) -> Any:
     """*plan* widened to the files whose package calls a top-level name change reaches.
 
     The widened plan refreshes: those files' git rows did not change, so their
@@ -839,6 +876,10 @@ def with_root_changes(graph_builder: Any, plan: Any, resolutions: dict[str, tupl
         return plan
     parsed_files = graph_builder._parsed_files
     widen = files_calling_roots(parsed_files, resolutions, plan.roots_changed, set(plan.scope))
+    typed = _files_typed_by_roots(parsed_files, engine_reads, plan.roots_changed, set(plan.scope))
+    if typed is None:
+        return PatchPlan(False, reason="no record of what typed calls were read from")
+    widen |= typed
     if not widen:
         return plan
     scope = set(plan.scope) | widen

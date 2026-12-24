@@ -24,11 +24,14 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices
 
 from ..contracts import Contract, ContractLink, ContractStore, normalize_contract_id
 from ..deployed import APP, DeployedUnit, Deployment, deployed_units
+from ..extractors.masstransit import names_itself
+from ..extractors.socket.dialect import is_event
+from ..matching.base_paths import DECLARED_PATH
 from ..origins import LinkStrategy, match_type_for
 from ..service_names import DeployedWorkload, ServiceNameMap
 from ..service_names.base import image_name
 from ..service_names.images import BROKER, IMAGE_KINDS, STORE
-from ..system_graph import node_id
+from ..system_graph import names_whole_services, node_id, provided_id
 from .access import MIN_ROUTED, services_first
 
 RUN_VIEW_VERSION = 1
@@ -55,14 +58,19 @@ _PUBLIC_HOST_RE = re.compile(r"(?:[a-z0-9_-]+\.)+[a-z]{2,}")
 
 #: ``(repo, file, line, what it says)``.
 _Row = tuple[str | None, str, int | None, str]
+#: A row, and what it says to a reader who does not see every repo, when not the same.
+_Made = _Row | tuple[str | None, str, int | None, str, str | None]
 
 
 @dataclass
 class _Evidence:
-    rows: dict[_Row, None] = field(default_factory=dict)
+    #: The rows of each :data:`_Made`, with the last of its parts.
+    rows: dict[_Row, str | None] = field(default_factory=dict)
 
-    def add(self, repo: str | None, file: str, line: int | None, says: str) -> None:
-        self.rows.setdefault((repo, file, line or None, says))
+    def add(
+        self, repo: str | None, file: str, line: int | None, says: str, own: str | None = None
+    ) -> None:
+        self.rows.setdefault((repo, file, line or None, says), own)
 
     @property
     def root_file(self) -> bool:
@@ -79,7 +87,11 @@ class _Evidence:
         more = Counter(row[0] for row in self.rows) - kept
         keys = ("repo", "file", "line", "says")
         return {
-            "evidence": [dict(zip(keys, row, strict=True)) for row in shown],
+            "evidence": [
+                # The key is on every row: one without it was stored before there was one.
+                {**dict(zip(keys, row, strict=True)), "says_own": self.rows[row]}
+                for row in shown
+            ],
             "evidence_total": len(self.rows),
             "root_file": self.root_file,
             # A root file's rows are only for a reader of all, who has the total.
@@ -103,8 +115,12 @@ class _Node:
     path: str | None = None
     detail: dict[str, Any] = field(default_factory=dict)
     libraries: tuple[str, ...] = ()
+    provides: dict[str, int] = field(default_factory=dict)
     evidence: _Evidence = field(default_factory=_Evidence)
-    marks: dict[str, bool] = field(default_factory=dict)
+    #: Keys only some nodes have.
+    marks: dict[str, Any] = field(default_factory=dict)
+    #: The repos that write or declare a topic's name themselves.
+    named_by: set[str] = field(default_factory=set)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,6 +134,7 @@ class _Node:
             "basis": self.basis,
             "detail": {k: v for k, v in self.detail.items() if v},
             "libraries": list(self.libraries),
+            "provides": self.provides,
             **self.evidence.to_dict(),
             **self.marks,
         }
@@ -134,7 +151,7 @@ class _Edge:
     contracts: set[str] = field(default_factory=set)
     evidence: _Evidence = field(default_factory=_Evidence)
 
-    def add_contract(self, contract_id: str, level: str, made: _Row) -> None:
+    def add_contract(self, contract_id: str, level: str, made: _Made) -> None:
         """Count a contract behind the edge, which is as sure as the best of them."""
         self.contracts.add(contract_id)
         self.evidence.add(*made)
@@ -201,13 +218,24 @@ class _Builder:
         self._deployment = deployment
         self._services = services
         self._shipped = libraries
+        self._programs = Counter((u.repo, u.service) for u in deployment.units)
         self.nodes: dict[str, _Node] = {}
-        self.edges: dict[tuple[str, str, str], _Edge] = {}
+        self.edges: dict[tuple[str, str, str, str], _Edge] = {}
         self._units: dict[str, list[tuple[DeployedUnit, _Node]]] = defaultdict(list)
         #: ``(file, workload name)`` to its node, None for one that is not drawn.
         self._by_workload: dict[tuple[str, str], _Node | None] = {}
         #: The first contract of each service, one it serves or reads if there is any.
         self._first_contract: dict[tuple[str, str | None], Contract] = {}
+        #: The ids of the socket messages. Any other socket contract is an endpoint.
+        self._messages: set[str] = set()
+        #: The repos with a base path that a file outside them gives, such as a config server's.
+        self._given_a_base = {
+            b.repo for b in names.base_paths if not b.file.startswith(f"{b.repo}/")
+        }
+        #: What each service provides by contract type, by its system-graph id.
+        self._provided: dict[str, dict[str, dict[str, bool]]] = defaultdict(
+            lambda: defaultdict(dict)
+        )
         self._written: set[str] = set()
         self._read: set[str] = set()
 
@@ -249,10 +277,13 @@ class _Builder:
         elif not _listens(unit) and _WORKER_WORD_RE.search(f"{unit.name} {started}".lower()):
             kind = "worker"
         service = unit.service
+        # The one program of a service goes by the service's name; what the deploy
+        # file calls it is in the evidence.
+        only = self._programs[(unit.repo, service)] == 1 and unit.folder == (service or "")
         node = _Node(
             _id("run", unit.repo, unit.folder, unit.name),
             kind,
-            unit.name,
+            self._service_name(unit.repo, service) if only else unit.name,
             "deploy_file" if workloads else "runnable_code",
             repo=unit.repo,
             repos={unit.repo, *(i.repo for i in unit.images)},
@@ -295,6 +326,9 @@ class _Builder:
         if workload.folder is not None:
             what = f"{workload.name} builds {workload.folder or 'the repository'}"
         node.evidence.add(workload.repo, _own_path(workload), None, what)
+
+    def _service_name(self, repo: str, service: str | None) -> str:
+        return self._services.get(repo, NO_SERVICES).name_of(service, repo)
 
     def _libraries(self, repo: str, service: str | None) -> tuple[str, ...]:
         shipped = self._shipped.get(repo, {}).get(service or "", ())
@@ -363,11 +397,14 @@ class _Builder:
         own = route.file.startswith(f"{route.gateway}/")
         file = route.file[len(route.gateway) + 1 :] if own else route.file
         gateways = [n for _, n in _around(self._units.get(route.gateway, []), file)] if own else []
+        units = self._units.get(route.repo or route.gateway, ())
         targets = [
             node
-            for unit, node in self._units.get(route.repo or route.gateway, ())
+            for unit, node in units
             if route.name in {unit.name, *(w.name for w in unit.workloads)}
         ]
+        if not targets and route.service:  # named by a port or a folder, not by a program
+            targets = [node for unit, node in units if unit.service == route.service]
         if len(gateways) != 1 or len(targets) != 1 or gateways[0] is targets[0]:
             return
         edge = self._edge(gateways[0], targets[0], "routes", "http", "config")
@@ -386,6 +423,9 @@ class _Builder:
         spoken = [c for c in store.contracts if c.contract_type in {*_CALLS, "topic"}]
         for contract in sorted(spoken, key=lambda c: not _runs(c)):
             self._first_contract.setdefault((contract.repo, contract.service), contract)
+            if _is_message(contract):
+                self._messages.add(normalize_contract_id(contract.contract_id))
+        self._collect_provided(store)
         for link in store.contract_links:
             if link.contract_type in _CALLS:
                 self._call(link, ends)
@@ -399,6 +439,25 @@ class _Builder:
             if calls_out and is_public_host(host):
                 self._outside_call(contract, host)
 
+    def _collect_provided(self, store: ContractStore) -> None:
+        for contract in store.contracts:
+            if contract.role == "provider" and (provided := provided_id(contract)):
+                service = node_id(contract.repo, contract.service)
+                ids = self._provided[service][contract.contract_type]
+                ids[provided] = ids.get(provided, False) or names_itself(contract)
+
+    def _set_provides(self) -> None:
+        """Count on each program what its service provides, once all programs are known."""
+        programs = Counter(n.service_id for n in self.nodes.values() if n.service_id)
+        for node in self.nodes.values():
+            # Which of several programs on one service provides it is not known.
+            if node.service_id and programs[node.service_id] == 1:
+                by_type = self._provided.get(node.service_id, {})
+                node.provides = {kind: len(ids) for kind, ids in sorted(by_type.items())}
+                own = {kind: n for kind, ids in sorted(by_type.items()) if (n := sum(ids.values()))}
+                if own != node.provides:
+                    node.marks["provides_own"] = own
+
     def _call(self, link: ContractLink, ends: Mapping[tuple[str, str, str, str], Contract]) -> None:
         contract_id, consumer_file = link.contract_id, link.consumer_file
         caller = self._program(link.consumer_repo, link.consumer_service, consumer_file, "calls")
@@ -409,11 +468,38 @@ class _Builder:
             return
         consumer_id = link.consumer_contract_id or contract_id
         end = ends.get((link.consumer_repo, consumer_file, consumer_id, "consumer"))
+        served = ends.get((link.provider_repo, link.provider_file, contract_id, "provider"))
         spoken = _spoken(contract_id)
-        made = (link.consumer_repo, consumer_file, end.line if end else None, f"calls {spoken}")
+        # A message goes from its provider, whichever end opened the socket. The system graph
+        # says who depends on whom, so there the receiver stays the source.
+        message = normalize_contract_id(contract_id) in self._messages
+        uses, provides = ("receives", "sends") if message else ("calls", "serves")
+        used_own, given_own = self._call_says_own(end, served)
+        read = (link.consumer_repo, consumer_file, end.line if end else None)
+        used = (*read, f"{uses} {spoken}", used_own)
+        line = served.line if served else None
+        given = (link.provider_repo, link.provider_file, line, f"{provides} {spoken}", given_own)
+        source, target = (server.node, caller.node) if message else (caller.node, server.node)
+        made, other = (given, used) if message else (used, given)
         level = _LEVEL[match_type_for(link.strategy) if link.strategy else link.match_type]
-        edge = self._edge(caller.node, server.node, "calls", link.contract_type, "contract")
+        edge = self._edge(source, target, "calls", link.contract_type, "contract")
         edge.add_contract(contract_id, level if caller.sure and server.sure else "guess", made)
+        # A link made from the host alone, or by hand, names no code at the other end.
+        if other[1]:
+            edge.evidence.add(*other)
+
+    def _call_says_own(
+        self, end: Contract | None, served: Contract | None
+    ) -> tuple[str | None, str | None]:
+        """The rows of a call's two ends for a reader who may not see where its path came from."""
+        if served is None:
+            # Placed by its host alone: no code at the other end writes the path.
+            return (self._says_own(end) if end else None), None
+        given = self._says_own(served)
+        if given is None:
+            return None, None
+        used = self._says_own(end) or _says(end) if end else f"calls {given.partition(' ')[2]}"
+        return used, given
 
     def _outside_call(self, contract: Contract, host: str) -> None:
         caller = self._program(
@@ -461,6 +547,8 @@ class _Builder:
             # The reader of a queue or a pattern does not write the topic's name.
             topic.repos.add(contract.repo)
             topic.evidence.add(*made)
+            if names_itself(contract):
+                topic.named_by.add(contract.repo)
         (self._written if sends else self._read).add(topic_id)
         program = self._program(
             contract.repo, contract.service, contract.file_path, "calls" if sends else "reads"
@@ -469,7 +557,9 @@ class _Builder:
             return
         ends = (program.node, topic, "publishes") if sends else (topic, program.node, "delivers")
         level = "unmeasured" if program.sure else "guess"
-        self._edge(*ends, "topic", "contract").add_contract(topic_contract, level, made)
+        # The topic it is joined to is only shown to a reader who may see its name.
+        own = None if own_id == topic_id else self._says_own(contract)
+        self._edge(*ends, "topic", "contract").add_contract(topic_contract, level, (*made, own))
 
     def _program(
         self, repo: str, service: str | None, file: str, does: str, *, create: bool = True
@@ -509,12 +599,11 @@ class _Builder:
         runs = _runs(contract)
         if does != "calls" and not runs:
             return None
-        services = self._services.get(repo, NO_SERVICES)
         node = self._node(
             _Node(
                 key,
                 "app" if runs else "client",
-                services.name_of(service, repo) if service else repo,
+                self._service_name(repo, service),
                 "runnable_code" if runs else "contract",
                 repo=repo,
                 repos={repo},
@@ -523,13 +612,22 @@ class _Builder:
                 libraries=self._libraries(repo, service),
             )
         )
-        if contract.contract_type == "topic":
-            does = "reads" if runs else "sends to"
-        else:
-            does = "serves" if runs else "calls"
-        says = f"{does} {_spoken(contract.contract_id)}"
-        node.evidence.add(repo, contract.file_path, contract.line, says)
+        own = self._says_own(contract)
+        node.evidence.add(repo, contract.file_path, contract.line, _says(contract), own)
         return node
+
+    def _says_own(self, contract: Contract) -> str | None:
+        """What *contract* says without another repo's help; None when its id needs none.
+
+        A message type can be known from the repo that declares it, and the base
+        path of a call from the service it reaches.
+        """
+        if not names_itself(contract):
+            return "sends a message" if contract.role == "provider" else "reads messages"
+        path = contract.meta.get(DECLARED_PATH)
+        if path and (contract.role == "consumer" or contract.repo in self._given_a_base):
+            return f"{_verb(contract)} {contract.meta['method']} {path}"
+        return None
 
     # -- rows -------------------------------------------------------------
 
@@ -544,21 +642,23 @@ class _Builder:
     def _edge(
         self, source: _Node, target: _Node, kind: str, protocol: str | None, basis: str
     ) -> _Edge:
-        key = (source.id, target.id, kind)
-        edge = self.edges.get(key)
-        if edge is None or (edge.basis == "config" and basis == "contract"):
+        ends = (source.id, target.id, kind)
+        if basis == "contract":
             # The code says more than the configuration that agrees with it.
-            edge = self.edges[key] = _Edge(source.id, target.id, kind, protocol, basis)
-        return edge
+            self.edges.pop((*ends, ""), None)
+        key = (*ends, protocol or "")
+        return self.edges.setdefault(key, _Edge(*ends, protocol, basis))
 
     def view(self, repos: list[str], generated_at: str) -> dict[str, Any]:
         used = {end for edge in self.edges.values() for end in (edge.source, edge.target)}
         for node in self.nodes.values():
             if node.kind == "topic":
                 node.marks = {
+                    "named_by": sorted(node.named_by),
                     **({} if node.id in self._read else {"unread": True}),
                     **({} if node.id in self._written else {"unwritten": True}),
                 }
+        self._set_provides()
         nodes = [
             n.to_dict()
             for n in sorted(self.nodes.values(), key=lambda n: (n.kind, n.repo or "", n.name, n.id))
@@ -578,32 +678,38 @@ class _Builder:
             "services_first": services_first(nodes, edges),
             "nodes": nodes,
             "edges": edges,
-            "notes": self._notes(),
+            "notes": self._notes(repos),
         }
 
     def _edge_row(self, edge: _Edge) -> dict[str, Any]:
         ends = (self.nodes[edge.source], self.nodes[edge.target])
         repos = {n.repo for n in ends if n.repo} | {row[0] for row in edge.evidence.rows if row[0]}
         return {
-            "id": _id("edge", edge.source, edge.target, edge.kind),
+            "id": _id("edge", edge.source, edge.target, edge.kind, edge.protocol),
             "source": edge.source,
             "target": edge.target,
             "kind": edge.kind,
             "protocol": edge.protocol,
             "basis": edge.basis,
             "count": len(edge.contracts),
+            "whole_services": names_whole_services(edge.contracts),
             "level": edge.level,
             "repos": sorted(repos),
             **edge.evidence.to_dict(),
         }
 
-    def _notes(self) -> list[dict[str, str | None]]:
+    def _notes(self, repos: Iterable[str]) -> list[dict[str, str | None]]:
         """What the view leaves out. Without a repo, it is about files of any of them."""
         shown = {n.repo for n in self.nodes.values() if n.repo}
         deployed = {n.repo for n in self.nodes.values() if n.basis == "deploy_file"}
         notes: list[dict[str, str | None]] = [
             {"repo": r, "code": "no_deploy_files", "text": f"No deploy file found in {r}"}
             for r in sorted(shown - deployed)
+        ]
+        named = {repo for n in self.nodes.values() for repo in n.repos}
+        notes += [
+            {"repo": r, "code": "nothing_found", "text": f"Nothing that runs was found in {r}"}
+            for r in sorted(set(repos) - named)
         ]
         notes += [
             {
@@ -615,6 +721,12 @@ class _Builder:
             for repo in sorted(self._services)
             if self._services[repo].paths and repo not in self._shipped
         ]
+        if unread := len(self._names.unread):
+            files = (
+                "1 deploy or settings file" if unread == 1 else f"{unread} deploy or settings files"
+            )
+            text = f"{files} could not be read"
+            notes.append({"repo": None, "code": "unread_files", "text": text})
         left_out = (
             ("unread_images", self._deployment.unread, "no image name in the file"),
             ("unmatched", len(self._deployment.unmatched), "several programs run the same code"),
@@ -672,9 +784,27 @@ def _runs(contract: Contract) -> bool:
     return contract.role == ("consumer" if contract.contract_type == "topic" else "provider")
 
 
+def _is_message(contract: Contract) -> bool:
+    return contract.contract_type == "socket" and is_event(contract.meta)
+
+
+def _verb(contract: Contract) -> str:
+    provides = contract.role == "provider"
+    if contract.contract_type == "topic":
+        return "sends to" if provides else "reads"
+    if _is_message(contract):
+        return "sends" if provides else "receives"
+    return "serves" if provides else "calls"
+
+
+def _says(contract: Contract) -> str:
+    return f"{_verb(contract)} {_spoken(contract.contract_id)}"
+
+
 def _spoken(contract_id: str) -> str:
-    """``http::GET::/orders`` as ``GET /orders``."""
-    return " ".join(part for part in contract_id.split("::")[1:] if part != "*") or contract_id
+    """``http::GET::/orders`` as ``GET /orders``, a whole gRPC service by its name."""
+    spoken = " ".join(part for part in contract_id.split("::")[1:] if part != "*") or contract_id
+    return spoken.removesuffix("/*") if contract_id.startswith("grpc::") else spoken
 
 
 __all__ = ["MAX_EVIDENCE", "RUN_VIEW_VERSION", "build_run_view", "is_public_host"]

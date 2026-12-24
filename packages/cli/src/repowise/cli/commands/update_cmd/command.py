@@ -27,7 +27,7 @@ from repowise.cli.commands._index_outcome import (
     record_index_outcome,
     refresh_read_snapshots,
     refresh_repo_contracts,
-    refresh_stale_routes,
+    refresh_stale_tables,
 )
 from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.exit_codes import EXIT_DEGRADED, IntendedExit
@@ -58,6 +58,7 @@ from repowise.cli.helpers import (
 )
 from repowise.cli.ui.mode_names import scope_line
 from repowise.core.cache_seal import sweep_orphan_temps
+from repowise.core.damaged_index import damaged_index
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.ingestion.extractor_claims import (
     EXTRACTOR_CLAIMS_KEY,
@@ -244,7 +245,7 @@ def _finish_outcome(
         with timed(timings, "read_snapshots"):
             refresh_read_snapshots(repo_path)
         with timed(timings, "routes"):
-            refresh_stale_routes(repo_path)
+            refresh_stale_tables(repo_path)
         with timed(timings, "contracts"):
             refresh_repo_contracts(repo_path)
     with timed(timings, "editor_files"):
@@ -770,7 +771,7 @@ def _errors_reported(run: UpdateRun):
         raise  # The owning update reports this only after saving the hold.
     except Exception as exc:
         if run.emitter is not None:
-            run.emitter.error(str(exc))
+            run.emitter.error(" ".join(damaged_index(exc) or (str(exc),)))
         raise
 
 
@@ -1295,7 +1296,8 @@ def _announce_rework(run: UpdateRun) -> None:
         console.print(
             "[yellow]Health analyzer changed since this index was scored; re-scoring.[/yellow]"
             if run.analyzer_changed
-            else "[yellow]Parser changed since this index was built; re-parsing.[/yellow]"
+            else "[yellow]Another Repowise version built this index's graph; "
+            "rebuilding it once.[/yellow]"
         )
     if run.renderer_changed:
         console.print(
@@ -1423,43 +1425,11 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
             save_state(repo_path, healed)
         stamp_head_commit(repo_path, head)
         heal_commit_offsets(repo_path)
-        run_async(_reread_versioned_tables(repo_path))
         _finish_outcome(repo_path, opts.agents_md)
         # Current index: any pending marker is caught up.
         consume_update_pending(repo_path, head)
     finally:
         release_update_lock(repo_path)
-
-
-async def _reread_versioned_tables(repo_path: Path) -> None:
-    """Re-read the route table and statement sites when this version reads them
-    differently from the stored rows (their fingerprint), with no file changed:
-    the update that installs a new version is often one at the same commit."""
-    from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.core.persistence import (
-        create_engine,
-        create_session_factory,
-        get_repository_by_path,
-        get_session,
-    )
-    from repowise.core.persistence.database import has_db_store
-    from repowise.core.pipeline.incremental import refresh_routes, refresh_sites
-
-    if not has_db_store(repo_path):
-        return
-    engine = create_engine(get_db_url_for_repo(repo_path))
-    try:
-        async with get_session(create_session_factory(engine)) as session:
-            repo = await get_repository_by_path(session, str(repo_path))
-            if repo is None:
-                return
-            # An empty diff reads on a fingerprint change alone.
-            await refresh_routes(session, repo.id, repo_path, [])
-            await refresh_sites(session, repo.id, repo_path, [])
-    except Exception as exc:  # a heal never turns a clean no-op into an error
-        log.warning("versioned_tables_not_reread", error=str(exc))
-    finally:
-        await engine.dispose()
 
 
 def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
@@ -1953,9 +1923,11 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     # Pages an older renderer wrote: the cascade only reaches changed files.
     stale_renderer_paths = _stale_renderer_paths(run.repo_path, run.parsed_files)
     run.timings.stop("plan_pages")
-    from .stale_targets import stale_flow_pages
+    from .stale_targets import stale_flow_pages, stale_front_pages
 
-    stale_flow_pages(run)
+    stale_flow_pages(run, dry_run=opts.dry_run)
+    if not opts.dry_run:
+        stale_front_pages(run)
     _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
     _widen_for_full_render(run)
     _report_page_plan(run)
@@ -2087,7 +2059,11 @@ def _report_page_plan(run: UpdateRun) -> None:
 def _analyze_changes(run: UpdateRun) -> None:
     """Partial health, dead code and doc drift over the changed files."""
     # Unchanged files' pages need the complexity and git rows only the store still holds.
-    from .deterministic import hydrate_symbol_complexity, with_stored_git_meta
+    from .deterministic import (
+        hydrate_symbol_complexity,
+        repo_wide_git_meta,
+        with_stored_git_meta,
+    )
 
     hydrate_symbol_complexity(
         run.repo_path,
@@ -2105,8 +2081,13 @@ def _analyze_changes(run: UpdateRun) -> None:
     drop_transient_git_signals(list(run.git_meta_map.values()))
     # No new commit: an empty map keeps the persist from walking for commits.
     run.persisted_git_meta = {} if run.working_tree_only else run.git_meta_map
-    run.render_git_meta = with_stored_git_meta(
-        run.repo_path, run.git_meta_map, run.affected.regenerate
+    # The pages that count history repo-wide are among those of a full render.
+    run.render_git_meta = (
+        repo_wide_git_meta(
+            run.repo_path, run.git_meta_map, run.git_decay_map, run.exclude_patterns
+        )
+        if run.full_generation or run.renderer_changed
+        else with_stored_git_meta(run.repo_path, run.git_meta_map, run.affected.regenerate)
     )
     if run.render_git_meta is None:
         _keep_pages_without_git(run)
@@ -2370,6 +2351,7 @@ def _render_template_page_set(
                 graph_builder=run.graph_builder,
                 repo_structure=run.repo_structure,
                 git_meta_map=run.render_git_meta,
+                git_decay_map=run.git_decay_map,
                 page_ids=structure_ids,
                 cfg=run.cfg,
                 concurrency=opts.concurrency,
@@ -2565,6 +2547,12 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
 
     if run.full_git_summaries:
         _stamp_git_history(run.state, run.full_git_summaries[0], docs.failed_steps)
+    if docs.failed_steps:
+        from .persistence import record_repair_marker
+
+        # With the first save below, whose ``graph_update`` record says the graph was
+        # built: what reads the state next must see that it was not all stored.
+        record_repair_marker(run.state, dict(run.state), docs.failed_steps)
     # Saved before the editor files quote it.
     _stamp_scope(repo_path, run.state, docs.failed_steps)
     stamp_file_page_scope(
@@ -2768,13 +2756,10 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
     if run.knowledge_graph_result is not None:
         _export_knowledge_graph(run)
 
-    # Before the pointer moves: the marker keeps the old one. A clean run leaves
-    # an earlier marker for the index-only update that widens to it.
+    # ``_docs_update`` recorded the marker, before the pointer moves here. A clean run
+    # leaves an earlier one for the index-only update that widens to it.
     clear_prune_refusal(state)
     if docs.failed_steps:
-        from .persistence import record_repair_marker
-
-        record_repair_marker(state, dict(state), docs.failed_steps)
         # A failed render retries at this commit.
         state.pop(STALE_PAGES_PLANNED_KEY, None)
         console.print(
@@ -2832,6 +2817,7 @@ def _run_cross_repo_hooks(run: UpdateRun) -> None:
     try:
         ws_root = find_workspace_root(run.repo_path)
         if ws_root is not None:
+            from repowise.cli.commands.workspace_cmd._shared import print_pattern_changes
             from repowise.core.workspace import WorkspaceConfig
             from repowise.core.workspace.update import run_cross_repo_hooks
 
@@ -2841,6 +2827,7 @@ def _run_cross_repo_hooks(run: UpdateRun) -> None:
                 console.print("Running cross-repo analysis...")
                 run_async(run_cross_repo_hooks(ws_config, ws_root, [alias]))
                 console.print("[green]Cross-repo analysis updated.[/green]")
+                print_pattern_changes(ws_root)
     except Exception as exc:
         # Never fails the update, but is not reported as clean either.
         run.degraded.append(f"Cross-repo analysis: {exc}")
@@ -3131,6 +3118,12 @@ def _apply_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if opts.dry_run:
         console.print("[yellow]Dry run: no pages regenerated.[/yellow]")
         return _emit_done(run, UpdateOutcome.DRY_RUN)
+    if run.extraction_changed:
+        # Every score reads the graph; :func:`full_rescore_due` answers this stamp.
+        from repowise.core.workspace.update.state import owe_rescore
+
+        owe_rescore(run.repo_path)
+        run.state["health_analyzer_version"] = 0
     _analyze_changes(run)
     _refresh_knowledge_graph_stage(run)
     outcome = _index_only_update(opts, run) if run.index_only else _docs_update(opts, run)

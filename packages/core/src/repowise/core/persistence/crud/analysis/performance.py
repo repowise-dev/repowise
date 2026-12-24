@@ -1787,7 +1787,7 @@ async def _function_context(
     """
     from ....evidence.function_tests import benchmark_command, is_benchmark, row_tests
     from ....evidence.ingest import load_origins
-    from ....ingestion.models import SYMBOL_USE_EDGE_TYPES
+    from ....ingestion.models import CALLER_EDGE_TYPES
     from ....ingestion.symbol_identity import file_of_symbol
     from ..git import function_owner_history
     from ..graph import get_node_degree_counts_bulk
@@ -1802,7 +1802,7 @@ async def _function_context(
         session,
         repository_id,
         symbol_ids,
-        edge_types=sorted(SYMBOL_USE_EDGE_TYPES),
+        edge_types=sorted(CALLER_EDGE_TYPES),
         exclude_spec=exclude_spec,
     )
     constructs: dict[str, set[str]] = {}
@@ -2072,11 +2072,11 @@ async def _callers_of(
     constructs its class (``crud.construction_edges``), listed after its
     direct callers, and those reaching it only that way go into *constructs*.
     """
-    from ....ingestion.models import SYMBOL_USE_EDGE_TYPES
+    from ....ingestion.models import CALLER_EDGE_TYPES
     from ..graph import construction_edges, get_links_into
 
     out: dict[str, list[str]] = {}
-    for link in await get_links_into(session, repository_id, symbol_ids, SYMBOL_USE_EDGE_TYPES):
+    for link in await get_links_into(session, repository_id, symbol_ids, CALLER_EDGE_TYPES):
         out.setdefault(link.target, []).append(link.source)
     built = (
         await construction_edges(session, repository_id, symbol_ids)
