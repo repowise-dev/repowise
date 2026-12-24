@@ -106,6 +106,16 @@ def test_an_isolated_service_and_a_repo_without_contracts_are_partial():
     assert evidence.reasons[1].subjects == ["infra"]
 
 
+def test_routes_left_out_are_a_reason_that_names_the_repo():
+    graph = _graph(["web", "api"], [_edge("web", "api")])
+    graph.diagnostics.http_routes_unresolved = {"api": 5}
+    evidence = graph_evidence(graph)
+    assert evidence.state == EVIDENCE_PARTIAL
+    assert _codes(evidence) == ["routes_left_out"]
+    assert evidence.reasons[0].subjects == ["api"]
+    assert evidence.reasons[0].message.startswith("5 route(s) were found but left out")
+
+
 def test_a_co_change_edge_connects_nothing():
     graph = _graph(["a", "b"], [_edge("a", "b", "co_change", structural=False)])
     assert graph_evidence(graph).state == EVIDENCE_INSUFFICIENT
@@ -123,8 +133,11 @@ def test_every_service_on_a_runtime_edge_is_measured():
 def test_every_rule_reports_a_closed_state():
     """A rule's reason names the state it implies, from the closed vocabulary."""
     worst = _graph(["x"], [], walked=["x", "y"])
+    left_out = _graph(["a", "b"], [_edge("a", "b")])
+    left_out.diagnostics.http_routes_unresolved = {"a": 1}
     graphs = [
         worst,
+        left_out,
         _graph(["a", "b"], []),
         _graph(["a", "b"], [_edge("a", "b", "package")]),
         _graph(["a", "b", "c"], [_edge("a", "b"), _edge("a", "c", "package")]),
