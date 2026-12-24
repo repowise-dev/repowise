@@ -921,7 +921,7 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
         tour_stops=tuple(run.tour_stops),
         doc_sources=_doc_sources(run),
         journeys=tuple(run_journeys(run)),
-        flow_plans=tuple(run.flow_plans()),
+        flow_plans=tuple(run.titled_flow_plans()),
         parts=parts,
         surfaces=_surfaces(run),
     )

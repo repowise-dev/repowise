@@ -185,16 +185,20 @@ def stale_flow_pages(run: UpdateRun) -> int:
     return touched
 
 
-def _graph_operations(run: UpdateRun) -> tuple[dict[str, str], str]:
-    """The title of every flow page the graph selects, and what How It Works says of them."""
+def _graph_operations(run: UpdateRun, kept: dict[str, str]) -> tuple[dict[str, str], str]:
+    """The title of every flow page the graph selects, and what How It Works says of them.
+
+    *kept* are the titles of the pages this update does not write.
+    """
     from repowise.core.generation.flow_pages import plans_for_index
+    from repowise.core.generation.flow_titles import titled
     from repowise.core.generation.onboarding.subkinds.how_it_works import (
         walkthrough_digest,
         walkthroughs,
     )
 
     plans = plans_for_index(run.graph_builder, run.parsed_files or [])
-    rows = walkthroughs(plans, run.graph_builder.graph())
+    rows = walkthroughs(titled(plans, kept), run.graph_builder.graph())
     return {plan.page_id: plan.title for plan in plans}, walkthrough_digest(rows)
 
 
@@ -247,13 +251,23 @@ async def _decay_flow_pages(run: UpdateRun, changed: set[str]) -> tuple[int, set
             rows = [(*row, json.loads(meta or "{}")) for *row, meta in found]
             if not rows:
                 return 0, set()
-            titles, digest = _graph_operations(run)
             touched = {
                 (page_id, provider)
-                for page_id, title, provider, meta in rows
+                for page_id, _, provider, meta in rows
                 if changed.intersection(meta.get("file_paths") or ())
-                or _tells_other_operations(page_id, title, provider, meta, titles, digest)
             }
+            try:
+                titles, digest = _graph_operations(
+                    run, {pid: title for pid, title, provider, _ in rows if provider != "template"}
+                )
+            except Exception as exc:
+                run.degraded.append(f"Flow page titles: {exc}")
+            else:
+                touched |= {
+                    (page_id, provider)
+                    for page_id, title, provider, meta in rows
+                    if _tells_other_operations(page_id, title, provider, meta, titles, digest)
+                }
             await mark_page_ids_stale(session, repo.id, {page_id for page_id, _ in touched})
             return len(touched), {pid for pid, provider in touched if provider == "template"}
     finally:

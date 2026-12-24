@@ -111,7 +111,7 @@ def test_only_keyless_pages_are_queued_for_a_free_re_render(run):
 def test_a_page_another_operation_renamed_is_rendered_again(run, monkeypatch):
     # Titles are told apart among all flow pages, so one can change with no file of its own.
     titles = {"flow_page:d.py::serve": "Serve (serve in d.py)", "flow_page:old.py::gone": "New"}
-    monkeypatch.setattr(stale_targets, "_graph_operations", lambda _run: (titles, ""))
+    monkeypatch.setattr(stale_targets, "_graph_operations", lambda _run, _kept: (titles, ""))
     run.file_diffs = [SimpleNamespace(path="z.py", old_path=None)]
     assert stale_targets.stale_flow_pages(run) == 1
     assert run.stale_deterministic_ids == {"flow_page:d.py::serve"}
@@ -129,3 +129,10 @@ def test_a_change_no_flow_walks_through_touches_nothing(run):
     assert stale_targets.stale_flow_pages(run) == 0
     assert set(asyncio.run(_freshness(run.repo_path)).values()) == {"fresh"}
     assert run.stale_deterministic_ids == set()
+
+
+def test_a_selection_that_raises_still_decays_by_file(run):
+    run.graph_builder = SimpleNamespace(graph=None)
+    assert stale_targets.stale_flow_pages(run) == 2
+    assert run.stale_deterministic_ids == {"flow_page:a.py::run"}
+    assert [entry.split(":")[0] for entry in run.degraded] == ["Flow page titles"]

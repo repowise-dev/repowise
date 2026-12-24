@@ -233,7 +233,7 @@ def run_journeys(run: Any) -> list[Journey]:
     prior = getattr(run.gen, "_prior_pages", {}) or {}
     written = getattr(run, "flow_page_contents", {}) or {}
     out: list[Journey] = []
-    for plan in run.flow_plans():
+    for plan in run.titled_flow_plans():
         stored = prior.get(plan.page_id)
         if stored is not None and stored.provider_name == "template":
             stored = None  # a keyless stub lists steps; it tells no journey

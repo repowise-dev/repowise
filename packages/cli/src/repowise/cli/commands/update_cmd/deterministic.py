@@ -217,6 +217,7 @@ def regenerate_deterministic_page_ids(
         vector_store=vector_store,
         stats_out=stats_out,
         embed_during_generation=embed_during_generation,
+        external_systems=_declared_systems(repo_path, page_ids, degraded),
     )
     onboarding = {pid for pid in page_ids if pid.startswith("onboarding:")}
     if onboarding and len(degraded) == degraded_before:
@@ -228,6 +229,19 @@ def regenerate_deterministic_page_ids(
         # upgrade when the generator reports the ids that failed.
         retire_unproduced(repo_path, onboarding, pages)
     return pages
+
+
+def _declared_systems(repo_path: Path, page_ids: set[str], degraded: list[str]) -> list[dict]:
+    """The declared dependencies, which the repository-wide pages tell its kind from."""
+    if not any(pid.partition(":")[0] in _REPO_WIDE_MODEL_TYPES for pid in page_ids):
+        return []
+    from repowise.core.ingestion.external_systems import external_system_rows
+
+    try:
+        return external_system_rows(repo_path)
+    except Exception as exc:
+        degraded.append(f"Declared dependencies: {exc}")
+        return []
 
 
 def _history_page_ids() -> set[str]:
@@ -283,6 +297,7 @@ def _render_pages(
     vector_store: Any = None,
     stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
+    external_systems: list[dict] | None = None,
 ) -> list:
     """Render the changed files' pages from structure (free, no LLM).
 
@@ -378,6 +393,7 @@ def _render_pages(
                     repo_path=repo_path,
                     dead_code_report=dead_code_report,
                     only_page_ids=only_page_ids,
+                    external_systems=external_systems,
                     # Without it a failed embed was logged and nothing else.
                     on_warning=degraded.append,
                 )

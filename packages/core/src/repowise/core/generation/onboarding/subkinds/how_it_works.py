@@ -30,7 +30,7 @@ from repowise.core.entries.model import ROUTE
 
 from ....support_paths import is_example_project_path
 from ...entry_points import orientation_entry_points
-from ...flow_titles import doc_line
+from ...flow_titles import doc_line, in_markdown
 from ..docs import DocSection, doc_sections, rank_by_overlap, terms
 from ..registry import SubkindSpec, register
 from ..signals import OnboardingSignals, file_layer_map
@@ -122,6 +122,11 @@ class Walkthrough:
     path: str
     calls: list[str]
 
+    @property
+    def name(self) -> str:
+        """The title for the page's Markdown."""
+        return in_markdown(self.title)
+
 
 @dataclass
 class HowItWorksContext:
@@ -149,7 +154,7 @@ class HowItWorksContext:
         Not the diagrams, which are repaired after a page is written: the stored
         text would differ from the one this run read.
         """
-        return "".join(f"{j.title}|{j.opening}|{_FENCE.sub('', j.stages)}" for j in self.journeys)
+        return "".join(f"{j.title}|{j.opening}|{_DIAGRAM.sub('', j.stages)}" for j in self.journeys)
 
     def page_metadata(self) -> dict[str, Any]:
         return {
@@ -304,8 +309,8 @@ def _normalize_tour_step(step: dict) -> dict:
     }
 
 
-#: A fenced block, or the start of one the text was cut in.
-_FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
+#: A diagram, or the start of one the text was cut in.
+_DIAGRAM = re.compile(r"```mermaid.*?(?:```|\Z)", re.S)
 #: Identifiers in backticks: the function and command names a walkthrough uses.
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
 _ARCH_WORDS = ("architecture", "design", "internals", "lifecycle", "overview", "how it works")

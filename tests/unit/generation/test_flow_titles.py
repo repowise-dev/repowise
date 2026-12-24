@@ -7,7 +7,7 @@ import pytest
 
 from repowise.core.entries.model import CLI, FUNCTION, ROUTE, Entry
 from repowise.core.generation.flow_pages import FlowStep
-from repowise.core.generation.flow_titles import flow_titles
+from repowise.core.generation.flow_titles import flow_titles, in_markdown
 
 
 def _titles(*flows: tuple[str, str, str, str, str]) -> list[str]:
@@ -33,6 +33,9 @@ def _title(name: str, doc: str = "") -> str:
         ("Orders.create", "Place an order.", "Place an order (Orders.create)"),
         # A Go comment opens with the name.
         ("API.CreateUser", "CreateUser creates a user", "Creates a user (API.CreateUser)"),
+        # The name is the verb, or the verb needs it.
+        ("Orders.send", "send an email.", "Send an email (Orders.send)"),
+        ("Conn.Close", "Close is a no-op.", "Close is a no-op (Conn.Close)"),
         ("run", "Run ``build`` on *every* file.", "How run in orders.py works"),
         ("run", "Use _FAST_ mode.", "How run in orders.py works"),
         ("run", "Runs.", "How run in orders.py works"),
@@ -71,3 +74,11 @@ def test_titles_that_would_read_the_same_name_the_place() -> None:
         "Send the mail (go in a/job.py)",
         "Send the mail (go in b/job.py)",
     ]
+
+
+def test_a_title_keeps_its_stars_and_underscores_in_markdown() -> None:
+    assert in_markdown("How a request to /files/* is handled") == (
+        "How a request to `/files/*` is handled"
+    )
+    assert in_markdown("How run in a/__main__.py works") == "How run in `a/__main__.py` works"
+    assert in_markdown("Send it (send_mail)") == "Send it (send_mail)"

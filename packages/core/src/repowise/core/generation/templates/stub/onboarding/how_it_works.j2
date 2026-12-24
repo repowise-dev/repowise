@@ -17,7 +17,7 @@
 {% if ctx.walkthroughs | length == 1 %}One operation, followed{% else %}The {{ ctx.walkthroughs | length }} main operations, each followed{% endif %} through the code on its own page.
 
 {% for w in ctx.walkthroughs -%}
-- **{{ w.title }}**: {% if w.does %}{{ w.does }}{{ "" if w.does.endswith("…") else "." }} {% endif %}Starts in `{{ w.start }}` (`{{ w.path }}`){% if w.calls %} and calls {% for c in w.calls %}`{{ c }}`{% if not loop.last %}{{ " and " if loop.revindex == 2 else ", " }}{% endif %}{% endfor %}{% endif %}.
+- **{{ w.name }}**: {% if w.does %}{{ w.does }}{{ "" if w.does.endswith("…") else "." }} {% endif %}Starts in `{{ w.start }}` (`{{ w.path }}`){% if w.calls %} and calls {% for c in w.calls %}`{{ c }}`{% if not loop.last %}{{ " and " if loop.revindex == 2 else ", " }}{% endif %}{% endfor %}{% endif %}.
 {% endfor %}
 {% else %}
 {% if ctx.entry_points %}

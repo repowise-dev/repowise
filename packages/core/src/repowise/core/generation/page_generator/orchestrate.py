@@ -233,6 +233,7 @@ class _GenerationRun:
         #: ``page id -> content`` of the walkthroughs this run wrote, read by
         #: the front page and How It Works.
         self.flow_page_contents: dict[str, str] = {}
+        self.flow_page_titles: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Setup
@@ -249,6 +250,15 @@ class _GenerationRun:
 
             self._flow_plans = plans_for_index(self.graph_builder, self.parsed_files)
         return self._flow_plans
+
+    def titled_flow_plans(self) -> list[Any]:
+        """:meth:`flow_plans` as the pages are called once this run has written its own."""
+        from ..flow_titles import titled
+        from ..interlinking import stored_titles
+
+        return titled(
+            self.flow_plans(), {**stored_titles(self.gen._prior_pages), **self.flow_page_titles}
+        )
 
     def _flow_page_count(self) -> int:
         """Flow pages this run will emit; none on a file-pages-only update."""
@@ -656,9 +666,7 @@ class _GenerationRun:
         self.layer_order_ids = compute_layer_order(file_layers, import_edges)
         # Tests keep their place in the tree but are not a layer of the stack.
         self.layer_order = [
-            display_of.get(lid, lid)
-            for lid in self.layer_order_ids
-            if not is_adjacent_layer(lid)
+            display_of.get(lid, lid) for lid in self.layer_order_ids if not is_adjacent_layer(lid)
         ]
 
     # ------------------------------------------------------------------
@@ -931,6 +939,9 @@ class _GenerationRun:
             for p in walkthroughs
             if p.page_type == "flow_page" and p.provider_name != "template"
         }
+        self.flow_page_titles = {
+            p.page_id: p.title for p in walkthroughs if p.page_type == "flow_page"
+        }
         with timed(self.timings, "generation.llm.build.level6"):
             level6 = await _levels.build_level6_coros(self)
         with timed(self.timings, "generation.llm.build.level8"):
@@ -1042,7 +1053,9 @@ class _GenerationRun:
                     from ..kg_enrichment import enrich_tour_with_wiki_links
 
                     rp = (
-                        Path(self.repo_path) if not isinstance(self.repo_path, Path) else self.repo_path
+                        Path(self.repo_path)
+                        if not isinstance(self.repo_path, Path)
+                        else self.repo_path
                     )
                     kg_path = rp / ".repowise" / "knowledge-graph.json"
                     if kg_path.exists():
@@ -1175,9 +1188,7 @@ async def _new_vectors_only(run: Any, items: list, pages: list) -> list:
         return items
     if run._stored_vector_ids is None:
         current_width = await run.vector_store.holds_current_vectors()
-        run._stored_vector_ids = (
-            await run.vector_store.list_page_ids() if current_width else set()
-        )
+        run._stored_vector_ids = await run.vector_store.list_page_ids() if current_width else set()
     current = same & run._stored_vector_ids
     return [item for item in items if item[0] not in current]
 

@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.entries.model import API, CLI, ROUTE, TOOL, Entry
 
 from .flow_trace import FlowStep
 
+if TYPE_CHECKING:
+    from .flow_pages import FlowPlan
+
+# "CreateUser creates a user", as Go comments open. Not "Close is a no-op", whose
+# verb needs its subject, nor "load config", where the verb is the name.
+_NAME_THEN_VERB = re.compile(r"(?!(?:is|was|has|does)\b)[a-z]+s\b")
+# A word whose stars or outer underscores Markdown would read as emphasis.
+_MARKUP_WORD = re.compile(r"[^\s()]*(?:\*|(?<!\w)_|_(?!\w))[^\s()]*")
 # A longer sentence is a description, not a name to list and link by.
 _TITLE_CHARS = 72
 # Markup, a tag, a signature or a section label ("Args:", "Deprecated:"): text
@@ -30,16 +39,13 @@ def public_title(entry: Entry) -> str | None:
 
 
 def doc_line(attrs: Mapping[str, Any]) -> str:
-    """The first sentence of a function's docstring as plain text, "" when it has none.
-
-    Go comments open with the function's own name, which the reader has already.
-    """
+    """The first sentence of a function's docstring as plain text, "" when it has none."""
     from .page_generator.file_facts import first_sentence
 
     text = first_sentence(attrs.get("docstring")).replace("`", "").rstrip(".")
     name = str(attrs.get("name") or "")
     head, _, rest = text.partition(" ")
-    if name and head == name and rest:
+    if name and head == name and not name.islower() and _NAME_THEN_VERB.match(rest):
         text = rest
     if _NOT_PROSE.search(text):
         return ""
@@ -80,3 +86,16 @@ def flow_titles(entries: Sequence[Entry], heads: Sequence[FlowStep], graph: Any)
         title if plain.count(title) == 1 else _with_place(public, head, attrs)
         for title, (public, head, attrs) in zip(plain, rows, strict=True)
     ]
+
+
+def titled(plans: Iterable[FlowPlan], titles: Mapping[str, str]) -> list[FlowPlan]:
+    """*plans* under the names their pages carry (*titles*, by page id).
+
+    A page that is not written again keeps its title, and other pages link by it.
+    """
+    return [replace(plan, title=titles.get(plan.page_id) or plan.title) for plan in plans]
+
+
+def in_markdown(title: str) -> str:
+    """*title* for bold prose, which still reads, and links, as the title."""
+    return _MARKUP_WORD.sub(lambda m: f"`{m[0]}`", title)

@@ -59,7 +59,9 @@ def _index(repo: Path):
     return asyncio.run(run_pipeline(repo, generate_docs=False))
 
 
-def _render(repo: Path, index, page_ids: set[str], degraded: list[str]) -> list:
+def _render(
+    repo: Path, index, page_ids: set[str], degraded: list[str], prior: dict | None = None
+) -> list:
     return regenerate_deterministic_page_ids(
         repo_path=repo,
         parsed_files=index.parsed_files,
@@ -71,6 +73,7 @@ def _render(repo: Path, index, page_ids: set[str], degraded: list[str]) -> list:
         cfg={},
         concurrency=1,
         degraded=degraded,
+        prior_page_ids=prior,
     )
 
 
@@ -241,6 +244,24 @@ def test_how_it_works_after_an_update_reads_as_a_full_run_writes_it(repo: Path) 
     # A page a model wrote is marked and waits for its next generation.
     asyncio.run(_edit_page(repo, _HOW, provider_name="mock", freshness_status="fresh"))
     assert queued(after, "echo/entry.py") == set()
+
+
+def test_how_it_works_calls_a_page_by_the_title_it_still_has(repo: Path) -> None:
+    """A page a model wrote is not renamed by an update, and links go by title."""
+    from repowise.cli.commands.update_cmd.deterministic import load_prior_page_ids
+
+    alpha = _flow_id("alpha")
+    asyncio.run(_edit_page(repo, alpha, provider_name="mock", title="Alpha, as a model told it"))
+    index = _index(repo)
+    (page,) = _render(repo, index, {_HOW}, [], load_prior_page_ids(repo))
+    assert "**Alpha, as a model told it**" in page.content
+    assert alpha in {link["target_page_id"] for link in page.metadata["wiki_links"]}
+
+
+def test_how_it_works_after_an_update_knows_the_declared_dependencies(repo: Path) -> None:
+    (repo / "requirements.txt").write_text("fastapi\n")
+    (page,) = _render(repo, _index(repo), {_HOW}, [])
+    assert "service framework(s) detected: fastapi" in page.content
 
 
 def test_the_first_walkthrough_brings_the_page_that_lists_it(repo: Path) -> None:
