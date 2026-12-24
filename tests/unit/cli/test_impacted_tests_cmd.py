@@ -518,6 +518,18 @@ def _add_test(repo, path: str, imports: str, reason: str | None = "") -> None:
     asyncio.run(add())
 
 
+def test_a_test_only_its_text_shows_is_selected(repo) -> None:
+    _add_test(repo, "tests/a_tests.py", "src/a.py")
+    data = json.loads(_run(repo, "main...feat", "--format", "json").stdout)
+    assert data["selected"]["tests"] == ["tests/a_tests.py", "tests/test_a.py"]
+
+
+def test_a_changed_test_only_its_text_shows_is_selected_before_it_is_indexed(repo) -> None:
+    _commit_on_branch(repo, "more", {"tests/a_tests.py": "def test_x():\n    pass\n"})
+    data = json.loads(_run(repo, "main...more", "--format", "json").stdout)
+    assert "tests/a_tests.py" in data["selected"]["tests"]
+
+
 def test_a_test_the_indexer_found_walking_the_tree_runs_with_every_subset(repo) -> None:
     walks = "it lists and reads files under a source directory"
     _add_test(repo, "tests/test_lint.py", "src/b.py", walks)

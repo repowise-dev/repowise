@@ -13,7 +13,7 @@ name alone (Go, Ruby, PHP, Perl) has no entry, so its files keep the name rule.
 from __future__ import annotations
 
 import re
-from itertools import islice
+from collections.abc import Iterator
 from pathlib import PurePosixPath
 
 from ..pytest_roots import PytestRoots
@@ -26,37 +26,47 @@ def _any_of(words) -> str:
     return "|".join(sorted(map(re.escape, words), key=len, reverse=True))
 
 
-_LINE = r"^[ \t]*"
-#: Matches looked at before the comments of the whole file are stripped.
-_LOOK_AT = 5
 _PY_NAMES = _any_of(TEST_CASE_DIALECTS["python"].name_prefixes)
 _JS_NAMES = _any_of(TEST_CASE_DIALECTS["javascript"].callback_callees)
 _JVM_NAMES = _any_of(TEST_CASE_DIALECTS["java"].annotations)
 _CPP_NAMES = _any_of(c.upper() for c in TEST_CASE_DIALECTS["cpp"].callback_callees)
 
-_PY_CASE = rf"(?:async[ \t]+)?def[ \t]+(?:{_PY_NAMES})"
-# A method counts below a class about tests, so a model's own ``test_x`` does not.
-_PYTHON = re.compile(rf"^{_PY_CASE}|^class\b[^\n]*Test[^\n]*(?=(?s:.*?)^[ \t]+{_PY_CASE})", re.M)
-# A title in quotes tells a case from a helper's own ``test(value)``. Ceiling:
-# a case whose title is a variable, with no other case beside it, is not seen.
+# Every pattern names its case word; :func:`holds_test_case` asks whether that
+# word is code. Runs are bounded or stay on one line, so a scan is linear.
+_START = r"(?:^[ \t]*|[;{}>)][ \t]*)"
+# A top-level function, or a method below a class about tests: a model's own
+# ``test_x`` is no case. Any other line at the margin ends the class before it.
+_PYTHON = re.compile(
+    rf"^(?:(?:async[ \t]+)?def[ \t]+(?P<case>(?:{_PY_NAMES})(?![a-z]))"
+    r"|class\b(?P<tests>[^:]{0,400}?Tests?(?![a-z]))?"
+    rf"|[ \t]+(?:async[ \t]+)?def[ \t]+(?P<method>(?:{_PY_NAMES})(?![a-z]))"
+    r"|(?P<other>[^\s#)\]}]))",
+    re.M,
+)
+# A title tells a case from a helper's own ``test(value)``; ``it`` needs none.
 # ESLint's ``RuleTester`` declares the cases itself.
 _JS = re.compile(
-    rf"(?:^|[;{{}}>])\s*(?:{_JS_NAMES})(?:\.\w+)*\s*(?:\(\s*['\"`]|\.each\b|`)"
-    r"|\bnew\s+(?:\w+\.)*RuleTester\(",
+    rf"{_START}(?:QUnit\.|Deno\.)?(?P<case>{_JS_NAMES})(?:\.\w+)*[ \t]*(?:\(\s{{0,80}}['\"`]|\.each\b|`)"
+    rf"|{_START}(?P<bare>it)[ \t]*\([ \t]*[\w.$]+[ \t]*,"
+    r"|\bnew[ \t]+(?:\w+\.)?(?P<rules>RuleTester)\(",
     re.M,
 )
 # Not on an ``@interface``: that declares an annotation, not a case.
 _JVM = re.compile(
-    rf"{_LINE}(?:@\w+(?:\([^)\n]*\))?[ \t]+)*@(?i:{_JVM_NAMES})\b(?![^;{{]*@interface\b)", re.M
-)
-_CPP = re.compile(rf"{_LINE}(?:{_CPP_NAMES})\s*\(", re.M)
-# ``[SkippableFact]`` and its kind subclass xunit's attributes and keep the word.
-_DOTNET = re.compile(
-    rf"{_LINE}\[<?\s*(?:\w+\.)*(?:\w*Fact|\w*Theory|Test|TestCase|TestCaseSource"
-    r"|TestMethod|DataTestMethod)\b",
+    rf"{_START}(?:@\w+(?:\([^)\n]*\))?[ \t]+)*@(?P<case>(?i:{_JVM_NAMES}))\b"
+    r"(?![^;{]{0,200}@interface\b)",
     re.M,
 )
-_RUST = re.compile(rf"{_LINE}#\s*\[\s*(?:\w+::)*(?:test|rstest|test_case)\b", re.M)
+_CPP = re.compile(rf"{_START}(?P<case>{_CPP_NAMES})[ \t]*\(", re.M)
+# ``[SkippableFact]`` and its kind subclass xunit's attributes and keep the word.
+_DOTNET = re.compile(
+    rf"{_START}\[<?(?:[^\]\n]{{0,200}},)?[ \t]*(?:\w+\.)*"
+    r"(?P<case>\w*Fact|\w*Theory|Test|TestCase|TestCaseSource|TestMethod|DataTestMethod)\b",
+    re.M,
+)
+_RUST = re.compile(
+    rf"{_START}#[ \t]*\[[ \t]*(?:\w+::)*(?P<case>\w*_test|test|rstest|test_case)\b", re.M
+)
 
 _CASES: dict[str, re.Pattern[str]] = {
     **dict.fromkeys(PYTHON_SUFFIXES, _PYTHON),
@@ -85,34 +95,56 @@ def content_decides(path: str, roots: PytestRoots | None = None) -> bool:
 
 
 def holds_test_case(path: str, text: str) -> bool:
-    """Whether *text*, comments aside, declares a case a runner of *path*'s language runs."""
-    cases = _CASES.get(PurePosixPath(path).suffix.lower())
-    if cases is None:
+    """Whether *text* declares a case a runner of *path*'s language runs.
+
+    A case written in a comment or a string (a template, a test's own input)
+    is not one.
+    """
+    pattern = _CASES.get(PurePosixPath(path).suffix.lower())
+    if pattern is None:
         return False
-    found = [m.start() for m in islice(cases.finditer(text), _LOOK_AT)]
-    if any(_plainly_code(text, at) for at in found):
-        return True
+    python = pattern is _PYTHON
+    found = list(_python_cases(text) if python else _named_cases(pattern, text))
     if not found:
         return False
+    if any(_plainly_code(text, at) for at in found[:_LOOK_AT]):
+        return True
     from .security_scan import mask_comments_and_strings, mask_dialect
 
-    # Only Python's pattern reads no string, so only its strings can go too.
-    python = path.lower().endswith(PYTHON_SUFFIXES)
-    code = mask_comments_and_strings(
-        text, strings=python, hash_comments=python, **mask_dialect(path)
-    )
-    return cases.search(code) is not None
+    code = mask_comments_and_strings(text, hash_comments=python, **mask_dialect(path))
+    return any(not code[at].isspace() for at in found)
+
+
+def _named_cases(pattern: re.Pattern[str], text: str) -> Iterator[int]:
+    """Where each case word of *text* starts."""
+    for m in pattern.finditer(text):
+        yield m.start(m.lastgroup)
+
+
+def _python_cases(text: str) -> Iterator[int]:
+    in_tests = False
+    for m in _PYTHON.finditer(text):
+        if m["method"]:
+            if in_tests:
+                yield m.start("method")
+            continue
+        if m["case"]:
+            yield m.start("case")
+        in_tests = m["tests"] is not None
+
+
+#: Cases looked at before the comments and strings of the whole file are blanked.
+_LOOK_AT = 5
 
 
 def _plainly_code(text: str, at: int) -> bool:
-    """Whether nothing before *at* could make it a comment or a quoted text.
+    """Whether nothing before *at* could make it part of a comment or a string.
 
-    A doubt only costs time: the caller then strips the whole file's comments.
+    A doubt only costs time: the caller then blanks them in the whole file.
     """
     line = text[text.rfind("\n", 0, at) + 1 : at]
     return (
         "//" not in line
         and text.rfind("/*", 0, at) <= text.rfind("*/", 0, at)
-        and text.count('"""', 0, at) % 2 == 0
-        and text.count("'''", 0, at) % 2 == 0
+        and all(text.count(quote, 0, at) % 2 == 0 for quote in ('"', "`", "'''"))
     )

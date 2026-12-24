@@ -219,6 +219,7 @@ async def _collect(
             read_source=checkout.read,
             scope_groups=plan.groups if plan else None,
             project_dirs=plan.project_dirs if plan else None,
+            known_tests=checkout.tests[0],
         )
         return await _decide(session, repo_id, out, *decide)
 

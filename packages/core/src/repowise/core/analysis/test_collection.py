@@ -70,7 +70,6 @@ class Checkout:
         """
         from ..ingestion.traverser import _tcltest_language
         from .test_case_text import content_decides, holds_test_case
-        from .test_selection import is_runnable_test
 
         tests: list[str] = []
         unreadable: list[str] = []
@@ -487,6 +486,7 @@ async def collect(
     scope_groups: Mapping[str, Sequence[str]] | None = None,
     cancelled: Callable[[], bool] = _never,
     project_dirs: Collection[str] | None = None,
+    known_tests: Collection[str] = (),
 ) -> dict:
     """Resolve the change's files to impacted tests + labelled fallbacks.
 
@@ -501,6 +501,8 @@ async def collect(
     *scope_groups* (``Plan.groups``) names the scope routes standing for a
     set of files. *project_dirs* (``Plan.project_dirs``) tell a changed
     ``setup.py`` module from a build file; without them the name decides.
+    *known_tests* (``Checkout.tests``) adds the tests only their text shows to
+    those the names show.
     """
     from ..persistence.crud import get_test_coverage_summary
     from ..persistence.crud.analysis.coverage_map import map_is_truncated
@@ -511,6 +513,10 @@ async def collect(
     if not out["changed_files"]:
         return out
     _indexed_commit(repo_path, indexed_commit, out)
+    known = frozenset(known_tests)
+
+    def is_test(path: str) -> bool:
+        return is_runnable_test(path, roots) or path in known
 
     summary = await get_test_coverage_summary(session, repo_id)
     out["map_empty"] = summary.get("pair_count", 0) == 0
@@ -542,7 +548,7 @@ async def collect(
     )
     modules = (
         await _module_scoped(
-            session, repo_id, repo_path, change, lines, functions, repo_keys, read_source, roots
+            session, repo_id, repo_path, change, lines, functions, repo_keys, read_source, is_test
         )
         if usable
         else {}
@@ -564,8 +570,11 @@ async def collect(
     )
     if out["measured_test_files"]:
         # What these read is source text, not code they run: the map cannot speak for them.
-        walkers = await _tree_walking_helper_tests(session, repo_id, repo_path, read_source, roots)
+        walkers = await _tree_walking_helper_tests(
+            session, repo_id, repo_path, read_source, is_test
+        )
         out["measured_test_files"] = [t for t in out["measured_test_files"] if t not in walkers]
+    _pick_changed_tests(change, known, out)
     # Changed files with lines whose covering tests were matched by file all the same.
     covered = {f for row in out["covered"].values() for f in row["source_files"]}
     out["matched_by_file"] = sorted(
@@ -579,8 +588,17 @@ async def collect(
     return out
 
 
+def _pick_changed_tests(change, known_tests: Collection[str], out: dict) -> None:
+    """Each changed test is its own pick, one the index has not seen included."""
+    for path in change.files:
+        row = {"source_file": path, "test_file": path, "via": "changed-test"}
+        if path in known_tests and row not in out["inferred"]:
+            out["inferred"].append(row)
+            out["unknown"] = [p for p in out["unknown"] if p != path]
+
+
 async def _module_scoped(
-    session, repo_id, repo_path, change, lines, functions, repo_keys, read_source, roots
+    session, repo_id, repo_path, change, lines, functions, repo_keys, read_source, is_test
 ) -> dict[str, frozenset[str]]:
     """The changed Python files with module-level changes the per-test map can answer
     (:func:`~.module_hunks.module_scoped_tests`), with the test files each needs."""
@@ -600,12 +618,12 @@ async def _module_scoped(
         paths,
         repo_keys=repo_keys,
         read_source=read_source,
-        is_test=lambda p: is_runnable_test(p, roots),
+        is_test=is_test,
     )
 
 
 async def _tree_walking_helper_tests(
-    session, repo_id: str, repo_path, read_source, roots
+    session, repo_id: str, repo_path, read_source, is_test: Callable[[str], bool]
 ) -> set[str]:
     """Test files importing a test helper that lists and reads files under a source
     directory, directly or through other helpers.
@@ -634,9 +652,9 @@ async def _tree_walking_helper_tests(
         rows = await imported_names(session, repo_id, frontier)
         frontier = []
         for source, _, _ in rows:
-            if is_runnable_test(source, roots):
+            if is_test(source):
                 tests.add(source)
-            elif is_test_helper(source) and source not in seen:
+            if is_test_helper(source) and source not in seen:
                 seen.add(source)
                 frontier.append(source)
     return tests
@@ -1498,6 +1516,7 @@ async def select_for_change(
         scope_groups=plan.groups,
         cancelled=cancelled,
         project_dirs=plan.project_dirs,
+        known_tests=(await asyncio.to_thread(lambda: checkout.tests))[0],
     )
     result["diff"] = change.label
     _stop(cancelled)

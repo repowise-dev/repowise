@@ -15,6 +15,12 @@ _CASES = {
     "__tests__/base.ts": "test.each([1, 2])('adds %d', (n) => {})\n",
     "tests/lib/rules/eqeqeq.js": "const ruleTester = new RuleTester()\nruleTester.run('eqeqeq', rule, {})\n",
     "test/globs.js": "const files = 'src/**/*.js'\nit('finds them', () => {})\n",
+    "test/loops.js": "for (const title of titles) {\n  it(title, () => {})\n}\n",
+    "test/quoted.js": "const s = `\n  it('in a string', run)\n`\nif (s) it('runs', () => {})\n",
+    "test/legacy.js": "QUnit.test('adds', (assert) => {})\n",
+    "src/Shop.Tests/OneLine.cs": 'class OneLine { [Trait("a", "b"), Fact] void A() {} }\n',
+    "tests/wasm.rs": "#[wasm_bindgen_test]\nfn runs() {}\n",
+    "app/tests/split_tests.py": "class Cart(\n    TestCase,\n):\n    size = 1\n\n    async def test_a(self): pass\n",
     "tests/build.rs": "#[test]\nfn builds() {}\n",
     "tests/serve.rs": '#[tokio::test(flavor = "multi_thread")]\nasync fn serves() {}\n',
     "src/Shop.Tests/CartTester.cs": "public class CartTester {\n  [Fact]\n  public void Adds() {}\n}\n",
@@ -29,6 +35,10 @@ _HELPERS = {
     "test/matcher.js": "class Matcher {\n  test(value) {\n    return value\n  }\n}\n",
     "test/notes.js": "// it('used to listen', () => {})\nmodule.exports = 1\n",
     "test/notes2.js": "/*\n it('used to listen', () => {})\n*/\nmodule.exports = 1 // done; it('was here')\n",
+    "test/template.js": "module.exports = `\n  it('in a string', run)\n`\n",
+    "src/Shop.Tests/Source.cs": 'class Source {\n  string Code = @"\n  [Fact]\n";\n}\n',
+    "tests/config.py": "class TestingConfig:\n    def test_x(self): pass\n",
+    "tests/after.py": "class CartTests: pass\n\nclass Shop:\n    def test_drive(self): pass\n",
     "tests/models.py": "class Article(Model):\n    def test_from_model(self): pass\n",
     "tests/template.py": 'SOURCE = """\ndef test_generated(): pass\n"""\n',
     "tests/common.rs": "#[cfg(test)]\nmod inner {}\n",
@@ -111,16 +121,15 @@ def test_the_selection_runs_a_test_only_its_text_shows() -> None:
     assert checkout.tests == (sorted([*_CASES, "tests/test_a.py"]), [])
     selection = _select(checkout, _change("src/app.js"), {"src/app.js": ["test/app.js"]})
     assert selection.test_files == ("test/app.js",)
-    assert not selection.run_all
 
 
-def test_a_changed_test_the_index_lacks_is_its_own_pick() -> None:
-    selection = _select(_checkout(_CASES | {"src/app.js": "x"}), _change("test/app.js"), {})
-    assert selection.test_files == ("test/app.js",)
-    assert not selection.run_all
-
-
-def test_a_helper_still_runs_everything_when_nothing_imports_it() -> None:
+@pytest.mark.parametrize("shared", ["test/app.js", "test/data.js"])
+def test_test_code_no_test_imports_still_runs_everything(shared: str) -> None:
+    """A test its name does not show may also be a base others use without an import."""
     texts = _CASES | _HELPERS | {"src/app.js": "x"}
-    selection = _select(_checkout(texts), _change("src/app.js"), {"src/app.js": ["test/data.js"]})
-    assert selection.run_all
+    route = _select(_checkout(texts), _change("src/app.js"), {"src/app.js": [shared]})
+    assert route.run_all
+    assert "imports that helper" in route.reasons[0]
+    changed = _select(_checkout(texts), _change(shared), {shared: [shared]})
+    assert changed.run_all
+    assert (shared in changed.test_files) is (shared in _CASES)

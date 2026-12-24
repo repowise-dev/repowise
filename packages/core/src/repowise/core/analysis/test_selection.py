@@ -1536,13 +1536,13 @@ class _Evidence:
     def guesses(self, path: str) -> list[str]:
         return [t for t, via in self.inferred.get(path, ()) if via == "filename-pattern"]
 
-    def runnable(self, path: str) -> bool:
-        """A test of the checkout, or one named like a test the checkout no longer has."""
-        return is_runnable_test(path) or path in self.known
-
     @functools.cached_property
     def known(self) -> frozenset[str]:
         return frozenset(self.known_tests)
+
+    def named(self, path: str) -> bool:
+        """Whether *path* is a test by its name (a ``.test`` file by being known)."""
+        return is_runnable_test(path, is_test=True if path in self.known else None)
 
     def present(self, tests: list[_TestRef]) -> list[_TestRef]:
         """*tests* the checkout still has; a test this change deletes is gone."""
@@ -1584,19 +1584,18 @@ def _file_tests(
     found = ev.found(path)
     covered = _covering(path, ev)
     readers = [(t, t) for t in sorted(ev.modules.get(path, ()))]
-    basis = _basis(path, ev.covered, ev.inferred, ev.unknown)
-    if not (found or covered) and path in ev.known:
-        # A changed test the index lacks and its name does not show is still its own pick.
-        found, basis = [(path, path)], "changed-test"
     tests = ev.present([*covered, *found, *readers])
+    basis = _basis(path, ev.covered, ev.inferred, ev.unknown)
     scopes, basis = _scope_files(path, found, basis)
     tests = _function_scoped(path, _expand_scopes(path, tests, scopes, ev), covered, ev)
-    own_helper = path not in ev.known and is_test_helper(path)
+    # A test only its text shows (``test/base.js``) runs, and is also treated as
+    # the helper its name says: other tests may use it without an import.
+    own_helper = is_test_helper(path) and not ev.named(path)
     helpers = sorted(
         {
             f
             for _, f in found
-            if f is not None and not ev.runnable(f)
+            if f is not None and not ev.named(f)
         }
         - ev.deleted
         - scopes
@@ -1604,7 +1603,7 @@ def _file_tests(
     )
     read_by = _read_by_tests([path] if own_helper else helpers, ev)
     tests += ev.present([(t, t) for found in read_by.values() for t in found])
-    drop = {*helpers, path} if own_helper else set(helpers)
+    drop = ({*helpers, path} if own_helper else set(helpers)) - ev.known
     tests = [(t, f) for t, f in tests if f is None or f not in drop]
     if own_helper:
         return tests, "helper-importers", _own_helper_reasons(path, ev, read_by)
@@ -1712,7 +1711,7 @@ def _read_by_tests(helpers: list[str], ev: _Evidence) -> dict[str, list[str]]:
         if ev.importers.get(h) or h not in ev.readers:
             continue
         found = list(ev.readers[h])
-        if all(ev.runnable(r) for r in found):
+        if all(is_runnable_test(r) for r in found):
             out[h] = found
     return out
 
