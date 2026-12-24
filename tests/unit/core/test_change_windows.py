@@ -529,6 +529,8 @@ def test_a_cursor_is_checked():
         br.Request(window="since", since=datetime.now(UTC), after="garbage")
     with pytest.raises(ValueError):
         br.Request(window="7d", after=br.format_cursor(datetime.now(UTC), "ab" * 20))
+    with pytest.raises(ValueError):  # before the first year in UTC
+        br.parse_cursor(f"0001-01-01T00:00:00+05:00~{'ab' * 20}")
     at = datetime(2026, 3, 10, 12, 0, 0, 123456, tzinfo=UTC)
     assert br.parse_cursor(br.format_cursor(at, "ab" * 20)) == (at, "ab" * 20)
 

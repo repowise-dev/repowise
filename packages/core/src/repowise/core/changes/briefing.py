@@ -47,7 +47,7 @@ from repowise.core.changes.ranking import (
 from repowise.core.changes.structure import MEASURED
 from repowise.core.changes.structure import certainty_of as certainty
 from repowise.core.git_sha import is_full_sha
-from repowise.core.single_flight import SingleFlight
+from repowise.core.single_flight import RETRY_SECONDS, SingleFlight
 from repowise.core.utc import as_utc
 
 logger = structlog.get_logger(__name__)
@@ -1019,6 +1019,7 @@ class Request:
     def __post_init__(self) -> None:
         if self.depth not in DEPTHS:
             raise ValueError(f"unknown depth {self.depth!r}; one of {', '.join(DEPTHS)}")
+        as_utc(self.since)  # refuses a time UTC cannot hold
         if self.after is not None:
             if self.window != SINCE:
                 raise ValueError("a cursor needs a 'since' window")
@@ -1406,6 +1407,7 @@ def _start(
 __all__ = [
     "DEPTHS",
     "PROMPT_VERSION",
+    "RETRY_SECONDS",
     "SINCE",
     "WINDOW_DAYS",
     "Request",

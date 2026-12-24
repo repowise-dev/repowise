@@ -457,7 +457,7 @@ async def test_briefing_ranks_the_window_and_refuses_bad_input(client: AsyncClie
     since = (await client.get(url, params={"window": "since", "since": "2026-01-02T12:00:00Z"})).json()
     assert since["window"]["kind"] == "since" and since["window"]["changes"] == 1
 
-    for params in ({"window": "1y"}, {"depth": "deep"}, {"window": "since"}, {"window": "since", "since": "x"}, {"since": "2026-01-02T12:00:00Z"}):
+    for params in ({"window": "1y"}, {"depth": "deep"}, {"window": "since"}, {"window": "since", "since": "x"}, {"since": "2026-01-02T12:00:00Z"}, {"window": "since", "since": "0001-01-01T00:00:00+05:00"}):
         assert (await client.get(url, params=params)).status_code == 422
 
     # The structure reads the route started run on; let them end before the store closes.
