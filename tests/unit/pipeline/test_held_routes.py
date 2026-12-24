@@ -10,7 +10,7 @@ import asyncio
 import dataclasses
 import pickle
 import subprocess
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ from sqlalchemy import select, update
 from repowise.cli.helpers import save_state
 from repowise.cli.main import cli
 from repowise.core import code_origin
+from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.analysis.health import engine
 from repowise.core.code_origin import _linguist_rules
 from repowise.core.ingestion import ASTParser
@@ -474,18 +475,35 @@ def test_a_file_that_stops_parsing_keeps_its_stored_origin(repo: Path, reads, mo
     assert updated == _reread(repo)
 
 
+def _forget_origins() -> None:
+    """Both caches answer by path alone, for every later test of the process."""
+    code_origin.path_origin.cache_clear()
+    is_excluded_execution_path.cache_clear()
+
+
+@pytest.fixture
+def release_calling_api_docs() -> Iterator[Callable[[], None]]:
+    """Installs a release that reads everything under ``api/`` as docs, until the test ends."""
+    with pytest.MonkeyPatch.context() as patch:
+
+        def install() -> None:
+            patch.setattr(engine, "HEALTH_ANALYZER_VERSION", engine.HEALTH_ANALYZER_VERSION + 1)
+            patch.setattr(code_origin, "_is_docs_example", lambda _path, dirs, _root: "api" in dirs)
+            _forget_origins()
+
+        yield install
+    _forget_origins()
+
+
 def test_an_upgrade_that_moves_origins_does_not_hold_the_stored_rows(
-    repo: Path, reads, monkeypatch
+    repo: Path, reads, release_calling_api_docs
 ) -> None:
     _index(repo)
     assert "/users" in _paths(_stored(repo))
     reads.clear()
-    monkeypatch.setattr(engine, "HEALTH_ANALYZER_VERSION", engine.HEALTH_ANALYZER_VERSION + 1)
-    monkeypatch.setattr(code_origin, "_is_docs_example", lambda _path, dirs, _root: "api" in dirs)
-    code_origin.path_origin.cache_clear()
+    release_calling_api_docs()
     _write(repo, {"README.md": "# App\n"})
     _update(repo)
-    code_origin.path_origin.cache_clear()
     updated = _stored(repo)
     # The run's own read judged by the origins the re-score then stored.
     assert reads == [True]
