@@ -28,8 +28,9 @@ from repowise.core.workspace.contracts import (
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..base import line_at
-from ..calls import call_sites, declared_receivers
+from ..calls import call_chain, call_sites, declared_receivers
 from ..dialect import build_contract, rows_gate
+from ..strings import match_paren
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -60,7 +61,9 @@ class TopicCall:
     named through its declaration's result (``q.Name``): the ``queue`` of a
     binding, else the ``name``. ``arg_counts`` are the argument counts the row
     reads, for an overload whose count decides what the first argument is
-    (empty: any).
+    (empty: any). ``setter`` is the chained call of a builder
+    (``X.builder().queueUrl(u)``) whose arguments are read in place of the
+    head's own.
     """
 
     head: re.Pattern[str]
@@ -78,6 +81,7 @@ class TopicCall:
     normalize: Callable[[str], str | None] | None = None
     pattern: str = ""
     arg_counts: tuple[int, ...] = ()
+    setter: str = ""
 
 
 @dataclass(frozen=True)
@@ -98,7 +102,10 @@ class ReceiverCall:
     extensions: frozenset[str]
     name: Arg
     requires: tuple[str, ...]
+    kind: str = TOPIC_KIND_TOPIC
     origin: ContractOrigin = ContractOrigin.CLIENT_CALL
+    normalize: Callable[[str], str | None] | None = None
+    arg_counts: tuple[int, ...] = ()
 
 
 @lru_cache(maxsize=256)
@@ -113,9 +120,23 @@ def _receiver_call(row: ReceiverCall, receivers: tuple[str, ...]) -> TopicCall:
         label=row.label,
         extensions=row.extensions,
         name=row.name,
+        kind=row.kind,
         origin=row.origin,
         requires=row.requires,
+        normalize=row.normalize,
+        arg_counts=row.arg_counts,
     )
+
+
+def _setter_args(content: str, opening: int, setter: str) -> list[str]:
+    """The arguments of the last *setter* chained onto the call opening at *opening*."""
+    close = match_paren(content, opening)
+    found: list[str] = []
+    if close >= 0:
+        for link in call_chain(content, close):
+            if link.name == setter:
+                found = link.args
+    return found
 
 
 def topic_contract(
@@ -242,7 +263,11 @@ class TopicDialect:
         out: list[Contract] = []
         # Typed rows first: a call both read is kept with the typed row's origin.
         calls = [*self._typed_calls(ctx), *self.calls]
-        for call, args, m, strings in call_sites(ctx, calls):
+        for call, args, m, strings in call_sites(ctx, calls, empty=True):
+            if call.setter:
+                args = _setter_args(ctx.content, m.end() - 1, call.setter)
+            if not args:
+                continue
             if call.arg_counts and len(args) not in call.arg_counts:
                 continue
             out.extend(call_contracts(ctx, self.name, call, args, m.start(), strings, m.end() - 1))
