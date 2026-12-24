@@ -106,7 +106,7 @@ _PRUNE = PRUNED_DIRS | {
 # The same question asked of each gated file, by the shared classifier: a
 # compose file under ``docs/``, ``demo/`` or ``e2e-tests/`` describes a stack
 # that is not the deployed one. ``_PRUNE`` stays as the walk's prune; it also
-# skips nested ``samples/`` that this first-segment rule does not see.
+# skips a nested ``example/`` or ``demo/``, which this rule counts only at the root.
 _NOT_DEPLOYED: frozenset[CodeOrigin] = frozenset({"test", "docs_example", "vendored", "generated", "data"})
 #: A CI image or a dev tool's compose file runs nothing of the system either. Only
 #: workloads and images ask: a host name such a file gives is still right.

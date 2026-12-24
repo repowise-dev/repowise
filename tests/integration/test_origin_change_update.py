@@ -1,0 +1,184 @@
+"""An index written under an older code origin rule, brought up to date by one update."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import subprocess
+from collections.abc import Callable
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import pytest
+from click.testing import CliRunner
+from sqlalchemy import text
+
+from repowise.cli.helpers import release_update_lock
+from repowise.cli.main import cli
+from repowise.core import code_origin
+from repowise.core.analysis.execution_graph import is_excluded_execution_path
+from repowise.core.persistence.crud import http_routes
+from repowise.core.workspace.contracts import CONTRACTS_VERSION
+from repowise.core.workspace.update import update_single_repo_index
+
+_APP = """\
+from flask import Flask, request
+from shop import db
+
+app = Flask(__name__)
+
+
+@app.route("/{name}/items")
+def items():
+    db.execute("SELECT id FROM items")
+    return eval(request.args["q"])
+"""
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@e.x", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+
+def _run(command: str, repo: Path) -> None:
+    result = CliRunner().invoke(cli, [command, str(repo), "--index-only"], catch_exceptions=False)
+    release_update_lock(repo)
+    assert result.exit_code == 0, result.output
+
+
+def _forget_paths() -> None:
+    code_origin.path_origin.cache_clear()
+    is_excluded_execution_path.cache_clear()
+
+
+def _stored(repo: Path) -> dict[str, object]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
+        origins = dict(db.execute("SELECT file_path, code_origin FROM health_file_metrics"))
+        routes = sorted(db.execute("SELECT method, path, file_path FROM http_routes"))
+        sites = sorted(db.execute("SELECT file_path, line, name FROM statement_sites"))
+        findings = sorted(db.execute("SELECT file_path, kind, severity FROM security_findings"))
+        # A table without a fingerprint is read again by the next update.
+        read_with = [
+            db.execute(f"SELECT fingerprint FROM {table}_stamp").fetchone()[0]
+            for table in ("http_routes", "statement_sites")
+        ]
+    return {
+        "origins": origins,
+        "routes": routes,
+        "sites": sites,
+        "findings": findings,
+        "read_with": read_with,
+    }
+
+
+def _contracts(repo: Path) -> list[tuple[str, str, str]]:
+    store = json.loads((repo / ".repowise" / "contracts.json").read_text(encoding="utf-8"))
+    return sorted((c["role"], c["contract_id"], c["file_path"]) for c in store["contracts"])
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "shop"
+    for folder, name in (("web", "shop"), ("web/samples/hello", "hello")):
+        (root / folder).mkdir(parents=True)
+        (root / folder / "app.py").write_text(_APP.format(name=name), encoding="utf-8")
+    monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{root / '.repowise' / 'wiki.db'}")
+    (root / ".repowise").mkdir()
+    _git(root, "init", "-q")
+    _git(root, "add", "web")
+    _git(root, "commit", "-qm", "init")
+    return root
+
+
+def _index_under_the_old_rule(repo: Path) -> None:
+    with pytest.MonkeyPatch.context() as before:
+        before.setattr(code_origin, "_is_nested_example", lambda _path: False)
+        _forget_paths()
+        _run("init", repo)
+    _forget_paths()
+    state_path = repo / ".repowise" / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["health_analyzer_version"] -= 1
+    state["security_scanner_version"] -= 1
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    store_path = repo / ".repowise" / "contracts.json"
+    store = json.loads(store_path.read_text(encoding="utf-8"))
+    store["version"] = CONTRACTS_VERSION - 1
+    store_path.write_text(json.dumps(store), encoding="utf-8")
+
+
+def _commit_a_readme(repo: Path) -> None:
+    (repo / "README.md").write_text("# Shop\n", encoding="utf-8")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-qm", "readme")
+
+
+def _update_as_a_workspace_member(repo: Path) -> None:
+    """What a workspace update runs for a member an older release indexed."""
+    result = asyncio.run(update_single_repo_index(repo, rescore_health=True, rescan_security=True))
+    assert result.health_rescored and result.security_rescanned
+
+
+@pytest.mark.parametrize(
+    "update",
+    [lambda repo: _run("update", repo), _update_as_a_workspace_member],
+    ids=["repo", "member"],
+)
+def test_an_update_leaves_no_rows_read_under_the_old_rule(
+    repo: Path, update: Callable[[Path], None]
+) -> None:
+    example = "web/samples/hello/app.py"
+    _index_under_the_old_rule(repo)
+    old = _stored(repo)
+    assert old["origins"][example] == "production"
+    assert ("GET", "/hello/items", example) in old["routes"]
+    assert {path for path, *_ in old["sites"]} == {"web/app.py", example}
+    assert len({severity for *_, severity in old["findings"]}) == 1
+    _commit_a_readme(repo)
+
+    update(repo)
+    updated = _stored(repo)
+
+    assert updated["origins"][example] == "docs_example"
+    assert updated["routes"] == [("GET", "/shop/items", "web/app.py")]
+    assert {path for path, *_ in updated["sites"]} == {"web/app.py"}
+    assert all(updated["read_with"])
+    _run("init", repo)
+    assert updated == _stored(repo)
+
+
+def test_a_read_that_fails_in_the_database_is_undone_alone(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _index_under_the_old_rule(repo)
+    old = _stored(repo)
+    _commit_a_readme(repo)
+
+    async def fails_halfway(session: Any, *_args: Any) -> None:
+        await session.execute(text("DELETE FROM http_routes"))
+        await session.execute(text("SELECT * FROM no_such_table"))
+
+    with monkeypatch.context() as broken:
+        broken.setattr(http_routes, "replace_http_routes", fails_halfway)
+        _update_as_a_workspace_member(repo)
+    updated = _stored(repo)
+    assert updated["origins"]["web/samples/hello/app.py"] == "docs_example"
+    assert updated["routes"] == old["routes"]
+    assert [bool(fingerprint) for fingerprint in updated["read_with"]] == [False, True]
+    assert {path for path, *_ in updated["sites"]} == {"web/app.py"}
+
+    _run("update", repo)
+    assert _stored(repo)["routes"] == [("GET", "/shop/items", "web/app.py")]
+
+
+def test_an_update_drops_the_contracts_of_a_nested_example(repo: Path) -> None:
+    _index_under_the_old_rule(repo)
+    assert any(path.startswith("web/samples/") for *_, path in _contracts(repo))
+    _run("update", repo)
+    assert {path for *_, path in _contracts(repo)} == {"web/app.py"}
