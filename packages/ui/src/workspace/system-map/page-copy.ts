@@ -139,7 +139,7 @@ export const SYSTEM_PAGE_COPY = {
   bandFront: "Front",
   bandNoCaller: "No caller found",
   /** Some are called in a loop, or a caller may be in a file that was not read. */
-  bandFirst: "Where the calls found start",
+  bandFirst: "Calls start here",
   bandServices: "Services",
   bandServicesAndCode: "Services and the code they use",
   /** "Found in code": a system reached only through its own package may be missing. */

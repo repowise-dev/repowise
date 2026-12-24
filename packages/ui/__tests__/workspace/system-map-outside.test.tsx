@@ -112,8 +112,8 @@ describe("the row of outside systems on the page", () => {
   const map = () => within(screen.getByRole("group", { name: "Map" }));
 
   it("opens and closes with one button, and says what is found, not that it is all", () => {
-    render(<Page hosts={["api.acme.com", "slack.example"]} />);
-    const band = within(map().getByRole("group", { name: "Outside this workspace, found in code: 2" }));
+    render(<Page hosts={[...many(60), "slack.example"]} />);
+    const band = within(map().getByRole("group", { name: "Outside this workspace, found in code: 61" }));
     expect(screen.getByText(/can be missing\.$/)).toBeInTheDocument();
     const toggle = band.getByRole("button");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -122,6 +122,13 @@ describe("the row of outside systems on the page", () => {
     expect(band.getByRole("button", { name: /^slack\.example,/ })).toBeInTheDocument();
     fireEvent.click(toggle);
     expect(band.getAllByRole("button")).toHaveLength(1);
+  });
+
+  it("offers nothing to open when every name is there", () => {
+    render(<Page hosts={["slack.example"]} />);
+    const band = within(map().getByRole("group", { name: "Outside this workspace, found in code: 1" }));
+    expect(band.getByText("slack.example")).toBeInTheDocument();
+    expect(band.queryByRole("button")).toBeNull();
   });
 
   it("lights the systems of the chosen part, and lists them with every calling line and the real hosts", () => {

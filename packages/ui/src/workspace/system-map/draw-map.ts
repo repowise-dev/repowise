@@ -25,7 +25,7 @@ export const ICON_GAP = 9;
 /** The widest a line of a name may get before it wraps. */
 const TEXT_MAX = 210;
 const NAME_LINES = 3;
-const DETAIL_LINES = 2;
+const DETAIL_LINES = 3;
 const BOX_MIN = { width: 150, height: 56 };
 /** Above a title, under the band's rule. */
 export const TITLE_TOP = 8;
@@ -167,7 +167,7 @@ function foldedOutside({ key, title, parts: ids }: Band, titled: ReturnType<type
   const later = (p: SystemPart) => Number(!first?.has(p.id));
   const row = names([...parts].sort((a, b) => later(a) - later(b)), height);
   return {
-    band: { key, title, titleLines: titled.titleLines, x: 0, y: null, parts: [], more: parts.length, open: false, row },
+    band: { key, title, titleLines: titled.titleLines, x: 0, y: null, parts: [], more: row.more ? parts.length : 0, open: false, row },
     sizes: { key, titleHeight: titled.titleHeight, boxes: [{ id: OUTSIDE_ROW, width: least, height: height * NAME_LINE }] },
   };
 }

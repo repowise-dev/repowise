@@ -106,7 +106,7 @@ export function SystemDrawing({ drawing, stage, selected: chosen, trace, onSelec
             {bands.map((band) => (
               <div key={band.key} role="group" aria-label={band.title ?? copy.bandServices}>
                 <BandTitle band={band} width={layout.width} onFold={() => onFold(band.key)} copy={copy} />
-                {band.row && <OutsideNames row={band.row} y={layout.boxes.get(OUTSIDE_ROW)!.y} lit={lit?.parts ?? null} onOpen={() => onFold(band.key)} />}
+                {band.row && <OutsideNames row={band.row} y={layout.boxes.get(OUTSIDE_ROW)!.y} lit={lit?.parts ?? null} onOpen={band.more ? () => onFold(band.key) : null} />}
                 {inOrder(band.parts, layout.boxes).map(({ drawn, at }) => (
                   <PartBox
                     key={drawn.part.id}
@@ -180,16 +180,20 @@ function BandTitle({ band, width, onFold, copy }: { band: DrawnBand; width: numb
   );
 }
 
-/** The outside systems while they are folded. The button above opens them too, and is the one the keyboard reaches. */
-function OutsideNames({ row, y, lit, onOpen }: { row: NonNullable<DrawnBand["row"]>; y: number; lit: ReadonlySet<string> | null; onOpen: () => void }) {
+/** The outside systems while they are folded. With names left out, the button above opens them too, and is the one the keyboard reaches. */
+function OutsideNames({ row, y, lit, onOpen }: { row: NonNullable<DrawnBand["row"]>; y: number; lit: ReadonlySet<string> | null; onOpen: (() => void) | null }) {
   return (
     <p
       data-outside
-      onClick={(e) => {
-        e.stopPropagation();
-        onOpen();
-      }}
-      className="absolute left-0 m-0 w-max cursor-pointer whitespace-pre text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
+      onClick={
+        onOpen
+          ? (e) => {
+              e.stopPropagation();
+              onOpen();
+            }
+          : undefined
+      }
+      className={cn("absolute left-0 m-0 w-max whitespace-pre text-xs text-[var(--color-text-secondary)]", onOpen && "cursor-pointer hover:text-[var(--color-text-primary)]")}
       style={{ top: y, lineHeight: `${NAME_LINE}px` }}
     >
       {row.lines.map((line, i) => (

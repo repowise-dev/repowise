@@ -42,7 +42,7 @@ describe("what was not read", () => {
 
   it("keeps the map from saying that a part beside it has no caller", () => {
     const { unmount } = show(null, diagnostics);
-    expect(screen.getByRole("group", { name: "Where the calls found start" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Calls start here" })).toBeInTheDocument();
     unmount();
     show(null, null);
     expect(screen.getByRole("group", { name: "No caller found" })).toBeInTheDocument();

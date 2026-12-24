@@ -3783,7 +3783,7 @@
     "zoomFit": "Fit",
     "bandFront": "Front",
     "bandNoCaller": "No caller found",
-    "bandFirst": "Where the calls found start",
+    "bandFirst": "Calls start here",
     "bandServices": "Services",
     "bandServicesAndCode": "Services and the code they use",
     "bandOutside": "Outside this workspace, found in code: {n, number}",
