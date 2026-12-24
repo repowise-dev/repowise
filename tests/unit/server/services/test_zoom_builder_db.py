@@ -14,8 +14,10 @@ from repowise.core.persistence import (
     upsert_repository,
 )
 from repowise.core.persistence.models import KnowledgeGraphProjectMeta
+from repowise.server.services.c4_builder.containers import detect_containers
 from repowise.server.services.zoom_builder import build_zoom_map
 from repowise.server.services.zoom_builder.tree import file_id
+from tests.unit._build_units import store_units_at
 
 
 async def _seed(session, checkout):
@@ -36,6 +38,7 @@ async def _seed(session, checkout):
         {"node_id": path, "node_type": "file", "language": lang, "symbol_count": 1}
         for path, lang in files.items()
     ]
+    await store_units_at(session, repo.id, files)
     nodes.append({"node_id": "external:sqlalchemy.orm", "node_type": "file", "language": "python"})
     await batch_upsert_graph_nodes(session, repo.id, nodes)
     edges = [
@@ -92,3 +95,42 @@ async def test_build_zoom_map_serves_containers_externals_and_technologies(async
     assert {r.target_id for r in zoom.external_relations} == {zoom.externals[0].id}
     assert zoom.nodes[file_id("worker/store.py")].container_ids == ("pkg:worker",)
     assert "Python" in zoom.nodes[zoom.root_id].technologies
+
+
+async def _seed_services(session, checkout, manifests):
+    """Two services and a shared folder; none of the manifests is an indexed file."""
+    repo = await upsert_repository(session, name="shop", local_path=str(checkout))
+    files = ("src/cart/main.go", "src/cart/store/db.go", "src/mail/main.go", "tools/gen.go")
+    await batch_upsert_graph_nodes(
+        session,
+        repo.id,
+        [
+            {"node_id": path, "node_type": "file", "language": "go", "symbol_count": 1}
+            for path in files
+        ],
+    )
+    await store_units_at(session, repo.id, manifests)
+    await session.commit()
+    return repo
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("manifests", "expected"),
+    [
+        # Each service has its own; ``tools`` belongs to none.
+        (["src/cart/go.mod", "src/mail/go.mod"], {"src/cart": 2, "src/mail": 1}),
+        # One at the root: its top-level folders are not containers.
+        (["go.mod"], {"": 4}),
+        # None declared: the top-level folders stand in.
+        ([], {"src": 3, "tools": 1}),
+    ],
+)
+async def test_containers_match_the_container_diagram(
+    async_session, tmp_path, manifests, expected
+):
+    repo = await _seed_services(async_session, tmp_path, manifests)
+    zoom = await build_zoom_map(async_session, repo.id)
+    diagram, _, _ = await detect_containers(async_session, repo.id)
+    assert {c.path: c.file_count for c in zoom.containers} == expected
+    assert {c.path: c.file_count for c in diagram} == expected

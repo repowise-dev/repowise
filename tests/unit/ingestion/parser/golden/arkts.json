@@ -328,8 +328,7 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null,
-            "candidate_files": []
+            "column": null
           }
         ],
         "is_reexport": false,
@@ -359,8 +358,7 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null,
-            "candidate_files": []
+            "column": null
           }
         ],
         "is_reexport": false,
@@ -390,7 +388,8 @@
         "receiver_call": {
           "target_name": "Text",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 374,
         "scope_name": null,
@@ -430,7 +429,8 @@
         "receiver_call": {
           "target_name": "Text",
           "receiver_name": null,
-          "argument_count": 1
+          "argument_count": 1,
+          "unnamed_object": false
         },
         "start_byte": 644,
         "scope_name": null,

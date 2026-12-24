@@ -17,6 +17,7 @@ from typing import Any
 
 import structlog
 
+from ..held_files import held_by_result
 from ..index_persistence import IndexWrite, apply_index_persistence
 from .analysis import (
     persist_analysis,
@@ -71,6 +72,7 @@ from .ingestion import (
     persist_build_units,
     persist_external_call_sites,
     persist_ingestion,
+    persist_open_calls,
 )
 from .prune import (
     _PRUNE_CHUNK,
@@ -153,7 +155,7 @@ async def persist_routes(result: Any, session: Any, repo_id: str) -> None:
     from repowise.core.workspace.repo_routes import refresh_route_table
 
     try:
-        await refresh_route_table(session, repo_id, repo_path)
+        await refresh_route_table(session, repo_id, repo_path, held=held_by_result(result))
     except Exception as exc:  # a derived table never fails an index
         logger.warning("route_table_not_written", error=repr(exc))
 
@@ -171,7 +173,7 @@ async def persist_statement_sites(result: Any, session: Any, repo_id: str) -> No
     from repowise.core.workspace.statement_sites import refresh_statement_sites
 
     try:
-        await refresh_statement_sites(session, repo_id, repo_path)
+        await refresh_statement_sites(session, repo_id, repo_path, held=held_by_result(result))
     except Exception as exc:  # a derived table never fails an index
         logger.warning("statement_sites_not_written", error=repr(exc))
 

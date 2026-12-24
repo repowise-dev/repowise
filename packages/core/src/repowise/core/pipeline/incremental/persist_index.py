@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.pipeline.held_files import held_by_build
 from repowise.core.pipeline.index_persistence import (
     IndexWrite,
     apply_index_persistence,
@@ -69,6 +70,8 @@ class IncrementalPersist(PersistRun):
     # Same contract, for rows of a page that has been retired outright.
     swept_page_ids: list[str] = field(default_factory=list)
     deselected_page_ids: list[str] = field(default_factory=list)
+    #: The commits this run added; ``None`` when it replaced the whole history.
+    captured_shas: list[str] | None = field(default_factory=list)
     fts_cleanup_ids: set[str] = field(default_factory=set)
     vector_cleanup_ids: set[str] = field(default_factory=set)
     new_doc_pages: list[Any] = field(default_factory=list)
@@ -270,10 +273,12 @@ def _deleted_paths(ctx: IncrementalPersist) -> set[str]:
 
 async def capture_commits(ctx: IncrementalPersist) -> None:
     with timed(ctx.timings, "persist.commits"):
-        if ctx.full_git_summary is None:
-            await persist_incremental_commits(
-                ctx.session, ctx.repo_id, ctx.repo_path, timings=ctx.timings
-            )
+        if ctx.full_git_summary is not None:
+            ctx.captured_shas = None
+            return
+        ctx.captured_shas = await persist_incremental_commits(
+            ctx.session, ctx.repo_id, ctx.repo_path, timings=ctx.timings
+        )
 
 
 async def persist_dead_code(ctx: IncrementalPersist) -> None:
@@ -391,6 +396,13 @@ async def persist_external_calls(ctx: IncrementalPersist) -> None:
         await persist_external_call_sites(ctx.session, ctx.repo_id, ctx.graph_builder)
 
 
+async def persist_undecided_calls(ctx: IncrementalPersist) -> None:
+    from repowise.core.pipeline.persist import persist_open_calls
+
+    with timed(ctx.timings, "persist.open_calls"):
+        await persist_open_calls(ctx.session, ctx.repo_id, ctx.graph_builder)
+
+
 async def backfill_related(ctx: IncrementalPersist) -> None:
     # Refresh related-pages metadata across the whole wiki. LLM-free, so even
     # index-only updates heal pages generated before the feature shipped (or
@@ -432,13 +444,27 @@ async def refresh_route_table(ctx: IncrementalPersist) -> None:
     # Handlers bind to the stored symbols and the code_origin rule reads the
     # stored origins, so this follows both. Gated inside on the diff.
     with timed(ctx.timings, "persist.routes"):
-        await refresh_routes(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs, log=ctx.log)
+        await refresh_routes(
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            log=ctx.log,
+            held=held_by_build(ctx.graph_builder, ctx.source_map),
+        )
 
 
 async def refresh_statement_site_index(ctx: IncrementalPersist) -> None:
     # Like the route table: sites bind to the stored functions. Gated inside on the diff.
     with timed(ctx.timings, "persist.statement_sites"):
-        await refresh_sites(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs, log=ctx.log)
+        await refresh_sites(
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            log=ctx.log,
+            held=held_by_build(ctx.graph_builder, ctx.source_map),
+        )
 
 
 async def purge_retired_decisions(ctx: IncrementalPersist) -> None:
@@ -597,6 +623,10 @@ EXTERNAL_CALLS_STEP = Step(
     when=lambda ctx: getattr(ctx.graph_builder, "external_call_sites", None) is not None,
 )
 
+#: Shared with the docs-mode writer. Compares every file's record, so a skipped write
+#: heals itself on the next update.
+OPEN_CALLS_STEP = Step("Open calls persist", persist_undecided_calls)
+
 # Range-scoped steps are the ones a later run cannot heal on its own; the
 # membership test is in persist_incremental_index's docstring.
 INCREMENTAL_STEPS: tuple[Step, ...] = (
@@ -647,6 +677,7 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
     Step("Graph edges persist", persist_edges, range_scoped=True),
     BUILD_UNITS_STEP,
     EXTERNAL_CALLS_STEP,
+    OPEN_CALLS_STEP,
     Step("Related-pages backfill", backfill_related),
     Step(
         "Knowledge-graph persist",
@@ -698,7 +729,7 @@ async def delete_fts_rows(ctx: IncrementalPersist) -> None:
     from repowise.core.persistence.search import FullTextSearch
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt
 
-    fts = FullTextSearch(ctx.engine)
+    fts = FullTextSearch(ctx.engine, repository_id=ctx.repo_id)
     with timed(ctx.timings, "persist.fts"):
         await fts.ensure_index()
         await fts.delete_many(sorted(ctx.fts_cleanup_ids))
@@ -748,7 +779,7 @@ async def index_doc_sections_fts(ctx: IncrementalPersist) -> None:
     from repowise.core.ingestion.document_sections import section_fts_rows
     from repowise.core.persistence.search import FullTextSearch
 
-    fts = FullTextSearch(ctx.engine)
+    fts = FullTextSearch(ctx.engine, repository_id=ctx.repo_id)
     with timed(ctx.timings, "persist.fts"):
         await fts.ensure_index()
         await fts.index_many(section_fts_rows(ctx.new_doc_pages))
@@ -1037,7 +1068,11 @@ async def _write(ctx: IncrementalPersist) -> None:
 
         with timed(timings, "persist.commit_health"):
             await refresh_commit_health_after_update(
-                sf, ctx.repo_id, str(ctx.repo_path), background=True
+                sf,
+                ctx.repo_id,
+                str(ctx.repo_path),
+                background=True,
+                captured=ctx.captured_shas,
             )
         # The new changes' summaries, written by a detached process once this
         # run releases its locks; nothing when no model is configured.

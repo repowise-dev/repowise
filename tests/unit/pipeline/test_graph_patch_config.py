@@ -28,6 +28,9 @@ from repowise.core.pipeline.incremental.resolution_cache import (
     load_resolutions,
     save_resolutions,
 )
+from tests.unit._graph_parity import graph_of as _graph
+from tests.unit._graph_parity import snapshot as _snapshot
+from tests.unit._graph_parity import write_files as _write
 
 _PACKAGE = {
     "name": "web",
@@ -79,45 +82,6 @@ _TREE = {
     ".github/actions/setup/action.yml": "runs:\n  using: composite\n  steps:\n    - run: ./scripts/test.sh\n      shell: bash\n",
     "scripts/test.sh": "#!/bin/sh\nyarn jest src/fmt.ts\n",
 }
-
-
-def _write(root: Path, files: dict[str, str | None]) -> None:
-    for rel, text in files.items():
-        path = root / rel
-        if text is None:
-            path.unlink()
-            # Like a checkout, which leaves no empty directory behind.
-            parent = path.parent
-            while parent != root and not any(parent.iterdir()):
-                parent.rmdir()
-                parent = parent.parent
-            continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-
-
-def _norm(value: Any) -> Any:
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return tuple(sorted((_norm(v) for v in value), key=repr))
-    if isinstance(value, dict):
-        return tuple(sorted((k, _norm(v)) for k, v in value.items()))
-    return value
-
-
-def _graph(graph_builder: Any) -> tuple[dict, dict]:
-    g = graph_builder.graph()
-    return (
-        {n: _norm(d) for n, d in g.nodes(data=True)},
-        {(u, v): _norm(d) for u, v, d in g.edges(data=True)},
-    )
-
-
-def _snapshot(graph_builder: Any) -> dict[str, list]:
-    g = graph_builder.graph()
-    return {
-        "nodes": [(n, dict(d)) for n, d in g.nodes(data=True)],
-        "edges": [(u, v, dict(d)) for u, v, d in g.edges(data=True)],
-    }
 
 
 @pytest.fixture
@@ -1016,3 +980,33 @@ def test_a_tsconfig_parent_of_any_suffix_falls_back_when_added_or_removed(
     assert not patched.patch_plan.eligible
     assert "configs/aliases.conf: an unindexed file was added or removed" in (patched.patch_plan.reason or "")
     _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+_EXTRA_BY = "kotlin { sourceSets { val extraMain by creating {}\n val jvmMain by getting { %s } } }\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "before", "after"),
+    [
+        ("build.gradle.kts", _EXTRA_BY % "dependsOn(extraMain)", _EXTRA_BY % ""),
+        ("build.gradle.kts", _EXTRA_BY % "", _EXTRA_BY % "dependsOn(extraMain)"),
+        ("settings.gradle.kts", 'includeBuild("b")\n', ""),
+    ],
+)
+def test_a_gradle_script_that_decides_what_a_file_sees_refuses_the_patch(
+    tmp_path: Path, path: str, before: str, after: str
+) -> None:
+    tree = tmp_path / "repo"
+    _write(
+        tree,
+        {
+            path: before,
+            "src/extraMain/kotlin/e.kt": "package p\nfun e() {}\n",
+            "src/jvmMain/kotlin/j.kt": "package p\nfun j() { e() }\n",
+        },
+    )
+    seed = _snapshot(build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2])
+    same = _update(tree, seed, {path: before + "// a comment\n"})
+    assert same.patch_plan.eligible
+    moved = _update(tree, _snapshot(same), {path: after})
+    assert "the graph build reads changed" in moved.patch_plan.reason

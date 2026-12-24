@@ -24,7 +24,6 @@ from repowise.core.test_paths import is_skippable_test_path
 from .langs import APEX, CSHARP, GO, JAVA, JS_TS, KOTLIN, PHP, PROTO, RUST
 
 if TYPE_CHECKING:
-    from repowise.core.analysis.import_drift import Resolve
     from repowise.core.workspace.repo_index import RepoIndex
 
 # Repowise's own contract-extractor sources. Their docstrings and comments spell
@@ -106,9 +105,9 @@ def _comment_mask(suffix: str, content: str, strings: bool = False) -> str | Non
 
 class _FileMemo:
     """What one file's dialects share: each gate token's presence, the masks,
-    and the offsets of calls located but not named."""
+    the offsets of calls located but not named, and whether a dialect failed."""
 
-    __slots__ = ("lines", "masks", "tokens", "unresolved")
+    __slots__ = ("failed", "lines", "masks", "tokens", "unresolved")
 
     def __init__(self) -> None:
         self.tokens: dict[str, bool] = {}
@@ -116,6 +115,7 @@ class _FileMemo:
         self.masks: dict[bool, str | None] = {}
         self.lines: tuple[list[str], list[str]] | None = None
         self.unresolved: set[int] = set()
+        self.failed = False
 
 
 @dataclass(frozen=True)
@@ -132,7 +132,8 @@ class ScanContext:
     ``index`` is the repo's read-only symbol table, when the repo has one.
     Every dialect may ignore it and read ``content`` exactly as before.
 
-    ``imports`` gives the repo's import resolver (``import_resolver``), built on the first call.
+    ``imports`` says which file of the repo a JS or TS import names, from the importing
+    file and the specifier as written; None for a package or a module nobody has.
 
     Gates and comments are read here once per file, however many dialects
     ask: :meth:`has_any` memoizes each token, and the comment mask is built
@@ -148,7 +149,7 @@ class ScanContext:
     index: RepoIndex | None = None
     repo_root: Path | None = None
     sql_dialect: str | None = None
-    imports: Callable[[], Resolve] | None = None
+    imports: Callable[[str, str], str | None] | None = None
     _memo: _FileMemo = field(default_factory=_FileMemo, init=False, repr=False, compare=False)
 
     def has_any(self, tokens: tuple[str, ...]) -> bool:
@@ -165,6 +166,14 @@ class ScanContext:
     def note_unresolved(self, offset: int) -> None:
         """Record a call at *offset* whose destination this file cannot settle."""
         self._memo.unresolved.add(offset)
+
+    def note_failure(self) -> None:
+        """Record that a dialect raised on this file, so what was read may be short."""
+        self._memo.failed = True
+
+    @property
+    def failed(self) -> bool:
+        return self._memo.failed
 
     @property
     def unresolved_calls(self) -> int:
@@ -309,6 +318,28 @@ def _decoded(raw: bytes) -> str:
     if "\r" in content:
         content = content.replace("\r\n", "\n").replace("\r", "\n")
     return content
+
+
+def held_source_files(
+    root: Path,
+    held: Mapping[str, bytes | None],
+    extensions: frozenset[str],
+    exclude: Callable[[str], bool] | None = None,
+) -> Iterator[tuple[str, str, str]]:
+    """:func:`iter_source_files` over the files another walk of *root* already found.
+
+    *held* is ``{path: bytes}``; a file held without its bytes is read here.
+    """
+    for path, raw in held.items():
+        suffix = os.path.splitext(path)[1].lower()
+        if suffix not in extensions or (exclude is not None and exclude(path)):
+            continue
+        if raw is None:
+            try:
+                raw = (root / path).read_bytes()
+            except OSError:
+                continue
+        yield path, suffix, _decoded(raw)
 
 
 def read_source_files(

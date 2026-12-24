@@ -32,7 +32,11 @@ _GRAPH_EXPAND_DAMPING = 0.7
 
 
 def _projected_pair(
-    src: str | None, tgt: str | None, edge_type: str | None, confidence: float | None
+    src: str | None,
+    tgt: str | None,
+    edge_type: str | None,
+    confidence: float | None,
+    origin: str | None,
 ) -> tuple[str | None, str | None]:
     """An edge's two endpoints as file paths, or ``(None, None)`` to drop it.
 
@@ -44,7 +48,7 @@ def _projected_pair(
     if not is_symbol_node(src) and not is_symbol_node(tgt):
         return (src or None, tgt or None)
     src_file, tgt_file = file_of_symbol(src), file_of_symbol(tgt)
-    if not keep_projected_edge(src_file, tgt_file, edge_type, confidence):
+    if not keep_projected_edge(src_file, tgt_file, edge_type, confidence, origin):
         return (None, None)
     return (src_file, tgt_file)
 
@@ -61,14 +65,15 @@ async def _projected_edges(session: Any, repo_id: str) -> list[tuple[str, str]]:
             GraphEdge.target_node_id,
             GraphEdge.edge_type,
             GraphEdge.confidence,
+            GraphEdge.resolution_origin,
         ).where(
             GraphEdge.repository_id == repo_id,
             GraphEdge.edge_type.notin_(CONTAINMENT_EDGE_TYPES),
         )
     )
     pairs: list[tuple[str, str]] = []
-    for src, tgt, etype, conf in res.all():
-        src_file, tgt_file = _projected_pair(src, tgt, etype, conf)
+    for src, tgt, etype, conf, origin in res.all():
+        src_file, tgt_file = _projected_pair(src, tgt, etype, conf, origin)
         if src_file and tgt_file:
             pairs.append((src_file, tgt_file))
     return pairs
@@ -149,11 +154,12 @@ def _seed_neighbors(
 
 
 async def _neighbor_pages(
-    session: Any, neighbors: set[str]
+    session: Any, repo_id: str, neighbors: set[str]
 ) -> tuple[list[Any], dict[str, float]]:
     """File-page rows of *neighbors*, and each neighbour's PageRank."""
     page_res = await session.execute(
         select(Page.target_path, Page.summary, Page.page_type).where(
+            Page.repository_id == repo_id,
             Page.target_path.in_(sorted(neighbors)),
             Page.page_type == "file_page",
         )
@@ -162,6 +168,7 @@ async def _neighbor_pages(
 
     pr_res = await session.execute(
         select(GraphNode.node_id, GraphNode.pagerank).where(
+            GraphNode.repository_id == repo_id,
             GraphNode.node_id.in_(sorted(neighbors)),
             GraphNode.node_type == "file",
         )
@@ -235,7 +242,7 @@ async def expand_via_graph(
         neighbors = _seed_neighbors(graph, set(seed_paths), existing, exclude_spec)
         if not neighbors:
             return hits
-        page_rows, pr_by_path = await _neighbor_pages(session, neighbors)
+        page_rows, pr_by_path = await _neighbor_pages(session, repo_id, neighbors)
 
     if not page_rows:
         return hits

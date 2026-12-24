@@ -45,7 +45,6 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from repowise.core.ingestion.models import Import
 from repowise.core.ingestion.source_mask import mask_source
 from repowise.core.workspace.origins import ContractOrigin
 
@@ -535,14 +534,8 @@ def _module_path(rel_path: str) -> str:
 
 
 def _imported_module(ctx: ScanContext, spec: str) -> str | None:
-    if ctx.imports is None:
-        return None
-    imp = Import("", spec, [], spec.startswith("."), None)
-    try:  # JS and TS imports resolve alike
-        found = ctx.imports()(imp, ctx.rel_path, "typescript")
-    except Exception:  # a config the resolver cannot read leaves the aliases unread
-        return None
-    return _module_path(found[0]) if found else None
+    found = ctx.imports(ctx.rel_path, spec) if ctx.imports is not None else None
+    return _module_path(found) if found else None
 
 
 def _import_keys(ctx: ScanContext) -> list[tuple[str, str]]:

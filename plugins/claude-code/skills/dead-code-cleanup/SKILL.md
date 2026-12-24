@@ -14,6 +14,7 @@ Call `get_dead_code()` to get findings sorted by confidence tier. Useful paramet
 - `safe_only=true` — only findings confirmed safe to delete (confidence >= 0.7)
 - `kind="unreachable_file"` — files with no importers
 - `kind="unused_export"` — public symbols nobody uses
+- `kind="unused_method"` — C# methods nothing uses, private ones included
 - `kind="zombie_package"` — monorepo packages with no consumers
 - `directory="src/old/"` — limit to a specific directory
 - `tier="high"` — only high-confidence findings (>= 0.8)

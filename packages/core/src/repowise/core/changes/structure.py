@@ -339,7 +339,17 @@ async def _callers_graph(session: Any, repo_id: str, paths: Sequence[str]) -> di
     from repowise.core.persistence.crud import get_call_edges_into_files
 
     found = await get_call_edges_into_files(session, repo_id, paths)
-    return {"links": [{"source": s, "target": t, "edge_type": "calls"} for s, t in found]}
+    return {
+        "links": [
+            {
+                "source": link.source,
+                "target": link.target,
+                "edge_type": link.edge_type,
+                "resolution_origin": link.origin,
+            }
+            for link in found
+        ]
+    }
 
 
 def _parsed_sides(
@@ -754,7 +764,8 @@ def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
     signature effect, a framework-registered handler's signature (the route or
     command is the contract) and a closed path's change with callers left
     outside it. ``callers`` counts production callers outside the change in
-    the index; a removed symbol has none left there to count, so it reads ``None``."""
+    the index; a removed symbol has none left there to count, so it reads ``None``.
+    ``guessed_callers``, when any, says how many of them only match by name."""
     from repowise.core.analysis.change_contracts import CHANGE_REMOVED, CHANGE_SIGNATURE
 
     head = _head_view(inputs)
@@ -797,6 +808,11 @@ def api_rows(impact: Any, inputs: ApiInputs) -> list[dict[str, Any]]:
                 "reason": reason,
                 "callers": None if removed else c.outside_production_callers_total,
                 "certainty": certainty,
+                **(
+                    {"guessed_callers": c.outside_production_guessed_total}
+                    if not removed and c.outside_production_guessed_total
+                    else {}
+                ),
             }
         )
     return rows

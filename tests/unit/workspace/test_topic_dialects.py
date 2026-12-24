@@ -183,10 +183,38 @@ class TestRabbitMq:
             "order.created",
         )
 
-    def test_spring_two_argument_send_routes_nowhere(self, tmp_path: Path) -> None:
-        src = 'rabbitTemplate.convertAndSend("jobs", event);'
+    def test_spring_two_argument_send_names_the_queue(self, tmp_path: Path) -> None:
+        src = 'rabbitTemplate.convertAndSend("jobs", build(order, now));'
         c = _one(_extract(tmp_path, "P.java", src), "provider")
-        assert c.meta["routing_key_unresolved"] is True
+        assert (c.contract_id, c.meta["kind"]) == ("topic::jobs", "queue")
+        assert "routing_key" not in c.meta
+        assert "routing_key_unresolved" not in c.meta
+
+    def test_spring_two_argument_send_of_a_cast_message_names_the_queue(
+        self, tmp_path: Path
+    ) -> None:
+        src = 'rabbitTemplate.convertAndSend("jobs", (Object) order);'
+        c = _one(_extract(tmp_path, "P.java", src), "provider")
+        assert (c.contract_id, c.meta["kind"]) == ("topic::jobs", "queue")
+
+    def test_spring_send_with_a_post_processor_keeps_its_exchange(self, tmp_path: Path) -> None:
+        src = 'rabbitTemplate.convertAndSend("orders", "order.created", event, m -> tag(m, id));'
+        c = _one(_extract(tmp_path, "P.java", src), "provider")
+        assert (c.meta["kind"], c.meta["routing_key"]) == ("exchange", "order.created")
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            '"hello"',
+            '"hello", m -> tag(m)',
+            '"hello", (m) -> m',
+            '"hello", (MessagePostProcessor) m -> m',
+            '"hello", (MessagePostProcessor) (m) -> m',
+            '"hello", (org.springframework.amqp.core.MessagePostProcessor) this::tag',
+        ],
+    )
+    def test_spring_send_of_a_message_alone_names_nothing(self, tmp_path: Path, args: str) -> None:
+        assert _extract(tmp_path, "P.java", f"rabbitTemplate.convertAndSend({args});") == []
 
     @pytest.mark.parametrize(
         "call",

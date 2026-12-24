@@ -150,6 +150,9 @@ export interface ServiceLinkEntry {
   /** What established each end's contract; null when unknown. */
   provider_origin?: ContractOriginWire | null;
   consumer_origin?: ContractOriginWire | null;
+  /** The line of each end's HTTP or gRPC contract; null for other kinds, when unrecorded, and when it is or may be on several lines. */
+  provider_line?: number | null;
+  consumer_line?: number | null;
   /** Set when `evidence` is `package`. */
   package_dep?: WorkspacePackageDepEntry | null;
   /** Set when `evidence` is `co_change`. */
@@ -251,6 +254,11 @@ export interface SystemNode {
   is_orphan_consumer: boolean;
   /** Participates in no edges. */
   is_isolated: boolean;
+  /**
+   * What it provides, by contract type, each contract once. gRPC counts the services
+   * it registers, not methods. Absent from a graph an older release wrote.
+   */
+  provides?: Record<string, number>;
   /** Id of the `ServiceGroup` this service belongs to; absent or null when ungrouped. */
   group?: string | null;
 }

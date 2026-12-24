@@ -161,7 +161,7 @@ Key tables:
 | Table | Purpose |
 |-------|---------|
 | `repos` | Registered repositories, sync state, provider config |
-| `wiki_pages` | All generated wiki pages with content, metadata, confidence score, and a short LLM-extracted `summary` (1–3 sentences) used by `get_context` to keep responses bounded |
+| `wiki_pages` | All generated wiki pages, keyed by `(repository_id, id)` because a page id repeats across repositories, with content, metadata, confidence score, and a short LLM-extracted `summary` (1–3 sentences) used by `get_context` to keep responses bounded |
 | `page_versions` | The newest earlier versions of each page, for the diff view (`wiki.page_versions_keep`, default 10) |
 | `symbols` | Symbol index: every function, class, method across all files |
 | `answer_cache` | Memoised `get_answer` responses keyed by `(repository_id, question_hash)` plus the provider/model used. Repeated questions return at zero LLM cost; cache entries are invalidated by repository re-indexing. |
@@ -466,7 +466,9 @@ meaning is easy to get wrong:
 - `imports`: file A imports from file B
 - `defines` / `has_method`: file A defines symbol B; class A has method B
 - `calls`: symbol A calls symbol B. Carries a confidence and a
-  `ResolutionOrigin` naming how it was resolved
+  `ResolutionOrigin` naming how it was resolved. A class body that calls its own
+  class's method starts at the file's module symbol, since that class and method
+  already hold a `has_method` edge and the graph has one edge per pair
 - `extends` / `implements` / `method_implements`: heritage, implementor →
   interface
 - `dispatches_to`: base method → an implementation that *could* answer for it.
@@ -490,22 +492,29 @@ meaning is easy to get wrong:
   every metric and view, and kept in the knowledge-graph export.
 
 **Call resolution** is handled by the `CallResolver` module (`ingestion/call_resolver.py`),
-which runs after the static import graph is built. Every edge it emits is stamped
-with a `ResolutionOrigin`, a closed vocabulary of 40 values in
+which runs after the static import graph is built. Every call edge is stamped
+with a `ResolutionOrigin`, a closed vocabulary of 37 values in
 `ingestion/models.py`, each carrying exactly one confidence, so the origin
 distribution and the confidence histogram are two views of the same data. The
-span runs from `same_file` and `self_scope` at 0.95, through import- and
+span runs from `pascal_property_accessor` at 1.0 and `same_file` and `self_scope` at 0.95, through import- and
 package-scoped origins at 0.88–0.90, down to `global_unique` at 0.50, a
 repo-wide name match, which the source comments label as a guess.
 
-Twelve of the 40 are **receiver-typing** origins: they resolve a call on a
-variable by reading the variable's declaration (a local, a parameter, an
-enclosing class's field, or a type a framework decorator imposed), then resolving
-the method on that type. Registered for Java, C#, Python, Go, Kotlin and Swift.
+Eighteen of the 37 are **receiver-typing** origins: they resolve a call on a
+variable by reading the variable's declaration (a local, a parameter, or
+an enclosing class's field), then resolving the method on that type. Registered for
+Java, Go and Swift.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
 An entry there can also name an `engine`, which then answers every call of its
-language in place of the tiers. No language has one yet.
+language in place of the tiers. C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript and
+JavaScript have one, the type engine (`ingestion/type_engine/`): it types every
+expression of a method body from the facts the parser stored for the file, applies the
+language's own rules (overloads in C#, lookup and narrowing in Python, PHP and
+TypeScript, traits and inference in Rust, scopes and lambda receivers in Kotlin), and
+stamps its edges `type_engine`. Where the rules of C#, Rust or Kotlin leave several
+members it makes no edge. In the others a value that may be one of a few classes gets an
+edge to the method of each.
 
 Call sites are extracted by tree-sitter for every AST-parsed language using
 per-language `.scm` query files. Results are stored as `CallSite` dataclasses and
@@ -935,6 +944,7 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `unreachable_file`: file with `in_degree == 0`, not an entry point, test, or config
 - `unused_export`: public symbol with no incoming edges (but file IS imported)
 - `unused_internal`: private symbol with no `calls` edges from same file; a COBOL paragraph is judged from the program's source text instead
+- `unused_method`: C# method whose every user is itself unused, with no undecided call or unexplained mention of its name
 - `zombie_package`: monorepo package with no incoming `inter_package` edges
 
 **Confidence scoring (conservative: when in doubt, do NOT flag):**
@@ -1688,6 +1698,7 @@ dead_code:
   detect_unreachable_files: true
   detect_unused_exports: true
   detect_unused_internals: false   # off by default, higher false positive rate
+  detect_unused_methods: true      # C# only
   detect_zombie_packages: true
   min_confidence: 0.4
   safe_to_delete_threshold: 0.7

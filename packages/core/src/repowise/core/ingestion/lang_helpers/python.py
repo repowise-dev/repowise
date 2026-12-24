@@ -2,53 +2,91 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import re
+from typing import TYPE_CHECKING, Any
+
+from ..return_types import signature_parameters
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from tree_sitter import Node
 
     from ..models import Symbol
 
 
-def nested_function_parent(node: Node) -> str | None:
-    """The callable scope containing a named Python function, if it has one.
+#: The modifier of a class declared in a function body, and of its members.
+LOCAL = "local"
+#: Where a function inside another is a symbol of kind ``function`` with a parent.
+_LOCAL_FUNCTION_LANGUAGES = frozenset({"python", "swift"})
+#: Where a symbol can carry :data:`LOCAL`.
+_LOCAL_LANGUAGES = _LOCAL_FUNCTION_LANGUAGES | {"typescript", "javascript"}
 
-    Stop at the containing class so methods retain the parser's existing
-    class-name convention. Classes local to a function are not indexed yet,
-    so neither are their methods or closures.
+
+def lexical_owner(node: Node) -> str | None:
+    """The scopes around a definition that sits inside a function, joined by ``::``.
+
+    None outside every function: a member of a class at module level keeps the
+    parser's own class-name convention.
     """
-    if node.type != "function_definition":
-        return None
     names: list[str] = []
+    inside_function = False
     ancestor = node.parent
     while ancestor is not None:
-        if ancestor.type == "class_definition":
-            outer = ancestor.parent
-            while outer is not None:
-                if outer.type == "function_definition":
-                    return None
-                outer = outer.parent
-            if not names:
-                return None
+        if ancestor.type in ("class_definition", "function_definition"):
+            is_class = ancestor.type == "class_definition"
+            inside_function = inside_function or not is_class
             name = ancestor.child_by_field_name("name")
             if name is not None:
                 names.append(name.text.decode("utf-8"))
-            break
-        if ancestor.type == "function_definition":
-            name = ancestor.child_by_field_name("name")
-            if name is not None:
-                names.append(name.text.decode("utf-8"))
+            if is_class and not _in_function(ancestor):
+                break
         ancestor = ancestor.parent
-    return "::".join(reversed(names)) or None
+    return "::".join(reversed(names)) if inside_function else None
 
 
-def is_nested_function(symbol: Symbol) -> bool:
-    """A Python function with a lexical owner, never a class member or export."""
-    return symbol.language == "python" and symbol.kind == "function" and symbol.parent_name is not None
+def _in_function(node: Node) -> bool:
+    ancestor = node.parent
+    while ancestor is not None and ancestor.type != "function_definition":
+        ancestor = ancestor.parent
+    return ancestor is not None
+
+
+def is_member(node: Node) -> bool:
+    """Whether a definition stands directly in a class body."""
+    ancestor = node.parent
+    while ancestor is not None and ancestor.type not in ("class_definition", "function_definition"):
+        ancestor = ancestor.parent
+    return ancestor is not None and ancestor.type == "class_definition"
+
+
+def is_local_definition(symbol: Symbol) -> bool:
+    """Whether only the function around *symbol*, in Python or JavaScript, can name it."""
+    return is_local(vars(symbol))
+
+
+def is_local(symbol: Mapping[str, Any]) -> bool:
+    """:func:`is_local_definition` for a symbol's attributes, as a graph node holds them."""
+    language = symbol.get("language")
+    if language in _LOCAL_LANGUAGES and LOCAL in (symbol.get("modifiers") or ()):
+        return True
+    return (
+        language in _LOCAL_FUNCTION_LANGUAGES
+        and symbol.get("kind") == "function"
+        and symbol.get("parent_name") is not None
+    )
+
+
+def parameter_names(symbol: Symbol) -> frozenset[str]:
+    """The names a Python function's parameters bind."""
+    return frozenset(
+        re.split(r"[:=]", piece, maxsplit=1)[0].strip().lstrip("*")
+        for piece in signature_parameters(symbol.signature or "") or ()
+    )
 
 
 def definition_time_scopes(site: Node) -> set[tuple[int, int]]:
-    """Nested definitions whose headers contain *site*, rather than their bodies.
+    """Nested functions whose headers contain *site*, rather than their bodies.
 
     Defaults and annotations execute where the function is defined. AST body
     boundaries, not line comparisons, distinguish a one-line function's
@@ -60,7 +98,7 @@ def definition_time_scopes(site: Node) -> set[tuple[int, int]]:
         if (
             ancestor.type == "function_definition"
             and child != ancestor.child_by_field_name("body")
-            and nested_function_parent(ancestor) is not None
+            and _in_function(ancestor)
         ):
             scopes.add((ancestor.start_point[0] + 1, ancestor.end_point[0] + 1))
         child, ancestor = ancestor, ancestor.parent

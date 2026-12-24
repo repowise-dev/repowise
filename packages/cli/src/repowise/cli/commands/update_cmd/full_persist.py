@@ -20,6 +20,7 @@ from repowise.core.pipeline.incremental.persist_index import (
     BUILD_UNITS_STEP,
     DEAD_CODE_FAILED_STEP,
     EXTERNAL_CALLS_STEP,
+    OPEN_CALLS_STEP,
     IncrementalPersist,
     capture_commits,
     index_doc_sections_fts,
@@ -406,6 +407,7 @@ FULL_UPDATE_STEPS: tuple[Step, ...] = (
     Step("Graph edges persist", persist_edges, range_scoped=True),
     BUILD_UNITS_STEP,
     EXTERNAL_CALLS_STEP,
+    OPEN_CALLS_STEP,
     Step("External systems refresh", refresh_externals, range_scoped=True),
     # Last of the store writes: the steps above upsert rows for deleted paths
     # too. Reports its own failures, one sub-step at a time.
@@ -434,7 +436,7 @@ async def index_full_text(ctx: FullUpdatePersist) -> None:
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt
 
     with timed(ctx.timings, "persist.fts"):
-        fts = FullTextSearch(ctx.engine)
+        fts = FullTextSearch(ctx.engine, repository_id=ctx.repo_id)
         await fts.ensure_index()
         await fts.index_pages(ctx.generated_pages)
         if ctx.fts_cleanup_ids:
@@ -552,7 +554,11 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
 
         with timed(timings, "persist.commit_health"):
             await refresh_commit_health_after_update(
-                sf, ctx.repo_id, str(ctx.repo_path), background=True
+                sf,
+                ctx.repo_id,
+                str(ctx.repo_path),
+                background=True,
+                captured=ctx.captured_shas,
             )
         # The new changes' summaries, written by a detached process once this
         # run releases its locks; nothing when no model is configured.

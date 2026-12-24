@@ -295,6 +295,12 @@ def attach_contract_lines(response: dict[str, Any], repo_path: Any, include: set
         _log.debug("in-repo contract lines failed", exc_info=True)
 
 
+def _registers(links: list[dict]) -> bool:
+    """Whether a symbol's *links* reach it as the function that registers their routes: a
+    handler's links carry its id."""
+    return not any(lk.get("provider_symbol_id") for lk in links)
+
+
 def _attach_one(store: RepoContracts, target: str, card: dict, include: set[str]) -> None:
     parts: list[str] = []
     for want, key, build, links in (
@@ -304,6 +310,8 @@ def _attach_one(store: RepoContracts, target: str, card: dict, include: set[str]
         if not links:
             continue
         text, rows = build(store, links, None if want in include else want)
+        if text and want == "callers" and "::" in target and _registers(links):
+            text = f"registers {text}"
         if text:
             parts.append(text)
         if want in include and rows:

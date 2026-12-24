@@ -214,7 +214,7 @@ def test_a_self_call_reaches_a_method_the_base_declares(tmp_path: Path) -> None:
         "python",
     )
     assert ("impl.py::Child::run", "base.py::Base::helper") in _calls_by_origin(
-        graph, "self_inherited"
+        graph, "type_engine"
     )
 
 
@@ -235,13 +235,13 @@ def test_two_python_bases_declaring_the_name_resolve_by_the_mro(tmp_path: Path) 
         },
         "python",
     )
-    assert _calls_by_origin(graph, "self_inherited") == {("impl.py::Child::run", "l.py::Left::helper")}
+    assert _calls_by_origin(graph, "type_engine") == {("impl.py::Child::run", "l.py::Left::helper")}
 
 
 def test_a_self_call_the_caller_own_class_declares_keeps_its_own_origin(
     tmp_path: Path,
 ) -> None:
-    """The inherited tier is asked last, so it cannot displace ``self_scope``."""
+    """The class's own ``helper`` comes before the inherited one."""
     graph = _build(
         tmp_path,
         {
@@ -257,18 +257,16 @@ def test_a_self_call_the_caller_own_class_declares_keeps_its_own_origin(
         },
         "python",
     )
-    assert not _calls_by_origin(graph, "self_inherited")
-    assert ("impl.py::Child::run", "impl.py::Child::helper") in _calls_by_origin(
-        graph, "self_scope"
-    )
+    assert _calls_by_origin(graph, "type_engine") == {
+        ("impl.py::Child::run", "impl.py::Child::helper")
+    }
 
 
 def test_a_recursive_self_call_does_not_fall_through_to_an_ancestor(
     tmp_path: Path,
 ) -> None:
-    """Strategy 3 answers a call to its own symbol with a self edge, so the
-    call never reaches the base's declaration of the same name, which it
-    never runs."""
+    """A call to its own symbol is a self edge, and never reaches the base's
+    declaration of the same name, which it never runs."""
     graph = _build(
         tmp_path,
         {
@@ -282,8 +280,7 @@ def test_a_recursive_self_call_does_not_fall_through_to_an_ancestor(
         },
         "python",
     )
-    assert not _calls_by_origin(graph, "self_inherited")
-    assert ("impl.py::Child::run", "impl.py::Child::run") in _calls_by_origin(graph, "self_scope")
+    assert _calls_by_origin(graph, "type_engine") == {("impl.py::Child::run", "impl.py::Child::run")}
 
 
 def test_an_override_up_one_chain_resolves_to_the_nearest_declaration(tmp_path: Path) -> None:
@@ -307,7 +304,7 @@ def test_an_override_up_one_chain_resolves_to_the_nearest_declaration(tmp_path: 
         },
         "python",
     )
-    assert _calls_by_origin(graph, "self_inherited") == {
+    assert _calls_by_origin(graph, "type_engine") == {
         ("null.py::NullEnv::paths", "system.py::SystemEnv::get_paths")
     }
 
@@ -318,7 +315,7 @@ def test_a_self_call_reaches_a_method_five_classes_up(tmp_path: Path) -> None:
         source += f"class A{i}(A{i - 1}):\n    pass\n"
     source += "class Leaf(A5):\n    def run(self):\n        return self.m()\n"
     graph = _build(tmp_path, {"a.py": source}, "python")
-    assert _calls_by_origin(graph, "self_inherited") == {("a.py::Leaf::run", "a.py::A0::m")}
+    assert _calls_by_origin(graph, "type_engine") == {("a.py::Leaf::run", "a.py::A0::m")}
 
 
 def test_a_mixin_type_checking_stub_is_passed_over_for_the_real_method(tmp_path: Path) -> None:
@@ -348,7 +345,7 @@ def test_a_mixin_type_checking_stub_is_passed_over_for_the_real_method(tmp_path:
         },
         "python",
     )
-    assert _calls_by_origin(graph, "self_inherited") == {
+    assert _calls_by_origin(graph, "type_engine") == {
         ("rec.py::Recipes::page", "gen.py::Generic::_filter")
     }
 
@@ -370,7 +367,7 @@ def test_a_mixin_method_that_runs_first_in_the_mro_wins(tmp_path: Path) -> None:
         },
         "python",
     )
-    assert _calls_by_origin(graph, "self_inherited") == {
+    assert _calls_by_origin(graph, "type_engine") == {
         ("rec.py::Recipes::page", "mix.py::Mixin::_filter")
     }
 
@@ -394,7 +391,7 @@ def test_an_external_base_ahead_in_the_mro_leaves_the_call_unbound(tmp_path: Pat
         },
         "python",
     )
-    assert not _calls_by_origin(graph, "self_inherited")
+    assert not _calls_by_origin(graph, "type_engine")
 
 
 def test_cls_in_a_classmethod_reaches_its_own_and_inherited_methods(tmp_path: Path) -> None:
@@ -419,9 +416,11 @@ def test_cls_in_a_classmethod_reaches_its_own_and_inherited_methods(tmp_path: Pa
         },
         "python",
     )
-    assert ("a.py::Child::make", "a.py::Child::own") in _calls_by_origin(graph, "self_scope")
-    assert ("a.py::Child::__new__", "a.py::Child::own") in _calls_by_origin(graph, "self_scope")
-    assert _calls_by_origin(graph, "self_inherited") == {("a.py::Child::make", "a.py::Base::build")}
+    assert _calls_by_origin(graph, "type_engine") == {
+        ("a.py::Child::make", "a.py::Child::own"),
+        ("a.py::Child::__new__", "a.py::Child::own"),
+        ("a.py::Child::make", "a.py::Base::build"),
+    }
 
 
 def test_cls_that_is_not_the_first_parameter_is_another_class(tmp_path: Path) -> None:
@@ -441,11 +440,12 @@ def test_cls_that_is_not_the_first_parameter_is_another_class(tmp_path: Path) ->
         },
         "python",
     )
-    assert not _calls_by_origin(graph, "self_scope")
+    assert not _calls_by_origin(graph, "type_engine")
 
 
 def test_cls_in_a_metaclass_method_is_the_class_it_made(tmp_path: Path) -> None:
-    """``Meta.__call__``'s ``cls`` is ``Model``, not ``Meta``; ``Meta.__new__``'s is ``Meta``."""
+    """``Meta.__call__``'s ``cls`` is a class ``Meta`` made, whose lookups end at ``Meta``;
+    ``Meta.__new__``'s is ``Meta`` itself."""
     graph = _build(
         tmp_path,
         {
@@ -461,7 +461,10 @@ def test_cls_in_a_metaclass_method_is_the_class_it_made(tmp_path: Path) -> None:
         },
         "python",
     )
-    assert _calls_by_origin(graph, "self_scope") == {("a.py::Meta::__new__", "a.py::Meta::create")}
+    assert _calls_by_origin(graph, "type_engine") == {
+        ("a.py::Meta::__call__", "a.py::Meta::create"),
+        ("a.py::Meta::__new__", "a.py::Meta::create"),
+    }
 
 
 def test_a_decorated_type_checking_stub_is_passed_over(tmp_path: Path) -> None:
@@ -488,12 +491,12 @@ def test_a_decorated_type_checking_stub_is_passed_over(tmp_path: Path) -> None:
         "python",
     )
     assert ("impl.py::Thing::run", "base.py::Base::size") in _calls_by_origin(
-        graph, "self_inherited"
+        graph, "type_engine"
     )
 
 
-def test_cls_rebound_in_the_body_is_left_alone(tmp_path: Path) -> None:
-    """``cls = B`` makes ``cls.own()`` call ``B.own``, so the receiver is not the class."""
+def test_cls_rebound_in_the_body_is_what_it_was_given(tmp_path: Path) -> None:
+    """``cls = B`` makes ``cls.own()`` call ``B.own``, not ``A.own``."""
     graph = _build(
         tmp_path,
         {
@@ -514,7 +517,7 @@ def test_cls_rebound_in_the_body_is_left_alone(tmp_path: Path) -> None:
         },
         "python",
     )
-    assert not _calls_by_origin(graph, "self_scope")
+    assert _calls_by_origin(graph, "type_engine") == {("a.py::A::run", "a.py::B::own")}
 
 
 def test_a_lone_type_checking_stub_is_no_target(tmp_path: Path) -> None:
@@ -535,7 +538,7 @@ def test_a_lone_type_checking_stub_is_no_target(tmp_path: Path) -> None:
         },
         "python",
     )
-    assert not _calls_by_origin(graph, "self_inherited")
+    assert not _calls_by_origin(graph, "type_engine")
 
 
 def test_the_mro_beats_a_near_branch_past_four_hops(tmp_path: Path) -> None:
@@ -546,7 +549,7 @@ def test_the_mro_beats_a_near_branch_past_four_hops(tmp_path: Path) -> None:
     source += "class Near:\n    def m(self):\n        return 2\n"
     source += "class Leaf(A5, Near):\n    def run(self):\n        return self.m()\n"
     graph = _build(tmp_path, {"a.py": source}, "python")
-    assert _calls_by_origin(graph, "self_inherited") == {("a.py::Leaf::run", "a.py::Far::m")}
+    assert _calls_by_origin(graph, "type_engine") == {("a.py::Leaf::run", "a.py::Far::m")}
 
 
 def test_a_bare_call_reaches_an_inherited_method_in_an_implicit_receiver_language(
@@ -579,7 +582,7 @@ def test_a_bare_call_reaches_an_inherited_method_in_an_implicit_receiver_languag
         "kotlin",
     )
     assert ("web/Child.kt::Child::run", "base/Base.kt::Base::helper") in _calls_by_origin(
-        graph, "enclosing_inherited"
+        graph, "type_engine"
     )
 
 
@@ -617,10 +620,8 @@ def test_a_same_package_bare_call_reaches_the_ancestor_it_inherits_from(
     if decoy:
         sources.update([_DECOYS[language]])
     graph = _build(tmp_path, sources, language)
-    ext = "java" if language == "java" else "kt"
-    assert _calls_by_origin(graph, "enclosing_inherited") == {
-        (f"p/B.{ext}::B::f", f"p/A.{ext}::A::helper")
-    }
+    ext, origin = ("java", "enclosing_inherited") if language == "java" else ("kt", "type_engine")
+    assert _calls_by_origin(graph, origin) == {(f"p/B.{ext}::B::f", f"p/A.{ext}::A::helper")}
 
 
 def test_a_python_bare_call_is_not_read_as_an_implicit_receiver(tmp_path: Path) -> None:
@@ -650,12 +651,15 @@ def test_a_csharp_bare_call_reaches_an_inherited_method(tmp_path: Path) -> None:
         tmp_path,
         {
             "Base.cs": (
-                "namespace App.Base;\n\npublic class Base\n{\n"
+                "namespace App.Bases;\n\npublic class Base\n{\n"
                 "    protected int Helper() => 1;\n}\n"
             ),
-            "Mid.cs": "namespace App.Mid;\n\npublic class Mid : Base\n{\n}\n",
+            "Mid.cs": (
+                "using App.Bases;\n\nnamespace App.Mids;\n\n"
+                "public class Mid : Base\n{\n}\n"
+            ),
             "Child.cs": (
-                "namespace App.Web;\n\npublic class Child : Mid\n{\n"
+                "using App.Mids;\n\nnamespace App.Web;\n\npublic class Child : Mid\n{\n"
                 "    public int Run() => Helper();\n}\n"
             ),
             "Decoy.cs": (
@@ -666,13 +670,13 @@ def test_a_csharp_bare_call_reaches_an_inherited_method(tmp_path: Path) -> None:
         "csharp",
     )
     assert ("Child.cs::Child::Run", "Base.cs::Base::Helper") in _calls_by_origin(
-        graph, "enclosing_inherited"
+        graph, "type_engine"
     )
 
 
 def test_a_csharp_inherited_overload_call_lands_on_the_member_it_names(tmp_path: Path) -> None:
-    """The inherited tier answers with the overload set, and the call narrows
-    to the member whose arity its arguments match."""
+    """The inherited members of the name are one set, and the call picks the
+    one that takes its arguments."""
     graph = _build(
         tmp_path,
         {
@@ -689,7 +693,7 @@ def test_a_csharp_inherited_overload_call_lands_on_the_member_it_names(tmp_path:
         },
         "csharp",
     )
-    assert _calls_by_origin(graph, "enclosing_inherited") == {
+    assert _calls_by_origin(graph, "type_engine") == {
         ("Test.cs::Test::Run", "Steps.cs::Steps::Given#2")
     }
 

@@ -4,22 +4,27 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from repowise.core.build_units.model import BuildUnitIndex
+from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 from repowise.core.ingestion.models import Symbol
 from repowise.core.persistence.crud import (
     list_http_routes,
     stamp_routes_fingerprint,
     stored_routes_fingerprint,
 )
+from repowise.core.persistence.crud.build_units import replace_build_units
+from repowise.core.pipeline.persist.graph import stamp_edges_parser_fingerprint
 from repowise.core.workspace.contracts import Contract
-from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
+from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex, open_repo_index
 from repowise.core.workspace.repo_routes import (
     Route,
+    read_routes,
     refresh_route_table,
     routes_fingerprint,
     routes_from_contracts,
 )
 
-from ._repo_index import make_repo_index
+from ._repo_index import make_repo_index, store_units
 
 
 def _sym(path: str, name: str, start: int, end: int) -> IndexedSymbol:
@@ -543,6 +548,39 @@ async def test_the_table_is_written_on_index_and_reread_only_when_a_route_can_mo
         await index.close()
 
 
+async def test_an_index_from_before_units_were_stored_keeps_its_routes_services(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "shop"
+    api = repo / "services" / "api"
+    api.mkdir(parents=True)
+    (api / "app.py").write_text(_APP)
+    (api / "pyproject.toml").write_text('[project]\nname = "users"\n')
+    await store_units(repo)
+    index = await open_repo_index("shop", repo)
+    assert index is not None
+    session, repo_id = index.session, index.repo_id
+
+    async def services() -> list[str | None]:
+        return [r.service for r in await list_http_routes(session, repo_id)]
+
+    try:
+        assert await refresh_route_table(session, repo_id, repo) == 1
+        assert await services() == ["services/api"]
+
+        await replace_build_units(session, repo_id, BuildUnitIndex.from_units([], []))
+        await stamp_edges_parser_fingerprint(session, repo_id, "older")
+        assert await refresh_route_table(session, repo_id, repo, changed_paths=["app.py"]) == 1
+        assert await services() == ["services/api"]
+
+        # An index this build wrote can say that the repo has no service.
+        await stamp_edges_parser_fingerprint(session, repo_id, graph_fingerprint())
+        assert await refresh_route_table(session, repo_id, repo, changed_paths=()) == 1
+        assert await services() == [None]
+    finally:
+        await index.close()
+
+
 async def test_a_failed_read_keeps_the_rows_and_retries_on_the_next_update(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -565,6 +603,45 @@ async def test_a_failed_read_keeps_the_rows_and_retries_on_the_next_update(
         assert await stored_routes_fingerprint(session, repo_id) is None
     finally:
         await index.close()
+
+
+async def test_an_update_reads_the_files_it_already_walked(tmp_path: Path, monkeypatch) -> None:
+    from repowise.core.workspace.extractors import base
+
+    files = {
+        "app.py": _APP.replace("\n", "\r\n"),
+        "web/server.js": "const app = require('express')();\napp.use('/api', users);\n"
+        "app.get('/health', (req, res) => res.send('ok'));\n",
+        "web/client.ts": "export const load = () => fetch('/users/1');\n",
+        "skipped/app.py": _APP,
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(text.encode())
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "config.yaml").write_text("exclude_patterns: [skipped/]\n")
+    walked = await read_routes(tmp_path, None)
+    assert {r.path for r in walked} == {"/users/{param}", "/health"}
+
+    # A file that failed to parse is held without its bytes.
+    held = {rel: None if rel == "web/server.js" else text.encode() for rel, text in files.items()}
+    monkeypatch.setattr(base, "walk_source_files", lambda *_a, **_k: 1 / 0)
+    assert await read_routes(tmp_path, None, held) == walked
+
+
+def test_routes_alone_are_the_providers_of_the_full_read(tmp_path: Path) -> None:
+    from repowise.core.workspace.extractors import HttpExtractor, HttpRouteExtractor
+
+    (tmp_path / "app.py").write_text(_APP)
+    (tmp_path / "api.ts").write_text(
+        "const api = axios.create({ baseURL: '/api' });\n"
+        "export const load = () => api.get('/users');\n"
+        "router.post('/users', create);\n"
+    )
+    every = HttpExtractor().extract(tmp_path)
+    routes = HttpRouteExtractor().extract(tmp_path)
+    assert {c.role for c in every} == {"provider", "consumer"}
+    assert routes == [c for c in every if c.role == "provider"]
 
 
 async def test_a_missing_checkout_keeps_the_stored_rows(tmp_path: Path) -> None:

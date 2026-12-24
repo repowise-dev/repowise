@@ -5563,6 +5563,7 @@ export interface SearchResultResponse {
   score: number;
   snippet: string;
   search_type: string;
+  repository_id?: string | null;
 }
 
 export interface SecurityFindingResponse {
@@ -6753,6 +6754,10 @@ export interface WorkspaceExtractionDiagnostics {
   openapi?: WorkspaceOpenApiCoverage;
 }
 
+export interface WorkspaceFirstCallsResponse {
+  first_calls: Record<string, string>;
+}
+
 export interface WorkspaceGraphEdge {
   source: string;
   target: string;
@@ -6964,6 +6969,8 @@ export interface WorkspaceServiceLinkEntry {
   link?: WorkspaceContractLinkEntry | null;
   provider_origin?: string | null;
   consumer_origin?: string | null;
+  provider_line?: number | null;
+  consumer_line?: number | null;
   package_dep?: WorkspacePackageDepEntry | null;
   co_change?: WorkspaceCoChangeEntry | null;
 }
@@ -7085,6 +7092,7 @@ export interface WorkspaceSystemNode {
   is_orphan_provider?: boolean;
   is_orphan_consumer?: boolean;
   is_isolated?: boolean;
+  provides?: Record<string, number>;
   group?: string | null;
 }
 

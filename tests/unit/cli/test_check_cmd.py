@@ -9,6 +9,9 @@ import pytest
 
 from repowise.cli.commands.check_cmd import check_command
 from repowise.cli.commands.security_cmd import security_command
+from repowise.core.components import read_catalog
+from repowise.core.policy import component_matchers, evaluate, parse_policy
+from repowise.core.policy.interim_evidence import _known_components
 from tests.unit.analysis.test_security_gate_extras import KEY, _git, _write, init_repo
 from tests.unit.cli.test_format_json_rollout import _split_runner
 
@@ -226,3 +229,102 @@ rules:
         "doc-drift", "--check", "--since=main...HEAD", "--format", "json"
     ]
     assert "--since=auto" in _gate_argv(pinned, "main...HEAD")
+
+
+# -- rule names that cover nothing --------------------------------------------
+
+NAMED = """\
+rules:
+  - name: typo
+    match: {components: {names: [paymets]}}
+    when: {attribution: unknown}
+    action: fail
+  - name: untouched
+    match: {components: {names: [payments]}}
+    when: {attribution: unknown}
+    action: fail
+  - name: no-overlap
+    match: {components: {names: [ledger], tags: [pci]}}
+    when: {attribution: unknown}
+    action: fail
+"""
+
+
+def _evidence(*known, touched=(), reason=None):
+    rows = [{"name": n, "criticality": None, "tags": list(tags)} for n, tags in known]
+    status = {"status": "unknown", "basis": "unresolved"} if reason else {"status": "ok", "basis": "measured"}
+    return {
+        "items": [
+            {"kind": "components_touched", "status": "ok", "basis": "measured", "details": list(touched)},
+            {"kind": "components_known", **status, "details": rows + ([{"reason": reason}] if reason else [])},
+        ]
+    }
+
+
+def test_a_component_nobody_has_is_told_from_one_nobody_touched():
+    policy = parse_policy(NAMED)
+    evidence = _evidence(("payments", ["pci"]), ("ledger", []))
+    assert [(r.rule.name, r.outcome, r.message) for r in evaluate(policy, evidence)] == [
+        ("typo", "not_applicable", "No component matches this rule."),
+        ("untouched", "not_applicable", "No touched component matches this rule."),
+        ("no-overlap", "not_applicable", "No component matches this rule."),
+    ]
+    assert component_matchers(policy, evidence).lines() == [
+        "Rule typo, match.names: 'paymets' matches no component. Did you mean 'payments'?",
+        "Rule no-overlap, match: 'names and tags' matches no component.",
+    ]
+
+
+def test_components_that_were_not_loaded_make_no_name_missing():
+    evidence = _evidence(("ledger", []), reason="no index")
+    check = component_matchers(parse_policy(NAMED), evidence)
+    assert (check.empty, check.not_checked) == ((), "no index")
+    assert {r.message for r in evaluate(parse_policy(NAMED), evidence)} == {
+        "No touched component matches this rule."
+    }
+
+
+def test_the_command_warns_and_keeps_its_exit_code(repo, monkeypatch):
+    _agent_change(repo)
+    _policy(repo, NAMED)
+    # No index: only what the catalog declares is known, so no name is called missing.
+    result = _check(repo)
+    assert result.exit_code == 0, result.output
+    assert "matches a component: no index" in " ".join(result.output.split())
+
+    from repowise.cli.commands import check_cmd
+
+    known = _evidence(("payments", ["pci"]), ("ledger", []))
+    monkeypatch.setattr(check_cmd, "_gather", lambda *_: known)
+    result = _check(repo, "--format", "json")
+    assert result.exit_code == 0
+    doc = json.loads(result.stdout)
+    assert [one["matcher"] for one in doc["empty_matchers"]] == ["paymets", "names and tags"]
+    assert "Did you mean 'payments'?" in " ".join(result.stderr.split())
+
+
+def test_a_whole_selector_is_judged_beside_a_value_nobody_has():
+    text = """\
+rules:
+  - name: r
+    match: {components: {names: [ledger, nope], tags: [pci]}}
+    when: {attribution: agent}
+    action: warn
+"""
+    evidence = _evidence(("payments", ["pci"]), ("ledger", []))
+    empty = component_matchers(parse_policy(text), evidence).empty
+    assert [one.text for one in empty] == ["nope", "names and tags"]
+
+
+@pytest.mark.parametrize(
+    ("catalog", "known"),
+    [
+        (CATALOG.replace("lifecycle: production, ", ""), "ok"),  # loaded, with an error
+        (CATALOG.replace("v1alpha1", "v9"), "unknown"),
+        ("a: [", "unknown"),
+    ],
+)
+def test_only_a_component_that_did_not_load_leaves_the_names_unknown(tmp_path, catalog, known):
+    (tmp_path / "catalog-info.yaml").write_text(catalog, encoding="utf-8")
+    read = read_catalog(tmp_path)
+    assert _known_components(read.components, read, None)["status"] == known

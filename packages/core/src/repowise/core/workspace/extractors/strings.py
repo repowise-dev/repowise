@@ -34,6 +34,7 @@ comments; ``ingestion.framework_routes`` keeps its own comment-aware scanner.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
@@ -98,6 +99,16 @@ _QUOTES = "'\"`"
 SCAN_LIMIT = 50_000
 
 
+# A run inside a string that cannot end it.
+_STRING_RUN = re.compile(r"[^\\'\"`$]+")
+
+
+@lru_cache(maxsize=16)
+def _code_run(sep: str | None) -> re.Pattern[str]:
+    """A run outside strings that opens and closes nothing and holds no *sep*."""
+    return re.compile(rf"[^'\"`()\[\]{{}}{re.escape(sep or '')}]+")
+
+
 def _scan(
     text: str,
     start: int,
@@ -124,7 +135,11 @@ def _scan(
     quote: str | None = None
     seps: list[int] = []
     i = start
+    code_run = _code_run(sep)
     while i < end:
+        if run := (code_run if quote is None else _STRING_RUN).match(text, i, end):
+            i = run.end()
+            continue
         ch = text[i]
         if quote is not None:
             if ch == "\\":
@@ -565,6 +580,77 @@ def inline_names(text: str, names: dict[str, str]) -> str:
     return _TEMPLATE_INTERP_RE.sub(lambda m: names.get(m.group(1).strip(), m.group(0)), text)
 
 
+_LEADING_NAME_RE = re.compile(r"\$\{\s*([$\w.]+)\s*\}")
+# A base with a literal path after its host: `http://host/api`, `http://${host}/api`, `${HOST}/api`.
+# *literal* is a host that is written out, its port open or not (`http://127.0.0.1:${port}`).
+_BASE_WITH_PATH_RE = re.compile(
+    r"(?P<host>(?P<literal>(?:https?:)?//[^/${}]*[\w\]](?::\$\{[^{}]+\})?)"
+    r"|(?:https?:)?//[^/]+|\$\{[^{}]+\}(?:://[^/]+)?)(?P<path>/[^/${}?#][^${}?#]*)"
+)
+
+
+_WORD_RE = re.compile(r"[\w$]+")
+_ASSIGNED_RE = re.compile(r"(?<![\w$.])([\w$]+)\s*[-+*/|&?:]{0,2}=(?![=>~])")
+# The names each captures are bound by a function, a block or a loop. Spans are
+# bounded, so text that opens none of them is read once.
+_INNER_BINDING_RES = (
+    # `def f(x)`, `function (x)`, `func (r *R) f(x string)`, `fun f(x: String)`
+    re.compile(
+        r"\b(?:def|function|func?|fn)\b[^(){}\n]{0,120}(?:\([^()]{0,200}\)[ \t]*\w*)?\(([^()]{0,2000})"
+    ),
+    # `(a, x) => `, `save(x): void {`, `void f(String x) throws E {`; a condition binds nothing
+    re.compile(
+        r"(?<!\bif)(?<!\bif )(?<!\bwhile)(?<!\bwhile )(?<!\bswitch)(?<!\bswitch )"
+        r"\(([^()]{0,2000})\)\s{0,20}(?::[^(){};=?\n]{0,200}|throws\b[^(){};]{0,200})?(?:=>|\{)"
+    ),
+    re.compile(r"(?<![\w$])([\w$]+)\s{0,20}[=-]>"),
+    re.compile(r"\{\s*([^{}()\n]{1,200}?)->"),  # Kotlin `{ a, x -> `
+    re.compile(r"\bdef\s+[\w.?!]+[ \t]+([^(=\n]{1,200})"),  # Ruby `def f x`
+    re.compile(r"(?<![\w$,])([\w$]+(?:[ \t]*,[ \t]*[\w$]+){1,8})[ \t]*:="),  # Go `x, err := `
+    re.compile(r"[{o]\s*\|([^|\n]{1,200})\|"),  # Ruby `{ |x| `, `do |x|`
+    re.compile(r"\bfor\b([^{;\n]{1,200}?)(?::|\bin\b)"),  # `for _, x := range`, `for x in`
+    re.compile(r"\bas\s+([^()\n]{1,200})\)"),  # PHP `foreach ($xs as $x)`
+)
+
+
+@lru_cache(maxsize=16)
+def _rebound_names(content: str) -> frozenset[str]:
+    """Names *content* assigns more than once, or a function, block or loop in it also binds.
+
+    One reading for every brace, Python and Ruby syntax, with no scope: such a
+    name may mean another value where it is used, so it is not to be inlined.
+    """
+    assigned = Counter(m.group(1).lstrip("$") for m in _ASSIGNED_RE.finditer(content))
+    names = {name for name, times in assigned.items() if times > 1}
+    for pattern in _INNER_BINDING_RES:
+        for m in pattern.finditer(content):
+            names.update(word.lstrip("$") for word in _WORD_RE.findall(m.group(1)))
+    return frozenset(names).union(*(b.names for b in _js_bindings(content)))
+
+
+def url_on_base(url: str, syntax: StringSyntax, constants: dict[str, str], content: str) -> str:
+    """Resolved *url* with the path of the base it starts with, when *content* assigns that base one.
+
+    A base placeholder is dropped from a URL's path, so one that holds a path of
+    its own (``API = f"http://{HOST}/api"``) would name the wrong route. A
+    literal host comes along; one that is not keeps the base's own name, which
+    is what places the call (``${API}/api/users``). A base that is a host alone,
+    whose path has a hole, or whose name is bound again (:func:`_rebound_names`) stays as it is.
+    So does one with a hole glued on (``${API}${path}``): a wrapper, whose path is its caller's.
+    """
+    m = _LEADING_NAME_RE.match(url)
+    raw = _lookup(m.group(1), constants, syntax) if m else None
+    text = resolve_string(raw, syntax, constants) if raw else None
+    base = _BASE_WITH_PATH_RE.fullmatch(text) if text else None
+    if base is None or m.group(1).lstrip("$") in _rebound_names(content):
+        return url
+    rest = url[m.end() :]
+    if rest.startswith("${"):
+        return url
+    path = base["path"].rstrip("/") if rest.startswith("/") else base["path"]
+    return (base["literal"] or m.group()) + path + rest
+
+
 def string_constants(
     content: str, syntax: StringSyntax, code: str | None = None
 ) -> dict[str, str]:
@@ -719,6 +805,35 @@ class ClassFields:
         return self.static_fields if static else self.fields
 
 
+_BRACKET_RE = re.compile(r"[()\[\]{}]")
+_OPENER = {")": "(", "]": "[", "}": "{"}
+
+
+def _pairs_up(code: str) -> bool:
+    """Whether every bracket of *code* closes the one opened last."""
+    opened: list[str] = []
+    for m in _BRACKET_RE.finditer(code):
+        bracket = m.group()
+        if bracket not in _OPENER:
+            opened.append(bracket)
+        elif not opened or opened.pop() != _OPENER[bracket]:
+            return False
+    return not opened
+
+
+@lru_cache(maxsize=16)
+def _bracket_text(content: str) -> str:
+    """JS *content* to match brackets in: comments, strings and regexes blanked, offsets kept.
+
+    A division read as a regex, or ``//`` in JSX text, makes the mask blank real
+    code. Its brackets then rarely pair up, and *content* itself is returned.
+    """
+    from repowise.core.ingestion.source_mask import mask_source
+
+    code = mask_source(content, ".js", strings=True)
+    return code if _pairs_up(code) else content
+
+
 def js_class_fields(content: str) -> list[ClassFields]:
     """The fields each class in *content* sets exactly once, per class body.
 
@@ -728,12 +843,18 @@ def js_class_fields(content: str) -> list[ClassFields]:
     constant, nor one set to a bare name (``this.base = base``), usually a
     constructor parameter shadowing any constant of that name. Innermost
     classes come first.
+
+    Classes and their brackets are found in :func:`_bracket_text`, so neither an
+    apostrophe in a comment nor a quote in a regex ends a body early.
     """
+    if _CLASS_OPEN_RE.search(content) is None:
+        return []
+    code = _bracket_text(content)
     spans: list[tuple[int, int]] = []
     names: dict[tuple[int, int], str] = {}
     bases: dict[tuple[int, int], str] = {}
-    for c in _CLASS_OPEN_RE.finditer(content):
-        close = match_paren(content, c.end() - 1, len(content), closer="}")
+    for c in _CLASS_OPEN_RE.finditer(code):
+        close = match_paren(code, c.end() - 1, len(content), closer="}")
         if close > 0:
             spans.append((c.end(), close))
             names[spans[-1]] = c.group("name")
@@ -742,12 +863,12 @@ def js_class_fields(content: str) -> list[ClassFields]:
     out: list[ClassFields] = []
     for start, end in sorted(spans, key=lambda s: s[1] - s[0]):
         inner = [s for s in spans if start < s[0] and s[1] < end]
-        statics = _static_spans(content, start, end)
+        statics = _static_spans(code, start, end)
         seen: dict[str, str | None] = {}
         seen_static: dict[str, str | None] = {}
         depth, at = 0, start
         for m in _FIELD_DECL_RE.finditer(content, start, end):
-            depth += content.count("{", at, m.start()) - content.count("}", at, m.start())
+            depth += code.count("{", at, m.start()) - code.count("}", at, m.start())
             at = m.start()
             if depth == 0:
                 _record(seen_static if "static" in m.group("mods") else seen, content, m)
@@ -772,20 +893,20 @@ def js_class_fields(content: str) -> list[ClassFields]:
     return out
 
 
-def _static_spans(content: str, start: int, end: int) -> tuple[tuple[int, int], ...]:
-    """The bodies of the static members directly in the class body ``content[start:end]``."""
+def _static_spans(code: str, start: int, end: int) -> tuple[tuple[int, int], ...]:
+    """The bodies of the static members directly in the class body ``code[start:end]``."""
     out: list[tuple[int, int]] = []
-    for m in _STATIC_MEMBER_RE.finditer(content, start, end):
-        if content.count("{", start, m.start()) != content.count("}", start, m.start()):
+    for m in _STATIC_MEMBER_RE.finditer(code, start, end):
+        if code.count("{", start, m.start()) != code.count("}", start, m.start()):
             continue  # inside a member, not directly in the class body
         brace = m.start("open")
         if m.group("open") == "(":
-            close = match_paren(content, brace)
-            body = _JS_BODY_RE.match(content, close + 1) if close > 0 else None
+            close = match_paren(code, brace)
+            body = _JS_BODY_RE.match(code, close + 1) if close > 0 else None
             if body is None or body.group("arrow") or not body.group("open"):
                 continue
             brace = body.start("open")
-        close = match_paren(content, brace, closer="}")
+        close = match_paren(code, brace, closer="}")
         if close > 0:
             out.append((brace, close))
     return tuple(out)
@@ -1635,4 +1756,5 @@ __all__ = [
     "string_constants",
     "syntax_for_suffix",
     "unescape_backslashes",
+    "url_on_base",
 ]

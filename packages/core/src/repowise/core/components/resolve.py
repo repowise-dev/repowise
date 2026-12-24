@@ -3,8 +3,7 @@
 With no catalog file, components are derived from what the index already
 knows, first source that yields any:
 
-1. workspace system-graph services for this repo (``service``),
-2. build units (``build-unit``): the projects and modules build files declare
+1. build units (``build-unit``): the projects and modules build files declare
    (a ``.csproj``, a Gradle or Maven module, a ``package.json`` workspace
    package, a Go module, a Python package), plus each folder that keeps its
    members in type folders (``app/cbl``, ``app/cpy``, ``app/jcl``: a mainframe
@@ -13,8 +12,8 @@ knows, first source that yields any:
    unit alone, such as a tooling ``package.json``, divides nothing). Files
    outside every unit go to one component, ``outside-build-units``, so they
    are counted rather than dropped,
-3. module pages of the structural wiki (``module``),
-4. top-level directories, the module-health bucket (``directory``).
+2. module pages of the structural wiki (``module``),
+3. top-level directories, the module-health bucket (``directory``).
 
 A repo those sources cannot divide gets one component named after the repo
 (``repo``): no derived component that names a place claims a file (a flat
@@ -74,11 +73,6 @@ def compile_globs(globs: Iterable[str]) -> tuple[pathspec.PathSpec, list[str]]:
         else:
             good.append(glob)
     return pathspec.PathSpec.from_lines("gitwildmatch", good), bad
-
-
-def derive_from_services(services: Iterable[tuple[str, str]]) -> list[Component]:
-    """Components for ``(name, service_path)`` pairs from the system graph."""
-    return _derived(((path, name) for name, path in services), "service")
 
 
 #: The build-unit component holding every file no build unit holds.

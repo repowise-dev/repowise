@@ -277,7 +277,7 @@ async def test_typescript_used_by_drops_global_unique_users(setup_mcp, session):
 async def test_java_same_package_callers_are_resolved(setup_mcp, session):
     """A Java caller in the target's package needs no import, so it counts.
 
-    The framework-rule origin is left out, and the same origins from a Kotlin
+    A repo-wide name match is left out, and the same origins from a Kotlin
     caller are not counted: only Java's were measured.
     """
     repo = await _repo(session)
@@ -288,7 +288,7 @@ async def test_java_same_package_callers_are_resolved(setup_mcp, session):
         "src/p/Main.java::Main::stop": "receiver_typed_same_package",
         "src/p/Worker.java::Worker::work": "receiver_field_same_package",
         "src/p/Worker.java::Worker::chain": "return_type_same_package",
-        "src/p/Tasks.java::Tasks::submit": "receiver_framework_same_package",
+        "src/p/Tasks.java::Tasks::submit": "receiver_global",
         "src/p/Main.kt::run": "same_package",
     }
     for node_id in (target, *callers):

@@ -419,7 +419,7 @@ Unreachable files, unused exports, unused internals and zombie packages, tiered 
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
-| `kind` | string | all | `unreachable_file`, `unused_export`, `unused_internal`, `zombie_package` |
+| `kind` | string | all | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package` |
 | `min_confidence` | float or string | `0.4` | Floor; or `"high"` (0.7), `"medium"` (0.4), `"low"` (0.0) |
 | `tier` | string | all | `high` (0.7+), `medium` (0.4 to 0.7), `low` |
 | `safe_only` | bool | `false` | Deletion-ready only: drops runtime-load risk such as dynamic imports and framework-registered functions |
@@ -487,6 +487,8 @@ Opt-in. The top-scored entry points with a breadth-first call trace from each, m
 ```
 get_execution_flows(entry_point="src/cli/main.py::main", max_depth=4)
 ```
+
+Naming an `entry_point` adds `effects`: what running it does outside the process. Each row is one of `requests` (HTTP, gRPC, socket), `sends` (a message or event), `reads`, `writes` or `runs` (a database function, or a statement whose verb the code does not show), with the function and line, the calls it took to get there, and how sure the weakest call link is. The rows are a floor. `stopped` counts what the walk met and did not follow, and `not_read` names what it could not see, so an empty list never means the entry point does nothing. Requests and messages come from the stored contracts, which a workspace or `contracts.in_repo` keeps.
 
 ---
 

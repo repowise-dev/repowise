@@ -31,6 +31,9 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from repowise.core.build_units.services import RepoServices
+    from repowise.core.workspace.contracts import Contract
+
 _log = logging.getLogger("repowise.workspace.repo_index")
 
 # Node-id prefix ingestion gives an import target it could not resolve inside
@@ -440,6 +443,61 @@ async def open_repo_index(alias: str, repo_path: Path) -> RepoIndex | None:
         if not ok:
             await _close_index_db(session, engine)
     return index
+
+
+async def load_services_by_repo(repo_paths: Mapping[str, Path]) -> dict[str, RepoServices]:
+    """The services of each repo in *repo_paths* (alias to checkout), from its stored build units.
+
+    A repo with no index is one service. One whose index could not be read, or
+    is from before units were stored, is left out, so a caller does not take it
+    for a repo that lost its services (:func:`services_or_last`).
+    """
+    from repowise.core.build_units.services import NO_SERVICES, load_repo_services
+
+    from .registry import open_repo_db, repo_db_path
+
+    async def load(alias: str, repo_path: Path) -> RepoServices | None:
+        if not repo_db_path(repo_path).is_file():
+            return NO_SERVICES
+        try:
+            engine, session_factory = await open_repo_db(repo_path)
+            session = session_factory()
+            try:
+                repo = await checkout_repository(session, repo_path)
+                if repo is None:
+                    return NO_SERVICES
+                services = await load_repo_services(session, repo.id)
+                if services is None:
+                    _log.info("'%s' keeps its services until it is indexed again", alias)
+                return services
+            finally:
+                await _close_index_db(session, engine)
+        except Exception:
+            _log.warning("Could not read the build units of '%s'", alias, exc_info=True)
+            return None
+
+    found = await asyncio.gather(*[load(a, p) for a, p in repo_paths.items()])
+    return {a: s for a, s in zip(repo_paths, found, strict=True) if s is not None}
+
+
+def services_or_last(
+    loaded: Mapping[str, RepoServices],
+    aliases: Iterable[str],
+    contracts: Iterable[Contract],
+    named: Mapping[str, RepoServices] | None = None,
+) -> dict[str, RepoServices]:
+    """*loaded*, and for each other repo of *aliases* the services its *contracts* were placed in.
+
+    Contracts hold no names: *named* is where a caller that shows them had them last.
+    """
+    from repowise.core.build_units.services import RepoServices
+
+    paths: dict[str, set[str]] = {a: set() for a in aliases if a not in loaded}
+    for contract in contracts if paths else ():
+        if contract.service and contract.repo in paths:
+            paths[contract.repo].add(contract.service)
+    names = {a: named[a].names if named and a in named else {} for a in paths}
+    return {**loaded, **{a: RepoServices(tuple(p), names[a]) for a, p in paths.items()}}
 
 
 async def open_workspace_index(

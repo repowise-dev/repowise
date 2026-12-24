@@ -22,7 +22,7 @@ It reuses ingestion instead of re-deriving it:
 | Reused | From | Used for |
 |--------|------|----------|
 | `FileTraverser` | `ingestion/traverser.py` | The extraction walk, so the scanned set honours `.gitignore` and prunes nested repos like the repo's own index |
-| `walk_repo` | `fs_walk.py` | Service-boundary detection and the service-name walk |
+| `walk_repo` | `fs_walk.py` | The manifest index and the service-name walk |
 | The symbol table in `wiki.db` | `repo_index.py` (`RepoIndex`, `WorkspaceIndex`) | Index-backed routes and typed clients (`extractors/from_index.py`, `extractors/http/index_clients.py`), binding contracts to symbol ids, signature schemas |
 | `mask_source` | `ingestion/source_mask.py` | Comment masks for Python and JS/TS |
 | `mask_comments_and_strings` | `analysis/security/masking.py` | Comment masks for C-like languages, and the network probe |
@@ -42,7 +42,7 @@ link names how it was made, from a closed vocabulary with one confidence per val
 | `scanner.py` | Finds git repositories under a directory for `repowise init` |
 | `config.py` | `.repowise-workspace.yaml`: repos, `ContractConfig` (each field declares its stage), `ConformanceConfig`, `analysis_fingerprint` |
 | `update/` | The workspace update: stale-repo selection and per-repo updates (`workspace_pass.py`, `repo.py`), then the cross-repo phases (`phases.py`) |
-| `extractors/` | Contract dialects per type (`http/`, `grpc/`, `topic/`, `socket/`, `data/`), plus `openapi.py`, `masstransit.py`, `service_boundary.py`; layout in [language-support.md](language-support.md#workspace-contract-extraction) |
+| `extractors/` | Contract dialects per type (`http/`, `grpc/`, `topic/`, `socket/`, `data/`), plus `openapi.py`, `masstransit.py`; layout in [language-support.md](language-support.md#workspace-contract-extraction) |
 | `extractors/base.py`, `extractors/dialect.py` | The one walk, `ScanContext` (per-file gate memo and comment mask), `run_dialect`, `DialectExtractor` |
 | `code_api.py` | A library's published surface as a `code` contract |
 | `origins.py` | `ContractOrigin` and `LinkStrategy`, each with one confidence per value |
@@ -67,7 +67,7 @@ index take part.
 
 | Step | Code | Output |
 |------|------|--------|
-| 1. Service boundaries | `extractors/service_boundary.py`, from manifest markers in `manifests.ECOSYSTEMS` | Boundaries per repo, detected once and passed to extraction and the graph |
+| 1. Services | `repo_index.py::load_services_by_repo`, from each repo's stored [build units](build-units.md#services) | Services per repo, loaded once and passed to extraction and the graph |
 | 2a. Co-change and packages | `cross_repo.py::run_cross_repo_analysis` | `cross_repo_edges.json` |
 | 2b. Contract extraction and matching (runs alongside 2a) | `contracts.py::run_contract_extraction` | `contracts.json` |
 | 3. System graph | `system_graph.py::run_system_graph_build` | `system_graph.json`, diagnostics embedded |
@@ -103,7 +103,13 @@ it is handed every gated file, then names its contracts once.
 
 After the dialects, `code_api.py` adds published-package contracts,
 `merge_openapi_providers` folds an OpenAPI operation into the code route it
-describes, `bind_symbol_ids` binds each contract to a symbol in the repo's index,
+describes, `bind_symbol_ids` binds each contract to a symbol in the repo's index
+(a Go, Express, Hono, Koa or Elysia route whose handler is not found stays unbound: a
+Go handler's name must settle on one symbol of the repo, and a handler of the four
+Node routers must be a function of the registering file, so an imported or inline one
+is not bound. `meta.registered_in` then names the symbol around the registering call,
+when there is one, and `meta.handler_lines` holds the lines of a handler written
+inside a Node router call),
 and `network_probe.count_unrecognised_call_files` counts the files that call out
 with no consumer contract read from them. It runs again over `MESSAGE_PROBE_ROWS`
 for files on a messaging SDK with no topic contract, kept apart from the HTTP
@@ -149,9 +155,14 @@ links are appended after it.
    resolved target. A target the map placed does not fall back to another repo that
    serves the same path (`common.prefer_target_repo`). An HTTP or gRPC call whose id
    two or more repos serve, with nothing placing it in one, links to none of them
-   (`MatchState.refuse`, `meta['ambiguous_provider']`); the HTTP passes keep that rule.
+   (`MatchState.refuse`, `meta['ambiguous_provider']`), unless one of them is the
+   caller's own repo: its other services take the call (`common.own_repo_first`). The
+   HTTP passes keep both rules.
    A package-less gRPC stub id (`grpc::CurrencyService/*`) meets the package-qualified
-   proto id (`grpc::shop.CurrencyService/Convert`) on the service's last segment. A proto
+   proto id (`grpc::shop.CurrencyService/Convert`) on the service's last segment. When the
+   protos of a repo give that service one package, its stubs are matched under it
+   (`common.match_id`), so two repos with a `CartService` each stay apart. A server
+   registered in code goes before a proto (`common.registered_first`). A proto
    declared in 2+ repos is served only by the repo that registers the service in code
    (`common.shared_idl`); the other copies are vendored IDL, never linked or listed as
    orphans. A .NET project's `<Protobuf GrpcServices="Client">` proto provides nothing.
@@ -252,12 +263,12 @@ Everything lives in `.repowise-workspace/`:
 
 | File | Holds | Stamp |
 |------|-------|-------|
-| `contracts.json` | `contracts`, `contract_links`, `service_links`, `service_names`, `extraction_stats`, `repo_provenance` | `CONTRACTS_VERSION`; per repo `head`, `config_fp`, `extracted_at`; the service-name map's `fingerprint` |
+| `contracts.json` | `contracts`, `contract_links`, `service_links`, `service_names`, `extraction_stats`, `repo_provenance` | `CONTRACTS_VERSION`; per repo `head`, `config_fp`, `services_fp`, `indexed`, `extracted_at`; the service-name map's `fingerprint` |
 | `cross_repo_edges.json` | Co-change pairs, package dependencies, repo summaries | File mtime against each repo's `state.json` |
 | `system_graph.json` | Nodes, edges, diagnostics, `repo_provenance` | `version` |
 | `breaking_changes.json` | Provider breaks since the previous store | `generated_at` |
 | `conformance.json` | Violations, cycles, `evidence` | |
-| `analysis_config.json` | The `contracts:` and `conformance:` settings the last analysis ran with | `WorkspaceConfig.analysis_fingerprint()` |
+| `analysis_config.json` | The `contracts:` and `conformance:` settings the last analysis ran with, and the version of each format it wrote. Either one changed: the next update runs the analysis with no repo changed | `WorkspaceConfig.analysis_fingerprint()`, `update/phases.py::_analysis_stamp` |
 | `member_refresh.json` | One digest per member repo | `update_cmd/member_refresh.py::member_fingerprint` |
 | `workspace.db` | Path and symbol lookup, components, recent changes, health, freshness, the per-repo figures `GET /api/workspace` and `/graph` serve | Each repo's `state.json`; the figures also by `wiki.db` stat, read live when it moved; safe to delete |
 
@@ -271,6 +282,7 @@ schema reconcile.
 | Change | Re-extracts | Re-matches | Reuses |
 |--------|-------------|------------|--------|
 | A repo's HEAD moved, its tree is dirty, or upstream marked it changed | That repo | Everything | Every other repo's stored rows |
+| A repo's stored services differ from the ones its rows were placed in (`services_fp`) | That repo | Everything | Every other repo's stored rows |
 | An extraction setting (`detect_*`, `exclude_globs`, `contract_project_pattern`), the published-package set or the message-type set | Every repo | Everything | The co-change overlay, when no repo changed |
 | A matching setting (`service_bases`, `manual_links`) or a `conformance:` rule | Nothing | Everything | All stored rows; the service-name map when its fingerprint holds |
 | `CONTRACTS_VERSION` moved, or no stored contracts | Every repo, once | Everything | Nothing |
@@ -313,7 +325,7 @@ Details the table compresses:
 | Network probe | `network_probe.py` `PROBE_ROWS`, sorted by language | `language`, `extensions`, `tokens`, `hash_comments` | `test_network_probe.py` |
 | Third-party services | `matching/third_party.py` `THIRD_PARTY_SERVICES`, sorted by name | `name`, `base_words`, `paths` | `test_third_party_services.py` |
 | Edge kinds | `system_graph.py` `_CONTRACT_TYPE_TO_EDGE_KIND` | Contract type to edge kind | `test_system_graph.py::test_contract_type_to_edge_kind` |
-| Package ecosystems | `manifests.py` `ECOSYSTEMS` | Service markers and an optional manifest scanner | `test_manifests.py` |
+| Package ecosystems | `manifests.py` `SCANNERS` | One function yielding cross-repo package edges | `test_manifests.py` |
 
 What the registry tests assert:
 

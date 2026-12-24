@@ -53,19 +53,17 @@
 ; Script-level class declaration -- `class_name Player`.
 ;
 ; A .gd file IS a class, but the class has a *name* only when the
-; script declares one. Scripts without `class_name` therefore
-; contribute no class symbol and no symbol-level heritage edge (the
-; file-level import edge from `extends "res://..."` is unaffected).
-; Documented as a known gap in docs/layers/LANGUAGE_SUPPORT.md
-; rather than papered over with a synthesized file-stem name:
-; HeritageResolver builds `child_id` as f"{path}::{child_name}"
-; without checking that the symbol exists, so a synthesized name
-; would emit an edge to a node that is not in the graph.
+; script declares one. Without `class_name` a script contributes no
+; class symbol: the file's module symbol stands for its class, and
+; @heritage.def hands the `extends` heading over on its behalf.
 ; ---------------------------------------------------------------
 
 (source
   (class_name_statement
     name: (name) @symbol.name) @symbol.def)
+
+(source
+  (extends_statement) @heritage.def)
 
 ; ---------------------------------------------------------------
 ; Inner classes -- `class Inner extends Node: ...`
@@ -233,3 +231,31 @@
 (base_call
   (identifier) @call.target
   arguments: (arguments) @call.arguments) @call.site
+
+; ---------------------------------------------------------------
+; A function handed over by name: `pressed.connect(_on_pressed)`,
+; `_on_pressed.bind(1)`, `set = _set_hp`. Most names in these places are
+; variables; the type engine tells which are functions, and only those
+; become an edge.
+; ---------------------------------------------------------------
+
+[
+  (arguments (identifier) @reference.name)
+  (array (identifier) @reference.name)
+  (pair value: (identifier) @reference.name)
+  (return_statement (identifier) @reference.name)
+  (assignment right: (identifier) @reference.name)
+  (variable_statement value: (identifier) @reference.name)
+  (attribute . (identifier) @reference.name . (attribute_call))
+  (setter) @reference.name
+  (getter) @reference.name
+]
+
+[
+  (arguments (attribute . (_) @reference.receiver (identifier) @reference.name .))
+  (array (attribute . (_) @reference.receiver (identifier) @reference.name .))
+  (pair value: (attribute . (_) @reference.receiver (identifier) @reference.name .))
+  (return_statement (attribute . (_) @reference.receiver (identifier) @reference.name .))
+  (assignment right: (attribute . (_) @reference.receiver (identifier) @reference.name .))
+  (variable_statement value: (attribute . (_) @reference.receiver (identifier) @reference.name .))
+]

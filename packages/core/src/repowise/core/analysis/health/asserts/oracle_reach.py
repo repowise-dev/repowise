@@ -133,6 +133,7 @@ BINDING_ORIGINS = frozenset(
         "return_type_same_file",
         "return_type_same_package",
         "return_type_import",
+        "type_engine",
     }
 )
 

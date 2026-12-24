@@ -2,7 +2,7 @@
 
 The workspace run (:func:`.contracts.run_contract_extraction`) matches callers
 in one repo to routes in another. A monorepo holds both sides in one checkout,
-split into services by :func:`.extractors.detect_service_boundaries`, and the
+split into services by its build units, and the
 matcher already links across services within a repo. This runs the same
 extractors, the same matching and the same store format over that one repo,
 when ``contracts.in_repo`` is on, at the end of ``init`` and ``update``.
@@ -35,20 +35,21 @@ from repowise.core.workspace.config import ContractConfig
 from repowise.core.workspace.contracts import (
     CONTRACTS_FILENAME,
     CONTRACTS_VERSION,
+    INDEXED_KEY,
+    SERVICES_FP_KEY,
     ContractStore,
     normalize_contract_id,
     write_contract_store,
 )
 
 if TYPE_CHECKING:
+    from repowise.core.build_units.services import RepoServices
     from repowise.core.workspace.breaking_change import BreakingChange
 
 _log = logging.getLogger("repowise.workspace.repo_contracts")
 
 #: ``repo_provenance`` key holding the uncommitted-files fingerprint.
 DIRTY_FP_KEY = "dirty_fp"
-#: ``repo_provenance`` key: "1" when the rows were read with wiki.db open.
-INDEXED_KEY = "indexed"
 
 
 def repo_contracts_path(repo_path: Path) -> Path:
@@ -88,6 +89,7 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
     """
     from .contracts import _extraction_config_fingerprint
     from .extractors.masstransit import MessageTypeIndex
+    from .repo_index import load_services_by_repo, services_or_last
     from .update import get_head_commit
 
     repo_path = repo_path.resolve()
@@ -108,13 +110,20 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
         ).encode()
     ).hexdigest()[:16]
 
-    head, dirty_fp = await asyncio.gather(
+    head, dirty_fp, services_by_repo = await asyncio.gather(
         asyncio.to_thread(get_head_commit, repo_path),
         asyncio.to_thread(_dirty_fingerprint, repo_path, wanted),
+        load_services_by_repo({alias: repo_path}),
     )
     prior = _read_quietly(out_path)
+    services_fp = services_by_repo[alias].fingerprint() if alias in services_by_repo else None
+    services = services_or_last(services_by_repo, [alias], prior.contracts if prior else ())[alias]
     stamped = (prior.repo_provenance.get(alias) if prior is not None else None) or {}
-    if prior is not None and _stamp_holds(stamped, prior, head, dirty_fp, config_fp, repo_path):
+    if (
+        prior is not None
+        and services_fp in (None, stamped.get(SERVICES_FP_KEY))
+        and _stamp_holds(stamped, prior, head, dirty_fp, config_fp, repo_path)
+    ):
         assert head is not None
         if stamped["head"] == head:
             return RepoContractsResult(
@@ -139,13 +148,14 @@ async def run_repo_contract_extraction(repo_path: Path) -> RepoContractsResult:
                 service_links=len(prior.service_links),
             )
 
-    store, indexed = await _extract(repo_path, alias, contract_config, head, excludes)
+    store, indexed = await _extract(repo_path, alias, contract_config, head, excludes, services)
     store.repo_provenance = {
         alias: {
             "head": head or "",
             "extracted_at": store.generated_at,
             "config_fp": config_fp,
             DIRTY_FP_KEY: dirty_fp or "",
+            SERVICES_FP_KEY: services_fp or "",
             INDEXED_KEY: "1" if indexed else "",
         }
     }
@@ -197,16 +207,7 @@ def diff_repo_contracts(previous: ContractStore, current: ContractStore) -> Repo
     def ends(store: ContractStore) -> set[tuple[str, str | None, str]]:
         return {(c.role, c.service, normalize_contract_id(c.contract_id)) for c in store.contracts}
 
-    # The engine indexes providers by contract id alone, and two services of
-    # one repo can serve the same id: diffed together, one service's removal
-    # hides behind the other's surviving copy. Diff each service on its own.
-    prev_parts, curr_parts = _by_provider_service(previous), _by_provider_service(current)
-    changes: list[BreakingChange] = []
-    for owner in sorted(set(prev_parts) | set(curr_parts), key=str):
-        empty = ContractStore()
-        changes += detect_breaking_changes(
-            prev_parts.get(owner, empty), curr_parts.get(owner, empty)
-        ).changes
+    changes = detect_breaking_changes(previous, current).changes
     changed = (ends(previous) ^ ends(current)) | {
         ("provider", c.provider_service, normalize_contract_id(c.contract_id)) for c in changes
     }
@@ -218,19 +219,6 @@ def diff_repo_contracts(previous: ContractStore, current: ContractStore) -> Repo
             key = (c.provider_repo, c.provider_service, normalize_contract_id(c.contract_id))
             breaking.setdefault(key, c)
     return RepoContractChange(changed=len(changed), breaking=list(breaking.values()))
-
-
-def _by_provider_service(store: ContractStore) -> dict[tuple[str, str | None], ContractStore]:
-    """*store*'s providers and their links, one store per (repo, service)."""
-    parts: dict[tuple[str, str | None], ContractStore] = {}
-    for c in store.contracts:
-        if c.role == "provider":
-            parts.setdefault((c.repo, c.service), ContractStore()).contracts.append(c)
-    for lk in store.contract_links:
-        part = parts.get((lk.provider_repo, lk.provider_service))
-        if part is not None:
-            part.contract_links.append(lk)
-    return parts
 
 
 def _stamp_holds(
@@ -265,13 +253,17 @@ async def _extract(
     contract_config: ContractConfig,
     head: str | None,
     excludes: list[str],
+    services: RepoServices,
 ) -> tuple[ContractStore, bool]:
-    """One full read of *repo_path*, matched within itself, and whether wiki.db
-    was read; nothing written."""
+    """The contracts of all of *repo_path*, matched within itself, and whether
+    wiki.db was read. The caller writes them; this saves what each file held
+    (``route_reads.pkl``, ``call_reads.pkl``, ``probe_hits.pkl``) for the next run."""
     from .contracts import _extract_one_repo, _RepoExtraction, link_contracts
     from .extractors import build_message_type_index
     from .extractors.base import make_exclude_predicate
+    from .extractors.http.file_reads import CallReads, RouteReads
     from .extractors.masstransit import MessageTypeIndex
+    from .network_probe import ProbeHits
     from .repo_index import WorkspaceIndex, open_repo_index
     from .service_names import build_service_name_map, service_names_fingerprint
 
@@ -297,18 +289,28 @@ async def _extract(
     try:
         from .code_api import CodeSurface
 
+        # What each file held when it was last read: the route table's read
+        # (:mod:`.repo_routes`) left the routes, the previous run here the calls.
+        cache_dir = repo_path / ".repowise"
+        route_reads, call_reads = RouteReads(cache_dir), CallReads(cache_dir)
+        probe_hits = ProbeHits(cache_dir)
         extraction = _RepoExtraction(
             contract_config=contract_config,
             exclude=exclude,
             code_surface=CodeSurface(),
             message_types=message_types,
-            boundaries_by_repo=None,
+            services_by_repo={alias: services},
             workspace_index=workspace_index,
+            route_reads=route_reads,
+            call_reads=call_reads,
+            probe_hits=probe_hits,
         )
         contracts, stats = await _extract_one_repo(extraction, alias, repo_path)
     finally:
         await workspace_index.close()
 
+    for kept in (route_reads, call_reads, probe_hits):
+        await asyncio.to_thread(kept.save)
     names = await asyncio.to_thread(build_service_name_map, repos, None)
     matched = link_contracts(contracts, contract_config.service_bases, names)
     store = ContractStore(
@@ -370,19 +372,18 @@ class _Relevance:
     extensions: frozenset[str]
 
     def __call__(self, rel_path: str) -> bool:
-        """True for a file an extractor reads, a service marker or a service-name source.
+        """True for a file an extractor reads or a service-name source.
 
         Liberal on purpose: a false yes costs one re-extraction, a false no
         leaves the store stale.
         """
-        from .manifests import SERVICE_MARKERS
         from .service_names import SOURCES
 
         path = PurePosixPath(rel_path.replace("\\", "/"))
         if path.parts[:1] in ((".repowise",), (".repowise-workspace",)):
             return False  # repowise's own output, this file among it
         name = path.name
-        if path.suffix.lower() in self.extensions or name in SERVICE_MARKERS:
+        if path.suffix.lower() in self.extensions:
             return True
         if name in (".gitignore", ".repowiseignore"):
             return True  # moves what the walk sees
@@ -392,10 +393,8 @@ class _Relevance:
 
 def _relevance(contract_config: ContractConfig) -> _Relevance:
     from .contracts import _enabled_extractors
-    from .extractors.service_boundary import _SOURCE_EXTENSIONS
 
-    # A first source file under a marker makes a new service boundary.
-    extensions: frozenset[str] = frozenset(_SOURCE_EXTENSIONS)
+    extensions: frozenset[str] = frozenset()
     for extractor in _enabled_extractors(contract_config):
         extensions |= extractor.source_extensions()
     return _Relevance(frozenset(e.lower() for e in extensions))

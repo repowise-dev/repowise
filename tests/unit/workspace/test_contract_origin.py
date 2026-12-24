@@ -76,7 +76,7 @@ def test_an_end_left_out_is_not_counted_as_a_missed_call(tmp_path) -> None:
         exclude=make_exclude_predicate(tuple(cfg.exclude_globs)),
         code_surface=CodeSurface(),
         message_types=MessageTypeIndex(),
-        boundaries_by_repo={"app": []},
+        services_by_repo={},
         workspace_index=None,
     )
     contracts, stats = asyncio.run(_extract_one_repo(extraction, "app", tmp_path))

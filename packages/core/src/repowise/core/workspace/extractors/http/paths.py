@@ -128,6 +128,22 @@ def extract_path_from_url(url: str) -> str:
     return after[slash_idx:] if slash_idx >= 0 else "/"
 
 
+# The hole of `127.0.0.1:${port}/x`, right after a literal host.
+_OPEN_PORT_RE = re.compile(r"(?<=[\w\]]):\$\{[^{}]*\}(?=/|$)")
+
+
+def _authority(url: str) -> str | None:
+    """The ``host:port`` of an absolute URL, a port the file does not settle left out; ``None``
+    when relative or not a literal host."""
+    after = _after_authority(url)
+    if after is None:
+        return None
+    authority = _OPEN_PORT_RE.sub("", after).split("/", 1)[0]
+    if "$" in authority or "{" in authority:
+        return None  # the host is itself an unresolved expression, not a literal
+    return authority
+
+
 def absolute_host(url: str) -> str | None:
     """Return the lower-cased host (sans port) of an absolute URL, else ``None``.
 
@@ -136,12 +152,9 @@ def absolute_host(url: str) -> str | None:
     A relative path (``/api/users``) or a base placeholder (``${API_BASE}/users``)
     has no host and returns ``None``.
     """
-    after = _after_authority(url)
-    if after is None:
+    authority = _authority(url)
+    if authority is None:
         return None
-    authority = after.split("/", 1)[0]
-    if "$" in authority or "{" in authority:
-        return None  # the host is itself an unresolved expression, not a literal
     if authority.startswith("["):
         host, closing, _ = authority[1:].partition("]")
         return host.lower() if closing and host else None
@@ -241,6 +254,20 @@ def base_token_identifier(base_token: str) -> str:
     """
     ids = _IDENTIFIER_RE.findall(base_token)
     return ids[-1] if ids else ""
+
+
+# A scheme with no authority: ``mailto:x``, ``data:image/png;base64,..``, and the key of
+# a cache whose client also has a ``fetch`` (``website:${id}``). A port after the colon
+# (``api:8080``, ``api:${PORT}``) makes the name a host.
+_NO_PORT = r":(?!\d|\$?\{[^}]*port)"
+_OPAQUE_URL_RE = re.compile(
+    rf"\s*(?:(?:data|blob){_NO_PORT}|[A-Za-z][\w+.-]*{_NO_PORT}[^/]*$)", re.IGNORECASE
+)
+
+
+def is_opaque_url(url: str) -> bool:
+    """Whether *url* names something other than a path on a server."""
+    return _OPAQUE_URL_RE.match(url) is not None
 
 
 def is_unusable_consumer_path(path: str) -> bool:
