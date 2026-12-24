@@ -275,7 +275,8 @@ def window_key(facts: WindowFacts, depth: str) -> str:
             depth,
             system_prompt(depth),
             changes,
-            f"{cov['api_checked']}/{cov['api_eligible']}/{cov['api_partial']}/{cov['structure_failed']}",
+            f"{cov['api_checked']}/{cov['api_eligible']}/{cov['api_partial']}/{cov['api_outside']}"
+            f"/{cov['structure_failed']}",
             material(facts, ranked, depth),
             # What the prose's measured sections are written from, every row of it
             # (the material lists only the first few).
@@ -409,9 +410,10 @@ def coverage(facts: WindowFacts) -> dict[str, Any]:
         "api_eligible": len(eligible),
         "api_checked": checked,
         "api_partial": partial,
+        "api_outside": found.outside if found else 0,
         "api_pending": found is None,
         "api_reason": found.reason if found else None,
-        "complete": compared and not unparsed,
+        "complete": compared and not unparsed and not found.outside,
     }
 
 
@@ -741,12 +743,14 @@ def coverage_line(cov: Mapping[str, Any]) -> str:
         return "The window's two ends are not compared for interface breaks yet."
     if reason := cov.get("api_reason"):
         return f"Interface breaks were not checked: {reason}."
-    if cov.get("complete"):
+    if checked == eligible and not cov.get("api_partial"):
         line = f"Checked all {eligible} production changes for interface breaks."
     else:
         line = f"Checked {checked} of {eligible} production changes for interface breaks."
     if partial := cov.get("api_partial"):
         line += f" In {partial} of them some files could not be compared."
+    if outside := cov.get("api_outside"):
+        line += f" {outside} more came with commits outside this window's changes."
     return line
 
 

@@ -36,6 +36,8 @@ MAX_WINDOW_FILES = 5000
 
 #: The reason of a window whose commits are not all on this clone's main line.
 NOT_HERE = "not every commit of this window is in this clone"
+#: The reason while git fails.
+UNREADABLE = "the window's two ends could not be read"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +70,8 @@ class Interface:
     #: Production files that parsed on one side only, so were compared on
     #: neither, under both names of a renamed one.
     unparsed: list[str] = field(default_factory=list)
+    #: Rows left out, as a commit that landed no change of the window made them.
+    outside: int = 0
     #: The compare failed and is made again after a wait.
     failed: bool = False
 
@@ -85,7 +89,8 @@ def _lines(root: str, args: list[str], given: str | None = None) -> list[str]:
 
 def window_ends(root: str, rows: Sequence[Any], indexed: str | None = None) -> Ends | None:
     """The main-line commits before and at the end of *rows*, a window's stored
-    changes; ``None`` when one of them is not on the main line. Blocking (git reads).
+    changes; ``None`` when one of them is not on the main line. Raises when git
+    cannot read ``HEAD``. Blocking (git reads).
 
     The line is the *indexed* commit's, as the checkout may be on another
     branch or behind it; ``HEAD``'s when the store does not say or that commit
@@ -103,6 +108,8 @@ def window_ends(root: str, rows: Sequence[Any], indexed: str | None = None) -> E
                 line = _main_line(root, tip)  # the window reaches further back
                 spots = _spots(root, line, rows)
         except ValueError as exc:
+            if tip == "HEAD":
+                raise
             logger.debug("window_line_failed", tip=tip, error=str(exc)[:200])
             continue
         if spots is not None:
@@ -165,6 +172,17 @@ def _holds(root: str, commit: str, sha: str) -> bool:
     return run_git(["-C", root, "merge-base", "--is-ancestor", sha, commit]).returncode == 0
 
 
+def missing_history(root: str, ends: Ends, rows: Sequence[Any]) -> str | None:
+    """Why this clone does not hold the whole of a window, if it does not: a
+    fetch may bring the rest, so it is asked again and never kept. Blocking (git reads)."""
+    between = f"{ends.base}..{ends.head}" if ends.base else ends.head
+    if not {r.head_sha for r in rows} <= set(_lines(root, ["rev-list", between])):
+        return NOT_HERE
+    if not ends.base and _lines(root, ["rev-parse", "--is-shallow-repository"]) != ["false"]:
+        return "the clone's history starts inside this window"
+    return None
+
+
 async def compare_window(
     session: Any, repo_id: str, repo_root: Path | str, ends: Ends, rows: Sequence[Any]
 ) -> Interface:
@@ -173,15 +191,7 @@ async def compare_window(
     from repowise.core.changes.collect import file_origins
 
     root = str(repo_root)
-    between = f"{ends.base}..{ends.head}" if ends.base else ends.head
-    held = await asyncio.to_thread(_lines, root, ["rev-list", between])
-    if not {r.head_sha for r in rows} <= set(held):
-        return Interface(reason=NOT_HERE)
     if not ends.base:
-        if await asyncio.to_thread(_lines, root, ["rev-parse", "--is-shallow-repository"]) != [
-            "false"
-        ]:
-            return Interface(reason="the clone's history starts inside this window")
         return Interface([])  # its reader had nothing yet
     source = GitRevisionSource(root, hunks=False)
     pair = await asyncio.to_thread(source.resolve, f"{ends.base}..{ends.head}")
@@ -199,7 +209,7 @@ async def compare_window(
     behind = await asyncio.to_thread(change_behind, root, ends, api, rows, old_path, signatures)
     named = [{**row, "change_id": c} for row, c in zip(api, behind, strict=True) if c is not None]
     unparsed = {p for new in inputs.unparsed for p in (new, old_path.get(new, new))}
-    return Interface(named, unparsed=sorted(unparsed))
+    return Interface(named, unparsed=sorted(unparsed), outside=len(api) - len(named))
 
 
 def _signatures(inputs: Any) -> dict[str, str]:
@@ -246,11 +256,7 @@ def change_behind(
     """
     if not api:
         return []
-    old_path, signatures = old_path or {}, signatures or {}
-    seeks = []
-    for row in api:
-        paths = {row["path"], old_path.get(row["path"], row["path"])}
-        seeks.append(_Seek(row, paths, signatures.get(row.get("symbol_id") or "", "")))
+    seeks = _seeks(api, old_path or {}, signatures or {})
     wanted = sorted({p for s in seeks for p in s.paths})
     line = _lines(
         root,
@@ -262,22 +268,45 @@ def change_behind(
         carried[ends.landed.get(r.head_sha, r.head_sha)].append(r)
     # A commit outside the window owns a row only by its declaration.
     _read_patches(root, line, wanted, seeks, carried)
-    parts = {}
-    for i, seek in enumerate(seeks):
-        if len(landed := carried.get(seek.found or "", ())) > 1:
-            # The merge's own patch holds every change's it carried: no evidence.
-            parts[i] = seek.anew({r.head_sha for r in landed} - {seek.found})
-    own = [r.head_sha for r in rows if any(r.head_sha in p.among for p in parts.values())]
-    _read_patches(root, own, wanted, list(parts.values()), own)
-
+    landed = [carried.get(s.found or "", []) for s in seeks]
+    parts = _parts(root, rows, wanted, seeks, landed)
     out: list[str | None] = []
-    for i, seek in enumerate(seeks):
-        landed = carried.get(seek.found or "", ())
-        if i in parts:
-            out.append(_carrier(seek, parts[i], landed).change_id)
+    for seek, part, own in zip(seeks, parts, landed, strict=True):
+        if part is not None:
+            out.append(_carrier(seek, part, own).change_id)
         else:
-            out.append(landed[0].change_id if landed else None)
+            out.append(own[0].change_id if own else None)
     return out
+
+
+def _seeks(
+    api: Sequence[Mapping[str, Any]], old_path: Mapping[str, str], signatures: Mapping[str, str]
+) -> list[_Seek]:
+    seeks = []
+    for row in api:
+        paths = {row["path"], old_path.get(row["path"], row["path"])}
+        seeks.append(_Seek(row, paths, signatures.get(row.get("symbol_id") or "", "")))
+    return seeks
+
+
+def _parts(
+    root: str,
+    rows: Sequence[Any],
+    wanted: Sequence[str],
+    seeks: Sequence[_Seek],
+    landed: Sequence[Sequence[Any]],
+) -> list[_Seek | None]:
+    """Each of *seeks* again over the patches of the changes *landed* with it,
+    ``None`` where that is at most one: the merge's own patch holds every
+    change's it carried, so it does not tell them apart."""
+    parts = [
+        seek.anew({r.head_sha for r in own} - {seek.found}) if len(own) > 1 else None
+        for seek, own in zip(seeks, landed, strict=True)
+    ]
+    begun = [p for p in parts if p is not None]
+    shas = [r.head_sha for r in rows if any(r.head_sha in p.among for p in begun)]
+    _read_patches(root, shas, wanted, begun, shas)
+    return parts
 
 
 def _carrier(seek: _Seek, part: _Seek, landed: Sequence[Any]) -> Any:
@@ -414,11 +443,16 @@ async def kept(session: Any, repo_id: str, ends: Ends, version: int) -> Interfac
     from repowise.core.persistence.crud import get_change_shapes
 
     if _RUNS.cooling((repo_id, ends.key)):
-        return Interface(reason="the window's two ends could not be read", failed=True)
+        return Interface(reason=UNREADABLE, failed=True)
     data = (await get_change_shapes(session, repo_id, [ends.key], version)).get(ends.key)
     if data is None:
         return None
-    return Interface(data.get("rows"), data.get("reason"), list(data.get("unparsed") or []))
+    return Interface(
+        data.get("rows"),
+        data.get("reason"),
+        list(data.get("unparsed") or []),
+        int(data.get("outside") or 0),
+    )
 
 
 async def keep(session: Any, repo_id: str, ends: Ends, found: Interface, version: int) -> None:
@@ -436,5 +470,6 @@ __all__ = [
     "failed",
     "keep",
     "kept",
+    "missing_history",
     "window_ends",
 ]

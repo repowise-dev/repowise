@@ -635,8 +635,9 @@ async def test_a_window_from_the_first_commit_breaks_nobody(store, tmp_path):
     cut = tmp_path / "cut"
     r.git("clone", "-q", "--depth", "1", r.root.as_uri(), str(cut))
     ends = interface.window_ends(str(cut), rows(cut))
-    found = await interface.compare_window(None, "r", cut, ends, [])
-    assert found.rows is None and "history starts inside" in found.reason
+    assert "history starts inside" in interface.missing_history(str(cut), ends, [])
+    gone = SimpleNamespace(change_id="x", head_sha="0" * 40, merged_at=None)
+    assert interface.missing_history(str(cut), ends, [gone]) == interface.NOT_HERE
 
 
 _TWO = "def one():\n    pass\n\n\ndef two():\n    pass\n"
@@ -736,6 +737,56 @@ async def test_a_compare_that_failed_is_made_again_after_its_wait(store, monkeyp
     interface._RUNS.failures.clear()
     out = await _brief(factory, repo_id, r)
     assert [b["symbol"] for b in out["might_break"]] == ["two"]
+
+
+@pytest.mark.asyncio
+async def test_a_window_whose_commits_arrive_later_is_compared_then(store, monkeypatch):
+    from repowise.core.changes import interface
+
+    r, factory, repo_id = store
+    _write(r, {"src/api.py": _TWO}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(interface, "missing_history", lambda *_args: interface.NOT_HERE)
+        out = await _brief(factory, repo_id, r)
+    assert out["coverage"]["api_reason"] == interface.NOT_HERE
+    out = await _brief(factory, repo_id, r)
+    assert [b["symbol"] for b in out["might_break"]] == ["two"]
+
+
+@pytest.mark.asyncio
+async def test_a_git_that_fails_is_not_read_as_a_missing_commit(store, monkeypatch):
+    from repowise.core.changes import interface
+
+    r, factory, repo_id = store
+    _write(r, {"src/api.py": _TWO}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+
+    def broken(*_args):
+        raise ValueError("git is locked")
+
+    monkeypatch.setattr(interface, "_main_line", broken)
+    out = await _brief(factory, repo_id, r)
+    assert out["coverage"]["api_reason"] == interface.UNREADABLE
+
+
+@pytest.mark.asyncio
+async def test_a_break_no_change_of_the_window_made_is_counted(store, monkeypatch):
+    from repowise.core.changes import interface
+    from repowise.core.changes.brief_text import brief_lines
+
+    r, factory, repo_id = store
+    _write(r, {"src/api.py": _TWO}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+    monkeypatch.setattr(interface, "change_behind", lambda _root, _ends, api, *_rest: [None] * len(api))
+    out = await _brief(factory, repo_id, r)
+    cov = out["coverage"]
+    assert (out["might_break"], cov["api_outside"], cov["complete"]) == ([], 1, False)
+    text = "\n".join(brief_lines(out))
+    assert "1 more came with commits outside this window's changes." in text
 
 
 @pytest.mark.asyncio

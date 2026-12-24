@@ -365,11 +365,13 @@ class BriefingCoverage(BaseModel):
     api_checked: int = 0
     #: Checked changes with a file parsed at one end only, so not compared.
     api_partial: int = 0
+    #: Breaks left out, as a commit that landed no change of the window made them.
+    api_outside: int = 0
     #: The compare is still to make; ``structure_pending`` counts it too.
     api_pending: bool = False
     #: Why there is no compare, when there is none to wait for.
     api_reason: str | None = None
-    #: Every production file the window changed was compared.
+    #: Every production file the window changed was compared, and no break left out.
     complete: bool = False
 
 
