@@ -267,6 +267,8 @@ class TypeScriptReader(WrittenTypes):
         info = self._program.run(self._program.member(function[1]))
         if from_library(info.place.path) or info.decl.ret is not None or "generator" in info.decl.mods:
             return None
+        # Ceiling: the facts do not name a method's decorators, so one that hands back
+        # something else goes unseen. Recording them needs a new parser schema.
         if not is_static(info) and self.runs_another(info):
             return UNCERTAIN
         return Given((info.id,), info.place.path, (info.decl.value,))

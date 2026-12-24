@@ -178,7 +178,7 @@ class PythonReader(LibraryValues):
                 return self.returned_by(computed[1][2])
             # What a class body makes may stand for something else on an instance.
             if is_annotated(decl):
-                return None
+                return UNCERTAIN if _is_bare(decl.value[1]) else None
             if decl.value is None or decl.value[0] != "any" or not _is_none(decl.value[1][0]):
                 return UNCERTAIN
         return Given((info.key, decl.name), info.home, (decl.value,))
@@ -624,6 +624,17 @@ _SAME_RESULT = frozenset(
     {"async", "staticmethod", "classmethod", "property", "cached_property", "cache", "lru_cache"}
     | {"abstractmethod", "override", "final"}
 )
+
+
+def _is_bare(written: Any) -> bool:
+    """Whether an annotation is ``Final`` or ``ClassVar`` alone, which leave the type open."""
+    defs: Any = ()
+    while written is not None and written[0] in ("slice", "use"):
+        if written[0] == "slice":
+            defs, written = written[1], written[2]
+        else:
+            written = defs[written[1][0]] if len(written[1]) == 1 else None
+    return written is not None and written[0] != "item" and written[-1] in _FIRST_OF
 
 
 def _is_none(expr: Any) -> bool:

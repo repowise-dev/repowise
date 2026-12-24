@@ -514,6 +514,13 @@ export class A {
     "rel, src, below, rows",
     [
         ("a.py", _PY_MAKER, "class B(A):\n    def make(self):\n        return requests.Session()\n", 2),
+        ("a.py", _PY_MAKER, "class B(A):\n    make = requests.Session\n", 2),
+        (
+            "a.py",
+            _PY_MAKER,
+            "class B(A):\n    def __init__(self):\n        self.make = requests.Session\n",
+            2,
+        ),
         ("a.ts", _TS_MAKER, "class B extends A { make() { return new Pool() as any; } }\n", 3),
         ("a.ts", _TS_MAKER, "class B extends A { get made() { return new Pool() as any; } }\n", 3),
         ("a.ts", _TS_MAKER, "class B extends A { c = new Pool() as any; }\n", 3),
@@ -547,9 +554,11 @@ def test_a_decorated_function_is_read_where_the_decorator_keeps_its_result(
     assert len(_typed(_build(tmp_path, {"a.py": src}))) == (2 if typed else 0)
 
 
-def test_a_class_body_value_has_no_certain_type_on_an_instance(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["c", "c: ClassVar", "c: typing.Final"])
+def test_a_class_body_value_has_no_certain_type_on_an_instance(tmp_path: Path, name: str) -> None:
     src = (
-        "from colors import Color\n\nclass A:\n    c = Color.Red\n\n"
+        "import typing\nfrom typing import ClassVar\nfrom colors import Color\n\n"
+        f"class A:\n    {name} = Color.Red\n\n"
         "    def go(self, x):\n        self.c.mix(x)\n"
     )
     assert _typed(_build(tmp_path, {"a.py": src})) == set()

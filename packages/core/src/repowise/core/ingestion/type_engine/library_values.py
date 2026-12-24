@@ -203,9 +203,10 @@ class LibraryValues(Definitions):
 
     def given_again(self, t: Any, name: str, owner: TypeInfo) -> bool:
         """Whether a type of the repo below *t* declares the *name* that *t* has from
-        *owner*: the value may be of that type."""
+        *owner*, as a method or as an attribute: the value may be of that type."""
         info = self.index.types.get(t[1])
-        declaring = {one.key for one in self.index.declaring(name)}
+        plain = name.removesuffix("()")
+        declaring = {one.key for n in (plain, f"{plain}()") for one in self.index.declaring(n)}
         if info is None or declaring <= {owner.key}:
             return False
         for below in self.index.below(t, self.index.lang.spelled(info)):
