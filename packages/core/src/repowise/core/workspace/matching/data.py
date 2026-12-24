@@ -11,16 +11,17 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from repowise.core.code_origin import path_origin
 from repowise.core.workspace.contracts import normalize_contract_id
 from repowise.core.workspace.origins import LinkStrategy
 
 from .common import internal
+from .schemas import in_test
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
     from .common import MatchState
+    from .schemas import SchemaScripts
 
 # How strongly a declaration claims a table: creating its schema, evolving it,
 # or only modelling it.
@@ -53,12 +54,15 @@ def own_schema_first(providers: list[Contract], reader: Contract) -> list[Contra
     whose tests alone create it (a fixture copies the shared schema).
     """
     own = [p for p in providers if p.repo == reader.repo]
-    creates = any(p.meta.get("schema") == "create" and not _in_test(p) for p in own)
+    creates = any(p.meta.get("schema") == "create" and not in_test(p) for p in own)
     return own if creates else providers
 
 
-def _in_test(c: Contract) -> bool:
-    return path_origin(c.file_path) == "test"
+def own_database(
+    providers: list[Contract], reader: Contract, scripts: SchemaScripts
+) -> list[Contract]:
+    """*providers* that can declare *reader*'s own table: by its repo, then by its schema script."""
+    return scripts.of_own_database(own_schema_first(providers, reader), reader)
 
 
 def shared_table_pass(state: MatchState) -> None:
@@ -71,14 +75,14 @@ def shared_table_pass(state: MatchState) -> None:
     shared table, and two services that only model a table say nothing about
     whose it is. A declaration in a test says nothing either way. Each modelling
     service is linked once, from its first model to the owner's strongest
-    declaration.
+    declaration in a schema of its own database (:class:`.schemas.SchemaScripts`).
     """
     for key, providers in state.provider_index.items():
         if not key.startswith("data::"):
             continue
         by_service: dict[tuple[str, str | None], list[Contract]] = defaultdict(list)
         for p in providers:
-            if not _in_test(p):
+            if not in_test(p):
                 by_service[(p.repo, p.service)].append(p)
         if len(by_service) < 2:
             continue
@@ -89,6 +93,10 @@ def shared_table_pass(state: MatchState) -> None:
             if len(defining) != 1:
                 continue
             owner = defining[0]
+            declared = state.schema_scripts.of_own_database(
+                by_service[(owner.repo, owner.service)], other
+            )
+            owner = min(declared, key=_rank)
             if other is not owner and not internal(owner, other) and accepts(owner, other):
                 state.add(other, owner, LinkStrategy.SHARED_TABLE)
 
@@ -113,8 +121,8 @@ def qualified_table_pass(state: MatchState) -> None:
         schema, dot, bare = own[len("data::") :].partition(".")
         if not dot or not schema or not bare:
             continue
-        declared = [p for p in state.provider_index.get(f"data::{bare}", []) if not _in_test(p)]
-        providers = own_schema_first(declared, consumer)
+        declared = [p for p in state.provider_index.get(f"data::{bare}", []) if not in_test(p)]
+        providers = own_database(declared, consumer, state.schema_scripts)
         if len({p.repo for p in providers}) != 1:
             continue
         for provider in providers:
