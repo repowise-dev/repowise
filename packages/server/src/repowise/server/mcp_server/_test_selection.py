@@ -412,9 +412,9 @@ def selection_block(
     With *direct* (an agent's block, see :func:`agent_head`) the listed head
     leads with the tests the change edits and those that call a changed
     function, never lists a test that runs with every subset, and ``summary``
-    leaves the run-all reason to ``reasons``. When every test the change reaches
-    is listed, the places left name tests counted apart, the import-closure ones
-    first, outside the head's character budget. Without it the head is
+    leaves the run-all reason to ``reasons``. The places that head leaves name,
+    outside its character budget, the reached tests it left out and then tests
+    counted apart, the import-closure ones first. Without it the head is
     the run list itself, which the Review page and ``repowise risk`` turn into
     the command to run.
     """
@@ -429,9 +429,11 @@ def selection_block(
         rest = run_list[limit:]
     else:
         shown, rest = agent_head(selection, run_list, direct, limit)
-        # Reached tests still left out mean the head ran out of characters, not of tests.
-        if not any(of_the_change(selection, t) for t in rest):
-            filled = _apart_head(shown, (*closure, *broadcast), limit)
+        # Reached tests the head left out for their length come before any other.
+        room = limit - len(shown)
+        reached = [t for t in rest if of_the_change(selection, t)][:room]
+        shown, rest = [*shown, *reached], [t for t in rest if t not in reached]
+        filled = _apart_head(shown, (*closure, *broadcast), limit)
     held, suite = suite_share(selection)
     broad = covers_most_of_suite(selection)
     degraded = broad and not selection.run_all and bool(result.get("index_gap"))

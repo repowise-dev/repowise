@@ -822,10 +822,13 @@ def test_an_agents_list_ends_with_tests_counted_apart_where_it_has_room(tmp_path
     assert none_reached["summary"].startswith("No test the change reaches directly.")
     assert "The list ends" not in block(limit=1)["summary"]
 
-    # A reached test left out for its length comes before any of them.
-    long = [f"{suite[0]}::test_a_name_longer_than_three_files_together_would_be_{'x' * 40}"]
-    cut = block(6, 3, direct=long)
-    assert not {*cut["tests_to_run"]} & {*suite[3:6]}
+    # A reached test the head left out for its length comes before any of them.
+    long = [f"{suite[0]}::test_{name * 40}" for name in "xy"]
+    cut = block(8, 4, direct=long)
+    assert cut["tests_to_run"][-7:] == [suite[i] for i in (1, 2, 3, 6, 7, 4, 5)]
+    assert cut["truncated"] is False and "showing" not in cut["summary"]
+    full = block(9, 6, direct=long, limit=4)
+    assert not {*full["tests_to_run"]} & {*suite[6:9]} and full["truncated"] is True
 
     # Most of the suite: the count of what to run first is the list's own.
     share = block(12)
