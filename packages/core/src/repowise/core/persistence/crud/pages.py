@@ -784,6 +784,7 @@ async def get_pages(
                 Page.provider_name,
                 Page.freshness_status,
                 Page.title,
+                Page.updated_at,
             )
         )
     return await scalars_in(session, query, Page.id, page_ids)
