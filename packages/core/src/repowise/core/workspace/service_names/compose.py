@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -142,6 +143,22 @@ def _dotenv(folder: Path) -> dict[str, str]:
     return {key: value.strip().strip("'\"") for key, value in env_values(text)}
 
 
+def _command(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else [value] if isinstance(value, str) else []
+
+
+def _ending(services: dict[Any, Any]) -> set[str]:
+    """The services another one waits for to end: a migration, a seed."""
+    waits = [conf.get("depends_on") for conf in services.values() if isinstance(conf, dict)]
+    return {
+        str(name)
+        for on in waits
+        if isinstance(on, dict)
+        for name, how in on.items()
+        if isinstance(how, dict) and how.get("condition") == "service_completed_successfully"
+    }
+
+
 def _workload(svc: str, conf: dict[str, Any], base: Path) -> Workload | None:
     build, image = conf.get("build"), conf.get("image")
     at = _build_dir(build, base) if build is not None else None
@@ -151,8 +168,7 @@ def _workload(svc: str, conf: dict[str, Any], base: Path) -> Workload | None:
     if isinstance(dockerfile, str) and "$" in dockerfile:
         at = None  # one of the folder's Dockerfiles, not known which
     named = at is not None and isinstance(dockerfile, str)
-    command = conf.get("command")
-    words = command if isinstance(command, list) else [command] if isinstance(command, str) else []
+    words = [*_command(conf.get("entrypoint")), *_command(conf.get("command"))]
     ports, host_ports = _ports(conf)
     return Workload(
         name=svc.lower(),
@@ -174,12 +190,13 @@ def read(file: SourceFile) -> Iterable[Claim | Workload]:
         services = doc.get("services") if isinstance(doc, dict) else None
         if not isinstance(services, dict):
             continue
+        ending = _ending(services)
         for svc, conf in services.items():
             if isinstance(svc, str) and isinstance(conf, dict):
                 yield from _service_claims(svc, conf, file.path.parent)
                 filled = {k: _with_env(v, env) if k in _FROM_ENV else v for k, v in conf.items()}
                 if (workload := _workload(svc, filled, file.path.parent)) is not None:
-                    yield workload
+                    yield replace(workload, once=svc in ending)
 
 
 SOURCE = ServiceNameSource(

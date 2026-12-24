@@ -29,7 +29,8 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices
 
 from .service_names import BuiltImage, DeployedWorkload, ServiceNameMap
 from .service_names.base import image_name, known_image_name
-from .service_names.images import IMAGE_KINDS, TOOL
+from .service_names.code_folders import folder_in
+from .service_names.images import IMAGE_KINDS, RUNTIMES, WEB_SERVERS
 
 #: A unit that is code of the workspace; the other kinds are those of ``IMAGE_KINDS``.
 APP = "app"
@@ -95,8 +96,9 @@ class _Place:
 
 def _image_place(image: BuiltImage) -> _Place:
     own_folder = posixpath.dirname(image.file)
-    kind = IMAGE_KINDS.get(image_name(image.base), APP)
-    if kind == APP or (kind == TOOL and image.own_code):
+    base = image_name(image.base)
+    kind = IMAGE_KINDS.get(base, APP)
+    if kind == APP or (base in WEB_SERVERS and image.own_code):
         # Static files served by nginx are code of the workspace, a configured nginx is not.
         return _Place(image.repo, image.folder, APP, image)
     return _Place(image.repo, own_folder, kind, image)
@@ -106,7 +108,11 @@ def _image_names(image: BuiltImage, folder: str) -> Iterator[str]:
     """What an image built from this Dockerfile is likely called."""
     own_folder, file = posixpath.split(image.file.lower())
     parent, last = posixpath.split(own_folder)
-    if own := image.repo.lower() if not folder and last in _PLAIN_FOLDERS else last:
+    if (
+        own := image.repo.lower()
+        if not own_folder or (not folder and last in _PLAIN_FOLDERS)
+        else last
+    ):
         yield own
     if last == "src":
         yield posixpath.basename(parent)
@@ -121,13 +127,14 @@ class _Places:
 
     def __init__(self, names: ServiceNameMap, services: Mapping[str, RepoServices]) -> None:
         self._repos = {alias.lower(): alias for alias in names.repos}
+        self._services = services
         self._by_file = {(i.repo, i.file): _image_place(i) for i in names.images}
         #: What a Compose service's ``image`` names beside its ``build``.
-        self._built_as: dict[str, dict[tuple[str, str], _Place]] = defaultdict(dict)
-        for workload in names.workloads:
-            place = self.of(workload) if workload.folder is not None else None
-            if place is not None and (name := known_image_name(workload.image)):
-                self._built_as[name][(place.repo, place.folder)] = place
+        self._built_as = self._named_builds(names)
+        for image in names.images:
+            if (base := self._built_base(image)) is not None:
+                self._by_file[(image.repo, image.file)] = replace(base, image=image)
+        self._built_as = self._named_builds(names)
         #: By name, then by repo and folder: two of those and the name says neither.
         self._by_name: dict[str, dict[tuple[str, str], _Place]] = defaultdict(dict)
         for image in names.images:
@@ -140,7 +147,35 @@ class _Places:
                     (repo, path), _Place(repo, path)
                 )
 
+    def _named_builds(self, names: ServiceNameMap) -> dict[str, dict[tuple[str, str], _Place]]:
+        found: dict[str, dict[tuple[str, str], _Place]] = defaultdict(dict)
+        for workload in names.workloads:
+            place = self.of(workload) if workload.folder is not None else None
+            if place is not None and (name := known_image_name(workload.image)):
+                found[name][(place.repo, place.folder)] = place
+        return found
+
+    def _built_base(self, image: BuiltImage) -> _Place | None:
+        """The program *image* starts from: ``FROM shop:dev``, itself built in this repo."""
+        name = known_image_name(image.base)
+        found = {
+            place.folder: place
+            for place in self._built_as.get(name, {}).values()
+            if place.repo == image.repo
+            and place.image is not None
+            and known_image_name(place.image.base) != name
+        }
+        return next(iter(found.values())) if len(found) == 1 else None
+
     def of(self, workload: DeployedWorkload) -> _Place | None:
+        place = self._place(workload)
+        if place is None or place.folder or place.kind != APP:
+            return place
+        # ``node apps/worker/main.js`` of an image of the whole repo.
+        paths = self._services.get(place.repo, NO_SERVICES).paths
+        return replace(place, folder=folder_in(workload.command, paths) or "")
+
+    def _place(self, workload: DeployedWorkload) -> _Place | None:
         if workload.code_repo is not None and workload.folder is not None:
             return self._built(workload.code_repo, workload.folder, workload.dockerfile)
         name = known_image_name(workload.image)
@@ -176,6 +211,27 @@ def _runs(workload: DeployedWorkload, place: _Place) -> tuple[str, str]:
     return image, " ".join(workload.command.split())
 
 
+def _only_builds(
+    row: tuple[DeployedWorkload, _Place], placed: list[tuple[DeployedWorkload, _Place]]
+) -> bool:
+    """Whether *row* starts nothing and builds the image its file's other programs start from."""
+    workload, place = row
+    image, name = place.image, known_image_name(workload.image)
+    if not name or image is None or image_name(image.base) not in RUNTIMES:
+        return False
+    if workload.command or image.command or workload.ports:
+        return False
+    return any(
+        other.file == workload.file
+        and other is not workload
+        and (
+            (known_image_name(other.image) == name and other.command)
+            or (at.image is not None and known_image_name(at.image.base) == name)
+        )
+        for other, at in placed
+    )
+
+
 def _programs(
     placed: list[tuple[DeployedWorkload, _Place]],
 ) -> tuple[list[list[tuple[DeployedWorkload, _Place]]], list[DeployedWorkload]]:
@@ -187,12 +243,13 @@ def _programs(
     there is one program, a workload under another name (``app`` in one file, ``shop``
     in the next) is that program.
     """
+    unmatched = [row[0] for row in placed if _only_builds(row, placed)]
+    placed = [row for row in placed if row[0] not in unmatched]
     by_file: dict[str, dict[tuple[str, str], list[tuple[DeployedWorkload, _Place]]]] = {}
     for row in placed:
         by_file.setdefault(row[0].file, {}).setdefault(_runs(*row), []).append(row)
     fullest = max(by_file, key=lambda f: (len(by_file[f]), f))
     programs = by_file.pop(fullest)
-    unmatched: list[DeployedWorkload] = []
     names = {w.name: runs for runs, rows in programs.items() for w, _ in rows}
     for others in by_file.values():
         for runs, rows in others.items():

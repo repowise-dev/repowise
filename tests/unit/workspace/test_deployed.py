@@ -40,7 +40,7 @@ def test_programs_on_one_folder_are_units_and_copies_of_one_are_not(tmp_path: Pa
                 "  worker: {build: ., command: worker}\n"
                 "  worker-2: {build: ., command: [worker]}\n"
                 "  redis: {image: 'redis:7'}\n"
-                "  mail: {image: 'axllent/mailpit'}\n"
+                "  mail: {image: 'org/mail-catcher'}\n"
             ),
             # A second description of the same system adds facts, not programs.
             "compose.prod.yml": "services:\n  worker: {build: ., command: work, expose: [9000]}\n",
@@ -140,7 +140,7 @@ def test_a_folder_with_no_code_builds_the_code_above_it(tmp_path: Path) -> None:
             "app.py": "x = 1\n",
             "docker/server/Dockerfile": "FROM java\nCMD x\nEXPOSE 8080\n",
             "src/cart/cart.py": "x = 1\n",
-            "src/images/Dockerfile": "FROM caddy\nCMD x\n",
+            "src/images/Dockerfile": "FROM httpd\nCMD x\n",
             "src/proxy/Dockerfile": "FROM envoyproxy/envoy:v1\nCMD x\n",
             "compose.yml": (
                 "services:\n"
@@ -360,3 +360,173 @@ def test_a_templated_registry_or_tag_leaves_the_image_name(tmp_path: Path) -> No
         ("b", "rs-b"),
         ("main", "org/rs-d:1"),
     ]
+
+
+def test_an_image_is_the_code_it_copies(tmp_path: Path) -> None:
+    code = {"package.json": "{}", "index.js": "x\n"}
+    found = _deployment(
+        tmp_path,
+        {
+            "README.md": "x\n",
+            **{f"{at}/{name}": text for at in ("api", "ui", "libs") for name, text in code.items()},
+            # The last stage's own copies say what the program is, not the page built into it.
+            "Dockerfile": (
+                "FROM node AS page\nCOPY ui /ui\n"
+                "FROM node AS runtime\nCOPY api /app\nCOPY README.md /app/\n"
+                "FROM runtime\nCOPY --from=page /ui/dist /app/static\nCMD serve\n"
+            ),
+            "proxy/nginx.conf": "x\n",
+            "proxy/Dockerfile": (
+                'FROM node AS page\nCOPY ["ui/package.json", "./"]\nCOPY ui/ .\n'
+                "FROM nginx\nCOPY --from=page /dist /html\nCOPY proxy/nginx.conf /etc/\n"
+            ),
+            "both/Dockerfile": "FROM node\nCOPY api /a\nCOPY libs /b\nCMD x\n",
+            "compose.yml": (
+                "services:\n"
+                "  shop: {build: ., image: shop}\n"
+                "  worker: {image: shop, command: work}\n"
+                "  proxy: {build: {context: ., dockerfile: proxy/Dockerfile}}\n"
+                "  both: {build: {context: ., dockerfile: both/Dockerfile}}\n"
+            ),
+        },
+        "api",
+        "ui",
+        "libs",
+    )
+    assert _units(found) == [
+        ("api", "shop", "app"),
+        ("api", "worker", "app"),
+        ("both", "both", "app"),
+        ("ui", "proxy", "app"),
+    ]
+
+
+def test_an_image_of_the_whole_repo_stays_on_the_repo(tmp_path: Path) -> None:
+    found = _deployment(
+        tmp_path,
+        {
+            "package.json": "{}",
+            "main.js": "x\n",
+            "apps/worker/package.json": "{}",
+            "apps/worker/main.js": "x\n",
+            "apps/site/package.json": "{}",
+            "apps/site/main.js": "x\n",
+            "docker/entry.py": "x = 1\n",
+            "docker/Dockerfile": "FROM node\nCOPY package.json ./\nCOPY . .\nCMD node main.js\n",
+            "docker/site.Dockerfile": (
+                "FROM node\nCOPY package.json ./\nCOPY . .\nWORKDIR /srv/apps/site\nCMD npm start\n"
+            ),
+            "compose.yml": (
+                "services:\n"
+                "  web: {build: {context: ., dockerfile: docker/Dockerfile}}\n"
+                "  site: {build: {context: ., dockerfile: docker/site.Dockerfile}}\n"
+                "  worker:\n"
+                "    build: {context: ., dockerfile: docker/Dockerfile}\n"
+                "    command: node apps/worker/main.js\n"
+            ),
+        },
+        "apps/worker",
+        "apps/site",
+        "docker",
+    )
+    assert _units(found) == [
+        ("", "web", "app"),
+        ("apps/site", "site", "app"),
+        ("apps/worker", "worker", "app"),
+    ]
+
+
+def test_what_only_builds_ends_or_tests_is_no_running_program(tmp_path: Path) -> None:
+    found = _deployment(
+        tmp_path,
+        {
+            "app.rb": "x = 1\n",
+            "Dockerfile": "FROM ruby\nCOPY . .\nEXPOSE 80\n",
+            "docker/web.Dockerfile": "FROM shop:dev\nCMD serve\n",
+            "grafana/plugin.js": "x\n",
+            "grafana/Dockerfile": "FROM grafana/grafana\nCOPY plugin.js /\n",
+            "compose.yml": (
+                "services:\n"
+                "  base: {build: ., image: 'shop:dev'}\n"
+                "  web:\n"
+                "    build: {context: ., dockerfile: docker/web.Dockerfile}\n"
+                "    entrypoint: [run]\n"
+                "    depends_on: {tables: {condition: service_completed_successfully}}\n"
+                "  tables: {image: 'shop:dev', command: make tables}\n"
+                "  db-migrate: {image: 'shop:dev', command: migrate}\n"
+                "  api-tests: {image: 'shop:dev', command: rspec}\n"
+                "  graphs: {build: grafana}\n"
+            ),
+            "docker-compose.test.yml": "services:\n  fake: {build: ., command: fake}\n",
+            # Only describes the stack; the other one ships the function beside it.
+            "aws/stack/cdk.json": "{}",
+            "aws/stack/app.py": "x = 1\n",
+            "aws/resize/cdk.json": "{}",
+            "aws/resize/src/main.py": "x = 1\n",
+        },
+    )
+    assert [(u.folder, u.name, u.once) for u in found.units if u.kind == "app"] == [
+        ("", "db-migrate", True),
+        ("", "tables", True),
+        ("", "web", False),
+        ("aws/resize", "resize", False),
+    ]
+    assert [(u.name, u.kind) for u in found.units if u.kind != "app"] == [("graphs", "tool")]
+    assert [w.name for w in found.unmatched] == ["base"]
+
+
+def test_only_a_path_in_a_command_names_a_folder(tmp_path: Path) -> None:
+    commands = {
+        "gateway": "node server.js --upstream=http://api:3000",
+        "web": "uvicorn app:main",
+        "rooted": "python /app/main.py",
+        "jobs": "python /srv/api/jobs.py",
+        "flag": "run --config=api/run.yml",
+    }
+    found = _deployment(
+        tmp_path,
+        {
+            "main.py": "x = 1\n",
+            "api/jobs.py": "x = 1\n",
+            "app/main.py": "x = 1\n",
+            "Dockerfile": "FROM python\nCOPY . .\nCMD x\n",
+            "compose.yml": "services:\n"
+            + "".join(f"  {n}: {{build: ., command: '{c}'}}\n" for n, c in commands.items()),
+        },
+        "api",
+        "app",
+    )
+    assert sorted((u.name, u.folder) for u in found.units) == [
+        ("flag", "api"),
+        ("gateway", ""),
+        ("jobs", "api"),
+        ("rooted", ""),
+        ("web", ""),
+    ]
+
+
+def test_a_server_its_base_image_starts_is_a_program(tmp_path: Path) -> None:
+    found = _deployment(
+        tmp_path,
+        {
+            "index.php": "x\n",
+            "Dockerfile": "FROM php:8-fpm\nCOPY . .\n",
+            "ui/index.js": "x\n",
+            "deploy/web.Dockerfile": (
+                "FROM node\nCOPY ui/ .\nFROM nginx\nCOPY --from=0 /dist /usr/share/nginx/html\n"
+            ),
+            "compose.yml": (
+                "services:\n"
+                "  app: {build: ., image: shop}\n"
+                "  queue: {image: shop, command: php artisan queue:work}\n"
+                "  web: {build: {context: ., dockerfile: deploy/web.Dockerfile}}\n"
+            ),
+        },
+    )
+    assert _units(found) == [("", "app", "app"), ("", "queue", "app"), ("ui", "web", "app")]
+
+
+def test_a_file_nested_too_deep_is_left_out(tmp_path: Path) -> None:
+    deep = "[" * 20000
+    found = _deployment(tmp_path, {"k8s/a.yaml": f"kind: Deployment\ncontainers: {deep}\n"})
+    assert found == Deployment()

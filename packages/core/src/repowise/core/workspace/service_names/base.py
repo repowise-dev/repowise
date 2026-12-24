@@ -113,6 +113,11 @@ class Image:
     base: str
     command: str = ""
     ports: tuple[int, ...] = ()
+    workdir: str = ""
+    #: What the shipped stage copies from the build context, ``""`` for all of it.
+    copies: tuple[str, ...] = ()
+    #: The same of the stages it copies files from.
+    stage_copies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -27,7 +27,7 @@ import hashlib
 import json
 import logging
 import os
-import posixpath
+import re
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields
@@ -36,7 +36,6 @@ from typing import Any
 
 from repowise.core.code_origin import CodeOrigin, code_origin
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
-from repowise.core.ingestion.languages.registry import REGISTRY
 
 from . import (
     apim,
@@ -57,12 +56,14 @@ from . import (
     yarp_forwarder,
 )
 from .base import ENV, HOST, Claim, Image, Route, ServiceNameSource, SourceFile, Workload
+from .code_folders import CodeFolders
 
 _log = logging.getLogger("repowise.workspace.service_names")
 
 SOURCES: tuple[ServiceNameSource, ...] = (
     apim.SOURCE,
     aspire.SOURCE,
+    platform.CDK,
     compose.SOURCE,
     dockerfile.SOURCE,
     env_file.SOURCE,
@@ -111,7 +112,10 @@ _NOT_DEPLOYED: frozenset[CodeOrigin] = frozenset({"test", "docs_example", "vendo
 _NOT_RUN: frozenset[CodeOrigin] = _NOT_DEPLOYED | {"tooling"}
 #: The container an editor opens the repo in.
 _EDITOR_FOLDER = ".devcontainer"
-_CODE_SUFFIXES = tuple(REGISTRY.all_code_extensions())
+#: ``docker-compose.test.yml``, ``Dockerfile.e2e``: it runs the tests, not the system.
+_TEST_STACK_RE = re.compile(r"(?:^|[-_.])(?:e2e|tests?)(?:[-_.]|$)", re.IGNORECASE)
+#: ``db-migrate``, ``seed``: a program that ends, whatever starts it.
+_ONCE_RE = re.compile(r"(?:^|[-_.])(?:init|migrat(?:e|ion|ions|or)|seed(?:er)?|setup)(?:[-_.]|$)")
 _MAX_BYTES = 512_000
 
 
@@ -190,8 +194,8 @@ class DeployedWorkload:
 class BuiltImage:
     """One Dockerfile of *repo*: *file* and the *folder* of the code it ships, repo-relative.
 
-    *own_code* says the Dockerfile's folder holds code at any depth: a folder with a
-    Dockerfile and settings only packages a program from elsewhere.
+    *own_code* says it ships code of the repo: one that copies only settings into someone
+    else's image configures a program from elsewhere.
     """
 
     repo: str
@@ -340,18 +344,20 @@ def _claims_in(
         if text is None and (text := _read(path)) is None:
             return out  # read once, however many sources gate it
         if not source.marker or source.marker in text:
-            out.extend((source, c) for c in source.read(SourceFile(path, text)))
+            try:
+                out.extend([(source, c) for c in source.read(SourceFile(path, text))])
+            except RecursionError:
+                _log.debug("%s is nested too deep to read as %s", path, source.name)
     return out
 
 
 def _walk(alias: str, root: Path, out: _Reading) -> None:
-    code_folders: set[str] = set()
+    code = CodeFolders(root)
     images: list[tuple[str, Image]] = []
     for dirpath, _dirs, filenames in walk_repo(root, prune_dirs=_PRUNE):
         rel_dir = dirpath.relative_to(root)
         parents = tuple(p.lower() for p in rel_dir.parts)
-        if any(name.endswith(_CODE_SUFFIXES) for name in filenames):
-            code_folders.add(_posix(rel_dir))
+        code.add(_posix(rel_dir), filenames)
         for filename in sorted(filenames):
             claims = _claims_in(dirpath / filename, parents)
             if not claims:
@@ -363,7 +369,12 @@ def _walk(alias: str, root: Path, out: _Reading) -> None:
             for source, claim in claims:
                 if isinstance(claim, Claim):
                     out.names.append(_Found(source, claim, alias, f"{alias}/{rel}"))
-                elif origin in _NOT_RUN or _EDITOR_FOLDER in parents:
+                elif (
+                    origin in _NOT_RUN
+                    or _EDITOR_FOLDER in parents
+                    or _TEST_STACK_RE.search(filename)
+                    or (isinstance(claim, Workload) and _TEST_STACK_RE.search(claim.name))
+                ):
                     continue
                 elif isinstance(claim, Workload):
                     out.workloads.append((source.name, claim, f"{alias}/{rel}", alias))
@@ -373,11 +384,11 @@ def _walk(alias: str, root: Path, out: _Reading) -> None:
         BuiltImage(
             repo=alias,
             file=rel,
-            folder=_code_folder(posixpath.dirname(rel), code_folders),
+            folder=code.shipped_by(rel, image),
             base=image.base,
             command=image.command,
             ports=image.ports,
-            own_code=_holds_code(posixpath.dirname(rel), code_folders),
+            own_code=code.ships_code(rel, image),
         )
         for rel, image in images
     )
@@ -385,22 +396,6 @@ def _walk(alias: str, root: Path, out: _Reading) -> None:
 
 def _posix(rel: Path) -> str:
     return "" if rel == Path() else rel.as_posix()
-
-
-def _code_folder(folder: str, code_folders: set[str]) -> str:
-    """The folder whose code the Dockerfile in *folder* builds: itself when it holds code.
-
-    Else the nearest folder above that does (``docker/`` builds the repo), but not one
-    that only groups others: ``src`` is no program for holding ``src/cart``.
-    """
-    above = folder
-    while above and not _holds_code(above, code_folders):
-        above = posixpath.dirname(above)
-    return above if not above or above in code_folders else folder
-
-
-def _holds_code(folder: str, code_folders: set[str]) -> bool:
-    return any(c == folder or not folder or c.startswith(f"{folder}/") for c in code_folders)
 
 
 def _workspace_root_files(workspace_root: Path, out: _Reading) -> None:
@@ -528,7 +523,7 @@ def _deployed(
         image=w.image,
         command=w.command,
         schedule=w.schedule,
-        once=w.once,
+        once=w.once or bool(_ONCE_RE.search(w.name)),
         ports=w.ports,
         host_ports=w.host_ports,
         hosts=w.hosts,

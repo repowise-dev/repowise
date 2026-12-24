@@ -115,13 +115,16 @@ The same reading says which programs the workspace runs, what code each is built
 |---|---|---|
 | Compose files | A service | The `build` folder and `dockerfile`, else its image |
 | `*.yaml` under `k8s/`, `deploy/`, `charts/`, `helm/`, `config/`, ... | A Deployment, StatefulSet, DaemonSet, CronJob or Job, by its first container | Its image |
-| `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | An image: its base, command and `EXPOSE` ports | Its folder, or the nearest folder above with code of its own |
+| `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | An image: its base, command and `EXPOSE` ports | Its folder when that holds a package or code. Else the one package folder it copies in, or the nearest folder above with code of its own |
 | An Aspire app host | An `AddProject` | The project's directory |
 | `Procfile` | A line. `release` runs once | The file's folder |
-| `template.yaml` or `sam.yaml` with a SAM function, `fly.toml`, `wrangler.toml`, `wrangler.jsonc`, `vercel.json`, `cdk.json` | The folder | The folder |
+| `template.yaml` or `sam.yaml` with a SAM function, `fly.toml`, `wrangler.toml`, `wrangler.jsonc`, `vercel.json`, `cdk.json` with code beside it | The folder | The folder |
 
 - An image is placed by the last part of its name: the `image` a Compose service gives its own `build`, else a repo alias, then a Dockerfile's folder or a service's folder, in any repo of the workspace. A name that fits two folders is not placed.
-- Programs of one file on one folder that start different commands or images are separate rows. Several deploy files describe one system, so the file that starts the most programs on a folder says how many there are. A workload of another file joins the program with its name, or with its command and image. Where the folder has one program, it is that program. Where it has several and none fits, it is listed apart (`unmatched`). A job that ends or has a schedule is always a row of its own.
+- Programs of one file on one folder that start different commands or images are separate rows. Several deploy files describe one system, so the file that starts the most programs on a folder says how many there are. A workload of another file joins the program with its name, or with its command and image. Where the folder has one program, it is that program. Where it has several and none fits, it is listed apart (`unmatched`). A job that ends or has a schedule is always a row of its own: a Kubernetes Job, a Compose service another one waits for to complete, a program named `migrate`, `seed`, `init` or `setup`.
+- A Compose service that only builds the image its neighbours start, with no command of its own, is `unmatched`.
+- A command with a path in one service's folder (`node apps/worker/main.js`) places a workload of an image of the whole repo on that service.
+- Files and services named after tests (`docker-compose.test.yml`, `Dockerfile.e2e`) run nothing of the system.
 - Known stores, brokers and tools (PostgreSQL, Kafka, Grafana) are listed apart, as are images that are no code of the workspace.
 - A workload whose image name is a variable or a template is one more start of the program or store with its own name, when exactly one has it. Otherwise it is left out and counted (`unread`).
 - A Dockerfile that no deploy file names is a program only in a repo with no deploy file.
