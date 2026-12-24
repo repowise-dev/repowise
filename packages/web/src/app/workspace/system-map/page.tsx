@@ -211,7 +211,7 @@ export default function SystemMapPage() {
     >
       {/* The map is the page's subject: its heading shares the lens row, straight under the lede. */}
       <section className="flex flex-col gap-3" aria-label={t("section.title")}>
-        {/* Said once, beside the map it qualifies; the score below reads "–" unless measured. */}
+        {/* Said once, beside the map it qualifies; the score below reads "–" when not determined. */}
         <SystemMapEvidenceNotice
           evidence={architecture?.evidence}
           partialLabel={t("evidence.partial")}

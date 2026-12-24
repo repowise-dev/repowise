@@ -74,7 +74,7 @@ def workspace_metrics(path: str | None, fmt: str, as_json: bool) -> None:
     evidence = metrics.evidence.to_dict() if metrics.evidence is not None else None
     _print_evidence(evidence)
 
-    if metrics.evidence is not None and not metrics.evidence.determined:
+    if metrics.score is None:
         # Nothing was seen to relate: no score, coupling or role is claimed.
         console.print(
             f"\n  Architecture score  [bold]not determined[/bold]   [dim]({metrics.node_count} "
@@ -82,17 +82,14 @@ def workspace_metrics(path: str | None, fmt: str, as_json: bool) -> None:
         )
         return
 
-    if metrics.score is None:
-        console.print(
-            f"\n  Architecture score  [bold]not scored[/bold]"
-            f"   [dim]({metrics.architecture_type}, partial evidence)[/dim]"
-        )
-    else:
-        score_color = "green" if metrics.score >= 8 else "yellow" if metrics.score >= 4 else "red"
-        console.print(
-            f"\n  Architecture score  [bold {score_color}]{metrics.score:.1f}[/bold {score_color}]"
-            f" / 10   [dim]({metrics.architecture_type})[/dim]"
-        )
+    qualifier = "" if evidence is None or evidence["state"] == "measured" else ", partial evidence"
+    score_color = "green" if metrics.score >= 8 else "yellow" if metrics.score >= 4 else "red"
+    console.print(
+        f"\n  Architecture score  [bold {score_color}]{metrics.score:.1f}[/bold {score_color}]"
+        f" / 10   [dim]({metrics.architecture_type}{qualifier})[/dim]"
+    )
+    if evidence is not None:
+        console.print(f"  Score coverage      {evidence['coverage']}")
     console.print(
         f"  Propagation cost    [bold]{metrics.propagation_cost_pct:.1f}%[/bold]"
         f"   [dim]avg share of other services each one can reach[/dim]"

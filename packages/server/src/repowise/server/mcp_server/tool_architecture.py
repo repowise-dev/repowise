@@ -36,7 +36,8 @@ async def get_architecture() -> dict[str, Any]:
     Workspace-only. Reports propagation cost (the share of other services the
     average service can reach transitively), the largest cyclic core, the
     core-periphery role breakdown, and a deterministic 1-10 architecture score
-    (higher = lower coupling, smaller core; null on partial evidence). Call to gauge overall system
+    (higher = lower coupling, smaller core) with what it covers in
+    ``score_coverage``. Call to gauge overall system
     structure before a cross-service refactor, or to compare against a prior
     snapshot. Structural edges only; co-change is excluded.
     """
@@ -86,6 +87,7 @@ def architecture_payload(metrics: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "score": metrics.get("score"),
+        "score_coverage": evidence.get("coverage"),
         "architecture_type": metrics.get("architecture_type", "hierarchical"),
         "propagation_cost_pct": metrics.get("propagation_cost_pct", 0.0),
         "node_count": metrics.get("node_count", 0),
@@ -109,7 +111,7 @@ def _summary(metrics: dict[str, Any], evidence: dict[str, Any]) -> str:
     """One sentence, which says "not determined" rather than score an unseen graph."""
     from repowise.core.workspace.cycles import cycle_total
 
-    if evidence.get("determined") is False:
+    if metrics.get("score") is None:
         return (
             f"Architecture not determined for {metrics.get('node_count', 0)} service(s): "
             f"{evidence.get('summary') or 'no dependency between services was detected'}. "
@@ -122,14 +124,13 @@ def _summary(metrics: dict[str, Any], evidence: dict[str, Any]) -> str:
         )
     else:
         core_phrase = "no cyclic core (acyclic structure)"
-    score = metrics.get("score")
     summary = (
-        ("Architecture not scored " if score is None else f"Architecture score {score}/10 ")
-        + f"({metrics.get('architecture_type', 'hierarchical')}): propagation cost "
+        f"Architecture score {metrics['score']}/10 "
+        f"({metrics.get('architecture_type', 'hierarchical')}): propagation cost "
         f"{metrics.get('propagation_cost_pct', 0)}%, {core_phrase}, "
         f"{cycle_total(metrics.get('cycle_count') or 0, bool(metrics.get('cycle_count_capped')))}"
         " dependency cycle(s)."
     )
     if evidence.get("state") == "partial":
-        summary += f" No score is given on partial evidence: {evidence.get('summary')}."
+        summary += f" The score rests on partial evidence: {evidence.get('coverage')}."
     return summary

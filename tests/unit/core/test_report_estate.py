@@ -207,11 +207,12 @@ async def test_architecture_is_not_determined_without_cross_service_edges(tmp_pa
     assert found["estate-summary"]["evidence"]["reason"].startswith("insufficient")
 
 
-async def test_partial_evidence_gives_no_score_and_says_why(tmp_path):
+async def test_a_partial_score_says_so_beside_it(tmp_path):
     found = await _estate(_ctx(_workspace(tmp_path)))
     arch = found["estate-map"]["architecture"]
-    assert arch["score"] is None and arch["basis"] == "inferred"
-    assert "not scored; partial evidence (isolated services" in arch["reason"]
+    assert arch["score"] is not None and arch["score"] >= 0 and arch["basis"] == "inferred"
+    assert "partial evidence (isolated services" in arch["reason"]
+    assert "calls, events or shared data found for 2 of " in arch["reason"]
     deps = found["estate-map"]["dependencies"]
     assert deps["details"] == ["web -> api: http, 2 link(s), exact_id, confidence 0.90"]
 

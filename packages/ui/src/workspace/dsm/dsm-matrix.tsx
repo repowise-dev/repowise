@@ -163,15 +163,13 @@ export function DsmMatrixView({ matrix, metrics, onSelectCell }: DsmMatrixViewPr
         )}
         {metrics && metrics.score === null && (
           <span title={metrics.evidence?.summary ?? "Too little evidence to score"}>
-            score{" "}
-            <strong style={{ color: "var(--color-text-secondary)" }}>
-              {metrics.evidence?.state === "partial" ? "not given" : "not determined"}
-            </strong>
+            score <strong style={{ color: "var(--color-text-secondary)" }}>not determined</strong>
           </span>
         )}
         {metrics && metrics.score !== null && (
           <span title="Deterministic 1-10 architecture score (higher = lower coupling)">
             score <strong style={{ color: "var(--color-text-secondary)" }}>{metrics.score.toFixed(1)}</strong>
+            {metrics.evidence?.coverage && <> ({metrics.evidence.coverage})</>}
           </span>
         )}
         {metrics && metrics.propagation_cost_pct !== null && (

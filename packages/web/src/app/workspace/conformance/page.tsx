@@ -68,7 +68,7 @@ export default async function ConformancePage() {
   const cycles = report?.cycles ?? [];
   // Null when the graph's evidence is insufficient: a count of zero over a
   // graph with no edges would read as "no cycles", which nothing measured.
-  const undetermined = metrics?.evidence?.determined === false;
+  const undetermined = metrics != null && metrics.score === null;
   const cycleCount = metrics?.cycle_count ?? cycles.length;
   // The enumeration budget stopped the count, so it is a floor, not a total.
   const cycleCountCapped = metrics?.cycle_count_capped === true;
@@ -145,8 +145,7 @@ export default async function ConformancePage() {
           <p>{t("ledeNotDetermined", { reason: metrics?.evidence?.summary ?? "" })}</p>
         ) : metrics ? (
           <p>
-            {t(metrics.score === null ? "ledeNotScored" : "ledeSentence", {
-              reason: metrics.evidence?.summary ?? "",
+            {t("ledeSentence", {
               pct: fixed(metrics.propagation_cost_pct, 1),
               links: formatNumber(metrics.structural_edge_count),
               services: formatNumber(metrics.node_count),
@@ -154,6 +153,13 @@ export default async function ConformancePage() {
           </p>
         ) : (
           <p>{t("ledeNoGraph")}</p>
+        )}
+        {metrics?.score != null && metrics.evidence?.coverage && (
+          <p>
+            {t(metrics.evidence.state === "partial" ? "ledeCoveragePartial" : "ledeCoverage", {
+              coverage: metrics.evidence.coverage,
+            })}
+          </p>
         )}
         <RuleSentence state={state} report={report} />
       </PageLede>

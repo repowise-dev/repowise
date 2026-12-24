@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
-import type { DsmCell, DsmMatrix } from "@repowise-dev/types";
+import type { ArchitectureMetrics, DsmCell, DsmMatrix } from "@repowise-dev/types";
 import { DsmMatrixView } from "../../src/workspace/dsm/dsm-matrix";
 
 // Must mirror the named constant in dsm-matrix.tsx.
@@ -75,5 +75,14 @@ describe("DsmMatrixView render budget", () => {
 
     // The "services" summary reflects the FULL matrix (M), not the budget.
     expect(screen.getByText(String(n))).toBeInTheDocument();
+  });
+});
+
+describe("DsmMatrixView score", () => {
+  it("shows what the score covers beside it", () => {
+    const coverage = "calls, events or shared data found for 2 of 3 services";
+    const metrics = { score: 9.6, propagation_cost_pct: 5, evidence: { state: "partial", coverage } };
+    render(<DsmMatrixView matrix={matrix(3)} metrics={metrics as unknown as ArchitectureMetrics} />);
+    expect(screen.getByText("9.6").parentElement).toHaveTextContent(`score 9.6 (${coverage})`);
   });
 });

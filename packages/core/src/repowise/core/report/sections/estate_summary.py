@@ -127,7 +127,7 @@ def _evidence(ctx: WorkspaceReportContext, graph: Any) -> dict[str, Any]:
     if evidence.state == "measured":
         reason = f"measured: every service takes part in a runtime dependency ({counts})"
     elif evidence.state == "partial":
-        reason = f"partial: figures are computed but not scored, with part of the estate out of sight ({counts})"
+        reason = f"partial: figures are computed, with part of the estate out of sight ({counts})"
     else:
         reason = (
             f"insufficient: architecture figures, cycle verdicts and impact sets are not "

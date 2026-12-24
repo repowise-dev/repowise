@@ -268,29 +268,6 @@ def test_an_unseen_graph_reads_not_determined_to_an_agent():
     assert "cycles not determined" in report["summary"]
 
 
-def test_partial_evidence_gives_an_agent_the_figures_and_no_score():
-    from repowise.core.workspace.architecture_metrics import compute_architecture_metrics
-    from repowise.server.mcp_server.tool_architecture import architecture_payload
-
-    edge = SystemEdge(
-        id="a->b:http",
-        source="a",
-        target="b",
-        kind="http",
-        match_type="exact",
-        confidence=1.0,
-        weight=1,
-        structural=True,
-    )
-    nodes = [SystemNode(id=n, repo=n, service_path=None, name=n) for n in ("a", "b", "alone")]
-    metrics = compute_architecture_metrics(SystemGraph(nodes=nodes, edges=[edge]))
-    payload = architecture_payload(metrics.to_dict())
-    assert payload["score"] is None
-    assert (payload["cycle_count"], sum(payload["role_breakdown"].values())) == (0, 3)
-    assert payload["summary"].startswith("Architecture not scored (hierarchical): propagation cost")
-    assert "No score is given on partial evidence: 1 of 3 service" in payload["summary"]
-
-
 def test_a_capped_cycle_count_reads_at_least_to_an_agent():
     """When the enumeration budget stopped the count, both tools say "at least"."""
     from unittest.mock import patch
@@ -332,3 +309,27 @@ def test_a_capped_cycle_count_reads_at_least_to_an_agent():
     arch = architecture_payload(metrics)
     assert (arch["cycle_count"], arch["cycle_count_capped"]) == (30, True)
     assert "at least 30 dependency cycle(s)" in arch["summary"]
+
+
+@pytest.mark.parametrize(("names", "found"), [("ab", "all 2"), ("abc", "2 of 3")])
+def test_the_score_an_agent_reads_says_what_it_covers(names, found):
+    from repowise.core.workspace.architecture_metrics import compute_architecture_metrics
+    from repowise.server.mcp_server.tool_architecture import architecture_payload
+
+    edge = SystemEdge(
+        id="a->b:http",
+        source="a",
+        target="b",
+        kind="http",
+        match_type="exact",
+        confidence=1.0,
+        weight=1,
+        structural=True,
+    )
+    nodes = [SystemNode(id=n, repo=n, service_path=None, name=n) for n in names]
+    metrics = compute_architecture_metrics(SystemGraph(nodes=nodes, edges=[edge])).to_dict()
+    payload = architecture_payload(metrics)
+    assert payload["score"] == metrics["score"] is not None
+    assert payload["score_coverage"] == f"calls, events or shared data found for {found} services"
+    partial = f"The score rests on partial evidence: {payload['score_coverage']}."
+    assert (partial in payload["summary"]) == (len(names) == 3)

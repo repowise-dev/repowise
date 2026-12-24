@@ -10,8 +10,8 @@ diagnostics, MCP and REST all say the same thing about the same artifact:
   edge joins any two. Scores, cycle verdicts and impact sets are not determined.
 * ``partial``: edges exist, but part of the estate is out of sight (only build
   references, services with no detected dependency, repos that yielded no
-  contracts). Cycles, roles and coupling are computed and carry the reasons
-  beside them. No single score is given: a call nobody saw would lower it.
+  contracts). Figures are computed and carry the reasons beside them, and a
+  score is shown with its :attr:`~GraphEvidence.coverage`.
 * ``measured``: every service takes part in a runtime dependency.
 
 Pure and I/O-free. Each rule is one entry in :data:`_RULES`, so a new kind of
@@ -59,6 +59,8 @@ class GraphEvidence:
     state: str
     reasons: list[EvidenceReason]
     services: int
+    services_covered: int  # those a runtime edge reaches
+    repos: int
     runtime_edges: int
     build_edges: int
     providers: int
@@ -66,27 +68,37 @@ class GraphEvidence:
 
     @property
     def determined(self) -> bool:
-        """False when a cycle verdict, a role or an impact set would be vacuous."""
+        """False when a score, cycle verdict or impact set would be vacuous."""
         return self.state != EVIDENCE_INSUFFICIENT
-
-    @property
-    def scored(self) -> bool:
-        """Whether one score may stand for the whole system: only when all of it was seen."""
-        return self.state == EVIDENCE_MEASURED
 
     @property
     def summary(self) -> str:
         """The reasons as one sentence, empty when measured."""
         return "; ".join(r.message for r in self.reasons)
 
+    @property
+    def coverage(self) -> str:
+        """How much of the workspace a score rests on, in words. Every view prints this one."""
+        covered = (
+            f"all {self.services}"
+            if self.services_covered == self.services
+            else f"{self.services_covered} of {self.services}"
+        )
+        text = f"calls, events or shared data found for {covered} services"
+        unread = sum(len(r.subjects) for r in self.reasons if r.code == "repos_without_contracts")
+        if unread:
+            text += f"; nothing to link found in {unread} of {self.repos} repositories"
+        return text
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "state": self.state,
             "determined": self.determined,
-            "scored": self.scored,
+            "coverage": self.coverage,
             "summary": self.summary,
             "reasons": [r.to_dict() for r in self.reasons],
             "services": self.services,
+            "services_covered": self.services_covered,
             "runtime_edges": self.runtime_edges,
             "build_edges": self.build_edges,
             "providers": self.providers,
@@ -263,6 +275,8 @@ def graph_evidence(graph: SystemGraph) -> GraphEvidence:
         state=state,
         reasons=reasons,
         services=len(facts.services),
+        services_covered=len(facts.called),
+        repos=len(facts.walked_repos),
         runtime_edges=facts.runtime_edges,
         build_edges=facts.build_edges,
         providers=facts.providers,
