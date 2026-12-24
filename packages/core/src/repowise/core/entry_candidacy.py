@@ -150,6 +150,11 @@ _PYTHON_MAIN_GUARD_RE = re.compile(
 )
 
 
+def has_python_main_guard(text: str) -> bool:
+    """Whether a Python file runs something when it is started as a script."""
+    return _PYTHON_MAIN_GUARD_RE.search(text) is not None
+
+
 def go_main_is_empty(text: str) -> bool:
     """Whether a Go file's ``func main()`` has an empty body, so nothing starts there."""
     return _GO_EMPTY_MAIN_RE.search(text) is not None
@@ -221,7 +226,7 @@ def declared_program_start(
         # instance ``void main()``) never costs a real entry.
         return False if whole and not _ANY_MAIN_RE.search(text) else None
     if language == "python":
-        if _PYTHON_MAIN_GUARD_RE.search(text):
+        if has_python_main_guard(text):
             return True
         if (
             named

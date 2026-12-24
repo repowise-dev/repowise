@@ -44,6 +44,7 @@ from .type_names import bare_type_name, dotted_type_segments
 
 if TYPE_CHECKING:
     from .resolvers.rust_workspace import CargoWorkspaceIndex
+    from .type_engine.evaluate import Receiver
 
 
 class CallEngine(Protocol):
@@ -60,6 +61,10 @@ class CallEngine(Protocol):
 
     def outside(self, file_path: str, call: CallSite) -> tuple[str, ...]:
         """The full names of what *call* runs outside the repo, none where not known."""
+        ...
+
+    def receiver(self, file_path: str, call: CallSite) -> Receiver | None:
+        """The library type of what *call* is on, None where not known."""
         ...
 
     def rests_on(self, file_path: str) -> tuple[tuple[Any, ...], ...]:

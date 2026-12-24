@@ -2567,3 +2567,67 @@ def test_a_python_body_that_types_another_files_call_re_resolves_it(
 
     _assert_equals_full(tree, patched, tmp_path)
     assert _edges(patched) != was
+
+
+_TYPED_CALLS = {
+    "client.py": "import requests\nimport httpx\n\n\nclass Api:\n    def __init__(self):\n        self.c = requests.Session()\n",
+    # Names no package: the type of what it calls stands in client.py.
+    "use.py": "from client import Api\n\n\ndef f(api: Api):\n    return api.c.get('x')\n",
+    "http.ts": "import axios from 'axios';\nimport ky from 'ky';\nexport const api = axios.create();\n",
+    "use.ts": "import { api } from './http';\nexport function g() {\n  return api.get('x');\n}\n",
+    "util.py": "def h():\n    return 1\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("edit", "file", "types"),
+    [
+        pytest.param(
+            _add("client.py", _TYPED_CALLS["client.py"].replace("requests.Session()", "httpx.Client()")),
+            "use.py",
+            {"httpx.Client"},
+            id="another-class",
+        ),
+        pytest.param(
+            _add("client.py", _TYPED_CALLS["client.py"].replace("requests.Session()", "requests.anything()")),
+            "use.py",
+            set(),
+            id="no-certain-type",
+        ),
+        pytest.param(
+            _add("http.ts", _TYPED_CALLS["http.ts"].replace("axios.create()", "ky.create()")),
+            "use.ts",
+            {"ky.KyInstance"},
+            id="another-factory",
+        ),
+        pytest.param(_add("requests/README.md", "# r\n"), "use.py", set(), id="the-repo-takes-the-name"),
+        pytest.param(
+            _add(
+                "sub.py",
+                "import httpx\nfrom client import Api\n\n\nclass Sub(Api):\n"
+                "    def __init__(self):\n        self.c = httpx.Client()\n",
+            ),
+            "use.py",
+            set(),
+            id="a-subclass-elsewhere-makes-it-again",
+        ),
+    ],
+)
+def test_calls_on_a_library_value_follow_an_edit_where_it_is_made(
+    tmp_path: Path, edit: Any, file: str, types: set[str]
+) -> None:
+    tree = tmp_path / "repo"
+    _write(tree, _TYPED_CALLS)
+    first = build_repo_graph(tree, [], collect_sources=True)[2]
+    seed = _seed_rows(first)
+    assert {s.module for s in first.external_call_sites[file]} - types
+    edit(tree)
+
+    patched = _patched(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    scope = patched.patch_plan.scope
+    stored = {p: s for p, s in first.external_call_sites.items() if p not in scope}
+    stored.update(patched.external_call_sites)
+    assert stored == _full(tree, tmp_path / "full").external_call_sites
+    assert {s.module for s in stored.get(file, ())} == types

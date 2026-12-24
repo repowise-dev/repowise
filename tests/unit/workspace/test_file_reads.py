@@ -88,6 +88,15 @@ _FILES = {
         "@Controller(PATHS.cats)\nexport class Cats {\n  @Get()\n  all() {}\n}\n"
     ),
     "nest/src/paths.ts": "export const PATHS = { cats: 'cats' };\n",
+    # Axum: a router nested by name, behind another file's `pub use`.
+    "rs/src/main.rs": (
+        'mod api;\nmod tags;\nfn app() -> Router { Router::new().nest("/rs", api::router()) }\n'
+    ),
+    "rs/src/api/mod.rs": "mod posts;\npub use posts::router;\n",
+    "rs/src/api/posts.rs": (
+        'pub fn router() -> Router { Router::new().route("/posts", get(list)) }\n'
+    ),
+    "rs/src/tags.rs": ('pub fn router() -> Router { Router::new().route("/tags", get(list)) }\n'),
     # Clients: a call on its own, one through another file's instance, and one
     # through another file's URL builder.
     "web/client.js": "fetch('/api/users');\n",
@@ -98,6 +107,10 @@ _FILES = {
     "web/endpoints.ts": "export const ping = () => `/v1/ping`;\n",
     "web/ping.ts": (
         "import axios from 'axios';\nimport { ping } from './endpoints';\naxios.get(ping());\n"
+    ),
+    "web/Orders.vue": (
+        "<template><a @click=\"fetch('/open')\">é</a></template>\n"
+        "<script setup>\nimport { API } from '@/config';\nfetch(`${API}/list`);\n</script>\n"
     ),
     # A base imported through a path alias and a re-export.
     "tsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["./web/*"]}}}',
@@ -203,6 +216,8 @@ def test_kept_routes_give_the_contracts_a_fresh_read_gives(repo: Path) -> None:
         "http::GET::/things",
         "http::DELETE::/things",
         "http::GET::/nest/cats",
+        "http::GET::/rs/posts",
+        "http::GET::/tags",
     }
     _keep(repo)
     kept = _kept(repo)
@@ -253,6 +268,8 @@ def _move(rel: str, to: str) -> Callable[[Path], object]:
         _drop("web/send.ts"),
         # A base two files away, and what the import of it leads to.
         _swap("web/env.ts", "/base/v1", "/base/v2"),
+        _swap("web/Orders.vue", "/list", "/all"),
+        _drop("web/Orders.vue"),
         _swap("web/config.ts", "./env", "../other/config"),
         _swap("tsconfig.json", "./web/*", "./other/*"),
         _drop("tsconfig.json"),
@@ -271,6 +288,11 @@ def _move(rel: str, to: str) -> Callable[[Path], object]:
         _swap("nest/src/paths.ts", "'cats'", "'dogs'"),
         _add("nest/src/config.ts", "export const API_PREFIX = 'nearer';\n"),
         _drop("nest/src/paths.ts"),
+        # The Rust router a mount names, and the re-export it goes through.
+        _swap("rs/src/main.rs", "/rs", "/v2"),
+        _swap("rs/src/api/mod.rs", "posts::router", "crate::tags::router"),
+        _swap("rs/src/api/posts.rs", "fn router", "fn posts"),
+        _drop("rs/src/api/mod.rs"),
         # The class the index places elsewhere gains a verb.
         _swap("flask_app/base.py", "    def get(self)", "    def post(self)"),
         # Files the extraction asked the disk about, there or not.
@@ -497,6 +519,7 @@ def test_a_question_that_cannot_be_asked_again_keeps_nothing(
 #: edit above; a file ``apex_callouts`` finds by a glob is read each time.
 _DISK_READERS = {
     "apex_callouts", "fastapi", "flask_views", "go_register", "js_constants", "rails_routes",
+    "rust_mounts",
 }  # fmt: skip
 _DISK_CALLS = {
     "exists", "glob", "is_dir", "is_file", "isdir", "isfile", "iter_glob", "iterdir",
@@ -563,10 +586,11 @@ def test_the_store_is_dropped_when_code_behind_a_route_changes() -> None:
     imported = set().union(*(_imports(p) for p in read))
     imported |= {p.relative_to(_CORE).as_posix() for p in read}
     #: The walk, its settings and a file listing: they decide which files are
-    #: read, never what one says. An import is compared as the file it leads to.
+    #: read, never what one says. An import is compared as the file it leads to, and a
+    #: component as the script taken out of it.
     elsewhere = {
         "fs_walk.py", "ingestion/traverser.py", "workspace/config.py",
-        "analysis/import_drift.py", "ingestion/models.py",
+        "analysis/import_drift.py", "ingestion/models.py", "ingestion/sfc_source.py",
     }  # fmt: skip
     missing = {
         m
