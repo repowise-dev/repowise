@@ -487,8 +487,10 @@ def test_an_upgrade_that_moves_origins_does_not_hold_the_stored_rows(
     _update(repo)
     code_origin.path_origin.cache_clear()
     updated = _stored(repo)
-    assert reads == [True]
+    # The run's own read, then one against the origins the re-score stored.
+    assert reads == [True, False]
     assert _paths(updated) == {"/base", "/tools", "/items"}
+    assert updated == _reread(repo)
 
 
 def test_a_file_left_out_of_the_run_does_not_come_back_with_a_second_read(

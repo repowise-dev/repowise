@@ -6,7 +6,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import structlog
+
 from ._common import LogFn, _noop_log
+
+logger = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -289,6 +293,7 @@ async def _save_rescore(
     stage_timings: Any,
 ) -> None:
     """Write the report with the full-index writer, then what it derives from."""
+    from repowise.core.code_origin import origins_of
     from repowise.core.persistence.crud import replace_git_function_blame_for_files
     from repowise.core.pipeline.persist import (
         persist_graph_nodes,
@@ -308,6 +313,7 @@ async def _save_rescore(
     # written by a step whose ordering is not guaranteed. It replaces every
     # open finding, the governance ones too, and rebuilds those before folding
     # the refactoring queue once.
+    origins_before = await _stored_origins(session, repo.id)
     with timed(stage_timings, "persist.health"):
         await save_full_health_report(
             session,
@@ -317,6 +323,10 @@ async def _save_rescore(
             repo_path=repo_path,
             refresh_governance=True,
         )
+    origins = await _stored_origins(session, repo.id)
+    # Judged as an earlier read would have, a file it had no row for by its path.
+    if origins_of(origins, origins_before) != origins:
+        await _reread_by_origin(session, repo.id, repo_path)
     # Rows for the files blamed above, so the next re-score reads them.
     if report.function_blame_rows:
         await replace_git_function_blame_for_files(
@@ -324,6 +334,44 @@ async def _save_rescore(
         )
     if coverage.authoritative:
         await _save_reingested_coverage(session, repo, repo_path, coverage)
+
+
+async def _stored_origins(session: Any, repo_id: str) -> dict[str, str]:
+    """The stored ``code_origin`` of each scored file."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import HealthFileMetric
+
+    rows = await session.execute(
+        select(HealthFileMetric.file_path, HealthFileMetric.code_origin).where(
+            HealthFileMetric.repository_id == repo_id
+        )
+    )
+    return {path: origin for path, origin in rows if origin}
+
+
+async def _reread_by_origin(session: Any, repo_id: str, repo_path: Any) -> None:
+    """Read the routes and the statement sites again.
+
+    Both leave out files by their stored origin, and this run may have read them
+    before the re-score wrote the new ones. A read that fails is undone alone and
+    leaves its stamp cleared, so the next update reads.
+    """
+    from repowise.core.persistence.crud.http_routes import stamp_routes_fingerprint
+    from repowise.core.persistence.crud.statement_sites import stamp_sites_fingerprint
+    from repowise.core.workspace.repo_routes import refresh_route_table
+    from repowise.core.workspace.statement_sites import refresh_statement_sites
+
+    for table, clear, refresh in (
+        ("http_routes", stamp_routes_fingerprint, refresh_route_table),
+        ("statement_sites", stamp_sites_fingerprint, refresh_statement_sites),
+    ):
+        await clear(session, repo_id, None)
+        try:
+            async with session.begin_nested():
+                await refresh(session, repo_id, repo_path, changed_paths=())
+        except Exception as exc:
+            logger.warning("stored_table_not_refreshed", table=table, error=repr(exc))
 
 
 async def _save_reingested_coverage(
