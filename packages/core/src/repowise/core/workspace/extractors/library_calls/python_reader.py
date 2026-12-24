@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from functools import lru_cache
 
 from repowise.core.ingestion.python_local_refs import parse_python_module
@@ -35,6 +36,18 @@ from .expressions import (
 
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
+# Functions that give back the function they take, to be called the other way.
+_ADAPTERS = frozenset({"async_to_sync", "sync_to_async"})
+# Functions that call one they are given, and which argument that is.
+_RUNNERS = {
+    "to_thread": 0,
+    "run_in_threadpool": 0,
+    "run_sync": 0,
+    "submit": 0,
+    "run_in_executor": 1,
+}
+# Those of them that do not give back what it returns.
+_RUN_LATER = frozenset({"submit", "run_in_executor"})
 # What a method's own object is renamed to, see `_mark`. A digit starts no Python name.
 _THIS = "0"
 # Entries of a written table above which it is data, not a choice of paths.
@@ -122,7 +135,8 @@ def _lower(node: ast.AST) -> Expr:
             default = [*args[:1], *(k.value for k in keywords if k.arg == "default")]
             return _expr(default[0]) if default else _unread("field")
         case ast.Call(func=func, args=args, keywords=keywords):
-            return _call(_expr(func), args, keywords, node)
+            made = None if _callee_name(node) in _RUN_LATER else _handed_over(node)
+            return replace(_call(_expr(func), args, keywords, node), makes=made)
     return _unread(type(node).__name__.lower())
 
 
@@ -190,6 +204,28 @@ def _call(
         | ({"*": _expr(args[starred])} if starred < len(args) else {}),
         (node.lineno, node.end_lineno or node.lineno),
     )
+
+
+def _callee_name(node: ast.Call) -> str:
+    match node.func:
+        case ast.Name(id=name) | ast.Attribute(attr=name):
+            return name
+    return ""
+
+
+def _handed_over(node: ast.Call) -> Call | None:
+    """The call *node* has something else make: ``to_thread(f, x)``, ``async_to_sync(f)(x)``."""
+    args = node.args
+    match node.func:
+        case ast.Call(func=ast.Name(id=name), args=[of]) if name in _ADAPTERS:
+            pass
+        case _ if (name := _callee_name(node)) in _RUNNERS and len(args) > _RUNNERS[name]:
+            of, args = args[_RUNNERS[name]], args[_RUNNERS[name] + 1 :]
+        case _:
+            return None
+    if not isinstance(of, (ast.Name, ast.Attribute)):
+        return None
+    return replace(_call(_expr(of), args, node.keywords, node), handed=True)
 
 
 def _import(node: ast.Import | ast.ImportFrom, fn: Function) -> None:
@@ -265,7 +301,8 @@ def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function) -> Non
             fn.returns.append(Assigned(node.lineno, _expr(value)))
         case ast.Call():
             if isinstance(call := _expr(node), Call):  # not `super()`
-                fn.calls.append(call)
+                handed = call.makes or _handed_over(node)
+                fn.calls += [call, handed] if handed is not None else [call]
         case ast.Lambda(args=args):
             _mark(node, {a.arg: f"0{a.arg}" for a in ast.walk(args) if isinstance(a, ast.arg)})
         case _ if isinstance(node, _COMPREHENSIONS):
