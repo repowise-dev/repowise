@@ -1018,7 +1018,7 @@ def test_a_file_read_as_text_does_not_become_a_module(asked: Asked) -> None:
             "src/input/mod.rs": "mod kafka;\nfn up() {}\n",
             "src/input/kafka.rs": "mod tests;\nfn go() { super::/*super*/up(); }\n",
             "src/input/kafka/tests.rs": 'const A: &str = include_str!("../kafka.rs");\n'
-            'const B: &[u8] = include_bytes!("../kafka.rs");\n'
+            'const B: &[u8] = include_bytes!("../kafka.rs"); std::include_str!("../kafka.rs");\n'
             "fn t() { assert!(super::super::/*far*/up()); crate::/*root*/top(); super::/*near*/go(); }\n",
         }
     )

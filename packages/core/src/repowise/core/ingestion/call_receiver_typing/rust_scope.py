@@ -27,7 +27,7 @@ _CRATE_ROOTS = frozenset({"lib.rs", "main.rs"})
 _TARGET_DIRS = frozenset({"benches", "bin", "examples", "tests"})
 _MOD_ITEM = re.compile(r"\bmod\s+(?:r#)?(\w+)\s*;$")
 #: Not the two that read a file as data: a test may name the file it is a module of.
-_MACRO_CALL = re.compile(r"(?!include_(?:str|bytes)\b)[\w:]+\s*!")
+_MACRO_CALL = re.compile(r"(?!(?:[\w:]*::)?include_(?:str|bytes)\b)[\w:]+\s*!")
 
 
 def _declared_module(held: Import) -> str | None:
