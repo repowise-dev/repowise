@@ -77,7 +77,7 @@ _SERVICE_FRAMEWORK_HINTS: frozenset[str] = frozenset(
     }
 )
 #: Last word of a command that starts a server.
-_SERVER_COMMANDS = frozenset({"serve", "server", "runserver", "start"})
+_SERVER_COMMANDS = frozenset({"serve", "server", "runserver"})
 _CLI_FRAMEWORK_HINTS: frozenset[str] = frozenset(
     {
         "click",
@@ -206,7 +206,11 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
 
     command = next((p.public for p in signals.flow_plans[:1] if p.kind == CLI), "")
     route = next((p.public for p in signals.flow_plans if p.kind == ROUTE), "")
-    starts_server = command.rpartition(" ")[2] in _SERVER_COMMANDS
+    verb = command.rpartition(" ")[2]
+    # `start` alone may start anything, a timer for one.
+    starts_server = verb in _SERVER_COMMANDS or (
+        verb == "start" and bool(service_hits or serves or route)
+    )
     main_operation = f"its main operation is the command `{command}`"
 
     api = (signals.surfaces or Surfaces()).api

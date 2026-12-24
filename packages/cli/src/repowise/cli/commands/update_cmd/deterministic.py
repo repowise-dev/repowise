@@ -263,6 +263,31 @@ def _history_page_ids() -> set[str]:
     }
 
 
+def repo_wide_git_meta(
+    repo_path: Path, git_meta_map: dict, git_decay_map: dict[str, dict]
+) -> dict | None:
+    """Every file's git row as a full index has it; ``None`` when the store is unreadable.
+
+    An update indexes git for its changed files only; the rest come from the store.
+    *git_decay_map* holds what this run found of the idle files, whose commits leave
+    the 90 days unseen. Hotspots are ranked again over all of them: a fresh row has
+    no rank yet.
+    """
+    from repowise.core.ingestion.git_indexer import compute_percentiles
+
+    full = with_stored_git_meta(repo_path, git_meta_map, None)
+    if full is None:
+        return None
+    # Copies: the caller's rows are stored after this.
+    rows = {
+        path: {**meta, **git_decay_map.get(path, {}), "file_path": path, "is_hotspot": False}
+        for path, meta in full.items()
+        if path in git_meta_map or (repo_path / path).exists()
+    }
+    compute_percentiles(list(rows.values()))
+    return rows
+
+
 def _with_repo_wide_git(
     repo_path: Path,
     git_meta_map: dict,
@@ -273,28 +298,10 @@ def _with_repo_wide_git(
 ) -> tuple[dict, set[str]]:
     """Every file's git row, for the pages of *counting*, which count history repo-wide.
 
-    An update indexes git for its changed files only. Without the stored rows the
-    page would be built from that slice. *git_decay_map* holds what this run found
-    of the idle files, whose commits leave the 90 days unseen. Hotspots are ranked again over all of
-    them, as a full index does: a fresh row has no rank yet. Unreadable: those
-    pages stay stale for the next run.
+    Unreadable: those pages stay stale for the next run.
     """
-    from repowise.core.ingestion.git_indexer import compute_percentiles
-
-    full = with_stored_git_meta(repo_path, git_meta_map, None)
-    if full is not None:
-        # Copies: the caller's rows are stored after this.
-        rows = {
-            path: {
-                **meta,
-                **git_decay_map.get(path, {}),
-                "file_path": path,
-                "is_hotspot": False,
-            }
-            for path, meta in full.items()
-            if path in git_meta_map or (repo_path / path).exists()
-        }
-        compute_percentiles(list(rows.values()))
+    rows = repo_wide_git_meta(repo_path, git_meta_map, git_decay_map)
+    if rows is not None:
         return rows, page_ids
     degraded.append("Onboarding page refresh: stored git history unreadable")
     return git_meta_map, page_ids - counting

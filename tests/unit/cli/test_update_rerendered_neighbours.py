@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import networkx as nx
+import pytest
 
 from repowise.cli.commands.update_cmd.command import _drop_from_decay
 from repowise.cli.commands.update_cmd.deterministic import (
@@ -248,3 +249,28 @@ def test_neighbours_keep_their_pages_when_git_rows_are_unreadable() -> None:
     assert run.affected.regenerate == ["changed.py", "new.py"]
     assert run.render_git_meta == run.git_meta_map
     assert run.degraded and "1 page(s) kept" in run.degraded[0]
+
+
+@pytest.mark.parametrize("scope", ["full_generation", "renderer_changed", ""])
+def test_a_full_render_ranks_hotspots_over_every_stored_row(tmp_path, monkeypatch, scope) -> None:
+    from repowise.cli.commands.update_cmd import deterministic
+    from repowise.cli.commands.update_cmd.command import _analyze_changes
+
+    monkeypatch.setattr(deterministic, "hydrate_symbol_complexity", lambda *a: None)
+    monkeypatch.setattr(deterministic, "repo_wide_git_meta", lambda *a: {"every": {}})
+    monkeypatch.setattr(deterministic, "with_stored_git_meta", lambda *a: {"some": {}})
+    run = SimpleNamespace(
+        repo_path=tmp_path,
+        parsed_files=[],
+        affected=SimpleNamespace(regenerate=[]),
+        file_diffs=[],
+        working_tree_only=True,
+        git_meta_map={},
+        git_decay_map={},
+        full_generation=scope == "full_generation",
+        renderer_changed=scope == "renderer_changed",
+    )
+
+    _analyze_changes(run)
+
+    assert run.render_git_meta == ({"every": {}} if scope else {"some": {}})
