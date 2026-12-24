@@ -108,7 +108,7 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 
 | Language | Providers (routes served) | Consumers (calls made) |
 |----------|---------------------------|------------------------|
-| JS / TS | Express, Hono, Fastify, Koa, hapi, Elysia, NestJS, Next.js App Router and `pages/api`, Remix | `fetch`, axios, ky, got, ofetch, Angular `HttpClient`, AngularJS `$http`, request, superagent, needle, HTTP-named wrappers, thin wrappers |
+| JS / TS | Express, Hono, Fastify, Koa, hapi, Elysia, NestJS, Next.js App Router and `pages/api`, Remix | `fetch`, axios, ky, got, ofetch, Angular `HttpClient`, AngularJS `$http`, jQuery `$.ajax` / `$.get` / `$.getJSON` / `$.post`, request, superagent, needle, HTTP-named wrappers, thin wrappers |
 | Python | FastAPI, Flask, Django, Django REST framework, aiohttp | requests, httpx, aiohttp (through wrappers), Locust |
 | PHP | Laravel | Guzzle, Laravel `Http` |
 | Java / Kotlin | Spring, JAX-RS, Micronaut, Ktor, Javalin | Feign, Spring `@HttpExchange`, `WebClient`, `RestClient`, `RestTemplate`, `java.net.http`, Apache HttpClient, MicroProfile REST Client, Ktor |
@@ -123,6 +123,8 @@ repowise reads HTTP routes, gRPC services, database tables, message topics and s
 Routes and calls in test code are left out, in test files and in a Rust file's `#[cfg(test)]` and `#[test]` items.
 
 An OpenAPI 3 operation's route is its path under the path of the document's `servers` URL, so `/owners` under `http://localhost:9966/petclinic/api` is `/petclinic/api/owners`. Swagger 2.0 reads `basePath` the same way. When the servers list names different paths, the operations stay at the root.
+
+Client calls in the script and the template of a `.vue` or `.svelte` component are read as TypeScript.
 
 A thin wrapper is a JS or TS function, or a member of an object literal, whose one request starts its path with a parameter: ``get: url => superagent.get(`${API_ROOT}${url}`)``, `request(method, path)` calling ``fetch(`${API_URL}/${path}`, { method })``, or `request(options)` calling `fetch(options.url, options)`. Each call to it (`requests.get('/user')`) is read as a request with the caller's arguments put in, through as many layers as the code stacks. Wrappers and the string constants they prefix travel to the files importing them by relative or `@/` paths. Any other client call built on an imported constant (``fetch(`${API}/orders`)``) gets its path too. An exported constant read from the environment with a literal fallback (`process.env.API_URL || 'http://localhost:8080/api'`) takes the fallback. A `fetch` or wrapper call that names a method the file does not settle (`request('/orders', json(body, 'PATCH'))`) is left out, not read as a GET, unless the wrapper's name says it (`apiPost`).
 
