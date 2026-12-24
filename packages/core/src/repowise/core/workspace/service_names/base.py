@@ -25,6 +25,11 @@ HOST = "host"
 #: A config key whose value names a host (``CATALOGUE_URL: http://catalogue:8080``),
 #: matched against a consumer's unresolved base token (``${CATALOGUE_URL}``).
 ENV = "env"
+#: A port of this machine (``localhost:5120``) the project at a claim's ``at`` listens on.
+PORT = "port"
+#: A route's target on this machine, named by its port: the one service of the gateway's
+#: repo a :data:`PORT` claim places on it.
+LOCAL = "local"
 
 
 @dataclass(frozen=True)
@@ -64,7 +69,8 @@ class Claim:
     A claim with a ``route`` says instead that a gateway forwards that path
     prefix to *name*; *name* resolves like a ``ref``, through the finished host
     map and then the repo aliases, or with ``kind`` :data:`ENV` through the
-    finished env keys (an nginx template's ``${CATALOGUE_HOST}``).
+    finished env keys (an nginx template's ``${CATALOGUE_HOST}``), or with
+    :data:`LOCAL` through the :data:`PORT` claims.
 
     An :data:`ENV` claim's ``value_path`` is the path its value carries after the
     host (:func:`address_path`).
@@ -259,6 +265,25 @@ def host_of(key: str, value: str) -> str | None:
     return m.group(1).lower() if m else None
 
 
+def local_name(address: str) -> str:
+    """``localhost:5120`` for any address with that port, ``""`` for one with none."""
+    try:
+        port = urlsplit(address.strip()).port
+    except ValueError:
+        return ""
+    return f"localhost:{port}" if port else ""
+
+
+def address_target(address: str) -> tuple[str, str]:
+    """``(name, kind)`` of the service at *address*: a :data:`HOST`, or a :data:`LOCAL` port.
+    The name is ``""`` when *address* names no host."""
+    from repowise.core.workspace.extractors.http.paths import LOCALHOST_HOSTS
+
+    host = host_of("address", address) or ""
+    local = local_name(address) if host in LOCALHOST_HOSTS else ""
+    return (local, LOCAL) if local else (host, HOST)
+
+
 def config_hosts(entries: Iterable[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
     """``(key, host)`` of each config entry whose value is an address, in order."""
     return tuple((key, host) for key, value in entries if (host := host_of(key, value)))
@@ -315,7 +340,9 @@ __all__ = [
     "ENV",
     "EXACT",
     "HOST",
+    "LOCAL",
     "PARTIAL",
+    "PORT",
     "PREFIX",
     "Claim",
     "Image",
@@ -324,6 +351,7 @@ __all__ = [
     "SourceFile",
     "Workload",
     "address_path",
+    "address_target",
     "config_hosts",
     "env_claims",
     "host_of",
@@ -331,6 +359,7 @@ __all__ = [
     "join_config_path",
     "known_image_name",
     "literal_prefix",
+    "local_name",
     "port_numbers",
     "template_upstream",
     "with_defaults",
