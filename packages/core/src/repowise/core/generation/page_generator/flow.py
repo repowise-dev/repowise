@@ -25,6 +25,7 @@ from repowise.core.entries.source import line_reader
 from ..architecture_mermaid import _clean
 from ..flow_entries import doc_sections
 from ..flow_pages import FLOW_PAGE_TYPE, FlowPlan, FlowStep
+from ..flow_trace import MAX_STEPS
 from ..models import GENERATION_LEVELS, compute_source_hash
 from ..page_sources import (
     _SPAN_CITE_RE,
@@ -112,6 +113,7 @@ def flow_context(
         "kind": plan.kind,
         "public": plan.public or (rows[0]["name"] if rows else ""),
         "steps": rows,
+        "at_step_limit": len(rows) >= MAX_STEPS,
         "exits": [r for r in rows if r["how_called"] in ("early_exit", "handler")],
         "surface": material.surface if material else "",
         "docs": material.docs if material else (),

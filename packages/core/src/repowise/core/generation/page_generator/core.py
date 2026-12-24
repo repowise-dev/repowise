@@ -162,6 +162,8 @@ class PriorPage:
     #: Persisted ``summary``: what a later run reads for a page it does not
     #: rewrite when the vector store holds none (a keyless index embeds nothing).
     summary: str = ""
+    #: Persisted ``title``: the name other pages call this one by.
+    title: str = ""
 
 
 class PageGenerator(PerTypeGenerationMixin, FlowPageMixin, StructuralRenderMixin):
