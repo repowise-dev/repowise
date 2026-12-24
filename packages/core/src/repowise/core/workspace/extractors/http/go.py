@@ -21,6 +21,7 @@ serves that function's routes under the call site's prefix: see :mod:`.go_regist
 
 from __future__ import annotations
 
+import re
 from itertools import chain
 from typing import TYPE_CHECKING
 
@@ -36,11 +37,12 @@ from repowise.core.ingestion.framework_routes_gorilla import gorilla_groups, gor
 from ..base import line_at
 from ..calls import FileStrings, outside_comments
 from ..langs import GO
-from ..strings import GO_SYNTAX, call_arguments
+from ..strings import GO_SYNTAX, call_arguments, match_paren
 from .dialect import build_provider_contract
 from .go_register import RegisterPaths, route_prefix, router_args, unreadable_groups
 from .mounts import compose_prefix, group_prefixes
 from .paths import strip_leading_base_expr
+from .wrapped import wrapped_names
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -52,9 +54,43 @@ if TYPE_CHECKING:
     from ..base import ScanContext
 
 
-def _handler(route: RouteMatch) -> str | None:
-    """A wrapped handler names the middleware, not the route's own function."""
-    return None if route.handler_call else route.handler
+#: Which argument serves a route given several handlers, by the router the file imports.
+#: gin, Hertz and fiber run them in order, middleware first (``GET(path, handlers ...)``);
+#: echo takes its handler, then the middleware (``GET(path, h, m ...)``).
+_SERVING_ARGUMENT = {
+    "github.com/gin-gonic/gin": -1,
+    "github.com/cloudwego/hertz": -1,
+    "github.com/gofiber/fiber": -1,
+    "github.com/labstack/echo": 0,
+}
+#: What follows a handler that is a call; anything else (``.Handle``) is called after it.
+_ENDS_RE = re.compile(r"\s*(?:\.\.\.\s*)?[,)]")
+_HANDLER_RE = re.compile(r"(?!(?:func|struct)\b)(?P<name>[A-Za-z_][\w.]*)\s*(?P<after>[({]|$)")
+
+
+def _handler(ctx: ScanContext, route: RouteMatch) -> tuple[str | None, tuple[str, ...]]:
+    """The name of *route*'s handler, or the names a wrapper around it is given
+    (``pm(hasID(a.ViewList), auth.PermList)``)."""
+    code = ctx._mask(strings=True) or ctx.content
+    arguments = call_arguments(code, route.paren_offset)
+    if arguments is None:
+        return None, ()  # the call's end is not found, so neither is its last argument
+    handlers = [a for a in arguments[1:] if a]
+    if len(handlers) > 1:
+        serving = {at for router, at in _SERVING_ARGUMENT.items() if router in ctx.content}
+        if len(serving) != 1:
+            return None, ()
+        written = handlers[serving.pop()]
+        m = _HANDLER_RE.match(written)
+        if m is None:
+            return None, ()  # written in the call
+        return (None, wrapped_names(written)) if m["after"] == "(" else (m["name"], ())
+    if not route.handler_call or route.handler_offset is None:
+        return route.handler, ()
+    close = match_paren(code, code.index("(", route.handler_offset))
+    if close < 0 or not _ENDS_RE.match(code, close + 1):
+        return None, ()
+    return None, wrapped_names(code[route.handler_offset : close + 1])
 
 
 def _method(verb: str) -> str | None:
@@ -113,6 +149,7 @@ class GoDialect:
             path = route.path if route.path is not None else _expression_path(route, strings)
             if path is None:
                 continue
+            handler, wraps = _handler(ctx, route)
             # An empty path under a group is still that group's route, so the
             # emptiness rule is `build_provider_contract`'s, after stitching —
             # the same order ASP.NET's MapGroup uses.
@@ -123,7 +160,8 @@ class GoDialect:
                     path_raw=path_raw,
                     framework="go",
                     line=line_at(content, route.offset),
-                    handler=_handler(route),
+                    handler=handler,
+                    handler_wraps=wraps,
                 )
                 if c is not None:
                     out.append(c)

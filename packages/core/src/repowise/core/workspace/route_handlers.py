@@ -26,6 +26,7 @@ from repowise.core.ingestion.framework_routes_js import (
 )
 from repowise.core.ingestion.js_exports import DEFAULT, JsExports, JsScopes, Ref, js_exports
 from repowise.core.ingestion.source_mask import mask_source
+from repowise.core.workspace.origins import HANDLER_WRAPS_KEY
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -66,6 +67,35 @@ _MADE_FROM_REQUIRE_RE = re.compile(
     r"\b(?:const|let|var)\s+(?:([\w$]+)\s*=\s*require\s*\([^()\n]*\)\s*(?:\(|\.\s*[\w$]+\s*[.(])"
     r"|\{([^{}]*)\}\s*=\s*require\s*\([^()\n]*\)\s*[.(])"
 )
+#: What a Go handler takes, in any of the routers read, and what one returns. A
+#: plain ``context.Context`` is not a request: every service method takes one.
+_GO_REQUEST = r"(?:(?<![^*\w]context\.)\b\w*Context|\b(?:\w*Ctx|ResponseWriter|Request))\b"
+_GO_REQUEST_RE = re.compile(_GO_REQUEST)
+#: ``import gocontext "context"``, beside a router's own ``context`` package.
+_GO_CONTEXT_ALIAS_RE = re.compile(r'^\s*(?:import\s+)?([A-Za-z]\w*)\s+"context"', re.M)
+_GO_ANSWER_RE = re.compile(r"$|.*[Ee]rror\b")
+#: What a Go function making a handler returns.
+_GO_HANDLER_RE = re.compile(
+    r"(?:\w+\.)?Handler(?:Func)?$"
+    rf"|func\([^()]*{_GO_REQUEST}[^()]*\)\s*(?:$|.*[Ee]rror\b)"
+)
+#: The declaration a Go package name stands in, alone or in a block.
+_GO_DECLARES_RE = re.compile(r"(const|var|func|type)\b")
+_GO_LITERAL_RE = re.compile(r"\s*(?:var\s+)?\w+[^=\n]*=\s*(?:[\"`\d-]|(?:true|false)\b)")
+_GO_RECEIVER_RE = re.compile(r"^func \([^()]*\) ")
+#: A Node handler's parameters: a request and more, or the one context Koa and Hono pass.
+#: One that takes an error first answers only for a failed request.
+_NODE_REQUEST_RE = re.compile(
+    r"(?:(?!=>)[^(])*?(?:\((?!\s*(?:_?err(?:or)?|e)\b)(?:[^(),]+,[^()]*|\s*(?:ctx|context|c)\b[^(),]*)\)"
+    r"|\b(?:ctx|context|c)\s*=>)"
+)
+#: ``next()``, with no error, is Node middleware: what answers comes after it.
+_PASSES_ON_RE = re.compile(r"\bnext\s*\(\s*\)")
+#: ``return (req, res) => ...``, ``() => async function ...``
+_RETURNS_RE = re.compile(
+    r"(?:\breturn\b|=>)\s*(?:async\s+)?"
+    r"(?:function\b|[\w$]+\s*=>|\([^()]*\)\s*(?::[^=(){};]{1,200})?=>)"
+)
 #: ``(file, object or class in it)``; None for the module itself.
 _JsValue = tuple[str, str | None]
 #: A barrel that imports a name and exports it takes two; a longer chain is a cycle.
@@ -94,6 +124,8 @@ class RouteHandlers:
         framework, expr = meta.get("framework"), meta.get("handler")
         if expr and (found := self.named(route, expr)) is not None:
             return found
+        if wraps := meta.get(HANDLER_WRAPS_KEY):
+            return self._wrapped(route, wraps)
         if route.line is None:
             return None
         at_line = self._index.declared_symbol_at(route.file_path, route.line)
@@ -102,6 +134,59 @@ class RouteHandlers:
         if expr and not names(at_line, expr):
             return None  # several have the name, and the one the route sits on is none of them
         return at_line if self._sits_on(route, framework, at_line) else None
+
+    def _wrapped(self, route: Contract, wraps: list[str]) -> IndexedSymbol | None:
+        """The one function among the names a wrapped handler is given.
+
+        Every other name must be settled as something else (a permission constant):
+        with two functions, or a name this cannot place, which one answers is not said.
+        The name found becomes the route's handler.
+        """
+        node = (route.meta or {}).get("framework") in NODE_ROUTERS
+        if node and len(wraps) > 1:
+            return None  # a JavaScript constant may hold a function (``const list = wrap(...)``)
+        found = {name: self.named(route, name.removesuffix("()")) for name in wraps}
+        functions = [n for n, s in found.items() if s is not None and s.kind in _CALLABLE_KINDS]
+        if len(functions) != 1 or not all(
+            s is not None and (name in functions or self._is_literal(s))
+            for name, s in found.items()
+        ):
+            return None  # a Go variable may hold a handler (``var Users = http.HandlerFunc(...)``)
+        (name,) = functions
+        symbol = found[name]
+        if symbol is None or not self._answers(symbol, made=name.endswith("()"), node=node):
+            return None
+        del route.meta[HANDLER_WRAPS_KEY]
+        route.meta["handler"] = name.removesuffix("()")
+        return symbol
+
+    def _is_literal(self, symbol: IndexedSymbol) -> bool:
+        """Whether *symbol*, a Go package name, can hold no function: a constant, or a
+        variable set to a string, number or flag."""
+        lines = (self._text(symbol.file_path) or "").split("\n")[: symbol.start_line]
+        opened = next((m for line in reversed(lines) if (m := _GO_DECLARES_RE.match(line))), None)
+        if opened is None:
+            return False
+        return opened[1] == "const" or bool(_GO_LITERAL_RE.match(lines[-1]))
+
+    def _answers(self, symbol: IndexedSymbol, *, made: bool, node: bool) -> bool:
+        """Whether *symbol* looks like a handler, or with *made* like what returns one.
+
+        A wrapper is also given what is neither: a service, a converter, a check that
+        passes the request on.
+        """
+        if not node:
+            signature = _GO_RECEIVER_RE.sub("", symbol.signature)
+            if alias := _GO_CONTEXT_ALIAS_RE.search(self._text(symbol.file_path) or ""):
+                signature = re.sub(rf"\b{alias[1]}\.Context\b", "context.Context", signature)
+            takes, _, returns = signature.partition(" -> ")
+            if made:
+                return bool(_GO_HANDLER_RE.match(returns.strip()))
+            taken = takes[takes.find("(") :]  # not the function's own name (``withCtx``)
+            return bool(_GO_REQUEST_RE.search(taken) and _GO_ANSWER_RE.match(returns))
+        body = self._js.body(symbol)
+        looks = _RETURNS_RE.search(body) if made else _NODE_REQUEST_RE.match(body)
+        return bool(looks) and not _PASSES_ON_RE.search(body)
 
     def _sits_on(self, route: Contract, framework: str | None, symbol: IndexedSymbol) -> bool:
         """Whether *symbol*, the one at *route*'s line, is what the registration is written on."""
@@ -406,6 +491,11 @@ class _JsModules:
             if s.kind == "class" and s.start_line <= line <= s.end_line:
                 return s.name
         return None
+
+    def body(self, symbol: IndexedSymbol) -> str:
+        """The lines of *symbol*, comments blanked."""
+        lines = self._source(symbol.file_path).split("\n")
+        return "\n".join(lines[symbol.start_line - 1 : symbol.end_line])
 
     def _source(self, file_path: str) -> str:
         """*file_path*'s text, its comments blanked."""
