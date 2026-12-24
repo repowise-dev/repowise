@@ -2219,11 +2219,18 @@ filter columns. A count has a computed projection. An insert can include
 `DEFAULT` for fields omitted in code. A `save` with a primary key can check
 for an existing row before it inserts or updates.
 
+A bare `getRepository(User)`, a type
+alias or subclass of `Repository<User>` and a manager handed to a transaction
+count too.
+
 The reader follows an inline `createQueryBuilder` through simple `where` and
-`andWhere` predicates to a terminal read. An escaped builder, an unsupported
-step or dynamic options leave open sites on the entity and its reachable
-relations. These sites prevent a competing function from getting credit for
-the same SQL. Resolution uses unique class names across the checkout. It does
+`andWhere` predicates to a terminal read. Every other repository, manager or
+builder call still names its table and verb, with the relations its options,
+`eager: true` mappings or joins say it loads. Such a site (`call`) shows in a
+function's effects, but its columns and filters are not known, so it takes no
+runtime statement and keeps a competing function from getting credit for one.
+An escaped builder, or relations the call does not say, leave open sites on
+the entity and its reachable relations. Resolution uses unique class names across the checkout. It does
 not trace repository values through arbitrary helpers or custom naming strategies.
 
 ### Prisma
