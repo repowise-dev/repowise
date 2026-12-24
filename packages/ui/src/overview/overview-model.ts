@@ -67,7 +67,7 @@ export interface OverviewModelCopy {
   docsProseBar: string;
   docsIndexBar: string;
   cardHowItWorks: string;
-  /** "Starts from a, b and 3 more"; `null` when the index cannot say. */
+  /** "Starts from api and web"; `null` when the index cannot say. */
   howItWorksStarts: (starts: OverviewStarts | null) => string;
   cardHealth: string;
   cardOwnership: string;
@@ -106,8 +106,9 @@ export interface OverviewModelCopy {
   exploreCosts: string;
 }
 
-const START_NOUNS: Record<Exclude<EntryKind, "program">, [one: string, many: string]> = {
-  route: ["route", "routes"],
+const START_NOUNS: Record<EntryKind, [one: string, many: string]> = {
+  program: ["program", "programs"],
+  route: ["HTTP route", "HTTP routes"],
   command: ["command", "commands"],
   tool: ["agent tool", "agent tools"],
   job: ["background job", "background jobs"],
@@ -117,29 +118,19 @@ const START_NOUNS: Record<Exclude<EntryKind, "program">, [one: string, many: str
   public_api: ["public name", "public names"],
 };
 
-/** Programs by name; of any other kind there are too many to name. */
+/** A few programs by name, else the largest kinds by their numbers. */
 function startsFrom(starts: OverviewStarts | null): string {
-  if (starts?.kind === "program") {
-    return `Starts from ${listStarts(starts, "en", (rest) => `${formatNumber(rest)} more`)}`;
-  }
   if (!starts) return "What happens when it runs, step by step";
-  return `Starts from ${formatNumber(starts.count)} ${plural(starts.count, ...START_NOUNS[starts.kind])}`;
+  const said = starts.programs.length
+    ? starts.programs
+    : starts.kinds.map((k) => `${formatNumber(k.count)} ${plural(k.count, ...START_NOUNS[k.kind])}`);
+  return `Starts from ${new Intl.ListFormat("en").format(said)}`;
 }
 
-/** *starts* when there are words for its kind: a newer server may send another one. */
+/** *starts* without the kinds that have no words here: a newer server may send another one. */
 function namedStarts(starts: OverviewStarts | null): OverviewStarts | null {
-  return starts && (starts.kind === "program" || starts.kind in START_NOUNS) ? starts : null;
-}
-
-/** "a, b, and 3 more" in *locale*. */
-export function listStarts(
-  { names, count }: OverviewStarts,
-  locale: string,
-  more: (rest: number) => string,
-): string {
-  const shown = count > names.length ? names.slice(0, 2) : names;
-  const rest = count - shown.length;
-  return new Intl.ListFormat(locale).format(rest > 0 ? [...shown, more(rest)] : shown);
+  const kinds = starts?.kinds.filter((k) => k.kind in START_NOUNS) ?? [];
+  return starts && (starts.programs.length || kinds.length) ? { ...starts, kinds } : null;
 }
 
 export const OVERVIEW_MODEL_COPY: OverviewModelCopy = {

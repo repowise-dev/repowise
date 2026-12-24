@@ -1,5 +1,5 @@
 import { getLocale, getTranslations } from "next-intl/server";
-import { listStarts, type OverviewBodyCopy } from "@repowise-dev/ui/overview";
+import type { OverviewBodyCopy } from "@repowise-dev/ui/overview";
 import { attentionSourceLabel } from "@repowise-dev/ui/dashboard/attention-href";
 import {
   formatRelativeTime,
@@ -95,11 +95,13 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
       howItWorksStarts: (starts) =>
         starts == null
           ? t("cards.howItWorksEmpty")
-          : starts.kind === "program"
-            ? t("cards.startsFromPrograms", {
-                names: listStarts(starts, locale, (count) => t("cards.startsMore", { count })),
-              })
-            : t("cards.startsFrom", { kind: starts.kind, count: starts.count }),
+          : t("cards.startsFrom", {
+              starts: new Intl.ListFormat(locale).format(
+                starts.programs.length
+                  ? starts.programs
+                  : starts.kinds.map((k) => t("cards.startCount", k)),
+              ),
+            }),
       cardHealth: t("cards.health"),
       cardOwnership: t("cards.ownership"),
       cardArchitecture: t("cards.architecture"),

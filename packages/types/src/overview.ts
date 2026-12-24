@@ -302,13 +302,12 @@ export type EntryKind =
   | "engine_callback"
   | "public_api";
 
-/** What starts the code: the first kind the repository has, in reading order. */
+/** What starts the code. */
 export interface OverviewStarts {
-  kind: EntryKind;
-  /** Up to three of them. */
-  names: string[];
-  /** All of this kind. */
-  count: number;
+  /** The programs' names; empty with more than three, or none. */
+  programs: string[];
+  /** The two largest kinds, in reading order, with all there are of each. */
+  kinds: { kind: EntryKind; count: number }[];
 }
 
 export interface OverviewSummaryResponse {

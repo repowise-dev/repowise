@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 
 import { buildExploreCards, OVERVIEW_MODEL_COPY } from "./overview-model";
 
-const starts = (kind: string, count: number, ...names: string[]) =>
-  ({ kind, names, count }) as OverviewStarts;
+const starts = (programs: string[], ...kinds: [kind: string, count: number][]) =>
+  ({ programs, kinds: kinds.map(([kind, count]) => ({ kind, count })) }) as OverviewStarts;
 
 describe("overview copy", () => {
   it("counts modules, and no entry points beside them", () => {
@@ -12,15 +12,12 @@ describe("overview copy", () => {
     expect(OVERVIEW_MODEL_COPY.architectureModules(1)).toBe("module");
   });
 
-  it("names the programs, and counts any other kind", () => {
+  it("names a few programs, else counts the largest kinds", () => {
     const say = OVERVIEW_MODEL_COPY.howItWorksStarts;
-    expect(say(starts("program", 1, "api"))).toBe("Starts from api");
-    expect(say(starts("program", 3, "api", "web", "jobs"))).toBe("Starts from api, web, and jobs");
-    expect(say(starts("program", 5, "api", "web", "jobs"))).toBe("Starts from api, web, and 3 more");
-    // Two programs with one name.
-    expect(say(starts("program", 2, "api"))).toBe("Starts from api and 1 more");
-    expect(say(starts("route", 42, "GET /a", "GET /b", "GET /c"))).toBe("Starts from 42 routes");
-    expect(say(starts("command", 1, "app init"))).toBe("Starts from 1 command");
+    expect(say(starts(["api"], ["program", 1], ["route", 42]))).toBe("Starts from api");
+    expect(say(starts(["api", "web", "jobs"], ["program", 3]))).toBe("Starts from api, web, and jobs");
+    expect(say(starts([], ["program", 14], ["route", 16]))).toBe("Starts from 14 programs and 16 HTTP routes");
+    expect(say(starts([], ["command", 1]))).toBe("Starts from 1 command");
   });
 
   it("claims nothing when the index cannot say", () => {
@@ -44,8 +41,10 @@ describe("the How it works door", () => {
   });
 
   it("claims nothing for a kind this build has no words for", () => {
-    const [first] = cards({ page_id: "p", starts: starts("webhook", 4, "x") });
+    const [first] = cards({ page_id: "p", starts: starts([], ["webhook", 4]) });
     expect(first?.caption).toBe("What happens when it runs, step by step");
+    const [mixed] = cards({ page_id: "p", starts: starts([], ["route", 2], ["webhook", 4]) });
+    expect(mixed?.caption).toBe("Starts from 2 HTTP routes");
   });
 
   it("is not there without the page, nor on an older server", () => {

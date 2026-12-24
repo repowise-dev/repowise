@@ -21,7 +21,7 @@ from repowise.core.analysis.health.aggregation import (
 from repowise.core.analysis.health.grading import headline_band
 from repowise.core.analysis.health.scoring import hotspot_health
 from repowise.core.analysis.health.trends import latest_per_day
-from repowise.core.entries.model import KINDS, EntryList
+from repowise.core.entries.model import KINDS, PROGRAM, EntryList
 from repowise.core.entries.store import load_entries
 from repowise.core.generation.models import compute_page_id
 from repowise.core.generation.onboarding.slots import SLOT_HOW_IT_WORKS, target_path
@@ -395,13 +395,23 @@ async def how_it_works(session: AsyncSession, repo_id: str) -> dict | None:
     return {"page_id": page_id, "starts": first_starts(await load_entries(session, repo_id))}
 
 
+# With more programs than this their names say little: numbers do.
+_NAMED_PROGRAMS = 3
+
+
 def first_starts(listed: EntryList | None) -> dict | None:
-    """The first kind of entry the repository has: how many, and three names."""
-    kind = next((k for k in KINDS if listed and listed.counts.get(k)), None)
-    if listed is None or kind is None:
+    """The names of up to three programs, and the two largest kinds of entry with their numbers."""
+    counts = {k: listed.counts[k] for k in KINDS if listed and listed.counts.get(k)}
+    if listed is None or not counts:
         return None
-    names = dict.fromkeys(e.name for e in listed.entries if e.kind == kind)
-    return {"kind": kind, "names": list(names)[:3], "count": listed.counts[kind]}
+    names = {e.name: None for e in listed.entries if e.kind == PROGRAM}
+    # Two programs of one name are not told apart by it.
+    named = len(names) == counts.get(PROGRAM, 0) <= _NAMED_PROGRAMS
+    largest = sorted(counts, key=lambda k: -counts[k])[:2]
+    return {
+        "programs": list(names) if named else [],
+        "kinds": [{"kind": k, "count": n} for k, n in counts.items() if k in largest],
+    }
 
 
 async def recent_decisions(session: AsyncSession, repo_id: str) -> list[dict]:

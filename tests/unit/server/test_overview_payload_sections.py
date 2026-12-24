@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
+
 from repowise.core.entries.model import CLI, PROGRAM, ROUTE, Entry, EntryList
 from repowise.core.entries.store import save_entries
 from repowise.core.persistence import upsert_repository
@@ -151,13 +153,25 @@ def test_snapshot_history_counts_days_not_runs() -> None:
     assert history[-1]["taken_at"].startswith("2026-10-31T19")
 
 
-def test_first_starts_is_the_first_kind_with_its_full_count() -> None:
+def test_first_starts_counts_the_two_largest_kinds_in_reading_order() -> None:
     routes = [Entry(f"a.py::r{i}", ROUTE, f"GET /{i}") for i in range(5)]
     commands = (Entry("c.py::go", CLI, "app go"),)
     # The stored list is cut, the counts are not.
-    listed = EntryList((*routes, *commands), {ROUTE: 6000, CLI: 1})
-    names = ["GET /0", "GET /1", "GET /2"]
-    assert first_starts(listed) == {"kind": ROUTE, "names": names, "count": 6000}
+    listed = EntryList((*routes, *commands), {ROUTE: 6000, PROGRAM: 14, CLI: 1})
+    assert first_starts(listed) == {
+        "programs": [],
+        "kinds": [{"kind": PROGRAM, "count": 14}, {"kind": ROUTE, "count": 6000}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("names", "said"),
+    [("abc", ["a", "b", "c"]), ("abcd", []), ("aa", [])],
+)
+def test_first_starts_names_up_to_three_programs(names: str, said: list[str]) -> None:
+    programs = tuple(Entry(f"{i}.py", PROGRAM, n) for i, n in enumerate(names))
+    found = first_starts(EntryList(programs, {PROGRAM: len(names)}))
+    assert found == {"programs": said, "kinds": [{"kind": PROGRAM, "count": len(names)}]}
 
 
 def test_first_starts_claims_nothing_without_entries() -> None:
@@ -196,7 +210,10 @@ async def test_how_it_works_needs_the_page_and_tells_unknown_from_known(
     api = Entry("api.py", PROGRAM, "api", file="api.py")
     await save_entries(session, repo.id, EntryList((api,), {PROGRAM: 1}))
     found = await how_it_works(session, repo.id)
-    assert found["starts"] == {"kind": PROGRAM, "names": ["api"], "count": 1}
+    assert found["starts"] == {
+        "programs": ["api"],
+        "kinds": [{"kind": PROGRAM, "count": 1}],
+    }
 
     page.freshness_status = "tombstone"
     await session.commit()
