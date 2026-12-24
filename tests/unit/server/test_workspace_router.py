@@ -451,6 +451,31 @@ class TestGetWorkspace:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["contracts", "co-changes", "test-impact", "breaking-changes", "conformance"])
+async def test_unknown_repo(route):
+    config = _make_ws_config()
+    config.get_repo.return_value = None
+    app = _make_workspace_app(ws_config=config)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get(f"/api/workspace/{route}", params={"repo": "nope", "file": "a.py"})
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Unknown repo alias 'nope' in workspace."
+
+
+@pytest.mark.asyncio
+async def test_contract_filters_without_rows():
+    config = _make_ws_config()
+    config.get_repo.return_value = config.repos[0]
+    app = _make_workspace_app(ws_config=config)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        invalid = await client.get("/api/workspace/contracts?role=chef")
+        valid = await client.get("/api/workspace/contracts?repo=backend")
+    assert invalid.status_code == 422
+    assert valid.status_code == 200
+    assert valid.json()["contracts"] == []
+
+
 class TestGetContracts:
     @pytest.mark.asyncio
     async def test_not_workspace_mode(self) -> None:
