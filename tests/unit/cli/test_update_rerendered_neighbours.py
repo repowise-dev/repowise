@@ -125,7 +125,11 @@ def test_an_update_links_to_the_stored_pages_it_does_not_render(tmp_path: Path) 
     _seed(
         tmp_path,
         git_rows=[],
-        pages=[("file_page:a.py", "a.py"), ("file_page:b.py", "b.py"), ("module_page:Core", "Core")],
+        pages=[
+            ("file_page:a.py", "a.py"),
+            ("file_page:b.py", "b.py"),
+            ("module_page:Core", "Core"),
+        ],
     )
     prior = load_prior_page_ids(tmp_path, content_paths=["a.py"])
 

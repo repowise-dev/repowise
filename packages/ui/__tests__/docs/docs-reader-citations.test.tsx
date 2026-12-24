@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { DocsReader } from "../../src/docs/docs-reader.js";
+import { DocsReader, dropRemovedDiagramLinks } from "../../src/docs/docs-reader.js";
 import type { DocPage } from "@repowise-dev/types/docs";
 
 /** Citations open the cited lines: at the forge when there is one, else the file view. */
@@ -116,6 +116,13 @@ describe("DocsReader names of pages", () => {
     const hrefs = screen.getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href")]);
     expect(hrefs).toContainEqual(["How app init works", "?page=flow_page:init"]);
     expect(hrefs.some(([, href]) => href?.includes("flow_page:sync"))).toBe(false);
+  });
+
+  it("drops a diagram's link to a removed page and keeps the others", () => {
+    const keep = '  click S1 "?page=module_page%3Aapi" "Open the API page"\n';
+    const drop = '  click S2 "?page=module_page%3Asrc%2Fbilling" "Open the Billing page"\n';
+    const chart = "flowchart LR\n  S1 --> S2\n";
+    expect(dropRemovedDiagramLinks(chart + keep + drop, new Set(["module_page:src/billing"]))).toBe(chart + keep);
   });
 
   it("does not mix names with code references", () => {

@@ -104,6 +104,16 @@ export const DEFAULT_DOCS_READER_COPY: DocsReaderCopy = {
   moreRelated: (n) => `+ ${n} more`,
 };
 
+const DIAGRAM_LINK_RE = /^[ \t]*click \S+ "\?(page=[^"]+)".*\n?/gm;
+
+// A diagram carries its own links to pages. Drop the ones to removed pages.
+export function dropRemovedDiagramLinks(content: string, removed: ReadonlySet<string>): string {
+  if (removed.size === 0) return content;
+  return content.replace(DIAGRAM_LINK_RE, (line, query: string) =>
+    removed.has(new URLSearchParams(query).get("page") ?? "") ? "" : line,
+  );
+}
+
 // Remove the level-1 heading a body opens with. The reader renders the page
 // title as the H1 above the body, so a second H1 is the same page named twice,
 // and when the writer worded it differently ("repowise: overview" under
@@ -472,8 +482,8 @@ function DocsReaderBody({
   // templates do), so the page is named twice. Drop the body's opening H1
   // before anything else reads the content.
   const bodyContent = useMemo(
-    () => stripLeadingTitleHeading(page.content),
-    [page.content],
+    () => dropRemovedDiagramLinks(stripLeadingTitleHeading(page.content), removed),
+    [page.content, removed],
   );
 
   const visibleContent = useMemo(

@@ -82,8 +82,13 @@ def test_the_operation_nobody_calls_is_the_flow_and_its_steps_are_real_calls():
 
 def test_a_test_calling_the_entry_does_not_stop_it_being_one():
     g = _graph(_CALLS, tests=("tests/test_run.py::test_run",))
-    g.add_node("tests/test_run.py::test_run", node_type="symbol", kind="function", name="test_run",
-               file_path="tests/test_run.py")
+    g.add_node(
+        "tests/test_run.py::test_run",
+        node_type="symbol",
+        kind="function",
+        name="test_run",
+        file_path="tests/test_run.py",
+    )
     assert [p.entry_id for p in select_flow_plans(g)] == ["cli/run.py::run_command"]
 
 
@@ -117,9 +122,11 @@ def test_the_diagram_boxes_are_the_steps_and_link_to_their_module_page():
     diagram = flow_diagram(plan, modules)
     assert diagram.startswith("```mermaid\nflowchart TD")
     assert diagram.count('["<b>') == len(plan.steps)
-    assert 'click S' in diagram and "module_page%3Aengine" in diagram
+    assert "click S" in diagram and "module_page%3Aengine" in diagram
     ctx = flow_context(plan, g, modules, {})
-    assert ctx["steps"][0]["cite"] == f"cli/run.py:{plan.steps[0].start_line}-{plan.steps[0].end_line}"
+    assert (
+        ctx["steps"][0]["cite"] == f"cli/run.py:{plan.steps[0].start_line}-{plan.steps[0].end_line}"
+    )
     assert ctx["modules"] == ["Engine"]
 
 

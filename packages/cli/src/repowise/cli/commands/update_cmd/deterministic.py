@@ -86,9 +86,9 @@ async def _load_prior_page_ids(
             repo = await get_repository_by_path(session, str(repo_path))
             if repo is None:
                 return {}
-            query = sa_select(
-                Page.id, Page.target_path, Page.title, Page.freshness_status
-            ).where(Page.repository_id == repo.id)
+            query = sa_select(Page.id, Page.target_path, Page.title, Page.freshness_status).where(
+                Page.repository_id == repo.id
+            )
             if page_types is not None:
                 query = query.where(Page.page_type.in_(tuple(page_types)))
             rows = (await session.execute(query)).all()

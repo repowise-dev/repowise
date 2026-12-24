@@ -54,16 +54,10 @@ def test_resolve_links_for_file_reference():
     attach_wiki_links_and_backlinks(pages, parsed_files=None)
 
     service_links = pages[0].metadata["wiki_links"]
-    assert any(
-        link["target_page_id"] == "file_page:src/auth/utils.py"
-        for link in service_links
-    )
+    assert any(link["target_page_id"] == "file_page:src/auth/utils.py" for link in service_links)
 
     utils_backlinks = pages[1].metadata["backlinks"]
-    assert any(
-        bl["source_page_id"] == "file_page:src/auth/service.py"
-        for bl in utils_backlinks
-    )
+    assert any(bl["source_page_id"] == "file_page:src/auth/service.py" for bl in utils_backlinks)
 
 
 def test_dedup_same_target_referenced_multiple_times():
@@ -123,9 +117,7 @@ def test_index_resolves_basename_when_unique():
     attach_wiki_links_and_backlinks(pages)
 
     main_links = pages[1].metadata["wiki_links"]
-    assert any(
-        link["target_page_id"] == "file_page:src/lib/utils.py" for link in main_links
-    )
+    assert any(link["target_page_id"] == "file_page:src/lib/utils.py" for link in main_links)
 
 
 def test_prior_page_ids_widen_forward_resolution():
@@ -182,6 +174,7 @@ def test_link_index_build_returns_expected_keys():
 def test_backlinks_deterministic_ordering_above_cap():
     """Two runs with the same pages in different input orders produce
     identical backlinks lists (same order and same 25 elements kept)."""
+
     def _create_pages():
         hub = _make_page("file_page", "hub.py", content="")
         sources = [
@@ -214,6 +207,7 @@ def test_backlinks_deterministic_ordering_above_cap():
 
 def test_backlinks_deterministic_ordering_below_cap():
     """Fewer than 25 sources still sort deterministically across different input orders."""
+
     def _create_pages():
         hub = _make_page("file_page", "hub.py", content="")
         sources = [
@@ -339,10 +333,20 @@ def _links(page: GeneratedPage) -> list[tuple[str, str, str]]:
 def test_a_bold_page_title_links_to_that_page_and_back():
     flow = _flow(title="How `app init` works")
     flow.title = "How app init works"
-    home = _make_page("onboarding", "onboarding/how_it_works", "Full: **How `app init` works**. **Bold**.")
+    home = _make_page(
+        "onboarding", "onboarding/how_it_works", "Full: **How `app init` works**. **Bold**."
+    )
     attach_wiki_links_and_backlinks([home, flow])
     assert _links(home) == [("How app init works", flow.page_id, "page")]
     assert [b["source_page_id"] for b in flow.metadata["backlinks"]] == [home.page_id]
+
+
+def test_stars_in_code_do_not_hide_the_bold_name_after_them():
+    flow = _flow()
+    text = "Pass `**kwargs` and `src/**` to **How app init works**."
+    home = _make_page("onboarding", "onboarding/how_it_works", text)
+    attach_wiki_links_and_backlinks([home, flow])
+    assert _links(home) == [("How app init works", flow.page_id, "page")]
 
 
 def test_a_page_named_and_referenced_as_code_gets_a_link_for_each():
@@ -366,7 +370,9 @@ def test_bold_words_that_are_not_names_of_wiki_pages_get_no_link():
 
 
 def test_an_update_links_the_names_of_pages_it_did_not_write():
-    home = _make_page("onboarding", "onboarding/how_it_works", "**How app init works**, **Core**, **Kernel**")
+    home = _make_page(
+        "onboarding", "onboarding/how_it_works", "**How app init works**, **Core**, **Kernel**"
+    )
     core = _make_page("module_page", "src/core", title="Core")
     stored = {
         "flow_page:cli.py::init": "How app init works",
