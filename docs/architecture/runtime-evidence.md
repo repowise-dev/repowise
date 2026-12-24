@@ -2224,8 +2224,8 @@ alias or subclass of `Repository<User>` and a manager handed to a transaction
 count too.
 
 The reader follows an inline `createQueryBuilder` through simple `where` and
-`andWhere` predicates to a terminal read. Every other repository, manager or
-builder call still names its table and verb, with the relations its options,
+`andWhere` predicates to a terminal read. Any other repository, manager or
+builder call on an entity the reader knows still names its table and verb, with the relations its options,
 `eager: true` mappings or joins say it loads. Such a site (`call`) shows in a
 function's effects, but its columns and filters are not known, so it takes no
 runtime statement and keeps a competing function from getting credit for one.

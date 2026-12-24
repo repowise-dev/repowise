@@ -266,6 +266,19 @@ def test_a_save_that_cascades_leaves_the_other_tables_open() -> None:
     assert (named, is_open) == ({("users", v) for _, v in own}, False)
 
 
+def test_only_a_load_brings_the_eager_relations_of_its_entity() -> None:
+    models = MODELS.replace("Promise<Post>", "Post")
+    note, post, author = (("note", "select"), ("post", "select"), ("users", "select"))
+    for call, tables in (
+        ("find({relations: ['post']})", {note, post, author}),
+        ("find({where: {post: {title: x}}})", {note, post}),
+        ("count({where: {post: {id}}})", {note, post}),
+        ("createQueryBuilder('n').leftJoinAndSelect('n.post', 'p').getMany()", {note, post}),
+    ):
+        sites = read_sites({"m.ts": models, "q.ts": f"getRepository(Note).{call}"})
+        assert {(s.name, s.verb) for s in sites} == tables, call
+
+
 def test_a_lazy_relation_is_open() -> None:
     assert _named("getRepository(Note).find({order: {id: 1}})") == ({("note", "select")}, True)
 
@@ -297,7 +310,18 @@ def test_a_lazy_relation_is_open() -> None:
         ),
         ("repo.createQueryBuilder().update(User).set(a).execute()", {("users", "update")}, False),
         ("repo.createQueryBuilder().update(a).execute()", {("post", "update")}, False),
+        ("repo.createQueryBuilder().update(a).set(b).execute()", set(), True),
         ("repo.createQueryBuilder().delete().from(Other).execute()", set(), True),
+        (
+            "repo.createQueryBuilder('p').leftJoinAndMapOne('p.author', Note, 'n').getMany()",
+            {("post", "select"), ("note", "select")},
+            False,
+        ),
+        (
+            "const rows = await repo.createQueryBuilder('p').getMany(); rows.delete(a)",
+            {("post", "select")},
+            False,
+        ),
         (
             "const q = repo.createQueryBuilder('p'); { const q = a(); q.delete(); } q.getMany()",
             {("post", "select")},
@@ -384,6 +408,8 @@ def test_new_methods_are_not_read_on_a_receiver_nothing_settles() -> None:
             "const {u} = xs; const v = () => { const u = new User(); }; this.manager.remove(u);",
             set(),
         ),
+        ("const u = new User(); function g(u?: Post) { this.manager.remove(u); }", set()),
+        ("const u = new User(); try { a(); } catch (u) { this.manager.remove(u); }", set()),
         ("tx(manager => manager.clear(User));", {("users", "delete")}),
         ("const users = await this.manager.find(User); users.find(isOpen);", {("users", "select")}),
     ],

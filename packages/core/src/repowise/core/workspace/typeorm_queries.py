@@ -175,6 +175,15 @@ class _Relation:
     cascade: bool
 
 
+@dataclass(frozen=True)
+class _Load:
+    """An entity a statement reads beside its own."""
+
+    entity: str
+    #: Loaded by a find, with the relations its mapping loads eagerly. Otherwise joined.
+    eager: bool = True
+
+
 @dataclass
 class _Entity:
     table: str
@@ -382,7 +391,7 @@ def _binding(node: Any, types: Mapping[str, str]) -> tuple[str, str] | None:
         entity = match[1] if match else types.get(text.strip(": "))
         if entity:
             return "repo", entity
-    elif node.type == "required_parameter" and node.text.lower().endswith(b"manager"):
+    elif node.type in _PARAMETERS and node.text.lower().endswith(b"manager"):
         return "manager", ""  # ``transaction(async (manager) => ...)``
     return None
 
@@ -410,11 +419,7 @@ def _bindings(
             if own is not None:
                 bindings[node.child_by_field_name("body"), "this"] = ("repo", own["entity"])
             continue
-        if node.type not in {
-            "variable_declarator",
-            "required_parameter",
-            "public_field_definition",
-        }:
+        if node.type not in {"variable_declarator", "public_field_definition"} | _PARAMETERS:
             continue
         name = node.child_by_field_name("name") or node.child_by_field_name("pattern")
         if name is None or name.type in _PATTERNS:
@@ -433,6 +438,7 @@ def _bindings(
     return bindings
 
 
+_PARAMETERS = {"required_parameter", "optional_parameter"}
 _PATTERNS = {"object_pattern", "array_pattern"}
 
 
@@ -446,7 +452,10 @@ def _shadows(node: Any) -> Iterator[tuple[Any, Any]]:
         if left is not None:
             scope = body if body.type == "statement_block" else next(_scopes(node), None)
             yield from ((scope, name) for name in _pattern_names(left))
-    elif node.type in {"variable_declarator", "required_parameter"}:
+    elif node.type == "catch_clause":
+        if (caught := node.child_by_field_name("parameter")) is not None:
+            yield from ((node.child_by_field_name("body"), n) for n in _pattern_names(caught))
+    elif node.type in {"variable_declarator"} | _PARAMETERS:
         name = node.child_by_field_name("name") or node.child_by_field_name("pattern")
         if name is not None and name.type in _PATTERNS:
             yield from ((next(_scopes(node), None), n) for n in _pattern_names(name))
@@ -682,6 +691,8 @@ class _Calls:
 def _builder_links(call: Any, calls: _Calls) -> list[tuple[str, list[Any] | None]]:
     """Every method the builder made at *call* gets, also through the variable holding it."""
     links, outermost = _links(call)
+    if any(op in _SENDS for op, _ in links):
+        return links  # a variable holds the rows, not the builder
     holder = outermost.parent
     while holder.type in _TRANSPARENT:
         holder = holder.parent
@@ -703,45 +714,47 @@ def _builder_target(links: list[tuple[str, list[Any] | None]], models: Mapping[s
         name = _target(params[:1])
         if name in models or op != "update":
             return name
-        if params[0].type in {"string", "member_expression"} or name[:1].isupper():
-            return "?"
+        if any(other == "set" for other, _ in links):
+            return "?"  # ``update(entity).set(values)``, not ``update(values)``
     return ""
 
 
 def _builder_reads(
     entity: _Entity, links: list[tuple[str, list[Any] | None]], args: list[Any] | None
-) -> tuple[str | None, list[str] | None]:
+) -> tuple[str | None, list[_Load] | None]:
     """A builder's verb (None when nothing seen sends it) and the entities it joins,
     None when one of its joins is not read."""
     verb = next((_BUILDER_VERBS[op] for op, _ in links if op in _BUILDER_VERBS), None)
     if verb is None and any(op in _SENDS for op, _ in links):
         verb = "select"
     alias = _string(args[0]) if args else None
-    joined: list[str] = []
+    joined: list[_Load] = []
     for op, params in links:
         if not _JOIN_RE.match(op):
             continue
-        head = params[0] if params else None
+        # ``leftJoinAndMapOne('u.photo', Photo, ...)`` names the property to fill first.
+        at = 1 if "Map" in op else 0
+        head = params[at] if params and len(params) > at else None
         owner, _, prop = (_string(head) or "").partition(".")
         if head is not None and head.type == "identifier":
-            joined.append(head.text.decode())
+            joined.append(_Load(head.text.decode(), eager=False))
         elif prop in entity.relations and owner == alias:
-            joined.append(entity.relations[prop].target)
+            joined.append(_Load(entity.relations[prop].target, eager=False))
         else:
             return verb, None
     return verb, joined
 
 
-def _asked(entity: _Entity, options: Any) -> list[str] | None:
+def _asked(entity: _Entity, options: Any) -> list[_Load] | None:
     """The entities a find's *options* load beside its own; None when they do not say."""
     opts = _object(options)
     if opts is None:
         return None
-    props: set[str] = set()
     where = _object(opts["where"]) if "where" in opts else {}
     if where is None:
         return None if entity.relations else []
-    props |= where.keys() & entity.relations.keys()
+    # A relation a filter names is joined, and one that ``relations`` names is loaded.
+    props = dict.fromkeys(where.keys() & entity.relations.keys(), False)
     if (relations := opts.get("relations")) is not None:
         if relations.type == "array":
             names = [_string(item) for item in relations.named_children]
@@ -752,11 +765,11 @@ def _asked(entity: _Entity, options: Any) -> list[str] | None:
             names = list(tree)
         if not all(name in entity.relations for name in names):
             return None  # a computed name, or a path into a relation's own relations
-        props.update(name for name in names if name)
-    return [entity.relations[prop].target for prop in sorted(props)]
+        props.update(dict.fromkeys((name for name in names if name), True))
+    return [_Load(entity.relations[prop].target, eager) for prop, eager in sorted(props.items())]
 
 
-def _related(entity: _Entity, op: str, args: list[Any] | None) -> list[str] | None:
+def _related(entity: _Entity, op: str, args: list[Any] | None) -> list[_Load] | None:
     """The other entities a repository call reads, None when it does not say which."""
     if args is None:
         return None
@@ -769,9 +782,11 @@ def _related(entity: _Entity, op: str, args: list[Any] | None) -> list[str] | No
     if args and b"loadEagerRelations" in args[0].text:
         return None
     asked = _asked(entity, args[0]) if args and op in _OPTION_READS else []
-    if asked is None or not op.startswith("find"):
-        return asked
-    return [*asked, *(r.target for r in entity.relations.values() if r.eager)]
+    if asked is None:
+        return None
+    if not op.startswith("find"):
+        return [_Load(load.entity, eager=False) for load in asked]
+    return [*asked, *(_Load(r.target) for r in entity.relations.values() if r.eager)]
 
 
 def _shapes(entity: _Entity, op: str, call: Any, args: list[Any]) -> list[dict[str, Any]]:
@@ -847,7 +862,7 @@ def _unread(
     op: str,
     links: list[tuple[str, list[Any] | None]],
     args: list[Any] | None,
-) -> tuple[tuple[str, ...], list[str] | None]:
+) -> tuple[tuple[str, ...], list[_Load] | None]:
     """The verbs of a call whose shape is not read, and the other entities it reads."""
     if op != "createQueryBuilder":
         return _VERBS[op], _related(entity, op, args)
@@ -868,20 +883,23 @@ def _call_site(path: str, line: int, entity: _Entity, verb: str | None) -> State
 
 
 def _with_eager(
-    name: str, related: list[str], models: dict[str, _Entity | None]
+    name: str, related: list[_Load], models: dict[str, _Entity | None]
 ) -> list[_Entity] | None:
-    """The entities named in *related* and what each loads eagerly, without *name*'s own;
+    """The entities of *related* and what each loads eagerly, without *name*'s own;
     None when one of them is not read."""
     loaded: dict[str, _Entity] = {}
     pending = list(related)
+    followed: set[str] = set()
     while pending:
-        other = pending.pop(0)
-        model = models.get(other)
+        load = pending.pop(0)
+        model = models.get(load.entity)
         if model is None:
             return None
-        if other not in loaded and other != name:
-            loaded[other] = model
-            pending.extend(r.target for r in model.relations.values() if r.eager)
+        if load.entity != name:
+            loaded[load.entity] = model
+        if load.eager and load.entity not in followed | {name}:
+            followed.add(load.entity)
+            pending.extend(_Load(r.target) for r in model.relations.values() if r.eager)
     return list(loaded.values())
 
 
@@ -890,7 +908,7 @@ def _unread_sites(
     line: int,
     name: str,
     models: dict[str, _Entity | None],
-    says: tuple[tuple[str, ...], list[str] | None],
+    says: tuple[tuple[str, ...], list[_Load] | None],
 ) -> Iterator[StatementSite]:
     """The sites of a call on *name*'s table for what :func:`_unread` *says* of it."""
     verbs, related = says
