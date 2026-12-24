@@ -153,13 +153,15 @@ class _Routes:
     """The routes every repo serves, asked loosely: a doubt counts as a route."""
 
     def __init__(self, providers: list[Contract]) -> None:
-        self._paths = {tuple(_segments(p.contract_id)) for p in providers}
-        self._open = {
-            tuple(head)
-            for p in providers
-            # At the root and for GET only it answers with a page, whatever was asked.
-            if (head := open_route_head(p)) or (head == [] and p.meta.get("method") != "GET")
-        }
+        self._paths: set[tuple[str, ...]] = set()
+        self._open: set[tuple[str, ...]] = set()
+        for p in providers:
+            head = open_route_head(p)
+            if head == [] and p.meta.get("method") == "GET":
+                continue  # a page, whatever was asked
+            self._paths.add(tuple(_segments(p.contract_id)))
+            if head is not None:
+                self._open.add(tuple(head))
         self._ending_in_param = [p for p in providers if _segments(p.contract_id)[-1:] == [_PARAM]]
         self._areas = Counter((p.repo, _area(_segments(p.contract_id))) for p in providers)
 
@@ -186,16 +188,12 @@ def _may_be(call: list[str], route: list[str]) -> bool:
         # An open last segment may stand for the rest of a longer route.
         if a and a[-1] == _PARAM and len(b) >= len(a) and _overlaps(a[:-1], b[: len(a) - 1]):
             return True
-    # A mount prefix one side leaves out: one path ends with the other. A tail
-    # is weaker evidence, so only the shorter path's own ``{param}`` is open.
+    # A mount prefix one side leaves out: one path ends with the other.
     if len(route) > len(call):
-        return _fits(call, route[-len(call) :])
-    return (
-        len(call) > len(route)
-        and route[:1] != [_PARAM]
-        and len(_words(route)) >= 2
-        and _fits(route, call[-len(route) :])
-    )
+        return _same_tail(call, route)
+    if route[:1] == [_PARAM]:  # its mount may be one extraction could not read
+        return _overlaps(route, _tail(call, route))
+    return _same_tail(route, call)
 
 
 def _is_below(call: list[str], head: list[str]) -> bool:
@@ -211,9 +209,17 @@ def _overlaps(a: list[str], b: list[str]) -> bool:
     return all(x == y or _PARAM in (x, y) for x, y in zip(a, b, strict=True))
 
 
-def _fits(pattern: list[str], tail: list[str]) -> bool:
-    """Whether *tail* agrees with *pattern*, whose ``{param}`` fits any word."""
-    return all(x in (y, _PARAM) for x, y in zip(pattern, tail, strict=True))
+def _tail(path: list[str], short: list[str]) -> list[str]:
+    return path[len(path) - len(short) :]
+
+
+def _same_tail(short: list[str], long: list[str]) -> bool:
+    """Whether *long* ends as *short* does. They must share a word there, or any
+    path of parameters would do."""
+    tail = _tail(long, short)
+    return _overlaps(short, tail) and any(
+        a == b != _PARAM for a, b in zip(short, tail, strict=True)
+    )
 
 
 def _key(repo: str, file_path: str, contract_id: str) -> _Key:

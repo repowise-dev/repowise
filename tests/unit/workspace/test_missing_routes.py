@@ -152,6 +152,24 @@ def test_a_route_the_call_might_reach_clears_it(route: Contract):
     assert _suspects(_store(routes=[route])) == []
 
 
+@pytest.mark.parametrize(
+    ("base", "route"),
+    [
+        pytest.param("", "/backoffice/groups/{param}", id="a prefix the client's base supplies"),
+        pytest.param("/svc", "/groups/{param}", id="a prefix the route leaves out"),
+        pytest.param("/svc", "/{param}", id="a prefix extraction could not read"),
+    ],
+)
+def test_a_word_in_a_mounted_routes_parameter_slot_clears_it(base: str, route: str):
+    """FastAPI's ``include_router`` and Express's ``app.use`` add the prefix elsewhere."""
+    call = _call(f"{base}/groups/archived")
+    served = [_route(f"{base}/groups{p}") for p in ("", "/{param}/roles")]
+    # A longer route that shares no word with the call says nothing of it.
+    served.append(_route("/files/{param}/{param}/{param}"))
+    assert _suspects(_store(call, served))
+    assert _suspects(_store(call, [*served, _route(route)])) == []
+
+
 def test_a_next_catch_all_is_read_from_the_file_path():
     route = _route("/api/teams/{path}", framework="nextjs")
     route.file_path = "app/api/teams/[...path]/route.ts"
