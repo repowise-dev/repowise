@@ -7,11 +7,12 @@ import json
 import sys
 from pathlib import Path
 
+import networkx as nx
 import pytest
 
 from repowise.core.analysis.published_packages import BuildFacts, go_main_packages
 from repowise.core.code_origin import is_benchmark_function, is_benchmark_path
-from repowise.core.entries.programs import console_scripts, python_scripts
+from repowise.core.entries.programs import console_scripts, program_name, python_scripts
 from repowise.core.evidence.runtime_setup import (
     ARGS_PLACEHOLDER,
     RuntimeInputs,
@@ -85,6 +86,21 @@ def test_console_scripts_keep_plain_targets_only(tmp_path: Path) -> None:
 
     assert console_scripts(tmp_path) == {"app": ("app.cli", "main"), "mod": ("app.tool", None)}
     assert python_scripts(tmp_path) == {"app": "app", "mod": "app"}
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        b'project = 5\n',
+        b'[project.scripts\nx = "x.cli:run"\n',
+        b'# Jos\xe9\n[project.scripts]\nx = "x.cli:run"\n',
+    ],
+    ids=["project is not a table", "invalid TOML", "not UTF-8"],
+)
+def test_a_manifest_that_does_not_read_declares_no_script(tmp_path: Path, manifest: bytes) -> None:
+    (tmp_path / "pyproject.toml").write_bytes(manifest)
+    assert console_scripts(tmp_path) == {}
+    assert program_name(tmp_path, nx.DiGraph()) == ""
 
 
 def test_console_scripts_fall_back_to_setup_cfg(tmp_path: Path) -> None:

@@ -9,8 +9,11 @@ They are declared, not inferred, so they are read from what declares them:
   method returning a literal on a type that has ``Run`` (simplecobra), and
   ``Handle("/x", fn)`` routes.
 
+argparse sub-parsers and JS/TS commander commands name no handler where they are
+declared, so :func:`text_commands` lists them apart.
+
 Ceiling: decorator and literal patterns per framework family. Not covered:
-JS/TS commander or yargs, argparse sub-parsers, Java/C# attributes.
+yargs, Java/C# attributes.
 """
 
 from __future__ import annotations
