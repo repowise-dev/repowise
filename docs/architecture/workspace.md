@@ -51,6 +51,7 @@ link names how it was made, from a closed vocabulary with one confidence per val
 | `contracts.py` | `run_contract_extraction`, `ContractStore`, reuse and fingerprints, `CONTRACTS_VERSION` |
 | `manifests.py`, `maven_dependencies.py`, `cross_repo.py` | Package dependencies by ecosystem, cross-repo co-change, the overlay |
 | `system_graph.py` | `build_system_graph`, `SystemGraph.adjacency()` |
+| `part_kinds.py` | What kind of part each service, program and store is |
 | `run_view/` | What runs and what it talks to: `build.py` makes the view, `access.py` decides when it opens first and what a reader of some repos sees |
 | `graph_evidence.py` | `measured` / `partial` / `insufficient` for one graph |
 | `network_probe.py` | Counts files that call out but yielded no consumer contract |
@@ -309,6 +310,34 @@ file goes to the package of its language.
 | `family` | `runtime` (http, grpc, socket, event), `data` (db), `build` (package) or `history` (co-change) |
 | `confidence`, `weight` | How sure the link is, and how many contracts, dependencies or co-changes it aggregates |
 | `contract_refs` | Pointers to its evidence |
+
+### Part kinds
+
+`part_kinds.py` owns the list of kinds and the rules. A system-graph node's `kind` and a
+run-view node's `part_kind` hold the same words. A kind is set when its evidence stands
+alone. Where evidence is missing or says two things, code stays a `service` and a store a
+`store`. A folder's name is never evidence.
+
+The system graph's kind of a service comes from its own repository alone, so no kind is
+known from a repository its reader may not see. Where another repository speaks against
+it, the part stays a `service`. A gateway to programs of other
+repositories, or a worker another repository deploys, is a `service` there and has its
+kind in the run view, which hides what a reader may not see.
+
+| Kind | Evidence |
+|---|---|
+| `frontend` | A page framework loads its pages, or a web page starts its code, and no server in another language is in the same service |
+| `cli` | An installed command (a manifest's script, or a Go program) that declares commands, and no route, tool, topic or container |
+| `gateway` | Its configuration forwards paths to two or more known services |
+| `worker` | It reads a topic and is deployed with no port, or a deploy file without a port calls it a worker |
+| `job` | A deploy file gives it a schedule |
+| `library` | Another service of its repository ships it, and nothing starts it |
+| `plugin` | Its manifest registers it with a host: `engines.vscode`, or Python entry points with no command |
+| `database`, `cache`, `search`, `queue` | The product of the store's image. A cache that a job queue is told to use, for its jobs or their results, is a `store` |
+| `external` | A system outside the workspace |
+
+What starts the code comes from the index's entry list. An index without one leaves its
+services at `service` until the repository is indexed or updated again, with no model call.
 
 ### Run view
 

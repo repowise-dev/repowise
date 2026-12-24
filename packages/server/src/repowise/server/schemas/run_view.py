@@ -20,6 +20,9 @@ class RunViewNode(BaseModel):
     kind: Literal[
         "app", "worker", "job", "client", "gateway", "topic", "store", "outside", "unplaced"
     ]
+    #: One of ``repowise.core.workspace.part_kinds.PART_KINDS``, the words of a
+    #: system-graph node's ``kind``: what a store holds, or what a program is.
+    part_kind: str = "service"
     name: str
     #: The repository its code is in; None for topics, stores, outside systems and
     #: images that were not placed.

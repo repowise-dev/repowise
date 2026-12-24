@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 
     from repowise.core.build_units.model import BuildUnit
     from repowise.core.build_units.services import RepoServices
+    from repowise.core.entries.by_service import ServiceStarts
     from repowise.core.workspace.contracts import Contract
 
 _log = logging.getLogger("repowise.workspace.repo_index")
@@ -547,6 +548,23 @@ async def load_package_dependencies_by_repo(
 
     known = {alias: path for alias, path in repo_paths.items() if alias in services_by_repo}
     return await _read_each(known, load, no_index=None)
+
+
+async def load_starts_by_repo(
+    repo_paths: Mapping[str, Path], services_by_repo: Mapping[str, RepoServices]
+) -> dict[str, dict[str, ServiceStarts]]:
+    """What starts each service of each repo (:mod:`repowise.core.entries.by_service`).
+
+    A repo whose index does not say is left out.
+    """
+    from repowise.core.build_units.services import NO_SERVICES
+    from repowise.core.entries.by_service import load_service_starts
+
+    async def load(alias: str, session: Any, repo_id: str) -> dict[str, ServiceStarts] | None:
+        services = services_by_repo.get(alias, NO_SERVICES)
+        return await load_service_starts(session, repo_id, repo_paths[alias], services)
+
+    return await _read_each(repo_paths, load, no_index=None)
 
 
 async def _read_each(
