@@ -104,9 +104,10 @@ class RustUses:
     """The lines outside test code that use the literals of one Rust file.
 
     A literal is used where it is written. The literal of a constant is used where this
-    file reads the constant, as a constant at the top of a file is in no function. Limit:
-    a constant whose name the file declares twice, or never reads, is used where it is
-    written.
+    file reads the constant, as a constant at the top of a file is in no function. One that no
+    production code of this file reads is used where it is written: rustc warns of an
+    unused constant, so another file reads it. Limit: so is a constant whose name the
+    file declares twice.
     """
 
     def __init__(self, content: str) -> None:

@@ -121,6 +121,18 @@ fn g<const M: usize>() { f::<M>() }
     assert _uses(source) == {("users", "select", 1)}
 
 
+def test_a_public_constant_only_tests_read_here_is_used_where_it_is_written() -> None:
+    source = """pub const FIND: &str = "SELECT id FROM users WHERE id = $1";
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn finds() { query(super::FIND); }
+}
+"""
+    assert _uses(source) == {("users", "select", 1)}
+
+
 def test_test_code_uses_no_table() -> None:
     source = """const FIND: &str = "SELECT id FROM users WHERE id = $1";
 fn find() { query(FIND); }
