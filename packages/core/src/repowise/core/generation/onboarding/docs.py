@@ -23,6 +23,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from ..flow_entries import DocSection, doc_files, split_sections
+from ..languages import SUPPORTED_LANGUAGES
 
 #: A file larger than this is not a page of prose (a generated reference dump).
 _MAX_DOC_BYTES = 200_000
@@ -37,12 +38,18 @@ USER_DOC_DIRS = frozenset(
 )
 #: What the name of such a document starts with.
 _USER_DOC_NAMES = (
-    "quickstart", "quick-start", "getting", "get-started", "install", "setup", "tutorial",
-    "usage", "using", "user-guide", "users-guide", "userguide", "manual", "first-steps", "intro",
+    "quickstart", "quick-start", "getting", "get-started", "install", "setup.", "setup-", "tutorial",
+    "usage", "using-", "user-guide", "users-guide", "userguide", "manual", "first-steps",
+    "intro.", "intro-", "introduction",
 )
+_MORE_LANGUAGES = ["bn", "ca", "cs", "da", "el", "fa", "fi", "he", "hu", "id", "nb", "no", "ro", "sk", "sr", "sv", "th", "uk", "ur", "vi"]
 _DEV_DOC_DIRS = frozenset({"dev", "contributor", "contributors", "internals"})
-#: A language tag: ``de``, ``zh-CN``, ``pt_BR``.
-_LOCALE = re.compile(r"[a-z]{2}(?:[-_][a-z]{2,4})?", re.IGNORECASE)
+#: A language tag, ``de``, ``zh-CN`` or ``pt_BR``, of a language documentation is
+#: often translated to. Not any two letters: ``ci``, ``ts`` and ``db`` name topics.
+_LOCALE = re.compile(
+    rf"(?:{'|'.join(sorted({*SUPPORTED_LANGUAGES, *_MORE_LANGUAGES} - {'en'}))})(?:[-_][a-z]{{2,4}})?",
+    re.IGNORECASE,
+)
 _DOC_ROOTS = frozenset({"docs", "doc", "documentation"})
 _SKIP_SEGMENTS = frozenset({"node_modules", "tests", "test", "fixtures", "vendor"})
 _README_NAMES = frozenset({"readme.md", "readme.rst"})
@@ -106,7 +113,7 @@ def _translations(paths: Iterable[str]) -> set[str]:
         at = f"{folder}/" if folder else ""
         stem, _, ext = name.rpartition(".")
         base, _, tag = stem.rpartition(".")
-        if base and not tag.lower().startswith("en") and _LOCALE.fullmatch(tag) and (
+        if base and _LOCALE.fullmatch(tag) and (
             f"{at}{base}.{ext}" in every or f"{at}{base}.en.{ext}" in every
         ):
             out.add(path)
@@ -116,7 +123,6 @@ def _translations(paths: Iterable[str]) -> set[str]:
             above = "/".join(parts[:i]) + "/" if i else ""
             if (
                 _LOCALE.fullmatch(part)
-                and not part.lower().startswith("en")
                 and any(f"{above}{en}" in folders for en in ("en", "en-US", "en_US"))
             ):
                 out.add(path)

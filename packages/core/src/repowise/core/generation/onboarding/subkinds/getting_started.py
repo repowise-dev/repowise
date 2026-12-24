@@ -18,6 +18,7 @@ recognised package ecosystem.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
@@ -106,8 +107,15 @@ class GettingStartedContext:
 
         The commands only. A reworded paragraph leaves the page true.
         """
-        documented = (span for s in (*self.introduction, *self.user_docs, *self.dev_docs) for span in s.spans)
+        sections = (*self.introduction, *self.user_docs, *self.dev_docs)
+        documented = {code for s in sections for code in (*s.spans, *_indented(s.text))}
         return "|".join(sorted({*documented, *(c.command for c in self.stated_commands)}))
+
+
+def _indented(text: str) -> set[str]:
+    """The lines of indented code blocks, which :attr:`DocSection.spans` does not hold."""
+    lines = (line for line in text.splitlines() if line.startswith(("   ", "\t")))
+    return {line.strip() for line in lines if not re.match(r"\s*(?:[-*+]|\d+[.)])\s", line)}
 
 
 def _package_runner(path: str, source_map: dict[str, bytes]) -> str:

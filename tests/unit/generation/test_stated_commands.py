@@ -53,6 +53,26 @@ def test_tox_and_pyproject_give_their_named_tasks(tmp_path: Path) -> None:
     assert _commands(tmp_path, files) == ["tox", "tox -e lint", "poe test", "hatch run lint"]
 
 
+def test_a_task_is_cited_at_its_own_declaration(tmp_path: Path) -> None:
+    files = {
+        "tox.ini": "# configure [testenv]\n[testenv]\n",
+        "pyproject.toml": 'deps = ["pytest", "lint"]\n[tool.poe.tasks]\ntest = "pytest"\n'
+        '[tool.poe.tasks.lint]\ncmd = "ruff"\n[tool.x]\ntest = 1\n',
+    }
+    found = stated_commands(_write(tmp_path, files))
+    assert [(c.command, c.cite) for c in found] == [
+        ("tox", "tox.ini:2"),
+        ("poe test", "pyproject.toml:3"),
+        ("poe lint", "pyproject.toml:4"),
+    ]
+
+
+def test_a_makefile_variable_that_holds_rules_declares_none(tmp_path: Path) -> None:
+    makefile = "define HELP\ncheck: all\nendef\ntest:\n\tgo test\n"
+    found = stated_commands(_write(tmp_path, {"Makefile": makefile}))
+    assert [(c.command, c.line) for c in found] == [("make test", 4)]
+
+
 def _workflow(steps: str, *, on: str = "[pull_request]", job: str = "") -> str:
     return f"on: {on}\njobs:\n  a:\n    runs-on: x\n{job}    steps:\n{steps}"
 
@@ -106,6 +126,51 @@ def test_ci_that_does_not_check_a_change_from_the_root_gives_nothing(
     assert _commands(tmp_path, {".github/workflows/a.yml": text}) == []
 
 
+@pytest.mark.parametrize(
+    "steps",
+    [
+        "      - run: mkdir build && cd build\n      - run: >\n          pytest tests\n          -x\n",
+        "      - run: |\n          mkdir build && cd build\n          make check\n",
+        "      - run: |\n          cat > Makefile <<EOF\n          make test\n          EOF\n",
+    ],
+)
+def test_ci_lines_that_do_not_run_as_written_from_the_root_are_left_out(
+    tmp_path: Path, steps: str
+) -> None:
+    assert _commands(tmp_path, {".github/workflows/a.yml": _workflow(steps)}) == []
+
+
+def test_a_ci_command_is_cited_at_the_step_that_runs_it_from_the_root(tmp_path: Path) -> None:
+    steps = "      - run: npm test\n        working-directory: web\n      - run: npm test\n"
+    found = stated_commands(_write(tmp_path, {".github/workflows/a.yml": _workflow(steps)}))
+    assert [(c.command, c.line) for c in found] == [("npm test", 8)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "on: 1\njobs: 2\n",
+        "on: pull_request\njobs:\n  a:\n    steps: 3\n",
+        "on: pull_request\njobs: {a: {steps: [1, {run: [x]}, {run: 2024-02-30}]}}\n",
+        "on: pull_request_target\njobs: {a: {steps: [{run: npm test}]}}\n",
+        "script: 5\ntest: {script: {a: b}}\n",
+        "\x00",
+    ],
+)
+def test_a_malformed_ci_file_states_nothing(tmp_path: Path, text: str) -> None:
+    assert _commands(tmp_path, {".github/workflows/a.yml": text, ".gitlab-ci.yml": text}) == []
+
+
+def test_a_gitlab_job_that_does_not_check_a_change_is_left_out(tmp_path: Path) -> None:
+    text = (
+        "deploy: {only: [main], script: [make build]}\n"
+        "ship: {environment: prod, script: [make check]}\n"
+        "test:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'\n"
+        "  script: [make test]\n"
+    )
+    assert _commands(tmp_path, {".gitlab-ci.yml": text}) == ["make test"]
+
+
 def test_gitlab_ci_scripts_are_read(tmp_path: Path) -> None:
     text = "stages: [test]\ntest:\n  script:\n    - bundle install\n    - bundle exec rake test\n"
     assert _commands(tmp_path, {".gitlab-ci.yml": text}) == [
@@ -143,6 +208,9 @@ def test_a_translation_beside_its_english_page_is_not_read_twice() -> None:
         # A two-letter folder is a language only beside an English one.
         "docs/guide/go/install.md",
         "docs/guide/notes.fr.md",
+        # Two letters that name no language.
+        "docs/ci/start.md",
+        "docs/guide/install.ts.md",
     ]
     read = {s.path for s in doc_sections(dict.fromkeys(paths, body))}
     assert read == {p for p in paths if p not in ("docs/guide/install.de.md", "docs/zh/start.md")}

@@ -31,8 +31,26 @@ _MAX_LENGTH = 160
 
 #: First word of a task name that a contributor runs, in the order they run it.
 _TASK_ORDER = (
-    "install", "setup", "bootstrap", "init", "deps", "dev", "run", "start", "serve", "up",
-    "build", "compile", "test", "tests", "check", "lint", "format", "fmt", "typecheck", "docs",
+    "install",
+    "setup",
+    "bootstrap",
+    "init",
+    "deps",
+    "dev",
+    "run",
+    "start",
+    "serve",
+    "up",
+    "build",
+    "compile",
+    "test",
+    "tests",
+    "check",
+    "lint",
+    "format",
+    "fmt",
+    "typecheck",
+    "docs",
 )
 _TASK_RANK = {word: rank for rank, word in enumerate(_TASK_ORDER)}
 _WORD_BREAK = re.compile(r"[-_:./]")
@@ -58,7 +76,9 @@ _CI_ONLY = re.compile(r"[$|`]|<<|>>|\\$")
 #: An install of the project's own dependencies, not of a tool the runner lacks.
 _INSTALLS = re.compile(r"\b(?:install|clean-install)\b(.*)")
 _OWN_INSTALL = re.compile(r"(?:\s+(?:-r|-e|--group|--extra|--with|-c)[ =]\S+|\s+-\S+|\s+\.\S*)*\s*")
-_LEAVES_ROOT = re.compile(r"\s*(?:cd|pushd|Set-Location)\b")
+_LEAVES_ROOT = re.compile(r"(?:^|[;&|(])\s*(?:cd|pushd|Set-Location)\b")
+#: Makefile text kept in a variable, which only looks like rules.
+_MAKE_DEFINE = re.compile(r"^define\b.*?^endef\b", re.MULTILINE | re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -126,6 +146,7 @@ def _tasks(runner: str, path: str, names: Iterable[tuple[str, int]]) -> list[Sta
 
 def _make(root: Path) -> list[StatedCommand]:
     name, text = _root_file(root, "gnumakefile", "makefile")
+    text = _MAKE_DEFINE.sub(lambda m: "\n" * m[0].count("\n"), text)
     # A target built from a variable or a pattern has no name to type.
     targets = ((t, n) for t, n in iter_make_targets(text) if not re.search(r"[$%/]", t))
     return _tasks("make", name, targets)
@@ -156,7 +177,7 @@ def _tox(root: Path) -> list[StatedCommand]:
         env = section.partition(":")[2]
         if env and not parser.has_option(section, "commands"):
             continue
-        line = _line_of(text, f"[{section}]")
+        line = _header_line(text, f"[{section}]")
         out.append(StatedCommand(f"tox -e {env}" if env else "tox", name, line))
     return out[:_MAX_PER_FILE]
 
@@ -168,15 +189,15 @@ def _pyproject(root: Path) -> list[StatedCommand]:
     except tomllib.TOMLDecodeError:
         return []
     tables = [
-        ("poe", _table(tool, "poe", "tasks")),
-        ("pdm run", _table(tool, "pdm", "scripts")),
-        ("hatch run", _table(tool, "hatch", "envs", "default", "scripts")),
-        ("task", _table(tool, "taskipy", "tasks")),
+        ("poe", "poe.tasks"),
+        ("pdm run", "pdm.scripts"),
+        ("hatch run", "hatch.envs.default.scripts"),
+        ("task", "taskipy.tasks"),
     ]
     out: list[StatedCommand] = []
     for runner, table in tables:
-        names = [(str(key), _line_of(text, str(key))) for key in table if str(key)[:1] != "_"]
-        out += _tasks(runner, name, names)
+        lines = {k: _key_line(text, f"tool.{table}", k) for k in _table(tool, *table.split("."))}
+        out += _tasks(runner, name, [(k, n) for k, n in lines.items() if n and k[:1] != "_"])
     return out
 
 
@@ -195,57 +216,94 @@ def _ci(root: Path) -> list[StatedCommand]:
         files = []
     out: list[StatedCommand] = []
     for file in (*files, root / ".gitlab-ci.yml"):
-        text = _text(file)
         path = file.relative_to(root).as_posix()
-        commands = dict.fromkeys(c for block in _run_blocks(text) for c in _retypable(block))
-        out += [StatedCommand(c, path, _line_of(text, c)) for c in commands][:_MAX_PER_FILE]
+        first: dict[str, int] = {}
+        for shell in _shells(_text(file)):
+            for number, command in _retypable(shell):
+                first.setdefault(command, number)
+        out += [StatedCommand(c, path, number) for c, number in first.items()][:_MAX_PER_FILE]
     return out
 
 
-def _run_blocks(text: str) -> Iterator[str]:
-    """The shell the CI of *text* runs, block by block."""
+#: A script as the file has it: the number and the text of each line.
+_Shell = list[tuple[int, str]]
+
+
+def _shells(text: str) -> Iterator[_Shell]:
+    """The scripts the CI file *text* runs on a change, from the repository's root.
+
+    Read from the YAML nodes, not the loaded values: they keep the line of each
+    script, and a value of an unexpected type cannot fail to load.
+    """
     try:
-        config = yaml.safe_load(text)
-    except yaml.YAMLError:
+        config = _keys(yaml.compose(text, Loader=yaml.SafeLoader))
+    except (yaml.YAMLError, RecursionError):
         return
-    if not isinstance(config, dict):
-        return
-    yield from _github(config) if isinstance(config.get("jobs"), dict) else _gitlab(config)
+    yield from _github(config) if "jobs" in config else _gitlab(config, text)
 
 
-def _gitlab(config: dict[Any, Any]) -> Iterator[str]:
-    for job in config.values():
-        script = job.get("script") if isinstance(job, dict) else None
-        if isinstance(script, (str, list)):
-            yield script if isinstance(script, str) else "\n".join(map(str, script))
+def _keys(node: yaml.Node | None) -> dict[str, yaml.Node]:
+    if not isinstance(node, yaml.MappingNode):
+        return {}
+    return {key.value: value for key, value in node.value if isinstance(key, yaml.ScalarNode)}
 
 
-def _github(config: dict[Any, Any]) -> Iterator[str]:
-    """What a workflow that checks a pull request runs from the repository's root."""
-    # YAML 1.1 reads the bare key ``on`` as true.
-    if "pull_request" not in (config.get("on", config.get(True)) or ()) or _elsewhere(config):
-        return
-    for job in config["jobs"].values():
-        if not isinstance(job, dict) or _elsewhere(job):
+def _names(node: yaml.Node | None) -> set[str]:
+    """The names *node* lists: one word, a sequence of them or the keys of a mapping."""
+    if isinstance(node, yaml.SequenceNode):
+        return {item.value for item in node.value if isinstance(item, yaml.ScalarNode)}
+    return {node.value} if isinstance(node, yaml.ScalarNode) else set(_keys(node))
+
+
+def _gitlab(config: dict[str, yaml.Node], text: str) -> Iterator[_Shell]:
+    for job in map(_keys, config.values()):
+        limits = [job[key] for key in ("rules", "only") if key in job]
+        if "environment" in job or "when" in job:
+            continue  # it deploys, or waits for someone
+        if limits and not any(
+            "merge_request" in text[n.start_mark.index : n.end_mark.index] for n in limits
+        ):
             continue
-        for step in job.get("steps") or ():
-            if isinstance(step, dict) and not step.get("working-directory"):
-                yield str(step.get("run") or "")
+        script = job.get("script")
+        items = script.value if isinstance(script, yaml.SequenceNode) else [script]
+        yield [line for item in items for line in _lines(item)]
 
 
-def _elsewhere(scope: dict[str, Any]) -> bool:
+def _github(config: dict[str, yaml.Node]) -> Iterator[_Shell]:
+    if "pull_request" not in _names(config.get("on")) or _elsewhere(config):
+        return
+    for job in map(_keys, _keys(config["jobs"]).values()):
+        steps = job.get("steps")
+        if _elsewhere(job) or not isinstance(steps, yaml.SequenceNode):
+            continue
+        for step in map(_keys, steps.value):
+            if "working-directory" not in step:
+                yield _lines(step.get("run"))
+
+
+def _elsewhere(scope: dict[str, yaml.Node]) -> bool:
     """Whether a workflow or job runs its steps from another directory."""
-    return bool(_table(scope, "defaults", "run").get("working-directory"))
+    return "working-directory" in _keys(_keys(scope.get("defaults")).get("run"))
 
 
-def _retypable(block: str) -> Iterator[str]:
-    """The lines of *block* a contributor can type as they stand."""
+def _lines(node: yaml.Node | None) -> _Shell:
+    """The lines of a script; none where YAML joins lines, as no line then states the command."""
+    if not isinstance(node, yaml.ScalarNode):
+        return []
+    first = node.start_mark.line + 1
+    if node.style == "|":
+        return list(enumerate(node.value.splitlines(), first + 1))
+    return [(first, node.value)] if node.end_mark.line == node.start_mark.line else []
+
+
+def _retypable(shell: _Shell) -> Iterator[tuple[int, str]]:
+    """The lines of *shell* a contributor can type as they stand."""
     continued = False
-    for line in block.splitlines():
+    for number, line in shell:
         command = line.strip()
         inside, continued = continued, command.endswith("\\")
-        if _LEAVES_ROOT.match(command):
-            return  # what follows runs from there
+        if _LEAVES_ROOT.search(command) or "<<" in command:
+            return  # what follows runs from there, or is text for a program
         # An indented line sits in a loop or a condition.
         if inside or line[:1].isspace() or not _CI_TOOL.match(command):
             continue
@@ -253,14 +311,24 @@ def _retypable(block: str) -> Iterator[str]:
         if installs and not _OWN_INSTALL.fullmatch(installs[1]):
             continue
         if _CI_WORK.search(command) and not _CI_ONLY.search(command):
-            yield command
+            yield number, command
 
 
-def _line_of(text: str, needle: str) -> int:
-    """The line of *text* that states *needle*: one ending in it, else one holding it."""
-    lines = text.splitlines()
-    for states in (lambda line: line.rstrip().endswith(needle), lambda line: needle in line):
-        for number, line in enumerate(lines, 1):
-            if states(line):
+def _header_line(text: str, header: str) -> int:
+    """The line of *text* that opens the section *header*, 0 when none does."""
+    lines = enumerate(text.splitlines(), 1)
+    return next((n for n, line in lines if line.strip().startswith(header)), 0)
+
+
+def _key_line(text: str, table: str, key: str) -> int:
+    """The line of *text* that declares *key* of the TOML *table*, 0 when it is not found."""
+    if own := _header_line(text, f"[{table}.{key}]"):
+        return own
+    if start := _header_line(text, f"[{table}]"):
+        declares = re.compile(rf"""\s*["']?{re.escape(key)}["']?\s*=""")
+        for number, line in enumerate(text.splitlines()[start:], start + 1):
+            if line.lstrip().startswith("["):
+                break
+            if declares.match(line):
                 return number
-    return 1
+    return 0
