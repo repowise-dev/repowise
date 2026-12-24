@@ -39,10 +39,11 @@ _TRANSLATION_DIRS = frozenset({"locales", "locale", "langs", "i18n", "messages",
 #: Code that may name a route the repo does not serve.
 _NOT_SERVING = frozenset({"test", "docs_example", "vendored"})
 
-#: Frameworks whose routes are stored without what opens the last parameter: Flask
-#: and Django converters are rewritten, and Laravel's ``where`` follows the path.
-_OPEN_LOST = frozenset({"flask", "django", "drf", "laravel"})
-_OPEN_ROUTE_RE = re.compile(r"<path:|\.[*+]")
+#: Frameworks whose routes are stored without what opens the last parameter: the
+#: converters of Flask, Django and Rocket are rewritten, and Laravel's ``where``
+#: follows the path.
+_OPEN_LOST = frozenset({"flask", "django", "drf", "laravel", "rocket"})
+_OPEN_ROUTE_RE = re.compile(r"<path:|\.\.>|\.[*+]|\[[^\]\n]*/[^\]\n]*\][*+]")
 
 #: What a decorator, attribute or annotation line starts with.
 _DECORATOR_STARTS = ("@", "#[", "[")
@@ -343,7 +344,11 @@ def _is_declared_for_framework(root: Path, function: Any, owner: int | None) -> 
         header = "".join(lines[owner - 1 : owner])
         if lines[owner : owner + 1] == ["{"]:
             header += "{"
-        if not _PLAIN_CLASS_RE.match(header) or _is_decorated(lines, owner):
+        # Elsewhere a colon that ends the line is followed by a base on the next.
+        plain = _PLAIN_CLASS_RE.match(header) and (
+            "{" in header or function.file_path.endswith(".py")
+        )
+        if not plain or _is_decorated(lines, owner):
             return True
     return _is_decorated(lines, function.start_line)
 

@@ -328,6 +328,8 @@ async def test_a_word_that_serves_nothing_changes_nothing(tmp_path: Path, files:
     [
         ("flask", '@app.route("/api/teams/<path:rest>")\n'),
         ("laravel", "Route::any('/api/teams/{any}', C::class)->where('any', '.*');\n"),
+        ("django", 're_path(r"^api/teams/(?P<rest>[\\w/.-]+)$", view)\n'),
+        ("rocket", '#[get("/api/teams/<rest..>")]\n'),
     ],
 )
 async def test_a_catch_all_only_the_source_shows_clears_the_call(
@@ -449,6 +451,7 @@ async def test_a_function_something_else_may_run_is_not_called_unused(tmp_path: 
         ("@Component({})\nexport class A {\n  ngOnInit() {}\n}\n", 3, 2),
         ("class A : android.app.Service() {\n  fun onBind() {}\n}\n", 2, 1),
         ("class A : Base<T>() {\n  fun run() {}\n}\n", 2, 1),
+        ("class A :\n  Activity() {\n  fun run() {}\n}\n", 3, 1),
         ("class A(Base):\n    def run(self): ...\n", 2, 1),
     ],
 )
@@ -460,8 +463,9 @@ def test_what_a_framework_may_run(tmp_path: Path, text: str, line: int, owner: i
 
 @pytest.mark.parametrize("header", ["class A:", "class A():", "export class A {", "class A\n{"])
 def test_a_class_that_builds_on_nothing(tmp_path: Path, header: str):
-    (tmp_path / "a.x").write_text(f"{header}\n\n  load() {{}}\n", encoding="utf-8")
-    function = SimpleNamespace(file_path="a.x", start_line=header.count("\n") + 3)
+    name = "a.py" if header.endswith(":") else "a.ts"
+    (tmp_path / name).write_text(f"{header}\n\n  load() {{}}\n", encoding="utf-8")
+    function = SimpleNamespace(file_path=name, start_line=header.count("\n") + 3)
     assert not _is_declared_for_framework(tmp_path, function, 1)
 
 
