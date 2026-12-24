@@ -568,21 +568,19 @@ def _joined(parts: list[dict[str, str]]) -> dict[str, str]:
 
 def _members(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, str]:
     """The settled members of an object literal, an enum, or a class's statics."""
-    body = node if node.type == "object" else node.child_by_field_name("body")
-    if (node.type != "object" and node.type not in _DECLARES_MEMBERS) or body is None:
+    if node.type == "object":
+        body = node
+    elif node.type in _DECLARES_MEMBERS:
+        body = node.child_by_field_name("body")
+    else:
         return {}
     out: dict[str, str] = {_ENUM: ""} if node.type == "enum_declaration" else {}
     taken: set[str] = set()
     beside = partial(_beside, node, out, taken, named)
-    for entry in body.named_children:
-        key = _member_key(entry)
-        if entry.type == "spread_element" or (key and key.type == "computed_property_name"):
+    for name, value in _entries(body):
+        if name is None:
             return {}  # it may set any key
-        name = _string(key) or _text(key)
-        if not name or "." in name:  # `'a.b'` would read as a member of `a`
-            continue
         member = "." + name
-        value = entry.child_by_field_name("value")
         if member in taken:
             for k in [k for k in out if f"{k}.".startswith(f"{member}.")]:
                 del out[k]
@@ -590,6 +588,18 @@ def _members(node: Node, named: Callable[[str], dict[str, str]]) -> dict[str, st
             out |= _under(member, _value(value, beside))
         taken.add(member)
     return out
+
+
+def _entries(body: Node | None) -> Iterator[tuple[str | None, Node | None]]:
+    """``(name, value)`` of each member, the name None where the source computes it."""
+    for entry in body.named_children if body is not None else ():
+        key = _member_key(entry)
+        if entry.type == "spread_element" or (key and key.type == "computed_property_name"):
+            yield None, None
+            continue
+        name = _string(key) or _text(key)
+        if name and "." not in name:  # `'a.b'` would read as a member of `a`
+            yield name, entry.child_by_field_name("value")
 
 
 def _beside(
