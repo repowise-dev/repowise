@@ -335,6 +335,26 @@ def test_an_edit_reaches_a_file_that_names_a_function_and_calls_nothing(
     _check(tmp_path, files, {edited: files[edited].replace(old, new)}, moves=user)
 
 
+_MOCKED = {
+    "src/http.ts": "import axios from 'axios';\nexport const http = axios.create();\n",
+    "src/app.test.ts": (
+        "import axios from 'axios';\nimport { http } from './http';\n"
+        "export function t() { axios.get('/x'); http.get('/y'); }\n"
+    ),
+    "src/app.ts": "import axios from 'axios';\nexport function go() { axios.get('/x'); }\n",
+}
+
+
+def test_a_manual_mock_reaches_the_tests_and_no_other_file(tmp_path: Path) -> None:
+    repo = PatchedRepo(tmp_path, _MOCKED)
+    mock = "__mocks__/axios.ts"
+    for files in ({**_MOCKED, mock: "export default { get: () => 1 };\n"}, _MOCKED):
+        plan, wrong, _ = repo.update(files)
+        assert plan.eligible, plan.reason
+        assert not wrong, "\n".join(wrong)
+        assert set(plan.scope) - {mock} == {"src/app.test.ts"}
+
+
 def test_an_import_nothing_is_typed_through_reaches_no_other_file(tmp_path: Path) -> None:
     repo = PatchedRepo(tmp_path, _SWITCHED)
     text = "import os\nfrom json import loads\n" + _SWITCHED["app/hold.py"]

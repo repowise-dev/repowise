@@ -533,6 +533,8 @@ def _with_aliases(
     return out
 
 
+_MOCKED_LANGUAGES = frozenset({"typescript", "javascript"})
+
 _NAME_WORD = re.compile(r"[\w$]+")
 
 # What may stand on either side of a spelled word for it to be the whole word.
@@ -604,6 +606,26 @@ def _files_typed_by_name(
         if not words.isdisjoint(names) or any(word.lower() in stems for word in words):
             found.add(path)
     return found
+
+
+def _files_under_moved_mocks(
+    parsed_files: dict[str, Any], plan: Any, known: Collection[str]
+) -> set[str]:
+    """The JavaScript and TypeScript tests, when the edit adds or removes a manual mock.
+
+    A test keeps no package call on a mocked module. The value it calls can come from
+    another file, so no name in the test tells. *known* are the files of the last build.
+    """
+    from repowise.core.code_origin import path_origin
+    from repowise.core.ingestion.call_external import manual_mocks
+
+    if not manual_mocks({*(p for p in plan.scope if p not in known), *plan.removed}):
+        return set()
+    return {
+        path
+        for path, parsed in parsed_files.items()
+        if parsed.file_info.language in _MOCKED_LANGUAGES and path_origin(path) == "test"
+    }
 
 
 def _spells(
@@ -784,6 +806,7 @@ def expand_scope(
     kept = {p: pf for p, pf in parsed_files.items() if p not in unread}
     scope |= _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
     scope |= _files_typed_by_name(kept, names, plan.stems)
+    scope |= _files_under_moved_mocks(kept, plan, resolutions)
     scope |= _files_spelling(c_files, source_map, include_only, (), scope)
     scope |= _files_naming(others, include_only & plan.cross_names)
     scope |= _files_naming(parsed_files, plan.site_names)
