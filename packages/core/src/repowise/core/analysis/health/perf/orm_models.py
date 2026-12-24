@@ -789,12 +789,20 @@ class DjangoModels:
         if not pkg:
             return None
         apps = self._texts.get("/".join([*pkg, "apps.py"])) or ""
-        found = re.findall(r"^\s+label\s*=\s*['\"](\w+)['\"]", apps, re.MULTILINE)
-        return found[0] if len(set(found)) == 1 else pkg[-1]
+        assigned = re.findall(r"^\s+label\s*=(?!=)\s*([^\n#]+)", apps, re.MULTILINE)
+        if not assigned:
+            return pkg[-1]
+        literals: set[str] = set()
+        for raw in assigned:
+            match = re.fullmatch(r"['\"](\w+)['\"]", raw.strip())
+            if match is None:
+                return None
+            literals.add(match.group(1))
+        return next(iter(literals)) if len(literals) == 1 else None
 
     def _table(self, cls: DjangoClass, label: str | None) -> str | None:
         db_table = cls.meta.get("db_table")
-        if isinstance(db_table, str):
+        if isinstance(db_table, str) and db_table and db_table != "?":
             return db_table.lower()
         if "db_table" in cls.meta or label is None:
             return None
@@ -838,7 +846,7 @@ class DjangoModels:
     def _app_label(self, cls: DjangoClass) -> str | None:
         """``Meta.app_label`` when a literal, else its module's app label; None when not read."""
         app_label = cls.meta.get("app_label")
-        if isinstance(app_label, str):
+        if isinstance(app_label, str) and app_label and app_label != "?":
             return app_label
         return None if "app_label" in cls.meta else self.label(cls.path)
 

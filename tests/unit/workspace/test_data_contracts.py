@@ -17,6 +17,7 @@ from repowise.core.workspace.extractors.data.names import (
     split_qualified,
 )
 from repowise.core.workspace.matching import match_contracts
+from repowise.core.workspace.origins import ContractOrigin
 from repowise.core.workspace.system_graph import edge_kind_for_contract_type
 
 
@@ -292,6 +293,145 @@ class TestOrmProviders:
         )
         contracts = DataExtractor().extract(tmp_path, "shop")
         assert any(c.contract_id == "data::shop_orders" for c in contracts)
+
+    def test_django_default_table_name_and_explicit_once(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "orders/models.py",
+            "from django.db import models\n"
+            "\n"
+            "\n"
+            "class Order(models.Model):\n"
+            "    number = models.CharField(max_length=20)\n"
+            "\n"
+            "\n"
+            "class Invoice(models.Model):\n"
+            "    class Meta:\n"
+            '        db_table = "billing_invoices"\n',
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        by_id = {c.contract_id: c for c in providers}
+        assert len(providers) == 2
+        assert by_id["data::orders_order"].file_path == "orders/models.py"
+        assert by_id["data::orders_order"].line == 4
+        assert by_id["data::orders_order"].origin == ContractOrigin.NAME_CONVENTION
+        assert by_id["data::orders_order"].meta.get("schema") is None
+        assert by_id["data::billing_invoices"].file_path == "orders/models.py"
+        assert by_id["data::billing_invoices"].line == 10
+        assert by_id["data::billing_invoices"].origin == ContractOrigin.EXPLICIT_TABLE
+        assert by_id["data::billing_invoices"].meta.get("schema") is None
+
+    def test_django_app_config_label_and_meta_app_label(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "orders/apps.py",
+            "from django.apps import AppConfig\n"
+            "\n"
+            "class OrdersConfig(AppConfig):\n"
+            '    label = "store"\n',
+        )
+        _write(
+            tmp_path,
+            "orders/models.py",
+            "from django.db import models\n"
+            "\n"
+            "class Cart(models.Model):\n"
+            "    total = models.IntegerField()\n"
+            "\n"
+            "class Ledger(models.Model):\n"
+            "    class Meta:\n"
+            '        app_label = "finance"\n',
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert {c.contract_id for c in providers} == {"data::store_cart", "data::finance_ledger"}
+        assert all(c.origin == ContractOrigin.NAME_CONVENTION for c in providers)
+
+    def test_django_abstract_proxy_and_unmanaged_models(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "orders/models.py",
+            "from django.db import models\n"
+            "\n"
+            "class Timestamped(models.Model):\n"
+            "    created = models.DateTimeField()\n"
+            "    class Meta:\n"
+            "        abstract = True\n"
+            "\n"
+            "class Order(Timestamped):\n"
+            "    number = models.CharField(max_length=20)\n"
+            "\n"
+            "class PriorityOrder(Order):\n"
+            "    class Meta:\n"
+            "        proxy = True\n"
+            "\n"
+            "class LegacyView(models.Model):\n"
+            "    code = models.CharField(max_length=10)\n"
+            "    class Meta:\n"
+            "        managed = False\n",
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert [c.contract_id for c in providers] == [
+            "data::orders_order",
+            "data::orders_legacyview",
+        ]
+        assert all("schema" not in c.meta for c in providers)
+
+    def test_django_non_literal_meta_and_unknown_base_give_no_row(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "dyn_apps/apps.py",
+            "from django.apps import AppConfig\n"
+            "\n"
+            "class DynConfig(AppConfig):\n"
+            "    label = DYNAMIC_LABEL\n",
+        )
+        _write(
+            tmp_path,
+            "dyn_apps/models.py",
+            "from django.db import models\n"
+            "\n"
+            "class FromDynApp(models.Model):\n"
+            "    name = models.CharField(max_length=20)\n",
+        )
+        _write(
+            tmp_path,
+            "orders/models.py",
+            "from django.db import models\n"
+            "\n"
+            "TABLE_NAME = 'orders_custom'\n"
+            "APP_LABEL = 'orders'\n"
+            "\n"
+            "class DynamicTable(models.Model):\n"
+            "    class Meta:\n"
+            "        db_table = TABLE_NAME\n"
+            "\n"
+            "class ConcatTable(models.Model):\n"
+            "    class Meta:\n"
+            '        db_table = "prefix_" + TABLE_NAME\n'
+            "\n"
+            "class DynamicLabel(models.Model):\n"
+            "    class Meta:\n"
+            "        app_label = APP_LABEL\n"
+            "\n"
+            "class NotAModel(UnknownBase):\n"
+            "    pass\n",
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert providers == []
+
+    def test_django_models_package(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "orders/models/order.py",
+            "from django.db import models\n"
+            "\n"
+            "class OrderItem(models.Model):\n"
+            "    qty = models.IntegerField()\n",
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert [(c.contract_id, c.file_path, c.line, c.origin) for c in providers] == [
+            ("data::orders_orderitem", "orders/models/order.py", 3, ContractOrigin.NAME_CONVENTION)
+        ]
 
     def test_jpa_table_annotation(self, tmp_path: Path) -> None:
         _write(
