@@ -66,7 +66,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection
 
     from .dotnet_test_projects import DotnetTestProjects
-    from .js_test_roots import JsTestRoots
     from .phpunit_roots import PhpunitRoots
     from .pytest_roots import PytestRoots
 
@@ -745,7 +744,6 @@ def _classify(
     language: str | None,
     roots: PytestRoots | None = None,
     dotnet_projects: DotnetTestProjects | None = None,
-    js_roots: JsTestRoots | None = None,
     phpunit_roots: PhpunitRoots | None = None,
     package_root: PackageRootProbe | None = None,
 ) -> str:
@@ -755,17 +753,9 @@ def _classify(
     the process-wide naming spec, so it is memoized: health detectors ask about
     the same few thousand paths tens of thousands of times a pass.
     """
-    if (
-        roots is None
-        and dotnet_projects is None
-        and js_roots is None
-        and phpunit_roots is None
-        and package_root is None
-    ):
+    if roots is None and dotnet_projects is None and phpunit_roots is None and package_root is None:
         return _classify_without_context(path, language)
-    return _classify_with_context(
-        path, language, roots, dotnet_projects, js_roots, phpunit_roots, package_root
-    )
+    return _classify_with_context(path, language, roots, dotnet_projects, phpunit_roots, package_root)
 
 
 # Bounded so a long-lived server sees a fixed ceiling (~65k short keys); a
@@ -780,7 +770,6 @@ def _classify_with_context(
     language: str | None,
     roots: PytestRoots | None = None,
     dotnet_projects: DotnetTestProjects | None = None,
-    js_roots: JsTestRoots | None = None,
     phpunit_roots: PhpunitRoots | None = None,
     package_root: PackageRootProbe | None = None,
 ) -> str:
@@ -817,15 +806,10 @@ def _classify_with_context(
     if _REPO_METADATA_DIR in segments:
         return "test" if named_test else ""
 
-    # Check if a governing JS config collects this file
-    js_collected = _js_collects(path, filename, js_roots)
-
     # A test name outside a test directory still needs pytest to collect it,
     # or PHPUnit config not to keep it out of collection.
-    # A JS/TS source file collected by a governing config is a test even without
-    # a test-shaped name or a test directory.
     needs_test_dir = (
-        not (named_test or js_collected)
+        not named_test
         or _pytest_skips(path, filename, roots)
         or _phpunit_skips(path, filename, phpunit_roots)
     )
@@ -841,9 +825,9 @@ def _classify_with_context(
     ):
         return ""
 
-    # Inside test material. A test-shaped filename (or one a JS config collects)
-    # wins; otherwise a scaffolding directory or support stem demotes it to support.
-    if not (named_test or js_collected) and _is_support_in_test_tree(segments, filename):
+    # Inside test material. A test-shaped filename wins; otherwise a
+    # scaffolding directory or support stem demotes it to support.
+    if not named_test and _is_support_in_test_tree(segments, filename):
         return "support"
     return "test"
 
@@ -868,9 +852,6 @@ def _is_support_in_test_tree(segments: list[str], filename: str) -> bool:
     )
 
 
-_JS_EXTENSIONS = frozenset({".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"})
-
-
 def _phpunit_skips(path: str, filename: str, roots: PhpunitRoots | None) -> bool:
     """Whether PHPUnit's config keeps a test-named PHP file out of collection."""
     return (
@@ -888,15 +869,6 @@ def _dotnet_project_collects(
         dotnet_projects is not None
         and filename.lower().endswith(".cs")
         and dotnet_projects.collects(path) is True
-    )
-
-
-def _js_collects(path: str, filename: str, js_roots: JsTestRoots | None) -> bool:
-    """Whether a governing Vitest or Jest config collects *path*."""
-    return (
-        js_roots is not None
-        and PurePosixPath(filename).suffix.lower() in _JS_EXTENSIONS
-        and js_roots.collects(path.replace("\\", "/")) is True
     )
 
 
@@ -925,7 +897,6 @@ def is_test_path(
     language: str | None = None,
     roots: PytestRoots | None = None,
     dotnet_projects: DotnetTestProjects | None = None,
-    js_roots: JsTestRoots | None = None,
     phpunit_roots: PhpunitRoots | None = None,
     package_root: PackageRootProbe | None = None,
 ) -> bool:
@@ -936,14 +907,11 @@ def is_test_path(
     *language* when it is known: it decides the ambiguous ``spec/``/``t/``
     cases, which are RSpec for Ruby and a Perl-style test tree for Python,
     and specification or miscellaneous folders for everything else. Pass
-    *roots* or *js_roots* to consult test runner configs. Pass
+    *roots* to let pytest's config overrule a test-shaped Python name, pass
     *dotnet_projects* to recognize C# files governed by a test project, and
     pass *phpunit_roots* to let PHPUnit's config overrule a test-shaped PHP name.
     """
-    return (
-        _classify(path, language, roots, dotnet_projects, js_roots, phpunit_roots, package_root)
-        == "test"
-    )
+    return _classify(path, language, roots, dotnet_projects, phpunit_roots, package_root) == "test"
 
 
 def is_test_support_path(
@@ -951,7 +919,6 @@ def is_test_support_path(
     language: str | None = None,
     roots: PytestRoots | None = None,
     dotnet_projects: DotnetTestProjects | None = None,
-    js_roots: JsTestRoots | None = None,
     phpunit_roots: PhpunitRoots | None = None,
     package_root: PackageRootProbe | None = None,
 ) -> bool:
@@ -961,10 +928,7 @@ def is_test_support_path(
     scaffolding directories inside a test tree (``tests/factories/user.py``).
     Never true at the same time as :func:`is_test_path`.
     """
-    return (
-        _classify(path, language, roots, dotnet_projects, js_roots, phpunit_roots, package_root)
-        == "support"
-    )
+    return _classify(path, language, roots, dotnet_projects, phpunit_roots, package_root) == "support"
 
 
 def is_test_related_path(
@@ -972,7 +936,6 @@ def is_test_related_path(
     language: str | None = None,
     roots: PytestRoots | None = None,
     dotnet_projects: DotnetTestProjects | None = None,
-    js_roots: JsTestRoots | None = None,
     phpunit_roots: PhpunitRoots | None = None,
     package_root: PackageRootProbe | None = None,
 ) -> bool:
@@ -985,10 +948,7 @@ def is_test_related_path(
     *package_root*, which answers whether a repo-relative directory holds a
     package manifest, keeps a shipped ``test-utils/`` package production.
     """
-    return (
-        _classify(path, language, roots, dotnet_projects, js_roots, phpunit_roots, package_root)
-        != ""
-    )
+    return _classify(path, language, roots, dotnet_projects, phpunit_roots, package_root) != ""
 
 
 # Whole folder names only. Ceiling: a double beside product code

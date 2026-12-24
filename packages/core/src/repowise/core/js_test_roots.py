@@ -3,7 +3,7 @@
 A JavaScript or TypeScript file named like a custom test (``core/stream/charStream.vitest.ts``,
 ``evals/prompt.eval.ts``) is a test when a governing Vitest or Jest configuration collects it:
 Vitest specifies ``test.include``, and Jest specifies ``testMatch`` and ``testRegex``.
-:mod:`.test_paths` asks :meth:`JsTestRoots.collects` to classify such files as tests.
+The traverser and test selection ask :meth:`JsTestRoots.collects`.
 
 Pure: callers hand in config text (or the already-parsed ``package.json`` dictionary),
 so ingestion reads each config once during the walk it already makes and passes the
@@ -14,9 +14,11 @@ A file that any config above it collects counts as collected, stopping at an unk
 
 Promotion semantics:
 Unlike pytest, JVM, and PHPUnit runner configs that demote test-shaped names outside
-test trees back to production code, JS/TS test runner configs **promote** files. Any
-JS/TS source file collected by a governing Vitest or Jest configuration becomes a test
-even without a conventional test-shaped filename or test directory.
+test trees back to production code, JS/TS test runner configs **promote** files. A
+JS/TS source file a governing Vitest or Jest configuration collects becomes a test
+even without a conventional test-shaped filename or test directory, once its text
+also declares a test case (:func:`~repowise.core.analysis.test_case_text.collected_by_config`):
+an ``include`` of ``src/**/*.ts`` must not turn production code into tests.
 
 Promoting a file flips its downstream ingestion and analysis status:
 - Health scope: the file is treated as test material rather than production code.
@@ -104,17 +106,18 @@ class JsTestRoots:
             False: governing config(s) exist, but none collects *path*.
             None: no config governs *path*, or governing config is unknown.
         """
+        if len(path) > _MAX_PATH:
+            return None
         p = PurePosixPath(path)
         seen = False
         for parent in p.parents:
             key = "" if str(parent) == "." else str(parent)
+            if (collections := self.by_dir.get(key)) is not None:
+                seen = True
+                if any(_project_collects(p, parent, rules) for rules in collections):
+                    return True
             if key in self.unreadable:
                 break
-            if (collections := self.by_dir.get(key)) is None:
-                continue
-            seen = True
-            if any(_project_collects(p, parent, rules) for rules in collections):
-                return True
         return False if seen else None
 
 
@@ -123,39 +126,94 @@ def _project_collects(path: PurePosixPath, parent: PurePosixPath, rules: _JsColl
     return path.is_relative_to(root) and _js_collected(path, path.relative_to(root), rules)
 
 
-def _expand_braces(pattern: str) -> list[str]:
-    """Expand simple shell/minimatch brace expansions like ``{ts,tsx}``."""
-    match = re.search(r"\{([^{}]+)\}", pattern)
-    if not match:
-        return [pattern]
-    parts = match.group(1).split(",")
-    start, end = pattern[: match.start()], pattern[match.end() :]
-    expanded = []
-    for part in parts:
-        expanded.extend(_expand_braces(f"{start}{part}{end}"))
-    return expanded
+def _expand_braces(pattern: str) -> list[str] | None:
+    """Expand simple brace lists like ``{ts,tsx}``; ``None`` past :data:`_MAX_GLOBS`."""
+    if len(pattern) > _MAX_PATTERN:
+        return None
+    done: list[str] = []
+    todo = [pattern]
+    while todo:
+        glob = todo.pop()
+        match = _BRACES.search(glob)
+        if match is None:
+            done.append(glob)
+        else:
+            start, end = glob[: match.start()], glob[match.end() :]
+            todo += [f"{start}{part}{end}" for part in reversed(match[1].split(","))]
+        if len(done) + len(todo) > _MAX_GLOBS:
+            return None
+    return done
 
 
 def _js_collected(path: PurePosixPath, rel: PurePosixPath, rules: _JsCollection) -> bool:
-    posix_path = path.as_posix()
-    posix_rel = rel.as_posix()
-
-    # 1. Regex patterns (e.g. Jest testRegex)
-    for reg in rules.regexes:
-        try:
-            if re.search(reg, posix_path) or re.search(reg, posix_rel):
-                return True
-        except re.error:
-            continue
-
-    # 2. Glob patterns (Vitest include, Jest testMatch), relative to the config directory
+    # Jest matches ``testRegex`` against the absolute path, so a folder at the
+    # repository root still has a slash before it.
+    absolute = f"/{path.as_posix()}"
+    if any(regex.search(absolute) for regex in _compiled_regexes(rules.regexes)):
+        return True
+    # Vitest ``include`` and Jest ``testMatch`` are relative to the config's root.
     globs = _compiled_globs(rules.patterns)
     if globs is None:
         return False
     positives, negations = globs
+    posix_rel = rel.as_posix()
     return any(p.fullmatch(posix_rel) for p in positives) and not any(
         n.fullmatch(posix_rel) for n in negations
     )
+
+
+# The patterns come from the indexed repository and Python's ``re`` has no time
+# limit, so one that could backtrack for long is not run. Over a limit a pattern
+# promotes nothing, as with any other pattern that cannot be read.
+_MAX_GLOBS = 64
+_MAX_PATTERN = 200
+_MAX_GLOB_WILDCARDS = 8
+_MAX_SEGMENT_WILDCARDS = 2
+_MAX_SPANS = 3
+_MAX_PATH = 300
+_WILDCARD = re.compile(r"\*+|[?+@]\(|\|")
+_BRACES = re.compile(r"\{([^{}]+)\}")
+_ONE_CHARACTER = re.compile(r"\\.|\[(?:\\.|[^\]\\])*\]")
+
+
+def _bounded_regex(regex: str) -> bool:
+    """Whether *regex* tries few enough ways to match a path.
+
+    Each repeat multiplies the work by the path's length and each choice doubles
+    it, so a second repeat leaves room for a short pattern with one choice. A
+    repeated group is out.
+    """
+    if len(regex) > _MAX_PATTERN:
+        return False
+    body = _ONE_CHARACTER.sub("c", regex)
+    # Flags inside a pattern are Python's own, and change what a repeat applies to.
+    if re.search(r"\)[*+{]|\(\?[a-zA-Z-]", body):
+        return False
+    repeats = len(re.findall(r"[*+{]", body))
+    choices = body.count("|") + body.count("?")
+    return (repeats <= 1 and choices <= 6) or (repeats == 2 and choices <= 1 and len(body) <= 60)
+
+
+def _bounded_glob(glob: str) -> bool:
+    """The same for a glob: a match retries each wildcard of a segment against the others."""
+    if len(glob) > _MAX_PATTERN or len(_WILDCARD.findall(glob)) > _MAX_GLOB_WILDCARDS:
+        return False
+    segments = glob.split("/")
+    return segments.count("**") <= _MAX_SPANS and all(
+        seg.count("*") <= _MAX_SEGMENT_WILDCARDS for seg in segments
+    )
+
+
+def _compiled(regex: str) -> re.Pattern[str] | None:
+    try:
+        return re.compile(regex)
+    except (re.error, OverflowError):
+        return None
+
+
+@lru_cache(maxsize=256)
+def _compiled_regexes(patterns: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
+    return tuple(filter(None, map(_compiled, filter(_bounded_regex, patterns))))
 
 
 @lru_cache(maxsize=256)
@@ -170,14 +228,20 @@ def _compiled_globs(
     positives: list[re.Pattern[str]] = []
     negations: list[re.Pattern[str]] = []
     for pat in patterns:
-        for glob in _expand_braces(pat):
+        globs = _expand_braces(pat)
+        if globs is None:
+            if pat.startswith("!"):
+                return None
+            continue
+        for glob in globs:
             negated = glob.startswith("!") and not glob.startswith("!(")
-            regex = _glob_regex(glob[1:] if negated else glob)
-            if regex is None:
+            regex = _glob_regex(glob[1:] if negated else glob) if _bounded_glob(glob) else None
+            compiled = None if regex is None else _compiled(regex)
+            if compiled is None:
                 if negated:
                     return None
                 continue
-            (negations if negated else positives).append(re.compile(regex))
+            (negations if negated else positives).append(compiled)
     return tuple(positives), tuple(negations)
 
 
@@ -204,7 +268,8 @@ def _glob_regex(glob: str) -> str | None:
     return "".join(out)
 
 
-_EXTGLOB_QUANTIFIERS = {"?": "?", "*": "*", "+": "+", "@": ""}
+# A repeat stops at three, which no real name passes and no crafted one can abuse.
+_EXTGLOB_QUANTIFIERS = {"?": "?", "*": "{0,3}", "+": "{1,3}", "@": ""}
 
 
 def _segment_regex(seg: str) -> str | None:
@@ -220,9 +285,11 @@ def _segment_regex(seg: str) -> str | None:
             end = _closing_paren(seg, i + 1)
             if end is None:
                 return None
-            raw_alts = [_segment_regex(alt) for alt in _split_alternatives(seg[i + 2 : end])]
+            raw = _split_alternatives(seg[i + 2 : end])
+            raw_alts = [_segment_regex(alt) for alt in raw]
             alts = [a for a in raw_alts if a is not None]
-            if len(alts) != len(raw_alts):
+            # A wildcard or a group inside a repeat would be tried once per round.
+            if len(alts) != len(raw_alts) or (c in "*+" and re.search(r"[*(]", "".join(raw))):
                 return None
             out.append(f"(?:{'|'.join(alts)}){_EXTGLOB_QUANTIFIERS[c]}")
             i = end + 1
@@ -283,11 +350,11 @@ def _split_alternatives(text: str) -> list[str]:
 
 def _normalize_jest_glob(glob: str) -> str:
     """Normalize ``<rootDir>`` tokens in Jest glob patterns."""
-    if glob.startswith("<rootDir>/"):
-        return glob[len("<rootDir>/") :]
-    if glob.startswith("<rootDir>"):
-        return glob[len("<rootDir>") :]
-    return glob
+    negation = "!" if glob.startswith("!") else ""
+    body = glob.removeprefix("!")
+    if body.startswith("<rootDir>"):
+        body = body.removeprefix("<rootDir>").removeprefix("/")
+    return negation + body
 
 
 def _unquote_string(text: str) -> str | None:
@@ -328,7 +395,7 @@ def _extract_ast_string_array(array_node: Node) -> list[str] | None:
 
 def _node_key(pair: Node) -> str | None:
     key_node = pair.child_by_field_name("key")
-    if not key_node:
+    if key_node is None or key_node.type == "computed_property_name":
         return None
     return key_node.text.decode("utf-8").strip("'\"`")
 
@@ -403,7 +470,7 @@ def _ast_root(node: Node | None) -> str | None:
 
 def _vitest_rules(config: Mapping[str, Node], *, project: bool) -> dict[str, Any] | None:
     test = _config_fields(config["test"]) if "test" in config else config if project else None
-    if test is None:
+    if test is None or "dir" in test:
         return None
     root = _ast_root(test.get("root", config.get("root")))
     include = _ast_patterns(test, "include")
@@ -450,10 +517,21 @@ def _parse_vitest_ast(root: Node, *, is_workspace: bool = False) -> dict[str, An
     return rules
 
 
+# What a config collects cannot be told without these, and they are not read.
+_JEST_NARROWS = ("roots", "projects", "testPathIgnorePatterns")
+
+
+def _jest_is_read(options: Mapping[str, Any]) -> bool:
+    """Whether *options* name the tests, and by nothing but the keys read here."""
+    return ("testMatch" in options or "testRegex" in options) and not any(
+        key in options for key in _JEST_NARROWS
+    )
+
+
 def _parse_jest_ast(root: Node) -> dict[str, Any] | None:
     value = _config_export(root)
     fields = _config_fields(_config_argument(value)) if value is not None else None
-    if fields is None or not {"testMatch", "testRegex"}.intersection(fields):
+    if fields is None or not _jest_is_read(fields):
         return None
     patterns = _ast_patterns(fields, "testMatch")
     root_dir = _ast_root(fields.get("rootDir"))
@@ -490,7 +568,7 @@ def _json_strings(value: object) -> tuple[str, ...] | None:
 
 
 def _jest_json_options(data: object) -> dict[str, Any] | None:
-    if not isinstance(data, Mapping) or not {"testMatch", "testRegex"}.intersection(data):
+    if not isinstance(data, Mapping) or not _jest_is_read(data):
         return None
     patterns = _json_strings(data.get("testMatch", []))
     raw_regexes = data.get("testRegex", [])
@@ -506,7 +584,7 @@ def _vitest_json_project(item: object) -> dict[str, Any] | None:
     if not isinstance(item, Mapping):
         return None
     test = item.get("test", item)
-    if not isinstance(test, Mapping):
+    if not isinstance(test, Mapping) or "dir" in test:
         return None
     raw_root = test.get("root", item.get("root", "."))
     root = _static_root(raw_root) if isinstance(raw_root, str) else None
@@ -530,14 +608,11 @@ def _vitest_json_options(data: object) -> dict[str, Any] | None:
     return {"projects": tuple(projects)}
 
 
-def _json_config(
-    name: str, text: str, data: Mapping[str, Any] | None
-) -> tuple[bool, dict[str, Any] | None]:
-    if data is None:
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            return name != "package.json", None
+def _json_config(name: str, text: str) -> tuple[bool, dict[str, Any] | None]:
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        return name != "package.json", None
     if name == "package.json":
         if not isinstance(data, Mapping) or "jest" not in data:
             return False, None
@@ -547,14 +622,12 @@ def _json_config(
     return True, _jest_json_options(data)
 
 
-def js_test_config(
-    name: str, text: str = "", *, json_data: Mapping[str, Any] | None = None
-) -> tuple[bool, dict[str, Any] | None]:
+def js_test_config(name: str, text: str) -> tuple[bool, dict[str, Any] | None]:
     """Whether a config governs a directory, and its statically known options."""
     if name not in JS_TEST_CONFIG_NAMES:
         return False, None
     if name.endswith(".json"):
-        return _json_config(name, text, json_data)
+        return _json_config(name, text)
 
     import tree_sitter_typescript
     from tree_sitter import Language, Parser
@@ -574,13 +647,6 @@ def js_test_config(
     return True, _parse_vitest_ast(root, is_workspace=name.startswith("vitest.workspace"))
 
 
-def js_test_options(
-    name: str, text: str = "", *, json_data: Mapping[str, Any] | None = None
-) -> dict[str, Any] | None:
-    """Literal collection options, or None for an absent or dynamic config."""
-    return js_test_config(name, text, json_data=json_data)[1]
-
-
 def _collection(options: Mapping[str, Any]) -> _JsCollection:
     return _JsCollection(
         tuple(options.get("patterns", ())),
@@ -590,22 +656,25 @@ def _collection(options: Mapping[str, Any]) -> _JsCollection:
 
 
 def js_test_roots(configs: Iterable[tuple[str, Mapping[str, Any] | None]]) -> JsTestRoots:
-    """Build roots from configs, including unknown configs that shadow ancestors."""
-    chosen: dict[str, tuple[int, Mapping[str, Any] | None]] = {}
+    """Build roots from configs, including unknown configs that shadow ancestors.
+
+    A folder may hold one config per runner: each collects on its own.
+    """
+    chosen: dict[tuple[str, bool], tuple[int, Mapping[str, Any] | None]] = {}
     for path, options in configs:
         p = PurePosixPath(path)
-        key = "" if str(p.parent) == "." else str(p.parent)
+        key = ("" if str(p.parent) == "." else str(p.parent), p.name in JEST_CONFIG_NAMES)
         rank = _JS_CONFIG_PRECEDENCE.get(p.name, len(_JS_CONFIG_PRECEDENCE))
         if key not in chosen or rank < chosen[key][0]:
             chosen[key] = (rank, options)
-    return JsTestRoots(
-        {
-            key: (_collection(options), *map(_collection, options.get("projects", ())))
-            for key, (_, options) in chosen.items()
-            if options is not None
-        },
-        frozenset(key for key, (_, options) in chosen.items() if options is None),
-    )
+    by_dir: dict[str, tuple[_JsCollection, ...]] = {}
+    for (key, _jest), (_rank, options) in chosen.items():
+        if options is not None:
+            # Vitest ignores the root's own ``include`` once it lists projects.
+            projects = options.get("projects", (options,))
+            by_dir[key] = (*by_dir.get(key, ()), *map(_collection, projects))
+    unread = frozenset(key for (key, _jest), (_rank, options) in chosen.items() if options is None)
+    return JsTestRoots(by_dir, unread)
 
 
 def read_js_test_roots(texts: Iterable[tuple[str, str]]) -> JsTestRoots:

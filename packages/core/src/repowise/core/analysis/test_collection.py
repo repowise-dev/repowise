@@ -33,6 +33,7 @@ from typing import Any, NamedTuple
 
 import structlog
 
+from ..js_test_roots import JS_TEST_CONFIG_NAMES, JsTestRoots, read_js_test_roots
 from ..pytest_roots import PytestRoots
 from .function_hunks import FileFunctions
 from .test_selection import Selection, TestSelectionConfig, is_runnable_test, project_dirs
@@ -68,14 +69,23 @@ class Checkout:
     holding: Callable[[Collection[str]], Collection[str] | None] | None = None
 
     @functools.cached_property
+    def js_test_roots(self) -> JsTestRoots:
+        """Where the tracked Vitest and Jest configs collect tests."""
+        configs = [p for p in self.tracked if PurePosixPath(p).name in JS_TEST_CONFIG_NAMES]
+        with ThreadPoolExecutor(_READERS) as pool:
+            texts = pool.map(lambda p: self.read(p) or "", configs)
+            return read_js_test_roots(zip(configs, texts, strict=True))
+
+    @functools.cached_property
     def tests(self) -> tuple[list[str], list[str]]:
         """The tracked tests a runner collects, and the files that may be one but cannot be read.
 
-        A name decides where it can; else the text of a file in a test tree does
-        (:mod:`.test_case_text`), and a ``.test`` file is tcltest's by its content.
+        A name decides where it can. Else the text does, of a file in a test tree or
+        one a Vitest or Jest config collects (:mod:`.test_case_text`), and a ``.test``
+        file is tcltest's by its content.
         """
         from ..ingestion.traverser import _tcltest_language
-        from .test_case_text import content_decides, holds_test_case
+        from .test_case_text import collected_by_config, content_decides, holds_test_case
 
         tests: list[str] = []
         unreadable: list[str] = []
@@ -89,12 +99,18 @@ class Checkout:
                     unreadable.append(path)
                 elif _tcltest_language(Path(path), text.encode("utf-8")) == "tcl":
                     tests.append(path)
-            elif content_decides(path, self.roots):
+            elif content_decides(path, self.roots) or self.js_test_roots.collects(path):
                 unsaid.append(path)
+
+        def is_one(path: str) -> bool:
+            if content_decides(path, self.roots):
+                return holds_test_case(path, self.read(path) or "", self.roots)
+            return collected_by_config(path, self.js_test_roots, self.read)
+
         # Opening each file is most of the cost on a cold disk, so several at once.
         # One that cannot be read stays a helper, as its name says.
         with ThreadPoolExecutor(_READERS) as pool:
-            held = pool.map(lambda p: holds_test_case(p, self.read(p) or "", self.roots), unsaid)
+            held = pool.map(is_one, unsaid)
             tests += itertools.compress(unsaid, held)
         return sorted(tests), sorted(unreadable)
 

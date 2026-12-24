@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from repowise.core.js_test_roots import js_test_options, read_js_test_roots
+from repowise.core.js_test_roots import js_test_config, read_js_test_roots
 
 _VITEST_CONFIG = (
     'export default defineConfig({ test: { include: ["**/*.vitest.ts", "**/*.eval.ts"] } });\n'
@@ -97,11 +99,11 @@ def test_package_json_with_jest_key_in_package_directory() -> None:
 
 def test_options_extracted_from_parsed_package_json() -> None:
     parsed = {"name": "app", "jest": {"testMatch": ["<rootDir>/spec/**/*.ts"]}}
-    assert js_test_options("package.json", json_data=parsed) == {
+    assert js_test_config("package.json", json.dumps(parsed))[1] == {
         "patterns": ("spec/**/*.ts",),
         "regexes": (),
     }
-    assert js_test_options("README.md", "hello") is None
+    assert js_test_config("README.md", "hello") == (False, None)
 
 
 def test_a_test_key_inside_a_plugin_option_is_not_the_test_block() -> None:
@@ -165,6 +167,11 @@ def test_jest_default_extglob_pattern(path, expected) -> None:
     assert roots.collects(path) is expected
 
 
+def test_the_longer_jest_default_is_read() -> None:
+    roots = _vitest("**/?(*.)+(spec|test).?([mc])[jt]s?(x)")
+    assert roots.collects("src/a.test.ts") is roots.collects("src/a.spec.mts") is True
+
+
 def test_a_negation_pattern_excludes() -> None:
     roots = _vitest("**/*.vitest.ts", "!legacy/**")
     assert roots.collects("src/a.vitest.ts") is True
@@ -201,13 +208,114 @@ export default defineConfig({
     assert roots.collects("src/unit/app.ts") is False
 
 
-def test_nested_jest_patterns_never_collect_from_the_parent_root() -> None:
-    config = """
-module.exports = {
-  testMatch: ["**/*.spec.ts"],
-  projects: [{ rootDir: "packages/app", testMatch: ["<rootDir>/src/**/*.ts"] }]
-};
-"""
+@pytest.mark.parametrize(
+    "narrows",
+    [
+        'projects: [{ rootDir: "packages/app", testMatch: ["<rootDir>/src/**/*.ts"] }]',
+        'roots: ["<rootDir>/checks"]',
+        'testPathIgnorePatterns: ["/src/"]',
+        '["testMatch"]: patterns()',
+    ],
+)
+def test_a_jest_setting_that_narrows_the_tests_makes_the_config_unknown(narrows: str) -> None:
+    config = f'module.exports = {{ testMatch: ["**/*.ts"], {narrows} }};'
+    assert read_js_test_roots([("jest.config.js", config)]).collects("src/app.ts") is None
+
+
+def test_a_vitest_dir_makes_the_config_unknown() -> None:
+    config = 'export default defineConfig({ test: { dir: "tests", include: ["**/*.ts"] } });'
+    assert read_js_test_roots([("vitest.config.ts", config)]).collects("src/health.ts") is None
+
+
+def test_a_jest_negation_reads_the_root_token() -> None:
+    config = 'module.exports = { testMatch: ["**/*.ts", "!<rootDir>/src/**"] };'
     roots = read_js_test_roots([("jest.config.js", config)])
-    assert roots.collects("src/unit/app.spec.ts") is True
-    assert roots.collects("src/unit/app.ts") is False
+    assert (roots.collects("checks/a.ts"), roots.collects("src/a.ts")) == (True, False)
+
+
+def test_both_runners_of_one_folder_collect() -> None:
+    jest = {"jest": {"testMatch": ["**/*.eval.ts"]}}
+    roots = read_js_test_roots(
+        [
+            ("vitest.config.ts", 'export default { test: { include: ["**/*.vitest.ts"] } };'),
+            ("package.json", json.dumps(jest)),
+        ]
+    )
+    assert roots.collects("src/a.vitest.ts") is roots.collects("src/a.eval.ts") is True
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"testMatch": ["src/[z-a].ts"]}, {"testRegex": "a{4294967296}"}, {"testRegex": "[z-a]"}],
+)
+def test_a_pattern_that_does_not_compile_collects_nothing(options: dict) -> None:
+    roots = read_js_test_roots([("jest.config.json", json.dumps(options))])
+    assert roots.collects("src/a.ts") is False
+
+
+def test_a_negation_that_does_not_compile_promotes_nothing() -> None:
+    assert _vitest("**/*.ts", "![z-a].ts").collects("src/a.ts") is False
+
+
+def test_vitest_ignores_the_root_include_beside_projects() -> None:
+    config = """
+export default defineConfig({
+  test: { include: ["**/*.ts"], projects: [{ root: "app", test: { include: ["*.eval.ts"] } }] }
+})
+"""
+    roots = read_js_test_roots([("vitest.config.ts", config)])
+    assert roots.collects("app/a.eval.ts") is True
+    assert roots.collects("src/a.ts") is False
+
+
+def test_a_test_regex_sees_a_slash_before_the_first_folder() -> None:
+    config = 'module.exports = { testRegex: "/checks/.*\\\\.ts$" };\n'
+    roots = read_js_test_roots([("jest.config.js", config)])
+    assert roots.collects("checks/a.ts") is True
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize(
+    "regex",
+    ["(a+)+$", "(a|a)*$", ".*.*.*.*b$", "a?" * 40 + "a" * 40, "(a|a)" * 30 + "b", "a{1,99}" * 9, "(?x)(a+) +$", ".*.*(a?|a?)" + "a" * 60 + "Z"],
+)
+def test_a_regex_that_could_run_for_ever_collects_nothing(regex: str) -> None:
+    roots = read_js_test_roots([("jest.config.json", json.dumps({"testRegex": regex}))])
+    assert roots.collects("a" * 200 + ".ts") is False
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize(
+    "glob",
+    [
+        "{a,b}" * 30 + ".ts",
+        "*(a|a|aa)" * 3 + "b",
+        "*a" * 40,
+        "*a" * 6 + "b",
+        "**a" * 3 + "b",
+        "+(*a)b",
+        "+(+(+(+(a))))b",
+        "**/" * 6 + "b",
+        "{" * 5000,
+        "a/" * 5000 + "*.ts",
+        "!" * 5000 + "<rootDir>/a.ts",
+    ],
+)
+def test_a_glob_that_could_grow_for_ever_collects_nothing(glob: str) -> None:
+    assert _vitest(glob).collects("a" * 200 + ".ts") is False
+
+
+@pytest.mark.parametrize(
+    "regex",
+    [
+        r"(/__tests__/.*|(\.|/)(test|spec))\.[jt]sx?$",
+        r".*\.e2e-spec\.ts$",
+        r"^.+\.check\.tsx?$",
+        r".*\.(check|spec)\..*$",
+    ],
+)
+def test_the_usual_test_regexes_are_read(regex: str) -> None:
+    roots = read_js_test_roots([("jest.config.json", json.dumps({"testRegex": regex}))])
+    assert any(
+        roots.collects(p) for p in ("src/__tests__/a.ts", "src/a.e2e-spec.ts", "src/a.check.ts")
+    )

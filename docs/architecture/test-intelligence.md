@@ -256,6 +256,13 @@ still runs everything. This covers Python (outside a pytest config, or with a na
 `python_files` takes), JavaScript and TypeScript, Java and Kotlin, C# and F#, C++ and Rust.
 Go, Ruby, PHP and Perl runners go by the file name, and so does selection.
 
+A JavaScript or TypeScript file elsewhere is a test when a Vitest or Jest config above it
+collects it (`test.include`, `testMatch`, `testRegex`) and it declares a case, whatever its
+name (`stream.vitest.ts`): `core/js_test_roots.py`. A config that is computed, or narrows its
+tests with a setting that is not read (`dir`, `roots`, `projects` of Jest,
+`testPathIgnorePatterns`), changes nothing. The index applies the same rule, so such a file
+leaves the production health numbers, dead code and entry points.
+
 ## Module-level changes
 
 pytest-cov records a module's top-level lines (imports, constants, class bodies,

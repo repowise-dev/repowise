@@ -52,6 +52,7 @@ from ..fs_walk import (
     UnlistableDirectoryError,
     is_unity_state_dir,
 )
+from ..js_test_roots import JS_TEST_CONFIG_NAMES, JsTestRoots, js_test_config, js_test_roots
 from ..owned_paths import MANAGED_FILES, OWNED_PATTERNS, only_repowise_differs
 from ..phpunit_roots import (
     PHPUNIT_CONFIG_NAMES,
@@ -522,6 +523,8 @@ class FileTraverser:
             contract walk reads ``schema.prisma``. The index never passes it.
         unparsed_size_limits: Per-extension byte ceilings for caller-read formats.
             Other files retain the usual limits.
+        js_test_configs: Whether to read the Vitest and Jest configs. A walk that does
+            not use ``is_test`` passes False and saves the reads.
     """
 
     def __init__(
@@ -535,6 +538,7 @@ class FileTraverser:
         include_nested_repos: bool = False,
         keep_unparsed: frozenset[str] = frozenset(),
         unparsed_size_limits: dict[str, int] | None = None,
+        js_test_configs: bool = True,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self._keep_unparsed = keep_unparsed
@@ -579,6 +583,7 @@ class FileTraverser:
         # (:meth:`package_root_dirs`, :meth:`dir_chain_skipped`) never need them.
         self._console_scripts: ConsoleScriptTables | None = None
         self._console_scripts_prune_nested = not (include_submodules or include_nested_repos)
+        self._js_test_configs = js_test_configs
         self.stats = TraversalStats()
         if not include_submodules:
             self.stats.unindexed_submodules = [
@@ -628,6 +633,7 @@ class FileTraverser:
                     self._console_scripts = _collect_console_scripts(
                         self.repo_root,
                         prune_nested_git=self._console_scripts_prune_nested,
+                        js_test_configs=self._js_test_configs,
                     )
         return self._console_scripts
 
@@ -1209,6 +1215,13 @@ class FileTraverser:
             rel_str.lower().endswith(CONTENT_TEST_SUFFIXES)
             and declares_test(rel_str, _read_head(abs_path))
         )
+        if not is_test and tables.js_test_roots.by_dir:
+            # Deferred: the analysis package imports ingestion.
+            from ..analysis.test_case_text import collected_by_config
+
+            is_test = collected_by_config(
+                rel_str, tables.js_test_roots, lambda _path: _read_text(abs_path)
+            )
         name_match = _name_is_entry(abs_path, language)
         named = name_match and not not_an_execution_start(rel_str, language)
         source, whole = _start_source(
@@ -1854,6 +1867,13 @@ _APPLICATION_MAIN_SNIFF_BYTES = 16384
 _PYTHON_START_READ_BYTES = 1024 * 1024
 
 
+def _read_text(abs_path: Path) -> str | None:
+    try:
+        return abs_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+
+
 def _start_source(
     abs_path: Path, language: str, size_bytes: int, *, whole_python: bool
 ) -> tuple[str | None, bool]:
@@ -1934,10 +1954,12 @@ class ConsoleScriptTables(NamedTuple):
     """Where PHPUnit collects tests, which decides a test-named PHP class."""
     dotnet_test_projects: DotnetTestProjects = DotnetTestProjects()
     """.NET test projects, which govern .cs files beneath them."""
+    js_test_roots: JsTestRoots = JsTestRoots()
+    """Where Vitest or Jest collects tests, whatever the files are named."""
 
 
 def _collect_console_scripts(
-    repo_root: Path, *, prune_nested_git: bool = True
+    repo_root: Path, *, prune_nested_git: bool = True, js_test_configs: bool = True
 ) -> ConsoleScriptTables:
     """Console-script names, module targets and distribution names.
 
@@ -1948,7 +1970,8 @@ def _collect_console_scripts(
     distribution. Best-effort: unparsable files are skipped. The pytest
     configs (``pytest.ini``, ``tox.ini``, ``setup.cfg`` and the same
     ``pyproject.toml``) and PHPUnit configs (``phpunit.xml``,
-    ``phpunit.dist.xml``, ``phpunit.xml.dist``) come off this one walk.
+    ``phpunit.dist.xml``, ``phpunit.xml.dist``) come off this one walk, and so
+    do the Vitest and Jest configs.
     """
     from repowise.core.fs_walk import iter_glob
 
@@ -1961,7 +1984,13 @@ def _collect_console_scripts(
     phpunit_configs: list[tuple[str, Any]] = []
     phpunit_unreadable: list[str] = []
     csproj_files: list[tuple[str, str]] = []
-    manifest_patterns = (*PYTEST_CONFIG_NAMES, *PHPUNIT_CONFIG_NAMES, "*.csproj")
+    js_configs: list[tuple[str, dict | None]] = []
+    manifest_patterns = (
+        *PYTEST_CONFIG_NAMES,
+        *PHPUNIT_CONFIG_NAMES,
+        *(JS_TEST_CONFIG_NAMES if js_test_configs else ()),
+        "*.csproj",
+    )
     try:
         config_files = list(
             iter_glob(repo_root, manifest_patterns, prune_nested_git=prune_nested_git)
@@ -1979,6 +2008,11 @@ def _collect_console_scripts(
                 csproj_files.append((rel, ""))
             continue
         rel = config_file.relative_to(repo_root).as_posix()
+        if name in JS_TEST_CONFIG_NAMES:
+            present, options = js_test_config(name, _read_text(config_file) or "")
+            if present:
+                js_configs.append((rel, options))
+            continue
         if name in PHPUNIT_CONFIG_NAMES:
             try:
                 text = config_file.read_text(encoding="utf-8")
@@ -2011,6 +2045,7 @@ def _collect_console_scripts(
         pytest_roots(pytest_configs, unreadable),
         phpunit_roots(phpunit_configs, phpunit_unreadable),
         read_dotnet_test_projects(csproj_files),
+        js_test_roots(js_configs),
     )
 
 
