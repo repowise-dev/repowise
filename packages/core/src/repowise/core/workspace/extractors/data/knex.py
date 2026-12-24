@@ -124,14 +124,14 @@ class KnexDialect:
             else:
                 # `knex.select(...)` names columns; the table is its chain's `from`.
                 table_args = next((link.args for link in links if link.name in _TABLE_METHODS), [])
-            tables, refused = strings.resolve(table_args[:1], _FIRST)
-            if refused or not tables:
-                continue
-            verb = _verb([link.name for link in links])
-            found.append((_ALIAS_RE.sub("", tables[0]), verb, line_at(content, m.start())))
             for link in links:
                 if link.name in _JOINS:
                     joined, refused = strings.resolve(link.args[:1], _FIRST)
                     if joined and not refused:
                         found.append((_ALIAS_RE.sub("", joined[0]), "join", line_at(content, link.offset)))
+            tables, refused = strings.resolve(table_args[:1], _FIRST)
+            if refused or not tables:
+                continue
+            verb = _verb([link.name for link in links])
+            found.append((_ALIAS_RE.sub("", tables[0]), verb, line_at(content, m.start())))
         return dedup_consumers(ctx, self.name, found)

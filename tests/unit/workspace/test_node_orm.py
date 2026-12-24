@@ -272,6 +272,23 @@ class TestKnex:
             ("consumer", "orders", "update"),
         ]
 
+    def test_static_joins_with_dynamic_base_tables(self, tmp_path: Path) -> None:
+        text = (
+            "import { TABLES } from './names.js';\n"
+            "function query(tableName) {\n"
+            "  return knex(tableName)\n"
+            "    .leftJoin('orders as o', 'o.id', 'base.order_id')\n"
+            "    .join(runtimeName).innerJoin(TABLES.users).update(row);\n"
+            "}\n"
+            "knex.select('*').from(runtimeTable).crossJoin('roles').del();\n"
+        )
+        repo = _write(tmp_path, {"names.js": "export const TABLES = { users: 'users' };", "q.js": text})
+        assert sorted((c.contract_id, c.meta["verb"], c.line) for c in DataExtractor().extract(repo, "app")) == [
+            ("data::orders", "join", 4),
+            ("data::roles", "join", 7),
+            ("data::users", "join", 5),
+        ]
+
     def test_refuses_dynamic_and_unrelated_joins(self, tmp_path: Path) -> None:
         text = (
             "knex('orders').join(subquery.as('x')).join(() => 'users')\n"
