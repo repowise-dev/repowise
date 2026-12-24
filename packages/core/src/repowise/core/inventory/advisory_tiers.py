@@ -30,6 +30,7 @@ from the same stored document: it never fetches a feed.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,6 +61,10 @@ from repowise.core.inventory.vuln_reach import (
 #: the import that bound its type, so only a call on a type a single-type
 #: import names reaches a declared artifact (``jvm_packages``).
 CALL_SITE_ECOSYSTEMS = frozenset({"pypi", "maven"})
+
+#: Packages that hold only type declarations. A call on such a type runs the library it
+#: describes (``boto3``), never this package.
+_TYPES_ONLY = re.compile(r"(mypy_boto3|types_boto3|types_aiobotocore|types_aioboto3)(_\w+)?")
 
 #: The tiers the surfaces show, strongest first. Ceiling: no symbol-level
 #: claim is made (OSV names no PyPI or npm symbols, and Go import-path
@@ -423,7 +428,13 @@ def _tier_all(joined: _Joined, calls: Sequence[Any]) -> list[TieredAdvisory]:
     out: list[TieredAdvisory] = []
     for p in joined.packages:
         # A type an on-demand import may supply is not proof enough for a call.
-        pkg_calls = [c for c in calls if c.external_node in p.nodes and c.binding != "wildcard"]
+        pkg_calls = [
+            c
+            for c in calls
+            if c.external_node in p.nodes
+            and c.binding != "wildcard"
+            and not _TYPES_ONLY.fullmatch(c.package)
+        ]
         known = joined.facts.calls_complete and p.ecosystem in CALL_SITE_ECOSYSTEMS
         for advisory, affected, version in p.verdicts:
             tier = tier_advisory(

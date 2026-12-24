@@ -449,6 +449,7 @@ def test_what_an_import_binds_is_no_value_of_a_type(tmp_path: Path) -> None:
         ("import threading", "    with threading.Lock() as held:\n        held.real(x)\n"),
         ("from fastapi import Query", "    q = Query(None)\n    q.strip()\n"),
         ("from sqlmodel import Field", "    q = Field(None)\n    q.strip()\n"),
+        ("from colors import Color", "    Color.Red.mix(x)\n    c = Color.Red\n    c.mix(x)\n"),
         ("from werkzeug.local import LocalProxy", "    p = LocalProxy(x)\n    p.log(x)\n"),
         ("import wrapt", "    p = wrapt.ObjectProxy(x)\n    p.log(x)\n"),
     ],

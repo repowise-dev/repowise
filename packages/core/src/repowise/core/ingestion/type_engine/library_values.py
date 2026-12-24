@@ -213,7 +213,8 @@ def _type_called(outside: Sequence[str], member: str) -> str | None:
 
 def is_type(name: str) -> bool:
     """Whether a library's *name* can be a type: by its case, for nobody read it. A
-    constant of a class (``Color.RED``) is none."""
+    constant of a class (``Color.RED``) is none. ``Color.Red`` may be a nested class, so a
+    reader of an expression asks :meth:`LibraryValues._names` as well."""
     around, _, last = name.rpartition(".")
     last = last.lstrip("_")
     if name.startswith(NO_IMPORT):
