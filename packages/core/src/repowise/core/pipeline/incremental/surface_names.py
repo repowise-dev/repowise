@@ -379,7 +379,6 @@ def surface_keys(
 
 def _type_names(before: Any | None, after: Any | None) -> set[str]:
     """Names of the types either side of an edit declares."""
-    kinds = _TYPE_KINDS | {"type_alias"}
     return {
         sym.name
         for parsed in (before, after)
