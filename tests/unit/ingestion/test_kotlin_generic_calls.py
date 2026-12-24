@@ -52,7 +52,7 @@ def test_a_call_with_one_type_argument_and_one_argument_is_a_call_site(tmp_path:
     assert (16, "pick", None, 0) in sites
     assert (17, "Pair2", None, 2) in sites
     # The receivers a plain member call takes, a qualified type argument and a prefix operator.
-    assert (18, "get", "items", 1) in sites
+    assert (18, "get", "this.items", 1) in sites
     assert (19, "get", "holder", 1) in sites
     assert (20, "get", '""', 1) in sites
     assert (21, "pick", None, 1) in sites

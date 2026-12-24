@@ -3,8 +3,8 @@
 All analysis is graph traversal + SQL. No LLM calls. Must complete in
 < 10 seconds.
 
-The four detection passes (unreachable files, unused exports, unused
-internals, zombie packages) live as methods on this class. Constants,
+The detection passes (unreachable files, unused exports, unused internals,
+zombie packages, unused methods) live in ``passes/``. Constants,
 data models, dynamic-import markers and the symbol, decorator and
 source-scan rules live in sibling modules under this package.
 """
@@ -24,8 +24,10 @@ import structlog
 
 from ...code_origin import code_origin
 from ...ids import UNREAD_USES_ATTR
+from ...ingestion.dispatch_edges import overridden_members
 from ...ingestion.languages.text_loads import PAGE_SUFFIXES
 from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
+from ...ingestion.open_calls import OpenCalls
 from ...ingestion.symbol_identity import base_symbol_id, overload_sets
 from ...ingestion.traverser import TEMPLATE_REASON
 from ..published_packages import PUBLISHED_ROOTS
@@ -37,6 +39,7 @@ from .c_name_uses import (
 )
 from .constants import (
     _DEFAULT_DYNAMIC_PATTERNS,
+    _OPEN_CALL_USE_LANGUAGES,
     _PREPROCESSED_LANGUAGES,
     never_flag_path,
 )
@@ -78,6 +81,7 @@ from .finding_helpers import (  # noqa: F401  (moved helpers re-exported)
     _symbol_span,
 )
 from .go_name_uses import drop_go_package_uses
+from .godot_scripts import computed_loads
 from .jvm_reflections import drop_reflections_findings
 from .kotlin_multiplatform import settle_platform_declarations
 from .load_time_calls import mark_load_time_calls
@@ -100,6 +104,7 @@ from .pascal_name_uses import drop_pascal_name_uses
 from .passes.unreachable_files import UnreachableFilePass
 from .passes.unused_exports import UnusedExportPass
 from .passes.unused_internals import UnusedInternalPass
+from .passes.unused_methods import UnusedMethodPass
 from .passes.zombie_packages import ZombiePackagePass
 from .published_api import BuildFacts, demote_published_api
 from .risk_factors import (
@@ -241,6 +246,8 @@ class DeadCodeAnalyzer:
         self._dynamic_import_files = find_dynamic_import_files(
             parsed_files or {}, source_map
         ) | find_dynamic_edge_files(graph)
+        godot_loaders, godot_folders = computed_loads(self._parsed_files, self._source_map)
+        self._dynamic_import_files |= godot_loaders
         # Parent directories of the above, precomputed once.
         #
         # the unreachable-file pass asks "does any dynamic-import file sit
@@ -257,7 +264,7 @@ class DeadCodeAnalyzer:
         # or update them together.
         self._dynamic_import_dirs: set[str] = {
             str(Path(dif).parent) for dif in self._dynamic_import_files
-        }
+        } | godot_folders
         self._jsx_namespace_files: set[str] = _find_jsx_namespace_files(
             parsed_files or {}, source_map
         )
@@ -285,8 +292,8 @@ class DeadCodeAnalyzer:
         self._guard_cache: dict[str, list[tuple[str, str, str]]] = {}
         # {base id: overload member ids}, built on first use.
         self._overload_units: dict[str, list[str]] | None = None
-        # {member: callers of a call it may be the target of}, built on first use.
-        self._possible_callers: dict[str, set[str]] | None = None
+        # The calls left open that could run a symbol, built on first use.
+        self._open_calls: OpenCalls | None = None
         # Repo annotation classes that register what they annotate, built on first use.
         self._meta_annotations: MetaAnnotations | None = None
 
@@ -367,8 +374,8 @@ class DeadCodeAnalyzer:
 
         *on_step* is an optional callable invoked with a stage name after
         each detector finishes (``unreachable_files``, ``unused_exports``,
-        ``unused_internals``, ``zombie_packages``). Used by the CLI to
-        advance per-stage progress; safe to pass ``None``.
+        ``unused_internals``, ``zombie_packages``, ``unused_methods``). Used by
+        the CLI to advance per-stage progress; safe to pass ``None``.
         """
         cfg = config or {}
         dynamic_patterns = cfg.get("dynamic_patterns", _DEFAULT_DYNAMIC_PATTERNS)
@@ -384,6 +391,12 @@ class DeadCodeAnalyzer:
         with token_cache(cache_dir):
             findings = self._run_passes(cfg, dynamic_patterns, whitelist, on_step)
             findings = self._settle(findings)
+            # After the settling, which reads names for the other kinds: this pass
+            # searches them itself, member by member.
+            if cfg.get("detect_unused_methods", True):
+                findings += UnusedMethodPass(self).run(dynamic_patterns, whitelist)
+                if on_step:
+                    on_step("unused_methods")
 
         min_conf = cfg.get("min_confidence", RISK_CAP_CONFIDENCE)
         hidden_below_threshold = sum(1 for f in findings if f.confidence < min_conf)
@@ -479,7 +492,7 @@ class DeadCodeAnalyzer:
         )
 
         findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
-        return apply_deletion_gate(findings, self.graph, self._repo_root)
+        return apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges."""
@@ -909,16 +922,24 @@ class DeadCodeAnalyzer:
                 return True
             if pred != node and pred not in visiting and self._has_inbound_use(pred, visiting):
                 return True
-        return False
+        # A base method with too many implementations for edges still runs each of them.
+        return any(
+            base not in visiting and self._has_inbound_use(base, visiting)
+            for base in overridden_members(self.graph, node)
+        )
 
     def _undecided_callers(self, node: str) -> set[str]:
-        """The callers of a call refused between *node* and others: one of them runs."""
-        if self._possible_callers is None:
-            self._possible_callers = {}
-            for caller, callees in self.graph.nodes(data="refused_callees"):
-                for callee in callees or ():
-                    self._possible_callers.setdefault(callee, set()).add(caller)
-        return self._possible_callers.get(node, set())
+        """The callers of a call left open between *node* and others: one of them runs."""
+        data = self.graph.nodes[node]
+        if data.get("language") in _OPEN_CALL_USE_LANGUAGES and data.get("kind") in ("function", "method"):
+            return {call.caller for call in self._open.reaching(node)}
+        return {call.caller for call in self._open.naming(node)}
+
+    @property
+    def _open(self) -> OpenCalls:
+        if self._open_calls is None:
+            self._open_calls = OpenCalls(self.graph)
+        return self._open_calls
 
     def _callers_of(self, member: str) -> set[str]:
         """Every symbol that calls *member* or may call it."""

@@ -292,6 +292,15 @@ def test_build_references_only_are_scored_as_partial():
     assert [r.code for r in m.evidence.reasons] == ["build_edges_only"]
 
 
+def test_an_unlinked_service_keeps_the_score_and_lowers_its_coverage():
+    linked = [_edge("A", "B"), _edge("B", "A")]
+    seen = compute_architecture_metrics(_graph(["A", "B"], linked))
+    m = compute_architecture_metrics(_graph(["A", "B", "alone"], linked))
+    assert seen.score is not None and m.score is not None
+    assert "all 2 services" in seen.evidence.coverage
+    assert "2 of 3 services" in m.to_dict()["evidence"]["coverage"]
+
+
 def test_a_connected_graph_is_measured():
     m = compute_architecture_metrics(_graph(["A", "B", "C"], [_edge("A", "B"), _edge("B", "C")]))
     assert m.evidence.state == "measured"

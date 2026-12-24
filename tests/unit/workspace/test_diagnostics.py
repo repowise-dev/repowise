@@ -384,6 +384,15 @@ def test_topic_misses_reach_the_diagnostics_apart_from_http():
     assert restored.to_dict() == diag.to_dict()
 
 
+def test_routes_left_out_are_named_per_repo_with_or_without_contracts():
+    from repowise.core.workspace.diagnostics import ExtractionDiagnostics
+
+    stats = {"api": {"http_provider_unresolved": 5}, "web": {"files_walked": 2}}
+    diag = build_diagnostics([_consumer("web", "http::GET::/u")], [], stats)
+    assert diag.http_routes_unresolved == {"api": 5}
+    assert ExtractionDiagnostics.from_dict(diag.to_dict()).to_dict() == diag.to_dict()
+
+
 def test_topic_misses_are_none_before_the_messaging_probe_ran():
     diag = build_diagnostics([_consumer("web", "http::GET::/u")], [], {"web": {}})
     assert diag.unrecognised_message_files is None

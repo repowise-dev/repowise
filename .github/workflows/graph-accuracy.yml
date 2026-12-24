@@ -8,21 +8,9 @@ on:
   push:
     branches: [main]
     paths: &paths
-      # GRAPH_SOURCES in ingestion/graph_fingerprint.py; a test keeps the two equal.
+      # GRAPH_SOURCES in ingestion/graph_fingerprint.py, without what a listed directory
+      # holds (type stubs, data files). A test keeps the two equal.
       - "packages/core/src/repowise/core/ingestion/**"
-      - "packages/core/src/repowise/core/ingestion/resolvers/dotnet/_data/types.json.gz"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/csharp.cs"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/abc.pyi"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/asyncio.pyi"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/builtins.pyi"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/collections.pyi"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/contextlib.pyi"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/copy.pyi"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/dataclasses.pyi"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/enum.pyi"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/functools.pyi"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/itertools.pyi"
-      - "packages/core/src/repowise/core/ingestion/type_engine/stubs/python/typing.pyi"
       - "packages/core/src/repowise/core/pipeline/incremental/**"
       - "packages/core/src/repowise/core/pipeline/phases/ingestion.py"
       - "packages/core/src/repowise/core/analysis/doc_drift/**"

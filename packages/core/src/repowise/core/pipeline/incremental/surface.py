@@ -26,12 +26,13 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from typing import Any
 
 from repowise.core.analysis.public_api import forwards
-from repowise.core.ingestion.call_java_scope import members_of_shared_names
+from repowise.core.ingestion.lang_helpers import swift
 from repowise.core.ingestion.models import Symbol
+from repowise.core.ingestion.nested_identity import members_of_shared_names
 from repowise.core.ingestion.type_engine.facts import Header, unpack_header, visible_digest
 from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT, changed_keys
 
@@ -99,6 +100,8 @@ class PatchPlan:
     ``retyped`` are the Go types an edit declared, dropped or embedded
     differently, with the types they embed: a chain through one spells only its
     fields, which the saved field records name.
+    ``value_members`` are the functions of objects and of other functions an edit added
+    or removed: only a file without kept typed reads is reached by such a name.
     ``widest_name`` is, for an edit that reaches too far, the name most of the
     reached files spell; the reason never holds it, as it is the user's code.
     """
@@ -120,6 +123,7 @@ class PatchPlan:
     roots_changed: frozenset[str] = frozenset()
     declarations: frozenset[tuple[Any, ...]] = frozenset()
     retyped: frozenset[str] = frozenset()
+    value_members: frozenset[str] = frozenset()
     widest_name: str | None = None
 
 
@@ -166,6 +170,8 @@ _VISIBLE_FIELDS = tuple(f.name for f in fields(Symbol) if f.name not in _BODY_FI
 
 def _symbol_key(sym: Any) -> tuple:
     """Everything another file can see of *sym*, hashable."""
+    if sym.language == "swift" and sym.signature:
+        sym = replace(sym, signature=swift.seen_by_callers(sym.signature))
     values = (getattr(sym, name) for name in _VISIBLE_FIELDS)
     return tuple(tuple(v) if isinstance(v, list) else v for v in values)
 
@@ -217,8 +223,8 @@ def surface_fingerprint(parsed: Any) -> str:
             ),
             key=repr,
         ),
-        # Java tells two classes of one name in a file apart by their lines.
-        members_of_shared_names(parsed.symbols) if parsed.file_info.language == "java" else (),
+        # Calls tell two classes of one name in a file apart by their lines.
+        members_of_shared_names(parsed.symbols),
         # What the type engine reads of a file: more than its symbols (operators,
         # bounds, whether a parameter may be left out).
         visible_digest(parsed.flow) if parsed.flow is not None else None,
@@ -529,6 +535,7 @@ def plan_patch(
         import_names=keys.import_names,
         switched=keys.switched,
         retyped=keys.retyped,
+        value_members=keys.value_members,
         roots_changed=roots_changed,
         declarations=_changed_declarations(surface_edits),
     )

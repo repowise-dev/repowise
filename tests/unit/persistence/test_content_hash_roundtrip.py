@@ -91,6 +91,7 @@ async def test_content_hash_round_trips_through_upsert_and_load(repo_dir):
         assert entry.provider_name == "mock"  # the stub-refusal guard's input
         assert entry.model_name == "mock-model"
         assert entry.content == "# Resolvers\n\nprose"
+        assert entry.title == "Resolvers"  # what other pages call it by
     finally:
         await engine.dispose()
 

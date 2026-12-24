@@ -35,7 +35,7 @@ from repowise.server.schemas import (
     PageSummaryResponse,
     PageVersionResponse,
 )
-from repowise.server.services.page_lookup import find_page, reachable_owners
+from repowise.server.services.page_lookup import find_page, find_retired_page, sole_owner
 
 logger = structlog.get_logger(__name__)
 
@@ -66,27 +66,23 @@ async def _sole_page_of_type(
     named id, because the retired id carries nothing that identifies the
     successor. The store is what knows, so it is asked here.
 
-    Requires exactly one match. Zero means the index never produced the
-    successor; more than one means several repositories have one, *repo_id* did
-    not say which, and picking either would send readers of one repository into
-    another's wiki.
-    Both are refusals rather than guesses, and both are logged, because either
-    strands every inbound link to the retired page.
+    Several repositories that have one answer 409, since picking either would
+    send readers of one repository into another's wiki. Within the repository
+    it requires exactly one: zero means the index never produced the successor.
+    Anything else is refused and logged, because it strands every inbound link
+    to the retired page.
     """
-    from sqlalchemy import select
-
-    from repowise.core.persistence.models import Page
-
-    rows = (await session.execute(select(Page).where(Page.page_type == page_type))).scalars().all()
-    owners = await reachable_owners(request, session, {r.repository_id for r in rows}, repo_id)
-    rows = [r for r in rows if r.repository_id in owners]
-    if len(rows) == 1:
-        return rows[0]
+    keys = await crud.page_keys_of_type(session, page_type)
+    owners = dict.fromkeys(repository_id for repository_id, _ in keys)
+    owner = await sole_owner(request, session, owners, retired_id, repo_id)
+    ids = [page_id for repository_id, page_id in keys if repository_id == owner]
+    if owner and len(ids) == 1:
+        return await crud.get_page(session, owner, ids[0])
     logger.warning(
         "page_redirect_repo_wide_unresolved",
         page_id=retired_id,
         successor_type=page_type,
-        matches=len(rows),
+        matches=len(ids),
     )
     return None
 
@@ -247,16 +243,18 @@ async def get_page_by_query(
     """
     page = await _get_page_or_successor(request, session, page_id, repo_id, response)
     if page is None:
-        await _raise_retired_miss(session, page_id, repo_id)
+        await _raise_retired_miss(request, session, page_id, repo_id)
         raise HTTPException(status_code=404, detail="Page not found")
     return PageResponse.from_orm(page)
 
 
-async def _raise_retired_miss(session: AsyncSession, page_id: str, repo_id: str | None) -> None:
+async def _raise_retired_miss(
+    request: Request, session: AsyncSession, page_id: str, repo_id: str | None
+) -> None:
     """An exact repository-bound old link names its archive instead of a mute 404."""
     if repo_id is None:
         return
-    archived = await crud.get_retired_page(session, repo_id, page_id)
+    archived = await find_retired_page(request, session, page_id, repo_id)
     if archived is None:
         return
     raise HTTPException(
@@ -267,7 +265,8 @@ async def _raise_retired_miss(session: AsyncSession, page_id: str, repo_id: str 
             "reason": archived.reason,
             "superseded_by": archived.superseded_by,
             "archive_id": archived.id,
-            "archive_url": f"/api/repos/{repo_id}/pages/retired/{quote(page_id, safe='')}?archive_id={archived.id}",
+            "archive_url": f"/api/repos/{archived.repository_id}/pages/retired/"
+            f"{quote(page_id, safe='')}?archive_id={archived.id}",
         },
     )
 
@@ -405,6 +404,6 @@ async def get_page(
     """
     page = await _get_page_or_successor(request, session, page_id, repo_id, response)
     if page is None:
-        await _raise_retired_miss(session, page_id, repo_id)
+        await _raise_retired_miss(request, session, page_id, repo_id)
         raise HTTPException(status_code=404, detail="Page not found")
     return PageResponse.from_orm(page)

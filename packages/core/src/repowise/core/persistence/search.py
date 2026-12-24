@@ -16,13 +16,16 @@ Usage::
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import logging
 import re
+import sqlite3
 from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Literal
 
 from sqlalchemy.exc import DBAPIError
@@ -39,7 +42,7 @@ from repowise.core.fts_query import meaningful_terms as _meaningful_terms
 from .batches import chunked
 from .database import ReadOnlyStoreError, hold_schema_lock, is_read_only
 from .information_floor import information_floor, meets_information_floor, substantive_text
-from .sql import file_is_read_only
+from .sql import begin_immediate, file_is_read_only
 
 
 @dataclass
@@ -377,6 +380,34 @@ async def page_fts_state(engine: AsyncEngine) -> PageFtsState:
     return PageFtsState.STALE
 
 
+def opens_unchanged(db_path: Path) -> bool:
+    """Whether opening the SQLite store at *db_path* has nothing to repair.
+
+    True only when ``init_db`` and :meth:`FullTextSearch.ensure_index` would both
+    leave the file as it is: it carries the current schema stamp, which covers
+    ``page_fts``, and no indexed row lost its page. One read-only connection
+    instead of the four those take, for a server that reopens many stores.
+    Anything else, a store that cannot be read included, is False: open it in full.
+    """
+    from repowise.core.persistence.database import get_db_url, schema_stamp
+    from repowise.core.registry.plugins import load_plugins
+    from repowise.core.registry.storage_migrations import storage_migrations
+
+    load_plugins()  # the stamp covers every registered plugin revision
+    if storage_migrations.pending_on(get_db_url(f"sqlite:///{db_path.as_posix()}")):
+        return False  # only a full open clears the mark
+    try:
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+            stamped = conn.execute("PRAGMA user_version").fetchone()[0]
+            cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+            if stamped != schema_stamp(cookie):
+                return False
+            return conn.execute(_ORPHAN_COUNT_SQL).fetchone()[0] == 0
+    except (sqlite3.Error, OSError):
+        return False
+
+
 async def upgrade_page_fts(engine: AsyncEngine) -> bool:
     """Bring ``page_fts`` to this version's columns; False when it could not be. SQLite only.
 
@@ -539,9 +570,9 @@ class FullTextSearch:
             live_count,
         )
         async with self._engine.begin() as conn:
-            # The driver opens no transaction for DDL. Without one, a process
-            # killed after the DROP leaves an empty index that reads as current.
-            await conn.exec_driver_sql("BEGIN IMMEDIATE")
+            # Without one transaction, a process killed after the DROP leaves an
+            # empty index that reads as current.
+            await conn.run_sync(begin_immediate)
             if await _page_fts_columns(conn) == list(PAGE_FTS_COLUMNS):
                 return  # another process rebuilt it while this one waited
             await conn.execute(text("DROP TABLE page_fts"))

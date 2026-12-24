@@ -8,6 +8,7 @@ builds one per file from the resolver's indexes.
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -107,6 +108,7 @@ class CSharpScopes:
             blocks,
             usings_of(d for at, d in placed if at < 0),
             nodes_of([directive for _, directive in placed]),
+            lambda namespace: self._csharp_sees_namespace(file_path, namespace),
         )
         return made
 
@@ -342,8 +344,7 @@ class CSharpScopes:
         index: DotNetProjectIndex | None = self._dotnet_index
         if index is None:
             return ""
-        csproj = index.file_to_project.get(index.repo_path / file_path)
-        return _directory(index, csproj) if csproj is not None else ""
+        return _home(index, index.repo_path / file_path)
 
     def _csharp_homes_seen_from(self, home: str) -> frozenset[str]:
         """The projects the project in *home* references, and those they do."""
@@ -361,6 +362,23 @@ class CSharpScopes:
             held[home] = frozenset(_directory(index, p) for p in seen) - {home}
         return held[home]
 
+    def _csharp_sees_namespace(self, file_path: str, namespace: str) -> bool:
+        """Whether the file's project has or references code in the repo's *namespace*,
+        or in one inside it. True where no project says."""
+        home = self._csharp_home(file_path)
+        if not home:
+            return True
+        homes: dict[str, set[str]] | None = getattr(self, "_csharp_namespace_homes", None)
+        if homes is None:
+            homes = self._csharp_namespace_homes = defaultdict(set)
+            index: DotNetProjectIndex = self._dotnet_index
+            for name, files in index.namespace_map.items():
+                held = {_home(index, f) for f in files}
+                for around in with_enclosing((name,)):
+                    homes[around] |= held
+        held = homes.get(namespace)
+        return not held or not held.isdisjoint({home, "", *self._csharp_homes_seen_from(home)})
+
     def _csharp_project(self, file_path: str) -> ProjectImports:
         """What the file's project brings into scope, nothing for a file of no project."""
         index: DotNetProjectIndex | None = self._dotnet_index
@@ -375,6 +393,12 @@ class CSharpScopes:
             )
         csproj = index.file_to_project.get(index.repo_path / file_path)
         return projects.get(csproj, _NO_PROJECT) if csproj is not None else _NO_PROJECT
+
+
+def _home(index: DotNetProjectIndex, path: Path) -> str:
+    """The directory of the project the file at *path* is of, "" for a file of none."""
+    csproj = index.file_to_project.get(path)
+    return _directory(index, csproj) if csproj is not None else ""
 
 
 def _directory(index: DotNetProjectIndex, csproj: Path) -> str:

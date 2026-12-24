@@ -27,9 +27,11 @@ from ..cohesion import (
 )
 from ..external_calls import ExternalCallSite
 from ..languages.apex_namespace import spell_apex_names
+from ..languages.godot_project import script_symbol_id
 from ..languages.pascal_names import spell_pascal_names
 from ..languages.python_modules import dotted_module_for
 from ..models import Import, ParsedFile, combine_load_kinds
+from ..nested_identity import owners_by_id
 from ..resolution_containment import Failure, failure_summary, resolve_contained
 from ..resolvers import ResolverContext
 from ..resolvers.cpp_workspace import _INDEX_KEY as CPP_INDEX_KEY
@@ -40,7 +42,6 @@ from ..resolvers.ruby_rails import get_or_build_rails_index
 from ..resolvers.typescript import detect_platform_files
 from ..symbol_identity import (
     MODULE_SYMBOL_NAME,
-    make_symbol_id,
     module_symbol_id,
     takes_shared_id,
 )
@@ -63,12 +64,6 @@ def _clear_resolved_imports(parsed: ParsedFile) -> None:
         imp.resolved_file = None
         for binding in imp.bindings:
             binding.source_file = None
-
-
-def _record_candidates(imp: Import, targets: tuple[str, ...]) -> None:
-    """Give *imp*'s bindings every file it resolved to, when there is more than one."""
-    for binding in imp.bindings:
-        binding.candidate_files = targets if len(targets) > 1 else ()
 
 
 def _merge_load_kind(data: dict[str, Any], imp: Import) -> None:
@@ -218,6 +213,10 @@ class GraphBuilder(
         self._execution_flow_cache: Any | None = None
         # (key, parsed files, plans) of ``flow_pages.plans_for_index``.
         self._flow_plan_cache: tuple[Any, ...] | None = None
+        # The run's routes (``pipeline.held_routes``), read against this graph.
+        self.held_routes: Any | None = None
+        # Why the run holds none, for its log line.
+        self.routes_not_held: str | None = None
         # Filtered-subgraph caches — rebuilt lazily; guarded by a lock because
         # the init pipeline computes metrics concurrently (asyncio.to_thread).
         import threading
@@ -239,7 +238,7 @@ class GraphBuilder(
         self.import_resolutions: dict[str, list[tuple[str, ...]]] = {}
         # {path: what its typed calls rest on}, for the files the last build()
         # resolved whose language keeps that (``type_engine.stored_reads``).
-        self.engine_reads: dict[str, frozenset[tuple[Any, ...]]] = {}
+        self.engine_reads: dict[str, tuple[tuple[Any, ...], ...]] = {}
         # Multi-arm macro files an update re-parsed for new macro facts, not new bytes.
         self.macro_reparsed_paths: frozenset[str] = frozenset()
         # Files a resolution pass skipped this build (``resolution_containment``).
@@ -265,6 +264,8 @@ class GraphBuilder(
         state["_flow_plan_cache"] = None
         # The call resolver a build keeps for its framework edges is a closure.
         state["_call_resolver"] = None
+        # Held for the run that read them only.
+        state["held_routes"] = None
         return state
 
     def __setstate__(self, state: dict) -> None:
@@ -279,6 +280,8 @@ class GraphBuilder(
         self.__dict__.setdefault("_centrality_subgraph_cache", None)
         self.__dict__.setdefault("fresh_communities", False)
         self.__dict__.setdefault("_implicit_imports", {})
+        self.__dict__.setdefault("held_routes", None)
+        self.__dict__.setdefault("routes_not_held", None)
 
     def set_tsconfig_resolver(self, resolver: Any) -> None:
         """Attach a :class:`TsconfigResolver` for TS/JS path-alias resolution."""
@@ -300,6 +303,8 @@ class GraphBuilder(
         # Set when a kernel fell back to an empty answer; see ``metric_memo``.
         self._metric_failed = False
         self._flow_plan_cache = None
+        self.held_routes = None
+        self.routes_not_held = None
         self._file_subgraph_cache = None
         self._symbol_subgraph_cache = None
         self._cycle_subgraph_cache = None
@@ -484,9 +489,10 @@ class GraphBuilder(
         # Resolved in a second pass over the file's symbols so declaration order in
         # the file (e.g. Go methods declared above structs, or Rust impl blocks) does
         # not drop containment edges when the method precedes its container.
+        owners = owners_by_id(parsed.symbols)
         for sym in parsed.symbols:
             if sym.parent_name and sym.kind == "method":
-                parent_id = make_symbol_id(path, sym.parent_name)
+                parent_id = owners.get(sym.id)
                 if parent_id in self._graph and sym.id in self._graph:
                     self._graph.add_edge(
                         parent_id,
@@ -509,6 +515,17 @@ class GraphBuilder(
             docstring=parsed.docstring,
         )
         self._graph.add_edge(path, module_sym_id, edge_type="defines")
+        self._add_script_functions(parsed)
+
+    def _add_script_functions(self, parsed: ParsedFile) -> None:
+        """HAS_METHOD from a GDScript file's class to the functions at its top level. The
+        script is the class, so no declaration is written around them."""
+        if parsed.file_info.language != "gdscript":
+            return
+        owner = script_symbol_id(parsed)
+        for sym in parsed.symbols:
+            if sym.kind == "function" and sym.parent_name is None:
+                self._graph.add_edge(owner, sym.id, edge_type="has_method")
 
     def _qualify_python_symbols(self) -> None:
         """Rename Python symbols to their importable dotted module.
@@ -662,7 +679,6 @@ class GraphBuilder(
             for imp, targets in zip(parsed.imports, resolved, strict=True):
                 if targets:
                     imp.resolved_file = targets[0]
-                _record_candidates(imp, targets)
                 for target in targets:
                     file_imports.add(target)
                     self._add_import_edge(path, target, imp, _unit_fanout, _own_dir)

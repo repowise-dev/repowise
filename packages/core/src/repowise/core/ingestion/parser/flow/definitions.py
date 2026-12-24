@@ -8,6 +8,7 @@ of its own: it looks up what a name was, and a loop is a definition made of two 
 from __future__ import annotations
 
 from collections.abc import Iterable
+from itertools import chain
 from typing import Any
 
 from ...type_engine.facts import Expr, SiteKey
@@ -58,8 +59,19 @@ def _join(states: Iterable[State]) -> State:
         return every[0].copy()
     if len(arms) == 1:
         return arms[0].copy()
+    first, *others = [s.names for s in arms]
+    if all(names == first for names in others):
+        return arms[0].copy()
     met: dict[str, Ids] = {}
-    for name in dict.fromkeys(n for s in arms for n in s.names):
+    for name in dict.fromkeys(chain(first, *others)):
+        ids = first.get(name)
+        # Most names hold the same in every arm, and a long body has many.
+        for names in others:
+            if names.get(name) != ids:
+                break
+        else:
+            met[name] = ids  # type: ignore[assignment]
+            continue
         held = [s.names[name] for s in arms if name in s.names]
         if "." in name and len(held) < len(arms):
             continue
@@ -122,9 +134,19 @@ class Unit:
         )
 
 
+def _is_slice(expr: Expr) -> bool:
+    """Whether *expr* was sliced before, so its numbers are its own. An argument or a
+    parameter named ``slice`` starts with the same word, but holds no list of expressions."""
+    if expr[0] != "slice" or len(expr) != 3 or not isinstance(expr[1], tuple):
+        return False
+    return bool(expr[1]) and not isinstance(expr[1][0], str)
+
+
 def _ids_in(expr: Expr, found: list[int]) -> None:
     """Add the numbers of the definitions *expr* uses to *found*, from left to right."""
     if not expr:
+        return
+    if _is_slice(expr):
         return
     if expr[0] == "use":
         found += expr[1]
@@ -135,7 +157,7 @@ def _ids_in(expr: Expr, found: list[int]) -> None:
 
 
 def _renumbered(expr: Any, order: dict[int, int]) -> Any:
-    if not isinstance(expr, tuple) or not expr:
+    if not isinstance(expr, tuple) or not expr or _is_slice(expr):
         return expr
     if expr[0] == "use":
         return ref(order[i] for i in expr[1])

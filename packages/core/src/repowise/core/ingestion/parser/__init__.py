@@ -50,6 +50,7 @@ from ..extractors.imports.rust import (
 from ..extractors.imports.scala import _scala_imports
 from ..extractors.imports.ts_js import _cjs_imports, _is_dynamic_esm_import
 from ..extractors.visibility import ts_export_aliases
+from ..lang_helpers import swift
 from ..lang_helpers.jvm_header import jvm_module_name
 from ..lang_helpers.preproc_twins import outside_dropped, without_inactive_arm_twins
 from ..lang_helpers.python import is_local_definition
@@ -82,7 +83,6 @@ from .calls import (
     _fold_receiverless_twins,
     _is_bare,
     _jsx_supplied_props,
-    _normalize_php_receiver,
     _objc_call_target,
     _receiver_text,
 )
@@ -292,7 +292,6 @@ class ASTParser:
             macro_facts=self._macro_facts_for(file_info, macro_facts),
         )
         symbols = _finalize_symbols(extracted, root, src, file_info)
-        _restore_kotlin_annotations(symbols, recovered_annotations)
         imports = _extract_imports(matches, config, file_info, src)
         imports.extend(_masked_imports(lang, original_source))
         calls = _extract_calls(matches, config, file_info, src, symbols)
@@ -309,6 +308,12 @@ class ASTParser:
         local_refs, registrars = (
             _python_module_facts(src, symbols) if lang == "python" else (frozenset(), frozenset())
         )
+        if lang == "swift":
+            local_refs = swift.local_refs(symbols, src)
+        flow, lowered_calls = flow_facts(lang, file_info.path, root, source, symbols, dropped)
+        # The lowering finds a declaration at the line it has without them.
+        _restore_kotlin_annotations(symbols, recovered_annotations)
+        calls.extend(lowered_calls)
         calls, references = outside_dropped(calls, dropped), outside_dropped(references, dropped)
         _warn_symbol_bloat(file_info, symbols)
 
@@ -332,7 +337,7 @@ class ASTParser:
             # SOQL/SOSL, DML and trigger targets, bound to SObject metadata later.
             schema_refs=(apex_schema_refs(root, symbols, file_info.path) if lang == "apex" else []),
             grammar_tag=grammar_tag,
-            flow=flow_facts(lang, file_info.path, root, source, symbols, dropped),
+            flow=flow,
         )
 
 

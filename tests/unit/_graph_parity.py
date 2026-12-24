@@ -156,9 +156,15 @@ class PatchedRepo:
 
 
 def parse_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Parse without the worker pool, whose start costs more than a small repository."""
+    """Parse without the worker pool, whose start costs more than a small repository.
+
+    The parse function quiets structlog the first time a process runs it, which
+    is meant for a worker. Here that process is the test session, and a module
+    fixture would leave it quiet for every later test.
+    """
 
     def run(parse: Any, items: list, workers: int, results: list, **_: Any) -> None:
         results[:] = [parse(item) for item in items]
 
     monkeypatch.setattr("repowise.core.pipeline.phases.ingestion.run_with_deadline", run)
+    monkeypatch.setattr("repowise.core.worker_logging.quiet_worker_logs", lambda: None)

@@ -16,7 +16,9 @@ from ..cobol_paragraphs import unreachable_paragraph_findings
 from ..constants import _UNJUDGED_INTERNAL_LANGUAGES, _is_fixture_path
 from ..contract_methods import is_contract_method
 from ..decorator_rules import _declared_deliberately_unused, _is_framework_registered
+from ..entry_shape import _JS_FAMILY
 from ..finding_helpers import _symbol_span
+from ..godot_scripts import run_by_engine
 from ..models import DeadCodeFindingData, DeadCodeKind
 from ..risk_factors import path_risk_factors
 from ..symbol_rules import (
@@ -95,10 +97,10 @@ class UnusedInternalPass:
         sym_name = node_data.get("name", "")
         # Any inbound use, not only a call (a subclassed base, a handler
         # named as a value). ``new X(..)`` lands on X's constructor
-        # (``path::X::X``) when X declares one, and constructing X uses it.
-        if self.ctx._has_inbound_use(node) or self.ctx._has_inbound_use(
-            make_symbol_id(file_path, sym_name, sym_name)
-        ):
+        # (``path::X::X``, or ``path::Outer::X::X`` where another X is nested
+        # in the file) when X declares one, and constructing X uses it.
+        constructors = (make_symbol_id(file_path, sym_name, sym_name), make_symbol_id(node, sym_name))
+        if any(map(self.ctx._has_inbound_use, (node, *constructors))):
             return True
         # A closure or local class that its function returns, stores or passes on.
         local_refs = self.graph.nodes.get(file_path, {}).get("local_refs") or ()
@@ -150,10 +152,23 @@ class UnusedInternalPass:
         around = make_symbol_id(node_data["file_path"], node_data.get("parent_name"))
         return self.graph.nodes.get(around, {}).get("kind") == "class"
 
+    def _is_reached_as_a_value(self, node_data: dict) -> bool:
+        """Whether code gets at a TypeScript function without its name: one its function
+        returns (the only local ones that are symbols), or one kept in an object."""
+        if LOCAL in (node_data.get("modifiers") or ()):
+            return True
+        parent = node_data.get("parent_name")
+        if parent is None or node_data.get("kind") != "method":
+            return False
+        around = self.graph.nodes.get(make_symbol_id(node_data["file_path"], parent), {})
+        return around.get("kind") not in ("class", "function")
+
     def _is_judgeable_internal(self, node_data: dict, dynamic_patterns: tuple[str, ...]) -> bool:
         """Whether a missing call edge says anything about this private symbol."""
         sym_name = node_data.get("name", "")
         if not _is_judgeable_name(sym_name) or self._is_member_of_local_class(node_data):
+            return False
+        if node_data.get("language") in _JS_FAMILY and self._is_reached_as_a_value(node_data):
             return False
         # No source declares a generator's output, as in the export pass.
         if node_data.get("is_synthesized"):
@@ -169,6 +184,8 @@ class UnusedInternalPass:
             node_data.get("language", "unknown"),
             modifiers=node_data.get("modifiers"),
         ) or _is_implicit_cpp_callee(node_data, sym_name):
+            return False
+        if run_by_engine(sym_name, self.ctx._parsed_files.get(node_data.get("file_path"))):
             return False
         if self.ctx._name_matches_dynamic(sym_name, dynamic_patterns):
             return False

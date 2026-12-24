@@ -18,6 +18,7 @@ from .language_data import get_builtin_types
 from .languages.receiver_types import _CPP_TYPE, external_type_name
 from .models import CallSite, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
+from .resolvers.cpp import _HEADER_EXTS
 from .return_types import signature_parameter_range, signature_parameters
 from .symbol_identity import (
     build_variant_set,
@@ -27,13 +28,17 @@ from .symbol_identity import (
     non_const_twin_ids,
     pair_overloads,
     split_symbol_id,
-    symbol_id_discriminator,
 )
 from .type_names import bare_type_name
 
 # Languages whose prototypes and bodies pair member by member, and whose
 # ``static`` (or anonymous-namespace) symbols no other translation unit sees.
 C_LINKAGE_LANGUAGES = ("c", "cpp", "objectivec")
+
+
+def is_cpp_header(path: str, language: str | None) -> bool:
+    """Is *path* a C/C++ header, compiled only inside the translation units that include it?"""
+    return language in C_LINKAGE_LANGUAGES and path.lower().endswith(_HEADER_EXTS)
 
 
 def _overload_phase(admitted: tuple[int, int | None], argument_count: int) -> int | None:
@@ -655,14 +660,13 @@ class OverloadSelectionMixin:
 
         # Indexed under the member that keeps the plain id, else under one that
         # no reordering of the file changes. Build variants of the name outside any
-        # owner are its plain member, under theirs. ``_owned_member`` picks for a call.
+        # owner are its plain member, under theirs. The type engine picks for a call.
         for base, group in owned.items():
             if base in variants:
                 first = variants[base][0].id
             else:
                 first = base if base in plain else min(sym.id for sym in group)
             representatives.update((sym.id, first) for sym in group)
-            self._owned_members[first] = tuple(sym.id for sym in group)
 
         return representatives
 
@@ -826,21 +830,6 @@ class OverloadSelectionMixin:
             or not _could_recurse(caller, call.argument_count)
         )
 
-    def _owned_member(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
-        """Move an edge on a Rust name of several owners onto the one the call names.
-
-        ``Mode::Auto(1)`` names its enum. A call that names none runs the member
-        that has no owner, else it is left open: no edge.
-        """
-        members = self._owned_members.get(resolved.callee_id)
-        if members is None:
-            return resolved
-        named = bare_type_name((call.receiver_name or "").replace("::<", "<"))
-        for member in members:
-            if symbol_id_discriminator(member) == f"in({named})":
-                return replace(resolved, callee_id=member)
-        return None if resolved.callee_id in members else resolved
-
     def _narrow_overload(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
         """Move an edge on an overload set onto the member its arguments call.
 
@@ -849,9 +838,6 @@ class OverloadSelectionMixin:
         recursion only when the arguments pick it and the site reads as a call
         to itself; a fallback onto it is no edge.
         """
-        owned = self._owned_member(resolved, call)
-        if owned is None or owned is not resolved:
-            return owned
         partial = self._partial_constructor(resolved.callee_id, call)
         if partial is not None:
             return replace(resolved, callee_id=partial)
@@ -1109,9 +1095,10 @@ class OverloadSelectionMixin:
         language = self._language_of(file_path)
         if language == "cpp":
             # A class with one constructor or none: an implicit copy may still be what runs.
-            if call.target_name in self._overloaded_names or call.target_name in (
-                self._cpp_repo_type_names()
-            ):
+            names_type = call.target_name in self._cpp_repo_type_names()
+            if names_type and call.argument_types == ():
+                return call  # ``T<int>(x)`` names the class, whatever it is given.
+            if names_type or call.target_name in self._overloaded_names:
                 return replace(call, argument_types=self._cpp_arguments(file_path, call))
             return call
         if call.target_name not in self._overloaded_names:

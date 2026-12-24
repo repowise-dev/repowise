@@ -160,6 +160,14 @@ class Program:
             return ("x", f"{path[1:]}.{name}", ())
         return inner
 
+    def class_in(self, files: Sequence[str], name: str) -> Type:
+        """The one class of the repo that *name* is in the modules *files*."""
+        found = {t for path in files if (t := self.exported(path, name)) != MISSING}
+        one = found.pop() if len(found) == 1 else None
+        if one is None or one[0] != "y" or one[1] is None or one[1][0] != "c":
+            return None
+        return None if from_library(one[1][1]) else one
+
     def value(self, path: str, held: Expr) -> Type:
         """What a header says a name holds: as annotated, or any of what it is given."""
         if held is None:

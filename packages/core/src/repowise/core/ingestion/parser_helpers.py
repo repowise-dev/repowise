@@ -8,6 +8,9 @@ No imports from ``parser``, so there is no import cycle.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
+from functools import lru_cache
+from operator import itemgetter
 from pathlib import Path
 
 import structlog
@@ -132,10 +135,11 @@ def _append_cursor_captures(
 
     cursor = QueryCursor(query)  # type: ignore[call-arg]
     for match in cursor.matches(root_node):
-        if hasattr(match, "captures"):
+        if isinstance(match, tuple):
+            if len(match) == 2:
+                results.append(match[1])
+        elif hasattr(match, "captures"):
             results.append(match.captures)
-        elif isinstance(match, tuple) and len(match) == 2:
-            results.append(match[1])
 
 
 def _append_legacy_captures(
@@ -676,8 +680,13 @@ def _template_parameter_names(parameters: Node, src: str) -> list[str | None]:
     return names
 
 
+@lru_cache(maxsize=8)  # asked for every symbol of a file in turn
+def _module_of(file_path: str) -> str:
+    return Path(file_path).with_suffix("").as_posix().replace("/", ".")
+
+
 def _build_qualified_name(file_path: str, parent_name: str | None, name: str) -> str:
-    module = Path(file_path).with_suffix("").as_posix().replace("/", ".")
+    module = _module_of(file_path)
     if parent_name:
         return f"{module}.{parent_name.replace('::', '.')}.{name}"
     return f"{module}.{name}"
@@ -811,6 +820,8 @@ def _kotlin_receiver_fields(def_node: Node, params: list[Node], language: str, n
     return {"written_receiver": receiver[0], "extension_receiver": receiver[1]}
 
 
+# ``{`` and ``}`` delimit a C++ ``T{a, b}`` initializer list.
+_LIST_SIGNS = frozenset({"(", ")", ",", "[", "]", "{", "}"})
 def _count_arguments(arg_node: Node) -> int:
     """Count the number of arguments in an argument/argument_list node.
 
@@ -819,30 +830,11 @@ def _count_arguments(arg_node: Node) -> int:
     ways (``comment``, ``line_comment``, ``block_comment``), hence the
     substring test rather than a fixed set.
     """
-    if arg_node.type == "annotated_lambda":
-        # Kotlin ``foo { .. }``: the lambda is the only argument.
+    if arg_node.type == "generator_expression":
+        # Python ``foo(x for x in xs)``: the only argument.
         return 1
-    # ``{`` and ``}`` delimit a C++ ``T{a, b}`` initializer list.
-    skip_types = frozenset({"(", ")", ",", "[", "]", "{", "}"})
-    listed = sum(
-        1
-        for child in arg_node.children
-        if child.type not in skip_types and "comment" not in child.type
-    )
-    return listed + _kotlin_trailing_lambda(arg_node)
-
-
-def _kotlin_trailing_lambda(arg_node: Node) -> int:
-    """1 when a Kotlin call passes a trailing lambda, ``f(a) { .. }``, else 0.
-
-    The grammar hangs the lambda off an outer ``call_expression`` wrapping the
-    call, outside the argument list.
-    """
-    call = arg_node.parent
-    outer = call.parent if call is not None else None
-    if outer is None or outer.type != "call_expression" or outer.child(0) != call:
-        return 0
-    return int(any(child.type == "annotated_lambda" for child in outer.children))
+    types = [child.type for child in arg_node.children]
+    return sum(1 for t in types if t not in _LIST_SIGNS and "comment" not in t)
 
 
 # Java literal nodes and the type each one has, for the overload tie-break.
@@ -875,86 +867,17 @@ _APEX_LITERAL_TYPES = {
 
 
 def _overload_arguments(language: str, arg_nodes: list[Node]) -> list[Node]:
-    """A call's argument expressions, for a language whose overloads read them (Java, Apex, Kotlin, C++).
+    """A call's argument expressions, for a language whose overloads read them (Java, Apex, C++).
 
     Read from the argument list already in hand, the way ``_count_arguments``
     counts it.
     """
-    if language == "kotlin":
-        return _kotlin_positional_arguments(arg_nodes)
     if language not in ("java", "apex", "cpp") or not arg_nodes:
         return []
     skip_types = frozenset({"(", ")", ",", "{", "}"})
     return [
         c for c in arg_nodes[0].children if c.type not in skip_types and "comment" not in c.type
     ]
-
-
-def _kotlin_positional_arguments(arg_nodes: list[Node]) -> list[Node]:
-    """Each Kotlin argument's expression, in order, or none at all.
-
-    A named or spread argument, or a trailing lambda, takes a parameter its
-    position does not say, so such a call is not read.
-    """
-    arguments = arg_nodes[0] if arg_nodes else None
-    if (
-        arguments is None
-        or arguments.type != "value_arguments"
-        or _kotlin_trailing_lambda(arguments)
-    ):
-        return []
-    found = []
-    for argument in arguments.named_children:
-        if argument.type != "value_argument":
-            continue
-        parts = argument.named_children
-        if len(parts) != 1 or parts[0].type == "spread_expression":
-            return []
-        found.append(parts[0])
-    return found
-
-
-# Kotlin literals whose type no expected type changes; an unsuffixed integer
-# is an ``Int`` only where an ``Int`` overload exists, which is the one asked.
-_KOTLIN_LITERAL_TYPES = {"string_literal": "String", "character_literal": "Char"}
-_KOTLIN_BOOLEANS = frozenset({"true", "false"})
-# Kotlin's grammar reads these keywords as identifiers; they name no variable.
-_NOT_NAMES = frozenset({b"true", b"false", b"null", b"this"})
-
-
-def _kotlin_literal_type(node: Node, src: str) -> str | None:
-    text = node_text(node, src)
-    if node.type == "identifier":
-        return "Boolean" if text in _KOTLIN_BOOLEANS else None
-    if node.type != "number_literal":
-        return _KOTLIN_LITERAL_TYPES.get(node.type)
-    return _kotlin_number_type(text.lower().replace("_", ""))
-
-
-def _kotlin_number_type(lowered: str) -> str | None:
-    """``Long``, ``Int``, ``Float`` or ``Double`` for a lowercased number.
-
-    None when unsigned, and for an unsuffixed integer past ``Int``'s range,
-    which Kotlin types as a ``Long`` only where no ``Int`` is expected.
-    """
-    if lowered.endswith(("u", "ul")):
-        return None
-    if lowered.endswith("l"):
-        return "Long"
-    base = {"0x": 16, "0b": 2}.get(lowered[:2], 10)
-    if base == 10 and (fraction := _kotlin_fraction_type(lowered)) is not None:
-        return fraction
-    try:
-        value = int(lowered[2:] if base != 10 else lowered, base)
-    except ValueError:
-        return None
-    return "Int" if value < 2**31 else None
-
-
-def _kotlin_fraction_type(lowered: str) -> str | None:
-    if lowered.endswith("f"):
-        return "Float"
-    return "Double" if "." in lowered or "e" in lowered else None
 
 
 # C++ literal nodes, none of them a ``va_list``.
@@ -1094,16 +1017,13 @@ def _argument_literal_types(
     if language == "cpp":
         marks = tuple(_cpp_argument_type(argument, src) for argument in arguments)
         return marks if any(marks) else None
-    literal_type = {
-        "apex": _apex_literal_type,
-        "kotlin": _kotlin_literal_type,
-    }.get(language, _java_literal_type)
+    literal_type = _apex_literal_type if language == "apex" else _java_literal_type
     types = tuple(literal_type(argument, src) for argument in arguments)
     return types if any(types) else None
 
 
 def _argument_name(node: Node, src: str, language: str | None = None) -> str | None:
-    if node.type == "identifier" and node.text not in _NOT_NAMES:
+    if node.type == "identifier":
         return node_text(node, src)
     if language == "java":
         return _java_argument_name(node, src)
@@ -1259,21 +1179,34 @@ def _apex_literal_type(node: Node, src: str) -> str | None:
     return _APEX_LITERAL_TYPES.get(node.type)
 
 
+def _innermost_by_line(symbol_ranges: list[tuple[int, int, str]]) -> list[str | None]:
+    """:func:`_find_enclosing_symbol` of every line, for a file that asks often."""
+    held: list[str | None] = [None] * (max((r[1] for r in symbol_ranges), default=0) + 1)
+    # The widest first, so that the narrower ones and then the first of two win.
+    for start, end, sym_id in sorted(
+        reversed(symbol_ranges), key=lambda r: r[1] - r[0], reverse=True
+    ):
+        held[start : end + 1] = [sym_id] * (end + 1 - start)
+    return held
+
+
 def _find_enclosing_symbol(
     line: int,
     symbol_ranges: list[tuple[int, int, str]],
 ) -> str | None:
-    """Find the innermost symbol whose line range contains *line*."""
+    """Find the innermost symbol whose line range contains *line*, the first of two equal ones.
+
+    *symbol_ranges* is sorted by start, so the nearest start above is asked first.
+    """
     best_id: str | None = None
     best_span = float("inf")
 
-    for start, end, sym_id in symbol_ranges:
-        if start > line:
-            break
-        if start <= line <= end:
-            span = end - start
-            if span < best_span:
-                best_span = span
-                best_id = sym_id
+    for at in range(bisect_right(symbol_ranges, line, key=itemgetter(0)) - 1, -1, -1):
+        start, end, sym_id = symbol_ranges[at]
+        if start < line - best_span:
+            break  # one that starts here and reaches *line* is longer
+        if end >= line and end - start <= best_span:
+            best_span = end - start
+            best_id = sym_id
 
     return best_id

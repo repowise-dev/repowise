@@ -1092,7 +1092,7 @@ def docs_indexed(tmp_path: Path) -> tuple[Path, dict[str, list]]:
         pytest.param(
             _both(
                 _add("CHANGELOG.md", "# 1.0\n"),
-                _edit("web/fmt.ts", "export function fmt(s: string) { return s + ''; }\n"),
+                _edit("web/fmt.ts", "export function fmt(s: string) { s.trim(); return s; }\n"),
             ),
             ("CHANGELOG.md", "web/fmt.ts"),
             (),
@@ -1749,10 +1749,10 @@ def test_a_unit_whose_reach_can_move_another_files_resolution_falls_back(
 def test_a_definition_unit_that_starts_including_the_declaration_moves_another_files_call(
     tmp_path: Path,
 ) -> None:
-    """Two bodies of ``f`` leave the prototype unpaired until one unit includes it.
+    """Two bodies of ``f`` leave the call undecided until one unit includes the prototype.
 
     Nothing includes ``a.c``, yet ``main.c``'s call moves onto its body: kept,
-    the patch would leave that call on the prototype.
+    the patch would leave that call open.
     """
     tree = tmp_path / "pair"
     files = {
@@ -1763,7 +1763,7 @@ def test_a_definition_unit_that_starts_including_the_declaration_moves_another_f
     }
     _write(tree, files)
     seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
-    assert ("main.c::run", "f.h::f") in {(u, v) for u, v, _ in seed["edges"]}
+    assert "main.c::run" not in {u for u, _v, d in seed["edges"] if d["edge_type"] == "calls"}
     (tree / "a.c").write_text('#include "f.h"\n' + files["a.c"])
 
     patched = _patched(tree, seed)
@@ -1771,6 +1771,89 @@ def test_a_definition_unit_that_starts_including_the_declaration_moves_another_f
     assert patched.patch_plan.reason == "a.c: a file its includes reach declares what it defines"
     assert patched.graph().has_edge("main.c::run", "a.c::f")
     _assert_equals_full(tree, patched, tmp_path / "pair-oracle")
+
+
+_REACH_TREE = {
+    "deep.h": "void die(int a);\n#define twice(x) ((x) + (x))\n#define assert(e) ((void)(e))\n",
+    "deep.c": '#include "deep.h"\nvoid die(int a) { (void)a; }\n',
+    "mid.h": '#include "deep.h"\nint mid(void);\n',
+    "top.h": '#include "mid.h"\nint top(void);\n',
+    "other.h": "static inline int late(int a) { return a; }\n",
+    "warn.h": "int warn(int a);\n",
+    "wrap.h": '#include "warn.h"\n#define warn(a) (warn(a), -1)\n',
+    "wrap.c": '#include "wrap.h"\n#undef warn\nint warn(int a) { return a; }\n',
+    "run.c": (
+        '#include "top.h"\n#include "wrap.h"\n'
+        "int run(int a) { die(a); assert(a); late(a); return twice(a) + warn(a); }\n"
+    ),
+    # Keep the scope share small enough for a patch.
+    **{f"pad{i}.c": f"int pad{i}(void) {{ return {i}; }}\n" for i in range(40)},
+}
+_MID, _DEEP = _REACH_TREE["mid.h"], _REACH_TREE["deep.h"]
+
+
+@pytest.mark.parametrize(
+    ("rel", "text", "gained", "lost"),
+    [
+        pytest.param("mid.h", '#include "other.h"\n' + _MID, "other.h::late", None, id="include-added"),
+        pytest.param("mid.h", "int mid(void);\n", None, "deep.h::twice", id="include-removed"),
+        pytest.param("second.c", "void die(int a) { (void)a; }\n", None, None, id="unlinked-body-added"),
+        pytest.param(
+            "second.c",
+            '#include "deep.h"\nvoid die(int a) { (void)a; }\n',
+            None,
+            "deep.c::die",
+            id="second-body-added",
+        ),
+        pytest.param(
+            "deep.h",
+            _DEEP + "#ifdef FAST\n#define twice(x) ((x) << 1)\n#endif\n",
+            None,
+            "deep.h::twice",
+            id="second-arm-added",
+        ),
+        pytest.param(
+            "deep.h",
+            _DEEP.replace("#define assert(e) ((void)(e))\n", "#ifdef A\n#define assert(e) ((void)(e))\n#endif\n"),
+            None,
+            "deep.h::assert",
+            id="library-name-made-conditional",
+        ),
+        pytest.param(
+            "wrap.h",
+            _REACH_TREE["wrap.h"].replace("(warn(a), -1)", "(note(a), -1)"),
+            "wrap.h::warn",
+            "wrap.c::warn",
+            id="macro-stops-calling-itself",
+        ),
+        pytest.param(
+            "mid.h", _MID + "/*\n#define twice(x) x\n*/\n", "deep.h::twice", None, id="commented-define-added"
+        ),
+        pytest.param(
+            "deep.h",
+            "#ifdef LIB\n#include <lib.h>\n#else\n" + _DEEP + "#endif\n",
+            None,
+            "deep.h::twice",
+            id="library-arm-added",
+        ),
+    ],
+)
+def test_an_answer_read_through_far_includes_follows_an_edit_there(
+    tmp_path: Path, rel: str, text: str, gained: str | None, lost: str | None
+) -> None:
+    tree = tmp_path / "reach"
+    _write(tree, _REACH_TREE)
+    seed = _seed_rows(build_repo_graph(tree, [], collect_sources=True)[2])
+    before = {v for u, v, d in seed["edges"] if u == "run.c::run" and d["edge_type"] == "calls"}
+    assert before == {"deep.c::die", "deep.h::assert", "deep.h::twice", "wrap.c::warn"}
+    (tree / rel).write_text(text)
+
+    patched = _patched(tree, seed)
+
+    after = {v for _u, v in patched.graph().out_edges("run.c::run")}
+    assert gained is None or gained in after
+    assert lost is None or lost not in after
+    _assert_equals_full(tree, patched, tmp_path / "reach-oracle")
 
 
 _UNIT_CONTEXT_TREE = {

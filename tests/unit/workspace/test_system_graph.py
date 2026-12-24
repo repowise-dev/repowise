@@ -2,23 +2,42 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+from dataclasses import replace
 from pathlib import Path
 
-from repowise.core.workspace.config import ConformanceRule, ContractConfig, WorkspaceConfig
+import pytest
+
+from repowise.core.build_units.services import NO_SERVICES, RepoServices
+from repowise.core.workspace.config import (
+    ConformanceRule,
+    ContractConfig,
+    RepoEntry,
+    WorkspaceConfig,
+)
 from repowise.core.workspace.conformance import check_conformance
-from repowise.core.workspace.contracts import Contract, ContractLink, _build_manual_links
+from repowise.core.workspace.contracts import (
+    Contract,
+    ContractLink,
+    ContractStore,
+    _build_manual_links,
+)
 from repowise.core.workspace.cross_repo import (
     CrossRepoCoChange,
     CrossRepoOverlay,
     CrossRepoPackageDep,
 )
-from repowise.core.workspace.extractors.service_boundary import ServiceBoundary
 from repowise.core.workspace.system_graph import (
     SYSTEM_GRAPH_FILENAME,
+    WORKSPACE_DATA_DIR,
     SystemGraph,
+    SystemNode,
+    _warn_unread,
     build_system_graph,
     edge_kind_for_contract_type,
     load_system_graph,
+    run_system_graph_build,
     save_system_graph,
 )
 
@@ -89,7 +108,7 @@ def test_empty_graph():
 
 def test_repo_without_boundary_collapses_to_one_node():
     contracts = [_provider("api", "http::GET::/users", file="app/routes.py")]
-    graph = build_system_graph(contracts, [], CrossRepoOverlay(), {"api": []})
+    graph = build_system_graph(contracts, [], CrossRepoOverlay(), {"api": NO_SERVICES})
     nodes = _nodes_by_id(graph)
     assert set(nodes) == {"api"}
     assert nodes["api"].service_path is None
@@ -97,18 +116,32 @@ def test_repo_without_boundary_collapses_to_one_node():
     assert nodes["api"].name == "api"
 
 
+def test_provides_counts_each_contract_once_and_grpc_by_the_services_registered():
+    contracts = [
+        _provider("pay", "http::GET::/health", file="a.py"),
+        _provider("pay", "http::GET::/health", file="b.py"),
+        _provider("pay", "http::POST::/pay"),
+        _provider("pay", "topic::paid", ctype="topic"),
+        _provider("pay", "grpc::Payment/*", ctype="grpc"),
+        # The shared .proto, copied into the service: it serves none of this.
+        _provider("pay", "grpc::shop.Cart/Add", ctype="grpc", file="shop.proto"),
+        _provider("pay", "grpc::shop.Payment/Charge", ctype="grpc", file="shop.proto"),
+        _consumer("pay", "http::GET::/orders"),
+    ]
+    node = build_system_graph(contracts, [], CrossRepoOverlay(), {}).nodes[0]
+    assert node.provides == {"grpc": 1, "http": 2, "topic": 1}
+    assert SystemNode.from_dict(node.to_dict()).provides == node.provides
+
+
 def test_monorepo_yields_multiple_service_nodes():
-    boundaries = {
-        "mono": [
-            ServiceBoundary(service_path="services/auth", service_name="auth"),
-            ServiceBoundary(service_path="services/billing", service_name="billing"),
-        ]
+    services = {
+        "mono": RepoServices.from_paths(["services/auth", "services/billing"])
     }
     contracts = [
         _provider("mono", "http::GET::/login", file="services/auth/handler.py"),
         _provider("mono", "http::POST::/charge", file="services/billing/handler.py"),
     ]
-    graph = build_system_graph(contracts, [], CrossRepoOverlay(), boundaries)
+    graph = build_system_graph(contracts, [], CrossRepoOverlay(), services)
     nodes = _nodes_by_id(graph)
     assert set(nodes) == {"mono::services/auth", "mono::services/billing"}
     assert nodes["mono::services/auth"].name == "auth"
@@ -401,6 +434,7 @@ def test_system_graph_json_shape_is_locked():
         "is_orphan_provider",
         "is_orphan_consumer",
         "is_isolated",
+        "provides",
     }
     assert set(data["edges"][0]) == {
         "id",
@@ -440,6 +474,7 @@ def test_system_graph_json_shape_is_locked():
         "topic_names_unresolved",
         "unrecognised_message_files",
         "unrecognised_message_file_count",
+        "http_routes_unresolved",
     }
 
 
@@ -512,3 +547,80 @@ def test_adjacency_is_the_one_view_every_walk_reads():
         "b": {"a": [http, event], "c": [co]},
         "c": {"b": [co]},
     }
+
+
+def test_a_repo_whose_services_are_not_known_keeps_their_names(tmp_path: Path) -> None:
+    config = WorkspaceConfig(repos=[RepoEntry(path="shop", alias="shop")])
+    services = RepoServices(("pyproject.toml", "web"), {"pyproject.toml": "shop-api"})
+    store = ContractStore(
+        contracts=[
+            replace(_provider("shop", "http::GET::/a", file="app.py"), service="pyproject.toml"),
+            replace(_consumer("shop", "http::GET::/a", file="web/a.ts"), service="web"),
+        ]
+    )
+
+    def names(loaded: dict[str, RepoServices]) -> dict[str, str]:
+        run = run_system_graph_build(config, tmp_path, store, CrossRepoOverlay(), loaded)
+        return {n.id: n.name for n in asyncio.run(run).nodes}
+
+    before = names({"shop": services})
+    assert before == {"shop::pyproject.toml": "shop-api", "shop::web": "web"}
+    assert names({}) == before
+    assert names({}) == before  # the kept names are stored again
+
+
+@pytest.mark.parametrize("version", [None, "x"])
+def test_a_graph_whose_version_cannot_be_read_is_no_earlier_graph(tmp_path: Path, version) -> None:
+    data = {**SystemGraph().to_dict(), "version": version}
+    path = tmp_path / WORKSPACE_DATA_DIR / SYSTEM_GRAPH_FILENAME
+    path.parent.mkdir()
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_system_graph(tmp_path) is None
+    assert SystemGraph.from_dict(data).nodes == []  # a reader of the map still gets it
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda data: data["nodes"][1].update(former=5),
+        lambda data: data["nodes"][1].update(former=[1]),
+        lambda data: data.update(undated=5),
+        lambda data: data.update(undated=None),
+        lambda data: data.update(undated={"shop": 5}),
+    ],
+)
+def test_the_next_build_replaces_a_graph_with_a_value_nothing_can_read(
+    tmp_path: Path, damage, caplog: pytest.LogCaptureFixture
+) -> None:
+    _warn_unread.cache_clear()
+    config = WorkspaceConfig(repos=[RepoEntry(path="shop", alias="shop")])
+    services = {"shop": RepoServices(("api", "web"), {"api": "shop-api", "web": "shop-web"})}
+    store = ContractStore(
+        contracts=[
+            replace(_provider("shop", "http::GET::/a", file="api/a.py"), service="api"),
+            replace(_consumer("shop", "http::GET::/a", file="web/a.ts"), service="web"),
+        ]
+    )
+
+    def build() -> None:
+        run = run_system_graph_build(config, tmp_path, store, CrossRepoOverlay(), services)
+        asyncio.run(run)
+
+    build()
+    path = tmp_path / WORKSPACE_DATA_DIR / SYSTEM_GRAPH_FILENAME
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["nodes"][1]["id"] == "shop::web"
+    data["nodes"][0]["former"] = ["api"]
+    data["nodes"][1]["former"] = []  # it never had another name
+    damage(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    build()
+    build()
+    good = json.loads(path.read_text(encoding="utf-8"))
+    assert good["nodes"][0]["former"] == ["api"]  # what can be read is kept
+    assert good["undated"] == {"shop": ["api", "web"]}
+    # Damage to `undated` alone leaves what each service was called as it was.
+    known = data["nodes"][1]["former"] == []
+    assert good["nodes"][1].get("former") == ([] if known else None)
+    assert caplog.text.count("cannot be read") == 1

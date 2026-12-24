@@ -30,13 +30,7 @@ export function useGraphMapCopy(): GraphMapCopy {
         empty: t("empty"),
         emptyHint: t("emptyHint"),
         toolbar: {
-          trace: t("toolbar.trace"),
-          traceTitle: t("toolbar.traceTitle"),
-          traceTitleFlowsOnly: t("toolbar.traceTitleFlowsOnly"),
-          traceAriaPathOpen: t("toolbar.traceAriaPathOpen"),
-          traceAriaFlowsOpen: t("toolbar.traceAriaFlowsOpen"),
           findPath: t("toolbar.findPath"),
-          executionFlows: t("toolbar.executionFlows"),
           searchPlaceholder: t("toolbar.searchPlaceholder"),
           searchLabel: t("toolbar.searchLabel"),
           clearSearch: t("toolbar.clearSearch"),

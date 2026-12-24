@@ -55,7 +55,7 @@ export interface GraphLink {
 export interface GraphExport {
   nodes: GraphNode[];
   links: GraphLink[];
-  /** Server flagged response as capped (PageRank fill + reserved dead/hot/flow
+  /** Server flagged response as capped (PageRank fill + reserved dead/hot
    *  slots). UI should banner. */
   truncated?: boolean;
   /** Every node the cap ranks, third-party packages and import targets included. */
@@ -324,7 +324,8 @@ export type ResolutionOrigin =
   | "return_type_global"
   | "self_inherited"
   | "enclosing_inherited"
-  | "type_engine";
+  | "type_engine"
+  | "pascal_property_accessor";
 
 /**
  * An origin as received, not as declared. An index outlives the bundle reading

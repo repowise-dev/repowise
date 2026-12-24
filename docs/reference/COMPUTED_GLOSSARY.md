@@ -271,7 +271,7 @@ Look up any value Repowise computes while indexing, analyzing, generating and se
 | Contract type | API surface kind. | `http`, `grpc`, `topic` |
 | Contract role | Whether the source provides or consumes it. | `provider`, `consumer` |
 | Contract confidence | Extraction confidence. | `0.8` |
-| Service boundary | Monorepo service path a contract belongs to. | `services/billing` |
+| Service | The part of a monorepo a contract belongs to: a package's folder, or its manifest when two packages share a folder. | `services/billing` |
 | Normalized contract ID | Canonical ID used for matching. | `http::GET::/Api/Users/ -> http::GET::/api/users` |
 | Contract link | A matched provider-consumer pair across repos or services. `match_type` is `exact`, `candidate` or `manual`. | `{provider_repo: "api", consumer_repo: "web", match_type: "exact"}` |
 | Contract store | Saved as `contracts.json`. | `{contracts: [...], contract_links: [...]}` |
@@ -324,7 +324,7 @@ Every MCP tool, its parameters and its response fields are in [MCP_TOOLS.md](../
 | Job status | `pending`, `running`, `completed`, `failed`, `paused` |
 | Decision status | `proposed`, `active`, `deprecated`, `superseded` |
 | Decision source | `cli`, `session`, `agent`, `adr`, `pr`, `pr_review`, `git_archaeology`, `conventions`, `inline_marker`, `comment` |
-| Dead-code kind | `unreachable_file`, `unused_export`, `unused_internal`, `zombie_package` |
+| Dead-code kind | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package` |
 | Dead-code status | `open`, `acknowledged`, `resolved`, `false_positive` |
 | Security severity | `high`, `med`, `low` |
 | Security kind | See [SECURITY.md](../layers/SECURITY.md) |

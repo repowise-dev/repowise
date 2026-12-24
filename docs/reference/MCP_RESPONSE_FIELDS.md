@@ -96,7 +96,7 @@ A value outside a closed vocabulary is dropped, so the response is the one you w
 "ignored_arguments": [
   { "argument": "kind",
     "values": ["unused_exports"],
-    "valid": ["unreachable_file", "unused_export", "unused_internal", "zombie_package"] }
+    "valid": ["unreachable_file", "unused_export", "unused_internal", "unused_method", "zombie_package"] }
 ]
 ```
 
@@ -194,8 +194,8 @@ Per target, under `targets`:
 | `did_you_mean` | Symbol miss: up to 5 closest ids |
 | `error` (submodule) | A target inside a git submodule the index skipped: `"<path> is a git submodule (<url>) that is not indexed"` |
 | `cross_repo` | Workspace: `co_changes_with` in other repos, contract `consumers` / `providers` |
-| `in_repo_contracts` | With `contracts.in_repo` on: one line naming the routes this file serves or calls and up to 3 sites as `file:line`. `include=["callers"]` adds `in_repo_callers`, `include=["callees"]` adds `in_repo_routes` (up to 20 each, with `_total`) |
-| `*_basis` | Beside an empty `callers`, `callees` or `used_by`: language, resolved call edges, guess share. An empty list means no resolved edge, not proof of none |
+| `in_repo_contracts` | Unless `contracts.in_repo` is off: one line naming the routes this file serves or calls and up to 3 sites as `file:line`. `include=["callers"]` adds `in_repo_callers`, `include=["callees"]` adds `in_repo_routes` (up to 20 each, with `_total`) |
+| `*_basis` | Beside an empty `callers`, `callees` or `used_by`: language, resolved call edges, guess share. An empty list means no resolved edge, not proof of none. Under `callers` for a symbol, `unresolved_call_sites` is the number of places (functions, or a file's module code) that call its name where the resolver could not decide what runs. Names collide, so it is not a count of callers. `null` means the index has no answer: it recorded no such calls, it resolved no call in this language, or it found none while the calls of some files were not read in full |
 
 Top level: `targets`, `_meta`, `ignored_arguments`, `suspects` when asked, and `dropped_targets` with `recovery` when the budget dropped targets.
 
@@ -337,7 +337,8 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 | `lines` | Identifier, literal, alternation or regex query: `{path, line, kind, text}`, definitions first, max 50. An `a\|b` query serves one group per alternative |
 | `matched_as` | `alternation` or `regex`: how a grep-shaped query was read |
 | `unmatched` | Alternatives with no line. With `complete: true` they occur nowhere |
-| `complete`, `reasons` | Whether `lines` is every match, and why not |
+| `complete`, `reasons` | Whether `lines` is every match (in `scope`, when one is given), and why not |
+| `scope_note`, `scope_suggestions` | The prefixes of `scope` no indexed file lives under. With none left nothing is searched, `note` says so and the suggestions are the nearest directories. A scoped search that finds nothing names where it looked |
 
 | Row | Fields |
 |-----|--------|
@@ -429,7 +430,7 @@ In workspace mode the directive adds `will_break_consumers`, `missing_cross_repo
 | `branch_overlap` | Other branches editing the same files |
 | `independent_changes` | The diff is several unrelated changes |
 | `cross_repo` | Workspace: consumers and breaking changes |
-| `in_repo_contracts` | With `contracts.in_repo` on, when the change stops serving a route callers in this repo call: one line naming the route and up to 3 callers. `include=["findings"]` adds `in_repo_breaks` |
+| `in_repo_contracts` | Unless `contracts.in_repo` is off, when the change stops serving a route callers in this repo call: one line naming the route and up to 3 callers. `include=["findings"]` adds `in_repo_breaks` |
 | `status` | `"nothing_to_score"` on an empty diff |
 
 - **`next_actions`** names only what the diff needs: inspect a finding at `path:line`, run the selected tests, cover changed lines.
@@ -746,11 +747,11 @@ Any of `alias`, `path`, `absolute_path` passes unchanged as `repo`. Single-repo 
 
 ### `get_blast_radius`
 
-Impacted services with `score` (0 to 1 relative path weight, uncalibrated), `distance` (hops), `structural` (real dependency vs co-change only) and edge kinds. Also `impact_score_semantics`, `impacted_repos`, `structural_count`, `behavioral_count`, `total_impacted`, unresolved targets, and `evidence`. `symbol_targets[].consumers[]` names consuming symbols per contract link, each with a `get_change_risk`-shaped `tests` block.
+Impacted services with `score` (0 to 1 relative path weight, uncalibrated), `distance` (hops), `structural` (real dependency vs co-change only) and edge kinds. Also `impact_score_semantics`, `impacted_repos`, `structural_count`, `behavioral_count`, `total_impacted`, unresolved targets, and `evidence`. `symbol_targets[].relation` is `registers` when the symbol registers one or more of the routes and no symbol is known to handle those. `symbol_targets[].consumers[]` names consuming symbols per contract link, each with a `get_change_risk`-shaped `tests` block.
 
 ### `get_architecture`
 
-`score` (1 to 10, higher is lower coupling), `architecture_type` (`core-periphery`, `hierarchical`), `propagation_cost_pct`, `core_size`, `core_ratio`, `core_members`, `cycle_count`, `cycle_count_capped` (the count is a floor), `conformance_violations`, `role_breakdown` (Core, Shared, Control, Peripheral), `evidence`, `http_calls`, `summary`.
+`score` (1 to 10, higher is lower coupling), `score_coverage` (how many services the score has evidence for, in words), `architecture_type` (`core-periphery`, `hierarchical`), `propagation_cost_pct`, `core_size`, `core_ratio`, `core_members`, `cycle_count`, `cycle_count_capped` (the count is a floor), `conformance_violations`, `role_breakdown` (Core, Shared, Control, Peripheral), `evidence`, `http_calls`, `summary`.
 
 ### Cross-repo link rows
 
@@ -760,7 +761,7 @@ A `package_dependency` row appears only when the dependent's imports reach the f
 
 ### `get_conformance`
 
-`violations` (`source`, `target`, `rule_source` / `rule_target`, `edge_kind`), `cycles` (`nodes`, `length`), `violation_count`, `cycle_count`, `total_cycles`, `total_capped` (`total_cycles` is "at least"), `rules_evaluated`. A report that never ran says so, not zero counts.
+`violations` (`source`, `target`, `rule_source` / `rule_target`, `edge_kind`), `cycles` (`nodes`, `length`), `violation_count`, `cycle_count`, `total_cycles`, `total_capped` (`total_cycles` is "at least"), `rules_evaluated`, `empty_matchers` (`where`, `matcher`, `suggestion`: rule names that match no service, only when there are any), `renamed_matchers` (`where`, `matcher`, `suggestion`, `covers`, `message`: rules that use a name a service had before, `suggestion` is its name now. `covers` is `earlier` when the rule keeps to that service. When nothing stored says which service the name means, it is `both` for a rule that forbids and `neither` for one that allows). A report that never ran says so, not zero counts.
 
 ### `get_dependency_path`
 
@@ -769,6 +770,15 @@ The path, or else nearest common ancestors, shared neighbours, community analysi
 ### `get_execution_flows`
 
 Scored entry points, each with a breadth-first call trace and whether it crosses community boundaries.
+
+With `entry_point`, the flow also has `effects`:
+
+| Field | Meaning |
+|-------|---------|
+| `rows` | Up to 30 effects, nearest first: `effect`, `ref` (a contract id, `data::<table>` or `function::<name>`), `line`, `read_from`; `in`, `hops` and `link` (`proven`, `unmeasured`) when it is not in the entry point itself; `more_places` when others do the same |
+| `total`, `functions_walked` | All effects found, and how many functions were read |
+| `stopped` | Counts of what was met and not followed: `beyond_max_depth`, `beyond_function_cap`, `guessed_links`, `test_example_or_excluded`, `statements_without_a_table`; and `packages_called`, the database and network packages the walked functions call |
+| `not_read` | What no count covers, and any input that is missing |
 
 ### `generate_refactoring_code`
 

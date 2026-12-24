@@ -50,6 +50,7 @@ from .repo import RepoUpdateResult, _has_persisted_repo_index, update_single_rep
 from .state import (
     check_repo_staleness,
     clear_stale_update_pending,
+    member_error,
     read_repo_state,
     reconcile_repo_head_commit,
     stamp_workspace_entry,
@@ -140,7 +141,7 @@ async def update_workspace(
     stale_repos = await _select_stale_repos(
         workspace_root, entries, include_working_tree, results, restamp_up_to_date
     )
-    # An edited contracts: or conformance: block is work too, with no repo stale.
+    # Edited settings or an upgrade are work too, with no repo stale.
     if dry_run or not (
         stale_repos or (run_hooks and analysis_config_changed(ws_config, workspace_root))
     ):
@@ -221,13 +222,20 @@ async def _select_stale_repos(
         if not is_stale:
             # Nothing to regenerate, but the DB freshness stamp can still be
             # behind; reconcile it so the server stops reporting "index behind checkout".
+            # One member's damaged index must not stop the others.
+            error: str | None = None
             if restamp_up_to_date:
-                await reconcile_repo_head_commit(abs_path, current_head)
+                try:
+                    await reconcile_repo_head_commit(abs_path, current_head)
+                except Exception as exc:
+                    _log.warning("Could not restamp %s: %s", entry.alias, exc)
+                    error = member_error(exc)
             results.append(
                 RepoUpdateResult(
                     alias=entry.alias,
                     updated=False,
-                    skipped_reason="up_to_date",
+                    skipped_reason=None if error else "up_to_date",
+                    error=error,
                 )
             )
             continue
@@ -372,7 +380,7 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
             result = RepoUpdateResult(
                 alias=alias,
                 updated=False,
-                error=str(exc),
+                error=member_error(exc),
             )
 
         if update_pass.on_repo_done:
@@ -530,7 +538,7 @@ async def _finish_workspace_pass(
 ) -> None:
     """Save the updated workspace config, then run the cross-repo hooks.
 
-    The hooks run when a repo changed or the cross-repo settings did.
+    The hooks run when a repo changed, or the cross-repo settings or formats did.
     """
     if changed_aliases:
         ws_config.save(workspace_root)

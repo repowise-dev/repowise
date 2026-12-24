@@ -177,6 +177,7 @@ class Index:
         self._impls: dict[str, list[TypeInfo]] | None = None
         self._derived: dict[str, list[TypeInfo]] | None = None
         self._declaring: dict[str, list[TypeInfo]] | None = None
+        self._exporting: dict[str, list[str]] | None = None
         self._callable: frozenset[str] | None = None
         self._aliases: dict[tuple[str, str], set[TypeDecl]] = {}
         self._extensions: dict[str, list[MemberInfo]] = {}
@@ -322,6 +323,11 @@ class Index:
         self.log.ask(("member", info.key, name))
         return info.members.get(name, ())
 
+    def names(self, info: TypeInfo) -> Iterable[str]:
+        """The names of all members that *info* itself declares."""
+        self.log.ask(("names", info.key))
+        return info.members.keys()
+
     def declaring(self, name: str) -> Sequence[TypeInfo]:
         """The types of the repo that declare a member *name* themselves."""
         self.log.ask(("declaring", name))
@@ -384,6 +390,16 @@ class Index:
         lowering keeps ``import *`` as members too, under the name ``*``."""
         self.log.ask(("export", path, name))
         return self._modules.get((path, name), ())
+
+    def exporting(self, name: str) -> Sequence[str]:
+        """The files that declare something as *name* outside any type. One question for
+        what would be one per file."""
+        self.log.ask(("exporting", name))
+        if self._exporting is None:
+            self._exporting = {}
+            for path, held in self._modules:
+                self._exporting.setdefault(held, []).append(path)
+        return self._exporting.get(name, ())
 
     def member(self, id_: str) -> MemberInfo | None:
         """The member a function value (``("b", id, ...)``) names. Whoever holds the id
@@ -462,20 +478,22 @@ class Index:
 
     def bounds(self, parameter: tuple[Any, ...]) -> tuple[Type, ...]:
         """What the type parameter is declared to derive from."""
-        owner = parameter[1]
-        if owner not in self._bounded:
+        _, owner, name = parameter
+        written = [
+            (bound.type, at)
+            for bounds, at in self._bounded.get(owner, ())
+            for bound in bounds
+            if bound.param == name
+        ]
+        if not written:
             return ()
 
-        def compute() -> tuple[tuple[str, Type], ...]:
-            return tuple(
-                (bound.param, self.resolve(bound.type, at))
-                for bounds, at in self._bounded[owner]
-                for bound in bounds
-            )
+        def compute() -> tuple[Type, ...]:
+            read = (self.resolve(ref, at) for ref, at in written)
+            return tuple(t for t in read if t is not None)
 
-        none: tuple[tuple[str, Type], ...] = ()
-        held = self._answers.get(("bounds", owner), compute, none)
-        return tuple(t for name, t in held if name == parameter[2] and t is not None)
+        # Each on its own: that of one may name another (``S: Service, F: Fn(S::Error)``).
+        return self._answers.get(("bounds", owner, name), compute, ())
 
     def ancestors(self, t: Type) -> Ancestors:
         """*t* and everything it derives from, its type arguments carried along."""

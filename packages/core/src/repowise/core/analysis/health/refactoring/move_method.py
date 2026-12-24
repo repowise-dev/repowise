@@ -71,6 +71,7 @@ from typing import Any
 from repowise.core.analysis.dead_code.contract_methods import is_contract_method
 from repowise.core.analysis.execution_graph import is_reliable_call_edge
 from repowise.core.analysis.graph_view import heritage_ancestors
+from repowise.core.ingestion.nested_identity import owning_type_id
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 from ....test_paths import is_test_related_path
@@ -422,7 +423,7 @@ def _owning_class_id(graph: Any, callee_id: str) -> str | None:
         parent = data.get("parent_name")
         file_path = data.get("file_path")
         if parent and file_path:
-            class_id = make_symbol_id(file_path, parent)
+            class_id = owning_type_id(callee_id, parent)
             return class_id if class_id in graph else None
         return None
     if kind == "class":
@@ -496,7 +497,7 @@ class MoveMethodDetector(RefactoringDetector):
         parent = data.get("parent_name")
         if not parent:
             return None
-        own_class_id = make_symbol_id(ctx.file_path, parent)
+        own_class_id = owning_type_id(method_id, parent)
         if own_class_id not in graph:
             return None
         if _overrides(graph, data, own_class_id, ctx.language) or _uses_own_state(

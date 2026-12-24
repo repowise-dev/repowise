@@ -24,6 +24,8 @@ from typing import Any
 
 from repowise.core.analysis.public_api import forwards
 from repowise.core.ingestion.call_receiver_typing._shared import _TYPE_KINDS
+from repowise.core.ingestion.nested_identity import declaring_types
+from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT
 
 from .written_imports import switched_bindings
 
@@ -37,6 +39,9 @@ _JS_CONSTRUCTOR_LANGUAGES = frozenset({"typescript", "javascript"})
 _INCLUDE_LANGUAGES = frozenset({"c", "cpp"})
 
 _GO_TYPE_KINDS = _TYPE_KINDS | {"type_alias"}
+
+#: What holds functions of its own without being a type: an object, a function.
+_VALUE_KINDS = frozenset({"constant", "variable", "function", "method"})
 
 #: How the class-member expansion follows ``extends`` chains, at most.
 _MAX_ANCESTOR_DEPTH = 32
@@ -56,6 +61,7 @@ class SurfaceKeys:
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
     switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
     retyped: frozenset[str] = frozenset()
+    value_members: frozenset[str] = frozenset()
 
 
 def _words(*values: Any) -> Iterator[str]:
@@ -65,12 +71,16 @@ def _words(*values: Any) -> Iterator[str]:
 
 
 def _name_facts(parsed: Any) -> set[tuple]:
-    """Everything another file can bind to by name in *parsed*, one hashable fact each."""
+    """Everything another file can bind to by name in *parsed*, one hashable fact each.
+    What :func:`_value_members` gives is not bound to by name."""
     from .surface import _symbol_key
 
+    owners = declaring_types(parsed.symbols)
+    held = _value_members(parsed)
     facts: set[tuple] = {
-        ("symbol", sym.name, sym.parent_name, sym.language, _symbol_key(sym))
+        ("symbol", sym.name, sym.parent_name, sym.language, (_symbol_key(sym), owners.get(sym.id)))
         for sym in parsed.symbols
+        if (sym.name, sym.parent_name) not in held
     }
     facts.update(("export", name) for name in parsed.exports)
     facts.update(("alias", key, value) for key, value in parsed.export_aliases.items())
@@ -95,6 +105,25 @@ def _unspelled(name: str, language: str | None = None) -> bool:
     if name == "constructor":
         return language in _JS_CONSTRUCTOR_LANGUAGES
     return name in _CONSTRUCTOR_NAMES or (name.startswith("__") and name.endswith("__"))
+
+
+def _value_members(parsed: Any | None) -> set[tuple[str, str]]:
+    """``(name, owner)`` of the functions an object or a function of *parsed* holds.
+
+    An owner that is no symbol is a local object. No class passes these on, so a file
+    whose typed reads are kept is reached through its reads. The names (``default``,
+    ``get``) stand in most files.
+    """
+    if parsed is None or parsed.file_info.language not in READS_KEPT:
+        return set()
+    kinds: dict[str, set[str]] = defaultdict(set)
+    for sym in parsed.symbols:
+        kinds[sym.name].add(str(sym.kind))
+    return {
+        (sym.name, sym.parent_name)
+        for sym in parsed.symbols
+        if sym.parent_name and kinds[sym.parent_name.rsplit(".", 1)[-1]] <= _VALUE_KINDS
+    }
 
 
 def _fact_names(fact: tuple) -> tuple[set[str], bool]:
@@ -125,7 +154,10 @@ def _class_index(parses: Iterable[Any]) -> tuple[dict[str, set[str]], dict[str, 
     members: dict[str, set[str]] = defaultdict(set)
     bases: dict[str, set[str]] = defaultdict(set)
     for parsed in parses:
+        held = _value_members(parsed)
         for sym in parsed.symbols:
+            if (sym.name, sym.parent_name) in held:
+                continue
             if sym.parent_name and not _unspelled(sym.name, sym.language):
                 members[sym.parent_name.rsplit(".", 1)[-1]].add(sym.name)
         for rel in parsed.heritage:
@@ -285,6 +317,7 @@ def surface_keys(
     import_names: dict[str, frozenset[str]] = {}
     switched: dict[str, tuple[tuple, tuple]] = {}
     retyped: set[str] = set()
+    value_members: set[str] = set()
     for path, (before, after) in surface_edits.items():
         edit_names, via_importers, module_import_changed, imported = _edit_names(before, after)
         if (after or before).file_info.language == "go":
@@ -301,6 +334,7 @@ def surface_keys(
             cross_names |= _declared_names(before, after) - by_site
         else:
             names |= edit_names
+        value_members |= {name for name, _ in _value_members(before) ^ _value_members(after)}
         if via_importers:
             importers_of.add(path)
         if module_import_changed:
@@ -322,6 +356,7 @@ def surface_keys(
         import_names=tuple(sorted(import_names.items())),
         switched=tuple(switched.items()),
         retyped=frozenset(_hierarchy(retyped, _class_index(parses)[1]) if retyped else ()),
+        value_members=frozenset(value_members),
     )
 
 

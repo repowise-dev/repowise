@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 from contextlib import closing, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -346,6 +347,21 @@ async def reconcile_repo_head_commit(repo_path: Path, head: str | None) -> None:
                     await session.flush()
     finally:
         await engine.dispose()
+
+
+def member_error(exc: Exception) -> str:
+    """Why a workspace member failed, and for a damaged index what to do about it."""
+    from ...persistence.database import get_configured_db_url
+    from ..store import _corrupt
+
+    cause = getattr(exc, "orig", None) or exc
+    damaged = isinstance(cause, sqlite3.DatabaseError) and _corrupt(cause)
+    if damaged and get_configured_db_url() is None:
+        return (
+            f"its index cannot be read ({cause}). Move wiki.db, wiki.db-wal and "
+            "wiki.db-shm out of its .repowise folder, then run `repowise init` in that repo"
+        )
+    return str(exc)
 
 
 async def stored_index_counts(repo_path: Path) -> tuple[int, int] | None:

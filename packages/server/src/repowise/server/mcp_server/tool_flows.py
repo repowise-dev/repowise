@@ -21,6 +21,7 @@ from repowise.core.persistence.crud import (
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode, WikiSymbol
 from repowise.core.registry import mcp_tool_registry as mcp
+from repowise.server.mcp_server._entry_effects import effects_block
 from repowise.server.mcp_server._graph_utils import (
     bfs_trace,
     resolve_trace_communities,
@@ -103,6 +104,8 @@ async def get_execution_flows(
         top_n: Number of top entry points to trace (default 10).
         max_depth: Max trace depth per flow (default 8).
         entry_point: Trace from a specific symbol (overrides top_n scoring).
+            Adds ``effects``: the requests, messages and table reads and
+            writes it reaches, and what the walk could not see.
         repo: Usually omitted.
     """
     if repo == "all":
@@ -231,6 +234,10 @@ async def get_execution_flows(
             via = [hop_origins.get(pair) for pair in pairwise(trace)]
             if any(via):
                 flow["trace_via"] = via
+            if entry_point:
+                flow["effects"] = await effects_block(
+                    session, ctx, repo_id, ep_node.node_id, max_depth, exclude_spec
+                )
             flows.append(flow)
 
     # Sort by score descending

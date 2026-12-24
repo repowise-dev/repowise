@@ -29,6 +29,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # one per repository, both are looked up as ``<type>:<repo folder name>``.
 REPO_LEVEL_PAGE_TYPES: tuple[str, ...] = ("repo_overview", "architecture_diagram")
 
+#: Returns a row when ``page_fts`` exists and names the repository of each row.
+PAGE_FTS_HAS_REPOSITORY_SQL = (
+    "SELECT 1 FROM pragma_table_info('page_fts') WHERE name = 'repository_id'"
+)
+
 
 def repo_level_page_rekey_statements(
     repository_id: str,
@@ -42,7 +47,8 @@ def repo_level_page_rekey_statements(
     Empty when the name did not change: an id only moves when the name that
     builds it does. ``has_page_fts`` is False when ``page_fts`` is missing or
     has no ``repository_id``: the rebuild refills an older one from
-    ``wiki_pages``. A statement list cannot probe the store, so the caller does.
+    ``wiki_pages``. A statement list cannot probe the store, so the caller does,
+    with :data:`PAGE_FTS_HAS_REPOSITORY_SQL`.
     """
     if not old_name or old_name == new_name:
         return []
@@ -108,11 +114,7 @@ async def rekey_repo_level_pages(
     """
     if not old_name or old_name == new_name:
         return
-    has_page_fts = (
-        await session.execute(
-            text("SELECT 1 FROM pragma_table_info('page_fts') WHERE name = 'repository_id'")
-        )
-    ).first() is not None
+    has_page_fts = (await session.execute(text(PAGE_FTS_HAS_REPOSITORY_SQL))).first() is not None
     statements = repo_level_page_rekey_statements(
         repository_id, old_name, new_name, has_page_fts=has_page_fts
     )

@@ -43,6 +43,18 @@ def lock_schema(connection: Connection) -> None:
         )
 
 
+def begin_immediate(connection: Connection) -> None:
+    """Take SQLite's write lock for the transaction, unless one is already open.
+
+    The driver opens a transaction for the first INSERT or UPDATE and never for
+    DDL, so without this each DDL statement commits on its own. An open
+    transaction therefore holds the write lock already.
+    """
+    driver: Any = connection.connection.driver_connection
+    if not driver.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 def file_is_read_only(exc: DBAPIError) -> bool:
     """Whether SQLite refused a write because the file is read-only, not because it is locked."""
     # The low byte is the primary code; the rest says why the file is read-only.

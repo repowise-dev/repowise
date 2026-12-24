@@ -41,11 +41,13 @@ In the dashboard, open the **Dead code** view of a repository.
 | `unreachable_file` | No file in the repository imports this file, and it is not an entry point. | Yes |
 | `unused_export` | A public, top-level symbol that no import, call, inheritance or type reference reaches. | Yes |
 | `zombie_package` | A top-level package that no other package in the repository imports or declares as a build dependency. | Yes |
+| `unused_method` | A C# method, private ones included, whose every user is itself unused. | Yes |
 | `unused_internal` | A private or underscore-prefixed symbol that nothing calls. | No, opt in |
 
 Methods, fields, properties and enum members are never reported as unused
 exports, because they are reached through their container. Apex methods are
-the exception, see [Salesforce Apex](#salesforce-apex). `unused_internal`
+the exception, see [Salesforce Apex](#salesforce-apex). C# methods have a kind
+of their own, see [C# methods](#c-methods). `unused_internal`
 is withheld from the dashboard and default MCP responses because its precision
 is below the publishing bar ([Accuracy and limits](#accuracy-and-limits)). Ask
 for it with `--include-internals` or `include_internals=True`.
@@ -68,6 +70,9 @@ deadness is. It starts from a base value per kind and can only be lowered.
   importer names individual symbols, or a preprocessor language). Deprecated
   exports start at `0.30`.
 - **Unused internals** start at `0.65`. **Zombie packages** start at `0.50`.
+- **Unused methods** are at `0.80` when the name is written once in the
+  repository, at its declaration, and at `0.65` when it is written elsewhere
+  and none of those places is a use.
 
 Caps then pull a finding down to the review tier (`0.40`) when there is a
 runtime loader in the same directory, a path that looks like config or
@@ -113,8 +118,8 @@ template blockers also cap confidence at `0.40`, and the others leave
 confidence and tier as they are. In practice `safe_to_delete` means "an unused
 export with strong evidence".
 
-- **Kind:** unreachable files, zombie packages and unused internals are never
-  deletion-ready.
+- **Kind:** unreachable files, zombie packages, unused methods and unused
+  internals are never deletion-ready.
 - **Confidence** below `0.7`.
 - **Runtime-load path:** config, environment, bootstrap, database, script,
   served-asset or Salesforce Aura bundle paths. Served assets are files under
@@ -310,7 +315,8 @@ There is no allowlist file for dead-code findings. Use the dashboard status.
   matches.
 - Rust private items are never reported, because rustc's `dead_code` lint
   covers them.
-- Public methods and fields are not judged by any pass, except Apex methods.
+- Public methods and fields are not judged by any pass, except Apex methods and
+  [C# methods](#c-methods).
   Outside TypeScript and JavaScript the same holds for public constants.
   `get_dead_code` says so in `coverage`, and `repowise dead-code` and the
   assessment report print the same line.
@@ -318,6 +324,37 @@ There is no allowlist file for dead-code findings. Use the dashboard status.
   [Languages no pass judges](#languages-no-pass-judges)).
 - The name search that caps unused exports counts a name written only in a
   comment as a use. This trades recall for precision.
+
+### C# methods
+
+`unused_method` lists C# methods, private ones included, that nothing in the
+repository uses. A method that only unused methods call is unused too, and its
+evidence names them. A call of an interface or base method counts as a use of
+every implementation and override. A use in a test counts as a use.
+
+A method is left out when something Repowise cannot see may run it:
+
+- a call the resolver [could not decide](LANGUAGE_SUPPORT.md) that fits it
+- an attribute whose reader may call it (a route, a test, a serializer hook),
+  or a type marked for COM, a mapper or a tool host
+- a base type or interface from outside the repository, for a non-private
+  instance method, and any override of a method that is not in the repository
+- its name in markup, in a string, in a config value, or handed over as a
+  delegate
+- a project that ships as a package, for a public or protected method
+- a used overload with as many parameters, since the two are easy to confuse
+- a documentation page that embeds a region of its file (`snippet: name`)
+- a Unity project or package, where the engine and the scenes call methods by name
+
+A file outside the index is searched in its first 4 MB. A name written only after
+that is not seen.
+
+A method whose type is handed to a library, or a public one that the docs show
+being called, is held at `0.30`, below the default floor. C# methods are never
+`safe_to_delete`.
+
+We read 96 of these findings by hand in four public C# repositories the rule had
+not been tuned on. All 48 at `0.80` were unused, and 47 of 48 at `0.65`.
 
 ### Salesforce Apex
 
@@ -370,7 +407,7 @@ For benchmark method across layers, see [BENCHMARKS.md](../BENCHMARKS.md).
 |------|---------|-------------|
 | `--min-confidence FLOAT` | `0.4` | Minimum confidence. Below `0.4` the analysis runs live. |
 | `--safe-only` | off | Only deletion-ready findings. |
-| `--kind KIND` | all | `unreachable_file`, `unused_export`, `unused_internal` or `zombie_package`. Overrides the toggles below. |
+| `--kind KIND` | all | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method` or `zombie_package`. Overrides the toggles below. |
 | `--format` | `table` | `table`, `json` or `md`. |
 | `--include-internals` / `--no-include-internals` | off | Report unused private symbols. |
 | `--include-zombie-packages` / `--no-include-zombie-packages` | on | Report packages nothing else imports. |

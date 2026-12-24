@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-import networkx as nx
+from dataclasses import replace
 
-from repowise.core.generation.flow_entries import CLI, TOOL, DocSection, Entry, doc_mentions
+import networkx as nx
+import pytest
+
+from repowise.core.entries.model import CLI, TOOL, Entry
+from repowise.core.generation.flow_call_sites import call_context
+from repowise.core.generation.flow_entries import DocSection, doc_mentions
 from repowise.core.generation.flow_pages import select_flow_plans
-from repowise.core.generation.flow_trace import call_context
 from repowise.core.generation.page_generator.flow import flow_context, ground_flow_citations
 from repowise.core.generation.page_generator.flow_material import (
     build_material,
@@ -256,7 +260,8 @@ def test_a_narrow_citation_inside_a_step_is_kept_and_a_wrong_one_is_grounded():
 
 
 def test_a_package_reexport_in_parentheses_is_public_api():
-    from repowise.core.generation.flow_entries import API, declared_entries
+    from repowise.core.entries.declared import declared_entries
+    from repowise.core.entries.model import API
 
     g = nx.DiGraph()
     _add(g, "pkg/app.py::serve", 1, 5)
@@ -304,3 +309,237 @@ def test_the_reuse_subject_ignores_other_walkthroughs_but_follows_the_docs():
     with_doc = build_material(plan, g, _read, (doc,))
     assert _subject(plan, {}, plain) == _subject(plan, {}, build_material(plan, g, _read, ()))
     assert _subject(plan, {}, plain) != _subject(plan, {}, with_doc)
+
+
+# ---------------------------------------------------------------------------
+# Interfaces
+# ---------------------------------------------------------------------------
+
+_INTERFACE = {
+    "app/run.py": ["def run(store):", "    store.save()"],
+    "app/store.py": ["class Store:", "    def save(self): ..."],
+    "app/base.py": ["class Store:", "    def save(self):", "        self.check()"],
+}
+
+
+def _with_implementations(*names: str, base: str = "app/store.py") -> nx.DiGraph:
+    g = nx.DiGraph()
+    _add(g, "app/run.py::run", 1, 2, decorators=['@cli.command("run")'])
+    _add(g, f"{base}::Store::save", 2, 3, parent_name="Store")
+    g.nodes[f"{base}::Store::save"]["name"] = "save"
+    _call(g, "app/run.py::run", f"{base}::Store::save", 2)
+    for name in names:
+        node = f"app/{name}.py::{name}::save"
+        _add(g, node, 1, 9)
+        g.add_edge(f"{base}::Store::save", node, edge_type="dispatches_to", confidence=1.0)
+        _wide(g, node, name)
+    return g
+
+
+def _steps(g: nx.DiGraph) -> dict[str, object]:
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    return {s.symbol_id: s for s in plan.steps}
+
+
+def test_a_call_to_an_interface_goes_on_to_its_one_implementation():
+    steps = _steps(_with_implementations("disk"))
+    step = steps["app/disk.py::disk::save"]
+    assert step.via.symbol_id == "app/store.py::Store::save"
+    assert (step.call_line, step.one_of) == (2, ())
+    assert "app/store.py::Store::save" not in steps
+    assert any(s.path.startswith("disk/") for s in steps.values())  # and its work follows
+
+
+def test_several_implementations_are_alternatives_of_one_step():
+    g = _with_implementations("disk", "cloud")
+    _wide(g, "app/run.py::run", "other")
+    steps = _steps(g)
+    step = steps["app/store.py::Store::save"]
+    assert [i.path for i in step.one_of] == ["app/cloud.py", "app/disk.py"]
+    assert not {"app/disk.py::disk::save", "app/cloud.py::cloud::save"} & steps.keys()
+
+
+def test_an_implementation_that_does_nothing_is_still_an_alternative():
+    g = _with_implementations("disk", "null")
+    _wide(g, "app/run.py::run", "other")
+    source = {**_INTERFACE, "app/null.py": ["def save(self):", "    pass"]}
+    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    step = next(s for s in plan.steps if s.symbol_id == "app/store.py::Store::save")
+    assert [i.path for i in step.one_of] == ["app/disk.py", "app/null.py"]
+
+
+def test_a_direct_call_wins_over_one_through_the_interface_in_any_edge_order():
+    source = {**_INTERFACE, "app/run.py": ["def run(s, d):", "    if s:", "        s.save()", "    d.save()"]}
+    seen = set()
+    calls = [("app/store.py::Store::save", 3), ("app/disk.py::disk::save", 4)]
+    for ordered in (calls, calls[::-1]):
+        g = _with_implementations("disk")
+        g.remove_edge("app/run.py::run", "app/store.py::Store::save")
+        for callee, line in ordered:
+            _call(g, "app/run.py::run", callee, line)
+        g.nodes["app/disk.py::disk::save"]["name"] = "save"
+        (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+        step = next(s for s in plan.steps if s.path == "app/disk.py")
+        seen.add((step.call_line, step.context, step.via))
+    assert seen == {(4, "always", None)}
+
+
+def test_a_step_names_the_interface_only_when_its_own_caller_does():
+    g = nx.DiGraph()
+    _add(g, "app/run.py::run", 1, 9, decorators=['@cli.command("run")'])
+    for name in ("first", "second"):
+        _add(g, f"app/{name}.py::{name}", 1, 9)
+    _wide(g, "app/run.py::run", "other", n=3)
+    _call(g, "app/run.py::run", "app/first.py::first", 2)
+    _call(g, "app/run.py::run", "app/second.py::second", 3)
+    _add(g, "app/store.py::Store::save", 2, 3)
+    _add(g, "app/disk.py::disk::save", 1, 9)
+    g.add_edge("app/store.py::Store::save", "app/disk.py::disk::save", edge_type="dispatches_to", confidence=1.0)
+    # ``first`` has more callees than a page keeps and leaves the store out.
+    _wide(g, "app/first.py::first", "big")
+    _call(g, "app/first.py::first", "app/store.py::Store::save", 9)
+    _call(g, "app/second.py::second", "app/disk.py::disk::save", 4)
+    source = {**_INTERFACE, "app/second.py": ["def second(disk):", "", "", "    disk.save()"]}
+    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    step = next(s for s in plan.steps if s.path == "app/disk.py")
+    assert (plan.steps[step.parent].name, step.via) == ("second", None)
+
+
+def test_a_base_method_with_its_own_work_stays_the_step():
+    g = _with_implementations("disk", base="app/base.py")
+    _wide(g, "app/run.py::run", "other")
+    step = _steps(g)["app/base.py::Store::save"]
+    assert step.via is None and [i.path for i in step.one_of] == ["app/disk.py"]
+
+
+def test_a_call_to_super_runs_the_base_and_no_override():
+    g = _with_implementations("disk", "cloud", base="app/base.py")
+    _wide(g, "app/run.py::run", "other")
+    source = {**_INTERFACE, "app/run.py": ["def run(self):", "    super().save()"]}
+    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    step = next(s for s in plan.steps if s.symbol_id == "app/base.py::Store::save")
+    assert step.one_of == () and step.via is None
+
+
+def test_a_call_to_super_keeps_no_override_of_another_call():
+    g = _with_implementations("disk", base="app/base.py")
+    _wide(g, "app/run.py::run", "other")
+    _add(g, "app/api.py::IStore::save", 2, 2, parent_name="IStore")
+    g.nodes["app/api.py::IStore::save"]["name"] = "save"
+    g.add_edge("app/api.py::IStore::save", "app/base.py::Store::save", edge_type="dispatches_to", confidence=1.0)
+    _call(g, "app/run.py::run", "app/api.py::IStore::save", 3)
+    run = ["def run(self, s):", "    super().save()", "    if s: s.save()"]
+    source = {**_INTERFACE, "app/run.py": run, "app/api.py": ["class IStore:", "    def save(self): ..."]}
+    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    step = next(s for s in plan.steps if s.symbol_id == "app/base.py::Store::save")
+    assert (step.call_line, step.one_of, step.has_body) == (2, (), True)
+
+
+def test_the_files_of_the_alternatives_make_the_page_stale():
+    g = _with_implementations("disk", "cloud")
+    _wide(g, "app/run.py::run", "other")
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    assert {"app/disk.py", "app/cloud.py"} <= set(plan.files)
+    (plan,) = select_flow_plans(_with_implementations("disk"), read=lambda p: _INTERFACE.get(p, []))
+    assert {"app/disk.py", "app/store.py"} <= set(plan.files)
+
+
+def test_an_overload_is_answered_by_the_same_overload():
+    from repowise.core.generation.flow_trace import _same_overload
+
+    found = ["a.cs::Ai::Embed#1(Item)", "a.cs::Ai::Embed#1(string)"]
+    assert _same_overload("i.cs::IAi::Embed#1(string)", found) == ("a.cs::Ai::Embed#1(string)",)
+    assert _same_overload("i.cs::IAi::Embed", found) == tuple(found)
+    # Another class with a single method does not hide the one with overloads.
+    both = [*found, "b.cs::Bi::Embed"]
+    assert _same_overload("i.cs::IAi::Embed", both) == tuple(both)
+
+
+# ---------------------------------------------------------------------------
+# What the page says of a step
+# ---------------------------------------------------------------------------
+
+
+def _page(g: nx.DiGraph) -> str:
+    from pathlib import Path
+
+    import jinja2
+
+    from repowise.core import generation
+
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    templates = Path(generation.__file__).parent / "templates"
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(templates), undefined=jinja2.StrictUndefined)
+    context = flow_context(plan, g, {}, {})
+    return env.get_template("stub/flow_page.j2").render(ctx=context)
+
+
+def test_a_page_names_the_interface_method_a_step_is_called_through():
+    page = _page(_with_implementations("disk"))
+    assert "`disk.save` `app/disk.py:1-9`, called by step 1 through `Store.save`" in page
+
+
+def test_a_page_lists_the_alternatives_of_a_step_and_says_only_one_runs():
+    page = _page(_with_implementations("a", "b", "c", "d", "e", "f"))
+    (line,) = [text for text in page.splitlines() if "One of these runs" in text]
+    assert line.count("app/") == 5  # the step and four alternatives
+    assert line.endswith("`app/d.py:1-9` and 2 more")
+
+
+@pytest.mark.parametrize(
+    ("names", "said", "box"),
+    [
+        (("disk",), "An override can run instead: `disk.save`", "base.py, 1 override"),
+        (("cloud", "disk"), "One of these overrides can run instead: ", "base.py, 2 overrides"),
+    ],
+)
+def test_a_base_method_with_a_body_is_not_said_to_be_replaced(names, said, box):
+    from repowise.core.generation.page_generator.flow import flow_diagram
+
+    g = _with_implementations(*names, base="app/base.py")
+    assert said in _page(g)
+    assert "One of these runs" not in _page(g)
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    assert box in flow_diagram(plan, {})
+
+
+def test_the_diagram_counts_the_implementations_of_an_interface():
+    from repowise.core.generation.page_generator.flow import flow_diagram
+
+    g = _with_implementations("cloud", "disk")
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    assert "store.py, 2 implementations" in flow_diagram(plan, {})
+
+
+def test_a_page_shows_the_first_sentence_of_a_docstring_without_markup():
+    g = _with_implementations("disk")
+    g.nodes["app/disk.py::disk::save"]["docstring"] = (
+        "Keep it for :class:`.Loader`. More.\n\n:param order: the order"
+    )
+    assert "through `Store.save`: Keep it for `Loader`.\n" in _page(g)
+
+
+def test_the_reuse_subject_follows_the_implementations():
+    from repowise.core.generation.page_generator.flow import _subject
+
+    g = _with_implementations("a", "b")
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    material = build_material(plan, g, lambda path: [], ())
+    at = next(i for i, step in enumerate(plan.steps) if step.one_of)
+    step = plan.steps[at]
+
+    def subject(**changed) -> str:
+        steps = [*plan.steps[:at], replace(step, **changed), *plan.steps[at + 1 :]]
+        return _subject(replace(plan, steps=tuple(steps)), {}, material)
+
+    # The files stay the same: another method of one file answers, or the base does.
+    other = replace(step.one_of[0], symbol_id=step.one_of[0].symbol_id + "2")
+    told = {
+        subject(),
+        subject(one_of=(other, *step.one_of[1:])),
+        subject(has_body=not step.has_body),
+        subject(via=step.one_of[0]),
+        subject(parent=step.parent + 1),
+        subject(one_of=(replace(step.one_of[0], end_line=77), *step.one_of[1:])),
+    }
+    assert len(told) == 6

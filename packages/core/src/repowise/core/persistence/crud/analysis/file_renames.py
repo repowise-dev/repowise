@@ -11,16 +11,16 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ....analysis.health.finding_identity import finding_public_id, legacy_finding_public_id
-from ....analysis.health.refactoring.identity import (
-    REFACTORING_MODEL_VERSION,
-    refactoring_public_id,
-)
+from ....analysis.health.refactoring.identity import refactoring_public_id
 from ...batches import scalars_in
 from ...models import CoverageFile, DeadCodeFinding, HealthFinding, RefactoringSuggestion
+from .dead_code import _finding_identity
+from .index_presence import untriaged
+from .refactoring import decided_plan
 
 
 async def follow_file_renames(
@@ -32,9 +32,9 @@ async def follow_file_renames(
         return 0
     moved = 0
     for model, where, identity in (
-        (DeadCodeFinding, DeadCodeFinding.status != "open", _dead_code_identity),
-        (HealthFinding, HealthFinding.status != "open", _public_id),
-        (RefactoringSuggestion, _decided_plan(), _public_id),
+        (DeadCodeFinding, not_(untriaged(DeadCodeFinding)), _finding_identity),
+        (HealthFinding, not_(untriaged(HealthFinding)), _public_id),
+        (RefactoringSuggestion, decided_plan(), _public_id),
         (CoverageFile, None, _path),
     ):
         moved += await _move(session, repository_id, model, where, identity, renames)
@@ -100,22 +100,6 @@ def _values_at(row: Any, new_path: str) -> dict[str, Any] | None:
             return None
         values["public_id"] = new_id
     return values
-
-
-def _decided_plan() -> Any:
-    """Current-model plans whose status a person gave."""
-    p = RefactoringSuggestion
-    return and_(
-        p.model_version == REFACTORING_MODEL_VERSION,
-        or_(
-            p.status.in_(("acknowledged", "false_positive")),
-            and_(p.status == "resolved", p.status_reason == "user"),
-        ),
-    )
-
-
-def _dead_code_identity(row: Any) -> tuple:
-    return (row.file_path, row.kind, row.symbol_name)
 
 
 def _public_id(row: Any) -> str | None:

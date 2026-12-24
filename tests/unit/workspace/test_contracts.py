@@ -18,11 +18,6 @@ from repowise.core.workspace.extractors.http import (
     HttpExtractor,
     normalize_http_path,
 )
-from repowise.core.workspace.extractors.service_boundary import (
-    ServiceBoundary,
-    assign_service,
-    detect_service_boundaries,
-)
 from repowise.core.workspace.extractors.socket import SocketExtractor
 from repowise.core.workspace.matching import annotate_consumer_targets, match_contracts
 from repowise.core.workspace.matching.common import AMBIGUOUS_PROVIDER
@@ -929,6 +924,8 @@ class TestGrpcExtractor:
 
     def test_go_consumer(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "client.go", """
+            import pb "example.com/shop/genproto"
+
             client := pb.NewPaymentClient(conn)
         """)
         contracts = GrpcExtractor().extract(tmp_path, "gateway")
@@ -1017,80 +1014,6 @@ class TestGrpcExtractor:
         contracts = GrpcExtractor().extract(tmp_path, "game")
         consumers = [c for c in contracts if c.role == "consumer"]
         assert consumers == []
-
-
-# ---------------------------------------------------------------------------
-# ServiceBoundary
-# ---------------------------------------------------------------------------
-
-
-class TestServiceBoundary:
-    def test_detects_boundary(self, tmp_path: Path) -> None:
-        svc = tmp_path / "services" / "auth"
-        svc.mkdir(parents=True)
-        (svc / "package.json").write_text("{}")
-        (svc / "handler.ts").write_text("export function login() {}")
-
-        boundaries = detect_service_boundaries(tmp_path)
-        assert len(boundaries) == 1
-        assert boundaries[0].service_path == "services/auth"
-        assert boundaries[0].confidence == 0.75
-
-    def test_root_excluded(self, tmp_path: Path) -> None:
-        (tmp_path / "package.json").write_text("{}")
-        (tmp_path / "app.ts").write_text("console.log('hi')")
-
-        boundaries = detect_service_boundaries(tmp_path)
-        assert len(boundaries) == 0
-
-    def test_confidence_scoring(self, tmp_path: Path) -> None:
-        svc = tmp_path / "svc"
-        svc.mkdir()
-        (svc / "package.json").write_text("{}")
-        (svc / "Dockerfile").write_text("FROM node")
-        (svc / "go.mod").write_text("module svc")
-        (svc / "main.go").write_text("package main")
-
-        boundaries = detect_service_boundaries(tmp_path)
-        assert len(boundaries) == 1
-        assert boundaries[0].confidence == 1.0
-
-    def test_two_marker_confidence(self, tmp_path: Path) -> None:
-        svc = tmp_path / "svc"
-        svc.mkdir()
-        (svc / "package.json").write_text("{}")
-        (svc / "Dockerfile").write_text("FROM node")
-        (svc / "index.ts").write_text("export default {}")
-
-        boundaries = detect_service_boundaries(tmp_path)
-        assert len(boundaries) == 1
-        assert boundaries[0].confidence == 0.9
-
-    def test_nested_services(self, tmp_path: Path) -> None:
-        for name in ("auth", "billing"):
-            svc = tmp_path / "services" / name
-            svc.mkdir(parents=True)
-            (svc / "package.json").write_text("{}")
-            (svc / "index.ts").write_text("export {}")
-
-        boundaries = detect_service_boundaries(tmp_path)
-        assert len(boundaries) == 2
-        paths = {b.service_path for b in boundaries}
-        assert "services/auth" in paths
-        assert "services/billing" in paths
-
-    def test_assign_service_longest_prefix(self) -> None:
-        boundaries = [
-            ServiceBoundary(service_path="services", service_name="services"),
-            ServiceBoundary(service_path="services/auth", service_name="auth"),
-        ]
-        assert assign_service("services/auth/handler.ts", boundaries) == "services/auth"
-
-    def test_assign_service_root_file(self) -> None:
-        boundaries = [
-            ServiceBoundary(service_path="services/auth", service_name="auth"),
-        ]
-        assert assign_service("README.md", boundaries) is None
 
 
 # ---------------------------------------------------------------------------

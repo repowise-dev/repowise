@@ -5,8 +5,8 @@ regex, differing only in the pattern, the display wording and the origin.
 The real per-language facts are declared instead of coded: C# has two
 provider shapes, TypeScript has no consumer shape and one shape that names a
 method, and a shape other libraries share (a bare ``new XxxClient(...)``, an
-``addService(...)``) declares a ``gate``: a marker the file must carry before
-that shape means anything.
+``addService(...)``, a Go ``NewXxxClient(...)``) declares a ``gate``: a marker the
+file must carry before that shape means anything.
 
 ``.proto`` is not here — it is an IDL with a real grammar, not a stub shape.
 """
@@ -40,6 +40,20 @@ _NAME_HEURISTIC = ContractOrigin.NAME_HEURISTIC
 _CSHARP_GRPC_GATE = re.compile(
     r"\bGrpcChannel\b|\bGrpc\.(?:Net|Core)\b|\bCallInvoker\b|\bChannelBase\b"
     r"|\bAddGrpcClient\b|\busing\s+(?:\w+\s*=\s*)?(?:[\w.]+\.)?Grpc\b"
+)
+#: A Go file that talks gRPC or Connect: it imports the runtime, or a generated
+#: package. The second alone is common, where another file dials the connection
+#: (`pb "shop/genproto"`), and is told by a `...pb` alias or a path segment
+#: generated code is kept under. The protobuf runtime sits under such a segment
+#: without being one, and `return "proto"` is shaped like an aliased import.
+_GO_GRPC_GATE = re.compile(
+    r'"(?:google\.golang\.org/grpc|connectrpc\.com/connect|github\.com/bufbuild/connect-go)[/"]'
+    r'|^[ \t]*(?!return\b|(?:import[ \t]+)?(?:\w+[ \t]+)?'
+    r'"(?:google\.golang\.org|github\.com/(?:golang|gogo))/protobuf[/"])'
+    r'(?:import[ \t]+)?(?:\w*pb[ \t]+"[^"\s]+"'
+    r'|(?:\w+[ \t]+)?"(?:[^"\s]{0,200}/)?(?:[\w-]{0,80}(?:pb|grpc|connect)|genproto|protogen|protos?|protobuf|gen)'
+    r'(?:/[^"\s]{0,200})?")[ \t]*(?://.*)?$',
+    re.MULTILINE,
 )
 #: The client class gRPC-dotnet generates, nested in its service's class:
 #: `Basket.BasketClient`, namespace-qualified or not. Group 1 is the service.
@@ -79,9 +93,15 @@ LANGUAGES: tuple[_Language, ...] = (
             # pb.RegisterAuthServiceServer(grpcServer, &impl{})
             _Rule("provider", re.compile(r"\.Register(\w+)Server\s*\("),
                   "go:Register{service}Server", "go_register", _ROUTE_REGISTRATION),
-            # pb.NewAuthServiceClient(conn)
-            _Rule("consumer", re.compile(r"\.New(\w+)Client\s*\("),
+            # pb.NewAuthServiceClient(conn): the usual name of a proto service, read
+            # anywhere, as a generated package can live under any path.
+            _Rule("consumer", re.compile(r"\.New(\w+Service)Client\s*\("),
                   "go:New{service}Client", "go_client", _CLIENT_CALL),
+            # pb.NewGreeterClient(conn): any library may name a constructor so
+            # (`resty.NewWithClient(hc)`), hence the gate.
+            _Rule("consumer", re.compile(r"\.New(\w+)(?<!Service)Client\s*\("),
+                  "go:New{service}Client", "go_client", _CLIENT_CALL,
+                  gate=_GO_GRPC_GATE),
         ),
         requires=("Register", "Client"),
     ),

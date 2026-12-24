@@ -1189,12 +1189,27 @@ if TYPE_CHECKING:
     Named = Seen
 else:
     Named = object
+Before = After = Alone = Real
+if TYPE_CHECKING:
+    Before = Seen
+else:
+    pass
+if not TYPE_CHECKING:
+    pass
+else:
+    After = Seen
+if TYPE_CHECKING:
+    Alone = Seen
+Before().«before»go()
+After().«after»go()
+Alone().«alone»go()
 Kind().«kind»go()
 Turned().«turned»go()
 def use(named: Named):
     named.«annotated»go()
 """) == {
         "inside": "helper", "kind": "Real.go", "turned": "Real.go", "annotated": "Seen.go",
+        "before": "Real.go", "after": "Real.go", "alone": "Real.go",
     }
 
 
@@ -1262,3 +1277,265 @@ short = lambda x: x
 def use():
     «1»short(1)
 """) == {"1": "short"}
+
+
+_LOADING = """from importlib import import_module
+from django.apps import apps
+from django.conf import settings
+from django.utils.module_loading import import_string
+def get_class(label, name, package="shop.apps"):
+    return get_classes(label, [name], package)[0]
+def the_loader():
+    return import_string(settings.LOADER)
+def get_classes(label, names, package="shop.apps"):
+    loader = the_loader()
+    return loader(label, names, package)
+def by_parts(module, name):
+    try:
+        found = import_module(module)
+    except ImportError:
+        return None
+    return getattr(found, name)
+def get_model(label, name):
+    if (label, name) in MOVED:
+        label = MOVED[label, name]
+    return apps.get_model(label, name)
+def built(path):
+    return import_string(path)()
+def of_class(path):
+    return import_string(path).objects
+def remembered(label, name):
+    return KNOWN[label, name]
+"""
+_SHOP_APPS = {
+    "src/shop/__init__.py": "",
+    "src/shop/loading.py": _LOADING,
+    "src/shop/apps/__init__.py": "",
+    "src/shop/apps/cart/__init__.py": "",
+    "src/shop/apps/cart/tools.py": "class Cart:\n    def go(self): ...\nclass Line:\n    def go(self): ...\n"
+    "def make(): ...\nlate = make()\n",
+    "src/shop/apps/cart/models.py": "if not known():\n    class Basket:\n        def go(self): ...\n",
+    # The same names in another application, which the loader's own package comes before.
+    "tests/cart/__init__.py": "",
+    "tests/cart/tools.py": "class Cart:\n    def go(self): ...\n",
+}
+
+
+def test_a_class_loaded_by_its_name(tmp_path: Path) -> None:
+    files = _SHOP_APPS | {"src/shop/use.py": """
+from django.utils.module_loading import import_string
+from shop.loading import by_parts, get_class, get_classes, get_model
+Cart = get_class("cart.tools", "Cart")
+One, Two = get_classes("cart.tools", ["Cart", "Line"])
+class Own(Cart):
+    def more(self):
+        self.«inherited»go()
+def use():
+    «called»Cart()
+    Cart().«method»go()
+    Two().«listed»go()
+    get_model("cart", "Basket")().«model»go()
+    by_parts("shop.apps.cart.tools", "Line")().«parts»go()
+    import_string("shop.apps.cart.tools.Line")().«direct»go()
+"""}
+    assert _ask(tmp_path, files) == {
+        "inherited": "Cart.go", "called": "Cart", "method": "Cart.go", "listed": "Line.go",
+        "model": "Basket.go", "parts": "Line.go", "direct": "Line.go",
+    }
+
+
+def test_a_text_that_names_no_certain_class(tmp_path: Path) -> None:
+    files = _SHOP_APPS | {
+        "a/tasks.py": "class Job:\n    def go(self): ...\n",
+        "b/tasks.py": "class Job:\n    def go(self): ...\n",
+        "src/shop/use.py": """
+from django.utils.module_loading import import_string
+from shop.loading import built, by_parts, get_class, get_model, of_class, remembered
+def use(name):
+    get_class("cart.tools", "Missing")().«missing»go()
+    get_class("cart.tools", name)().«unwritten»go()
+    get_class("cart.tools", "make")().«function»go()
+    get_class("cart.tools", "late")().«value»go()
+    by_parts("tasks", "Job")().«two»go()
+    import_string("tools.Cart")().«part_of_a_path»go()
+    built("shop.apps.cart.tools.Cart")().«instance»go()
+    of_class("shop.apps.cart.tools.Cart")().«attribute»go()
+    remembered("shop.apps.cart.tools", "Cart")().«no_loader»go()
+""",
+    }
+    found = _ask(tmp_path, files)
+    assert set(found.values()) == {"?receiver"}, found
+
+
+_LOADERS = """from importlib import import_module
+from django.utils.module_loading import import_string
+NAME = "Cart"
+def split(path):
+    module, name = path.rsplit(".", 1)
+    return getattr(import_module(module), name)
+def within(path, package="shop"):
+    return import_string(package + "." + path)
+def constant(module, name=NAME):
+    return getattr(import_module(module), name)
+def nothing(module, name=None):
+    return getattr(import_module(module), name)
+def default(module, name="Line"):
+    return getattr(import_module(module), name)
+def fixed(module):
+    return constant(module, NAME)
+def written(module):
+    return getattr(import_module(module), "Line")
+def prefixed(path):
+    return import_string("shop." + path)
+def renamed(module, name):
+    return getattr(import_module(module), "Old" + name)
+def module(path):
+    return import_module(path)
+"""
+
+
+def test_a_text_is_the_whole_name_only_where_nothing_else_goes_into_it(tmp_path: Path) -> None:
+    """``sale.py`` holds what each text means when it is wrongly read as the whole name."""
+    cart = "class Cart:\n    def go(self): ...\nclass Line:\n    def go(self): ...\n"
+    files = {
+        "loads.py": _LOADERS,
+        "shop/__init__.py": "",
+        "shop/cart.py": cart,
+        "cart.py": cart.replace("go", "wrong"),
+        "sale.py": cart.replace("go", "wrong").replace("Line", "tools"),
+        "use.py": """
+from importlib import import_module
+import loads
+def use(name):
+    loads.split("shop.cart.Cart")().«split»go()
+    loads.within("cart.Cart")().«within»go()
+    loads.constant("shop.cart", "Line")().«both»go()
+    loads.constant("sale.tools")().«constant»wrong()
+    loads.nothing("sale.tools")().«nothing»wrong()
+    loads.default("sale.tools")().«default»wrong()
+    loads.constant("sale.tools", name)().«unwritten»wrong()
+    loads.fixed("sale.tools")().«fixed»wrong()
+    loads.written("sale.tools")().«written»wrong()
+    loads.prefixed("cart.Cart")().«prefixed»wrong()
+    loads.renamed("cart", "Cart")().«renamed»wrong()
+    loads.module("cart.Cart")().«module»wrong()
+    import_module("cart.Cart")().«direct»wrong()
+""",
+    }
+    found = _ask(tmp_path, files)
+    assert {k: found.pop(k) for k in ("split", "within", "both")} == {
+        "split": "Cart.go", "within": "Cart.go", "both": "Line.go",
+    }
+    assert set(found.values()) == {"?receiver"}, found
+
+
+def test_a_generator_is_the_one_argument_of_a_call(one) -> None:
+    assert one("""
+class Sink:
+    def take(self, items): ...
+def total(items): ...
+def cost(x): ...
+def go(sink: Sink, xs):
+    «plain»total(«inner»cost(x) for x in xs)
+    sink.«method»take(x for x in xs)
+""") == {"plain": "total", "inner": "cost", "method": "Sink.take"}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "x = «n»make() if a \\\n        else 2",
+        "x = 1 if a \\\n        else «n»make()",
+        "x = a \\\n        and «n»make()",
+        "x = a \\\n        < «n»make()",
+        "x = a + \\\n        «n»make()",
+        "x = not \\\n        «n»make()",
+        "x = print(a, \\\n        «n»make())",
+        "x = [«n»make() \\\n        for _ in a if \\\n        a]",
+        "x = {1: \\\n        «n»make()}",
+        "x = a[\\\n        «n»make()]",
+        "x = lambda: \\\n        «n»make()",
+        "x: \\\n        int = «n»make()",
+        "assert a, \\\n        «n»make()",
+        "return \\\n        «n»make()",
+        "with a as b, \\\n        «n»make() as c: pass",
+        "del a, \\\n        b; «n»make()",
+    ],
+)
+def test_a_line_broken_by_a_backslash_keeps_the_calls_of_its_file(one, line: str) -> None:
+    found = one(f"def make(): return 1\ndef run(a, b):\n    {line}\ndef other(): «o»make()\n")
+    assert found == {"n": "make", "o": "make"}
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    ["T: abc.ABC", "T: abc.ABC | Shop", "T: (abc.ABC, Shop)", "T: Shop", "T", "*T", "**T"],
+)
+def test_a_type_parameter_keeps_the_calls_of_its_file(one, parameters: str) -> None:
+    """Its bound is read in the methods too, where the names of the file have other numbers."""
+    before = "".join(f"n{i} = {i}\n" for i in range(40))
+    found = one(f"""{before}import abc
+class Shop:
+    def open(self): ...
+class Pool[{parameters}]:
+    def __init__(self, first: Shop) -> None:
+        self.free: list[tuple[T, Shop]] = []
+        self.first: Shop = first
+    def get(self, one: T) -> T:
+        self.first.«a»open()
+        return one
+def pick[{parameters}](given: list[T], shop: Shop) -> T:
+    held: list[T] = given
+    shop.«b»open()
+    return held[0]
+""")
+    assert found == {"a": "Shop.open", "b": "Shop.open"}
+
+
+def test_a_value_of_a_bounded_type_parameter_has_the_members_of_its_bound(one) -> None:
+    found = one("""class Shop:
+    def open(self): ...
+class Pool[T: Shop]:
+    def __init__(self, item: T) -> None:
+        self.item: T = item
+    def run(self):
+        self.item.«a»open()
+def go[T: Shop](item: T):
+    item.«b»open()
+""")
+    assert found == {"a": "Shop.open", "b": "Shop.open"}
+
+
+@pytest.mark.parametrize("bound", ["abc.ABC", "(abc.ABC, Shop)", "Shop"])
+def test_a_bound_is_read_in_a_body_with_few_names(one, bound: str) -> None:
+    found = one(f"""import abc
+from typing import cast
+class Shop:
+    def open(self): ...
+def go[T: {bound}](shop: Shop):
+    items: list[T] = []
+    shop.«a»open()
+    return items
+def cut[T: {bound}](shop: Shop):
+    shop.«b»open()
+    return cast(list[T], [])
+class Pool:
+    @staticmethod
+    def make[T: {bound}](shop: Shop) -> list[T]:
+        items: list[T] = []
+        shop.«c»open()
+        return items
+""")
+    assert found == dict.fromkeys("abc", "Shop.open")
+
+
+def test_an_argument_named_as_a_form_of_the_facts_is_an_argument(one) -> None:
+    found = one("""class Shop:
+    def open(self): ...
+def same(slice): return slice
+shop = Shop()
+kept = same(slice=shop)
+def go():
+    kept.«a»open()
+""")
+    assert found == {"a": "Shop.open"}
