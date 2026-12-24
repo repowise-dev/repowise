@@ -255,7 +255,7 @@ def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
     gives ``""``, which is not a GET.
     """
     for m in _FETCH_RE.finditer(content):
-        for method in _fetch_methods(content, m.start()):
+        for method in fetch_methods(content, m.start()):
             yield ClientCallMatch(
                 client="fetch",
                 url=literal_span(content, m, 1),
@@ -268,8 +268,9 @@ def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
 _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 
 
-def _fetch_methods(content: str, start: int) -> list[str | None]:
-    """The verbs the options of the ``fetch`` at *start* name, ``[None]`` when they name none."""
+def fetch_methods(content: str, start: int) -> list[str | None]:
+    """The verbs the options of the ``fetch`` at *start* name, ``[None]`` when they name none
+    and ``[""]`` when the file does not settle the one they name."""
     args = call_arguments(content, content.index("(", start))
     return _option_methods(content, start, args[1:2], ("method",))
 
@@ -755,7 +756,7 @@ class JsClientsDialect:
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
-        thin = thin_wrapper_calls(ctx)
+        thin = ctx.once(thin_wrapper_calls)
         from_clients, clients = client_calls(ctx, thin.answered)
         # A client named like `apifetch` is read with its base above, not as `fetch`.
         fetches = [

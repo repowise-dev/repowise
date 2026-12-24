@@ -45,8 +45,9 @@ from ..strings import (
 )
 from .client_calls import VERBS, is_rooted_url, join_base, method_from_options
 from .dialect import build_consumer_contract
-from .js_clients import based_url, wrapper_prefixes
+from .js_clients import based_url, fetch_methods, wrapper_prefixes
 from .node_clients import FieldScope
+from .thin_wrappers import ThinCalls, imported_constants, thin_wrapper_calls
 from .wrappers import (
     DEFAULT_HOP_BUDGET,
     GENERIC_ARGS,
@@ -218,7 +219,11 @@ def extract_consumers(
     if not confirmed and not sinks and not clients:
         return [], 0
 
-    strings = FileStrings(content, PYTHON_SYNTAX if is_python else JS_SYNTAX, code or None)
+    if is_python:
+        strings, thin = FileStrings(content, PYTHON_SYNTAX, code or None), ThinCalls()
+    else:
+        strings = FileStrings(content, JS_SYNTAX, settled=imported_constants(ctx))
+        thin = ctx.once(thin_wrapper_calls)
     declarations = _declaration_sites(symbols)
     fields = None if is_python else FieldScope(strings)
     prefixes = wrapper_prefixes(content, confirmed, strings, fields) if fields else {}
@@ -236,6 +241,7 @@ def extract_consumers(
     # proved, and a call that never parsed proved nothing either way. Gating
     # these would let a scanner failure zero itself out.
     parse_failures = 0
+    method_unread = 0
     confirmed_ranges = _confirmed_ranges(symbols, confirmed)
 
     for m in _CALL_RE.finditer(content):
@@ -251,6 +257,14 @@ def extract_consumers(
         line = line_at(content, m.start())
         if (line, name) in declarations:
             continue  # the wrapper's own signature, not a call to it
+        if m.start() in thin.requests:  # read with the wrapper's own base and method
+            method, url = thin.requests[m.start()]
+            path_taking.add(name)
+            resolved.append((name, url, method, line, ContractOrigin.TYPED_CLIENT, m.start()))
+            continue
+        if m.start() in thin.answered:
+            method_unread += m.start() in thin.unread
+            continue
         open_idx = m.end() - 1
         close_idx = _match_paren(content, open_idx)
         if close_idx < 0:
@@ -278,8 +292,17 @@ def extract_consumers(
             unresolved_by_callee[name] = unresolved_by_callee.get(name, 0) + 1
             continue
         path_taking.add(name)
-        method = method_from_options([a.strip() for a in split_top_level(rest, ",")]) or "GET"
-        resolved.append((name, url, method, line, ContractOrigin.TYPED_CLIENT, m.start()))
+        if is_sink_call and not is_python:
+            methods = fetch_methods(content, m.start())
+        else:
+            methods = [method_from_options([a.strip() for a in split_top_level(rest, ",")])]
+        if "" in methods:
+            method_unread += 1
+            continue
+        for method in methods:
+            resolved.append(
+                (name, url, method or "GET", line, ContractOrigin.TYPED_CLIENT, m.start())
+            )
 
     # Pass 1b: calls through a variable bound to an HTTP client instance. No
     # wrapper confirmation applies — the binding already proves the receiver.
@@ -326,4 +349,4 @@ def extract_consumers(
     # API method, whose first argument is an id and never was a path — would be
     # reported as an unresolved endpoint, and the number would mean nothing.
     unresolved = sum(n for name, n in unresolved_by_callee.items() if name in path_taking)
-    return out, unresolved + parse_failures + client_unresolved
+    return out, unresolved + parse_failures + client_unresolved + method_unread

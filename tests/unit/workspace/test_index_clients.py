@@ -381,6 +381,66 @@ class TestUnresolvedPathsAreCounted:
         assert unresolved == 2
 
 
+class TestWrappersReadWithTheirBase:
+    """The index and the text readers settle one call the same way, so it makes one row."""
+
+    async def _calls(self, tmp_path, caller: str) -> tuple[list[tuple[int | None, str]], int]:
+        texts = {
+            "src/config.ts": "export const API = '/api/v1';\n",
+            "src/orders.ts": "import { API } from './config';\n" + caller,
+        }
+        for path, text in texts.items():
+            (tmp_path / path).parent.mkdir(exist_ok=True)
+            (tmp_path / path).write_text(text, encoding="utf-8")
+        symbols = {p: _ingestion_symbols(p, t) for p, t in texts.items()}
+        index = await make_repo_index(tmp_path, symbols, alias="web")
+        stats: dict[str, int] = {}
+        try:
+            got = HttpExtractor().extract(
+                tmp_path,
+                "web",
+                files=[(p, ".ts", t) for p, t in texts.items()],
+                repo_index=index,
+                stats=stats,
+            )
+        finally:
+            await index.close()
+        rows = sorted((c.line, c.contract_id) for c in got if c.role == "consumer")
+        return rows, stats.get("http_consumer_unresolved", 0)
+
+    async def test_an_imported_base_makes_one_row_per_call(self, tmp_path):
+        rows, _ = await self._calls(
+            tmp_path,
+            "const send = async (url: string, method = 'GET') => fetch(url, { method });\n"
+            "export function list() {\n  return fetch(`${API}/orders`);\n}\n"
+            "export function drop(id: string) {\n  return send(`${API}/orders/${id}`, 'DELETE');\n}\n",
+        )
+        assert rows == [
+            (4, "http::GET::/api/v1/orders"),
+            (7, "http::DELETE::/api/v1/orders/{param}"),
+        ]
+
+    async def test_a_method_chosen_between_two_makes_no_get(self, tmp_path):
+        rows, _ = await self._calls(
+            tmp_path,
+            "export function pin(on: boolean) {\n"
+            "  return fetch(`${API}/pin`, { method: on ? 'POST' : 'DELETE' });\n}\n",
+        )
+        assert rows == [(3, "http::DELETE::/api/v1/pin"), (3, "http::POST::/api/v1/pin")]
+
+    async def test_a_call_whose_method_is_built_elsewhere_is_counted(self, tmp_path):
+        rows, unresolved = await self._calls(
+            tmp_path,
+            "async function request<T>(path: string, options: RequestInit = {}): Promise<T> {\n"
+            "  const response = await fetch(`${API}${path}`, { ...options });\n"
+            "  return response.json();\n}\n"
+            "export function add(body: object) {\n  return request<Order>('/orders', json(body));\n}\n"
+            "export function all() {\n  return request<Order>('/orders');\n}\n",
+        )
+        assert rows == [(10, "http::GET::/api/v1/orders")]
+        assert unresolved == 1
+
+
 class TestFallbackRemainsReachable:
     """A repo with no usable index keeps the regex path.
 

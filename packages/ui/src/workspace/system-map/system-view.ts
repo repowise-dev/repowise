@@ -64,23 +64,15 @@ function roleOf(edge: SystemEdge): LinkRole | null {
   return edge.kind === "event" ? "messages" : "calls";
 }
 
-/** Folders that say where code is kept, not what it is. */
-const PLAIN_FOLDERS = new Set(["src", "source", "app", "lib", "main", "server", "service", "code"]);
-
-/**
- * A part's name on its box: "cartservice/src" where the folder alone would say
- * nothing. Only what is shown: dependency rules match the stored name.
- */
-function shownName(n: SystemNode): string {
-  if (!n.service_path || !PLAIN_FOLDERS.has(n.name.toLowerCase())) return n.name;
-  return n.service_path.split("/").slice(-2).join("/");
+/** The folder to show beside a name that does not say where the part is: "api-service" in `apps/api`. */
+export function folderBeside({ name, path }: Pick<SystemPart, "name" | "path">): string | null {
+  return path && path.split("/").pop()!.toLowerCase() !== name.toLowerCase() ? path : null;
 }
 
 /** The name in running text: with the repository when there are several, and the whole path when that is still taken. */
 function labeller(nodes: readonly SystemNode[], repos: number): (n: SystemNode) => string {
   const short = (n: SystemNode) => {
-    const name = shownName(n);
-    return !n.service_path || n.name === n.repo || repos === 1 ? name : `${n.repo} / ${name}`;
+    return !n.service_path || n.name === n.repo || repos === 1 ? n.name : `${n.repo} / ${n.name}`;
   };
   const seen = new Map<string, number>();
   for (const n of nodes) seen.set(short(n), (seen.get(short(n)) ?? 0) + 1);
@@ -158,7 +150,7 @@ export function buildSystemView(graph: SystemGraph): SystemView {
   const parts = graph.nodes
     .map<SystemPart>((n) => ({
       id: n.id,
-      name: shownName(n),
+      name: n.name,
       label: label(n),
       kind: n.kind,
       repo: n.repo,

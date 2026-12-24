@@ -636,12 +636,14 @@ def _requests(file: _File, fn: _Function) -> list[_Request]:
 
 
 def _is_callers_path(request: _Request) -> bool:
-    """Whether *request*'s path is its caller's alone: ``${base}/users`` on a passed base is a route."""
+    """Whether *request*'s path is its caller's: ``${base}/users`` on a passed base is a route,
+    ``${resource}/${id}`` on a passed resource is not."""
     _method, url, lead = request
     if lead is None:
         return False
-    _, hole, after = url.partition("${" + lead + "}")
-    return bool(hole) and "/" not in after.partition("?")[0]
+    before, hole, after = url.partition("${" + lead + "}")
+    named = _HOLE_RE.sub("", after.partition("?")[0]).partition("/")[2]
+    return bool(hole) and not (named and _BASE_ONLY_RE.fullmatch(before))
 
 
 def _layered_request(
@@ -992,11 +994,15 @@ class ThinCalls:
 
     ``answered`` holds where each such call starts and where its last name does
     (``api.get(``), a call that names no route or whose method is unread
-    included, so no other reader guesses at it.
+    included, so no other reader guesses at it. ``requests`` holds the method
+    and URL of each that made a contract, and ``unread`` those whose method is
+    unread, both by where the call starts.
     """
 
     contracts: list[Contract] = field(default_factory=list)
     answered: set[int] = field(default_factory=set)
+    requests: dict[int, tuple[str, str]] = field(default_factory=dict)
+    unread: set[int] = field(default_factory=set)
 
 
 def thin_wrapper_calls(ctx: ScanContext) -> ThinCalls:
@@ -1017,7 +1023,7 @@ def thin_wrapper_calls(ctx: ScanContext) -> ThinCalls:
             _read_call(ctx, file, offset, callee, args, out)
         elif callee in file.unread:
             out.answered |= {offset, file.code.index(callee.rpartition(".")[2], offset)}
-            ctx.note_unresolved(offset)
+            out.unread.add(offset)
     return out
 
 
@@ -1035,20 +1041,21 @@ def _read_call(
     out.answered |= {offset, file.code.index(callee.rpartition(".")[2], offset)}
     method, url, lead = request
     if method is None:
-        ctx.note_unresolved(offset)
+        out.unread.add(offset)
         return
     hole = _METHOD_HOLE_RE.fullmatch(method)
     if (hole and not (hole.group("whole") or hole.group("default"))) or (
-        _scope_lead(lead, scope) is not None
+        _is_callers_path((method, url, _scope_lead(lead, scope)))
     ):
         return  # a layer passing its own parameters on: its callers are the calls
     if hole:  # a route of its own, whose caller may pass more options
         method = hole.group("default") or ""
     if not is_rooted_url(url):
         return  # a relative path on a base this file does not show
+    method = method or "GET"
     contract = build_consumer_contract(
         ctx,
-        method=method or "GET",
+        method=method,
         url=url,
         client=callee,
         line=line_at(ctx.content, offset),
@@ -1057,6 +1064,7 @@ def _read_call(
     )
     if contract is not None:
         out.contracts.append(contract)
+        out.requests[offset] = method, url
 
 
 def _enclosing_params(file: _File, offset: int) -> tuple[str, ...]:

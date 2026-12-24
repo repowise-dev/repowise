@@ -12,7 +12,7 @@ import { formatNumber } from "../../lib/format";
 import { providesWords } from "./link-words";
 import type { SystemPageCopy } from "./page-copy";
 import { TEXT_LINK, nameList } from "./system-answers";
-import { linkFrom, linkTo, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
+import { folderBeside, linkFrom, linkTo, type SystemGroup, type SystemPart, type SystemView } from "./system-view";
 
 /** Rows a table lists before "Show all". */
 const TABLE_ROWS = 25;
@@ -117,7 +117,7 @@ export function PartsTable({ title, parts, view, selected, onShow, copy }: Parts
       rows={rows.map(({ part, near: n }) => ({
         id: part.id,
         name: part.label,
-        detail: [copy.kind(part.kind), providesWords(part, copy)].filter(Boolean).join(", "),
+        detail: [folderBeside(part), copy.kind(part.kind), providesWords(part, copy)].filter(Boolean).join(", "),
         on: part.id === selected,
         onOpen: () => onShow(part.id),
         cells: [names(n?.calledBy), names(n?.calls), names(n?.data)],

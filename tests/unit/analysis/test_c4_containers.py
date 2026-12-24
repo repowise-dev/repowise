@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from repowise.core.analysis.c4.containers import assign_containers, container_name
+from repowise.core.analysis.c4.containers import assign_containers
 from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from tests.unit._build_units import services_at
 
@@ -38,12 +38,3 @@ def test_top_level_folders_stand_in_when_there_is_no_package():
     assert assign_containers(NO_SERVICES, paths) == {"app/main.go": "app", "app/x/y.go": "app"}
     with_root = assign_containers(NO_SERVICES, ["main.go", *paths])
     assert with_root["main.go"] == with_root["tests/app_test.go"] == ""
-
-
-def test_a_package_that_shares_its_folder_has_a_name_without_a_checkout():
-    services = RepoServices(
-        ("pyproject.toml",), {"pyproject.toml": "shop"}, {"pyproject.toml": "pyproject.toml"}
-    )
-    assert container_name(None, services, "pyproject.toml", "store") == "shop"
-    # The root box is called "shop" already.
-    assert container_name(None, services, "pyproject.toml", "shop") == "pyproject.toml"

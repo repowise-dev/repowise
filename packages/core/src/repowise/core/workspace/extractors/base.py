@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from repowise.core.test_paths import is_skippable_test_path
 
@@ -25,6 +25,8 @@ from .langs import APEX, CSHARP, GO, JAVA, JS_COMPONENTS, JS_TS, KOTLIN, PHP, PR
 
 if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import RepoIndex
+
+_T = TypeVar("_T")
 
 # Repowise's own contract-extractor sources. Their docstrings and comments spell
 # out the syntax each dialect matches (``@app.get("/path")``, ``topic::orders``,
@@ -105,9 +107,10 @@ def _comment_mask(suffix: str, content: str, strings: bool = False) -> str | Non
 
 class _FileMemo:
     """What one file's dialects share: each gate token's presence, the masks,
-    the offsets of calls located but not named, and whether a dialect failed."""
+    the offsets of calls located but not named, what :meth:`ScanContext.once`
+    read, and whether a dialect failed."""
 
-    __slots__ = ("failed", "lines", "masks", "tokens", "unresolved")
+    __slots__ = ("failed", "lines", "masks", "results", "tokens", "unresolved")
 
     def __init__(self) -> None:
         self.tokens: dict[str, bool] = {}
@@ -115,6 +118,7 @@ class _FileMemo:
         self.masks: dict[bool, str | None] = {}
         self.lines: tuple[list[str], list[str]] | None = None
         self.unresolved: set[int] = set()
+        self.results: dict[Callable[[ScanContext], Any], Any] = {}
         self.failed = False
 
 
@@ -162,6 +166,13 @@ class ScanContext:
             if found:
                 return True
         return False
+
+    def once(self, read: Callable[[ScanContext], _T]) -> _T:
+        """What *read* makes of this file, read the first time a reader asks."""
+        results = self._memo.results
+        if read not in results:
+            results[read] = read(self)
+        return results[read]
 
     def note_unresolved(self, offset: int) -> None:
         """Record a call at *offset* whose destination this file cannot settle."""
