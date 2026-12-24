@@ -29,7 +29,7 @@ describe("the prompt of one part", () => {
     expect(impactOf("orders", "none")).toBe("- **audit**, directly");
     // A change to a topic is felt by whoever sends to it as well, though not by what sends to them.
     expect(impactOf("audit", "none")).toBe("- **orders** (`shop::src/orders`), directly");
-    expect(impactOf("mailer", "none")).toMatch(/^Nothing found that depends on it/);
+    expect(impactOf("mailer", "none")).toMatch(/^No link on this map leads to it\. What else may depend on it was not checked/);
   });
 });
 

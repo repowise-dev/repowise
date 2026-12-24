@@ -167,7 +167,7 @@ export function labeller(nodes: readonly Named[]): (n: Named) => string {
   const named = new Map<string, number>();
   for (const n of nodes) named.set(n.name, (named.get(n.name) ?? 0) + 1);
   const short = (n: Named) => {
-    return !n.repo || !n.service_path || n.name === n.repo || repos === 1 || named.get(n.name) === 1 ? n.name : `${n.repo} / ${n.name}`;
+    return !n.repo || n.name === n.repo || repos === 1 || named.get(n.name) === 1 ? n.name : `${n.repo} / ${n.name}`;
   };
   const seen = new Map<string, number>();
   for (const n of nodes) seen.set(short(n), (seen.get(short(n)) ?? 0) + 1);

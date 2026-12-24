@@ -89,6 +89,9 @@ describe("text on the map", () => {
     const { parts } = viewOf([node(`mono::plugins/${LONG}`, { kind: "plugin" }), node("mono::core"), node("mono::apps/x", { name: "web" })], []);
     const said = Object.fromEntries(parts.map((p) => [p.id, boxDetail(p, copy)]));
     expect(said).toEqual({ [`mono::plugins/${LONG}`]: "Plugin", "mono::core": "Service", "mono::apps/x": "Service" });
+    // Two of one name at the root of their repositories are told apart by the repository.
+    const twins = viewOf([node("one", { name: "api" }), node("two", { name: "api" })], []);
+    expect(twins.parts.map((p) => boxDetail(p, copy))).toEqual(["Service, one", "Service, two"]);
   });
 });
 

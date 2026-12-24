@@ -259,6 +259,7 @@ export const SYSTEM_PAGE_COPY = {
   impactLoading: "Checking what depends on it",
   impactFailed: "Could not check what depends on it.",
   impactUnknown: "Cannot tell. No connection was found to or from this service, so what depends on it was not seen.",
+  impactMapOnly: "No link on this map leads to it. What else may depend on it was not checked.",
   impactNone: "Nothing found that depends on it. A caller that was not read would not show here.",
   impactCount: (n: number) => `Can affect ${plural(n, "part")}.`,
   reachCount: (n: number) => `Reaches ${plural(n, "part")}.`,

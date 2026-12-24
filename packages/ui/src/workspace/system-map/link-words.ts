@@ -81,5 +81,7 @@ export function traceWords(mode: TraceMode, { steps, beside }: Trace, impact: Im
   if (impact === "loading") return copy.impactLoading;
   if (impact === "failed") return copy.impactFailed;
   const linked = answers.calledBy.length + answers.calls.length + answers.data.length + answers.outside.length > 0;
-  return linked ? copy.impactNone : copy.impactUnknown;
+  if (!linked) return copy.impactUnknown;
+  // Without the server's answer, only the links on the map were followed.
+  return impact === "none" ? copy.impactMapOnly : copy.impactNone;
 }
