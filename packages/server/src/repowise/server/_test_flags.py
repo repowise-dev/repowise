@@ -16,6 +16,9 @@ from repowise.core.persistence.models import GraphNode
 from repowise.core.test_paths import is_test_path, is_test_related_path, is_test_support_path
 
 
+_UNCLASSIFIED = (None, "", "unknown")
+
+
 class FileTestFlags(dict[str, bool]):
     """Stored test material by path, with path rules for unindexed files."""
 
@@ -23,11 +26,11 @@ class FileTestFlags(dict[str, bool]):
     def from_nodes(cls, rows: Iterable[tuple[str, bool, str | None]]) -> FileTestFlags:
         """From each file node's path, stored flag and language.
 
-        A file only an edge names was never classified (language ``unknown``):
+        A file only an edge names was never classified (no known language):
         its stored False is a default, so the path rule answers for it.
         """
         return cls(
-            (path, flag or (language == "unknown" and is_test_related_path(path)))
+            (path, flag or (language in _UNCLASSIFIED and is_test_related_path(path)))
             for path, flag, language in rows
         )
 
