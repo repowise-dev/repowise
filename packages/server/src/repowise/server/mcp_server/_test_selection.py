@@ -761,12 +761,19 @@ def indexed_lines(change: Any, indexed_commit: str | None, repo_path: Any) -> di
     """The lines *change* touches per file, numbered as in the indexed commit.
 
     A file whose lines cannot be moved back there (edited since the index in the
-    same place, an index on another branch) keeps its new-side numbers.
+    same place, an index on another branch) keeps its new-side numbers. Never raises.
     """
     from repowise.core.analysis.test_collection import query_lines
 
-    moved = query_lines(change, indexed_commit, repo_path)
-    lines = {path: moved.get(path) or diff.new_lines for path, diff in change.files.items()}
+    try:
+        moved = query_lines(change, indexed_commit, repo_path, both_sides=False)
+    except Exception as exc:  # the selection stands without the move
+        _log.debug("indexed_lines_failed", error=f"{type(exc).__name__}: {exc}")
+        moved = {}
+    lines = {
+        path: diff.new_lines if moved.get(path) is None else moved[path]
+        for path, diff in change.files.items()
+    }
     return {path: touched for path, touched in lines.items() if touched}
 
 
@@ -777,8 +784,9 @@ async def direct_test_selectors(
     repo: str | None = None,
 ) -> list[str]:
     """Runnable selectors of the tests that call a function holding one of *lines*
-    (:func:`indexed_lines`), one call away: the first per test file, then the rest, each in changed-file
-    and line order. Never raises: an empty list only means no such link is stored.
+    (:func:`indexed_lines`), one call away: the first per test file, then the rest,
+    each in changed-file and line order. Never raises: an empty list only means no
+    such link is stored.
 
     One-hop links from ``function_facts.tests_json`` were right on every
     hand-checked sample, where a file's test list mixes in import-only and
