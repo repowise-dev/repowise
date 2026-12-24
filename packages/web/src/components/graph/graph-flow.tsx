@@ -14,7 +14,6 @@ import {
   useHotFilesGraph,
   useCommunities,
   useCommunitySlice,
-  useExecutionFlows,
 } from "@/lib/hooks/use-graph";
 import { useRepo } from "@/lib/hooks/use-repo";
 import { PathFinderPanel } from "./path-finder-panel";
@@ -22,7 +21,6 @@ import { GraphCommunityPanel } from "./graph-community-panel";
 import { useGraphMapCopy } from "./use-graph-map-copy";
 import type {
   GraphExport,
-  ExecutionFlows,
   CommunitySummaryItem,
   ArchitectureGraph,
   CommunitySlice,
@@ -116,13 +114,6 @@ export function GraphFlow({
     initialViewMode ?? "architecture",
   );
   const viewMode = controlledViewMode ?? viewModeState;
-  // Latched on first open of the flows panel. It starts closed, so this keeps a
-  // trace fetch nobody asked for off every file-scope render.
-  const [flowsRequested, setFlowsRequested] = useState(false);
-  const handleFlowsVisibilityChange = useCallback((visible: boolean) => {
-    if (visible) setFlowsRequested(true);
-  }, []);
-
   const needsFullGraph = viewMode === "full" || viewMode === "unified";
   const { graph: fullGraph, isLoading: fullLoading } = useGraph(
     needsFullGraph ? repoId : null,
@@ -147,16 +138,6 @@ export function GraphFlow({
   const { repo } = useRepo(repoId);
   const resolvedRepoName = repoName ?? repo?.name;
   const { communities } = useCommunities(repoId, population);
-  // File-level only (the constellation has no file nodes), and only once the
-  // panel that reads them has been opened.
-  const { flows: executionFlowsData } = useExecutionFlows(
-    flowsRequested && viewMode !== "architecture" ? repoId : null,
-    {
-      top_n: 10,
-      max_depth: 6,
-    },
-  );
-
   return (
     <GraphFlowShell
       description={description}
@@ -182,8 +163,6 @@ export function GraphFlow({
       hotFilesGraph={hotGraph as GraphExport | undefined}
       isLoadingHotFilesGraph={hotLoading}
       communities={communities as CommunitySummaryItem[] | undefined}
-      executionFlows={executionFlowsData as ExecutionFlows | undefined}
-      onFlowsVisibilityChange={handleFlowsVisibilityChange}
       initialViewMode={initialViewMode}
       viewMode={controlledViewMode}
       activeModule={activeModule}

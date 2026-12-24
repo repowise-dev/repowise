@@ -21,7 +21,7 @@ const ASYNC_BUILD_THRESHOLD = 1000;
 
 import { usePrefersReducedMotion } from "../hooks/use-prefers-reduced-motion";
 import { GraphScopeBreadcrumb } from "./graph-scope-breadcrumb";
-import { traceToEdgeKeys, traceToFileTrace } from "./graph-flow-helpers";
+import { traceToEdgeKeys } from "./graph-flow-helpers";
 import { useGraphContextMenu } from "./use-graph-context-menu";
 import { useGraphSearch } from "./use-graph-search";
 import { HUB_FOCUS_RATIO, useGraphSelection } from "./use-graph-selection";
@@ -41,7 +41,6 @@ import { GraphNodeFilter } from "./graph-toolbar";
 import { GraphCanvasShell } from "./graph-canvas-shell";
 import { GraphContextMenu } from "./graph-context-menu";
 import { GraphInspectionPanel } from "./graph-inspection-panel";
-import { GraphFlowPanel } from "./graph-flow-panel";
 import { GraphShortcutHelp } from "./graph-shortcut-help";
 import {
   GraphPopulationControl,
@@ -50,7 +49,6 @@ import {
 import { GraphUnclusteredPanel } from "./graph-unclustered-panel";
 import type {
   GraphExport,
-  ExecutionFlows,
   CommunitySummaryItem,
   ArchitectureGraph,
   CommunitySlice,
@@ -160,11 +158,6 @@ export interface GraphFlowProps {
   hotFilesGraph: GraphExport | undefined;
   isLoadingHotFilesGraph: boolean;
   communities?: CommunitySummaryItem[];
-  executionFlows?: ExecutionFlows;
-  /** Fired when the flows panel opens or closes, so a host can defer fetching
-   *  {@link executionFlows} until someone asks. Optional; ignoring it keeps the
-   *  eager behaviour. */
-  onFlowsVisibilityChange?: ((visible: boolean) => void) | undefined;
   initialViewMode?: ViewMode;
   /** Controlled scope. Scope is now steered from the page's section header
    *  (`GraphScopeSwitcher`) rather than from a pill cluster on the canvas, so
@@ -262,8 +255,6 @@ export function GraphFlow(props: GraphFlowProps) {
     hotFilesGraph,
     isLoadingHotFilesGraph,
     communities,
-    executionFlows,
-    onFlowsVisibilityChange,
     initialViewMode,
     viewMode: controlledViewMode,
     activeModule: controlledActiveModule,
@@ -400,24 +391,6 @@ export function GraphFlow(props: GraphFlowProps) {
   // highlight on the canvas, so mirroring it into React only re-rendered this
   // whole shell on every hover transition for nothing.
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-
-  // Execution flows
-  const [activeFlowIdx, setActiveFlowIdx] = useState<number | null>(null);
-  const [showFlows, setShowFlows] = useState(false);
-  // Stable, so the memoised panel does not re-render with the canvas.
-  const handleFlowSelect = useCallback(
-    (idx: number) => setActiveFlowIdx((cur) => (cur === idx ? null : idx)),
-    [],
-  );
-  const handleFlowsClose = useCallback(() => {
-    setShowFlows(false);
-    setActiveFlowIdx(null);
-  }, []);
-
-  // Reported from one place, not from each of the six setters that close it.
-  useEffect(() => {
-    onFlowsVisibilityChange?.(showFlows);
-  }, [showFlows, onFlowsVisibilityChange]);
 
   useEffect(() => {
     onSelectedNodeChange?.(selectedNodeId);
@@ -893,15 +866,6 @@ export function GraphFlow(props: GraphFlowProps) {
   const isHotView =
     !isInsideCommunity && (viewMode === "hotfiles" || viewMode === "unified");
 
-  // Trace nodes of the selected execution flow that fell outside the loaded
-  // node set — highlighting/focus silently no-op for them, so tell the user.
-  const activeFlowMissingCount = useMemo(() => {
-    if (activeFlowIdx === null || !executionFlows || !displayGraph) return 0;
-    const flow = executionFlows.flows[activeFlowIdx];
-    if (!flow) return 0;
-    return traceToFileTrace(flow.trace).filter((id) => !displayGraph.hasNode(id)).length;
-  }, [activeFlowIdx, executionFlows, displayGraph]);
-
   // Empty-state copy for a dead/hot view that resolved to zero nodes. Two
   // different failure modes deserve two different messages: the repo really
   // has no flagged files, vs the flagged files exist but fell outside the
@@ -961,63 +925,9 @@ export function GraphFlow(props: GraphFlowProps) {
     onModuleGroupsChange?.(moduleGroups);
   }, [moduleGroups, onModuleGroupsChange]);
 
-  // Flow index whose trace head has already been focused, so the deferred
-  // re-focus below fires at most once per selection and never re-steers the
-  // camera on later graph changes while the same flow stays active.
-  const flowFocusedRef = useRef<number | null>(null);
-  // Live graph handle for the focus timer (the effect below deliberately
-  // keeps displayGraph out of its deps).
+  // Live graph handle, so finding a path does not depend on the drawn graph.
   const drawnGraphRef = useRef(displayGraph);
   drawnGraphRef.current = displayGraph;
-
-  // Execution flow highlighting
-  useEffect(() => {
-    if (activeFlowIdx === null || !executionFlows) {
-      if (activeFlowIdx === null && showFlows) {
-        setHighlightedPath(new Set());
-        setHighlightedEdges(new Set());
-      }
-      return;
-    }
-    const flow = executionFlows.flows[activeFlowIdx];
-    if (!flow) return;
-    const fileTrace = traceToFileTrace(flow.trace);
-    setHighlightedPath(new Set(fileTrace));
-    setHighlightedEdges(traceToEdgeKeys(fileTrace));
-
-    clearTimeout(focusTimerRef.current);
-    focusTimerRef.current = setTimeout(() => {
-      focusTimerRef.current = undefined;
-      const firstNode = fileTrace[0];
-      if (!firstNode) return;
-      if (drawnGraphRef.current?.hasNode(firstNode)) {
-        flowFocusedRef.current = activeFlowIdx;
-        sigmaRef.current?.focusNode(firstNode);
-      }
-      // Node not loaded yet (module → full jump still fetching): the
-      // deferred-focus effect below picks it up once the graph gains it.
-    }, 800);
-    return () => clearTimeout(focusTimerRef.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeFlowIdx, executionFlows]);
-
-  // Deferred flow focus: selecting a flow from the module overview kicks off
-  // the full-graph fetch, which can land after the 800ms timer above already
-  // fired against a graph without the trace head. Focus once when the graph
-  // gains the node; while the timer is still pending it stays the fast path.
-  useEffect(() => {
-    if (activeFlowIdx === null) {
-      flowFocusedRef.current = null;
-      return;
-    }
-    if (flowFocusedRef.current === activeFlowIdx) return;
-    if (focusTimerRef.current !== undefined) return;
-    const trace = executionFlows?.flows[activeFlowIdx]?.trace;
-    const firstNode = trace ? traceToFileTrace(trace)[0] : undefined;
-    if (!firstNode || !displayGraph?.hasNode(firstNode)) return;
-    flowFocusedRef.current = activeFlowIdx;
-    sigmaRef.current?.focusNode(firstNode);
-  }, [activeFlowIdx, executionFlows, displayGraph]);
 
   // ---- Handlers ----
 
@@ -1102,11 +1012,6 @@ export function GraphFlow(props: GraphFlowProps) {
       setShowShortcutHelp(false);
       return true;
     }
-    if (showFlows) {
-      setShowFlows(false);
-      setActiveFlowIdx(null);
-      return true;
-    }
     if (selectedNodeId !== null || communityPanelId !== null) {
       setSelectedNodeId(null);
       setCommunityPanelId(null);
@@ -1145,7 +1050,7 @@ export function GraphFlow(props: GraphFlowProps) {
       // or one community, so a path can legitimately run through files this
       // view does not draw. `focusNode` no-ops on those, which read as the
       // control doing nothing. Focus the first file that IS here, and say how
-      // many are not — the same courtesy the flows panel already extends.
+      // many are not.
       const graph = drawnGraphRef.current;
       const drawn = graph ? pathNodes.filter((id) => graph.hasNode(id)) : pathNodes;
       const missing = pathNodes.length - drawn.length;
@@ -1218,8 +1123,6 @@ export function GraphFlow(props: GraphFlowProps) {
     panToNode,
     setPathFrom,
     setShowPathFinder,
-    setShowFlows,
-    setActiveFlowIdx,
     effectiveNodeDataMap,
     effectiveModuleDataMap,
   });
@@ -1239,8 +1142,6 @@ export function GraphFlow(props: GraphFlowProps) {
     if (ctxMenu) {
       setPathFrom(ctxMenu.nodeId);
       setShowPathFinder(true);
-      setShowFlows(false);
-      setActiveFlowIdx(null);
     }
     setCtxMenu(null);
   }, [ctxMenu, setCtxMenu]);
@@ -1249,8 +1150,6 @@ export function GraphFlow(props: GraphFlowProps) {
     if (ctxMenu) {
       setPathTo(ctxMenu.nodeId);
       setShowPathFinder(true);
-      setShowFlows(false);
-      setActiveFlowIdx(null);
     }
     setCtxMenu(null);
   }, [ctxMenu, setCtxMenu]);
@@ -1325,15 +1224,13 @@ export function GraphFlow(props: GraphFlowProps) {
     return { members, boundary: communitySlice.nodes.length - members };
   }, [communitySlice]);
 
-  // An empty canvas unmounts the toolbar that closes the path finder and the
-  // flow panel, so they are closed with it rather than reopening, unasked,
-  // when the scope fills again.
+  // An empty canvas unmounts the toolbar that closes the path finder, so it is
+  // closed with it rather than reopening, unasked, when the scope fills again.
   const canvasEmptied =
     !isLoading && !isAwaitingAsyncBuild && !isBuildingGraph && !(displayGraph && displayGraph.order > 0);
   useEffect(() => {
     if (!canvasEmptied) return;
     setShowPathFinder(false);
-    setShowFlows(false);
   }, [canvasEmptied]);
 
   // Inside a community the host's own description describes the wrong thing:
@@ -1391,17 +1288,7 @@ export function GraphFlow(props: GraphFlowProps) {
           showPathFinder={showPathFinder}
           pathFinderAvailable={Boolean(renderPathFinder)}
           traceDisabled={showSkeleton}
-          onTogglePathFinder={() => {
-            setShowPathFinder((s) => !s);
-            setShowFlows(false);
-            setActiveFlowIdx(null);
-          }}
-          showFlows={showFlows}
-          onToggleFlows={() => {
-            setShowFlows((s) => !s);
-            setActiveFlowIdx(null);
-            setShowPathFinder(false);
-          }}
+          onTogglePathFinder={() => setShowPathFinder((s) => !s)}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
           searchMatchCount={searchResults.length}
@@ -1470,12 +1357,12 @@ export function GraphFlow(props: GraphFlowProps) {
   const hasCanvasStatus =
     (isEgoActive && !!selectedNodeId) || (showOverlayCounts && !!overlayStats);
 
-  // One rail, most-explicit intent first. Path finder and flows are opened by
-  // hand, docs are asked for by name, a community panel follows a hub click,
+  // One rail, most-explicit intent first. The path finder is opened by hand,
+  // docs are asked for by name, a community panel follows a hub click,
   // and the inspector is merely a selection. Three panels used to stack on the
   // same edge with a host callback arbitrating between them.
   // An empty canvas has nothing to trace or inspect, and its toolbar is gone,
-  // so a path finder or flow panel left open would have no way to close.
+  // so a path finder left open would have no way to close.
   const railContent = isEmptyCanvas
     ? rail
     : showPathFinder && renderPathFinder
@@ -1489,25 +1376,7 @@ export function GraphFlow(props: GraphFlowProps) {
           setPathNotice(null);
         },
       })
-    : showFlows
-      ? executionFlows && executionFlows.flows.length > 0
-        ? (
-          <GraphFlowPanel
-            flows={executionFlows}
-            activeFlowIdx={activeFlowIdx}
-            onSelect={handleFlowSelect}
-            onClose={handleFlowsClose}
-            missingCount={activeFlowMissingCount}
-          />
-        )
-        : (
-          // The trace fetch is deferred until this panel opens, so the first
-          // open has nothing yet. Saying so beats an empty rail.
-          <div className="p-4 text-xs text-[var(--color-text-secondary)]">
-            {executionFlows ? "No execution flows for this scope." : "Loading execution flows…"}
-          </div>
-        )
-      : rail
+    : rail
         ? rail
         : communityPanelId === UNCLUSTERED_COMMUNITY_ID && constellationGraph?.unclustered
           ? (

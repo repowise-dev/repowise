@@ -40,7 +40,6 @@ export function nodeRoles(node: ZoomNode): string[] {
   if (node.is_entry_point || node.metrics.entry_point_count > 0) roles.push("Entry point");
   if (node.is_hotspot || node.metrics.hotspot_count > 0) roles.push("Hotspot");
   if (node.is_dead || node.metrics.dead_count > 0) roles.push("Dead code");
-  if (node.on_flow || node.metrics.on_flow_count > 0) roles.push("On an execution flow");
   return roles;
 }
 
