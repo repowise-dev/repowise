@@ -421,7 +421,7 @@ async def _interface(
         logger.debug("window_ends_failed", error=f"{type(exc).__name__}: {exc}")
         ends = None
     if ends is None:
-        return None, iface.Interface(reason="not every commit of this window is in this clone")
+        return None, iface.Interface(reason=iface.NOT_HERE)
     return ends, await iface.kept(session, repo_id, ends, SHAPE_VERSION)
 
 

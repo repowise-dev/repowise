@@ -602,7 +602,9 @@ function statusNotes(b: Briefing, t: T, stalled: boolean): string[] {
   else if (w.history_reset) notes.push(t("historyReset"));
   // Indexed history starts inside the window: say what it really covers.
   if (w.history_from) notes.push(t("historyFrom", { date: formatDate(w.history_from) }));
-  if (b.coverage.structure_pending > 0) notes.push(t("structurePending", { count: b.coverage.structure_pending }));
+  // The pending compare of the window's two ends is no change, so it is not counted as one.
+  const reading = b.coverage.structure_pending - (b.coverage.api_pending ? 1 : 0);
+  if (reading > 0) notes.push(t("structurePending", { count: reading }));
   if ((b.coverage.structure_failed ?? 0) > 0) notes.push(t("structureFailed", { count: b.coverage.structure_failed ?? 0 }));
   if (b.prose_status === "writing" && !stalled) notes.push(t("proseWriting"));
   if (b.prose_status === "failed") notes.push(t("proseFailed"));

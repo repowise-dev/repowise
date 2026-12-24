@@ -404,6 +404,18 @@ describe("SinceYouLooked", () => {
     expect(screen.getByText("Might break for you")).toBeTruthy();
   });
 
+  it("does not count the pending compare of the window's ends as a change", async () => {
+    const pending = { changes: 12, structure_read: 12, structure_failed: 0, summaries: 4, api_pending: true };
+    seen({ briefing: briefing({ coverage: { ...pending, structure_pending: 1 } }) });
+    const { unmount } = render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    await screen.findByText("Might break for you");
+    expect(screen.queryByText(/Still reading the structure/)).toBeNull();
+    unmount();
+    seen({ briefing: briefing({ coverage: { ...pending, structure_pending: 3 } }) });
+    render(<SinceYouLooked repoId="r1" weekLine={WEEK} />);
+    expect(await screen.findByText(/Still reading the structure of 2 larger changes/)).toBeTruthy();
+  });
+
   it("opens a returning visit since the marker, in place of the seven-day line", async () => {
     window.localStorage.setItem(`${SEEN_CHANGES_PREFIX}r1`, "2026-12-06T00:00:00+00:00");
     seen({

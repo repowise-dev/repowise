@@ -736,3 +736,51 @@ async def test_a_compare_that_failed_is_made_again_after_its_wait(store, monkeyp
     interface._RUNS.failures.clear()
     out = await _brief(factory, repo_id, r)
     assert [b["symbol"] for b in out["might_break"]] == ["two"]
+
+
+@pytest.mark.asyncio
+async def test_a_removal_the_merge_itself_made_is_named_by_the_merge(store):
+    r, factory, repo_id = store
+    _write(r, {"src/api.py": _TWO, "src/b.py": "b = 1\n"}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    r.git("checkout", "-q", "-b", "release", at=T0)
+    _write(r, {"src/b.py": "b = 2\n"}, "fix: b (#5)", at=T0)
+    _write(r, {"src/b.py": "b = 3\n"}, "fix: b again (#6)", at=T0 + 60)
+    # No change claims this one, so the merge stays a change of its own.
+    _write(r, {"src/c.py": "c = 1\n"}, "wip", at=T0 + 90)
+    r.git("checkout", "-q", "main", at=T0)
+    r.commit("src/main.py", "feat: main (#7)", at=T0 + 120)
+    r.git("merge", "--no-ff", "--no-commit", "release", at=T0 + 7_200)
+    merge = _write(r, {"src/api.py": "def one():\n    pass\n"}, "Merge branch 'release'", at=T0 + 7_200)
+    await _index(factory, repo_id, r, rebuild=True)
+    out = await _brief(factory, repo_id, r)
+    assert [(b["symbol"], b["change_id"]) for b in out["might_break"]] == [("two", f"merge-{merge}")]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_patch_read_names_no_change_and_is_made_again(store, monkeypatch):
+    from repowise.core.changes import interface
+
+    r, factory, repo_id = store
+    _write(r, {"src/api.py": _TWO}, "feat: api (#1)", at=T0 - 20 * 86_400)
+    _write(r, {"src/api.py": "def one():\n    pass\n"}, "fix: drop two (#5)", at=T0)
+    await _index(factory, repo_id, r, rebuild=True)
+
+    def broken(*_args):
+        raise ValueError("git log failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(interface, "_patches", broken)
+        out = await _brief(factory, repo_id, r)
+    assert (out["might_break"], out["coverage"]["complete"]) == ([], False)
+    interface._RUNS.failures.clear()
+    out = await _brief(factory, repo_id, r)
+    assert [(b["symbol"], b["change_id"]) for b in out["might_break"]] == [("two", "pr-5")]
+
+
+def test_a_symbol_whose_name_is_part_of_its_keyword_still_finds_its_declaration():
+    from repowise.core.changes.interface import _Seek
+
+    seek = _Seek({"symbol": "on", "change": "removed"}, {"a.ts"}, "export function on(x: string)")
+    seek.read("newer", "a.ts", ["-  call(on);"])
+    seek.read("older", "a.ts", ["-export function on(x: string) {"])
+    assert seek.found == "older"

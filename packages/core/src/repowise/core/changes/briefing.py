@@ -1238,7 +1238,10 @@ def _may_write(repo_id: str, facts: WindowFacts, root: Path, key: str) -> bool:
     read would say nothing breaks, and be kept; nothing is spent or written
     beside a running index; prose written while change summaries are still
     being written would be over titles, and written again once they land; a
-    failed call waits out :data:`~repowise.core.single_flight.RETRY_SECONDS`."""
+    failed call waits out :data:`~repowise.core.single_flight.RETRY_SECONDS`,
+    and so does the prose of a window whose compare failed."""
+    if facts.interface is not None and facts.interface.failed:
+        return False
     if facts.unread or not prose_wanted(root) or prose_held(root):
         return False
     return not _RUNS.cooling((repo_id, key))
