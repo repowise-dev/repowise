@@ -43,10 +43,11 @@ METHODS_UPPER = r"GET|POST|PUT|DELETE|PATCH"
 
 _VERB_TOKENS = frozenset(METHODS.split("|"))
 
-# Identifier tokens, splitting camelCase and acronym runs: ``apiJSONPost`` ->
-# ``api``, ``JSON``, ``Post``.
 # A base ending in ``/`` before a path starting with one; a URL inside the path keeps its ``://``.
 _DOUBLED_SLASH_RE = re.compile(r"(?<!:)/{2,}")
+
+# Identifier tokens, splitting camelCase and acronym runs: ``apiJSONPost`` ->
+# ``api``, ``JSON``, ``Post``.
 _CAMEL_TOKEN_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+")
 
 
