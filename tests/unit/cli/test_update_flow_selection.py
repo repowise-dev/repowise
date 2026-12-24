@@ -265,6 +265,35 @@ def test_how_it_works_after_an_update_reads_as_a_full_run_writes_it(repo: Path) 
     assert asyncio.run(_freshness(repo, _HOW)) == "stale"
 
 
+def test_a_new_command_is_listed_and_a_run_without_routes_keeps_the_list(repo: Path) -> None:
+    from repowise.cli.commands.update_cmd.deterministic import load_prior_page_ids
+    from repowise.cli.commands.update_cmd.stale_targets import stale_flow_pages
+
+    commands = repo / "tools.py"
+    commands.write_text(
+        "import click\n\n\n@click.command()\ndef sync():\n    return 1\n"
+    )
+    index = _index(repo)
+
+    def queued(index) -> set[str]:
+        run = _run(repo, index)
+        run.file_diffs = [SimpleNamespace(path="tools.py", old_path=None)]
+        stale_flow_pages(run)
+        assert run.degraded == []
+        return run.stale_deterministic_ids & {_HOW}
+
+    assert queued(index) == {_HOW}
+    (page,) = _render(repo, index, {_HOW}, [], load_prior_page_ids(repo))
+    assert "## What starts this code" in page.content and "sync` in `tools.py`" in page.content
+    asyncio.run(_store(repo, index, [page]))
+    assert queued(index) == set()
+
+    index.graph_builder.held_routes = None
+    assert queued(index) == set()
+    (kept,) = _render(repo, index, {_HOW}, [], load_prior_page_ids(repo))
+    assert kept.content == page.content
+
+
 def test_how_it_works_calls_a_page_by_the_title_it_still_has(repo: Path) -> None:
     """A page a model wrote is not renamed by an update, and links go by title."""
     from repowise.cli.commands.update_cmd.deterministic import load_prior_page_ids

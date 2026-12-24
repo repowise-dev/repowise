@@ -694,6 +694,8 @@ class PerTypeGenerationMixin:
         page = await self._onboarding_page(spec, signals, ctx)
         if page is not None and hasattr(ctx, "page_metadata"):
             page.metadata.update(ctx.page_metadata())
+        if page is not None and hasattr(ctx, "finish"):
+            page.content = ctx.finish(page.content)
         if page is not None and (next_title or "\nNext: **" in page.content):
             page.content = _onboarding.with_next_link(page.content, next_title)
         return page

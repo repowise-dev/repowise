@@ -36,6 +36,7 @@ from ..docs import DocSection, doc_sections, rank_by_overlap, terms
 from ..registry import SubkindSpec, register
 from ..signals import OnboardingSignals, file_layer_map
 from ..slots import SLOT_HOW_IT_WORKS, SLOT_TITLES, WALKTHROUGHS_KEY
+from ..starts import STARTS_KEY, StartGroup, linked, starts_section, stored_starts, with_starts
 from ..surface import Journey, Surfaces
 
 if TYPE_CHECKING:
@@ -146,6 +147,8 @@ class HowItWorksContext:
     arch_docs: list[DocSection] = field(default_factory=list)
     #: Top-level parts, each with its own page's description.
     parts: list[Any] = field(default_factory=list)
+    #: What starts the code, by kind.
+    starts: list[StartGroup] = field(default_factory=list)
     #: Prose range under the default style, sized to the number of journeys.
     word_budget: tuple[int, int] | None = None
 
@@ -160,8 +163,13 @@ class HowItWorksContext:
     def page_metadata(self) -> dict[str, Any]:
         return {
             WALKTHROUGHS_KEY: [w.page_id for w in self.walkthroughs],
-            WALKTHROUGH_DIGEST_KEY: walkthrough_digest(self.walkthroughs),
+            WALKTHROUGH_DIGEST_KEY: walkthrough_digest(self.walkthroughs, self.starts),
+            STARTS_KEY: stored_starts(self.starts),
         }
+
+    def finish(self, content: str) -> str:
+        """Add what a model is not asked to write."""
+        return with_starts(content, starts_section(self.starts, self.repo_name))
 
 
 def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str]]:
@@ -241,12 +249,16 @@ def _classify_archetype(signals: OnboardingSignals) -> tuple[Archetype, list[str
     return "module", evidence
 
 
+# Calls beside the main path: an early return, an error handler, a deferred call.
+_BESIDE = ("early_exit", "handler", "cleanup")
+
+
 def _first_calls(plan: FlowPlan) -> list[str]:
     """The heaviest calls of the entry's main path, in the order the code makes them."""
     calls = [
         s
         for s in plan.steps
-        if s.parent == 0 and s.relation == "calls" and s.context not in ("early_exit", "handler")
+        if s.parent == 0 and s.relation == "calls" and s.context not in _BESIDE
     ]
     heaviest = dict.fromkeys(s.name for s in sorted(calls, key=lambda s: s.rank))
     shown = set(list(heaviest)[:_SHOWN_CALLS])
@@ -273,9 +285,9 @@ def walkthroughs(plans: Sequence[FlowPlan], graph: Any) -> list[Walkthrough]:
     return out
 
 
-def walkthrough_digest(rows: Sequence[Walkthrough]) -> str:
-    """Changes when what the page says about any operation changes."""
-    return hashlib.sha256(repr(list(rows)).encode()).hexdigest()[:16]
+def walkthrough_digest(rows: Sequence[Walkthrough], starts: Sequence[StartGroup] = ()) -> str:
+    """Changes when what the page says about any operation, or what starts the code, changes."""
+    return hashlib.sha256(repr((list(rows), list(starts))).encode()).hexdigest()[:16]
 
 
 def _called(plan: FlowPlan) -> list[str]:
@@ -346,6 +358,7 @@ def _from_journeys(
     archetype: Archetype,
     evidence: list[str],
     rows: list[Walkthrough],
+    starts: list[StartGroup],
 ) -> HowItWorksContext:
     """The page told from the walkthroughs written for the main operations."""
     journeys = list(signals.journeys)
@@ -358,6 +371,7 @@ def _from_journeys(
         journeys=journeys,
         arch_docs=_journey_docs(signals, journeys),
         parts=list(signals.parts),
+        starts=starts,
         # About 80 words a journey plus the fixed sections: a flat range made
         # the model pad each journey paragraph to fill it.
         word_budget=(150 + 110 * n, 300 + 120 * n),
@@ -367,8 +381,9 @@ def _from_journeys(
 def _build(signals: OnboardingSignals) -> HowItWorksContext | None:
     archetype, evidence = _classify_archetype(signals)
     rows = walkthroughs(signals.flow_plans, signals.graph_builder.graph())
+    starts = linked(signals.starts, signals.flow_plans)
     if signals.journeys:
-        return _from_journeys(signals, archetype, evidence, rows)
+        return _from_journeys(signals, archetype, evidence, rows, starts)
 
     kg_tour = [_normalize_tour_step(s) for s in signals.kg_tour_steps or ()]
 
@@ -384,6 +399,7 @@ def _build(signals: OnboardingSignals) -> HowItWorksContext | None:
         walkthroughs=rows,
         entry_points=orientation_entry_points(signals.repo_structure, limit=5),
         kg_tour_steps=kg_tour[:8],
+        starts=starts,
     )
 
 

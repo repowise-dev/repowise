@@ -59,6 +59,8 @@ class OnboardingSignals:
     # What a user types or calls (``surface.Surfaces``), read once per run.
     # ``None`` when the run did not build it; subkinds treat that as empty.
     surfaces: Any = None
+    # What starts the code, by kind (``starts.StartGroup``).
+    starts: tuple[Any, ...] = ()
 
 
 def file_layer_map(signals: OnboardingSignals) -> dict[str, str]:

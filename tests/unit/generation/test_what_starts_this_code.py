@@ -1,0 +1,167 @@
+"""How It Works names what starts the code, by kind."""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+
+from repowise.core.entries.model import API, CLI, JOB, PROGRAM, ROUTE, Entry, EntryList
+from repowise.core.generation.flow_pages import FlowPlan
+from repowise.core.generation.flow_trace import FlowStep
+from repowise.core.generation.onboarding.slots import with_next_link
+from repowise.core.generation.onboarding.starts import (
+    STARTS_KEY,
+    linked,
+    run_starts,
+    start_groups,
+    starts_section,
+    stored_starts,
+    with_starts,
+)
+
+
+def _listed(*entries: Entry, **more: int) -> EntryList:
+    return EntryList(entries, Counter(e.kind for e in entries) + Counter(more))
+
+
+def _route(name: str, program: str | None = None, file: str = "src/api.py") -> Entry:
+    return Entry(f"{file}::{name}", ROUTE, name, program=program, file=file)
+
+
+def _plan(entry: Entry, title: str) -> FlowPlan:
+    step = FlowStep(entry.node, "handler", entry.file, 1, 2, 0, -1, 0)
+    return FlowPlan(entry.node, title, [step], 5, 1.0, kind=entry.kind, public=entry.name)
+
+
+def _section(listed: EntryList, *plans: FlowPlan) -> str:
+    return starts_section(linked(start_groups(listed), plans), "shop")
+
+
+def test_each_kind_found_is_a_group_in_a_fixed_order() -> None:
+    section = _section(
+        _listed(
+            Entry("lib/__init__.py", API, "connect", file="lib/__init__.py"),
+            _route("GET /orders"),
+            Entry("src/main.py", PROGRAM, "orders", file="src/main.py"),
+        )
+    )
+    assert section == (
+        "## What starts this code\n"
+        "\n### Programs (1)\n\n- `orders` in `src/main.py`"
+        "\n\n### HTTP routes (1)\n\n- `GET /orders` in `src/api.py`"
+        "\n\n### Public API (1)\n\n- `connect` in `lib/__init__.py`\n"
+    )
+
+
+def test_nothing_is_said_when_nothing_was_found() -> None:
+    assert _section(EntryList()) == ""
+
+
+def test_a_short_list_names_every_entry_and_links_the_walkthroughs() -> None:
+    routes = [_route(f"GET /r{i}") for i in range(10)]
+    plans = [
+        _plan(routes[7], "How a request to GET /r7 is handled"),
+        _plan(routes[9], "How orders are read"),
+    ]
+    assert _section(_listed(*routes), *plans).splitlines()[4:] == [
+        *(f"- `GET /r{i}` in `src/api.py`" for i in range(7)),
+        "- **How a request to GET /r7 is handled**",
+        "- `GET /r8` in `src/api.py`",
+        "- `GET /r9`: **How orders are read**",
+    ]
+
+
+def test_a_long_list_is_told_by_its_areas_the_largest_first() -> None:
+    routes = [
+        *(_route(f"DELETE /api/v1/{area}/{{id}}") for area in ("a", "b", "orders")),
+        *(_route(f"GET /api/v1/f{i}") for i in range(6)),
+        _route("GET /api/v1/orders"),
+        _route("POST /api/v1/orders"),
+        _route("POST /api/v1/users"),
+        _route("POST /api/v1/users/{id}/image"),
+    ]
+    plan = _plan(routes[-2], "How a request to POST /api/v1/users is handled")
+    assert _section(_listed(*routes), plan).splitlines()[4:] == [
+        "- `/api/v1/orders` (3 routes), such as `GET /api/v1/orders` in `src/api.py`",
+        "- `/api/v1/users` (2 routes), such as **How a request to POST /api/v1/users is handled**",
+        "- `DELETE /api/v1/a/{id}` in `src/api.py`",
+        "- `DELETE /api/v1/b/{id}` in `src/api.py`",
+        *(f"- `GET /api/v1/f{i}` in `src/api.py`" for i in range(4)),
+        "- and 2 more",
+    ]
+
+
+def test_commands_go_by_group_or_verb_and_public_names_by_class() -> None:
+    commands = ["app db down", "app db up", "app add-index", "app add-table"]
+    commands += [f"app c{i}" for i in range(7)]
+    names = [f"Client.m{i}" for i in range(10)] + ["Pool.get", "connect"]
+    section = _section(
+        _listed(
+            *(Entry(f"c.py::{n}", CLI, n, file="c.py") for n in commands),
+            *(Entry(f"l.py::{n}", API, n, file="l.py") for n in names),
+        )
+    )
+    assert "- `db` (2 commands), such as `app db down` in `c.py`" in section
+    assert "- `add` (2 commands), such as `app add-index` in `c.py`" in section
+    assert "- `Client` (10 names), such as `Client.m0` in `l.py`" in section
+    assert "- `connect` in `l.py`" in section
+
+
+def test_the_root_and_a_path_of_parameters_are_one_area() -> None:
+    routes = [_route("GET /"), _route("GET /{slug}"), *(_route(f"GET /a/{i}") for i in range(9))]
+    section = _section(_listed(*routes))
+    assert "- `/a` (9 routes), such as `GET /a/0` in `src/api.py`" in section
+    assert "- `/` (2 routes), such as `GET /` in `src/api.py`" in section
+
+
+def test_the_number_is_the_full_one_when_the_list_was_cut() -> None:
+    section = _section(_listed(_route("GET /orders"), route=1200))
+    assert "### HTTP routes (1,201)" in section
+    assert "- and 1,200 more" in section
+
+
+def test_routes_of_several_programs_are_grouped_and_no_program_is_left_out() -> None:
+    routes = [
+        _route("GET /health"),
+        *(_route(f"GET /a{i}/{j}", "services/a") for i in range(9) for j in "xy"),
+        _route("GET /b", "services/b"),
+    ]
+    assert _section(_listed(*routes)).splitlines()[4:] == [
+        "- `shop`",
+        "  - `GET /health` in `src/api.py`",
+        "- `services/a`",
+        *(f"  - `/a{i}` (2 routes), such as `GET /a{i}/x` in `src/api.py`" for i in range(6)),
+        "- `services/b`",
+        "  - `GET /b` in `src/api.py`",
+        "- and 6 more",
+    ]
+
+
+def test_programs_are_not_grouped_by_themselves() -> None:
+    programs = [Entry(f"{n}/main.go", PROGRAM, n, program=n, file=f"{n}/main.go") for n in "ab"]
+    assert _section(_listed(*programs)).splitlines()[4:] == [
+        "- `a` in `a/main.go`",
+        "- `b` in `b/main.go`",
+    ]
+
+
+def test_a_run_without_routes_reads_the_groups_back_from_the_page() -> None:
+    routes = [_route(f"GET /{p}{i}", p) for p in ("a", "b", "c") for i in range(4)]
+    groups = start_groups(_listed(*routes, Entry("j.py::run", JOB, "nightly", file="j.py")))
+    metadata = json.loads(json.dumps({STARTS_KEY: stored_starts(groups)}))
+    assert run_starts(object(), [], metadata) == groups
+    assert run_starts(object(), [], {}) == []
+
+
+def test_the_section_is_the_last_one_and_written_once() -> None:
+    page = "# How It Works\n\n## Walkthroughs\n\n- one\n\n---\n\n*Built from the code.*\n"
+    old = _section(_listed(Entry("a.py::x", CLI, "app old", file="a.py")))
+    new = _section(_listed(Entry("a.py::x", CLI, "app new", file="a.py")))
+    first = with_next_link(with_starts(page, old), "Getting Started")
+    again = with_next_link(with_starts(first, new), "Getting Started")
+    assert again == with_next_link(with_starts(page, new), "Getting Started")
+    assert again.index("- one") < again.index("app new") < again.index("Next: **")
+    assert again.index("Next: **") < again.index("*Built from the code.*")
+    assert "app old" not in again
+    # Nothing starts the code any more.
+    assert with_next_link(with_starts(again, ""), None) == with_next_link(page, None)

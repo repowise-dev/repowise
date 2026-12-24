@@ -1,0 +1,195 @@
+"""What starts this code: a run's entry points as How It Works lists them, by kind."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
+from typing import TYPE_CHECKING, Any
+
+from repowise.core.entries.model import API, KIND_LABELS, KINDS, PROGRAM, Entry, EntryList
+
+from ..flow_titles import in_markdown
+
+if TYPE_CHECKING:
+    from ..flow_pages import FlowPlan
+
+STARTS_HEADING = "What starts this code"
+#: Page metadata: the groups the page shows, for a run that cannot list the entries.
+STARTS_KEY = "starts"
+# A kind with more entries than this is told by its areas.
+_LISTED = 10
+_AREAS = 8
+
+
+@dataclass(frozen=True)
+class Start:
+    """One entry, on its own or speaking for the *size* entries of its area."""
+
+    name: str
+    file: str
+    node: str
+    program: str | None
+    area: str = ""
+    size: int = 1
+    #: The walkthrough that follows it, "" when none does.
+    title: str = ""
+
+
+@dataclass(frozen=True)
+class StartGroup:
+    """The entries of one kind: how many there are, and what the page shows of them."""
+
+    kind: str
+    count: int
+    starts: tuple[Start, ...]
+
+
+def run_starts(
+    graph_builder: Any, parsed_files: Sequence[Any], page_metadata: Mapping[str, Any]
+) -> list[StartGroup]:
+    """What starts the code in this run, else what the stored page shows (*page_metadata*).
+
+    A run that holds no routes cannot say what starts the code, and a list
+    without them would read as if the routes were gone.
+    """
+    from repowise.core.entries.collect import entries_of_run
+
+    listed = entries_of_run(graph_builder, parsed_files)
+    if listed is not None:
+        return start_groups(listed)
+    return [
+        StartGroup(g["kind"], g["count"], tuple(Start(**s) for s in g["starts"]))
+        for g in page_metadata.get(STARTS_KEY) or ()
+    ]
+
+
+def start_groups(listed: EntryList) -> list[StartGroup]:
+    """Each kind found, in the kinds' order. No links yet (:func:`linked`)."""
+    by_kind: dict[str, list[Entry]] = {}
+    for entry in listed.entries:
+        by_kind.setdefault(entry.kind, []).append(entry)
+    return [
+        StartGroup(kind, listed.counts[kind], tuple(_shown(by_kind[kind], listed.counts[kind])))
+        for kind in KINDS
+        if kind in by_kind
+    ]
+
+
+def linked(groups: Iterable[StartGroup], plans: Sequence[FlowPlan]) -> list[StartGroup]:
+    """*groups* with the walkthrough of each entry: the one that starts at it, or has its name."""
+    by_name = {(p.kind, p.public, p.steps[0].path): p.title for p in reversed(plans)}
+    by_node = {p.entry_id: p.title for p in reversed(plans)}
+    return [
+        replace(
+            group,
+            starts=tuple(
+                replace(s, title=by_name.get((group.kind, s.name, s.file)) or by_node.get(s.node, ""))
+                for s in group.starts
+            ),
+        )
+        for group in groups
+    ]
+
+
+def stored_starts(groups: Iterable[StartGroup]) -> list[dict[str, Any]]:
+    """*groups* as page metadata, which :func:`run_starts` reads back."""
+    return [asdict(group) for group in groups]
+
+
+def _start(entry: Entry, area: str = "", size: int = 1) -> Start:
+    # A program is not inside another one.
+    program = None if entry.kind == PROGRAM else entry.program
+    return Start(entry.name, entry.file, entry.node, program, area, size)
+
+
+def _shown(entries: list[Entry], count: int) -> list[Start]:
+    """All of a short list, else its largest areas, and at least one of each program."""
+    if count <= _LISTED:
+        return [_start(e) for e in entries]
+    areas: dict[tuple[str | None, str], list[Entry]] = {}
+    for entry in entries:
+        areas.setdefault((entry.program, _area(entry.name)), []).append(entry)
+    starts = [
+        _start(min(members, key=_spokesman), area, len(members))
+        for (_, area), members in areas.items()
+    ]
+    starts.sort(key=lambda s: -s.size)
+    first = {s.program: s for s in reversed(starts)}
+    starts.sort(key=lambda s: first[s.program] is not s)
+    return sorted(starts[:_AREAS], key=lambda s: -s.size)
+
+
+def _spokesman(entry: Entry) -> tuple[int, bool]:
+    """The shortest path speaks for its area, and reading it before changing it."""
+    return entry.name.count("/"), not entry.name.startswith("GET ")
+
+
+# Segments that say nothing of what a route is for.
+_COMMON_SEGMENT = re.compile(r"\{.*|api|v\d+|")
+
+
+def _area(name: str) -> str:
+    """What *name* belongs to: a route's first segment, a command's group or verb, a class."""
+    words = name.split()
+    if "/" in words[-1]:
+        parts = words[-1].split("/")
+        named = next((i for i, s in enumerate(parts) if not _COMMON_SEGMENT.fullmatch(s)), 0)
+        return "/".join(parts[: named + 1]) or "/"
+    # The first word of a command is the program.
+    return words[1].partition("-")[0] if len(words) > 1 else words[0].partition(".")[0]
+
+
+def starts_section(groups: Sequence[StartGroup], repo_name: str) -> str:
+    """The section's Markdown, "" when nothing was found."""
+    if not groups:
+        return ""
+    lines = [f"## {STARTS_HEADING}"]
+    for group in groups:
+        label = KIND_LABELS[group.kind] + ("" if group.kind == API else "s")
+        noun = "names" if group.kind == API else label.split()[-1].lower()
+        lines += ["", f"### {label} ({group.count:,})", ""]
+        programs = sorted({s.program for s in group.starts}, key=lambda p: p or "")
+        for program in programs:
+            indent = ""
+            if len(programs) > 1:
+                lines.append(f"- {_code(program or repo_name)}")
+                indent = "  "
+            lines += [f"{indent}- {_row(s, noun)}" for s in group.starts if s.program == program]
+        if (more := group.count - sum(s.size for s in group.starts)) > 0:
+            lines.append(f"- and {more:,} more")
+    return "\n".join(lines) + "\n"
+
+
+def _row(start: Start, noun: str) -> str:
+    if start.title:
+        link = f"**{in_markdown(start.title)}**"
+        text = link if start.name in start.title else f"{_code(start.name)}: {link}"
+    elif start.name == start.file:
+        text = _code(start.file)
+    else:
+        text = f"{_code(start.name)} in {_code(start.file)}"
+    if start.size == 1:
+        return text
+    return f"{_code(start.area)} ({start.size:,} {noun}), such as {text}"
+
+
+def _code(text: str) -> str:
+    return f"`{' '.join(text.replace('`', '').split())}`"
+
+
+# The section ends at the next one, the Next line, the footer or the page's end.
+_SECTION = re.compile(
+    rf"\n*^## {STARTS_HEADING}$.*?(?=\n## |\nNext: \*\*|\n---\n|\Z)", re.MULTILINE | re.DOTALL
+)
+_FOOTER = "\n---\n"
+
+
+def with_starts(content: str, section: str) -> str:
+    """*content* with *section* as its last one, in place of an earlier run's."""
+    body = _SECTION.sub("\n", content)
+    if not section:
+        return body
+    cut = body.rfind(_FOOTER)
+    head, tail = (body, "") if cut == -1 else (body[:cut], body[cut:])
+    return f"{head.rstrip()}\n\n{section}{tail}"

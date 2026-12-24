@@ -727,9 +727,10 @@ def test_how_it_works_without_a_model_names_each_walkthrough() -> None:
     assert "looks like" not in page  # nothing recognised is nothing to say
 
 
-def test_how_it_works_leaves_the_ways_an_operation_ends_early_out_of_its_calls() -> None:
+@pytest.mark.parametrize("context", ["early_exit", "handler", "cleanup"])
+def test_how_it_works_leaves_calls_beside_the_main_path_out(context: str) -> None:
     plan = _plan(_INIT)
-    exits = tuple(replace(s, context="early_exit") if s.name == "parse" else s for s in plan.steps)
+    exits = tuple(replace(s, context=context) if s.name == "parse" else s for s in plan.steps)
     ctx = _how_it_works(_signals(files=[_file("cli/main.py")], plans=(replace(plan, steps=exits),)))
     assert ctx.walkthroughs[0].calls == ["analyze", "save"]
 
