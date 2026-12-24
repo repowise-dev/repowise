@@ -169,7 +169,7 @@ function buildComponents(
     </ul>
   ),
   ol: ({ children }) => (
-    <ol className="mb-4 ml-4 space-y-1.5 list-decimal text-base text-[var(--color-text-secondary)]">
+    <ol className="mb-4 ml-7 space-y-1.5 list-decimal text-base text-[var(--color-text-secondary)]">
       {children}
     </ol>
   ),
