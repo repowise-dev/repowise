@@ -853,9 +853,6 @@ class ResolveMixin:
         for path in uncalled:
             stamp_open_calls(self._graph, path, ())
         self._add_external_refs(resolver, uncalled, external_sites)
-        for path, _ in self._scoped_items(scope):
-            if (row := resolver.engine_reads(path)) is not None:
-                self.engine_reads[path] = row
         # A check that raised leaves the record set short; stored, it is unstamped.
         self.external_calls_complete = resolver.external_call_failures == 0
         if not self.external_calls_complete:
@@ -871,6 +868,10 @@ class ResolveMixin:
         )
 
         self._add_reference_edges(resolver, scope, early_references)
+        # After the references: a file that calls nothing is read for them alone.
+        for path, _ in self._scoped_items(scope):
+            if (row := resolver.engine_reads(path)) is not None:
+                self.engine_reads[path] = row
         if registrations:
             # A body-only patch cannot change registrar identities or
             # decorators, so it keeps the snapshot's registration edges.

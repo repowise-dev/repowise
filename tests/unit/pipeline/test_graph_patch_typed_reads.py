@@ -303,6 +303,38 @@ def test_a_second_type_of_a_name_reaches_who_writes_the_name(
     _check(tmp_path, files, {f"two/shelf.{language}": added}, moves=f"app/use.{language}")
 
 
+@pytest.mark.parametrize(
+    ("files", "edited", "old", "new"),
+    [
+        pytest.param(
+            {
+                "src/jwt.ts": "export const verify = (t: string) => t;\n",
+                "src/index.ts": "import { verify } from './jwt';\nexport const Jwt = { verify };\n",
+            },
+            "src/jwt.ts",
+            "export const",
+            "const",
+            id="typescript",
+        ),
+        pytest.param(
+            {
+                "app/jobs.py": "def work():\n    return 1\n",
+                "app/table.py": "from app.jobs import work\n\nTABLE = {'work': work}\n",
+            },
+            "app/jobs.py",
+            "work",
+            "rest",
+            id="python",
+        ),
+    ],
+)
+def test_an_edit_reaches_a_file_that_names_a_function_and_calls_nothing(
+    tmp_path: Path, files: dict[str, str], edited: str, old: str, new: str
+) -> None:
+    (user,) = files.keys() - {edited}
+    _check(tmp_path, files, {edited: files[edited].replace(old, new)}, moves=user)
+
+
 def test_an_import_nothing_is_typed_through_reaches_no_other_file(tmp_path: Path) -> None:
     repo = PatchedRepo(tmp_path, _SWITCHED)
     text = "import os\nfrom json import loads\n" + _SWITCHED["app/hold.py"]
