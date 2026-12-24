@@ -255,13 +255,12 @@ def build_visual_context(
     # --- Reverse path check ---
     try:
         reverse = shortest_dependency_path(graph, target, source)
+        other_way = f"The dependency flows the other way. {reverse.guess_note}".rstrip()
         context["reverse_path"] = {
             "exists": True,
             "path": reverse.nodes,
             "distance": len(reverse.nodes) - 1,
-            "note": f"A path exists in the reverse direction ({target} -> {source}). "
-            "The dependency flows the other way."
-            + (f" {reverse.guess_note}" if reverse.guessed_hops else ""),
+            "note": f"A path exists in the reverse direction ({target} -> {source}). {other_way}",
         }
     except nx.NetworkXNoPath:
         context["reverse_path"] = {"exists": False}
@@ -371,8 +370,7 @@ def build_visual_context(
             )
         elif context["reverse_path"].get("exists"):
             context["suggestion"] = (
-                "No direct path in this direction, but a reverse path exists. "
-                "The dependency flows the other way."
+                f"No direct path in this direction, but a reverse path exists. {other_way}"
             )
         else:
             context["suggestion"] = (

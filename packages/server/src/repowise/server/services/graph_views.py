@@ -350,13 +350,22 @@ class DependencyPath:
 def shortest_dependency_path(graph: Any, source: str, target: str) -> DependencyPath:
     """The shortest path of a :class:`CodeGraph` graph, with its guessed hops named.
 
-    Not routed around a guess: the way around is often a detour through a base
-    class that hides a direct call. Raises ``networkx.NetworkXNoPath``.
+    A path without a guess wins only when it is as short: a longer way around is
+    often a detour through a base class that hides a direct call. Raises
+    ``networkx.NetworkXNoPath``.
     """
     import networkx as nx
 
     path = nx.shortest_path(graph, source, target)
     guessed = [i for i, (u, v) in enumerate(pairwise(path)) if graph[u][v]["guess"]]
+    if guessed:
+        known = nx.subgraph_view(graph, filter_edge=lambda u, v: not graph[u][v]["guess"])
+        try:
+            other = nx.shortest_path(known, source, target)
+        except nx.NetworkXNoPath:
+            other = []
+        if len(other) == len(path):
+            return DependencyPath(other, [])
     return DependencyPath(path, guessed)
 
 

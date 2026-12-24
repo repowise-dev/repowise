@@ -310,14 +310,40 @@ async def test_a_guessed_way_back_says_so(client: AsyncClient, app, tmp_path: Pa
                 repository_id=repo["id"], node_id="src/f.py", node_type="file", language="python"
             )
         )
-        session.add(_call(repo["id"], _C, "src/f.py", "receiver_global"))
+        session.add(
+            GraphNode(
+                repository_id=repo["id"], node_id="src/g.py", node_type="file", language="python"
+            )
+        )
+        session.add(_call(repo["id"], "src/g.py", "src/f.py", "receiver_global"))
 
-    reverse = (await _path(client, repo, "src/f.py", _C))["visual_context"]["reverse_path"]
+    context = (await _path(client, repo, "src/f.py", "src/g.py"))["visual_context"]
 
-    assert reverse["path"] == [_C, "src/f.py"]
-    assert (
-        f"Guessed, matched by name with no import or scope to confirm it: {_C}" in reverse["note"]
-    )
+    assert context["reverse_path"]["path"] == ["src/g.py", "src/f.py"]
+    guess = "Guessed, matched by name with no import or scope to confirm it: src/g.py -> src/f.py"
+    assert guess in context["reverse_path"]["note"]
+    assert guess in context["suggestion"]
+
+
+@pytest.mark.asyncio
+async def test_an_equally_short_known_path_wins_over_a_guess(
+    client: AsyncClient, app, tmp_path: Path
+) -> None:
+    repo = await _repo(client, app, tmp_path, exclude=None)
+    async with get_session(app.state.session_factory) as session:
+        for middle in ("src/0.py", "src/z.py"):  # before and after the known route's _B
+            session.add(
+                GraphNode(
+                    repository_id=repo["id"], node_id=middle, node_type="file", language="python"
+                )
+            )
+            session.add(_call(repo["id"], _A, middle, "receiver_global"))
+            session.add(_call(repo["id"], middle, _C, "same_file"))
+
+    body = await _path(client, repo, _A, _C)
+
+    assert body["path"] == [_A, _B, _C]
+    assert "guessed_hops" not in body
 
 
 @pytest.mark.parametrize("guess_last", [True, False])
