@@ -308,5 +308,6 @@ def test_the_section_is_the_last_one_and_written_once() -> None:
     assert again.index("- one") < again.index("app new") < again.index("Next: **")
     assert again.index("Next: **") < again.index("*Built from the code.*")
     assert "app old" not in again
+    assert "Next: **Getting Started**" in with_starts(again, "")
     # Nothing starts the code any more.
     assert with_next_link(with_starts(again, ""), None) == with_next_link(page, None)

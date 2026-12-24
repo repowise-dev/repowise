@@ -971,6 +971,25 @@ async def test_a_model_written_how_it_works_ends_with_what_starts_the_code_once(
     assert again.content.count("## What starts this code") == 1
 
 
+async def test_another_page_keeps_a_section_of_the_same_name() -> None:
+    spec = onboarding.get_spec(SLOT_GETTING_STARTED)
+    assert spec is not None
+    provider = MockProvider()
+    config = GenerationConfig()
+    pytest_dep = {"name": "pytest", "ecosystem": "pypi", "is_dev_dep": True}
+    signals = _signals(files=[_file("src/a.py")], external_systems=(pytest_dep,))
+    first = await PageGenerator(
+        provider, ContextAssembler(config), config
+    ).generate_onboarding_page(spec, signals)
+    assert first is not None
+    text = "## Setup\n\nInstall it.\n\n## What starts this code\n\nRun the server.\n"
+    prior = {first.page_id: PriorPage(first.source_hash, first.model_name, text)}
+    generator = PageGenerator(provider, ContextAssembler(config), config, prior_pages=prior)
+    again = await generator.generate_onboarding_page(spec, signals)
+    assert again is not None and len(provider.calls) == 1
+    assert "Run the server." in again.content
+
+
 async def test_how_it_works_balances_configured_and_distinct_exact_flow_evidence() -> None:
     spec = onboarding.get_spec(SLOT_HOW_IT_WORKS)
     assert spec is not None
