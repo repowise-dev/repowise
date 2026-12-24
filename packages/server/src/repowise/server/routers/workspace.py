@@ -567,7 +567,11 @@ async def get_diagnostics(
     from repowise.core.workspace.diagnostics import ExtractionDiagnostics
 
     # Through the model, so an older artifact is served in today's shape.
-    return WorkspaceExtractionDiagnostics(**ExtractionDiagnostics.from_dict(diagnostics).to_dict())
+    served = ExtractionDiagnostics.from_dict(diagnostics).to_dict()
+    paths = reads.unmatched_paths(enricher.contracts)
+    for u in served["unmatched_consumers"]:
+        u["path"] = paths.get((u["repo"], u["file_path"], u["contract_id"]))
+    return WorkspaceExtractionDiagnostics(**served)
 
 
 # ---------------------------------------------------------------------------
@@ -712,24 +716,29 @@ WORKSPACE_ACTIONS_PER_REPO = 2
 MISSING_ROUTES_NAMED = 3
 
 
-def _missing_route_action(diagnostics: dict | None) -> WorkspaceCrossRepoAction | None:
+def _missing_route_action(
+    diagnostics: dict | None, contracts: list[dict]
+) -> WorkspaceCrossRepoAction | None:
     """The calls that surely have no route, as one step. A call that is only
     unmatched asks for no work and is not here."""
     rows = [u for u in (diagnostics or {}).get("unmatched_consumers", []) if u.get("missing_route")]
     if not rows:
         return None
+    paths = reads.unmatched_paths(contracts)
     asked: dict[tuple[str, str, str], list[str]] = {}
     for u in rows:
         missing = u["missing_route"]
         key = (u["repo"], missing["repo"], (missing.get("commit") or "")[:7])
-        asked.setdefault(key, []).append(" ".join(u["contract_id"].split("::")[1:]))
+        method, path = u["contract_id"].split("::", 2)[1:]
+        path = paths.get((u["repo"], u["file_path"], u["contract_id"]), path)
+        asked.setdefault(key, []).append(f"`{method} {path}`")
     said = []
     for (caller, target, commit), calls in asked.items():
         more = len(calls) - MISSING_ROUTES_NAMED
         named = [*calls[:MISSING_ROUTES_NAMED], *([f"{more} more"] if more > 0 else [])]
         listed = " and ".join(filter(None, [", ".join(named[:-1]), named[-1]]))
         at = f", read at commit {commit}" if commit else ""
-        said.append(f"{caller} calls {listed}. No route in {target} fits{at}.")
+        said.append(f"`{caller}` calls {listed}. No route in `{target}` fits{at}.")
     n = len(rows)
     usage = Counter(u["missing_route"].get("usage") for u in rows)
 
@@ -865,9 +874,10 @@ async def get_workspace_actions(
                 repos=impacted,
             )
         )
-    missing = _missing_route_action(enricher.get_diagnostics() if enricher is not None else None)
-    if missing is not None:
-        cross_repo.append(missing)
+    if enricher is not None:
+        missing = _missing_route_action(enricher.get_diagnostics(), enricher.contracts)
+        if missing is not None:
+            cross_repo.append(missing)
     return WorkspaceActionsResponse(repos=repos, cross_repo=cross_repo)
 
 

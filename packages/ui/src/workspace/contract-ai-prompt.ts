@@ -254,6 +254,8 @@ export interface UnmatchedConsumerPromptRow {
   contract_id: string;
   contract_type: string;
   missing_route?: MissingRoute | null | undefined;
+  /** The path as the code writes it, when the id lost its letter case. */
+  path?: string | null | undefined;
 }
 
 export interface BuildUnmatchedConsumersPromptOptions {
@@ -307,7 +309,7 @@ export function buildUnmatchedConsumersAiPrompt({
     shown
       .map(
         (r, i) =>
-          `${i + 1}. \`${r.contract_id}\` in ${where(r.repo, r.file_path)} (${contractTypeLabel(r.contract_type)})${r.missing_route ? `. ${missingRouteProse(r.missing_route)}` : ""}`,
+          `${i + 1}. \`${r.contract_id}\`${r.path ? ` (written \`${r.path}\`)` : ""} in ${where(r.repo, r.file_path)} (${contractTypeLabel(r.contract_type)})${r.missing_route ? `. ${missingRouteProse(r.missing_route)}` : ""}`,
       )
       .join("\n"),
     more(n - shown.length, n - shown.length === 1 ? "call" : "calls"),

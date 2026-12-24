@@ -7331,6 +7331,7 @@ export interface WorkspaceUnmatchedConsumer {
   reason: string;
   sites?: number;
   missing_route?: WorkspaceMissingRoute | null;
+  path?: string | null;
 }
 
 /** Consumers that matched no provider; calls to outside hosts are counted apart. */

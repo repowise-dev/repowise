@@ -414,18 +414,18 @@ export function inServiceConsumers(
   ];
 }
 
-/** What is known of one call with no route. Its use is named only when it was proven. */
+/** What is known of one call with no route, names in backticks. Its use is named only when it was proven. */
 export function missingRouteProse(missing: MissingRoute): string {
   const at = missing.commit ? ` at commit ${missing.commit.slice(0, 7)}` : "";
-  const found = `None of the routes read in ${missing.repo}${at} fits this call.`;
+  const found = `None of the routes read in \`${missing.repo}\`${at} fits this call.`;
   const more = missing.used_in.length - 1;
   switch (missing.usage) {
     case "unused":
-      return `${found} Nothing in this workspace uses ${missing.function}, so it is probably a leftover.`;
+      return `${found} Nothing in this workspace uses \`${missing.function}\`, so it is probably a leftover.`;
     case "used":
-      return `${found} ${missing.function} is used in ${missing.used_in[0]}${more > 0 ? ` and ${more} more ${more === 1 ? "file" : "files"}` : ""}, so it may fail for users.`;
+      return `${found} \`${missing.function}\` is used in \`${missing.used_in[0]}\`${more > 0 ? ` and ${more} more ${more === 1 ? "file" : "files"}` : ""}, so it may fail for users.`;
     case "tests_only":
-      return `${found} Only tests use ${missing.function}.`;
+      return `${found} Only tests use \`${missing.function}\`.`;
     default:
       return found;
   }

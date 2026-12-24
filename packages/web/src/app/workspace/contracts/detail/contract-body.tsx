@@ -26,6 +26,7 @@ import {
   schemaFieldConstraints,
 } from "@repowise-dev/ui/workspace/contract-facts";
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
+import { withInlineCode } from "@repowise-dev/ui/shared/inline-code";
 import { ContractPromptButton } from "@repowise-dev/ui/workspace/contract-prompt-button";
 
 /**
@@ -547,7 +548,7 @@ function Section({
       </h2>
       {description && (
         <p className="max-w-[68ch] text-base leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
-          {description}
+          {withInlineCode(description)}
         </p>
       )}
       {children}

@@ -193,7 +193,8 @@ describe("ContractDrawer", () => {
       />,
     );
     expect(screen.getByText("No route found")).toBeInTheDocument();
-    expect(screen.getByText("None of the routes read in api fits this call. Only tests use f.")).toBeInTheDocument();
+    expect(screen.getByText("api").tagName).toBe("CODE");
+    expect(screen.getByText(/fits this call\. Only tests use/)).toBeInTheDocument();
   });
 
   it("shows loading until a deep-linked contract arrives", () => {

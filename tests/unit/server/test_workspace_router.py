@@ -1635,7 +1635,60 @@ def _call_with_no_route(contract_id: str, usage: str, function: str | None = Non
     }
 
 
+def _named(contract_id: str, symbol_name: str) -> dict:
+    return {
+        "repo": "frontend",
+        "file_path": "client.ts",
+        "contract_id": contract_id,
+        "contract_type": "http",
+        "role": "consumer",
+        "symbol_name": symbol_name,
+    }
+
+
+@pytest.mark.parametrize(
+    ("contract_id", "symbol_name", "path"),
+    [
+        ("http::GET::/oldteams", "axios:GET /oldTeams", "/oldTeams"),
+        (
+            "http::GET::/api/teams/{param}/allroles",
+            "fetch:GET https://api.example.com/api/Teams/${teamId}/allRoles?${q}",
+            "/api/Teams/{param}/allRoles",
+        ),
+        ("http::GET::/v1/oldteams", "fetch:GET ${BASE}/oldTeams", "/v1/oldTeams"),
+        ("http::GET::/teams", "fetch:GET /teams", None),
+        ("http::GET::/teams", "", None),
+    ],
+)
+def test_a_path_is_served_in_the_letter_case_of_the_code(contract_id, symbol_name, path) -> None:
+    from repowise.core.workspace.reads import unmatched_paths
+
+    found = unmatched_paths([_named(contract_id, symbol_name)])
+    assert found == ({("frontend", "client.ts", contract_id): path} if path else {})
+
+
 class TestMissingRouteStep:
+    @pytest.mark.asyncio
+    async def test_the_step_and_the_row_name_the_path_as_the_code_writes_it(
+        self, tmp_path: Path
+    ) -> None:
+        contract_id = "http::GET::/oldteams"
+        _write_json(
+            tmp_path / "contracts.json",
+            {"version": 2, "contracts": [_named(contract_id, "axios:GET /oldTeams")]},
+        )
+        enricher = CrossRepoEnricher(
+            tmp_path / "absent.json", contracts_path=tmp_path / "contracts.json"
+        )
+        rows = [_call_with_no_route(contract_id, "unknown")]
+        enricher.get_diagnostics = lambda: {"unmatched_consumers": rows}
+        app = _make_workspace_app(ws_config=_make_ws_config(), enricher=enricher)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            (step,) = (await c.get("/api/workspace/actions")).json()["cross_repo"]
+            (row,) = (await c.get("/api/workspace/diagnostics")).json()["unmatched_consumers"]
+        assert "`GET /oldTeams`" in step["impact"]
+        assert (row["path"], row["contract_id"]) == ("/oldTeams", contract_id)
+
     @staticmethod
     async def _steps(rows: list[dict]) -> list[dict]:
         enricher = CrossRepoEnricher(Path("absent.json"))
@@ -1657,7 +1710,7 @@ class TestMissingRouteStep:
                 "kind": "missing_route",
                 "title": "Check 1 call with no route",
                 "impact": (
-                    "frontend calls GET /teams. No route in backend fits, read at commit 0123456."
+                    "`frontend` calls `GET /teams`. No route in `backend` fits, read at commit 0123456."
                     " Nothing in this workspace uses it, so it is probably a leftover."
                 ),
                 "count": 1,
@@ -1672,7 +1725,7 @@ class TestMissingRouteStep:
         (step,) = await self._steps(rows)
         assert step["title"] == "Check 5 calls with no route"
         assert step["impact"] == (
-            "frontend calls GET /r0, GET /r1, GET /r2 and 2 more. No route in backend fits,"
+            "`frontend` calls `GET /r0`, `GET /r1`, `GET /r2` and 2 more. No route in `backend` fits,"
             " read at commit 0123456. Nothing in this workspace uses 2 of them, so they are"
             " probably leftovers. Code outside tests uses 1 of them, so it may fail for users."
         )

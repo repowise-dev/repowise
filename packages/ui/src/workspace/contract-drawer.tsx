@@ -34,6 +34,7 @@ import {
 } from "./breaking-change-row";
 import { ContractIdentity, distinctService } from "./contract-identity";
 import { FilePath } from "../shared/file-path";
+import { withInlineCode } from "../shared/inline-code";
 import { ContractPromptButton } from "./contract-prompt-button";
 import { ContractTestsSection } from "./contract-tests-section";
 import { contractTypeLabel } from "./contract-type-label";
@@ -407,7 +408,7 @@ function Counterparts({
           {isProvider
             ? unlinkedProviderProse(contract)
             : missingRoute
-              ? missingRouteProse(missingRoute)
+              ? withInlineCode(missingRouteProse(missingRoute))
               : unmatchedConsumerProse(unmatchedReason, contract)}
         </Quiet>
       </Section>

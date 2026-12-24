@@ -43,6 +43,7 @@ describe("ContractAttention", () => {
   it("puts calls with no route on top and says more only of them", () => {
     const missing = {
       ...unmatched("no_provider", 9),
+      path: "/r/no_Provider/9",
       missing_route: {
         repo: "api", commit: "0123456789", line: 3, function: "loadTeams", usage: "unused" as const, used_in: [],
       },
@@ -59,6 +60,8 @@ describe("ContractAttention", () => {
     const headings = screen.getAllByRole("heading", { level: 4 }).map((h) => h.textContent);
     expect(headings).toEqual(["No route found1", "Could not be matched2"]);
     expect(screen.getAllByText(/fits this call/)).toHaveLength(1);
+    expect(screen.getByText("loadTeams").tagName).toBe("CODE");
+    expect(screen.getByText("/r/no_Provider/9")).toBeInTheDocument();
   });
 
   it("opens a row in the drawer", () => {

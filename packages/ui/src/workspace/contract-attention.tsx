@@ -29,6 +29,7 @@ import {
 } from "./contract-ai-prompt";
 import { ContractIdentity } from "./contract-identity";
 import { FilePath } from "../shared/file-path";
+import { withInlineCode } from "../shared/inline-code";
 import {
   missingRouteProse,
   sortUnmatchedReasons,
@@ -225,12 +226,12 @@ function UnmatchedGroup({
                 }
                 className="grid w-full grid-cols-1 gap-x-4 gap-y-0.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--color-bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-focus-ring)] md:grid-cols-[minmax(0,5fr)_minmax(0,1fr)_minmax(0,5fr)]"
               >
-                <ContractIdentity contractId={u.contract_id} />
+                <ContractIdentity contractId={u.contract_id} path={u.path} />
                 <span className="text-xs text-[var(--color-text-secondary)]">{u.repo}</span>
                 <FilePath path={u.file_path} fold />
                 {u.missing_route ? (
                   <span className="text-xs leading-relaxed text-[var(--color-text-secondary)] [overflow-wrap:anywhere] md:col-span-3">
-                    {missingRouteProse(u.missing_route)}
+                    {withInlineCode(missingRouteProse(u.missing_route))}
                   </span>
                 ) : null}
               </button>

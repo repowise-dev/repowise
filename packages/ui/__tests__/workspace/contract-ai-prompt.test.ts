@@ -127,7 +127,7 @@ describe("buildUnmatchedConsumersAiPrompt", () => {
     };
     const group = buildUnmatchedConsumersAiPrompt({
       reason: "missing_route",
-      rows: [{ ...row(1), missing_route }],
+      rows: [{ ...row(1), missing_route, path: "/R/1" }],
     });
     const one = buildContractAiPrompt({
       contract: contract({ role: "consumer" }),
@@ -135,8 +135,9 @@ describe("buildUnmatchedConsumersAiPrompt", () => {
       unmatchedReason: "no_provider",
       missingRoute: missing_route,
     });
+    expect(group).toContain("`http::GET::/r/1` (written `/R/1`) in `web`");
     for (const prompt of [group, one]) {
-      expect(prompt).toContain("Nothing in this workspace uses loadTeams");
+      expect(prompt).toContain("Nothing in this workspace uses `loadTeams`");
       expect(prompt).toContain("remove it with the call");
     }
   });

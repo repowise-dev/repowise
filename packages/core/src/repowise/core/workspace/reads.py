@@ -13,6 +13,7 @@ of a link is always read as ``consumer_contract_id or contract_id``.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.workspace.cross_repo import MAX_EDGES, MAX_EDGES_PER_REPO_PAIR
@@ -31,6 +32,7 @@ __all__ = [
     "link_row",
     "list_co_changes",
     "list_contracts",
+    "unmatched_paths",
     "unmatched_row",
 ]
 
@@ -180,6 +182,28 @@ def list_contracts(
         "total_links": len(links),
         "by_type": by_type,
     }
+
+
+def unmatched_paths(contracts: Iterable[dict]) -> dict[tuple[str, str, str], str]:
+    """The paths of HTTP calls whose id lost the letter case of the code, keyed by
+    ``(repo, file_path, contract_id)``: a reader searches for what the code says."""
+    paths: dict[tuple[str, str, str], str] = {}
+    for c in contracts:
+        if c.get("contract_type") != "http" or c.get("role") != "consumer":
+            continue
+        path = c["contract_id"].split("::", 2)[2]
+        # The name is the client, the method and the URL as written.
+        written = c.get("symbol_name", "").partition(" ")[2]
+        cased, at = [], 0
+        for segment in path.split("/"):
+            found = segment and re.compile(
+                rf"(?:^|(?<=/)){re.escape(segment)}(?![\w-])", re.IGNORECASE
+            ).search(written, at)
+            cased.append(found.group() if found else segment)
+            at = found.end() if found else at
+        if (as_written := "/".join(cased)) != path:
+            paths.setdefault((c["repo"], c["file_path"], c["contract_id"]), as_written)
+    return paths
 
 
 def unmatched_row(
