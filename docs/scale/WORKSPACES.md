@@ -134,7 +134,7 @@ A thin wrapper is a JS or TS function, or a member of an object literal, whose o
 | PHP | Eloquent, Laravel migrations | SQL strings, `DB::table` |
 | Java / Kotlin | JPA | SQL strings |
 | Go | | SQL strings |
-| C# | EF Core | SQL strings |
+| C# | EF Core models and migrations | SQL strings |
 | Ruby | ActiveRecord | SQL strings |
 | C / C++ | | SQL strings |
 
