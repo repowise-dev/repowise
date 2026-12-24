@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from repowise.core.analysis.git_cli import run_git
+from repowise.core.support_paths import DOC_EXTENSIONS
 from repowise.core.workspace.diagnostics import (
     ExtractionDiagnostics,
     MissingRoute,
@@ -36,9 +37,7 @@ _Mentions = dict[str, list[tuple[str, int]]]
 _log = logging.getLogger("repowise.workspace.missing_routes")
 
 #: Files whose words are prose, translations or styles, never a route.
-_PROSE_SUFFIXES = frozenset(
-    {".md", ".mdx", ".rst", ".txt", ".adoc", ".csv", ".po", ".pot", ".svg", ".css", ".scss"}
-)
+_PROSE_SUFFIXES = DOC_EXTENSIONS | {".csv", ".po", ".pot", ".svg", ".css", ".scss"}
 _TRANSLATION_DIRS = frozenset({"locales", "locale", "langs", "i18n", "messages", "translations"})
 #: Both, for git to leave out of a search.
 _NOT_PROSE = (
