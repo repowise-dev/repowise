@@ -44,8 +44,8 @@ const isDeclared = (l: SystemLink) => l.facts.every((f) => f.declared);
 export function connectionCounts({ from, links }: Connection): { there: number; back: number } {
   let [there, back] = [0, 0];
   // A package that is declared and seen in use is one link, not two.
-  const used = links.filter((l) => !isDeclared(l));
-  for (const l of used.length ? used : links) {
+  for (const l of links) {
+    if (isDeclared(l) && links.some((o) => o.from === l.from && !isDeclared(o))) continue;
     if (l.from === from) there += linkCount(l);
     else back += linkCount(l);
   }
@@ -70,6 +70,9 @@ export interface MapFilter {
 /** Past this many linked parts, or lines, a drawing is a tangle. */
 export const DRAWN_PARTS = 80;
 export const DRAWN_LINES = 200;
+
+/** Whether the lines of one kind can be drawn at all. */
+export const fitsMap = (links: readonly SystemLink[], role: LinkRole) => connectionsOf(links.filter((l) => l.role === role)).length <= DRAWN_LINES;
 
 /** Whether what the map starts with is small enough to draw; else the page lists systems. */
 export function isDrawable(view: SystemView): boolean {
@@ -99,7 +102,7 @@ export function filterOptions(view: SystemView, copy: SystemPageCopy): FilterOpt
   const lines = connectionsOf([...linksInside(view), ...view.others]);
   const roles = LINK_ROLES.map((role) => ({ role, count: lines.filter((l) => l.role === role).length }));
   // What joins too many parts to draw is only listed, part by part.
-  return { kinds: [...kinds.values()].sort((a, b) => b.count - a.count), roles: roles.filter((r) => r.count > 0 && (RUN_ROLES.includes(r.role) || r.count <= DRAWN_LINES)) };
+  return { kinds: [...kinds.values()].sort((a, b) => b.count - a.count), roles: roles.filter((r) => r.count > 0 && (RUN_ROLES.includes(r.role) || fitsMap(view.others, r.role))) };
 }
 
 /** The parts the map draws. An image that matched no code is named in the note instead. */

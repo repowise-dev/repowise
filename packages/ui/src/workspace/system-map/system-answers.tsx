@@ -140,7 +140,7 @@ export function SystemAnswers(props: SystemAnswersProps) {
           column(
             copy.colData,
             answers.data,
-            gaps.length ? "" : copy.dataNone,
+            gaps.length ? "" : none(copy.dataNone),
             (r) => dataWords(r.link, part.id, copy),
             gaps.map((gap) => (
               <p key={gap} className={NOTE}>

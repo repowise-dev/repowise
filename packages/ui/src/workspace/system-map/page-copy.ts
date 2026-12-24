@@ -205,9 +205,9 @@ export const SYSTEM_PAGE_COPY = {
   namesOrHistory: (names: string) => `Linked only by a table name or shared history: ${names}.`,
   /** What the reader of the running parts could not find, by its code; null for a code this build does not know. */
   note: (code: string, names: string): string | null => NOTE[code]?.(names) ?? null,
-  /** Opens the list of what was not read near a part. */
   /** Beside "none found", when files of the repository were not read. */
   mayBeMissing: "Not every file here could be read, so there may be some.",
+  /** Opens the list of what was not read near a part. */
   notRead: (repo: string) => `Some files in ${repo} could not be read`,
   unread: (what: UnreadWhat, n: number) => UNREAD[what](n),
   gone: "What this link names is not on this map.",

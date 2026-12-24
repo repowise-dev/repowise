@@ -89,8 +89,8 @@ export function SystemDrawing({ drawing, stage, selected: chosen, trace, onSelec
       onPointerDown={stage.onPointerDown}
       onPointerMove={stage.onPointerMove}
       onClickCapture={(e) => {
-        // The click that ends a drag chooses nothing.
-        if (stage.dragged()) e.stopPropagation();
+        // The click that ends a drag chooses nothing. A key press, which has no click count, always does.
+        if (stage.dragged() && e.detail > 0) e.stopPropagation();
       }}
       onClick={(e) => {
         const on = (e.target as HTMLElement).closest("button");

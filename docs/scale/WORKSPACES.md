@@ -314,7 +314,7 @@ The System Map answers what a service is connected to and what a change to it ca
 
 - **Search** (`/` or Ctrl/Cmd+K) finds a service, a system or a route, and opens it.
 - **The map** stands in bands: what nothing found calls at the top, then the services it reaches, then data and queues. Each kind of part has its own icon and shape. A message runs from its publisher to its reader, and a dashed line is a likely match to check.
-- **Filters** above the map turn kinds of parts and kinds of links on and off. Package links, equal table names and shared history start hidden.
+- **Filters** above the map turn kinds of parts and kinds of links on and off. Package links, equal table names and shared history start hidden. One of these with more than 200 lines is not drawn, and the panel of each part still lists it.
 - **The panel of the selected part** lists **Called by**, **Calls**, **Data and queues** and what else links to it. Open a row for each route with the file and line of the call and of the code that serves it. The part and its files link to the pages of their own repository. It also says how many files of the repository could not be read.
 - **What if this changes?** walks the [blast radius](#cross-repo-blast-radius) step by step, and **Follow a request** walks the calls and messages onward. Steps can be missing, because not every connection is found.
 - **Outside systems** are one row of names under the map, with several hosts of one company as one name. Open the row to see each as a part. They are the ones whose address was found in code: one used only through its own package can be missing.

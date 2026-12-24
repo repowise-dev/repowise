@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { GraphEvidence, RunView, SystemGraph } from "@repowise-dev/types/workspace";
 import { claimCommandPaletteShortcut } from "../../lib/command-palette-scope";
-import { isDrawable, startingFilter, type MapFilter } from "./connections";
+import { fitsMap, isDrawable, startingFilter, type MapFilter } from "./connections";
 import { traceWords } from "./link-words";
 import { NOTE, TEXT_LINK } from "./map-styles";
 import { SYSTEM_PAGE_COPY, type SystemPageCopy } from "./page-copy";
@@ -221,12 +221,13 @@ function useTrace(view: SystemView, part: SystemPart | undefined, answers: PartA
   };
 }
 
-/** A trace is drawn over every kind of link it follows, whatever the reader had turned off. */
+/** A trace is drawn over every kind of link it follows, whatever the reader had turned off, but for one with too many lines. */
 function filterWith(filter: MapFilter, tracing: ShownTrace | null, view: SystemView): MapFilter {
   if (!tracing) return filter;
   const steps = new Map(tracing.trace.steps.flatMap((ids, step) => ids.map((id) => [id, step] as const)));
   const over = view.others.filter((l) => wentOver([l], tracing.mode, steps)).map((l) => l.role);
-  return { hidden: new Set(), roles: new Set([...filter.roles, ...RUN_ROLES, ...over]) };
+  const drawn = [...new Set(over)].filter((role) => fitsMap(view.others, role));
+  return { hidden: new Set(), roles: new Set([...filter.roles, ...RUN_ROLES, ...drawn]) };
 }
 
 export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onStateChange, loadRoutes, evidence, copy = SYSTEM_PAGE_COPY, ...host }: SystemPageProps) {
@@ -248,6 +249,12 @@ export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onSt
   const answers = useMemo(() => (selected ? answersFor(view, selected) : null), [view, selected]);
   const impact = useImpact(host.loadImpact, part?.service ?? null);
   const { tracing, ...trace } = useTrace(view, part, answers, impact, copy);
+  // The button that ends a trace goes away with it, and the part may move to another band.
+  const done = useRef(false);
+  useEffect(() => {
+    if (done.current && !tracing && selected && root.current) boxOf(root.current, selected)?.focus({ preventScroll: true });
+    done.current = false;
+  }, [tracing, selected]);
   const [chosenFilter, setFilter] = useState<{ view: SystemView; filter: MapFilter } | null>(null);
   const filter = useMemo(() => (chosenFilter?.view === view ? chosenFilter.filter : startingFilter(view)), [chosenFilter, view]);
   const shown = useMemo(() => filterWith(filter, tracing, view), [filter, tracing, view]);
@@ -302,9 +309,8 @@ export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onSt
           tracing={tracing}
           onStep={trace.step}
           onDone={() => {
+            done.current = true;
             trace.stop();
-            // The button that ends it goes away with it.
-            if (selected && root.current) boxOf(root.current, selected)?.focus({ preventScroll: true });
           }}
           // Choosing the same part again clears it.
           onSelect={(id) => (id === selected ? clear() : go({ part: id }, true))}

@@ -189,7 +189,7 @@ describe("system page", () => {
     const pointer = (type: string, clientX: number) => fireEvent(box, new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, clientX, clientY: 10 }));
     pointer("pointerdown", 10);
     pointer("pointermove", 60);
-    fireEvent.click(box);
+    fireEvent.click(box, { detail: 1 });
     expect(changed).not.toHaveBeenCalled();
     fireEvent.click(box);
     expect(changed).toHaveBeenCalledTimes(1);
@@ -200,6 +200,7 @@ describe("system page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Follow a request" }));
     expect(column("What a request reaches").getByText(/^Reaches 2 parts\./)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(within(screen.getByRole("group", { name: "Map" })).getByRole("button", { name: /^web,/ })).toHaveFocus();
     expect(screen.queryByRole("region", { name: "What a request reaches" })).toBeNull();
   });
 
