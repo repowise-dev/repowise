@@ -21,8 +21,9 @@ from typing import TYPE_CHECKING, Any
 
 from ...symbol_spans import symbol_at
 from ..models import TS_JS_LANGUAGES
+from ..sfc_source import prepare_source
 from ..symbol_identity import module_symbol_id
-from .aura import _JS_COMMENT_OR_STRING_RE, _file_edge, _line_of, _mask_xml
+from .aura import _file_edge, _line_of
 from .base import DetectionContext, FrameworkHandler, add_symbol_edge, source_text
 
 if TYPE_CHECKING:
@@ -39,8 +40,15 @@ _WINDOW_INVOKE_RE = (
 )
 _FIRST_ARG_CMD_RE = re.compile(r"""\s*(["'`])([A-Za-z_]\w*)\1\s*[,)]""")
 _TYPE_ARG_TOKEN_RE = re.compile(
-    r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`|=>|[<>;]"""
+    r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`|=>|[<>{};]"""
 )
+_CODE_TOKEN_RE = re.compile(
+    r"""//[^\n]*|/\*.*?(?:\*/|\Z)|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|[`{}]""",
+    re.DOTALL,
+)
+_TEMPLATE_END_RE = re.compile(r"(?:\\.|[^`$\\]|\$(?!\{))*(`|\$\{)?", re.DOTALL)
+_ANGLE_DELTA = {"<": 1, ">": -1}
+_BRACE_DELTA = {"{": 1, "}": -1}
 
 
 def _is_tauri_command(sym: Any) -> bool:
@@ -87,22 +95,82 @@ def _tauri_bindings(parsed: Any) -> tuple[set[str], set[str]]:
     return direct, namespaces
 
 
+def _blank_comment(text: str) -> str:
+    return re.sub(r"[^\n]", " ", text)
+
+
+def _scan_template_chunk(
+    text: str, pos: int, starts: list[int], ends: list[int], brace_stack: list[int]
+) -> tuple[str, int]:
+    """Consume one literal chunk of a template string up to ``${`` or closing `` ` ``."""
+    m = _TEMPLATE_END_RE.match(text, pos)
+    if m is None:
+        return "", len(text)
+    end = m.end()
+    starts.append(pos)
+    ends.append(end)
+    if m.group(1) == "${":
+        brace_stack.append(0)
+    return text[pos:end], end
+
+
 def _mask_comments_and_strings(text: str, language: str) -> tuple[str, list[int], list[int]]:
-    """Blank comments while keeping newlines; return sorted string-literal spans."""
+    """Blank comments while keeping newlines; return non-interpolated string spans."""
     if language in _SFC_LANGUAGES:
-        text = _mask_xml(text)
+        text = prepare_source(language, text.encode("utf-8")).decode("utf-8")
+    out: list[str] = []
     starts: list[int] = []
     ends: list[int] = []
-
-    def _visit(m: re.Match[str]) -> str:
-        s = m.group(0)
-        if s[0] in "'\"`":
+    brace_stack: list[int] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m = _CODE_TOKEN_RE.search(text, pos)
+        if m is None:
+            out.append(text[pos:])
+            break
+        out.append(text[pos : m.start()])
+        tok = m.group(0)
+        pos = m.end()
+        if tok.startswith(("//", "/*")):
+            out.append(_blank_comment(tok))
+        elif tok[0] in "'\"":
             starts.append(m.start())
-            ends.append(m.end())
-            return s
-        return re.sub(r"[^\n]", " ", s)
+            ends.append(pos)
+            out.append(tok)
+        elif tok == "`":
+            out.append("`")
+            starts.append(m.start())
+            ends.append(pos)
+            chunk, pos = _scan_template_chunk(text, pos, starts, ends, brace_stack)
+            out.append(chunk)
+        else:
+            out.append(tok)
+            pos = _handle_brace(text, tok, pos, out, starts, ends, brace_stack)
+    return "".join(out), starts, ends
 
-    return _JS_COMMENT_OR_STRING_RE.sub(_visit, text), starts, ends
+
+def _handle_brace(
+    text: str,
+    tok: str,
+    pos: int,
+    out: list[str],
+    starts: list[int],
+    ends: list[int],
+    brace_stack: list[int],
+) -> int:
+    if not brace_stack:
+        return pos
+    if tok == "{":
+        brace_stack[-1] += 1
+        return pos
+    if brace_stack[-1] > 0:
+        brace_stack[-1] -= 1
+        return pos
+    brace_stack.pop()
+    chunk, pos = _scan_template_chunk(text, pos, starts, ends, brace_stack)
+    out.append(chunk)
+    return pos
 
 
 def _in_string(pos: int, starts: list[int], ends: list[int]) -> bool:
@@ -123,15 +191,14 @@ def _skip_type_args(text: str, pos: int) -> int:
     if pos >= len(text) or text[pos] != "<":
         return pos
     depth = 0
+    braces = 0
     for m in _TYPE_ARG_TOKEN_RE.finditer(text, pos):
         tok = m.group(0)
-        if tok == "<":
-            depth += 1
-        elif tok == ">":
-            depth -= 1
-            if depth == 0:
-                return m.end()
-        elif tok == ";":
+        depth += _ANGLE_DELTA.get(tok, 0)
+        braces = max(0, braces + _BRACE_DELTA.get(tok, 0))
+        if tok == ">" and depth == 0:
+            return m.end()
+        if tok == ";" and braces == 0:
             return len(text)
     return len(text)
 

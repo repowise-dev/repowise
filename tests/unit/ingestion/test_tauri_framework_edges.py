@@ -164,3 +164,52 @@ def test_duplicate_dynamic_and_unrelated_invoke_produce_no_edges(tmp_path: Path)
     for src in ("ui/dup_and_var.ts", "ui/unrelated.ts", "ui/type_only.ts"):
         assert (src, "src-tauri/src/a.rs") not in framework
         assert (src, "src-tauri/src/b.rs") not in framework
+
+
+def test_semicolon_type_arg_sfc_same_line_and_template_interpolation(tmp_path: Path) -> None:
+    g = _build(
+        _write(
+            tmp_path,
+            {
+                "src-tauri/src/cmds.rs": (
+                    "#[tauri::command]\n"
+                    "pub fn save_item() {}\n\n"
+                    "#[tauri::command]\n"
+                    "pub fn greet() {}\n\n"
+                    "#[tauri::command]\n"
+                    "pub fn fetch_status() {}\n"
+                ),
+                "ui/typed.ts": (
+                    'import { invoke } from "@tauri-apps/api/core";\n'
+                    "export async function run() {\n"
+                    '  await invoke<{ id: number; name: string }>("save_item", { id: 1 });\n'
+                    '  const msg = `https://example.com ${await invoke("fetch_status", { ok: true })}`;\n'
+                    '  const literal = `not a call: invoke("greet")`;\n'
+                    "  return msg + literal;\n"
+                    "}\n"
+                ),
+                "app/Banner.svelte": (
+                    '<script lang="ts">\n'
+                    'import { invoke } from "@tauri-apps/api/core";\n'
+                    "</script>\n"
+                    '<a href="https://docs.example">Don\'t miss</a> '
+                    '<button on:click={() => invoke("greet")}>Hi</button>\n'
+                ),
+            },
+        )
+    )
+
+    framework = _edges(g, "framework")
+    assert ("ui/typed.ts", "src-tauri/src/cmds.rs") in framework
+    assert g.edges["ui/typed.ts", "src-tauri/src/cmds.rs"]["imported_names"] == [
+        "fetch_status",
+        "save_item",
+    ]
+    assert ("app/Banner.svelte", "src-tauri/src/cmds.rs") in framework
+    assert g.edges["app/Banner.svelte", "src-tauri/src/cmds.rs"]["imported_names"] == ["greet"]
+
+    binds = _edges(g, "framework_binds")
+    assert ("ui/typed.ts::run", "src-tauri/src/cmds.rs::save_item") in binds
+    assert ("ui/typed.ts::run", "src-tauri/src/cmds.rs::fetch_status") in binds
+    assert ("ui/typed.ts::run", "src-tauri/src/cmds.rs::greet") not in binds
+
