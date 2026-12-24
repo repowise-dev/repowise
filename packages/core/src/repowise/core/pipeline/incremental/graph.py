@@ -1381,6 +1381,13 @@ async def rebuild_graph_and_git(
     if reused:
         graph_builder.incremental_graph_decision["metrics"] = "reused"
 
+    from ..held_routes import hold_routes_of_update
+
+    with timed(timings, "rebuild.routes"):
+        await hold_routes_of_update(
+            repo_path, file_diffs, graph_builder, parsed_files, source_map
+        )
+
     if timings is not None:
         timings.stop("rebuild")
     return parsed_files, source_map, graph_builder, repo_structure, file_count, git_meta_map
