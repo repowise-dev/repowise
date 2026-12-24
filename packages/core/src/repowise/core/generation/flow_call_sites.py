@@ -59,7 +59,7 @@ _MAX_CALL_LINES = 60
 _STRING = re.compile(r"\"(?:\\.|[^\"\\])*\"|(?<![&<\w])'(?:\\.|[^'\\])*'")
 # ``//`` after a value is Python's division, so it needs an opening mark before it.
 _LINE_COMMENT = re.compile(r"(?:^|(?<=[(\[{,;)]))\s*//.*|(?:^|(?<=\s))#\s.*")
-_MULTILINE_QUOTES = ('\"\"\"', "'''", "`")
+_MULTILINE_QUOTES = ('"""', "'''", "`")
 # What can hold a quote mark that opens nothing: strings, comments, a regex literal.
 _TOKEN = re.compile(
     rf"\"\"\"|'''|{_STRING.pattern}|`|/\*.*?\*/|^\s*\*.*|(?:^|(?<=\s))(?://|#).*"
@@ -144,6 +144,20 @@ def _enclosing(lines: list[str], line: int, def_line: int) -> list[str]:
     return kinds
 
 
+def _past_condition(rest: str) -> bool:
+    """Whether *rest*, the text from a block's condition up to a call, has entered the block."""
+    rest = rest.lstrip()
+    if rest.startswith("("):  # ``if (x) call();``, ``if (x) { call();``
+        close = _signature_end(rest)
+        after = rest[close + 1 :].lstrip()
+        if not close or not after.startswith("{"):
+            return bool(close) and ";" not in after
+        rest = after
+    if "{" in rest:
+        return rest.count("{") > rest.count("}")
+    return bool(re.search(r":\s", rest))
+
+
 def _same_line(text: str, col: int) -> str | None:
     """The block a call at *col* of its own line sits in: ``if (x) call();``."""
     before = text[:col].lstrip().lstrip("}").lstrip()
@@ -162,16 +176,7 @@ def _same_line(text: str, col: int) -> str | None:
         return kind
     if kind == "arm" and re.search(r":\s|->|=>", rest):
         return kind
-    rest = rest.lstrip()
-    if rest.startswith("("):  # ``if (x) call();``, ``if (x) { call();``
-        close = _signature_end(rest)
-        after = rest[close + 1 :].lstrip()
-        if not close or not after.startswith("{"):
-            return kind if close and ";" not in after else None
-        rest = after
-    if "{" in rest:
-        return kind if rest.count("{") > rest.count("}") else None
-    return kind if re.search(r":\s", rest) else None
+    return kind if _past_condition(rest) else None
 
 
 def _code_only(text: str) -> str:
@@ -275,10 +280,14 @@ def call_context(lines: list[str], line: int | None, def_line: int | None, col: 
         return "with"
     here = _same_line(text, col)
     kinds = ([here] if here else []) + _enclosing(lines, line, def_line or 1)
+    return _context_of(kinds, text.strip())
+
+
+def _context_of(kinds: list[str], stripped: str) -> str:
+    """The context that *kinds*, the blocks around a call from the inside out, amount to."""
     for kind in ("handler", "cleanup", "loop"):
         if kind in kinds:
             return kind
-    stripped = text.strip()
     inner = next((k for k in kinds if k in ("branch", "arm")), None)
     # A return in a ``case`` is that case's answer, not a way out of the function.
     if _GUARD_RETURN.match(stripped) or (inner == "branch" and _RETURN.match(stripped)):
@@ -286,9 +295,7 @@ def call_context(lines: list[str], line: int | None, def_line: int | None, col: 
     return "conditional" if inner else "always"
 
 
-def _deferred_by(
-    lines: list[str], line: int, def_line: int, end: tuple[int, int]
-) -> int | None:
+def _deferred_by(lines: list[str], line: int, def_line: int, end: tuple[int, int]) -> int | None:
     """Line of the ``defer`` that holds the call ending at *end* back until its caller returns.
 
     ``defer a().Save(b())`` holds back ``Save`` alone: Go runs the receiver and
@@ -356,32 +363,36 @@ def _outside_brackets(text: str) -> str:
     return text
 
 
+def _own_text(text: str, flat: str) -> str | None:
+    """The body in a method's *text*, ``None`` when it is a bare signature.
+
+    *flat* is the text without what its brackets hold.
+    """
+    colon, brace = text.find(":", _signature_end(text)), text.find("{")
+    if _COLON_BODY.match(text) and colon >= 0 and not 0 <= brace < colon:
+        body = text[colon + 1 :]
+        return None if _TYPE.fullmatch(body) else body  # Scala ``def x(): Int``
+    if "{" in flat:
+        return text[brace + 1 :].rstrip("} \n")
+    if _KEYWORD_BODY.match(flat):
+        rest = flat.splitlines()[1:]
+        return "\n".join(t for t in rest if not _BODY_FRAME.fullmatch(t.strip())) if rest else None
+    return flat.partition("=")[2] or None  # ``fun x() = y``
+
+
 def body_of(lines: list[str], start: int | None, end: int | None) -> Body:
     """What the method at *start*..*end* does itself, read from its text."""
     if not start or start > len(lines):
         return "work"
     span = [t.strip() for t in lines[start - 1 : max(end or start, start)]]
     text = "\n".join(t for t in span if t and not t.startswith(("//", "#", "*", "/*", "@")))
-    flat = _outside_brackets(text)
-    colon = text.find(":", _signature_end(text))
-    brace = text.find("{")
-    if _COLON_BODY.match(text) and colon >= 0 and not 0 <= brace < colon:
-        body = text[colon + 1 :]
-        if _TYPE.fullmatch(body):  # Scala ``def x(): Int``
-            return "none"
-    elif "{" in flat:
-        body = text[text.index("{") + 1 :].rstrip("} \n")
-    elif _KEYWORD_BODY.match(flat):
-        body = "\n".join(t for t in flat.splitlines()[1:] if not _BODY_FRAME.fullmatch(t.strip()))
-    else:
-        return "work" if "=" in flat else "none"  # ``fun x() = y``; a bare signature
+    body = _own_text(text, _outside_brackets(text))
+    if body is None:
+        return "none"
     found = [s for s in map(str.strip, _DOCSTRING.sub("", body).splitlines()) if s]
     if any(s != "pass" and not _NO_ANSWER.fullmatch(s) for s in found):
         return "work"
-    keyword = _KEYWORD_BODY.match(flat) and not _COLON_BODY.match(text)
-    if any(map(_NO_ANSWER.fullmatch, found)) or (keyword and "\n" not in flat):
-        return "none"
-    return "empty"
+    return "none" if any(map(_NO_ANSWER.fullmatch, found)) else "empty"
 
 
 def _signature_end(text: str) -> int:
