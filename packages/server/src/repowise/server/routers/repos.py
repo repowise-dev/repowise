@@ -6,6 +6,7 @@ import asyncio
 import io
 import logging
 import zipfile
+from collections.abc import Awaitable, Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -15,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.fs_walk import UnlistableDirectoryError
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.database import get_session
@@ -112,6 +114,20 @@ async def _new_row_metadata(
     )
 
 
+async def _primary_settings_json(session: AsyncSession, local_path: str) -> str | None:
+    repo = await crud.get_repository_by_path(session, local_path)
+    return repo.settings_json if repo is not None else None
+
+
+async def _settings_to_store(
+    body: RepoCreate, load_stored: Callable[[], Awaitable[str | None]]
+) -> dict[str, Any] | None:
+    if body.settings is None:
+        return None
+    sent = body.settings.model_dump(exclude_unset=True)
+    return save_settings(body.local_path, sent, stored_settings(await load_stored()))
+
+
 @router.post("", response_model=RepoResponse, status_code=201)
 async def create_repo(
     body: RepoCreate,
@@ -127,11 +143,11 @@ async def create_repo(
     configured — is enqueued immediately; the created job's id is returned
     as ``initial_job_id`` so clients can attach to its progress stream.
     """
-    if body.settings is not None:
-        # A style picked at registration lands in config.yaml like a PATCH.
-        body.settings = save_settings(body.local_path, body.settings, {})
     if not body.index:
         # Metadata-only registration: per-repo storage is created on first index.
+        settings = await _settings_to_store(
+            body, lambda: _primary_settings_json(session, body.local_path)
+        )
         url, branch = _sent_metadata(body)
         repo = await crud.upsert_repository(
             session,
@@ -139,13 +155,20 @@ async def create_repo(
             local_path=body.local_path,
             url=url,
             default_branch=branch,
-            settings=body.settings,
+            settings=settings,
         )
         return repo_response(repo)
 
-    from repowise.server.repo_db import ensure_repo_registration, upsert_registry_row
+    from repowise.server.repo_db import (
+        canonical_settings_json,
+        ensure_repo_registration,
+        upsert_registry_row,
+    )
 
     app_state = request.app.state
+    settings = await _settings_to_store(
+        body, lambda: canonical_settings_json(app_state, body.local_path)
+    )
 
     sent_url, sent_branch = _sent_metadata(body)
     url, branch = await _new_row_metadata(session, body)
@@ -157,7 +180,7 @@ async def create_repo(
         name=body.name,
         url=url,
         default_branch=branch,
-        settings=body.settings,
+        settings=settings,
     )
 
     # Apply any metadata updates to the canonical row (registration itself
@@ -170,11 +193,11 @@ async def create_repo(
                 repo.url = sent_url
             if sent_branch is not None:
                 repo.default_branch = sent_branch
-            if body.settings is not None:
+            if settings is not None:
                 import json as _json
 
                 repo.settings_json = _json.dumps(
-                    crud.keep_analysis_ran(repo.settings_json, body.settings)
+                    crud.keep_analysis_ran(repo.settings_json, settings)
                 )
             await repo_session.flush()
             response = repo_response(repo)
@@ -191,7 +214,7 @@ async def create_repo(
             local_path=body.local_path,
             url=stored_url,
             default_branch=stored_branch,
-            settings=body.settings,
+            settings=settings,
         )
         await session.commit()
 
@@ -343,7 +366,9 @@ async def update_repo(
     row_settings = None
     if body.settings is not None:
         row_settings = save_settings(
-            repo.local_path, body.settings, stored_settings(repo.settings_json)
+            repo.local_path,
+            body.settings.model_dump(exclude_unset=True),
+            stored_settings(repo.settings_json),
         )
     if body.name is not None:
         repo.name = body.name
@@ -441,7 +466,7 @@ async def delete_repo(
     repo_fts = getattr(app_state, "workspace_fts", {}).get(repo_id) or fts
     if repo_fts is not None:
         try:
-            await repo_fts.delete_many(page_ids)
+            await repo_fts.for_repository(repo_id).delete_many(page_ids)
         except SQLAlchemyError:
             logger.warning("repo_fts_delete_failed", extra={"repo_id": repo_id}, exc_info=True)
 
@@ -771,6 +796,9 @@ async def preflight_index(
 
     try:
         file_count = await asyncio.to_thread(count_files, repo_path, exclude_patterns)
+    except UnlistableDirectoryError as exc:
+        # The index job would stop on the same folder.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception:
         logger.exception("preflight_file_count_failed", extra={"repo_id": repo_id})
         file_count = 0

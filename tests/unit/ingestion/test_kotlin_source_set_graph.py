@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from repowise.core.ingestion.resolvers.jvm_gradle import (
+    SourceSetGraph,
+    build_script_facts,
     build_source_set_graph,
     declaration_rank,
 )
@@ -172,3 +175,35 @@ class TestDeclarationRank:
         assert declaration_rank(app.format("test"), app.format("main"), False, graph) == 2
         assert declaration_rank(app.format("main"), lib, False, graph) == 2  # another module
         assert declaration_rank(lib, app.format("main"), True, graph) == 1
+
+
+@pytest.mark.parametrize(
+    ("importer", "module", "distance"),
+    [
+        ("app", "core/util", 1),
+        ("app", "features/core/util", 2),
+        ("backend/app", "backend/core/util", 1),
+        ("backend/app", "mobile/core/util", 2),
+        ("app", "app", 0),
+    ],
+)
+def test_a_module_is_named_from_the_root_of_the_same_build(
+    importer: str, module: str, distance: int
+) -> None:
+    graph = SourceSetGraph(projects={importer: ("core/util",)})
+    found = graph.module_distance(
+        f"{importer}/src/main/kotlin/A.kt", f"{module}/src/main/kotlin/B.kt"
+    )
+    assert found == distance
+
+
+def test_a_set_the_template_places_is_not_seen_by_an_unread_edge(tmp_path: Path) -> None:
+    (tmp_path / "lib").mkdir()
+    script = tmp_path / "lib/build.gradle.kts"
+    script.write_text('dependencies { implementation(project(":core:util")) }\n')
+    graph = build_source_set_graph(_paths("lib", "commonMain", "jvmMain", "oddMain"), tmp_path)
+    module = replace(graph.modules["lib"], unread=frozenset({"oddMain", "jvmMain"}))
+
+    assert module.may_see("linuxMain", "oddMain")
+    assert not module.may_see("linuxMain", "jvmMain")
+    assert build_script_facts(script)[-1] == ("core/util",)

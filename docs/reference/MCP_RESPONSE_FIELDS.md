@@ -30,6 +30,7 @@ Routine responses carry a lean envelope. `get_overview` (called once per session
 | `embedder_warning` | Embedder fell back, or the semantic index could not open | Why |
 | `semantic_search` | Only when `false` | Retrieval is full-text only (keyless install or degraded embedder) |
 | `newer_release` | Once per server process | A newer repowise is published. Restart the server after upgrading |
+| `default_repo_note` | A call without `repo` on a shared HTTP server with 2+ repos fell back to the default, or the client's roots spanned several repos | Which repo answered, why, and how to pick one (`repo=` or the URL's `?repo=`). See [Workspace mode](../agent/MCP_TOOLS.md#workspace-mode) |
 | `server_stale` | Every response, once repowise's code changed on disk after the server started | The server mixes old and new code until it restarts |
 | `keyless_note` | Keyless `get_answer`, `get_overview` until a model writes the prose, the first natural-language `search_codebase` with rows on an index with no embedder | How to add answers and docs: set a provider key, run `repowise generate` (`repowise update --full` on an Index only repo), restart the MCP server. On search, that rows are keyword matches only |
 | `omitted` | Content was cut | `refs`, `tokens`, `restore`. See [Truncation and recovery](#truncation-and-recovery) |
@@ -95,7 +96,7 @@ A value outside a closed vocabulary is dropped, so the response is the one you w
 "ignored_arguments": [
   { "argument": "kind",
     "values": ["unused_exports"],
-    "valid": ["unreachable_file", "unused_export", "unused_internal", "zombie_package"] }
+    "valid": ["unreachable_file", "unused_export", "unused_internal", "unused_method", "zombie_package"] }
 ]
 ```
 
@@ -154,8 +155,8 @@ In workspace mode, `get_context`, `get_symbol`, `get_risk` and `get_health` serv
 | `degraded` | Synthesis could not run (no provider, or the call failed) |
 | `grounding` | No-synthesis answers: `exact_symbol` (bodies of an exactly named symbol), `extracted` (a live source line quoted verbatim) or `git_history` (an origin question answered from git) |
 | `origin` | When the question asks which change introduced a named symbol or file, when, or who added it: `{subject, commit, author, date, resolved_from?, change?}`, the oldest commit whose diff adds it and the change record that landed it. `resolved_from: "question"` when the question described a behaviour and `subject` is the symbol it resolved to |
-| `measured` | When the question is about speed and a stored run ranks functions: up to 3 rows `{symbol_id, share, next?, verdict?}`, the route or function the question names first, with the `runs` they came from and `more` naming the `get_health(include=["performance"])` call. A question naming a route with no measured row under it gets `{asked_route, more}` saying why. With nothing to rank, `{status, command?}` says why and what to run (`status`: `no_runtime_data`, `no_program_run`, `stale`, `needs_update`, `ahead_of_index`, `not_ranked`) |
-| `errors` | When the question asks about production failures (what crashes in production, why a route returns 500, what a function raises) and a stored production error group matches every subject it names: up to 3 `groups` shaped as in [errors](#errors), most users first, their `runs`, and `more` naming `get_health(include=["errors"])`. `note` says how to set the release when a group placed no frame |
+| `measured` | When the question is about speed and a stored run ranks functions: up to 3 rows `{symbol_id, share, next?, verdict?}`, the route or function the question names first, with the `runs` they came from and `more` naming the `get_health(include=["performance"])` call when the session lists `get_health`. A question naming a route with no measured row under it gets `{asked_route, more}` saying why. With nothing to rank, `{status, command?}` says why and what to run (`status`: `no_runtime_data`, `no_program_run`, `stale`, `needs_update`, `ahead_of_index`, `not_ranked`) |
+| `errors` | When the question asks about production failures (what crashes in production, why a route returns 500, what a function raises) and a stored production error group matches every subject it names: up to 3 `groups` shaped as in [errors](#errors), most users first, their `runs`, and `more` naming `get_health(include=["errors"])` when the session lists `get_health`. `note` says how to set the release when a group placed no frame |
 | `submodules_note` | When the question names a git submodule the index skipped: one line naming up to 3 with their URLs |
 | `note`, `next_action_hint` | How the answer was built. On weak retrieval, which `best_guesses` row to start from |
 | `next_actions` | Up to 3 `read <path>:<start>-<end> (<name>)` steps for functions the answer names without serving their bodies, the range checked against the live file. A function the live file cannot place gets `get_symbol('<id>')` instead. With a `flow_path`, the function the question names comes first. A function already in `anchors` is not repeated |
@@ -193,8 +194,8 @@ Per target, under `targets`:
 | `did_you_mean` | Symbol miss: up to 5 closest ids |
 | `error` (submodule) | A target inside a git submodule the index skipped: `"<path> is a git submodule (<url>) that is not indexed"` |
 | `cross_repo` | Workspace: `co_changes_with` in other repos, contract `consumers` / `providers` |
-| `in_repo_contracts` | With `contracts.in_repo` on: one line naming the routes this file serves or calls and up to 3 sites as `file:line`. `include=["callers"]` adds `in_repo_callers`, `include=["callees"]` adds `in_repo_routes` (up to 20 each, with `_total`) |
-| `*_basis` | Beside an empty `callers`, `callees` or `used_by`: language, resolved call edges, guess share. An empty list means no resolved edge, not proof of none |
+| `in_repo_contracts` | Unless `contracts.in_repo` is off: one line naming the routes this file serves or calls and up to 3 sites as `file:line`. `include=["callers"]` adds `in_repo_callers`, `include=["callees"]` adds `in_repo_routes` (up to 20 each, with `_total`) |
+| `*_basis` | Beside an empty `callers`, `callees` or `used_by`: language, resolved call edges, guess share. An empty list means no resolved edge, not proof of none. Under `callers` for a symbol, `unresolved_call_sites` is the number of places (functions, or a file's module code) that call its name where the resolver could not decide what runs. Names collide, so it is not a count of callers. `null` means the index has no answer: it recorded no such calls, it resolved no call in this language, or it found none while the calls of some files were not read in full |
 
 Top level: `targets`, `_meta`, `ignored_arguments`, `suspects` when asked, and `dropped_targets` with `recovery` when the budget dropped targets.
 
@@ -336,7 +337,8 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 | `lines` | Identifier, literal, alternation or regex query: `{path, line, kind, text}`, definitions first, max 50. An `a\|b` query serves one group per alternative |
 | `matched_as` | `alternation` or `regex`: how a grep-shaped query was read |
 | `unmatched` | Alternatives with no line. With `complete: true` they occur nowhere |
-| `complete`, `reasons` | Whether `lines` is every match, and why not |
+| `complete`, `reasons` | Whether `lines` is every match (in `scope`, when one is given), and why not |
+| `scope_note`, `scope_suggestions` | The prefixes of `scope` no indexed file lives under. With none left nothing is searched, `note` says so and the suggestions are the nearest directories. A scoped search that finds nothing names where it looked |
 
 | Row | Fields |
 |-----|--------|
@@ -428,7 +430,7 @@ In workspace mode the directive adds `will_break_consumers`, `missing_cross_repo
 | `branch_overlap` | Other branches editing the same files |
 | `independent_changes` | The diff is several unrelated changes |
 | `cross_repo` | Workspace: consumers and breaking changes |
-| `in_repo_contracts` | With `contracts.in_repo` on, when the change stops serving a route callers in this repo call: one line naming the route and up to 3 callers. `include=["findings"]` adds `in_repo_breaks` |
+| `in_repo_contracts` | Unless `contracts.in_repo` is off, when the change stops serving a route callers in this repo call: one line naming the route and up to 3 callers. `include=["findings"]` adds `in_repo_breaks` |
 | `status` | `"nothing_to_score"` on an empty diff |
 
 - **`next_actions`** names only what the diff needs: inspect a finding at `path:line`, run the selected tests, cover changed lines.
@@ -554,7 +556,7 @@ Groups changed files over index edges, co-change pairs and shared commits. Docs,
 
 Opt-in blocks, computed only when named: `outline` (page tree), `tour` (`guided_tour`, `reading_order`), `decisions` (`key_decisions`), `graph` (`community_summary`), `ownership` (`knowledge_map`), `components`, `changes`, `actions`, `tools` (`tool_surface`), `scope` (whole `_meta.index_scope`).
 
-**changes:** Change Records in a 90-day `window` (`since`, `until`): `total`, `by_category`, `by_week` (`{week, changes}`), and `provenance` (`agent_changes`, `human_attested_changes`, `unknown_changes`, `coverage`, `agent_share`, `summary`). Below 30% coverage `agent_share` is null with `suppressed_reason`. `{"total": 0}` with no records. Never grouped by person. `briefing` is what changed in the 7 days to the newest change, components ranked against each other: `window` (`kind`, `since`, `until`, `changes`, `production_changes`, `components_touched`), `themes` (up to 5: `component`, `root`, `signals`, `changes` as `{id, title}`, the title being the summary headline when there is one), `might_break` (up to 8 public API rows: `change_id`, `component`, `path`, `symbol`, `change`, `reason`; `might_break_total` when there are more), `shape` (`files` counts, `dependencies`, `links` count), `prose_status`, and `prose` (markdown, technical depth) once the model wrote it. `structure_pending` counts changes still being read when the 20-second wait ran out.
+**changes:** Change Records in a 90-day `window` (`since`, `until`): `total`, `by_category`, `by_week` (`{week, changes}`), and `provenance` (`agent_changes`, `human_attested_changes`, `unknown_changes`, `coverage`, `agent_share`, `summary`). Below 30% coverage `agent_share` is null with `suppressed_reason`. `{"total": 0}` with no records. Never grouped by person. `briefing` is what changed in the 7 days to the newest change, components ranked against each other: `window` (`kind`, `since`, `until`, `changes`, `production_changes`, `components_touched`), `themes` (up to 5: `component`, `root`, `signals`, `changes` as `{id, title}`, the title being the summary headline when there is one), `might_break` (up to 8 public API rows, measured first: `change_id`, `component`, `symbol_id`, `change`, `reason`, and `uncertain: true` when the effect on callers is not measured; `might_break_total` when there are more), `shape` (`files` counts, `dependencies`, `links` count), and `coverage` (`api_checked` of `api_eligible` production changes had their interfaces compared, `complete`; `structure_pending` and `structure_failed` when above 0, pending counting changes still being read when the 5-second wait ran out). No prose: the model's write-up is for people, on the dashboard and CLI.
 
 ---
 
@@ -745,11 +747,11 @@ Any of `alias`, `path`, `absolute_path` passes unchanged as `repo`. Single-repo 
 
 ### `get_blast_radius`
 
-Impacted services with `score` (0 to 1 relative path weight, uncalibrated), `distance` (hops), `structural` (real dependency vs co-change only) and edge kinds. Also `impact_score_semantics`, `impacted_repos`, `structural_count`, `behavioral_count`, `total_impacted`, unresolved targets, and `evidence`. `symbol_targets[].consumers[]` names consuming symbols per contract link, each with a `get_change_risk`-shaped `tests` block.
+Impacted services with `score` (0 to 1 relative path weight, uncalibrated), `distance` (hops), `structural` (real dependency vs co-change only) and edge kinds. Also `impact_score_semantics`, `impacted_repos`, `structural_count`, `behavioral_count`, `total_impacted`, unresolved targets, and `evidence`. `symbol_targets[].relation` is `registers` when the symbol registers one or more of the routes and no symbol is known to handle those. `symbol_targets[].consumers[]` names consuming symbols per contract link, each with a `get_change_risk`-shaped `tests` block.
 
 ### `get_architecture`
 
-`score` (1 to 10, higher is lower coupling), `architecture_type` (`core-periphery`, `hierarchical`), `propagation_cost_pct`, `core_size`, `core_ratio`, `core_members`, `cycle_count`, `cycle_count_capped` (the count is a floor), `conformance_violations`, `role_breakdown` (Core, Shared, Control, Peripheral), `evidence`, `http_calls`, `summary`.
+`score` (1 to 10, higher is lower coupling), `score_coverage` (how many services the score has evidence for, in words), `architecture_type` (`core-periphery`, `hierarchical`), `propagation_cost_pct`, `core_size`, `core_ratio`, `core_members`, `cycle_count`, `cycle_count_capped` (the count is a floor), `conformance_violations`, `role_breakdown` (Core, Shared, Control, Peripheral), `evidence`, `http_calls`, `summary`.
 
 ### Cross-repo link rows
 
@@ -759,7 +761,7 @@ A `package_dependency` row appears only when the dependent's imports reach the f
 
 ### `get_conformance`
 
-`violations` (`source`, `target`, `rule_source` / `rule_target`, `edge_kind`), `cycles` (`nodes`, `length`), `violation_count`, `cycle_count`, `total_cycles`, `total_capped` (`total_cycles` is "at least"), `rules_evaluated`. A report that never ran says so, not zero counts.
+`violations` (`source`, `target`, `rule_source` / `rule_target`, `edge_kind`), `cycles` (`nodes`, `length`), `violation_count`, `cycle_count`, `total_cycles`, `total_capped` (`total_cycles` is "at least"), `rules_evaluated`, `empty_matchers` (`where`, `matcher`, `suggestion`: rule names that match no service, only when there are any), `renamed_matchers` (`where`, `matcher`, `suggestion`, `covers`, `message`: rules that use a name a service had before, `suggestion` is its name now. `covers` is `earlier` when the rule keeps to that service. When nothing stored says which service the name means, it is `both` for a rule that forbids and `neither` for one that allows). A report that never ran says so, not zero counts.
 
 ### `get_dependency_path`
 
@@ -768,6 +770,15 @@ The path, or else nearest common ancestors, shared neighbours, community analysi
 ### `get_execution_flows`
 
 Scored entry points, each with a breadth-first call trace and whether it crosses community boundaries.
+
+With `entry_point`, the flow also has `effects`:
+
+| Field | Meaning |
+|-------|---------|
+| `rows` | Up to 30 effects, nearest first: `effect`, `ref` (a contract id, `data::<table>` or `function::<name>`), `line`, `read_from`; `in`, `hops` and `link` (`proven`, `unmeasured`) when it is not in the entry point itself; `more_places` when others do the same |
+| `total`, `functions_walked` | All effects found, and how many functions were read |
+| `stopped` | Counts of what was met and not followed: `beyond_max_depth`, `beyond_function_cap`, `guessed_links`, `test_example_or_excluded`, `statements_without_a_table`; and `packages_called`, the database and network packages the walked functions call |
+| `not_read` | What no count covers, and any input that is missing |
 
 ### `generate_refactoring_code`
 

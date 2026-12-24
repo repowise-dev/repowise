@@ -135,6 +135,16 @@
   arguments: (argument_list) @call.arguments
 ) @call.site
 
+; A loop macro with a block, ``list_for_each(p, head) { .. }``: a function with no
+; type is not C or C++ inside a body, so the grammar's definition is a call.
+(compound_statement
+  (function_definition
+    !type
+    declarator: (function_declarator
+      declarator: (identifier) @call.target
+      parameters: (parameter_list) @call.arguments)
+  ) @call.site)
+
 ; Field call: ptr->func(args) or obj.func(args)
 (call_expression
   function: (field_expression

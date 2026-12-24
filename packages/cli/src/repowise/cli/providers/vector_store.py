@@ -52,16 +52,15 @@ async def prune_orphaned_vectors(repo_path: Path) -> int:
     under the update lock so residue from interrupted deletes or older versions
     heals on ``repowise update`` without waiting for ``doctor --repair``.
 
-    Preserves ids another repository owns in a shared store (#6748), canonical
-    and retained rekeyed decision vectors, and missing vectors. Refuses to run
-    while a decision rekey undo journal is pending, and never embeds anything.
+    Preserves canonical and retained rekeyed decision vectors, of any repository
+    in the database, and missing vectors. Refuses to run while a decision rekey
+    undo journal is pending, and never embeds anything.
     """
     from sqlalchemy import select
 
     from repowise.cli.commands.doctor_cmd._checks.stores import (
         _decision_vector_ids,
         _other_repository_decision_vector_ids,
-        _other_repository_ids,
     )
     from repowise.cli.helpers import repo_index_session
     from repowise.core.persistence.database import has_db_store
@@ -102,11 +101,9 @@ async def prune_orphaned_vectors(repo_path: Path) -> int:
                 ).all()
             )
             decision_ids = await _decision_vector_ids(session, repository_id)
-            other_repo_ids = await _other_repository_ids(
-                session, repository_id
-            ) | await _other_repository_decision_vector_ids(session, repository_id)
+            decision_ids |= await _other_repository_decision_vector_ids(session, repository_id)
 
-        orphans = sorted(vs_ids - live_pages - decision_ids - other_repo_ids)
+        orphans = sorted(vs_ids - live_pages - decision_ids)
         if not orphans or store.decision_rekey_pending():
             return 0
         # Pure delete commit: never invokes the embedder and preserves dim/embedder metadata.

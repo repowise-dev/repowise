@@ -45,8 +45,8 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
     ),
     "get_context": (
         "Triage card for files, modules or symbols: summary, signatures with lines, "
-        "hotspot, fix_history, decision titles; a risk cue means get_risk. Batch targets "
-        "in one call. Whole file: Read it in your checkout, not get_symbol per signature. "
+        "hotspot, fix_history, decision titles; risk cue: get_risk if listed. Batch "
+        "targets in one call. Whole file: Read it in your checkout, not get_symbol per signature. "
         'Rename: grep your checkout. include=["files"] on a directory lists files '
         "lacking tests."
     ),
@@ -56,17 +56,17 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
         "not counted; summary.call_resolution_basis names languages with 10%+ guessed "
         "call edges.\n"
         "Args:\n"
-        "kind: unreachable_file|unused_export|unused_internal|zombie_package.\n"
+        "kind: unreachable_file|unused_export|unused_internal|unused_method|zombie_package.\n"
         "min_confidence: 0-1 (0.7 = cleanup-ready) or a tier.\n"
         "tier: high|medium|low.\n"
         "safe_only: deletion-ready only.\n"
-        "limit: per tier (up to 25).\n"
+        "limit: per tier (max 25).\n"
         "directory, owner: path prefix, primary owner.\n"
         "group_by: directory|owner.\n"
         "include_internals: private symbols too.\n"
         "include_zombie_packages, no_unreachable, no_unused_exports, include_unverified: "
-        "toggle finding kinds.\n"
-        "finding_id: one finding at any status.\n"
+        "toggle kinds.\n"
+        "finding_id: one finding, any status.\n"
         "repo: usually omitted."
     ),
     "get_health": (
@@ -100,7 +100,7 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
         "What history says about touching these files: bug fixes, churn, owners, "
         "co-change, graph reach. `dependents`, `co_change_partners` and `directive.reach` "
         "are a floor and correlation, not proof of breakage. With `changed_files` (PR "
-        "mode) read `directive` first. For a commit or range use get_change_risk.\n"
+        "mode) read `directive` first. Commit or range: get_change_risk if listed.\n"
         "Args:\n"
         "targets: file paths; defaults to changed_files.\n"
         "changed_files: the PR's files.\n"
@@ -158,11 +158,13 @@ NO_CHECKOUT_WORDING: dict[str, tuple[tuple[str, str, str], ...]] = {
 
 #: Tool name -> arguments it does not list with no checkout. ``rename_to`` edits
 #: live lines; the lean get_context wording sends a rename to the agent's checkout.
-#: CEILING: get_answer's ``identifiers`` stays unlisted until the hosted port serves
-#: it, so the per-turn list keeps its byte budget; drop it from here then.
+#: CEILING: get_answer's ``identifiers`` and search_codebase's ``scope`` stay
+#: unlisted until the hosted port serves them, so the per-turn list keeps its byte
+#: budget; drop them from here then.
 NO_CHECKOUT_DROPPED: dict[str, tuple[str, ...]] = {
     "get_context": ("rename_to",),
     "get_answer": ("identifiers",),
+    "search_codebase": ("scope",),
 }
 
 

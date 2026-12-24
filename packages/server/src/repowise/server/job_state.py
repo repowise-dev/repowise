@@ -52,8 +52,14 @@ def _save_state(repo_path: Path, state: dict) -> None:
     restamp_changed_sync_commit(repo_path, previous, state.get("last_sync_commit"))
 
 
-def _stamp_last_sync_commit(repo_path: Path, *, health_rescored: bool = False) -> None:
-    """Record the synced HEAD so CLI incremental updates know the baseline."""
+def _stamp_last_sync_commit(
+    repo_path: Path, *, health_rescored: bool = False, wiki_rewritten: bool = False
+) -> None:
+    """Record the synced HEAD so CLI incremental updates know the baseline.
+
+    ``wiki_rewritten`` says the job wrote every page again, which settles any
+    wiki rebuild an upgrade asked for.
+    """
     head = _read_head_sha(repo_path)
     if not head:
         return
@@ -61,7 +67,25 @@ def _stamp_last_sync_commit(repo_path: Path, *, health_rescored: bool = False) -
     state["last_sync_commit"] = head
     if health_rescored:
         _stamp_health_analyzer(state)
+    if wiki_rewritten:
+        _stamp_store_format(state, repo_path)
     _save_state(repo_path, state)
+
+
+async def owed_wiki_rebuild(repo_path: Path, session_factory: Any) -> str | None:
+    """What an upgrade still owes this wiki, or None. A sync never rewrites a whole wiki."""
+    from repowise.core.persistence.page_key import store_is_shared
+    from repowise.core.upgrade import pending_wiki_rebuilds
+
+    try:
+        state = _load_state(repo_path)
+        async with session_factory.kw["bind"].connect() as conn:
+            shared = await conn.run_sync(store_is_shared)
+    except Exception:  # a notice must never fail the job
+        logger.debug("owed_wiki_rebuild_unread", repo_path=str(repo_path), exc_info=True)
+        return None
+    owed = pending_wiki_rebuilds(state, shared_store=shared)
+    return " ".join(m.summary for m in owed) or None
 
 
 def _stamp_health_analyzer(state: dict) -> None:
@@ -69,6 +93,15 @@ def _stamp_health_analyzer(state: dict) -> None:
     from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 
     state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
+
+
+def stored_health_analyzer(repo_path: Path) -> int | None:
+    """The analyzer version that wrote the repo's current health rows, or None when unrecorded."""
+    try:
+        stored = _load_state(repo_path).get("health_analyzer_version")
+    except (OSError, ValueError):  # unreadable state: the version is unknown, not an error
+        return None
+    return stored if isinstance(stored, int) else None
 
 
 def newer_health_analyzer(repo_path: Path) -> int | None:

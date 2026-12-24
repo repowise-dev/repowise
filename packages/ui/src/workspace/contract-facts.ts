@@ -82,6 +82,7 @@ const META_ORDER = [
   "path",
   "table",
   "verb",
+  "places",
   "package",
   "ecosystem",
   "host",
@@ -99,6 +100,7 @@ const META_LABELS: Record<string, string> = {
   path: "Path",
   table: "Table",
   verb: "Verb",
+  places: "Other uses",
   package: "Package",
   ecosystem: "Ecosystem",
   host: "Host",
@@ -109,6 +111,19 @@ const META_LABELS: Record<string, string> = {
 
 export function contractMetaLabel(key: string): string {
   return META_LABELS[key] ?? key.replace(/_/g, " ");
+}
+
+/** Functions a `places` value names before it says how many it left out. */
+const MAX_PLACES = 10;
+
+/** The further uses of a table in its file: `Store.save (insert, line 12)`. */
+function placesText(places: unknown[]): string {
+  const named = places.slice(0, MAX_PLACES).map((place) => {
+    const { symbol_id, verb, line } = place as { symbol_id: string; verb: string; line: number };
+    return `${symbol_id.split("::").slice(1).join(".")} (${verb}, line ${line})`;
+  });
+  const left = places.length - named.length;
+  return named.join(", ") + (left > 0 ? ` and ${left} more` : "");
 }
 
 /**
@@ -123,7 +138,10 @@ export function contractMetaEntries(meta: Record<string, unknown>): [string, str
     ...META_ORDER.filter(present),
     ...Object.keys(meta ?? {}).filter((k) => !known.has(k) && present(k)),
   ];
-  return keys.map((k) => [k, String(meta[k])]);
+  return keys.map((k) => {
+    const value = meta[k];
+    return [k, k === "places" && Array.isArray(value) ? placesText(value) : String(value)];
+  });
 }
 
 /** One `meta` value as a string, or null when the extractor recorded none. */
@@ -284,7 +302,9 @@ export function parseContractId(id: string): ContractIdParts {
       qualifier: parts[1] ?? null,
     };
   }
-  return { kind, method: null, label: parts.slice(1).join("::"), qualifier: null };
+  const label = parts.slice(1).join("::");
+  // `Service/*` is the whole gRPC service, which its name alone says.
+  return { kind, method: null, label: kind === "grpc" ? label.replace(/\/\*$/, "") : label, qualifier: null };
 }
 
 /** Why a consumer matched no provider, in words, with what to do about it. */

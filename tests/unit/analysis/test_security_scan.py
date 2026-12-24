@@ -20,11 +20,13 @@ from sqlalchemy import text
 
 from repowise.core.analysis.security_scan import (
     SecurityScanner,
+    _is_low_for_path,
     _is_low_severity_path,
     _redaction,
     scan_source,
     scan_source_map,
 )
+from tests.unit._timing import assert_linear_growth
 
 SNIPPY = b"""import pickle
 
@@ -495,14 +497,14 @@ class TestScanFile:
 
     def test_vendor_key_shapes_are_gated_by_credential_value_rules(self) -> None:
         """#2121's value gate must apply to the new vendor kinds too. A
-        provider key format keeps its severity under a test path, unlike the
-        keyword kinds."""
+        provider key format in a test rates med, not low like the keyword
+        kinds."""
         scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
         source = 'AWS_ACCESS_KEY_ID = "AKIAQZXNRTVYWMPKLBHG"\n'  # pragma: allowlist secret
         findings = asyncio.run(scanner.scan_file("tests/fixtures/keys.py", source, symbols=[]))
         hits = [f for f in findings if f["kind"] == "aws_access_key"]
         assert len(hits) == 1
-        assert hits[0]["severity"] == "high"
+        assert hits[0]["severity"] == "med"
 
     def test_single_line_subprocess_shell_true_is_flagged(self) -> None:
         scanner = SecurityScanner(session=None, repo_id="r1")  # type: ignore[arg-type]
@@ -1246,24 +1248,14 @@ class TestEverySnippetIsMasked:
         assert check_finding_line([line], 1, hit["snippet"], hit["kind"]).verified
 
     def test_a_repeated_value_masks_in_linear_time(self) -> None:
-        import time
+        def source(count: int) -> str:
+            return " ".join(f'password = "{self.PW}";' for _ in range(count)) + "\n"
 
-        sources = [
-            " ".join(f'password = "{self.PW}";' for _ in range(count)) + "\n"
-            for count in (2500, 10000)
-        ]
-        timings: list[list[float]] = [[], []]
-        # Alternate sizes and take the best of three runs to reduce scheduling noise.
-        for _ in range(3):
-            for source, samples in zip(sources, timings, strict=True):
-                started = time.perf_counter()
-                (hit,) = scan_source("a.py", source)
-                samples.append(time.perf_counter() - started)
-                _assert_no_raw(hit["snippet"], self.PW)
+        def scan(text: str) -> None:
+            (hit,) = scan_source("a.py", text)
+            _assert_no_raw(hit["snippet"], self.PW)
 
-        small, large = (min(samples) for samples in timings)
-        # A 4x input should take about 4x as long, not the 16x of quadratic work.
-        assert large < 8 * small, f"4x input took {large / small:.2f}x as long"
+        assert_linear_growth(scan, source(2500), source(10000))
 
     def test_long_github_pat_straddling_the_cut_is_masked(self) -> None:
         pat = "github_pat_" + "".join(chr(ord("A") + (i * 7) % 26) for i in range(82))
@@ -1508,6 +1500,109 @@ class TestVendorShapeEdges:
         key = "AIza" + "SyD9K2vQ7xR4mZ1pL8tY6wU3nB0cF5hD9aX"
         found = [f for f in scan_source(path, line.format(key=key)) if f["kind"] == "google_api_key"]
         assert [f["severity"] for f in found] == ["high"]
+
+
+def _jwt(role: str, iss: object = "supabase") -> str:
+    """A Supabase-shaped JWT with *role* in its payload and a made-up signature."""
+    import base64
+    import json
+
+    def part(claims: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+
+    payload = {"iss": iss, "ref": "qzxnrtvywmpklbhgacde", "role": role, "exp": 2000000000}
+    return f"{part({'alg': 'HS256', 'typ': 'JWT'})}.{part(payload)}.Zq8RkT2mWx9pL4vN7bY3cH1jF5dS0gA2eUo"
+
+
+# Built from parts so no complete key sits in one literal for push protection.
+_STRIPE_BODY = "4eC39HqLyjWDarjtT1zdp7dc"
+_RECAPTCHA = "6L" + "cXq8RkT2mWx9pL4vN7bY3Zq8RkT2mWx9pL4vN7"
+
+
+class TestPublicClientKeys:
+    """A key a vendor issues for client code, or one that opens only test mode, is listed low."""
+
+    @staticmethod
+    def _found(path: str, source: str) -> list[tuple[str, str]]:
+        return [(f["kind"], f["severity"]) for f in scan_source(path, source)]
+
+    @pytest.mark.parametrize(
+        ("path", "source", "kind"),
+        [
+            ("src/pay.ts", 'const stripe = "sk_' + "test_" + _STRIPE_BODY + '";\n', "stripe_key"),
+            ("src/pay.ts", 'const STRIPE_SECRET = "rk_' + "test_" + _STRIPE_BODY + '";\n', "stripe_key"),
+            ("src/pay.ts", 'const STRIPE_API_KEY = "pk_' + "live_" + _STRIPE_BODY + '";\n', "hardcoded_secret"),
+            ("src/captcha.ts", f'const RECAPTCHA_API_KEY = "{_RECAPTCHA}";\n', "hardcoded_secret"),
+            ("src/db.ts", f'const SUPABASE_API_KEY = "{_jwt("anon")}";\n', "hardcoded_secret"),
+            ("web/.env", "NEXT_PUBLIC_POSTHOG_API_KEY=phc_" + "Zq8RkT2mWx9pL4vN7bY3cH1jF5dS0gA2eUo\n", "public_env_secret"),
+            ("web/.env", f"VITE_SUPABASE_API_KEY={_jwt('anon')}\n", "public_env_secret"),
+        ],
+    )
+    def test_a_public_or_test_mode_key_is_low(self, path: str, source: str, kind: str) -> None:
+        assert self._found(path, source) == [(kind, "low")]
+
+    @pytest.mark.parametrize(
+        ("path", "source", "kind"),
+        [
+            ("src/pay.ts", 'const stripe = "sk_' + "live_" + _STRIPE_BODY + '";\n', "stripe_key"),
+            ("src/pay.ts", 'const stripe = "rk_' + "live_" + _STRIPE_BODY + '";\n', "stripe_key"),
+            # A reCAPTCHA secret key has the site key's shape: its name decides.
+            ("src/captcha.ts", f'const RECAPTCHA_SECRET = "{_RECAPTCHA}";\n', "hardcoded_secret"),
+            ("src/captcha.ts", f'const recaptchaServerApiKey = "{_RECAPTCHA}";\n', "hardcoded_secret"),
+            ("src/captcha.ts", f'RECAPTCHASECRET = "{_RECAPTCHA}"\n', "hardcoded_secret"),
+            # The shape alone is no reCAPTCHA key: the name must say captcha.
+            ("src/db.ts", f'const DB_PASSWORD = "{_RECAPTCHA}";\n', "hardcoded_password"),
+            ("web/.env", f"NEXT_PUBLIC_RECAPTCHA_SECRET={_RECAPTCHA}\n", "public_env_secret"),
+            ("src/db.ts", f'const SUPABASE_API_KEY = "{_jwt("service_role")}";\n', "hardcoded_secret"),
+            ("web/.env", "NEXT_PUBLIC_STRIPE_SECRET=sk_" + "live_" + _STRIPE_BODY + "\n", "stripe_key"),
+        ],
+    )
+    def test_a_live_secret_stays_high(self, path: str, source: str, kind: str) -> None:
+        assert self._found(path, source) == [(kind, "high")]
+
+    @pytest.mark.parametrize(
+        ("path", "mode", "severity"),
+        [
+            # A test-mode key is low in a test too, below the med a test file gives a provider key.
+            ("tests/test_pay.py", "test_", "low"),
+            ("tests/test_pay.py", "live_", "med"),
+            ("src/pay.py", "live_", "high"),
+        ],
+    )
+    def test_a_test_mode_key_in_a_test_is_low_and_a_live_one_med(
+        self, path: str, mode: str, severity: str
+    ) -> None:
+        source = 'STRIPE = "sk_' + mode + _STRIPE_BODY + '"\n'
+        assert self._found(path, source) == [("stripe_key", severity)]
+
+    def test_a_public_client_key_in_a_test_is_low(self) -> None:
+        source = f'SUPABASE_API_KEY = "{_jwt("anon")}"\n'
+        assert self._found("tests/test_db.py", source) == [("hardcoded_secret", "low")]
+
+    @pytest.mark.parametrize(
+        ("role", "iss"), [("authenticated", "supabase"), ("service_role", "supabase"), ("anon", "acme")]
+    )
+    def test_any_other_jwt_stays_high(self, role: str, iss: str) -> None:
+        source = f'const API_TOKEN = "{_jwt(role, iss)}";\n'
+        assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
+
+    def test_a_jwt_whose_payload_is_not_claims_stays_high(self) -> None:
+        import base64
+
+        nested = base64.urlsafe_b64encode(b'{"a":' + b"[" * 1400).rstrip(b"=").decode()
+        for payload in ("eyJ" + "_-_-_-_-", nested if nested.startswith("eyJ") else "eyJ" + nested):
+            source = f'const API_TOKEN = "eyJhbGciOiJIUzI1NiJ9.{payload}.Zq8RkT2mWx9pL4vN7bY3";\n'
+            assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
+
+    def test_an_anon_jwt_with_an_odd_issuer_claim_stays_high(self) -> None:
+        source = f'const API_TOKEN = "{_jwt("anon", ["supabase"])}";\n'
+        assert self._found("src/db.ts", source) == [("hardcoded_secret", "high")]
+
+    def test_a_chrome_extension_manifest_key_is_not_a_secret(self) -> None:
+        # The manifest's ``key`` is the extension's public key, read by Chrome to fix its id.
+        body = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu7VJTUt9Us8cKjMzEfYyjiWA4R4"
+        source = '{\n  "manifest_version": 3,\n  "key": "' + body + '"\n}\n'
+        assert self._found("extension/manifest.json", source) == []
 
 
 # Built from parts so no complete token sits in one literal for push protection.
@@ -2149,13 +2244,14 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         found = self._gradle(tmp_path, "$rootDir/tools/fallback.jks")
         assert found == [("hardcoded_password", "high")] * 2
 
-    def test_a_password_in_a_sample_is_low_but_a_vendor_key_there_stays_high(self) -> None:
-        """A sample's ``password = ...`` shows the reader how to log in; a real key still leaks."""
+    def test_a_password_in_a_sample_is_low_and_a_vendor_key_there_med(self) -> None:
+        """A sample's ``password = ...`` shows the reader how to log in; a provider-shaped
+        key there is listed below the default gate."""
         source = f'password = "Kx7#pQ2mZ9"\naws = "{self.KEY}"\n'
         for path in ("samples/demo/app.py", "sample/38-webhooks/src/app.py"):
             assert self._found(path, source) == [
                 ("hardcoded_password", "low"),
-                ("aws_access_key", "high"),
+                ("aws_access_key", "med"),
             ]
         assert self._found("src/app.py", source) == [
             ("hardcoded_password", "high"),
@@ -2168,6 +2264,30 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         assert self._found("samples/demo/app.py", line) == [("hardcoded_secret", "low")]
         assert self._found("docs/guide/setup.py", line) == [("hardcoded_secret", "low")]
         assert self._found("src/app.py", line) == [("hardcoded_secret", "high")]
+
+    @pytest.mark.parametrize(
+        "path",
+        ["web/lib.min.js", "web/__generated__/api.ts", "seed/rows.CSV", "dump/export.ndjson", "notes.txt"],
+    )
+    def test_a_keyword_secret_in_vendored_generated_or_data_text_is_low(self, path: str) -> None:
+        """Someone else's text or a data record: a keyword's value there is not this repo's secret."""
+        line = f'api_key = "Hj3nB6cX1vM5kS8dQz8vK2mW", aws = "{self.KEY}"\n'
+        assert self._found(path, line) == [("hardcoded_secret", "low"), ("aws_access_key", "high")]
+
+    def test_a_git_remote_password_in_vendored_code_is_low_but_not_in_a_data_file(self) -> None:
+        line = 'REMOTE = "https://deploy:Xk9!mQ2vLp7z@github.com/acme/app.git"\n'
+        assert self._found("web/lib.min.js", line) == [("git_url_credentials", "low")]
+        assert self._found("seed/remotes.txt", line) == [("git_url_credentials", "high")]
+
+    def test_a_data_folder_lowers_a_keyword_secret_but_not_a_pem_key(self) -> None:
+        assert _is_low_for_path("hardcoded_secret", False, "data", "bank/p1/solution.py")
+        assert not _is_low_for_path("private_key_pem", False, "data", "bank/creds.json")
+        assert _is_low_for_path("private_key_pem", False, "vendored", "third_party/x/key.py")
+
+    @pytest.mark.parametrize("path", ["deploy/compose.yaml", "web/index.html", "src/app.py"])
+    def test_a_keyword_secret_in_config_or_markup_keeps_its_severity(self, path: str) -> None:
+        line = 'api_key = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
+        assert self._found(path, line) == [("hardcoded_secret", "high")]
 
     def test_a_secret_in_a_root_readme_keeps_its_severity(self) -> None:
         """A project's own README is production docs: a key pasted there is a leak."""
@@ -2194,10 +2314,10 @@ class TestNoAlarmOnCodeThatDoesNotShip:
             ("hardcoded_password", "low")
         ]
 
-    def test_a_keyword_secret_in_testdata_is_low_but_a_vendor_key_stays_high(self) -> None:
+    def test_a_keyword_secret_in_testdata_is_low_and_a_vendor_key_med(self) -> None:
         source = f'var k = "{self.KEY}"\nvar apiKey = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
         assert self._found("pkg/testdata/creds.go", source) == [
-            ("aws_access_key", "high"),
+            ("aws_access_key", "med"),
             ("hardcoded_secret", "low"),
         ]
 
@@ -2431,6 +2551,16 @@ class TestTaggedTemplateSql:
             "await tx.sql`UPDATE t SET a = ${a}`;\n",
             "await tx?.sql `UPDATE t SET a = ${a}`;\n",
             "const r = await prisma.$queryRaw`SELECT * FROM t WHERE id = ${id}`;\n",
+            # A call or element-access result as the tag.
+            "await this.getSql(tx)`UPDATE t SET a = ${a} WHERE id = ${id}`;\n",
+            "const rows = await getSql(tx) `SELECT * FROM t WHERE id = ${id}`;\n",
+            "const rows = await this.pool(tx).sql<Row[]>`SELECT * FROM t WHERE id = ${id}`;\n",
+            'await tags["sql"]`SELECT * FROM t WHERE id = ${id}`;\n',
+            "await this.sql!`SELECT * FROM t WHERE id = ${id}`;\n",
+            "await this.getSql(tx)!.sql`SELECT * FROM t WHERE id = ${id}`;\n",
+            "await db.sql<Map<string, number>>`SELECT * FROM t WHERE id = ${id}`;\n",
+            # The tag's last line, when the call is split across lines.
+            ")`UPDATE t SET a = ${a}`;\n",
         ],
     )
     def test_a_tagged_template_is_not_reported(self, source: str) -> None:
@@ -2446,6 +2576,18 @@ class TestTaggedTemplateSql:
             "prisma.$queryRawUnsafe(`SELECT * FROM t WHERE a = ${a}`);\n",
             # A tagged query earlier on the line does not cover an untagged one.
             "f(sql`SELECT 1 FROM t WHERE a = ${a}`, db.query(`SELECT * FROM t WHERE b = ${b}`));\n",
+            # A call or element result next to the template, not its tag.
+            "db.query(getSql(tx), `SELECT * FROM t WHERE id = ${id}`);\n",
+            "const q = parts[0] + `SELECT * FROM t WHERE id = ${id}`;\n",
+            "  return !`SELECT * FROM t WHERE id = ${id}`;\n",
+            # A ``)`` closing a condition, not a call.
+            "if (ready) `SELECT * FROM t WHERE id = ${id}`.split(';').forEach(run);\n",
+            "for (const a of f(b)) `UPDATE t SET a = ${a}`;\n",
+            "for await (const id of ids) `SELECT * FROM t WHERE id = ${id}`;\n",
+            'if (s.endsWith(")")) `SELECT * FROM t WHERE id = ${id}`.split(";").forEach(run);\n',
+            "if (s.includes('(')) `SELECT * FROM t WHERE id = ${id}`.split(';').forEach(run);\n",
+            # A ``return`` far enough back that the read window cuts the word.
+            "  return" + " " * 300 + "`UPDATE t SET a = ${a}`;\n",
         ],
     )
     def test_an_untagged_template_is_still_reported(self, source: str) -> None:
@@ -2526,8 +2668,10 @@ class TestPlaceholderProviderKeys:
             "AKIA" + "QZXNRTVYWMPKLBHG",
         ],
     )
-    def test_a_random_key_keeps_its_severity_in_a_test_file(self, key: str) -> None:
+    def test_a_random_key_in_a_test_file_is_med(self, key: str) -> None:
         found = scan_source("tests/test_billing.py", f'KEY = "{key}"\n')
+        assert [(f["kind"] != "", f["severity"]) for f in found] == [(True, "med")]
+        found = scan_source("src/billing.py", f'KEY = "{key}"\n')
         assert [(f["kind"] != "", f["severity"]) for f in found] == [(True, "high")]
 
 

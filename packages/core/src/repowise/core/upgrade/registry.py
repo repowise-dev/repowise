@@ -32,12 +32,16 @@ class Migration:
         Optional auto action to run for ``AUTO``/``RE_PARSE`` tiers. ``None``
         for ``COMPATIBLE`` (nothing to do) and ``REINDEX_RECOMMENDED`` (never
         auto-run — we only inform).
+    ``shared_store_only``
+        The action is due only when the database holds more than one
+        repository. Every other store passes through with nothing to do.
     """
 
     to_version: int
     tier: UpgradeTier
     summary: str
     action: UpgradeActionKind | None = None
+    shared_store_only: bool = False
 
 
 #: Ordered history of store-format migrations. APPEND ONLY — never reorder or
@@ -80,6 +84,20 @@ MIGRATIONS: tuple[Migration, ...] = (
             "refresh at no cost."
         ),
         action=UpgradeActionKind.REBUILD_WIKI,
+    ),
+    # v3 -> v4: pages are keyed by repository. Repositories in one database had
+    # overwritten each other's page for the same path, and no row says which, so
+    # each of them rebuilds its wiki once.
+    Migration(
+        to_version=4,
+        tier=UpgradeTier.AUTO,
+        summary=(
+            "Repositories that share a database now keep their own pages. The next "
+            "update of each one rebuilds its wiki once, so that every page describes "
+            "its own repository."
+        ),
+        action=UpgradeActionKind.REBUILD_WIKI,
+        shared_store_only=True,
     ),
 )
 

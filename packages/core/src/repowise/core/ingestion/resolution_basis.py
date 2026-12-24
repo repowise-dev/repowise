@@ -1,14 +1,25 @@
-"""How much of a language's call graph rests on a guess.
+"""How far a call link can be trusted, and how much of a call graph rests on a guess.
 
-One rule, read two ways: the MCP tools attach it beside an empty callers
-list (from stored edges), and dead code reads it off the in-memory graph
-before calling a finding deletion-ready.
+:func:`link_level` is the one classification of a link; each reader picks its own policy.
+:func:`supports_claim` is the policy of every reader that states a fact from a link.
+
+Dead code reads it off the in-memory graph before calling a finding deletion-ready, the
+MCP tools attach it beside an empty callers list from the stored edges. A call without an
+edge is not in it: :mod:`.open_calls` says what those could run.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from pathlib import PurePosixPath
+from typing import Any, Literal
+
+from .models import EXTENSION_TO_LANGUAGE, TS_JS_LANGUAGES
+from .symbol_identity import file_of_symbol
+
+#: Guessed origins no resolver writes any more. An index built before that holds them
+#: until its files are resolved again. They can go when no such index can be opened.
+RETIRED_GUESSES: frozenset[str] = frozenset({"import_elsewhere", "receiver_framework_global"})
 
 # Resolution origins the vocabulary in ``models.ResolutionOrigin`` annotates at
 # or below 0.75 confidence. Each binds a name to a symbol that merely exists
@@ -18,23 +29,86 @@ from typing import Any
 GUESSED_ORIGINS: frozenset[str] = frozenset(
     {
         "global_unique",
-        "import_elsewhere",
         "receiver_global",
         "receiver_extension_global",
         "receiver_typed_global",
         "receiver_field_global",
-        "receiver_framework_global",
         "return_type_global",
+        *RETIRED_GUESSES,
     }
 )
 
+#: Origins whose call edges were all real in a hand-checked sample.
+STRONG_CALL_ORIGINS: frozenset[str] = frozenset(
+    {
+        "same_file",
+        "import_scoped",
+        "self_scope",
+        "receiver_typed_same_file",
+        "receiver_typed_import",
+        "module_alias",
+        "return_type_import",
+        "type_engine",
+    }
+)
+
+#: Origins that count as strong for one calling language only. A Java package needs no
+#: import, so its same-package forms bind as exactly as the import forms above; Kotlin,
+#: Go, C# and Apex write ``same_package`` too and were not measured.
+STRONG_CALL_ORIGINS_BY_LANGUAGE: Mapping[str, frozenset[str]] = {
+    "java": frozenset(
+        {
+            "same_package",
+            "receiver_same_package",
+            "receiver_typed_same_package",
+            "receiver_field_same_package",
+            "return_type_same_package",
+        }
+    ),
+}
+
+#: ``guess``: a name match with no scope evidence. ``proven``: checked by hand and right.
+#: ``unmeasured``: everything else. A language rule resolved it, but no sample shows it is
+#: right; ``import_merged`` is known to be wrong at times.
+LinkLevel = Literal["guess", "unmeasured", "proven"]
+
+
+def link_level(origin: str | None, caller_language: str | None = None) -> LinkLevel:
+    """How far a link of *origin*, made from code in *caller_language*, can be trusted.
+
+    ``None`` (a row older than the vocabulary) and a word this version does not know
+    are ``unmeasured``.
+    """
+    if origin in GUESSED_ORIGINS:
+        return "guess"
+    if origin in STRONG_CALL_ORIGINS or origin in STRONG_CALL_ORIGINS_BY_LANGUAGE.get(
+        caller_language or "", ()
+    ):
+        return "proven"
+    return "unmeasured"
+
+
+def supports_claim(origin: str | None, caller: str) -> bool:
+    """Whether a statement about the code may rest on a link of *origin* made in *caller*,
+    a file path or a symbol id. It may still be a guess: where the reader is shown the
+    link, say so.
+
+    Refused is only the kind most of whose links are wrong. A ``global_unique`` call from
+    TypeScript or JavaScript usually means a library import the graph does not hold
+    (icons, hooks, ``describe``), so the one symbol of that name is not what it calls.
+    """
+    if origin != "global_unique":
+        return True
+    suffix = PurePosixPath(file_of_symbol(caller)).suffix.lower()
+    return EXTENSION_TO_LANGUAGE.get(suffix) not in TS_JS_LANGUAGES
+
 
 def guessed_share(origins: Mapping[str | None, int]) -> float | None:
-    """Share of call edges from a guessed origin, or None with no call edge."""
+    """Share of calls that are guessed, or None with no call."""
     total = sum(origins.values())
     if not total:
         return None
-    return sum(n for origin, n in origins.items() if origin in GUESSED_ORIGINS) / total
+    return sum(n for origin, n in origins.items() if link_level(origin) == "guess") / total
 
 
 def call_origins_by_language(graph: Any) -> dict[str, dict[str | None, int]]:

@@ -16,7 +16,7 @@ from repowise.core.report.sections._estate import missing_graph
 
 _METHOD = (
     "the contract store and extraction diagnostics 'repowise update --workspace' stored: "
-    "contracts read per repo, the links matched between repos, and the consumers left unmatched"
+    "contracts read per repo, the links matched between services, and the consumers left unmatched"
 )
 _REASONS = {
     "no_provider": "no provider in the workspace",
@@ -57,7 +57,10 @@ def dangling_calls(graph: Any, store: Any) -> list[dict[str, Any]]:
                 "contract_id": u.contract_id,
                 "type": u.contract_type,
                 "reason": u.reason,
-                "target": meta.get("target_repo") or meta.get("host") or meta.get("base_token"),
+                "target": next(
+                    (meta[k] for k in ("target_repo", "host", "host_prefix", "base_token") if meta.get(k)),
+                    None,
+                ),
                 "external": bool(meta.get("external")) or u.reason == "external_host",
             }
         )
@@ -76,6 +79,8 @@ def _contracts(graph: Any, store: Any) -> dict[str, Any]:
         consumers.update(r.consumers_by_type)
     links = store.contract_links if store is not None else []
     service_links = store.service_links if store is not None else []
+    # Two services of one repository are linked too.
+    between = sum(link.consumer_repo != link.provider_repo for link in links)
     match_types = Counter(link.match_type for link in links)
     linked: Counter[str] = Counter(link.contract_type for link in links)
     pairs = Counter((link.consumer_repo, link.provider_repo, link.contract_type) for link in links)
@@ -100,7 +105,8 @@ def _contracts(graph: Any, store: Any) -> dict[str, Any]:
         "contracts",
         reason=(
             f"{diag.total_providers} provider(s) and {diag.total_consumers} consumer(s) read; "
-            f"{len(links)} cross-repo link(s)" + (f" ({kinds})" if kinds else "")
+            f"{len(links)} link(s)" + (f" ({kinds})" if kinds else "")
+            + f", {between} of them between repositories"
             + f", {diag.weak_link_count} weak"
         ),
         details=details,
@@ -111,6 +117,7 @@ def _contracts(graph: Any, store: Any) -> dict[str, Any]:
             "consumers_by_type": dict(sorted(consumers.items())),
             "links_by_type": dict(sorted(linked.items())),
             "links_by_match_type": dict(sorted(match_types.items())),
+            "links_between_repos": between,
             "service_links": len(service_links),
             "orphan_providers": len(diag.orphan_providers),
         },

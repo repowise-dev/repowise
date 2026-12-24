@@ -16,7 +16,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
-from repowise.core.ingestion.parse_cache import parser_fingerprint
+from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 from repowise.core.persistence import batch_upsert_graph_edges
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
 from repowise.core.pipeline.persist import (
@@ -149,7 +149,7 @@ async def test_first_update_rekeys_an_untouched_file_once(async_session, tmp_pat
     stamp = await async_session.execute(
         select(Repository.graph_edges_parser_fingerprint).where(Repository.id == repo.id)
     )
-    assert stamp.scalar_one() == parser_fingerprint()
+    assert stamp.scalar_one() == graph_fingerprint()
 
     # Stamped. With no stored-graph snapshot to narrow against, the next update
     # reconciles every file, so an untouched file's stale symbol node goes too.
@@ -161,3 +161,31 @@ async def test_first_update_rekeys_an_untouched_file_once(async_session, tmp_pat
     await _update(async_session, repo.id, gb, parsed, ["app/Caller.java"])
     nodes = await _ids(async_session, repo.id, GraphNode.node_id, GraphNode)
     assert "app/Validate.java::Validate::stray" not in nodes
+
+
+_NESTED = "class {0} {{\n  static class Row {{\n    int {1}() {{ return 1; }}\n  }}\n}}\n"
+
+
+async def test_a_nested_namesake_that_comes_and_goes_rekeys_the_other(
+    async_session, tmp_path
+) -> None:
+    """The colliding member of the class the edit did not touch leaves no old row."""
+    repo = await insert_repo(async_session)
+    short = "Table.java::Row::size"
+    long = {"Table.java::First::Row::size", "Table.java::Second::Row::size"}
+    first = _NESTED.format("First", "size")
+
+    for second, there, gone in (
+        ("other", {short}, long),
+        ("size", long, {short}),
+        ("other", {short}, long),
+    ):
+        (tmp_path / "Table.java").write_text(first + _NESTED.format("Second", second))
+        gb, parsed = _build(tmp_path)
+        await _update(async_session, repo.id, gb, parsed, ["Table.java"])
+        nodes = await _ids(async_session, repo.id, GraphNode.node_id, GraphNode)
+        symbols = await _ids(async_session, repo.id, WikiSymbol.symbol_id, WikiSymbol)
+        ends = await _ids(async_session, repo.id, GraphEdge.target_node_id, GraphEdge)
+        for stored in (nodes, symbols, ends):
+            assert there <= stored
+            assert not gone & stored

@@ -28,6 +28,12 @@ export interface WorkspaceRepoEntry {
   status?: "indexed" | "needs_index" | "missing_dir" | null;
   docs_enabled?: boolean | null;
   docs_skip_reason?: string | null;
+  // Index-vs-checkout freshness, as the repo summary reports it. Optional for
+  // a server that predates it; `index_behind` null means the comparison could
+  // not run, which is not the same as current.
+  indexed_commit?: string | null;
+  live_head?: string | null;
+  index_behind?: boolean | null;
 }
 
 export interface WorkspaceSyncResult {
@@ -57,6 +63,8 @@ export interface WorkspaceCrossRepoSummary {
 export interface WorkspaceContractSummary {
   total_contracts: number;
   total_links: number;
+  /** The links whose two ends are in different repositories. Absent from an older server. */
+  links_between_repos?: number;
   by_type: Record<string, number>;
 }
 

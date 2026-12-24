@@ -146,6 +146,8 @@ export function FixFirstList({
 
   return (
     <OverviewSection
+      // The Overview's findings inventory links here ("View ranked health fixes").
+      id="fix-first"
       title={title}
       flush={flush}
       collapsible

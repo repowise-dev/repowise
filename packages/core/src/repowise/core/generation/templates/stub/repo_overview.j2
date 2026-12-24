@@ -39,13 +39,6 @@
 {% endfor %}
 {% endif %}
 
-{% if ctx.execution_flows %}
-## Primary Execution Flows
-{% for f in ctx.execution_flows %}
-- `{{ f.entry_point }}`{% if f.trace_length %} ({{ f.trace_length }} steps){% endif %}
-{% endfor %}
-{% endif %}
-
 {% if ctx.communities %}
 ## Architectural Clusters
 Groups of files that depend on each other far more than on the rest of the repo.

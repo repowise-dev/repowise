@@ -20,9 +20,14 @@ from repowise.core.persistence.crud import (
     get_graph_edges_for_node,
     get_graph_node,
     get_graph_nodes_by_ids,
+    get_links_into,
 )
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
-from repowise.server.mcp_server._basis import call_resolution_basis, go_variant_basis
+from repowise.server.mcp_server._basis import (
+    call_resolution_basis,
+    callers_basis,
+    go_variant_basis,
+)
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line
 from repowise.server.mcp_server._graph_files import keep_projected_edge
@@ -30,6 +35,7 @@ from repowise.server.mcp_server._helpers import filter_dicts_by_key
 from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._origin_rank import file_origins
 from repowise.server.mcp_server._symbol_facts import shows_call_origin
+from repowise.server.mcp_server._tool_selection import tool_listed
 from repowise.server.mcp_server._wrapper_callers import forwarding_wrapper_callers
 from repowise.server.schemas.intelligence import SYMBOL_RELATION_GROUP_OF
 
@@ -565,14 +571,15 @@ def _relation_block(
 async def _attach_empty_bases(run: _CallGraphRun) -> None:
     """An empty ``callers``/``callees`` list earns a basis; a populated one is its own evidence."""
     result_data = run.result_data
-    for key in ("callers", "callees"):
-        if key in result_data and not result_data[key]:
-            result_data[f"{key}_basis"] = await call_resolution_basis(
-                run.session,
-                run.repository.id,
-                run.node.language,
-                cache_key=index_state_key(run.repository),
-            )
+    key = index_state_key(run.repository)
+    if result_data.get("callers") == []:
+        result_data["callers_basis"] = await callers_basis(
+            run.session, run.repository.id, run.node, cache_key=key
+        )
+    if result_data.get("callees") == []:
+        result_data["callees_basis"] = await call_resolution_basis(
+            run.session, run.repository.id, run.node.language, cache_key=key
+        )
     if (
         result_data.get("callers") == []
         and run.node.language == "go"
@@ -674,13 +681,17 @@ async def _resolve_file_level_callers(
     via_interface = sum(1 for e in entries if e.get("via") == VIA_INTERFACE)
     if via_interface:
         result_data["callers_via_interface"] = via_interface
-        # The gap a reader sees next to get_risk: dependents are file-level
-        # edges, these are calls, and neither is a subset of the other.
         note += (
             f" {via_interface} files reach it only through a base method it "
-            "implements (via: interface). get_risk's dependents_count counts "
-            "file-level edges (import, type use, injection), not calls."
+            "implements (via: interface)."
         )
+        if tool_listed("get_risk"):
+            # The gap a reader sees next to get_risk: dependents are file-level
+            # edges, these are calls, and neither is a subset of the other.
+            note += (
+                " get_risk's dependents_count counts file-level edges (import, "
+                "type use, injection), not calls."
+            )
     result_data["_call_graph_note"] = note
     if repository is not None and not result_data.get("callers"):
         result_data["callers_basis"] = await call_resolution_basis(
@@ -724,25 +735,20 @@ async def _file_inbound_calls(
     calls_by_file: dict[str, int] = {}
     if not sym_ids:
         return calls_by_file, {}
-    edge_res = await session.execute(
-        select(GraphEdge.source_node_id, GraphEdge.confidence, GraphEdge.resolution_origin).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.target_node_id.in_(sym_ids),
-            GraphEdge.edge_type == "calls",
-        )
-    )
     # The shared projection rule every calls-onto-files surface uses. Its
     # same-extension guard drops genuine cross-language calls: a known ceiling.
-    for src_id, confidence, origin in edge_res.all():
-        src_file = file_of_symbol(src_id)
-        if not shows_call_origin(origin, target_file):
+    for link in await get_links_into(session, repo_id, sym_ids):
+        src_file = file_of_symbol(link.source)
+        if not shows_call_origin(link.origin, target_file):
             continue
-        if not keep_projected_edge(src_file, target_file, "calls", confidence):
+        if not keep_projected_edge(src_file, target_file, "calls", link.confidence, link.origin):
             continue
         calls_by_file[src_file] = calls_by_file.get(src_file, 0) + 1
     interface_by_file: dict[str, int] = {}
     for edge, _base in await interface_call_edges(session, repo_id, sym_ids, exclude_spec):
         src_file = file_of_symbol(edge.source_node_id)
-        if keep_projected_edge(src_file, target_file, "calls", edge.confidence):
+        if keep_projected_edge(
+            src_file, target_file, "calls", edge.confidence, edge.resolution_origin
+        ):
             interface_by_file[src_file] = interface_by_file.get(src_file, 0) + 1
     return calls_by_file, interface_by_file

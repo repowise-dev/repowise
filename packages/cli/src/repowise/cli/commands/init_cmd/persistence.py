@@ -173,7 +173,9 @@ async def build_resume_controller(repo_path: Path, *, resume: bool) -> tuple[Any
 _FTS_BACKFILL_CHUNK = 200
 
 
-async def _index_preserved_pages(sf: Any, fts: Any, preserved_page_ids: set[str] | None) -> None:
+async def _index_preserved_pages(
+    sf: Any, fts: Any, repository_id: str, preserved_page_ids: set[str] | None
+) -> None:
     """Full-text index the pages a resumed run kept rather than regenerated.
 
     ``page_fts`` is a standalone FTS5 table with no triggers: a row appears
@@ -211,7 +213,11 @@ async def _index_preserved_pages(sf: Any, fts: Any, preserved_page_ids: set[str]
                             Page.summary,
                             Page.target_path,
                             Page.digest,
-                        ).where(Page.id.in_(batch), Page.freshness_status != "tombstone")
+                        ).where(
+                            Page.repository_id == repository_id,
+                            Page.id.in_(batch),
+                            Page.freshness_status != "tombstone",
+                        )
                     )
                 ).all()
             await fts.index_many(
@@ -314,6 +320,7 @@ async def persist_result(
         upsert_repository,
     )
     from repowise.core.persistence.crud import (
+        TECH_STACK_KEY,
         record_unindexed_submodules,
         take_deleted_decision_vector_ids,
     )
@@ -385,7 +392,7 @@ async def persist_result(
                     existing = {}
             except Exception:
                 existing = {}
-            existing["tech_stack"] = result.tech_stack
+            existing[TECH_STACK_KEY] = result.tech_stack
             repo.settings_json = _json.dumps(existing)
         traversal_stats = getattr(result, "traversal_stats", None)
         if traversal_stats is not None:
@@ -410,7 +417,7 @@ async def persist_result(
                         session, persisted_repo_id, getattr(result, "parsed_files", None)
                     )
                 await persist_analysis(result, session, persisted_repo_id)
-        # Both re-read the working tree: minutes on a large repo.
+        # Both read every source file: minutes on a large repo.
         with substep(progress, "persist.sites"):
             with timed(timings, "persist.routes"):
                 await persist_routes(result, session, persisted_repo_id)
@@ -531,7 +538,7 @@ async def persist_result(
             if fts is None and (
                 cleanup_ids or section_pages or getattr(result, "preserved_page_ids", None)
             ):
-                fts = FullTextSearch(engine)
+                fts = FullTextSearch(engine, repository_id=persisted_repo_id)
                 await fts.ensure_index()
             if fts is not None and cleanup_ids:
                 await fts.delete_many(sorted(cleanup_ids))
@@ -540,7 +547,9 @@ async def persist_result(
                 await fts.index_pages(result.generated_pages)
             if fts is not None and section_pages:
                 await fts.index_many(section_fts_rows(section_pages))
-            await _index_preserved_pages(sf, fts, getattr(result, "preserved_page_ids", None))
+            await _index_preserved_pages(
+                sf, fts, persisted_repo_id, getattr(result, "preserved_page_ids", None)
+            )
 
     async def _persist() -> str:
         nonlocal persisted_repo_id, decision_vector_ids
@@ -571,7 +580,7 @@ async def persist_result(
         )
         # FTS shares SQLite's file: delete/index only after the writer sessions
         # have closed, otherwise its connection would contend with their locks.
-        await _full_text(fts, swept_page_ids)
+        await _full_text(fts and fts.for_repository(persisted_repo_id), swept_page_ids)
 
         # No background drain, per #6129: an init that has returned must leave
         # wiki.db alone, since callers archive or cache the index at once and a

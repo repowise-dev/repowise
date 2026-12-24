@@ -73,6 +73,7 @@ describe("FindingsTable kind bucketing", () => {
       finding({ id: "a", kind: "unreachable_file" }),
       finding({ id: "b", kind: "unused_internal" }),
       finding({ id: "c", kind: "some_future_kind" }),
+      finding({ id: "d", kind: "unused_method" }),
     ]);
 
     // The regression this guards: a fixed three-kind allowlist silently dropped
@@ -80,6 +81,7 @@ describe("FindingsTable kind bucketing", () => {
     expect(screen.getByRole("tab", { name: /Unreachable files/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /Unused internals/ })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /Some future kind/ })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Unused methods/ })).toBeInTheDocument();
   });
 
   it("shows no tab for a kind that is absent from the data", () => {

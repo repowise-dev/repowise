@@ -301,7 +301,7 @@ async def finalize_performance_opportunities(
         ).all()
     )
     if execution_roles is not None:
-        rows = await _restamp_roles(session, rows, execution_roles)
+        rows = await _restamp_roles(session, repository_id, rows, execution_roles)
     measured = await measured_functions(session, repository_id)
     opportunities = build_performance_opportunities(
         rows,
@@ -321,7 +321,7 @@ async def finalize_performance_opportunities(
     verdicts = await _reconcile_opportunities(
         session, repository_id, opportunities, plan_states, analyzed_commit, plans
     )
-    await _restamp_findings(session, rows, verdicts)
+    await _restamp_findings(session, repository_id, rows, verdicts)
     await _write_summary(
         session,
         repository_id,
@@ -335,7 +335,7 @@ async def finalize_performance_opportunities(
 
 
 async def _restamp_roles(
-    session: AsyncSession, rows: list[Any], roles: ExecutionRoles
+    session: AsyncSession, repository_id: str, rows: list[Any], roles: ExecutionRoles
 ) -> list[Any]:
     """Each stored finding with its loop owner's current role; changed rows are written.
 
@@ -359,7 +359,9 @@ async def _restamp_roles(
         changed.append({"id": row.id, "details_json": details_json})
         out.append(SimpleNamespace(**{**row._mapping, "details_json": details_json}))
     if changed:
-        await session.execute(update(HealthFinding), changed)
+        await session.execute(
+            update(HealthFinding), changed, execution_options={"repository_id": repository_id}
+        )
     return out
 
 
@@ -534,7 +536,10 @@ async def _unknown_context_origins(
 
 
 async def _restamp_findings(
-    session: AsyncSession, rows: list[Any], verdicts: dict[str, dict[str, Any]]
+    session: AsyncSession,
+    repository_id: str,
+    rows: list[Any],
+    verdicts: dict[str, dict[str, Any]],
 ) -> None:
     """Point every stored observation at its cause, give it a public id, and
     write its cause's queue judgement on it.
@@ -564,7 +569,9 @@ async def _restamp_findings(
         if values:
             changed.append({"id": row.id, **values})
     if changed:
-        await session.execute(update(HealthFinding), changed)
+        await session.execute(
+            update(HealthFinding), changed, execution_options={"repository_id": repository_id}
+        )
 
 
 async def _replace_plans(
@@ -2059,34 +2066,18 @@ async def _callers_of(
 ) -> dict[str, list[str]]:
     """Every caller of each of *symbol_ids*, once each, most confident first.
 
-    One statement per chunk of ids for all of them, reading two columns, so
-    the cost is the callers the shown functions have, not one query each.
+    One statement per chunk of ids for all of them, so the cost is the callers
+    the shown functions have, not one query each.
     Given *constructs*, a Python ``__init__`` is also called by whatever
     constructs its class (``crud.construction_edges``), listed after its
     direct callers, and those reaching it only that way go into *constructs*.
     """
     from ....ingestion.models import SYMBOL_USE_EDGE_TYPES
-    from ...models import GraphEdge
-    from ..graph import construction_edges
+    from ..graph import construction_edges, get_links_into
 
     out: dict[str, list[str]] = {}
-    for batch in chunked(sorted(symbol_ids)):
-        result = await session.execute(
-            select(GraphEdge.target_node_id, GraphEdge.source_node_id)
-            .where(
-                GraphEdge.repository_id == repository_id,
-                GraphEdge.target_node_id.in_(batch),
-                GraphEdge.edge_type.in_(sorted(SYMBOL_USE_EDGE_TYPES)),
-            )
-            .order_by(
-                GraphEdge.target_node_id,
-                GraphEdge.confidence.desc(),
-                GraphEdge.source_node_id,
-                GraphEdge.edge_type,
-            )
-        )
-        for target, source in result:
-            out.setdefault(target, []).append(source)
+    for link in await get_links_into(session, repository_id, symbol_ids, SYMBOL_USE_EDGE_TYPES):
+        out.setdefault(link.target, []).append(link.source)
     built = (
         await construction_edges(session, repository_id, symbol_ids)
         if constructs is not None

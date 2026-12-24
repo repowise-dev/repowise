@@ -507,6 +507,7 @@ export interface BlastRadiusResponse {
 
 export interface BriefingChange {
   id: string;
+  ref?: string | null;
   title: string;
   headline?: string | null;
   merged_at?: string | null;
@@ -523,6 +524,10 @@ export interface BriefingCoverage {
   structure_pending: number;
   structure_failed?: number;
   summaries: number;
+  api_eligible?: number;
+  api_checked?: number;
+  api_partial?: number;
+  complete?: boolean;
 }
 
 export interface BriefingRanked {
@@ -532,13 +537,20 @@ export interface BriefingRanked {
   highlight: boolean;
 }
 
-/** What the window did to the code's shape, measured; each row names its change. */
+/**
+ * What the changes read for structure did to the code's shape, measured;
+ * each row names its change. Counts cover the ``read`` changes only.
+ */
 export interface BriefingShape {
   files: Record<string, number>;
   files_added: Record<string, unknown>[];
   dependencies: Record<string, unknown>[];
   links: Record<string, unknown>[];
+  dependencies_total?: number;
   links_total?: number;
+  read?: number;
+  dependencies_unread?: number;
+  links_unread?: number;
 }
 
 /** One of the window's top-ranked components and the changes behind it. */
@@ -553,11 +565,19 @@ export interface BriefingTheme {
   more_changes?: number;
 }
 
-/** ``7d`` | ``30d`` | ``since``; ``until`` is the newest change a fixed window counts back from. */
+/**
+ * ``7d`` | ``30d`` | ``since``; ``until`` is the merge time of the newest
+ * change the window holds (inclusive), or of the repository's newest change
+ * when the window is empty.
+ */
 export interface BriefingWindow {
   kind: string;
   since?: string | null;
   until?: string | null;
+  cursor?: string | null;
+  history_reset?: boolean;
+  history_rebuilt?: boolean;
+  history_from?: string | null;
   changes: number;
   production_changes: number;
   components_touched: number;
@@ -729,12 +749,14 @@ export interface ChangeBriefingResponse {
   themes: BriefingTheme[];
   might_break: Record<string, unknown>[];
   might_break_total?: number;
+  might_break_measured?: number;
   shape: BriefingShape;
   other_changes: number;
   ranked: BriefingRanked[];
   roots?: Record<string, string>;
   coverage: BriefingCoverage;
   prose?: string | null;
+  refs?: Record<string, string>;
   prose_status: string;
 }
 
@@ -5062,7 +5084,7 @@ export interface RepoCreate {
   local_path: string;
   url?: string;
   default_branch?: string;
-  settings?: Record<string, unknown> | null;
+  settings?: RepoSettings | null;
   index?: boolean;
 }
 
@@ -5092,6 +5114,14 @@ export interface RepoResponse {
   git_tier?: string | null;
   index_scope?: Record<string, unknown> | null;
   initial_job_id?: string | null;
+}
+
+export interface RepoSettings {
+  exclude_patterns?: unknown;
+  wiki_style?: unknown;
+  analysis_ran_at?: unknown;
+  unindexed_submodules?: unknown;
+  tech_stack?: unknown;
 }
 
 export interface RepoStatsResponse {
@@ -5137,7 +5167,7 @@ export interface RepoUpdate {
   name?: string | null;
   url?: string | null;
   default_branch?: string | null;
-  settings?: Record<string, unknown> | null;
+  settings?: RepoSettings | null;
 }
 
 export interface ReposSummaryResponse {
@@ -5353,6 +5383,79 @@ export interface RouteRun {
   window: ProductionWindow;
 }
 
+export interface RunViewEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: "calls" | "routes" | "publishes" | "delivers" | "writes" | "reads" | "uses";
+  protocol: string | null;
+  basis: "contract" | "config";
+  count: number;
+  whole_services?: boolean;
+  level: "guess" | "unmeasured" | "proven" | null;
+  repos: string[];
+  evidence: RunViewEvidence[];
+  evidence_total: number;
+  evidence_more?: Record<string, number> | null;
+  root_file: boolean;
+}
+
+export interface RunViewEvidence {
+  repo: string | null;
+  file: string;
+  line: number | null;
+  says: string;
+}
+
+export interface RunViewNode {
+  id: string;
+  kind: "app" | "worker" | "job" | "client" | "gateway" | "topic" | "store" | "outside" | "unplaced";
+  name: string;
+  repo: string | null;
+  repos: string[];
+  service_id: string | null;
+  path: string | null;
+  basis: "deploy_file" | "runnable_code" | "contract" | "config";
+  detail: Record<string, unknown>;
+  libraries: string[];
+  provides?: Record<string, number>;
+  evidence: RunViewEvidence[];
+  evidence_total: number;
+  evidence_more?: Record<string, number> | null;
+  root_file: boolean;
+  unread?: boolean | null;
+  unwritten?: boolean | null;
+}
+
+export interface RunViewNote {
+  repo: string | null;
+  code: string;
+  text: string;
+}
+
+export interface RunViewResponse {
+  available?: true;
+  version: number;
+  generated_at: string;
+  repos: string[];
+  services_first: RunViewServicesFirst;
+  nodes: RunViewNode[];
+  edges: RunViewEdge[];
+  notes: RunViewNote[];
+}
+
+export interface RunViewServicesFirst {
+  show: boolean;
+  why: string;
+  running: number;
+  connections: number;
+}
+
+export interface RunViewUnavailable {
+  available?: false;
+  reason: string;
+}
+
 /** One agent's savings, labelled from the identity registry. */
 export interface SavingsAgentRow {
   agent: string;
@@ -5533,6 +5636,7 @@ export interface SearchResultResponse {
   score: number;
   snippet: string;
   search_type: string;
+  repository_id?: string | null;
 }
 
 export interface SecurityFindingResponse {
@@ -6584,6 +6688,7 @@ export interface WorkspaceContractLinkEntry {
 export interface WorkspaceContractSummary {
   total_contracts?: number;
   total_links?: number;
+  links_between_repos?: number;
   by_type?: Record<string, number>;
 }
 
@@ -6717,10 +6822,15 @@ export interface WorkspaceExtractionDiagnostics {
   topic_names_unresolved?: number;
   unrecognised_message_files?: Record<string, number> | null;
   unrecognised_message_file_count?: number | null;
+  http_routes_unresolved?: Record<string, number>;
   symbol_identity?: Record<string, WorkspaceSymbolIdentity>;
   schema_coverage?: WorkspaceSchemaCoverage;
   code_api?: WorkspaceCodeApiCoverage;
   openapi?: WorkspaceOpenApiCoverage;
+}
+
+export interface WorkspaceFirstCallsResponse {
+  first_calls: Record<string, string>;
 }
 
 export interface WorkspaceGraphEdge {
@@ -6741,9 +6851,11 @@ export interface WorkspaceGraphEdge {
 export interface WorkspaceGraphEvidence {
   state: "measured" | "partial" | "insufficient";
   determined: boolean;
+  coverage?: string;
   summary?: string;
   reasons?: WorkspaceEvidenceReason[];
   services?: number;
+  services_covered?: number;
   runtime_edges?: number;
   build_edges?: number;
   providers?: number;
@@ -6881,6 +6993,9 @@ export interface WorkspaceRepoEntry {
   status?: string;
   docs_enabled?: boolean;
   docs_skip_reason?: string | null;
+  indexed_commit?: string | null;
+  live_head?: string | null;
+  index_behind?: boolean | null;
 }
 
 /** Response returned when a repo is removed from the workspace config. */
@@ -6931,6 +7046,8 @@ export interface WorkspaceServiceLinkEntry {
   link?: WorkspaceContractLinkEntry | null;
   provider_origin?: string | null;
   consumer_origin?: string | null;
+  provider_line?: number | null;
+  consumer_line?: number | null;
   package_dep?: WorkspacePackageDepEntry | null;
   co_change?: WorkspaceCoChangeEntry | null;
 }
@@ -7038,6 +7155,7 @@ export interface WorkspaceSystemMapEdge {
   strategy?: string | null;
   family?: string | null;
   ref_count?: number;
+  whole_services?: boolean;
 }
 
 export interface WorkspaceSystemNode {
@@ -7052,6 +7170,7 @@ export interface WorkspaceSystemNode {
   is_orphan_provider?: boolean;
   is_orphan_consumer?: boolean;
   is_isolated?: boolean;
+  provides?: Record<string, number>;
   group?: string | null;
 }
 
@@ -7131,6 +7250,11 @@ export interface ZoomContainerResponse {
   file_count?: number;
 }
 
+export interface ZoomEntryFileResponse {
+  path: string;
+  walkthrough_page_id?: string | null;
+}
+
 export interface ZoomExternalResponse {
   id: string;
   name: string;
@@ -7188,6 +7312,7 @@ export interface ZoomNodeResponse {
   on_flow?: boolean;
   technologies?: string[];
   container_ids?: string[];
+  entry_files?: ZoomEntryFileResponse[];
 }
 
 export interface ZoomRelationResponse {

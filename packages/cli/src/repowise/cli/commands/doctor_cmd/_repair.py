@@ -9,41 +9,34 @@ from repowise.cli.helpers import console, run_async
 from ._checks.context import CheckContext, StoreDrift, open_store
 
 
-async def _repair_fts(engine, sf, drift: StoreDrift) -> int:
+async def _repair_fts(engine, sf, repository_id: str, drift: StoreDrift) -> int:
     """Re-index missing pages and delete orphans; returns entries repaired."""
     from repowise.core.persistence import FullTextSearch, get_session
+    from repowise.core.persistence.crud import get_pages
 
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repository_id)
     try:
         await fts.ensure_index()
     except Exception as exc:
         # The schema upgrade is not what was asked for, and it must not take
         # the repair down with it: it once refused on a drifted store with an
-        # error telling the user to run this very command (issue #1309). Both
-        # repairs below work on either column set, so say so and carry on.
+        # error telling the user to run this very command (issue #1309). The
+        # drift was read by repository, so the columns the repairs need exist.
         console.print(f"  [yellow]Full-text index upgrade skipped: {exc}[/yellow]")
     repaired = 0
-    # Orphans first, deliberately. Deleting one needs only its page_id, so it
-    # works on any column set this class has ever written; re-indexing writes
-    # every column and would raise there, taking the runnable repair with it.
+    # Orphans first: deleting needs two columns, re-indexing writes all of them.
     if drift.orphaned_fts:
         # One transaction for the lot: per-id deletes cost a write lock each.
         await fts.delete_many(list(drift.orphaned_fts))
         repaired += len(drift.orphaned_fts)
     if drift.missing_from_fts:
         async with get_session(sf) as session:
-            from sqlalchemy import select
-
-            from repowise.core.persistence.models import Page
-
-            rows = await session.execute(
-                select(Page).where(Page.id.in_(list(drift.missing_from_fts)))
-            )
+            pages = await get_pages(session, repository_id, drift.missing_from_fts)
             # ORM rows key on ``id``, not ``page_id``, so they go to
             # index_many as tuples rather than to index_pages.
             batch = [
                 (p.id, p.title, p.content, p.summary, p.target_path, p.digest)
-                for p in rows.scalars().all()
+                for p in pages
             ]
             await fts.index_many(batch)
             repaired += len(batch)
@@ -73,17 +66,14 @@ def _announce_embedding(drift: StoreDrift, embedder_name: str) -> bool:
     return reindex_instead
 
 
-async def _embed_missing(sf, vs, missing: set[str]):
+async def _embed_missing(sf, vs, repository_id: str, missing: set[str]):
     """Yield once per page embedded, so a later failure keeps the count so far."""
-    from sqlalchemy import select
-
     from repowise.core.persistence import get_session
-    from repowise.core.persistence.models import Page
+    from repowise.core.persistence.crud import get_pages
     from repowise.core.persistence.vector_store import embed_item
 
     async with get_session(sf) as session:
-        rows = await session.execute(select(Page).where(Page.id.in_(list(missing))))
-        for page in rows.scalars().all():
+        for page in await get_pages(session, repository_id, missing):
             if not (page.title or "").strip():
                 # A vector no search can reach by name is not a repair; leave
                 # the page reported as missing.
@@ -110,7 +100,7 @@ async def _embed_missing(sf, vs, missing: set[str]):
             yield page.id
 
 
-async def _repair_vectors(sf, repo_path: _DoctorPath) -> int:
+async def _repair_vectors(sf, repository_id: str, repo_path: _DoctorPath) -> int:
     """Re-embed missing pages and delete orphans; returns entries repaired."""
     repaired = 0
     try:
@@ -152,7 +142,9 @@ async def _repair_vectors(sf, repo_path: _DoctorPath) -> int:
             )
         try:
             if drift.missing_from_vector and not reindex_instead:
-                async for _page_id in _embed_missing(sf, vs, drift.missing_from_vector):
+                async for _page_id in _embed_missing(
+                    sf, vs, repository_id, drift.missing_from_vector
+                ):
                     repaired += 1
             if drift.orphaned_vector:
                 # One write for every orphan, not one per id.
@@ -166,11 +158,18 @@ async def _repair_vectors(sf, repo_path: _DoctorPath) -> int:
 
 
 async def _repair_stores(ctx: CheckContext) -> int:
+    from repowise.core.persistence import get_repository_by_path, get_session
+
     engine, sf = await open_store(ctx.repo_path)
+    async with get_session(sf) as session:
+        repo = await get_repository_by_path(session, str(ctx.repo_path))
+    if repo is None:  # deleted since the checks found the drift
+        await engine.dispose()
+        return 0
     drift = ctx.drift
     repaired = 0
     if drift.missing_from_fts or drift.orphaned_fts:
-        repaired += await _repair_fts(engine, sf, drift)
+        repaired += await _repair_fts(engine, sf, repo.id, drift)
     from repowise.core.persistence.database import VECTORS_DIRNAME
 
     from ._checks.stores import _store_present
@@ -182,7 +181,7 @@ async def _repair_stores(ctx: CheckContext) -> int:
 
         with holding_update_lock(ctx.repo_path) as locked:
             if locked:
-                repaired += await _repair_vectors(sf, ctx.repo_path)
+                repaired += await _repair_vectors(sf, repo.id, ctx.repo_path)
             else:
                 console.print(
                     "[yellow]Vector repair skipped: another update is writing this index.[/yellow]"

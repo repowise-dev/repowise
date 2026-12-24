@@ -12,6 +12,14 @@ A module a test runner swaps for a mock is not the package either: in a file
 that calls ``jest.mock("m")`` (or ``vi.mock``, ``doMock``,
 ``unstable_mockModule``), and in a test file when the repo holds a manual mock
 ``__mocks__/m.js``, a call on ``m`` runs the mock.
+
+A type a file names is held by the innermost symbol the source declares around
+its line, and a name in a Java type's header by that type. Ceilings: a construction
+is held by the generated member that starts on its line; a name on a line where a
+written member starts may be held by that member (in C#, also a type's header); of
+two types of one name declared on one line, a header name may be held and bound as the other's;
+a name in a record's compact constructor written on the record's header line is held
+by the record.
 """
 
 from __future__ import annotations
@@ -22,7 +30,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..code_origin import path_origin
+from ..symbol_spans import symbol_at
 from .call_inheritance import _EXTERNAL_PREFIX
+from .call_receiver_typing._shared import _TYPE_KINDS
 from .call_receiver_typing.csharp import CSharpTypeVisibility
 from .call_receiver_typing.java import JavaTypeVisibility
 from .external_calls import (
@@ -33,13 +43,13 @@ from .external_calls import (
     package_root,
 )
 from .languages.receiver_types import external_type_name
-from .models import CallSite, NamedBinding, TypeMention
+from .models import CallSite, NamedBinding, Symbol, TypeMention
 from .parser_helpers import _find_enclosing_symbol
+from .resolvers.java import java_package_of
 from .source_text import source_bytes
 from .symbol_identity import module_symbol_id
 from .type_names import strip_type_arguments
 
-_CONTAINER_KINDS = frozenset({"function", "method"})
 #: Specifier prefixes that are path aliases, never an npm package name.
 _ALIAS_PREFIXES = ("~", "#", "$", "/")
 #: ``<runner>.<method>(spec, ...)`` calls that replace *spec* for the whole file
@@ -161,7 +171,8 @@ class ExternalCallsMixin:
         if found is None:
             return None
         binding, attributes = found
-        if self._binding_refused(file_path, binding, caller_id, language, call.line):
+        engine = self._engine_for(file_path)  # type: ignore[attr-defined]
+        if not self._runs_package(engine, file_path, call, binding, ecosystem):
             return None
         return _site(file_path, call.line, caller_id, ecosystem, binding, attributes)
 
@@ -255,16 +266,27 @@ class ExternalCallsMixin:
         parsed = self._parsed_files.get(file_path)  # type: ignore[attr-defined]
         spans = self._spans_for(file_path)  # type: ignore[attr-defined]
         ranges = sorted((start, end, sym_id) for sym_id, (start, end) in spans.items())
-        scopes: dict[int, str] = {}
+        # A member no source declares holds no written code. A construction keeps it: the reach
+        # of a package counts a construction only from a function that an entry point reaches.
+        declared = [s for s in (parsed.symbols if parsed else ()) if not s.is_synthesized]
+        written = sorted((s.start_line, s.end_line, s.id) for s in declared)
+        types: dict[str, list[Symbol]] = {}
+        for s in declared:
+            if s.kind in _TYPE_KINDS:
+                types.setdefault(s.name, []).append(s)
+        scopes: dict[tuple[int, bool], str] = {}
         for mention in parsed.type_mentions if parsed else ():
             if mention.kind in ("parameter", "variable"):
                 continue  # a declaration, read by the binder's scope check
-            scope = scopes.get(mention.line)
+            at = (mention.line, mention.kind == "new")
+            header = _header_holder(mention, types)
+            scope = header.id if header else scopes.get(at)
             if scope is None:
-                scope = scopes[mention.line] = (
-                    _find_enclosing_symbol(mention.line, ranges) or module_id
-                )
-            read = binder.read_mention(self, file_path, scope, mention)
+                holders = ranges if at[1] else written
+                scope = scopes[at] = _find_enclosing_symbol(mention.line, holders) or module_id
+            # Outside every body, a top-level type's supertype sees no member type (JLS 6.3).
+            top = header is not None and header.parent_name is None and mention.kind == "extends"
+            read = binder.read_mention(self, file_path, module_id if top else scope, mention)
             if read is not None:
                 kind = "type" if mention.kind == "member" else mention.kind
                 out.append(_type_site(file_path, mention.line, scope, ecosystem, *read, kind))
@@ -293,27 +315,16 @@ class ExternalCallsMixin:
             return None
         return binding, attributes
 
-    def _binding_refused(
-        self, file_path: str, binding: NamedBinding, caller_id: str, language: str, line: int
+    def _runs_package(
+        self, engine: Any, file_path: str, call: CallSite, binding: NamedBinding, ecosystem: str
     ) -> bool:
-        """Whether the binding may not be the package at this call, cheapest test first."""
-        ecosystem = EXTERNAL_CALL_ECOSYSTEMS[language]
+        """Whether the engine finds that *call* runs something of the package *binding* names."""
         module = (binding.source_file or "")[len(_EXTERNAL_PREFIX) :]
         if self._names_repo_code(ecosystem, module):
-            return True
+            return False
         if ecosystem == "npm" and self._mocked_away(file_path, module):
-            return True
-        head = binding.local_name.split(".", 1)[0]
-        # The file itself rebinds the name (``requests = Session()``), or two
-        # imports bind it (``try: import ujson as json`` / ``import json``).
-        if head in self._file_top_level.get(file_path, {}):  # type: ignore[attr-defined]
-            return True
-        if self._bound_twice(file_path, binding.local_name):
-            return True
-        # Last, as the costliest: the caller's own scopes rebinding the name.
-        if self._binds_locally(file_path, caller_id, language, head, line):  # type: ignore[attr-defined]
-            return True
-        return not self._binding_reaches(file_path, binding, caller_id)
+            return False
+        return any(f"{name}.".startswith(f"{module}.") for name in engine.outside(file_path, call))
 
     def _mocked_away(self, file_path: str, module: str) -> bool:
         """Whether a test runner replaces *module* with a mock in *file_path*."""
@@ -377,17 +388,6 @@ class ExternalCallsMixin:
             mocks = self._manual_mock_names = frozenset(names)
         return mocks
 
-    def _bound_twice(self, file_path: str, local_name: str) -> bool:
-        """Whether two imports of *file_path* bind *local_name* to different modules."""
-        parsed = self._parsed_files.get(file_path)  # type: ignore[attr-defined]
-        sources = {
-            b.source_file
-            for imp in (parsed.imports if parsed else ())
-            for b in imp.bindings
-            if b.local_name == local_name
-        }
-        return len(sources) > 1
-
     def _names_repo_code(self, ecosystem: str, module: str) -> bool:
         """Whether an unresolved specifier may still name the repo's own code.
 
@@ -426,24 +426,6 @@ class ExternalCallsMixin:
             binding, guessed = local
             return None if guessed else binding
         return self._import_bindings.get(file_path, {}).get(name)  # type: ignore[attr-defined]
-
-    def _binding_reaches(self, file_path: str, binding: NamedBinding, caller_id: str) -> bool:
-        """Whether a binding written inside a function body (``require`` in a
-        function) is in scope for *caller_id*: the caller is that function or
-        nested in it. A binding outside every function reaches the whole file."""
-        if binding.line is None:
-            return True
-        parsed = self._parsed_files.get(file_path)  # type: ignore[attr-defined]
-        holders = [
-            (s.start_line, s.end_line)
-            for s in (parsed.symbols if parsed else ())
-            if s.kind in _CONTAINER_KINDS and s.start_line <= binding.line <= s.end_line
-        ]
-        if not holders:
-            return True
-        start, end = max(holders)
-        span = self._spans_for(file_path).get(caller_id)  # type: ignore[attr-defined]
-        return span is not None and start <= span[0] and span[1] <= end
 
 
 def _call_end(data: bytes, pos: int) -> int:
@@ -496,6 +478,13 @@ def _site(
     )
 
 
+def _header_holder(mention: TypeMention, types: dict[str, list[Symbol]]) -> Symbol | None:
+    if mention.header_of is None:
+        return None
+    # No type has the name of a type around it (JLS 8.1): name and line settle it.
+    return symbol_at(types.get(mention.header_of, ()), mention.line)
+
+
 def _type_site(
     file_path: str,
     line: int,
@@ -540,10 +529,7 @@ def _type_path(written: str) -> bool:
     (lower-case segments), then type names alone (``Map.Entry``,
     ``java.util.Objects``), never a field (``System.out``, ``Foo.CONSTANT``).
     Ceiling: a field named like a type (``Config.Client``) reads as one."""
-    parts = written.split(".")
-    while len(parts) > 1 and parts[0][:1].islower():
-        parts.pop(0)
-    head, *nested = parts
+    head, *nested = written.removeprefix(java_package_of(written)).lstrip(".").split(".")
     if not head[:1].isupper():
         return False
     return all(part[:1].isupper() and not part.isupper() for part in nested)

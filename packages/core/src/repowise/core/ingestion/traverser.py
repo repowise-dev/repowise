@@ -18,6 +18,7 @@ It also detects monorepo structure and returns a RepoStructure.
 from __future__ import annotations
 
 import configparser
+import errno
 import functools
 import os
 import re
@@ -45,7 +46,12 @@ from ..entry_candidacy import (
     is_header,
     not_an_execution_start,
 )
-from ..fs_walk import INDEX_BLOCKED_DIRS
+from ..fs_walk import (
+    INDEX_BLOCKED_DIRS,
+    UNITY_STATE_DIR_NAMES,
+    UnlistableDirectoryError,
+    is_unity_state_dir,
+)
 from ..owned_paths import MANAGED_FILES, OWNED_PATTERNS, only_repowise_differs
 from ..phpunit_roots import (
     PHPUNIT_CONFIG_NAMES,
@@ -153,6 +159,8 @@ class TraversalStats:
     skipped_repowise_output: int = 0
     skipped_submodule: int = 0
     skipped_nested_repo: int = 0
+    unlistable_dirs: list[str] = field(default_factory=list)
+    """Repo-relative folders git tracks nothing in that could not be listed."""
     lang_counts: dict[str, int] = field(default_factory=dict)
     nested_repo_paths: list[str] = field(default_factory=list)
     """Repo-relative paths of the nested git repos behind ``skipped_nested_repo``.
@@ -207,6 +215,13 @@ class TraversalStats:
 
     Uncapped, for the reason ``generated_files`` is, and kept out of the capped
     list above, which a repo full of ``.xml`` or ``.properties`` fills.
+    """
+
+    repo_read_files: list[str] = field(default_factory=list)
+    """Files no grammar reads that a later read of the repository takes
+    (``REPO_READ_EXTENSIONS``), so it need not walk the tree again for them.
+
+    Uncapped: a dropped name would be a file that read misses. In no order.
     """
 
     def unindexed_source_files(self) -> list[tuple[str, str]]:
@@ -264,6 +279,12 @@ _REFERENCE_BEARING_EXTENSIONS: frozenset[str] = frozenset(
         ".xml",
         ".tld",  # a JSP tag library names its tag classes
     }
+)
+
+#: Unparsed formats read for statement sites (``workspace/statement_sites.py``):
+#: build files, JPA mappings, Spring settings, Prisma schemas and ``go.mod``.
+REPO_READ_EXTENSIONS: frozenset[str] = frozenset(
+    {".gradle", ".groovy", ".mod", ".prisma", ".properties", ".xml"}
 )
 
 #: Page and text templates no grammar reads. One names the scripts, exports and
@@ -438,13 +459,6 @@ _SKIP_GENERATED_CHECK: frozenset[str] = _LANG_REGISTRY.unparseable_data_language
 #: no ignore file can re-include a pruned directory yet. A ``package.json`` is
 #: no evidence: bundlers write one beside their output.
 _OUTPUT_DIR_NAMES: frozenset[str] = frozenset({"build", "coverage", "dist", "target"})
-
-#: Unity generated state and editor data. Pruned only directly inside a Unity
-#: project root (see :func:`is_unity_state_dir`): .NET and C++ repos keep
-#: source in ``Library/``, ``Logs/`` and ``Builds/`` folders.
-_UNITY_STATE_DIR_NAMES: frozenset[str] = frozenset(
-    {"Library", "Temp", "Logs", "UserSettings", "MemoryCaptures", "Builds"}
-)
 
 #: Languages a build or report writes (bundles, generated C, HTML reports),
 #: so their files are no evidence that an output-named directory is source.
@@ -765,7 +779,13 @@ class FileTraverser:
         # The walk decides every directory it reaches; a verdict asked for
         # before it (``_ignored_tracked_dirs`` still empty) must not outlive it.
         self._dir_skipped.clear()
-        for dirpath, dirnames, filenames in os.walk(self.repo_root):
+        for dirpath, dirnames, filenames in os.walk(self.repo_root, onerror=self._on_unlistable):
+            # Readable but not searchable: it lists, yet every stat below it fails.
+            # A POSIX mode; on Windows the call is slow and does not answer for a folder.
+            if os.name == "posix" and not os.access(dirpath, os.X_OK):
+                self._on_unlistable(PermissionError(errno.EACCES, "Permission denied", dirpath))
+                dirnames.clear()
+                continue
             dirpath_obj = Path(dirpath)
             rel_dir = dirpath_obj.relative_to(self.repo_root)
 
@@ -785,6 +805,35 @@ class FileTraverser:
             for filename in sorted(filenames):
                 self.stats.total_paths_walked += 1
                 yield dirpath_obj / filename
+
+    def _on_unlistable(self, exc: OSError) -> None:
+        """Stop the walk at a folder it could not list, unless no indexed file is lost.
+
+        Only folders the ignore rules kept get here. One that is gone has no
+        files left to miss. One git tracks nothing in (a service's private data
+        folder) is skipped with a warning; without git's word on it, the walk stops.
+        """
+        path = Path(exc.filename)
+        is_root = path == self.repo_root
+        if not is_root and isinstance(exc, FileNotFoundError | NotADirectoryError):
+            return
+        rel = str(path) if is_root else path.relative_to(self.repo_root).as_posix()
+        # Git's listing does not look inside submodules or nested repositories.
+        git_can_tell = not (is_root or self._include_submodules or self._include_nested_repos)
+        if (
+            git_can_tell
+            and self._tracked_paths().files
+            and not self._is_tracked(rel, is_dir=True)
+        ):
+            log.warning("Skipping unlistable untracked folder", path=rel, error=exc.strerror)
+            if rel not in self.stats.unlistable_dirs:
+                self.stats.unlistable_dirs.append(rel)
+            return
+        raise UnlistableDirectoryError(
+            f"Cannot list the folder '{rel}' ({exc.strerror}), so its files would be read as "
+            f"deleted. Restore access to it, or exclude it in {self._extra_ignore_filename}, "
+            "and run again."
+        ) from exc
 
     def _get_dir_ignore(self, dirpath: Path) -> _DirIgnore:
         """Return the per-directory ignore specs, loading and caching on first access.
@@ -926,7 +975,7 @@ class FileTraverser:
             return self._in_blocked_dir(rel_str, dir_ignore)
         if self._is_dir_ignored(dirname, rel_str, dir_ignore):
             return True
-        if dirname in _OUTPUT_DIR_NAMES or dirname in _UNITY_STATE_DIR_NAMES:
+        if dirname in _OUTPUT_DIR_NAMES or dirname in UNITY_STATE_DIR_NAMES:
             return self._in_blocked_dir(rel_str, dir_ignore)
         return False
 
@@ -1087,8 +1136,12 @@ class FileTraverser:
         return language
 
     def _note_unknown_language(self, abs_path: Path, rel_str: str, size_bytes: int) -> None:
+        # A walk that keeps these formats still drops the generated ones.
+        repo_read = abs_path.suffix.lower() in REPO_READ_EXTENSIONS and not _is_generated(abs_path)
         with self._count_lock:
             self.stats.skipped_unknown_language += 1
+            if repo_read:
+                self.stats.repo_read_files.append(rel_str)
             # Dead-code analysis reads these to see whether a symbol is named
             # in a file nothing parses. The graph is untouched either way.
             suffix = abs_path.suffix.lower()
@@ -1706,6 +1759,13 @@ def _looks_minified(abs_path: Path) -> bool | None:
     return len(sample) / (sample.count(b"\n") + 1) > _MINIFIED_MEAN_LINE_BYTES
 
 
+def walk_order(path: str) -> list[tuple[int, str]]:
+    """Sort key giving repo-relative *path* its place in :meth:`FileTraverser.traverse`:
+    a directory's files by name, then its subdirectories by name."""
+    *dirs, name = path.split("/")
+    return [*((1, d) for d in dirs), (0, name)]
+
+
 def _is_generated(abs_path: Path) -> bool:
     """Return True if the file appears to be auto-generated.
 
@@ -2164,21 +2224,6 @@ def is_output_dir(abs_dir: Path) -> bool:
         return False
 
 
-def is_unity_state_dir(abs_dir: Path) -> bool:
-    """Whether *abs_dir* is a Unity state directory (see ``_UNITY_STATE_DIR_NAMES``).
-
-    Its parent must be a Unity project root: ``ProjectSettings/ProjectVersion.txt``,
-    or ``ProjectSettings/`` beside ``Assets/``. Checking the parent, not the
-    repo root, also covers a Unity project nested in a monorepo.
-    """
-    if abs_dir.name not in _UNITY_STATE_DIR_NAMES:
-        return False
-    settings = abs_dir.parent / "ProjectSettings"
-    return (settings / "ProjectVersion.txt").is_file() or (
-        settings.is_dir() and (abs_dir.parent / "Assets").is_dir()
-    )
-
-
 def _compile_reincluded_patterns(lines: Iterable[str]) -> tuple[re.Pattern[str], ...]:
     """Compile '!' gitignore patterns to exact directory matchers.
 
@@ -2295,7 +2340,7 @@ def _is_segment_blocked(
     """Whether directory segment *part* at *depth* within *dirs* is blocked."""
     is_blocked_name = part in _BLOCKED_DIRS
     is_output_name = part in _OUTPUT_DIR_NAMES
-    is_unity_name = part in _UNITY_STATE_DIR_NAMES
+    is_unity_name = part in UNITY_STATE_DIR_NAMES
     if not (is_blocked_name or is_output_name or is_unity_name):
         return False
 

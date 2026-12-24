@@ -2,7 +2,8 @@ import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { OverviewSection } from "@repowise-dev/ui/overview";
 import type { EvidenceItem } from "@repowise-dev/types/changes";
-import { evidenceValueText } from "@/lib/changes";
+import { apiAnchor, evidenceValueText } from "@/lib/changes";
+import { HashTargetScroll } from "./hash-target-scroll";
 
 type Row = Record<string, unknown>;
 
@@ -41,6 +42,16 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
   );
 }
 
+/**
+ * The row's certainty: the server's, else the rule for rows stored before it
+ * was written (a removal or a breaking signature is measured; any other
+ * signature change is not confirmed).
+ */
+export function rowCertainty(r: Row): "measured" | "uncertain" {
+  if (r.certainty === "measured" || r.certainty === "uncertain") return r.certainty;
+  return r.change === "removed" || r.effect === "breaking" ? "measured" : "uncertain";
+}
+
 /** Public symbols the change removed or changed in a way not known to be safe. */
 async function MayBreak({ rows }: { rows: Row[] }) {
   if (rows.length === 0) return null;
@@ -48,12 +59,26 @@ async function MayBreak({ rows }: { rows: Row[] }) {
   return (
     <Group title={t("structureMayBreak")}>
       {rows.map((r, i) => (
-        <li key={`${i}-${String(r.symbol_id)}`}>
+        <li
+          key={`${i}-${String(r.symbol_id)}`}
+          // The briefing's might-break rows link here at this row.
+          id={typeof r.symbol_id === "string" ? apiAnchor(r.symbol_id) : undefined}
+          tabIndex={-1}
+          className="scroll-mt-24 rounded focus:outline-none target:bg-[var(--color-bg-elevated)] target:outline target:outline-1 target:outline-[var(--color-border-hover)]"
+        >
           <span className={`${MONO} text-[var(--color-text-primary)]`}>{String(r.symbol_id)}</span>{" "}
-          {r.change === "removed" ? t("structureRemoved") : t("structureSignature")}
+          {r.change === "removed"
+            ? t("structureRemoved")
+            : rowCertainty(r) === "uncertain"
+              ? t("structureSignatureUncertain")
+              : t("structureSignature")}
           {typeof r.reason === "string" && r.reason ? `: ${r.reason}` : ""}
           {typeof r.callers === "number" && (
-            <span className="text-[var(--color-text-tertiary)]"> · {t("structureCallers", { count: r.callers })}</span>
+            <span className="text-[var(--color-text-tertiary)]">
+              {" · "}
+              {t("structureCallers", { count: r.callers })}
+              {typeof r.guessed_callers === "number" && ` (${t("structureCallersGuessed", { count: r.guessed_callers })})`}
+            </span>
           )}
         </li>
       ))}
@@ -193,6 +218,7 @@ export async function ChangeStructure({
       <div className="space-y-3">
         {empty && <p className="text-xs text-[var(--color-text-secondary)]">{t("structureNothing")}</p>}
         <MayBreak rows={api} />
+        {api.length > 0 && <HashTargetScroll />}
         <Files rows={files} />
         <Dependencies rows={deps} />
         <Links rows={links} />

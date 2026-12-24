@@ -7,12 +7,13 @@ every public name, so existing imports are unaffected.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Collection, Sequence
+from typing import Any, NamedTuple
 
 from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.ids import ASSET_NODE_TYPE
 from repowise.core.ingestion.symbol_identity import constructed_class, file_of_symbol
 
 from ..models import (
@@ -306,7 +307,7 @@ async def reconcile_edges_for_files(
                         GraphNode.repository_id == repository_id,
                         or_(
                             and_(
-                                GraphNode.node_type == "file",
+                                GraphNode.node_type.in_(("file", ASSET_NODE_TYPE)),
                                 GraphNode.node_id.in_(chunk),
                             ),
                             GraphNode.file_path.in_(chunk),
@@ -764,22 +765,70 @@ async def get_import_edges_touching(
     return list(dict.fromkeys(out))
 
 
+class LinkRow(NamedTuple):
+    """One stored link with how it was found: ``resolution_basis.link_level(origin)``."""
+
+    source: str
+    target: str
+    edge_type: str
+    confidence: float | None
+    origin: str | None
+
+
+_LINK_COLUMNS = (
+    GraphEdge.source_node_id,
+    GraphEdge.target_node_id,
+    GraphEdge.edge_type,
+    GraphEdge.confidence,
+    GraphEdge.resolution_origin,
+)
+
+
+async def get_links_into(
+    session: AsyncSession,
+    repository_id: str,
+    symbol_ids: Collection[str],
+    edge_types: Collection[str] = ("calls",),
+) -> list[LinkRow]:
+    """Every link of *edge_types* into one of *symbol_ids*; within a target, most
+    confident first."""
+    ordered = sorted(set(symbol_ids))
+    out: list[LinkRow] = []
+    for start in range(0, len(ordered), _BATCH_SIZE):
+        result = await session.execute(
+            select(*_LINK_COLUMNS)
+            .where(
+                GraphEdge.repository_id == repository_id,
+                GraphEdge.target_node_id.in_(ordered[start : start + _BATCH_SIZE]),
+                GraphEdge.edge_type.in_(sorted(edge_types)),
+            )
+            .order_by(
+                GraphEdge.target_node_id,
+                GraphEdge.confidence.desc(),
+                GraphEdge.source_node_id,
+                GraphEdge.edge_type,
+            )
+        )
+        out += [LinkRow(*row) for row in result]
+    return out
+
+
 async def get_call_edges_into_files(
     session: AsyncSession, repository_id: str, paths: Sequence[str]
-) -> list[tuple[str, str]]:
-    """``(caller, callee)`` for every ``calls`` edge into a symbol declared in *paths*."""
-    out: list[tuple[str, str]] = []
+) -> list[LinkRow]:
+    """Every ``calls`` edge into a symbol declared in *paths*."""
+    out: list[LinkRow] = []
     paths = list(dict.fromkeys(paths))
     for start in range(0, len(paths), 100):  # one LIKE per path; SQLite caps expression depth
         batch = paths[start : start + 100]
         result = await session.execute(
-            select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
+            select(*_LINK_COLUMNS).where(
                 GraphEdge.repository_id == repository_id,
                 GraphEdge.edge_type == "calls",
                 or_(*(GraphEdge.target_node_id.startswith(f"{p}::", autoescape=True) for p in batch)),
             )
         )
-        out += list(result.tuples().all())
+        out += [LinkRow(*row) for row in result]
     return out
 
 

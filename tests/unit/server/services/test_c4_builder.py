@@ -24,6 +24,7 @@ from repowise.core.persistence.models import (
     KnowledgeGraphProjectMeta,
 )
 from repowise.server.services import c4_builder
+from tests.unit._build_units import store_units_at
 
 
 async def _seed_monorepo(session):
@@ -66,6 +67,8 @@ async def _seed_monorepo(session):
     id_map = await bulk_upsert_external_systems(session, repo.id, externals)
     name_to_id = {name: sid for (name, _), sid in id_map.items()}
     await link_graph_nodes_to_external_systems(session, repo.id, name_to_id)
+    manifests = ["packages/core/pyproject.toml", "packages/web/package.json"]
+    await store_units_at(session, repo.id, manifests)
     await session.commit()
     return repo
 
@@ -154,6 +157,7 @@ async def _seed_single_package(session):
         {"node_id": f, "node_type": "file", "language": "python", "symbol_count": 2}
         for f in files
     ]
+    await store_units_at(session, repo.id, files)
     # An unresolved-import target — must never become a file/component.
     nodes.append({"node_id": "external:@/lib/thing", "node_type": "file", "language": "python", "symbol_count": 0})
     await batch_upsert_graph_nodes(session, repo.id, nodes)
@@ -266,6 +270,7 @@ async def _seed_nodes_and_edges(session, local_path, nodes, edges=()):
             repo.id,
             [{"source_node_id": s, "target_node_id": t, "edge_type": e} for s, t, e in edges],
         )
+    await store_units_at(session, repo.id, [n for n, _ in nodes])
     await session.commit()
     return repo
 
@@ -306,8 +311,7 @@ async def test_fixture_manifest_not_container(async_session):
     # Fixture and sample files fold into the nearest remaining container.
     assert by_path[""].file_count == 6
     assert by_path["packages/core"].file_count == 3
-    # With no readable manifest a container is named by its relative path.
-    assert by_path["packages/core"].name == "packages/core"
+    assert by_path["packages/core"].name == "core"
     assert by_path[""].name == "shop"
 
 
@@ -336,7 +340,7 @@ async def test_container_named_from_manifest(async_session, tmp_path):
     ]
     repo = await _seed_nodes_and_edges(async_session, str(tmp_path), nodes)
     names = {c.path: c.name for c in (await c4_builder.build_l2(async_session, repo.id)).containers}
-    assert names == {"": "shop-root", "packages/core": "@shop/core"}
+    assert names == {"": "shop", "packages/core": "core"}
 
 
 async def _seed_two_containers_with_edges(session, edges):
@@ -525,6 +529,7 @@ async def test_overview_dependency_block_is_cached_and_empty_for_one_package(asy
         single.id,
         [{"source_node_id": "src/app.py", "target_node_id": "src/util.py", "edge_type": "imports"}],
     )
+    await store_units_at(async_session, single.id, ["pyproject.toml"])
     await async_session.commit()
     single_handle = SimpleNamespace(id=single.id, head_commit="c1")
     assert await _build_package_dependencies(async_session, single_handle) == {}

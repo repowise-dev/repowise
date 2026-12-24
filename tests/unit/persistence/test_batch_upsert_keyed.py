@@ -7,6 +7,8 @@ within-batch duplicate handling, per-repo isolation, and empty input.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 
 from repowise.core.persistence.crud import (
@@ -223,3 +225,61 @@ async def test_unknown_column_is_rejected(async_session):
     repo = await insert_repo(async_session)
     with pytest.raises(TypeError):
         await batch_upsert_graph_nodes(async_session, repo.id, [{"node_id": "a.py", "bogus": 1}])
+
+
+async def _git_rows(session, repo_id: str) -> dict[str, GitMetadata]:
+    rows = await session.execute(
+        select(GitMetadata)
+        .where(GitMetadata.repository_id == repo_id)
+        .execution_options(populate_existing=True)
+    )
+    return {row.file_path: row for row in rows.scalars()}
+
+
+async def test_git_metadata_writes_only_the_rows_that_moved(async_session):
+    repo = await insert_repo(async_session)
+    last = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
+    rows = [
+        {"file_path": p, "commit_count_30d": 1, "last_commit_at": last} for p in ("a.py", "b.py")
+    ]
+    await upsert_git_metadata_bulk(async_session, repo.id, rows)
+    await async_session.commit()
+    before = {p: r.updated_at for p, r in (await _git_rows(async_session, repo.id)).items()}
+
+    await upsert_git_metadata_bulk(
+        async_session, repo.id, [rows[0], {**rows[1], "commit_count_30d": 2}]
+    )
+    await async_session.commit()
+
+    after = await _git_rows(async_session, repo.id)
+    assert after["a.py"].updated_at == before["a.py"]
+    assert after["b.py"].updated_at > before["b.py"]
+    assert after["b.py"].commit_count_30d == 2
+    assert {r.last_commit_at.replace(tzinfo=None) for r in after.values()} == {
+        last.replace(tzinfo=None)
+    }
+
+
+async def test_git_metadata_keeps_a_walk_signal_the_pass_did_not_compute(async_session):
+    repo = await insert_repo(async_session)
+    await upsert_git_metadata_bulk(
+        async_session,
+        repo.id,
+        [{"file_path": "a.py", "change_entropy": 0.4, "co_change_partner_count": 0}],
+    )
+    await upsert_git_metadata_bulk(
+        async_session,
+        repo.id,
+        [
+            {
+                "file_path": "a.py",
+                "change_entropy": 0.0,
+                "co_change_partner_count": 3,
+                "commit_count_30d": 5,
+            }
+        ],
+    )
+    await async_session.commit()
+
+    row = (await _git_rows(async_session, repo.id))["a.py"]
+    assert (row.change_entropy, row.co_change_partner_count, row.commit_count_30d) == (0.4, 3, 5)

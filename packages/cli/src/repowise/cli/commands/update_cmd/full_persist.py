@@ -20,11 +20,14 @@ from repowise.core.pipeline.incremental.persist_index import (
     BUILD_UNITS_STEP,
     DEAD_CODE_FAILED_STEP,
     EXTERNAL_CALLS_STEP,
+    OPEN_CALLS_STEP,
     IncrementalPersist,
     capture_commits,
+    index_doc_sections_fts,
     mark_tombstones,
     open_update_repository,
     persist_doc_drift,
+    persist_document_sections,
     persist_edges,
     persist_git,
     persist_health,
@@ -280,7 +283,13 @@ async def refresh_route_table(ctx: FullUpdatePersist) -> None:
     from repowise.core.pipeline.incremental import refresh_routes
 
     with timed(ctx.timings, "persist.routes"):
-        await refresh_routes(ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs)
+        await refresh_routes(
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            graph_builder=ctx.graph_builder,
+        )
 
 
 async def refresh_statement_site_index(ctx: FullUpdatePersist) -> None:
@@ -404,10 +413,14 @@ FULL_UPDATE_STEPS: tuple[Step, ...] = (
     Step("Graph edges persist", persist_edges, range_scoped=True),
     BUILD_UNITS_STEP,
     EXTERNAL_CALLS_STEP,
+    OPEN_CALLS_STEP,
     Step("External systems refresh", refresh_externals, range_scoped=True),
     # Last of the store writes: the steps above upsert rows for deleted paths
     # too. Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
+    # As in the index-only writer: every parsed document resyncs by its
+    # fingerprint, so an index from before sections existed gains them here.
+    Step("Document sections persist", persist_document_sections, guarded=False),
     # After the prune, so a handler never binds to a deleted file's symbol.
     Step("Route table refresh", refresh_route_table),
     Step("Statement site refresh", refresh_statement_site_index),
@@ -429,7 +442,7 @@ async def index_full_text(ctx: FullUpdatePersist) -> None:
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt
 
     with timed(ctx.timings, "persist.fts"):
-        fts = FullTextSearch(ctx.engine)
+        fts = FullTextSearch(ctx.engine, repository_id=ctx.repo_id)
         await fts.ensure_index()
         await fts.index_pages(ctx.generated_pages)
         if ctx.fts_cleanup_ids:
@@ -442,6 +455,13 @@ async def delete_vectors(ctx: FullUpdatePersist) -> None:
 
     await _drop_vectors(ctx, sorted(ctx.vector_cleanup_ids))
     clear_cleanup_debt(Path(ctx.repo_path), "vectors", ctx.vector_cleanup_ids)
+
+
+async def embed_doc_sections(ctx: FullUpdatePersist) -> None:
+    from repowise.core.ingestion.document_sections import embed_section_pages
+
+    with timed(ctx.timings, "persist.vectors"):
+        await embed_section_pages(ctx.decision_vector_store, ctx.new_doc_pages)
 
 
 def _record_fts_debt(ctx: FullUpdatePersist) -> None:
@@ -464,12 +484,23 @@ FULL_UPDATE_CLEANUP: tuple[Step, ...] = (
         on_error=_record_fts_debt,
         reraise=lambda ctx: ctx.retry_prune or _requires_rebuild(ctx),
     ),
+    # After the deletes above: a rewritten section keeps its id.
+    Step(
+        "Document sections full-text index",
+        index_doc_sections_fts,
+        when=lambda ctx: bool(ctx.new_doc_pages),
+    ),
     Step(
         "Deferred vector cleanup",
         delete_vectors,
         when=lambda ctx: bool(ctx.vector_cleanup_ids) and ctx.decision_vector_store is not None,
         on_error=_record_vector_debt,
         reraise=lambda ctx: ctx.retry_prune or _requires_rebuild(ctx),
+    ),
+    Step(
+        "Document sections vector embedding",
+        embed_doc_sections,
+        when=lambda ctx: bool(ctx.new_doc_pages) and ctx.decision_vector_store is not None,
     ),
 )
 
@@ -529,7 +560,11 @@ async def write_full_update(ctx: FullUpdatePersist) -> int:
 
         with timed(timings, "persist.commit_health"):
             await refresh_commit_health_after_update(
-                sf, ctx.repo_id, str(ctx.repo_path), background=True
+                sf,
+                ctx.repo_id,
+                str(ctx.repo_path),
+                background=True,
+                captured=ctx.captured_shas,
             )
         # The new changes' summaries, written by a detached process once this
         # run releases its locks; nothing when no model is configured.

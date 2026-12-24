@@ -167,6 +167,7 @@ def _run(
             community_info=lambda: {},
             execution_flows=lambda: SimpleNamespace(flows=[]),
             graph=nx.DiGraph,
+            build_units=None,  # as for an index stored without them
         ),
         pagerank={},
         betweenness={},
@@ -182,7 +183,7 @@ def _run(
         tour_stops=(),
         kg_ctx=KnowledgeGraphContext(None),
         on_subphase=None,
-        flow_plans=lambda: [],
+        titled_flow_plans=lambda: [],
         _emit=lambda page_id: True,
     )
 

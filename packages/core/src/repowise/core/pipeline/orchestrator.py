@@ -27,6 +27,7 @@ from repowise.core.pipeline.modes import OrchestratorMode
 from repowise.core.pipeline.progress import ProgressCallback
 
 from ._run.state import PipelineRun, attach_cost_tracker, hooked_progress, start_checkpointer
+from .phase_timing import timed
 
 # The ``_run`` stage modules call these phase functions through this module
 # (``_orch.<name>``), so imports and patches on the orchestrator keep reaching them.
@@ -121,6 +122,10 @@ class PipelineResult:
     # Traversal stats
     traversal_stats: Any | None = None
     """``TraversalStats`` from the file traverser, or None."""
+
+    walk_excludes: list[str] | None = None
+    """Exclude patterns of a walk that left nothing else out and took in no
+    submodule or nested repo; None for any other walk (:mod:`.held_files`)."""
 
     # Detected tech stack (languages, frameworks, databases, infra).
     # Stored as plain dicts (``{"name", "version", "category"}``) so the
@@ -333,11 +338,14 @@ async def run_pipeline(
     from ._run.analysis import run_analysis_phase
     from ._run.generation import run_generation_phase, trace_execution_flows
     from ._run.index import run_index_phase
+    from .held_routes import hold_routes_of_run
 
     checkpointer = await start_checkpointer(job_store, repo_path)
     try:
         await run_index_phase(run)
         await run_analysis_phase(run)
+        with timed(getattr(run.progress, "table", None), "routes"):
+            await hold_routes_of_run(run)
         await run_generation_phase(run)
         await trace_execution_flows(run)
     finally:
@@ -373,6 +381,7 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         knowledge_graph_result=run.knowledge_graph_result,
         generated_pages=run.generated_pages,
         traversal_stats=run.traversal_stats,
+        walk_excludes=run.walk_excludes,
         repo_name=run.repo_path.name,
         file_count=len(parsed_files),
         symbol_count=symbol_count,

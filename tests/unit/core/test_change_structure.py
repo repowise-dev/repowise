@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -119,11 +120,20 @@ async def test_public_api_changes_count_only_in_production_code(tmp_path, repo):
     finally:
         await engine.dispose()
     item = evidence.item("structure")
-    api = {(r["symbol"], r["change"]) for r in item.details if r["kind"] == "api"}
-    # The private function and the test helper are gone too, but neither is API,
-    # and `shared` moved to another of the change's files.
-    assert api == {("public", "signature"), ("gone", "removed")}
-    assert item.status == "attention" and item.value["api"] == 2
+    api = {
+        (r["symbol"], r["change"], r["certainty"], r["reason"])
+        for r in item.details
+        if r["kind"] == "api"
+    }
+    # The private function and the test helper are gone too, but neither is API.
+    # `shared` moved to another of the change's files: the code lives on, only
+    # an import of its old path breaks, so the row stays and reads uncertain.
+    assert api == {
+        ("public", "signature", "measured", "added the required `b`"),
+        ("gone", "removed", "measured", None),
+        ("shared", "removed", "uncertain", "moved to src/lib/api.py"),
+    }
+    assert item.status == "attention" and item.value["api"] == 3
     # The contract lane now compares signatures for the checklist too.
     assert evidence.item("contracts").value["breaking_symbols"] == 0
 
@@ -161,6 +171,7 @@ async def test_links_cross_components_through_added_files_only(monkeypatch):
         ("web/old.py", "web/new.py"),  # same component
         ("lib/untouched.py", "web/new.py"),  # importer outside the change: a later wiring
         ("lib/edited.py", "web/new.py"),  # importer edited in the change
+        ("web/new.py", "external:react"),  # an outside package: no component link
     ]
 
     async def _edges(session, repo_id, paths):
@@ -219,9 +230,11 @@ def test_a_move_pairs_on_the_qualified_name_not_the_bare_one():
     ]
     inputs = st.ApiInputs({"links": []}, base, head, st.public_ids(base), ("a.py", "b.py", "c.py"))
     rows = st.api_rows(st.api_impact(inputs), inputs)
-    # `helper` moved to c.py; `Server::connect` surviving does not hide `Client::connect`.
-    assert [(r["symbol_id"], r["change"], r["callers"]) for r in rows] == [
-        ("a.py::Client::connect", "removed", None)
+    # `Server::connect` surviving does not hide `Client::connect`; `helper`
+    # moved to c.py, so only its old import path breaks.
+    assert [(r["symbol_id"], r["change"], r["certainty"], r["reason"]) for r in rows] == [
+        ("a.py::Client::connect", "removed", "measured", None),
+        ("a.py::helper", "removed", "uncertain", "moved to c.py"),
     ]
 
 
@@ -243,6 +256,132 @@ def test_a_dependency_another_manifest_already_declares_is_still_new_where_added
     ]
 
 
+class _Sides:
+    """A revision source over two dicts of manifest bytes, ``base`` and ``head``."""
+
+    def __init__(self, base: dict[str, bytes], head: dict[str, bytes]):
+        self.sides = {"base": base, "head": head}
+
+    def read(self, sha, paths):
+        side = self.sides[sha]
+        return {p: side[p] for p in paths if p in side}
+
+
+def _entry(path: str, status: str = "modified"):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(base_path=path, head_path=path, path=path, status=status)
+
+
+_ROOT_BEFORE = """[project]
+name = "app"
+version = "1"
+dependencies = ["tree-sitter-language-pack>=1.14,<2"]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1"]
+
+[tool.uv.workspace]
+members = ["packages/core"]
+"""
+
+_ROOT_AFTER = """[project]
+name = "app"
+version = "1"
+dependencies = [
+    "tree-sitter-language-pack>=1.14,<=1.29.0",
+    "app-grammars==0.1.0; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64')",
+]
+
+[project.optional-dependencies]
+all = ["app[mcp]"]
+mcp = ["mcp>=1"]
+
+[tool.uv.workspace]
+members = ["packages/core", "packages/grammars"]
+
+[tool.uv.sources]
+app-grammars = { workspace = true }
+"""
+
+
+def test_a_dependency_on_the_repositorys_own_new_package_is_a_dependency_added():
+    # The shape of a change that ships a new workspace package and makes the
+    # root depend on it, behind platform markers, in one go: the package's own
+    # manifest sits in the change too, which is what made it vanish before.
+    grammars = b'[project]\nname = "app-grammars"\nversion = "0.1.0"\ndependencies = []\n'
+    sides = _Sides(
+        {"pyproject.toml": _ROOT_BEFORE.encode()},
+        {"pyproject.toml": _ROOT_AFTER.encode(), "packages/grammars/pyproject.toml": grammars},
+    )
+    entries = [_entry("pyproject.toml"), _entry("packages/grammars/pyproject.toml", "added")]
+    rows = st.dependency_rows(sides, "base", "head", entries)
+    # The version bound change is not counted, and the extra the root gained
+    # (``app[mcp]``) names the package itself, so it is no dependency.
+    assert [(r["change"], r["name"], r["manifest"]) for r in rows] == [
+        ("added", "app-grammars", "pyproject.toml")
+    ]
+    # Read without the package's manifest, the same dependency is the same row.
+    alone = st.dependency_rows(sides, "base", "head", entries[:1])
+    assert [(r["change"], r["name"]) for r in alone] == [("added", "app-grammars")]
+
+
+def test_a_sibling_package_counts_the_same_whichever_manifests_the_change_touched():
+    root = b'{"name": "root", "private": true, "workspaces": ["packages/*"]}'
+    core = b'{"name": "@org/core", "version": "1.0.0"}'
+    before = b'{"name": "@org/web", "dependencies": {"react": "^18"}}'
+    after = (
+        b'{"name": "@org/web", "dependencies": {"react": "^18", "@org/core": "^1.0.0",'
+        b' "@org/ui": "workspace:*"}}'
+    )
+    web = "packages/web/package.json"
+    sides = _Sides(
+        {"package.json": root, "packages/core/package.json": core, web: before},
+        {"package.json": root, "packages/core/package.json": core, web: after},
+    )
+    every = [_entry("package.json"), _entry("packages/core/package.json"), _entry(web)]
+    for entries in (every, every[2:]):
+        rows = st.dependency_rows(sides, "base", "head", entries)
+        # A ``workspace:`` dependency is the repo's own code by construction: never read.
+        assert [(r["change"], r["name"]) for r in rows] == [("added", "@org/core")]
+
+
+def test_only_a_manifest_naming_itself_is_dropped_by_its_ecosystems_rules():
+    assert st._names_itself("pypi", "App_Grammars", "app-grammars")
+    # npm names are not PyPI names: ``foo.bar`` depending on ``foo-bar`` is a dependency.
+    assert not st._names_itself("npm", "foo-bar", "foo.bar")
+    assert st._names_itself("npm", "foo.bar", "foo.bar")
+    assert not st._names_itself("cargo", "serde", None)
+
+
+def test_more_manifests_than_are_read_leave_the_dependencies_unknown():
+    paths = [f"svc{i}/requirements.txt" for i in range(st.MAX_MANIFESTS + 1)]
+    sides = _Sides({p: b"flask\n" for p in paths}, {p: b"flask\n" for p in paths})
+    with pytest.raises(ValueError, match=f"over the {st.MAX_MANIFESTS} read"):
+        st.dependency_rows(sides, "base", "head", [_entry(p) for p in paths])
+    # At the cap, every manifest is read.
+    assert st.dependency_rows(sides, "base", "head", [_entry(p) for p in paths[:-1]]) == []
+
+
+@pytest.mark.asyncio
+async def test_a_change_over_the_manifest_cap_reads_its_dependencies_as_not_measured():
+    from types import SimpleNamespace
+
+    from repowise.core.changes import collect
+
+    entries = [_entry(f"svc{i}/package.json") for i in range(st.MAX_MANIFESTS + 1)]
+    pair = SimpleNamespace(working_tree=False, head_sha="h", base_sha="b")
+    rows, reason = await collect._dependencies(".", pair, entries)
+    assert rows is None and reason == f"21 manifests, over the {st.MAX_MANIFESTS} read per change"
+    facts = st.StructureFacts(
+        dependencies=None, dependencies_reason=reason, manifests=[e.path for e in entries]
+    )
+    notes = [r for r in _structure(EvidenceInputs(structure=facts)).to_dict()["details"]
+             if r["kind"] == "note"]
+    # One note, the reason: no "read the first 20" beside it.
+    assert notes == [{"kind": "note", "fact": "dependencies", "reason": reason}]
+
+
 def test_a_file_compared_on_neither_side_leaves_the_api_partly_known():
     facts = st.StructureFacts(
         dependencies=[], links=[], api=[], api_reason="1 production file(s) could not be parsed"
@@ -250,3 +389,588 @@ def test_a_file_compared_on_neither_side_leaves_the_api_partly_known():
     item = _structure(EvidenceInputs(structure=facts)).to_dict()
     assert item["status"] == "unknown"
     assert {"kind": "note", "fact": "api", "reason": "1 production file(s) could not be parsed"} in item["details"]
+
+
+# -- might-break precision: what still reaches the old symbol, and how sure a row is
+
+
+def _sides(base: dict[str, str], head: dict[str, str], closed: frozenset[str] = frozenset()):
+    """``(impact, inputs)`` from real parses of both sides."""
+    b = st._parse({p: t.encode() for p, t in base.items()})
+    h = st._parse({p: t.encode() for p, t in head.items()})
+    inputs = st.ApiInputs(
+        {"links": []}, b, h, st.public_ids(b), tuple(sorted({*base, *head})), (), closed, head
+    )
+    return st.api_impact(inputs), inputs
+
+
+def _api(base: dict[str, str], head: dict[str, str], **kw) -> list[tuple]:
+    impact, inputs = _sides(base, head, **kw)
+    return [
+        (r["qualified"], r["change"], r["certainty"], r["reason"])
+        for r in st.api_rows(impact, inputs)
+    ]
+
+
+def test_a_method_moved_up_to_a_base_class_is_no_removal():
+    base = {
+        "forges/gitlab.py": (
+            "class GitLabClient:\n"
+            "    def request(self, path):\n        return path\n\n"
+            "    def close(self):\n        return None\n"
+        )
+    }
+    head = {
+        "forges/rest.py": (
+            "class ForgeApi:\n    def request(self, path):\n        return path\n\n\n"
+            "class Paged(ForgeApi):\n    def close(self):\n        return None\n"
+        ),
+        "forges/gitlab.py": "from forges import rest\n\n\nclass GitLabClient(rest.Paged):\n    pass\n",
+    }
+    # `request` two hops up, `close` one; the module prefix on the base is read through.
+    assert _api(base, head) == []
+
+
+def test_a_same_named_function_in_an_unrelated_edited_module_hides_no_removal():
+    base = {
+        "old_client.py": "def connect(url):\n    return url\n",
+        "server.py": "def connect(port):\n    return port\n",
+    }
+    head = {"server.py": "def connect(port):\n    return port + 1\n"}
+    assert _api(base, head) == [("connect", "removed", "measured", None)]
+
+
+def test_a_module_moved_without_a_compatibility_export_warns_about_the_import():
+    base = {"pkg/old.py": "def connect(url):\n    return url\n", "pkg/__init__.py": ""}
+    head = {"pkg/new.py": "def connect(url):\n    return url\n", "pkg/__init__.py": ""}
+    assert _api(base, head) == [("connect", "removed", "uncertain", "moved to pkg/new.py")]
+    # The package face re-exports it from the new home: the public path holds.
+    head["pkg/__init__.py"] = "from pkg.new import connect\n"
+    assert _api(base, head) == []
+
+
+def test_an_alias_that_keeps_the_old_name_is_no_removal():
+    base = {"release.py": "def parse_release(text):\n    return text\n"}
+    head = {
+        "release.py": "from versions import release_parts as parse_release\n\n\ndef other():\n    return parse_release('1')\n"
+    }
+    assert _api(base, head) == []
+
+
+def test_a_property_that_became_an_attribute_is_no_removal():
+    base = {"db.py": "class Results:\n    @property\n    def columns(self):\n        return []\n"}
+    head = {
+        "db.py": "class Results:\n    def __init__(self, columns):\n        self.columns = columns\n"
+    }
+    assert _api(base, head) == []
+
+
+def test_a_keyword_argument_or_local_named_like_the_method_hides_no_removal():
+    base = {"job.py": "class Job:\n    def run(self):\n        return 1\n\n    def go(self):\n        return 2\n"}
+    head = {
+        "job.py": (
+            "class Job:\n    def go(self):\n        run = 1\n"
+            "        return start(\n            run=True,\n        )\n"
+        )
+    }
+    assert _api(base, head) == [("Job.run", "removed", "measured", None)]
+
+
+def test_a_removed_class_carries_its_members_in_one_row():
+    base = {
+        "rows.py": "class Row:\n    def __init__(self, data):\n        self.data = data\n\n    def keys(self):\n        return []\n"
+    }
+    head = {"rows.py": "X = 1\n"}
+    assert _api(base, head) == [("Row", "removed", "measured", None)]
+
+
+def test_a_framework_handler_signature_is_uncertain_and_a_plain_one_measured():
+    base = {
+        "routes.py": "@router.get('/pages')\ndef pages(session):\n    return session\n\n\ndef helper(a):\n    return a\n"
+    }
+    head = {
+        "routes.py": "@router.get('/pages')\ndef pages(repo_id, session):\n    return session\n\n\ndef helper(repo_id, a):\n    return a\n"
+    }
+    rows = {q: c for q, _, c, _ in _api(base, head)}
+    assert rows == {"pages": "uncertain", "helper": "measured"}
+
+
+def test_an_unknown_signature_effect_reads_uncertain_never_breaking():
+    from types import SimpleNamespace
+
+    _, inputs = _sides({"a.py": "def f(x):\n    return x\n"}, {"a.py": "def f(x):\n    return x\n"})
+    change = SimpleNamespace(
+        change="signature",
+        file="a.py",
+        name="f",
+        symbol_id="a.py::f",
+        kind="function",
+        signature_effect="unknown",
+        signature_reason=None,
+        outside_production_callers_total=3,
+        outside_production_guessed_total=0,
+    )
+    (row,) = st.api_rows(SimpleNamespace(changes=[change]), inputs)
+    assert (row["effect"], row["certainty"]) == ("unknown", "uncertain")
+    assert row["callers"] == 3 and "guessed_callers" not in row
+    change.outside_production_guessed_total = 2
+    (row,) = st.api_rows(SimpleNamespace(changes=[change]), inputs)
+    assert (row["callers"], row["guessed_callers"]) == (3, 2)
+
+
+def test_code_no_outside_consumer_can_import_has_no_public_api():
+    base = {
+        "internal/lock.go": "package internal\n\nfunc Lock(f string) error {\n\treturn nil\n}\n"
+    }
+    head = {
+        "internal/lock.go": "package internal\n\nfunc Lock(ctx int, f string) error {\n\treturn nil\n}\n"
+    }
+    assert _api(base, head, closed=frozenset(base)) == []
+    assert [c for _, _, c, _ in _api(base, head)] == ["measured"]
+
+
+def test_closed_paths_read_private_packages_go_internal_and_underscore_modules():
+    manifests = {
+        "package.json": b'{"private": true}',
+        "packages/lib/package.json": b'{"name": "lib"}',
+    }
+
+    class _Source:
+        def read(self, sha, paths):
+            assert sha == "base"
+            return {p: manifests[p] for p in paths if p in manifests}
+
+    paths = [
+        "packages/web/src/a.tsx",  # under the private root
+        "packages/lib/src/b.ts",  # a published package nearer than the root
+        "internal/lock.go",
+        "cmd/main.go",
+        "pkg/_impl/core.py",
+        "pkg/_util.py",
+        "pkg/__init__.py",
+        "pkg/api.py",
+    ]
+    # An underscore Python module is often the public API its package re-exports.
+    assert st.closed_paths(_Source(), "base", paths) == {
+        "packages/web/src/a.tsx",
+        "internal/lock.go",
+    }
+
+
+def test_a_missing_head_blob_reads_unknown_and_invents_no_removal():
+    from types import SimpleNamespace
+
+    from repowise.core.analysis.change_health.sources import FileChange
+
+    base = {"a.py": b"def keep():\n    return 1\n"}
+
+    class _Source:
+        def read(self, sha, paths):
+            return {p: base[p] for p in paths if p in base} if sha == "b" else {}
+
+    pair = SimpleNamespace(
+        base_sha="b",
+        head_sha="h",
+        working_tree=False,
+        changes=[FileChange(head_path="a.py", base_path="a.py", status="modified")],
+        rename_map=lambda: {},
+    )
+    got_base, got_head, unparsed, _ = st._parsed_sides(_Source(), pair, ["a.py"])
+    assert (got_base, got_head, unparsed) == ([], [], ["a.py"])
+
+
+def test_an_unreadable_or_invalid_manifest_leaves_dependencies_unknown():
+    from types import SimpleNamespace
+
+    base = {"package.json": b'{"dependencies": {"left-pad": "1"}}'}
+    entries = [
+        SimpleNamespace(
+            base_path="package.json",
+            head_path="package.json",
+            path="package.json",
+            status="modified",
+        )
+    ]
+
+    class _Source:
+        def __init__(self, head):
+            self.head = head
+
+        def read(self, sha, paths):
+            side = base if sha == "base" else self.head
+            return {p: side[p] for p in paths if p in side}
+
+    with pytest.raises(ValueError, match="could not be read"):
+        st.dependency_rows(_Source({}), "base", "head", entries)
+    with pytest.raises(ValueError, match="does not parse"):
+        st.dependency_rows(
+            _Source({"package.json": b'{"dependencies": {'}), "base", "head", entries
+        )
+
+
+def test_a_private_symbol_named_like_a_public_class_hides_none_of_its_members():
+    from types import SimpleNamespace
+
+    def sym(sid, vis, parent=None):
+        return SimpleNamespace(
+            id=sid, name=sid.rsplit("::", 1)[-1], visibility=vis, parent_name=parent
+        )
+
+    pf = SimpleNamespace(
+        symbols=[
+            sym("a.py::Client", "public"),
+            sym("a.py::Client::send", "public", "Client"),
+            sym("a.py::Other::Client", "private", "Other"),
+        ]
+    )
+    assert "a.py::Client::send" in st.public_ids([pf])
+
+
+def test_certainty_is_derived_for_a_row_kept_before_it_was_written():
+    assert st.certainty_of({"change": "removed"}) == "measured"
+    assert st.certainty_of({"change": "signature", "effect": "breaking"}) == "measured"
+    assert st.certainty_of({"change": "signature", "effect": "unknown"}) == "uncertain"
+    assert st.certainty_of({"change": "removed", "certainty": "uncertain"}) == "uncertain"
+
+
+def test_an_inherited_member_whose_signature_takes_fewer_calls_reads_uncertain():
+    base = {"c.py": "class Base:\n    pass\n\n\nclass C(Base):\n    def send(self, url):\n        return url\n"}
+    head = {
+        "c.py": (
+            "class Base:\n    def send(self, url, timeout):\n        return url\n\n\n"
+            "class C(Base):\n    pass\n"
+        )
+    }
+    rows = _api(base, head)
+    assert [(q, c, k) for q, c, k, _ in rows] == [("C.send", "removed", "uncertain")]
+    assert rows[0][3].startswith("now inherited from Base")
+
+
+def test_a_plain_method_replaced_by_a_value_still_reads_removed():
+    base = {"c.py": "class C:\n    def close(self):\n        return None\n"}
+    head = {"c.py": "class C:\n    def __init__(self):\n        self.close = False\n"}
+    assert _api(base, head) == [("C.close", "removed", "measured", None)]
+
+
+def test_a_class_name_rebound_to_an_import_keeps_its_members_rows():
+    base = {"a.py": "class Client:\n    def send(self, m):\n        return m\n"}
+    head = {"a.py": "from other import Client\n"}
+    # The class name still resolves, so no class row; its members say what changed.
+    assert _api(base, head) == [("Client.send", "removed", "measured", None)]
+
+
+def test_a_type_only_import_keeps_no_name_alive():
+    base = {"a.ts": "export function connect(url: string) {}\n"}
+    head = {"a.ts": "import type { connect } from './b';\nexport const other = 1;\n"}
+    assert _api(base, head) == [("connect", "removed", "measured", None)]
+
+
+def test_a_typescript_re_export_keeps_the_name():
+    base = {"a.ts": "export function f() {}\n"}
+    head = {"a.ts": "export { g as f } from './b';\n"}
+    assert _api(base, head) == []
+
+
+def test_a_package_face_elsewhere_does_not_cover_a_move():
+    base = {"pkg/old.py": "def connect(url):\n    return url\n"}
+    head = {
+        "pkg/new.py": "def connect(url):\n    return url\n",
+        "other/__init__.py": "from pkg.new import connect\n",
+    }
+    assert _api(base, head) == [("connect", "removed", "uncertain", "moved to pkg/new.py")]
+
+
+def test_a_side_that_parses_with_errors_or_a_lost_deleted_blob_reads_unknown():
+    from types import SimpleNamespace
+
+    from repowise.core.analysis.change_health.sources import FileChange
+
+    base = {"a.py": b"def f(x):\n    return x\n", "gone.py": b"def g():\n    return 1\n"}
+    head = {"a.py": b"def f(\n"}
+
+    class _Source:
+        def read(self, sha, paths):
+            side = {"a.py": base["a.py"]} if sha == "b" else head  # gone.py's blob is lost
+            return {p: side[p] for p in paths if p in side}
+
+    pair = SimpleNamespace(
+        base_sha="b",
+        head_sha="h",
+        working_tree=False,
+        changes=[
+            FileChange(head_path="a.py", base_path="a.py", status="modified"),
+            FileChange(head_path=None, base_path="gone.py", status="deleted"),
+        ],
+        rename_map=lambda: {},
+    )
+    got_base, got_head, unparsed, _ = st._parsed_sides(_Source(), pair, ["a.py", "gone.py"])
+    assert (got_base, got_head, unparsed) == ([], [], ["a.py", "gone.py"])
+
+
+def test_a_new_same_named_function_with_another_contract_is_no_move():
+    base = {"old_client.py": "def connect(url):\n    return url\n", "server.py": "X = 1\n"}
+    head = {"server.py": "X = 1\n\n\ndef connect(host, port):\n    return host\n"}
+    assert _api(base, head) == [("connect", "removed", "measured", None)]
+
+
+def test_a_change_names_the_public_symbols_it_brought_into_being():
+    base = {
+        "a.py": "from impl import connect\n\n\ndef keep():\n    return 1\n",
+        "old.py": "def moving(url):\n    return url\n",
+        "c.py": "class Base:\n    pass\n\n\nclass Client(Base):\n    pass\n",
+    }
+    head = {
+        "a.py": (
+            "def keep():\n    return 1\n\n\ndef fresh():\n    return 2\n\n\n"
+            "def _hidden():\n    return 3\n\n\ndef connect(url):\n    return url\n"
+        ),
+        "new.py": "def made():\n    return 4\n\n\ndef moving(url):\n    return url\n",
+        "old.py": "from new import moving\n",
+        "c.py": (
+            "class Base:\n    pass\n\n\nclass Client(Base):\n    def send(self):\n        return 1\n\n\n"
+            "class Plain:\n    def go(self):\n        return 1\n"
+        ),
+    }
+    _, inputs = _sides(base, head)
+    # `connect` was reachable from a.py already, through its import; `moving`
+    # only moved; `Client.send` may override what `Base` gave it.
+    assert st.api_added(inputs) == ["a.py::fresh", "c.py::Plain", "c.py::Plain::go", "new.py::made"]
+
+
+
+def test_members_of_a_class_brought_in_or_once_inheriting_are_no_births():
+    base = {
+        "a.py": "from impl import Client\n",
+        "b.py": "class Base:\n    pass\n\n\nclass Server(Base):\n    pass\n",
+    }
+    head = {
+        "a.py": "class Client:\n    def send(self, m):\n        return m\n",
+        "b.py": "class Base:\n    pass\n\n\nclass Server:\n    def serve(self):\n        return 1\n",
+    }
+    _, inputs = _sides(base, head)
+    # `Client` was imported before and `Server` inherited before: their
+    # members may have been reachable already.
+    assert st.api_added(inputs) == []
+
+
+def _commit(root: Path, files: dict[str, str | None], when: str, message: str) -> str:
+    for rel, text in files.items():
+        if text is None:
+            (root / rel).unlink()
+    _write(root, {k: v for k, v in files.items() if v is not None})
+    _git(root, "add", "-A")
+    # Author and committer at the same moment: the committer time is the main line's clock.
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Ann",
+        "GIT_AUTHOR_EMAIL": "ann@example.com",
+        "GIT_COMMITTER_NAME": "Ann",
+        "GIT_COMMITTER_EMAIL": "ann@example.com",
+        "GIT_AUTHOR_DATE": when,
+        "GIT_COMMITTER_DATE": when,
+    }
+    subprocess.run(["git", "commit", "-q", "-m", message], cwd=root, env=env, check=True)
+    return _git(root, "rev-parse", "HEAD")
+
+
+@pytest.mark.asyncio
+async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_break(tmp_path):
+    # The history behind #7569 and #7607: before the window, paths.py has
+    # `is_test_path` and `old_api`. Inside it, a small change edits the file,
+    # a second small change adds `is_test_project_dir`, and a large change
+    # removes both it and `old_api`. Only the large change is read (the
+    # briefing reads the 30 largest), so the birth is in no read shape.
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from repowise.core.changes import ranking as rk
+    from repowise.core.changes.collect import change_structure
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        init_db,
+        upsert_repository,
+    )
+    from repowise.core.persistence.database import get_session
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "commit.gpgsign", "false")
+    path = "src/lib/paths.py"
+    base = "def is_test_path(p):\n    return 'test' in p\n\n\ndef old_api():\n    return 1\n"
+    seed = _commit(root, {path: base}, "2026-01-01T00:00:00Z", "seed")
+    edited = base + "\n\ndef other():\n    return 2\n"
+    edit = _commit(root, {path: edited}, "2026-02-01T00:00:00Z", "edit")
+    added = edited + "\n\ndef is_test_project_dir(segment):\n    return segment.endswith('.Tests')\n"
+    add = _commit(root, {path: added}, "2026-02-02T00:00:00Z", "add")
+    removed = (
+        "def is_test_path(p):\n    return _is_test_project_dir(p)\n\n\n"
+        "def other():\n    return 2\n\n\n"
+        "def _is_test_project_dir(s):\n    return s.endswith('.Tests')\n"
+    )
+    head = _commit(root, {path: removed}, "2026-02-03T00:00:00Z", "remove")
+
+    engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
+    await init_db(engine)
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo_row = await upsert_repository(session, name="repo", local_path=str(root))
+            big = SimpleNamespace(
+                change_id="pr-3",
+                head_sha=head,
+                identity_kind=None,
+                merged_at=datetime(2026, 2, 3, tzinfo=UTC),
+            )
+            facts = await change_structure(session, repo_row.id, root, big, history=True)
+    finally:
+        await engine.dispose()
+    assert {(r["symbol"], r["certainty"]) for r in facts.api} == {
+        ("is_test_project_dir", "measured"),
+        ("old_api", "measured"),
+    }
+    jan1, feb2 = 1767225600, 1769990400
+    assert facts.api_history == {
+        f"{path}::is_test_project_dir": {"commit": add, "gained": feb2, "since": 0},
+        f"{path}::old_api": {"commit": seed, "gained": jan1, "since": 0},
+    }
+
+    def change(cid: str, sha: str, day: int):
+        return SimpleNamespace(
+            change_id=cid,
+            head_sha=sha,
+            merged_at=datetime(2026, 2, day),
+            files_json=json.dumps([{"path": path}]),
+            files_changed=1,
+        )
+
+    window = [change("pr-3", head, 3), change("pr-2", add, 2), change("pr-1", edit, 1)]
+    marked = rk.mark_born({"pr-3": rk.shape_from_facts(facts)}, window)["pr-3"].api
+    assert {(r["symbol"], r["certainty"]) for r in marked} == {
+        ("is_test_project_dir", "uncertain"),  # the window's reader never had it
+        ("old_api", "measured"),  # a real break: it was there at the start
+    }
+
+
+def _history_repo(tmp_path: Path, steps: list[dict[str, str | None]]) -> tuple[Path, list[str]]:
+    root = tmp_path / "hist"
+    root.mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "commit.gpgsign", "false")
+    shas = [
+        _commit(root, files, f"2026-01-{day:02d}T00:00:00Z", f"step {day}")
+        for day, files in enumerate(steps, start=1)
+    ]
+    return root, shas
+
+
+def _history(root: Path, head: str, *sids: str, landed: int | None = None) -> dict:
+    from repowise.core.analysis.change_health.sources import GitRevisionSource
+
+    pair = GitRevisionSource(str(root)).resolve(head)
+    when = int(_git(root, "log", "-1", "--format=%ct", head)) if landed is None else landed
+    rows = []
+    for sid in sids:
+        path, *rest = sid.split("::")
+        rows.append({"symbol_id": sid, "path": path, "symbol": rest[-1], "certainty": "measured"})
+    return st.api_history(str(root), pair, when, rows)
+
+
+def test_a_symbol_brought_in_from_elsewhere_has_no_history_that_says_born(tmp_path):
+    # Moved in from another file (one with a non-ASCII name, which git quotes
+    # unless asked not to), bound by a wildcard import or exported under an
+    # alias before, or added to a class that inherited until just before: the
+    # reader may have had it, so its absence is known from no time at all.
+    root, shas = _history_repo(
+        tmp_path,
+        [
+            {
+                "src/café.py": "def foo():\n    return 1\n",
+                "w.py": "from impl import *\n",
+                "k.py": "from base import Base\n\n\nclass K(Base):\n    pass\n",
+                "api.ts": "function impl() {}\nexport { impl as baz };\n",
+            },
+            {"src/café.py": "X = 1\n", "b.py": "def foo():\n    return 1\n"},
+            {"w.py": "def bar():\n    return 1\n", "k.py": "class K:\n    pass\n"},
+            {"k.py": "class K:\n    def run(self):\n        return 2\n"},
+            {"c.py": "def fresh():\n    return 3\n", "api.ts": "export function baz() {}\n"},
+            {"e.py": "X = 0\n"},
+        ],
+    )
+    sids = ("b.py::foo", "w.py::bar", "api.ts::baz", "k.py::K::run", "c.py::fresh")
+    got = _history(root, shas[-1], *sids)
+    for sid in ("b.py::foo", "w.py::bar", "api.ts::baz"):
+        assert got[sid]["since"] == got[sid]["gained"], sid
+    day = 86400
+    assert got["c.py::fresh"] == {"commit": shas[4], "gained": 1767225600 + 4 * day, "since": 0}
+    # `run`'s file lacked it cleanly only from step 3 on (step 1 inherited).
+    assert got["k.py::K::run"]["since"] == 1767225600 + 2 * day
+    # A change whose head is not where it landed (split out of a merge) reads none.
+    assert _history(root, shas[-1], "c.py::fresh", landed=1) == {}
+
+
+def test_a_declaration_lost_without_its_name_count_changing_still_ends_its_run(tmp_path):
+    # `def foo` became `# foo`: the name's count holds, so `git log -S` would
+    # skip the loss and take step 1 as the last gain. Every line naming it
+    # counts, so the gain is step 3's, and step 2's comment means the reader
+    # may have had it (the name was in the file just before).
+    root, shas = _history_repo(
+        tmp_path,
+        [
+            {"a.py": "def foo():\n    return 1\n"},
+            {"a.py": "# foo\n"},
+            {"a.py": "# foo\n\n\ndef foo():\n    return 2\n"},
+            {"z.py": "Y = 2\n"},
+        ],
+    )
+    got = _history(root, shas[-1], "a.py::foo")["a.py::foo"]
+    assert got["commit"] == shas[2] and got["since"] == got["gained"]
+
+
+def test_a_declaration_whose_name_was_already_in_the_file_still_reads_its_history(tmp_path):
+    # `# foo` then `def foo`: the name's count holds, so `git log -S` would
+    # skip the declaration's arrival. Here `foo` was declared, dropped, and
+    # declared again. The file lacked it from step 3 on, so a window whose
+    # oldest change is step 4 began without it; one whose oldest change is
+    # step 3 began on step 2's file, which had it (``since`` is not before).
+    root, shas = _history_repo(
+        tmp_path,
+        [
+            {"a.py": "# foo\n"},
+            {"a.py": "def foo():\n    return 1\n"},
+            {"a.py": "X = 1\n"},
+            {"a.py": "def foo():\n    return 2\n"},
+            {"z.py": "Y = 2\n"},
+        ],
+    )
+    got = _history(root, shas[-1], "a.py::foo")["a.py::foo"]
+    assert got["commit"] == shas[3] and got["since"] == 1767225600 + 2 * 86400
+
+
+def test_a_shallow_clone_reads_no_birth_at_its_cut(tmp_path):
+    # In a clone cut short, the oldest commit has no parent but is no first
+    # commit: a symbol there since long before reads not known, never born.
+    root, shas = _history_repo(
+        tmp_path,
+        [{"a.py": "def old():\n    return 1\n"}, {"b.py": "X = 1\n"}, {"c.py": "Y = 2\n"}],
+    )
+    assert _history(root, shas[-1], "a.py::old")["a.py::old"]["since"] == 0
+    clone = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "2", root.as_uri(), str(clone))
+    assert _history(clone, shas[-1], "a.py::old") == {}
+    # Cut where the file lacked it: that version is no first version, so the
+    # lack is known only from its time (the full history agrees here).
+    root, shas = _history_repo(
+        tmp_path / "cut",
+        [
+            {"a.py": "def foo():\n    return 1\n"},
+            {"a.py": "X = 1\n"},
+            {"a.py": "def foo():\n    return 2\n"},
+            {"b.py": "Y = 2\n"},
+        ],
+    )
+    clone = tmp_path / "cut-shallow"
+    _git(tmp_path, "clone", "-q", "--depth", "3", root.as_uri(), str(clone))
+    day2 = 1767225600 + 86400
+    assert _history(root, shas[-1], "a.py::foo")["a.py::foo"]["since"] == day2
+    assert _history(clone, shas[-1], "a.py::foo")["a.py::foo"]["since"] == day2

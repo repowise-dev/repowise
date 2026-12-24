@@ -231,6 +231,7 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 
 - It refreshes the graph, git metadata, health, dead code and, when the graph changes shape, the knowledge graph.
 - A failed best-effort step (git metadata, decisions, dead code, ...) still exits 0. It is listed in the completion panel and the JSON `done` event's `degraded` array, and the next update retries it.
+- In a workspace, a repo that fails to update does not stop the others. It is named with the reason, the run exits `2`, and the JSON `done` event has `ok: false` and `outcome: "members_failed"`.
 - After a single repo, `update` runs [`repowise sources sync`](#repowise-sources-sync) for its configured plugin sources. A failing source prints one line and the update still exits 0.
 - With `--defer-docs`, `status` reports `stale_pages`. Run `update --index-only` to render the template pages, and `update --full` for the model-written ones.
 - A workspace repo without `.repowise/` gets first-time indexing (index-only, free).
@@ -538,7 +539,7 @@ repowise next --horizon quarter --all
 
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
 - While a setup step is left, the list opens with **Finish setup first**: connect your agent (or restart it and ask about the repo), then the docs step (`repowise update --full` or `repowise generate --dry-run`).
-- Setup rows follow one ladder on every surface: 1 the map (sync), 2 your agent, 3 written answers (docs with a model), 4 coverage, 5 the running system (runtime evidence, error trackers, plugin sources), 6 team (hosted), 7 depth (settings, always-load, distill, decisions). The setup count (`setup.open`) counts rungs 1-5 with a step left.
+- Setup rows follow one ladder on every surface: 1 the map (sync), 2 your agent, 3 written answers (docs with a model), 4 coverage, 5 the running system (runtime evidence, error trackers, plugin sources), 6 team (hosted), 7 depth (settings, always-load, distill, decisions). The setup count (`setup.open`) counts rungs 1-5 with a step left. A keyless index is set up. The model rows (`docs_model_ready`, `provider_missing`, `provider_none`) and the onboarding `write_docs` stage stand on the depth rung, so they never hold the count open or lead the list. Rung 3 keeps `build_docs`: an index with no pages yet builds them from code, with no key.
 - Groups: **Now**, **Worth planning**, **Improve what Repowise can see**. Each row gives impact, facts, done-when and a command. Depth rows fold into one line that `--all` expands.
 - **Improve what Repowise can see** asks for a coverage report or runtime evidence when none is stored or it went stale. Its command is `repowise coverage setup` or `repowise evidence setup`.
 - On the running-system rung, a row per first-party plugin the repo gives a reason for (Sentry or OpenTelemetry, Postgres, GitHub or GitLab issues) names the evidence and the first step left. JSON carries the catalog id as `plugin`.
@@ -613,7 +614,7 @@ repowise dead-code --safe-only --min-confidence 0.8 --repo backend
 |------|--------------|---------|
 | `--min-confidence` | Minimum confidence. | `0.4` |
 | `--safe-only` | Only safe-to-delete findings. | off |
-| `--kind` | `unreachable_file`, `unused_export`, `unused_internal`, `zombie_package`. | all |
+| `--kind` | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package`. | all |
 | `--format` | `table`, `json`, `md`. | `table` |
 | `--include-internals` / `--no-include-internals` | Private/underscore symbols. | off |
 | `--include-zombie-packages` / `--no-include-zombie-packages` | Unused declared packages. | on |

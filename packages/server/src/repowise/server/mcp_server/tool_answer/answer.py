@@ -215,7 +215,9 @@ from repowise.server.mcp_server.tool_answer.retrieval import (
 from repowise.server.mcp_server.tool_answer.scope import (
     ScopeResolution,
     resolve_scope,
+    scope_gap_note,
     scope_label,
+    scope_miss_note,
 )
 from repowise.server.mcp_server.tool_answer.symbols import (
     _anchor_symbol_hits,
@@ -382,7 +384,7 @@ async def _run_retrieval_pipeline(
         await _intersection_boost(question, hits, ctx)
     # Damped and normalised within the candidate set: a tie-breaker only.
     with contextlib.suppress(Exception):
-        await _apply_pagerank_bias(hits, ctx)
+        await _apply_pagerank_bias(hits, ctx, repo_id)
     # 1-hop walk rescues "right module, wrong file" near-misses.
     with contextlib.suppress(Exception):
         hits = await _expand_via_graph(hits, ctx, repo_id, exclude_spec)
@@ -448,7 +450,7 @@ async def _run_retrieval_pipeline(
     # call trace answers the question: its entry file must keep the lead.
     if not traced:
         with contextlib.suppress(Exception):
-            hits = await _expand_via_parent_page(hits, question, ctx)
+            hits = await _expand_via_parent_page(hits, question, ctx, repo_id)
     # Demote noise (decisions on non-why, test/generated/vendored files the
     # question does not ask for, files in another language than the question's)
     # below real pages. Non-dropping; after anchoring, which never injects noise
@@ -997,23 +999,11 @@ async def _resolve_scope(ask: _Ask, scope: str | None) -> ScopeResolution:
         return ScopeResolution(_normalize_scope(scope), [], [])
 
 
-def _missing_label(scoped: ScopeResolution) -> str:
-    return ", ".join(f"{p}/" for p in scoped.missing)
-
-
 def _scope_miss_payload(ask: _Ask, scoped: ScopeResolution) -> dict:
     """The reply when no prefix of the scope holds an indexed file: nothing was
     searched, and the nearest existing directories are what to retry with."""
-    retry = (
-        f"Nearest indexed directories: {', '.join(scoped.nearest)}. "
-        "Retry with one of them, or omit scope."
-        if scoped.nearest
-        else "Omit scope to search the whole repository."
-    )
     payload = _no_answer_payload(
-        f"Scope {_missing_label(scoped)} holds no indexed file, so nothing was searched. " + retry,
-        repository=ask.repository,
-        t0=ask.t0,
+        scope_miss_note(scoped), repository=ask.repository, t0=ask.t0
     )
     if scoped.nearest:
         payload["scope_suggestions"] = scoped.nearest
@@ -1026,11 +1016,8 @@ def _with_scope_note(payload: dict, scoped: ScopeResolution) -> dict:
     Set per call, never inherited: a cached reply may carry another call's note.
     """
     payload.pop("scope_note", None)
-    if scoped.missing and scoped.scope:
-        payload["scope_note"] = (
-            f"{_missing_label(scoped)} holds no indexed file; "
-            f"searched {scope_label(scoped.scope)} only."
-        )
+    if note := scope_gap_note(scoped):
+        payload["scope_note"] = note
     return payload
 
 

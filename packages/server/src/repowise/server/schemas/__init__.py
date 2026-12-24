@@ -268,6 +268,7 @@ if TYPE_CHECKING:
         RepoCreate,
         RepoDeletedResponse,
         RepoResponse,
+        RepoSettings,
         ReposSummaryResponse,
         RepoSummaryRow,
         RepoUpdate,
@@ -351,6 +352,7 @@ if TYPE_CHECKING:
     )
     from .zoom import (
         ZoomContainerResponse,
+        ZoomEntryFileResponse,
         ZoomExternalResponse,
         ZoomMapResponse,
         ZoomMetricsResponse,
@@ -594,6 +596,7 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
         "RepoCreate",
         "RepoDeletedResponse",
         "RepoResponse",
+        "RepoSettings",
         "ReposSummaryResponse",
         "RepoSummaryRow",
         "RepoUpdate",
@@ -671,6 +674,7 @@ _EXPORTS: dict[str, tuple[str, ...]] = {
     "views": ("ChartView", "SectionView", "TableView", "ViewPartList"),
     "zoom": (
         "ZoomContainerResponse",
+        "ZoomEntryFileResponse",
         "ZoomExternalResponse",
         "ZoomMapResponse",
         "ZoomMetricsResponse",
@@ -909,6 +913,7 @@ __all__ = [
     "RepoCreate",
     "RepoDeletedResponse",
     "RepoResponse",
+    "RepoSettings",
     "RepoStatsResponse",
     "RepoSummaryRow",
     "RepoUpdate",
@@ -989,6 +994,7 @@ __all__ = [
     "WorkspaceUnmatchedConsumer",
     "WorkspaceUnresolvedLink",
     "ZoomContainerResponse",
+    "ZoomEntryFileResponse",
     "ZoomExternalResponse",
     "ZoomMapResponse",
     "ZoomMetricsResponse",

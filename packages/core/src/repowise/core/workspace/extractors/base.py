@@ -105,9 +105,9 @@ def _comment_mask(suffix: str, content: str, strings: bool = False) -> str | Non
 
 class _FileMemo:
     """What one file's dialects share: each gate token's presence, the masks,
-    and the offsets of calls located but not named."""
+    the offsets of calls located but not named, and whether a dialect failed."""
 
-    __slots__ = ("lines", "masks", "tokens", "unresolved")
+    __slots__ = ("failed", "lines", "masks", "tokens", "unresolved")
 
     def __init__(self) -> None:
         self.tokens: dict[str, bool] = {}
@@ -115,6 +115,7 @@ class _FileMemo:
         self.masks: dict[bool, str | None] = {}
         self.lines: tuple[list[str], list[str]] | None = None
         self.unresolved: set[int] = set()
+        self.failed = False
 
 
 @dataclass(frozen=True)
@@ -131,6 +132,9 @@ class ScanContext:
     ``index`` is the repo's read-only symbol table, when the repo has one.
     Every dialect may ignore it and read ``content`` exactly as before.
 
+    ``imports`` says which file of the repo a JS or TS import names, from the importing
+    file and the specifier as written; None for a package or a module nobody has.
+
     Gates and comments are read here once per file, however many dialects
     ask: :meth:`has_any` memoizes each token, and the comment mask is built
     the first time a match asks about it, so a file nothing matches in never
@@ -145,6 +149,7 @@ class ScanContext:
     index: RepoIndex | None = None
     repo_root: Path | None = None
     sql_dialect: str | None = None
+    imports: Callable[[str, str], str | None] | None = None
     _memo: _FileMemo = field(default_factory=_FileMemo, init=False, repr=False, compare=False)
 
     def has_any(self, tokens: tuple[str, ...]) -> bool:
@@ -161,6 +166,14 @@ class ScanContext:
     def note_unresolved(self, offset: int) -> None:
         """Record a call at *offset* whose destination this file cannot settle."""
         self._memo.unresolved.add(offset)
+
+    def note_failure(self) -> None:
+        """Record that a dialect raised on this file, so what was read may be short."""
+        self._memo.failed = True
+
+    @property
+    def failed(self) -> bool:
+        return self._memo.failed
 
     @property
     def unresolved_calls(self) -> int:
@@ -182,6 +195,11 @@ class ScanContext:
             return False
         mask = self._mask(strings)
         return mask is not None and mask[offset] != content[offset]
+
+    @property
+    def uncommented(self) -> str:
+        """The content with its comments blanked at the same offsets."""
+        return self._mask() or self.content
 
     def in_comment(self, offset: int) -> bool:
         """Whether a match at *offset* (leading whitespace skipped) sits in a comment."""
@@ -305,6 +323,28 @@ def _decoded(raw: bytes) -> str:
     if "\r" in content:
         content = content.replace("\r\n", "\n").replace("\r", "\n")
     return content
+
+
+def held_source_files(
+    root: Path,
+    held: Mapping[str, bytes | None],
+    extensions: frozenset[str],
+    exclude: Callable[[str], bool] | None = None,
+) -> Iterator[tuple[str, str, str]]:
+    """:func:`iter_source_files` over the files another walk of *root* already found.
+
+    *held* is ``{path: bytes}``; a file held without its bytes is read here.
+    """
+    for path, raw in held.items():
+        suffix = os.path.splitext(path)[1].lower()
+        if suffix not in extensions or (exclude is not None and exclude(path)):
+            continue
+        if raw is None:
+            try:
+                raw = (root / path).read_bytes()
+            except OSError:
+                continue
+        yield path, suffix, _decoded(raw)
 
 
 def read_source_files(

@@ -49,9 +49,6 @@ ActionRule = Literal[
     # them) and their sources, and the generic "profile a real run" last.
     # The agent rung has no row: ``setup.onboarding_step`` leads with it.
     "sync_hook_missing",
-    "docs_model_ready",
-    "provider_missing",
-    "provider_none",
     "coverage_found",
     "coverage_missing",
     "coverage_stale",
@@ -64,6 +61,9 @@ ActionRule = Literal[
     "always_load_suggested",
     "distill_suggested",
     "decisions_unchecked",
+    "docs_model_ready",
+    "provider_missing",
+    "provider_none",
 ]
 ACTION_RULES: tuple[str, ...] = get_args(ActionRule)
 
@@ -96,9 +96,15 @@ RUNG_LABELS: dict[str, str] = {
 #: yet offers the finish-setup pass again.
 RULE_RUNG: dict[str, int] = {
     "sync_hook_missing": RUNGS["map"],
-    "docs_model_ready": RUNGS["answers"],
-    "provider_missing": RUNGS["answers"],
-    "provider_none": RUNGS["answers"],
+    # Keyless is a complete setup: written answers from a model are an
+    # optional upgrade on the tuning rung, never a step the ladder waits on.
+    # The three model rows (a model found but not writing the docs, a
+    # signed-in agent CLI found but not set as the provider, nothing found)
+    # never show together. The answers rung keeps its onboarding stage: an
+    # index with no pages yet builds them from code, with no key.
+    "docs_model_ready": RUNGS["depth"],
+    "provider_missing": RUNGS["depth"],
+    "provider_none": RUNGS["depth"],
     "coverage_found": RUNGS["coverage"],
     "coverage_missing": RUNGS["coverage"],
     "coverage_stale": RUNGS["coverage"],

@@ -201,7 +201,7 @@ ranked fix-first queue, refactoring plans and dead code.<br />
 <a href="docs/layers/CODE_HEALTH.md">Code health</a> · <a href="docs/layers/REFACTORING.md">Refactoring</a>
 </td>
 <td width="50%" valign="top">
-<img src=".github/assets/readme/system-map.webp" alt="Workspace system map: services across three repositories with their health and the HTTP and data contracts between them" width="100%" />
+<img src=".github/assets/readme/system-map.webp" alt="Workspace system map: the checkout service of a shop selected, with a line from the service that calls it and to the six it calls" width="100%" />
 <h3>Follow it across repos</h3>
 Services and the HTTP, gRPC and event contracts between them, with a guard for
 breaking changes and the consumer files they affect.<br />
@@ -450,7 +450,7 @@ advertised surface, against answer keys we did not write.
 | **Health that predicts bugs** | **2.3x** CodeScene's recall of later-buggy files at the same review budget. *2,770 files, p=0.003* |
 | **Performance evidence** | Measured time lands on the exact function with **0 wrong joins** on every gate. On our own code, `repowise health` runs **1.7x** faster and a production query **about 6x**. *1.7x from paired A/A runs, 6x from the same EXPLAIN before and after* |
 | **Command output** | Up to **99.5%** smaller (`npm ci`), 89% for `git log`, 86% for `git diff`, no error line lost |
-| **Call graph the compiler agrees with** | **94.2% to 99.8%** precision on Go, TypeScript, Dart, C and Python, graded by each language's own toolchain. Against four other tools, none that finds as much of the graph gets more of it right, in 7 of 7 cells |
+| **Call graph the compiler agrees with** | **94.2% to 100%** precision on Go, TypeScript, Dart, C and Python, graded by each language's own toolchain. Against four other tools, none that finds as much of the graph gets more of it right, in 7 of 7 cells |
 | **Scale** | **15 million lines** (dotnet/runtime) on one laptop. Building the call graph takes **75 MB**, 10x less than the next tool |
 
 **[Every result, in plain English, with the method →](docs/BENCHMARKS.md)** ·

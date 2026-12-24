@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.extractors.http import HttpExtractor
 
 _COMMON = "import { Controller, Get, Post, Delete, Version } from '@nestjs/common';\n"
@@ -293,6 +295,220 @@ class TestReviewedEdges:
             },
         )
         assert _routes(repo) == {("POST", "/b/cats")}
+
+
+def _left_out(repo: Path) -> int:
+    stats: dict[str, int] = {}
+    HttpExtractor().extract(repo, "api", stats=stats)
+    return stats.get("http_provider_unresolved", 0)
+
+
+_GET = _controller("  @Get()\n  a() {}\n  @Get('b')\n  b() {}\n")
+
+
+class TestImportedConstants:
+    """What the bootstrap or a decorator names in another module."""
+
+    @pytest.mark.parametrize(
+        ("main", "module"),
+        [
+            ("import { PREFIX } from './k';\napp.setGlobalPrefix(PREFIX);\n", "export const PREFIX = 'api';\n"),
+            ("import { PREFIX as P } from './k.js';\napp.setGlobalPrefix(`${P}`);\n", "const PREFIX = 'api';\nexport { PREFIX };\n"),
+            ("import { K } from './k';\napp.setGlobalPrefix(K.app.prefix);\n", "export const K = { app: { prefix: 'api' } } as const;\n"),
+            ("import { K } from 'src/k';\napp.setGlobalPrefix(K.P);\n", "export enum K { P = 'api' }\n"),
+            ("import { K } from './k';\nconst p = `${K.A}i`;\napp.setGlobalPrefix(p);\n", "export class K { static readonly A = 'ap'; }\n"),
+            ("import K from './k';\napp.setGlobalPrefix(K.P);\n", "const Keys = { P: 'api' };\nexport default Keys;\n"),
+            (
+                "import { PREFIX } from './k';\n// import { PREFIX } from './old';\napp.setGlobalPrefix(PREFIX);\n",
+                "/*\nexport const PREFIX = 'old';\n*/\nexport const PREFIX = 'api'; // was 'v1'\n",
+            ),
+            (
+                "import { PREFIX } from './k';\napp.setGlobalPrefix(PREFIX);\n",
+                "const BASE = 'a';\nexport const PREFIX = BASE\n  + `${'pi'}`;\nfunction f() { const other = 'x'; }\n",
+            ),
+            (
+                "import { K } from './k';\nconsole.log(K['P'], Object.keys(K));\napp.setGlobalPrefix(K.P);\n",
+                "export const K = Object.freeze({\n  // P: 'old',\n  P: 'api',\n  n: 1,\n  f() {},\n});\n",
+            ),
+        ],
+    )
+    def test_a_settled_one_is_read(self, tmp_path: Path, main: str, module: str) -> None:
+        repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
+        assert _routes(repo) == {("GET", "/api/cats"), ("GET", "/api/cats/b")}
+        assert _left_out(repo) == 0
+
+    @pytest.mark.parametrize(
+        "module",
+        [
+            "export const PREFIX = process.env.PREFIX || 'api';\n",
+            "export const PREFIX = getContextPath('api');\n",
+            "export let PREFIX = 'api';\n",
+            "const PREFIX = 'api';\n",  # not exported
+            "export * from './x';\nexport * from './y';\n",  # two declare it
+            "export { PREFIX } from '@org/config';\n",
+            "export * from './x';\nexport let PREFIX = 'l';\n",  # its own export wins over the star's
+            "export * from './x';\nexport const { PREFIX } = env;\n",
+            "export * from './x';\nexport const Q = 1, PREFIX = env.x;\n",
+            "export * from './x';\nexport function PREFIX() {}\n",
+            "export * from './x';\nexport declare const PREFIX: string;\n",
+            "export type * from './x';\n",
+            "export * from './x';\nexport * as PREFIX from './y';\n",
+            "export const PREFIX = 'api/'\n  + process.env.X;\n",
+            "export const PREFIX = 'api'\n  .concat(x);\n",
+            "export const PREFIX = { a: 'api' }[env];\n",
+            "import { PREFIX } from './x';\nfunction f() { const PREFIX = 'inner'; }\nexport { PREFIX };\n",
+        ],
+    )
+    def test_one_the_source_does_not_settle_is_counted(self, tmp_path: Path, module: str) -> None:
+        main = "import { PREFIX } from './k';\napp.enableVersioning({ prefix: `${PREFIX}v`, defaultVersion: '1' });\n"
+        repo = _write(
+            tmp_path,
+            {
+                "src/main.ts": main,
+                "src/k.ts": module,
+                "src/x.ts": "export const PREFIX = 'x';\n",
+                "src/y.ts": "export const PREFIX = 'y';\n",
+                "src/c.controller.ts": _GET,
+                "test/c.controller.ts": _GET,  # no part of what the app serves
+            },
+        )
+        assert _routes(repo) == set()
+        assert _left_out(repo) == 2
+
+    @pytest.mark.parametrize(
+        ("main", "module"),
+        [
+            ("", "export const K = { p: 'api' };\nK.p = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\nK['p'] = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\nObject.assign(K, load());\n"),
+            ("", "export const K = { p: 'api', ...over };\n"),
+            ("", "export const K = { p: 'api', [k]: 'x' };\n"),
+            ("", "export const K = { p: 'api' } || x;\n"),
+            ("", "export const K = { p: 'api', get p() { return x; } };\n"),
+            ("", "export const K = { p: 'api', p };\n"),
+            ("", "export const K = { p: 'api' };\nconst c = K;\nc.p = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\n(<any>K).p = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\n[K.p] = f();\n"),
+            ("", "export class K { static p = 'api'; static { this.p = process.env.P; } }\n"),
+            ("", "export const K = { p: 'api' 'x' };\n"),
+            ("merge(K, load());\n", "export const K = { p: 'api' };\n"),
+            ("", "export const K = { p: 'api' };\nconst c = K as any;\nc.p = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\nconst L = { K };\nL.K.p = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\nfor (const c of [K]) c.p = process.env.P;\n"),
+            ("", "export const K = { p: 'api' };\nK[name] = process.env.P;\n"),
+            ("", "export const K = { p: 'api', init() { this.p = process.env.P; } };\n"),
+            ("", "export class K { static p = 'api'; static f() { const s = this; s.p = x; } }\n"),
+            ("K.p = process.env.P;\n", "export const K = { p: 'api' };\n"),
+        ],
+    )
+    def test_an_object_something_else_may_set_is_not_read(
+        self, tmp_path: Path, main: str, module: str
+    ) -> None:
+        main = f"import {{ K }} from './k';\n{main}app.setGlobalPrefix(K.p);\n"
+        repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
+        assert _routes(repo) == set()
+        assert _left_out(repo) == 2
+
+    @pytest.mark.parametrize(
+        ("use", "settled"),
+        [
+            ("f(K.app)", False),  # it may write to `K.app.p`
+            ("const c = K.app; c.p = x", False),
+            ("f(K[name])", False),
+            ("Object.values(K).forEach(f)", False),
+            ("const c = Object.freeze(K); c.app.p = x", False),
+            ("f(K.app.p, K.q)", True),
+            ("const c = K.other; c.p = x", True),
+            ("K.app.q = x", True),
+            ("log(`${K.app.p}` + K.q, typeof K)", True),
+        ],
+    )
+    def test_only_the_members_a_use_can_reach_are_in_doubt(
+        self, tmp_path: Path, use: str, settled: bool
+    ) -> None:
+        module = "export const K = { app: { p: 'api' }, 'app.p': 'other', other: { p: 'b' }, q: 'q' };\n"
+        main = f"import {{ K }} from './k';\n{use};\napp.setGlobalPrefix(K.app.p);\n"
+        repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
+        assert _left_out(repo) == (0 if settled else 2)
+        assert _routes(repo) == ({("GET", "/api/cats"), ("GET", "/api/cats/b")} if settled else set())
+
+    @pytest.mark.parametrize(
+        ("use", "settled"), [("registerEnumType(K, { name })", True), ("(K as any).P = x", False)]
+    )
+    def test_an_enum_handed_on_stays_as_declared(self, tmp_path: Path, use: str, settled: bool) -> None:
+        main = f"import {{ K }} from './k';\n{use};\napp.setGlobalPrefix(K.P);\n"
+        module = "export enum K { P = 'api' }\nIsEnum(K);\n"
+        repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
+        assert _left_out(repo) == (0 if settled else 2)
+
+    def test_an_instance_that_sets_its_own_fields_leaves_the_statics(self, tmp_path: Path) -> None:
+        module = "export class K { static P = 'api'; constructor(a) { this.P = a; } }\n"
+        main = "import { K } from './k';\napp.setGlobalPrefix(K.P);\n"
+        repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": module, "src/c.controller.ts": _GET})
+        assert _left_out(repo) == 0
+
+    @pytest.mark.parametrize(
+        "main",
+        [
+            "function setup(app, P: string) {\n  app.setGlobalPrefix(P);\n}\n",
+            "const setup = P => app.setGlobalPrefix(P);\n",
+            "const [P] = f();\napp.setGlobalPrefix(P);\n",
+            "function setup({ P }) { app.setGlobalPrefix(P); }\n",
+        ],
+    )
+    def test_a_name_the_file_binds_itself_is_not_the_import(self, tmp_path: Path, main: str) -> None:
+        files = {"src/main.ts": "import { P } from './k';\n" + main, "src/k.ts": "export const P = 'api';\n"}
+        repo = _write(tmp_path, {**files, "src/c.controller.ts": _GET})
+        assert _routes(repo) == set()
+        assert _left_out(repo) == 2
+
+    @pytest.mark.parametrize("module", ["enum K { A = 'api', P = A }", "class K { static A = 'api'; static P = K.A }"])
+    def test_a_member_names_the_one_beside_it(self, tmp_path: Path, module: str) -> None:
+        main = "import { K } from './k';\napp.setGlobalPrefix(K.P);\n"
+        files = {"src/main.ts": main, "src/k.ts": f"const A = 'outer';\nexport {module}\n"}
+        repo = _write(tmp_path, {**files, "src/c.controller.ts": _GET})
+        assert _routes(repo) == {("GET", "/api/cats"), ("GET", "/api/cats/b")}
+
+    def test_members_built_from_each_other_do_not_multiply_the_work(self, tmp_path: Path) -> None:
+        lines = ["export const K0 = { p: 'a', q: 'b' };\n"]
+        lines += [
+            f"export const K{n} = {{ p: `${{K{n - 1}.p}}${{K{n - 1}.q}}`, q: K{n - 1}.q }};\n"
+            for n in range(1, 30)
+        ]
+        main = "import { K29 } from './k';\napp.setGlobalPrefix(K29.q);\n"
+        repo = _write(tmp_path, {"src/main.ts": main, "src/k.ts": "".join(lines), "src/c.controller.ts": _GET})
+        assert _routes(repo) == {("GET", "/b/cats"), ("GET", "/b/cats/b")}
+
+    @pytest.mark.parametrize("spec", [".", "./", "../boot/"])
+    def test_a_directory_is_its_index_not_the_file_beside_it(self, tmp_path: Path, spec: str) -> None:
+        repo = _write(
+            tmp_path,
+            {
+                "src/boot/main.ts": f"import {{ P }} from '{spec}';\napp.setGlobalPrefix(P);\n",
+                "src/boot/index.ts": "export const P = 'api';\n",
+                "src/boot.ts": "export const P = 'wrong';\n",
+                "src/c.controller.ts": _GET,
+            },
+        )
+        assert _routes(repo) == {("GET", "/api/cats"), ("GET", "/api/cats/b")}
+
+    def test_a_barrel_a_controller_reads_its_path_and_version_through(self, tmp_path: Path) -> None:
+        head = "import { V, ROUTES } from '../common';\n@Controller({ path: ROUTES.CATS, version: V.TWO })"
+        repo = _write(
+            tmp_path,
+            {
+                "src/main.ts": "app.enableVersioning();\n",
+                "src/common/index.ts": "export * from './other';\nexport { V } from './v';\nexport * from './routes';\n"
+                    "export * from './again';\n",
+                # A second barrel over the same module, and back to the first.
+                "src/common/again.ts": "export * from './routes';\nexport * from './index';\n",
+                "src/common/other.ts": "export const OTHER = 1;\n",
+                "src/common/v.ts": "export enum V { ONE = '1', TWO = '2' }\n",
+                "src/common/routes.ts": "export const ROUTES = { CATS: 'cats' };\n",
+                "src/cats/c.controller.ts": _controller("  @Get()\n  a() {}\n", head),
+            },
+        )
+        assert _routes(repo) == {("GET", "/v2/cats")}
 
 
 def test_a_declared_mount_two_files_disagree_on_reads_as_ambiguous() -> None:

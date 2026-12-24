@@ -348,6 +348,36 @@ class TestGetWorkspace:
         assert backend["doc_coverage_pct"] == 70.0
 
     @pytest.mark.asyncio
+    async def test_repo_entry_says_whether_the_index_is_behind_its_checkout(
+        self, tmp_path: Path
+    ) -> None:
+        """Behind, current and unknown are three answers, never two."""
+        indexed, moved = "a" * 40, "b" * 40
+        _create_workspace_repo_db(tmp_path, "backend")
+        _create_workspace_repo_db(tmp_path, "frontend")
+        for alias, head in (("backend", moved), ("frontend", indexed)):
+            _write_json(
+                tmp_path / alias / ".repowise" / "state.json", {"last_sync_commit": indexed}
+            )
+            (tmp_path / alias / ".git").mkdir()
+            (tmp_path / alias / ".git" / "HEAD").write_text(head + "\n", encoding="utf-8")
+        app = _make_workspace_app(ws_config=_make_ws_config(), workspace_root=str(tmp_path))
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            repos = {r["alias"]: r for r in (await c.get("/api/workspace")).json()["repos"]}
+        assert repos["backend"]["index_behind"] is True
+        assert (repos["backend"]["indexed_commit"], repos["backend"]["live_head"]) == (
+            indexed[:12],
+            moved[:12],
+        )
+        assert repos["frontend"]["index_behind"] is False
+
+        # No checkout to compare against: unknown, not current.
+        (tmp_path / "frontend" / ".git" / "HEAD").unlink()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            repos = {r["alias"]: r for r in (await c.get("/api/workspace")).json()["repos"]}
+        assert repos["frontend"]["index_behind"] is None
+
+    @pytest.mark.asyncio
     async def test_member_stats_are_read_again_only_after_the_index_moves(
         self, tmp_path: Path
     ) -> None:
@@ -399,6 +429,7 @@ class TestGetWorkspace:
         data = resp.json()
         assert data["contract_summary"]["total_contracts"] == 4
         assert data["contract_summary"]["total_links"] == 1
+        assert data["contract_summary"]["links_between_repos"] == 1
         assert data["contract_summary"]["by_type"]["http"] == 3
 
     @pytest.mark.asyncio
@@ -1359,7 +1390,13 @@ class TestGetSystemGraph:
             resp = await c.get("/api/workspace/system-graph", params={"view": "map"})
             bad = await c.get("/api/workspace/system-graph", params={"view": "nope"})
         assert resp.status_code == 200
-        assert resp.json() == {"version": 1, "generated_at": "", "nodes": [], "edges": [], "groups": []}
+        assert resp.json() == {
+            "version": 1,
+            "generated_at": "",
+            "nodes": [],
+            "edges": [],
+            "groups": [],
+        }
         assert bad.status_code == 422
 
 
@@ -2073,6 +2110,44 @@ class TestGetWorkspaceSetup:
         assert data["prompt"].startswith("You are Claude Code")
         assert "this workspace: `./backend`." in data["prompt"]
         assert "`./frontend`" not in data["prompt"]
+
+    @pytest.mark.asyncio
+    async def test_first_calls_are_the_setup_rows_own_and_open_no_index(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from repowise.core.analysis.actions import setup as setup_rules
+
+        asked: list[Path] = []
+
+        def usage(root):
+            asked.append(Path(root))
+            at = "2026-11-20T10:00:00Z" if Path(root).name == "backend" else None
+            return {"agent_calls": 1, "claude_code_calls": 0, "first_call_at": at}
+
+        monkeypatch.setattr(setup_rules, "agent_usage", usage)
+        monkeypatch.setattr(workspace, "resolve_session_factory", MagicMock(side_effect=AssertionError))
+        app = _make_workspace_app(ws_config=_make_ws_config(), workspace_root=str(tmp_path))
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            data = (await c.get("/api/workspace/setup/first-calls")).json()
+        # The member with no call yet is left out.
+        assert data == {"first_calls": {"backend": "2026-11-20T10:00:00Z"}}
+        assert asked == [(tmp_path / m.path).resolve() for m in _make_ws_config().repos]
+
+        # A member that cannot be read is left out, not a failed poll.
+        for error in (PermissionError, RuntimeError):
+
+            def broken(root, error=error):
+                if Path(root).name != "backend":
+                    raise error(root)
+                return usage(root)
+
+            monkeypatch.setattr(setup_rules, "agent_usage", broken)
+            assert workspace._first_calls(_make_ws_config(), tmp_path) == data["first_calls"]
+
+        async with AsyncClient(
+            transport=ASGITransport(app=_make_workspace_app()), base_url="http://test"
+        ) as c:
+            assert (await c.get("/api/workspace/setup/first-calls")).status_code == 404
 
     def test_stored_data_that_no_longer_counts_reads_stale_never_on(self) -> None:
         assert workspace._evidence_state(True, (), stale=True) == "stale"

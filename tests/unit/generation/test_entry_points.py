@@ -238,6 +238,10 @@ def test_example_entries_rank_after_the_systems_own():
         "src/cli.py",
         "samples/app/App.java",
     ]
+    # ``com/example`` is a package name, not a sample.
+    app = "src/main/java/com/example/demo/DemoApplication.java"
+    paths = ["benchmarks/main.py", app, "samples/app/src/main/java/com/example/Main.java"]
+    assert rank_entry_point_paths(paths)[0] == app
 
 
 def test_a_header_is_never_an_execution_start():

@@ -49,6 +49,13 @@ class WorkspaceRepoEntry(BaseModel):
     # Optional skip reason captured in state.json — surfaced as a
     # transparency hint when docs are disabled.
     docs_skip_reason: str | None = None
+    # Index-vs-checkout freshness, read as ``GET /api/repos/summary`` reads it.
+    # ``index_behind`` is ``None`` when the comparison could not run (no git
+    # checkout, no recorded index commit, not indexed), never ``False``, so
+    # "current" and "unknown" stay separable.
+    indexed_commit: str | None = None
+    live_head: str | None = None
+    index_behind: bool | None = None
 
 
 class WorkspaceCrossRepoSummary(BaseModel):
@@ -63,6 +70,8 @@ class WorkspaceCrossRepoSummary(BaseModel):
 class WorkspaceContractSummary(BaseModel):
     total_contracts: int = 0
     total_links: int = 0
+    #: The links whose two ends are in different repositories.
+    links_between_repos: int = 0
     by_type: dict[str, int] = {}
 
 
@@ -232,6 +241,11 @@ class WorkspaceServiceLinkEntry(BaseModel):
     #: when that end has no stored contract row or predates origins.
     provider_origin: str | None = None
     consumer_origin: str | None = None
+    #: The one line of each end's HTTP or gRPC contract. None when the file
+    #: holds it on more than one line or may do so, when the line was not
+    #: recorded, and for other kinds, which keep only a file's first site.
+    provider_line: int | None = None
+    consumer_line: int | None = None
     package_dep: WorkspacePackageDepEntry | None = None
     co_change: WorkspaceCoChangeEntry | None = None
 
@@ -335,6 +349,8 @@ class WorkspaceSystemNode(BaseModel):
     is_orphan_provider: bool = False
     is_orphan_consumer: bool = False
     is_isolated: bool = False
+    #: What it provides, by contract type. Empty in a graph an older release wrote.
+    provides: dict[str, int] = {}
     #: Id of the service group this node belongs to; None when ungrouped.
     group: str | None = None
 
@@ -477,6 +493,8 @@ class WorkspaceExtractionDiagnostics(BaseModel):
     #: ``None`` on an artifact written before the count existed.
     unrecognised_message_files: dict[str, int] | None = None
     unrecognised_message_file_count: int | None = None
+    #: Per repo, routes located whose full path the source does not settle.
+    http_routes_unresolved: dict[str, int] = {}
 
     symbol_identity: dict[str, WorkspaceSymbolIdentity] = {}
     schema_coverage: WorkspaceSchemaCoverage = WorkspaceSchemaCoverage()
@@ -505,9 +523,12 @@ class WorkspaceGraphEvidence(BaseModel):
 
     state: Literal["measured", "partial", "insufficient"]
     determined: bool
+    #: What an architecture score rests on, in words, shown wherever the score is.
+    coverage: str = ""
     summary: str = ""
     reasons: list[WorkspaceEvidenceReason] = []
     services: int = 0
+    services_covered: int = 0
     runtime_edges: int = 0
     build_edges: int = 0
     providers: int = 0
@@ -532,6 +553,8 @@ class WorkspaceSystemMapEdge(WorkspaceSystemEdge):
     contract_refs: list[str] | None = None
     #: Distinct refs the full edge keeps.
     ref_count: int = 0
+    #: The refs are gRPC services as a whole, not methods of one.
+    whole_services: bool = False
 
 
 class WorkspaceSystemGraphMapResponse(BaseModel):

@@ -129,7 +129,7 @@ _QUOTED_RE = re.compile(r"\"([^\"\n]{2,60})\"|'([^'\n]{2,60})'")
 _IDENT_FULL = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 
 
-def _code_shaped(token: str) -> bool:
+def code_shaped(token: str) -> bool:
     """Whether a bare word reads as code: snake, camel or dotted, never an English word."""
     if len(token) < 4 or token.endswith("."):
         return False
@@ -147,7 +147,7 @@ def cited_identifiers(texts: Iterable[str]) -> set[str]:
             if _IDENT_FULL.fullmatch(span) and len(span) >= 3 and "/" not in span:
                 out.add(span)
         for word in _WORD_RE.findall(_BACKTICK_RE.sub(" ", text)):
-            if _code_shaped(word):
+            if code_shaped(word):
                 out.add(word)
     return out
 
@@ -240,7 +240,7 @@ def _anchor_of(token: str) -> str | None:
     # One with no lower-case letter and no underscore (``X4EU3J``) is an id, not a name.
     leaf = token.rsplit(".", 1)[-1]
     readable = "_" in leaf.strip("_") or any(c.islower() for c in leaf)
-    return leaf if readable and _code_shaped(leaf) else None
+    return leaf if readable and code_shaped(leaf) else None
 
 
 def _literal_anchor(lit: str) -> bool:
@@ -271,7 +271,7 @@ def _bare_names(text: str) -> set[str]:
     for word in _WORD_RE.finditer(text):
         leaf = word.group().rsplit(".", 1)[-1]
         called = text[word.end() : word.end() + 1] == "("
-        if len(leaf) >= 4 and ("_" in leaf.strip("_") or (called and _code_shaped(leaf))):
+        if len(leaf) >= 4 and ("_" in leaf.strip("_") or (called and code_shaped(leaf))):
             out.add(leaf)
     return out
 
