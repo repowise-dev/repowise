@@ -41,7 +41,9 @@ if TYPE_CHECKING:
 # File names that say "the program" and nothing about which one.
 _UNNAMED = frozenset({"main", "__main__", "program", "app", "index", "server"})
 # Where one file can be a program and a module of another. Elsewhere the language says.
-_MODULE_LANGUAGES = frozenset({"python", "typescript", "javascript", "vue", "svelte", "astro"})
+_MODULE_LANGUAGES = frozenset(
+    {"python", "php", "typescript", "javascript", "vue", "svelte", "astro"}
+)
 # ``Startup.cs`` is loaded by the ``Program.cs`` beside it.
 _MAIN_GUARD = re.compile(r"if __name__ == ")
 _LIBRARY_STEMS = GLUE_STEMS | {"__init__", "Startup"}
@@ -134,6 +136,7 @@ def _programs(
         graph,
         {f.path: f.language for f in files if _starts_a_program(graph, f)},
         installed,
+        services,
         read,
     )
     beside = Counter(services.service_of(path) for path in started)
@@ -143,11 +146,11 @@ def _programs(
         if same_name[service, (own := PurePosixPath(path).name)] > 1:
             own = path.removeprefix(f"{service}/") if service else path
         # A script beside other code says nothing about its service; a ``main`` does.
-        speaks = PurePosixPath(path).stem.lower() in _UNNAMED or (
-            graph.nodes[path].get("language") not in _MODULE_LANGUAGES
-        )
-        alone = speaks and beside[service] == 1
-        name = _program_name(path, alone, services, repo_root) or own
+        main = PurePosixPath(path).stem.lower() in _UNNAMED
+        speaks = main or graph.nodes[path].get("language") not in _MODULE_LANGUAGES
+        at_root = main and str(PurePosixPath(path).parent) == (service or ".")
+        whole = at_root or (speaks and beside[service] == 1)
+        name = _program_name(path, whole, services, repo_root) or own
         yield Entry(_main_of(graph, path), PROGRAM, name, path, file=path)
 
 
@@ -169,7 +172,9 @@ def _starts_a_program(graph: Any, info: Any) -> bool:
     spec = REGISTRY.get(info.language)
     if spec is None or not spec.is_code or spec.is_infra:
         return False
-    if PurePosixPath(info.path).stem in _LIBRARY_STEMS and not info.is_application_main:
+    # PHP's ``index.php`` is the page a web server runs.
+    front = info.is_application_main or info.language == "php"
+    if PurePosixPath(info.path).stem in _LIBRARY_STEMS and not front:
         return False
     return info.language not in _MODULE_LANGUAGES or not any(
         source.startswith("framework:") for source in graph.predecessors(info.path)
@@ -177,12 +182,17 @@ def _starts_a_program(graph: Any, info: Any) -> bool:
 
 
 def _one_each(
-    graph: Any, started: Mapping[str, str], installed: Collection[str], read: LineReader
+    graph: Any,
+    started: Mapping[str, str],
+    installed: Collection[str],
+    services: RepoServices,
+    read: LineReader,
 ) -> list[str]:
     """The files of *started* (``path -> language``) that are programs of their own.
 
     Not a command a manifest installs, listed already, not the ``python -m`` way
-    into another, and not a module of another that has a program's file name.
+    into another, not a module of another that has a program's file name, and not
+    a second start of one .NET project.
     """
     starts = {*started, *installed}
     fronts = {
@@ -192,13 +202,29 @@ def _one_each(
         and not (starts - {path}).isdisjoint(graph.successors(path))
     }
     starts -= fronts
+    seconds = _seconds_of_a_dotnet_project(started, services)
     return sorted(
         path
         for path, language in started.items()
         if path not in installed
         and path not in fronts
         and not _is_module(graph, path, language, starts, read)
+        and path not in seconds
     )
+
+
+def _seconds_of_a_dotnet_project(started: Mapping[str, str], services: RepoServices) -> set[str]:
+    """A project builds one program: the platform folders of a MAUI app start the
+    same one. The start kept is the one nearest the project file, a ``Program`` first."""
+    by_project: dict[str, list[str]] = {}
+    for path, language in started.items():
+        if language in ("csharp", "razor") and (service := services.service_of(path)):
+            by_project.setdefault(service, []).append(path)
+
+    def order(path: str) -> tuple[int, bool, str]:
+        return path.count("/"), not PurePosixPath(path).stem.endswith("Program"), path
+
+    return {p for paths in by_project.values() for p in sorted(paths, key=order)[1:]}
 
 
 def _is_module(
@@ -247,17 +273,17 @@ def _main_of(graph: Any, path: str) -> str:
 
 
 def _program_name(
-    path: str, alone: bool, services: RepoServices, repo_root: Path | str | None
+    path: str, whole: bool, services: RepoServices, repo_root: Path | str | None
 ) -> str:
-    """The binary a program's folder names, else its service or project when it is
-    the only one there; empty when only its file tells it apart."""
+    """The binary a program's folder names, else its service or project when it
+    is that one's program (*whole*); empty when only its file tells it apart."""
     p = PurePosixPath(path)
     parts = p.parts
     if len(parts) >= 3 and parts[-3] in ("cmd", "bin") and p.stem == "main":
         return parts[-2]
     if len(parts) >= 2 and parts[-2] == "bin" and p.suffix == ".rs":
         return p.stem
-    if not alone:
+    if not whole:
         return ""
     if (service := services.service_of(path)) is not None:
         return services.name_of(service)

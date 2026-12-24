@@ -180,6 +180,24 @@ def test_every_service_is_listed_under_its_own_name(tmp_path: Path) -> None:
     ]
 
 
+def test_a_dotnet_project_is_one_program(tmp_path: Path) -> None:
+    project = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>'
+    platform = "namespace Shop;\npublic class Program {\n    static void Main(string[] args) {\n        Run(args);\n    }\n}\n"
+    listed = _listed(
+        tmp_path,
+        {
+            "Shop/Shop.csproj": project,
+            "Shop/Program.cs": "var app = Build();\napp.Run();\n",
+            "Shop/Platforms/iOS/Program.cs": platform,
+            "Shop/Platforms/Tizen/Program.cs": platform,
+            "Admin/Admin.csproj": project,
+            "Admin/Program.cs": "var app = Build();\napp.Run();\n",
+        },
+    )
+    programs = {name: node for (kind, name), node in listed.items() if kind == "program"}
+    assert programs == {"Shop": "Shop/Program.cs", "Admin": "Admin/Program.cs"}
+
+
 ROUTES_PY = """from db import load
 
 
