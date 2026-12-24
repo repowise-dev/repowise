@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -59,6 +59,7 @@ from ..report import ORIENTATION_PROSE_WORD_BUDGET
 from ..structural_labels import structural_page_title
 from ..styles.registry import DEFAULT_STYLE
 from .reuse import files_digest, group_material, model_reuse_key
+from .written_check import check_written
 
 log = structlog.get_logger(__name__)
 
@@ -546,8 +547,12 @@ class PerTypeGenerationMixin:
         capabilities: Sequence[Capability] = (),
         material: Any = None,
         structural_only: bool = False,
+        page_titles: Collection[str] = (),
     ) -> GeneratedPage:
-        """Write the front page; *structural_only* renders the keyless page this run."""
+        """Write the front page; *structural_only* renders the keyless page this run.
+
+        *page_titles* are the stored pages it may name besides those in its prompt.
+        """
         ctx = self._assembler.assemble_repo_overview(
             repo_structure,
             pagerank,
@@ -621,6 +626,9 @@ class PerTypeGenerationMixin:
         # A fresh reply carries the names block; a reused one takes the names
         # the stored page kept.
         prose, names = split_names(response.content)
+        prose = check_written(
+            prose, user_prompt, evidence.included, page_titles
+        )
         response = replace(response, content=prose)
         names = names or prior_names
         overview_grounding_evidence: dict[str, str] = {}
@@ -783,6 +791,13 @@ class PerTypeGenerationMixin:
             stub = self._stub_onboarding_page(spec, ctx, target)
             page = _stub_fallback(stub, "onboarding", exc)
             return self._attach_source_evidence(page, page_key, evidence)
+        written = check_written(
+            response.content,
+            user_prompt,
+            evidence.included,
+            signals.page_titles,
+        )
+        response = replace(response, content=written)
         # Grounding post-check: strip ungrounded path/symbol citations from the
         # output. Runs on fresh AND reused content (``response.content`` carries
         # the prior page's bytes on a cache hit), so an existing user's cached
