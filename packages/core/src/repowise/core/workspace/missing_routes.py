@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from repowise.core.workspace.contracts import Contract, ContractLink, normalize_contract_id
 from repowise.core.workspace.diagnostics import (
@@ -72,7 +72,10 @@ def find_suspects(
     first: dict[_Key, Contract] = {}
     for c in calls:
         if not c.meta.get("external"):
-            first.setdefault(_key(c.repo, c.file_path, c.contract_id), c)
+            key = _key(c.repo, c.file_path, c.contract_id)
+            kept = first.setdefault(key, c)
+            if kept.symbol_id != c.symbol_id:  # two functions make it, so neither speaks for it
+                first[key] = replace(kept, symbol_id=None)
     neighbours = _Neighbours(calls, links, diagnostics)
     routes = _Routes([c for c in contracts if c.contract_type == "http" and c.role == "provider"])
 

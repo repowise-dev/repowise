@@ -113,6 +113,15 @@ def test_a_call_that_holds_every_fact_is_a_suspect():
     assert (s.row.contract_id, s.repo, s.word) == (MISSING, "api", "badges")
 
 
+def test_no_function_speaks_for_a_call_two_functions_make():
+    """One of the two may be used, so neither may name the call a leftover."""
+    path = "/api/teams/{param}/badges"
+    (s,) = _suspects(_store(routes=[_call(path, symbol_id=CALLER, line=3)]))
+    assert s.call.symbol_id == CALLER
+    (s,) = _suspects(_store(routes=[_call(path, symbol_id=f"{CLIENT}::all", line=9)]))
+    assert s.call.symbol_id is None
+
+
 @pytest.mark.parametrize(
     "call",
     [
