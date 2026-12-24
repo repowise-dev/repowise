@@ -248,7 +248,7 @@ and module-level matching (below) still need a map at the base or head.
 
 Selection names a file as a test when its name says so (`test_a.py`, `a.spec.ts`,
 `CartTests.cs`). In a test tree the text decides for the rest
-(`analysis/test_case_text.py`): `test/app.js` with an `it('...')`, `tests/build.rs` with a
+(`analysis/test_case_text.py`): `test/app.js` with an `it('...')`, a Cargo integration test with a
 `#[test]` or `CartTester.cs` with a `[Fact]` is a test, and a file with no case is a helper,
 whose importers run instead. A test found by its text runs and is treated as a helper too,
 since other tests may build on it: when no test is known to use it, a change reaching it
