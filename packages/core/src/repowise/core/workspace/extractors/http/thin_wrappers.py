@@ -151,7 +151,10 @@ _BODY_RE = re.compile(
 )
 
 
-_UNREAD = "?"
+# A method the wrapper's request does not show: the one a call writes in its argument ``a`` or
+# ``b`` (``?a,b``), else the verb of the wrapper's name (``?a||POST``), else the one a call that
+# passes none makes (``?a??GET``), where the options it passes can be read.
+_ASSUMED_RE = re.compile(r"\?(?P<params>[\w$,]*)(?:(?P<how>\|\||\?\?)(?P<verb>[A-Z]+))?")
 
 #: ``(method, url, lead)`` of a request, the method None when it is there and unread.
 _Request = tuple["str | None", str, "str | None"]
@@ -165,9 +168,8 @@ class Wrapper:
 
     ``method`` is a verb, ``${param}`` or ``${param.key}`` when a caller passes
     it (``${param.key||POST}`` when the wrapper has one of its own), or ``""``
-    for the GET a request with no method makes. ``?a,b`` is a method this
-    reader cannot tell: a call that writes one in its argument ``a`` or ``b`` says it, and no
-    reader guesses at the others.
+    for the GET a request with no method makes. One the request does not show is
+    :data:`_ASSUMED_RE`.
     """
 
     params: tuple[str, ...]
@@ -574,11 +576,8 @@ def _passed_method(
     wrapper: Wrapper, args: list[str], scope: tuple[str, ...], strings: FileStrings, local: Local
 ) -> str | None:
     """The method *wrapper* requests with when called with *args*, ``None`` when unread."""
-    if wrapper.method.startswith(_UNREAD):
-        read = wrapper.method.removeprefix(_UNREAD).split(",")
-        passes = [arg for param, arg in zip(wrapper.params, args, strict=False) if param in read]
-        written = (_method(arg, scope, strings, local) for arg in passes)
-        return next((m for m in written if m and "${" not in m), None)
+    if (assumed := _ASSUMED_RE.fullmatch(wrapper.method)) is not None:
+        return _assumed_for(assumed, wrapper, args, scope, strings, local)
     hole = _METHOD_HOLE_RE.fullmatch(wrapper.method)
     if hole is None or hole.group("param") not in wrapper.params:
         return wrapper.method
@@ -586,9 +585,27 @@ def _passed_method(
     arg = args[index].strip() if index < len(args) else ""
     key = hole.group("key")
     passed = _method(arg, scope, strings, local, key) if key else _verb(arg, scope, strings)
-    if hole.group("whole") and passed == "" and METHOD_ENTRY_RE.search(arg):
-        return None  # `{ init: { method: 'POST' } }` may still reach the request
     return _overridden(hole.group("default") or "", passed)
+
+
+def _assumed_for(
+    assumed: re.Match[str],
+    wrapper: Wrapper,
+    args: list[str],
+    scope: tuple[str, ...],
+    strings: FileStrings,
+    local: Local,
+) -> str | None:
+    """The method a call passing *args* makes through a *wrapper* whose method is *assumed*."""
+    names, verb = assumed.group("params").split(","), assumed.group("verb") or ""
+    passed = [arg for param, arg in zip(wrapper.params, args, strict=False) if param in names]
+    read = [_method(arg, scope, strings, local) for arg in passed]
+    given = next((m for m in read if m and (verb or "${" not in m)), None)
+    if given is not None:
+        return _overridden("" if verb == "GET" else verb, given)
+    # `{ init: { method: 'POST' } }` may still reach the request
+    settled = None not in read and not any(METHOD_ENTRY_RE.search(arg) for arg in passed)
+    return verb or None if settled or assumed.group("how") == "||" else None
 
 
 def _hole_name(hole: re.Match[str]) -> str:
@@ -846,14 +863,14 @@ def _assumed_method(file: _File, fn: _Function) -> str:
 
     The caller's, where the body takes it from the options (``const { method = 'GET' } = options``)
     or only hands them on (``withAuth(options)``), over the verb the wrapper's name holds
-    (``apiPost``). :data:`_UNREAD` where the body sets one of its own that does not agree, with the
-    parameters the body reads, or none where it sets a verb whatever the caller passes.
+    (``apiPost``). No default where the body sets one of its own that does not agree, and no parameter
+    either where it sets a verb whatever the caller passes. Written as :data:`_ASSUMED_RE` reads it.
     """
     named = method_from_callee(fn.name, default="")
     body = file.content[fn.body_start : fn.body_end]
     used = [p for p in fn.params if re.search(rf"(?:(?<![\w$.])|(?<=\.{{3}})){re.escape(p)}(?![\w$])", body)]
-    unread = _UNREAD + ",".join(used)
-    options = next((p for p in used if _OPTIONS_NAME_RE.match(p)), None)
+    unread = "?" + ",".join(used)
+    options = [p for p in used if _OPTIONS_NAME_RE.match(p)]
     defaults: set[str] = set()
     for m in _METHOD_SET_RE.finditer(file.content, fn.body_start, fn.body_end):
         if not m.group(1) and m.group(4) is None and "method" not in file.code[m.start() : m.end()]:
@@ -863,21 +880,23 @@ def _assumed_method(file: _File, fn: _Function) -> str:
         else:
             value = file.content[m.end() : _expression_end(file.code, m.end())].strip()
             value = value.split("\n")[0] if m.group("into") else value
+        if value == "string":
+            continue  # a type
         read = _named_method(value, body, m.group("into") or "")
         if read is None:
             return unread
         source, verbs = read
         if source in fn.params:
-            options = source
+            options.append(source)
             defaults |= verbs
-        elif source or not verbs <= {"GET", named}:
-            return _UNREAD if m.group("into") and _is_outright(file.code, fn, m.start()) else unread
+        elif verbs if source else not verbs <= {"GET", named}:
+            return "?" if m.group("into") and _is_outright(file.code, fn, m.start()) else unread
     if len(defaults) > 1:
         return unread
-    default = next(iter(defaults), named)
-    if options is None:
-        return default or unread
-    return f"${{{options}.method?}}" if default in ("", "GET") else f"${{{options}.method||{default}}}"
+    if not options:
+        return named or unread
+    default = next(iter(defaults), named) or "GET"
+    return f"?{','.join(dict.fromkeys(options))}{'||' if default == named else '??'}{default}"
 
 
 def _module_path(rel_path: str) -> str:
