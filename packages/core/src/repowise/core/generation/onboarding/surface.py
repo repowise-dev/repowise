@@ -1,6 +1,6 @@
 """What a user types or calls, as the reader-facing pages list it.
 
-The commands, tools and public names come from :mod:`..flow_entries`, the one
+The commands, tools and public names come from :mod:`repowise.core.entries`, the one
 detector the walkthrough pages are selected from as well, so the front page,
 Getting Started and the walkthroughs name the same operations. This module
 adds what a reader needs on top: each entry's first docstring line and the
@@ -17,21 +17,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..flow_entries import (
-    API,
-    CLI,
-    TOOL,
-    DocSection,
-    Entry,
-    LineReader,
-    declared_entries,
-    doc_mentions,
-    entry_cite,
-    file_paths,
-    program_name,
-    python_scripts,
-    text_commands,
-)
+from repowise.core.entries.declared import declared_entries, entry_cite, text_commands
+from repowise.core.entries.model import API, CLI, TOOL, Entry
+from repowise.core.entries.programs import program_name, python_scripts
+from repowise.core.entries.source import LineReader, file_paths
+
+from ..flow_entries import DocSection, doc_mentions
 
 _MAX_COMMANDS = 20
 _MAX_TOOLS = 15

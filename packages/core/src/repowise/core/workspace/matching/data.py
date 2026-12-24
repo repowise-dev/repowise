@@ -15,11 +15,13 @@ from repowise.core.workspace.contracts import normalize_contract_id
 from repowise.core.workspace.origins import LinkStrategy
 
 from .common import internal
+from .schemas import in_test
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
 
     from .common import MatchState
+    from .schemas import SchemaScripts
 
 # How strongly a declaration claims a table: creating its schema, evolving it,
 # or only modelling it.
@@ -43,30 +45,58 @@ def accepts(provider: Contract, consumer: Contract) -> bool:
     return not embedded or provider.repo == consumer.repo
 
 
+def own_schema_first(providers: list[Contract], reader: Contract) -> list[Contract]:
+    """*providers* in *reader*'s repo when that repo creates the table, else all of them.
+
+    A repo that creates its table reads that one: another repo's table of the
+    same name (``users``, ``events``) is a second table. A repo that only models
+    or alters it may share another's, and keeps every candidate, as does one
+    whose tests alone create it (a fixture copies the shared schema).
+    """
+    own = [p for p in providers if p.repo == reader.repo]
+    creates = any(p.meta.get("schema") == "create" and not in_test(p) for p in own)
+    return own if creates else providers
+
+
+def own_database(
+    providers: list[Contract], reader: Contract, scripts: SchemaScripts
+) -> list[Contract]:
+    """*providers* that can declare *reader*'s own table: by its repo, then by its schema script."""
+    return scripts.of_own_database(own_schema_first(providers, reader), reader)
+
+
 def shared_table_pass(state: MatchState) -> None:
     """Link each service that only models a table to the one defining its schema.
 
     Only when exactly one service defines it (a migration or DDL creating or
-    altering it): two services that each migrate ``users`` are far more often
-    two apps with their own databases than one shared table, and two services
-    that only model a table say nothing about whose it is. Each modelling
+    altering it), counted in the modelling service's own repo when that repo
+    creates it (:func:`own_schema_first`): two services that each migrate
+    ``users`` are far more often two apps with their own databases than one
+    shared table, and two services that only model a table say nothing about
+    whose it is. A declaration in a test says nothing either way. Each modelling
     service is linked once, from its first model to the owner's strongest
-    declaration.
+    declaration in a schema of its own database (:class:`.schemas.SchemaScripts`).
     """
     for key, providers in state.provider_index.items():
         if not key.startswith("data::"):
             continue
         by_service: dict[tuple[str, str | None], list[Contract]] = defaultdict(list)
         for p in providers:
-            by_service[(p.repo, p.service)].append(p)
+            if not in_test(p):
+                by_service[(p.repo, p.service)].append(p)
         if len(by_service) < 2:
             continue
         best = [min(group, key=_rank) for group in by_service.values()]
         owners = [c for c in best if _rank(c)[0] < _MODEL_RANK]
-        if len(owners) != 1:
-            continue
-        owner = owners[0]
         for other in best:
+            defining = own_schema_first(owners, other)
+            if len(defining) != 1:
+                continue
+            owner = defining[0]
+            declared = state.schema_scripts.of_own_database(
+                by_service[(owner.repo, owner.service)], other
+            )
+            owner = min(declared, key=_rank)
             if other is not owner and not internal(owner, other) and accepts(owner, other):
                 state.add(other, owner, LinkStrategy.SHARED_TABLE)
 
@@ -76,7 +106,8 @@ def qualified_table_pass(state: MatchState) -> None:
 
     One side of a workspace can qualify where the other does not: a migration
     or ORM records ``owners`` while another repo's SQL reads ``core.owners``.
-    The bare name is the same table only when exactly one repo declares it:
+    The bare name is the same table only when exactly one repo declares it, or
+    the consumer's own repo creates it (:func:`own_schema_first`):
     two repos with ``owners`` are two tables far more often than one, the same
     uniqueness rule :func:`shared_table_pass` applies to declarations. Only
     consumers no provider claimed are tried, and the link is ``exact_id`` for
@@ -90,7 +121,8 @@ def qualified_table_pass(state: MatchState) -> None:
         schema, dot, bare = own[len("data::") :].partition(".")
         if not dot or not schema or not bare:
             continue
-        providers = state.provider_index.get(f"data::{bare}", [])
+        declared = [p for p in state.provider_index.get(f"data::{bare}", []) if not in_test(p)]
+        providers = own_database(declared, consumer, state.schema_scripts)
         if len({p.repo for p in providers}) != 1:
             continue
         for provider in providers:

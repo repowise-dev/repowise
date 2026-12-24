@@ -488,7 +488,7 @@ Opt-in. The top-scored entry points with a breadth-first call trace from each, m
 get_execution_flows(entry_point="src/cli/main.py::main", max_depth=4)
 ```
 
-Naming an `entry_point` adds `effects`: what running it does outside the process. Each row is one of `requests` (HTTP, gRPC, socket), `sends` (a message or event), `reads`, `writes` or `runs` (a database function, or a statement whose verb the code does not show), with the function and line, the calls it took to get there, and how sure the weakest call link is. The rows are a floor. `stopped` counts what the walk met and did not follow, and `not_read` names what it could not see, so an empty list never means the entry point does nothing. Requests and messages come from the stored contracts, which a workspace or `contracts.in_repo` keeps.
+Naming an `entry_point` adds `effects`: what running it does outside the process. Each row is one of `requests` (HTTP, gRPC, socket), `sends` (a message or event), `reads`, `writes` or `runs` (a database function, or a statement whose verb the code does not show), with the function and line, the calls it took to get there, and how sure the weakest call link is. The rows are a floor. `stopped` counts what the walk met and did not follow, and `not_read` names what it could not see, so an empty list never means the entry point does nothing. Requests and messages come from the stored contracts: the workspace's, or the repo's own unless `contracts.in_repo` is off.
 
 ---
 
@@ -546,9 +546,9 @@ get_blast_radius(targets=["backend"])
 
 ## `get_architecture`
 
-*Workspace only, opt-in.* Whole-system structure from structural edges: propagation cost, the largest cyclic core, service roles, and a deterministic 1 to 10 score. No parameters.
+*Workspace only, opt-in.* Whole-system structure from structural edges: propagation cost, the largest cyclic core, service roles, and a deterministic 1 to 10 score with what it covers. No parameters.
 
-**Returns** `score`, `architecture_type`, `propagation_cost_pct`, `core_members`, `role_breakdown` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_architecture)).
+**Returns** `score`, `score_coverage`, `architecture_type`, `propagation_cost_pct`, `core_members`, `role_breakdown` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_architecture)).
 
 ```
 get_architecture()

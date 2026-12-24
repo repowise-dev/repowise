@@ -1439,3 +1439,103 @@ def go(sink: Sink, xs):
     «plain»total(«inner»cost(x) for x in xs)
     sink.«method»take(x for x in xs)
 """) == {"plain": "total", "inner": "cost", "method": "Sink.take"}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "x = «n»make() if a \\\n        else 2",
+        "x = 1 if a \\\n        else «n»make()",
+        "x = a \\\n        and «n»make()",
+        "x = a \\\n        < «n»make()",
+        "x = a + \\\n        «n»make()",
+        "x = not \\\n        «n»make()",
+        "x = print(a, \\\n        «n»make())",
+        "x = [«n»make() \\\n        for _ in a if \\\n        a]",
+        "x = {1: \\\n        «n»make()}",
+        "x = a[\\\n        «n»make()]",
+        "x = lambda: \\\n        «n»make()",
+        "x: \\\n        int = «n»make()",
+        "assert a, \\\n        «n»make()",
+        "return \\\n        «n»make()",
+        "with a as b, \\\n        «n»make() as c: pass",
+        "del a, \\\n        b; «n»make()",
+    ],
+)
+def test_a_line_broken_by_a_backslash_keeps_the_calls_of_its_file(one, line: str) -> None:
+    found = one(f"def make(): return 1\ndef run(a, b):\n    {line}\ndef other(): «o»make()\n")
+    assert found == {"n": "make", "o": "make"}
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    ["T: abc.ABC", "T: abc.ABC | Shop", "T: (abc.ABC, Shop)", "T: Shop", "T", "*T", "**T"],
+)
+def test_a_type_parameter_keeps_the_calls_of_its_file(one, parameters: str) -> None:
+    """Its bound is read in the methods too, where the names of the file have other numbers."""
+    before = "".join(f"n{i} = {i}\n" for i in range(40))
+    found = one(f"""{before}import abc
+class Shop:
+    def open(self): ...
+class Pool[{parameters}]:
+    def __init__(self, first: Shop) -> None:
+        self.free: list[tuple[T, Shop]] = []
+        self.first: Shop = first
+    def get(self, one: T) -> T:
+        self.first.«a»open()
+        return one
+def pick[{parameters}](given: list[T], shop: Shop) -> T:
+    held: list[T] = given
+    shop.«b»open()
+    return held[0]
+""")
+    assert found == {"a": "Shop.open", "b": "Shop.open"}
+
+
+def test_a_value_of_a_bounded_type_parameter_has_the_members_of_its_bound(one) -> None:
+    found = one("""class Shop:
+    def open(self): ...
+class Pool[T: Shop]:
+    def __init__(self, item: T) -> None:
+        self.item: T = item
+    def run(self):
+        self.item.«a»open()
+def go[T: Shop](item: T):
+    item.«b»open()
+""")
+    assert found == {"a": "Shop.open", "b": "Shop.open"}
+
+
+@pytest.mark.parametrize("bound", ["abc.ABC", "(abc.ABC, Shop)", "Shop"])
+def test_a_bound_is_read_in_a_body_with_few_names(one, bound: str) -> None:
+    found = one(f"""import abc
+from typing import cast
+class Shop:
+    def open(self): ...
+def go[T: {bound}](shop: Shop):
+    items: list[T] = []
+    shop.«a»open()
+    return items
+def cut[T: {bound}](shop: Shop):
+    shop.«b»open()
+    return cast(list[T], [])
+class Pool:
+    @staticmethod
+    def make[T: {bound}](shop: Shop) -> list[T]:
+        items: list[T] = []
+        shop.«c»open()
+        return items
+""")
+    assert found == dict.fromkeys("abc", "Shop.open")
+
+
+def test_an_argument_named_as_a_form_of_the_facts_is_an_argument(one) -> None:
+    found = one("""class Shop:
+    def open(self): ...
+def same(slice): return slice
+shop = Shop()
+kept = same(slice=shop)
+def go():
+    kept.«a»open()
+""")
+    assert found == {"a": "Shop.open"}

@@ -51,6 +51,7 @@ link names how it was made, from a closed vocabulary with one confidence per val
 | `contracts.py` | `run_contract_extraction`, `ContractStore`, reuse and fingerprints, `CONTRACTS_VERSION` |
 | `manifests.py`, `maven_dependencies.py`, `cross_repo.py` | Package dependencies by ecosystem, cross-repo co-change, the overlay |
 | `system_graph.py` | `build_system_graph`, `SystemGraph.adjacency()` |
+| `run_view/` | What runs and what it talks to: `build.py` makes the view, `access.py` decides when it opens first and what a reader of some repos sees |
 | `graph_evidence.py` | `measured` / `partial` / `insufficient` for one graph |
 | `network_probe.py` | Counts files that call out but yielded no consumer contract |
 | `diagnostics.py` | Per-repo counts, unmatched reasons, coverage |
@@ -71,9 +72,10 @@ index take part.
 | 2a. Co-change and packages | `cross_repo.py::run_cross_repo_analysis` | `cross_repo_edges.json` |
 | 2b. Contract extraction and matching (runs alongside 2a) | `contracts.py::run_contract_extraction` | `contracts.json` |
 | 3. System graph | `system_graph.py::run_system_graph_build` | `system_graph.json`, diagnostics embedded |
-| 4. Breaking changes | `breaking_change.py`, the new store against the one on disk before step 2b | `breaking_changes.json` |
-| 5. Conformance and cycles | `conformance.py`, `cycles.py` | `conformance.json` |
-| 6. Workspace store | `store.py::refresh_workspace_store` | `workspace.db` |
+| 4. Run view | `run_view/`, from step 2b's contracts and names and step 1's services | `run_view.json` |
+| 5. Breaking changes | `breaking_change.py`, the new store against the one on disk before step 2b | `breaking_changes.json` |
+| 6. Conformance and cycles | `conformance.py`, `cycles.py` | `conformance.json` |
+| 7. Workspace store | `store.py::refresh_workspace_store` | `workspace.db` |
 
 Architecture metrics, blast radius and test impact are computed on read.
 
@@ -141,6 +143,8 @@ links are appended after it.
    consumer's host or base token is resolved, in order, through a
    `contracts.service_bases` entry, a repo alias (also the leading label of an
    internal DNS name such as `catalog.svc.cluster.local`), and the service-name map.
+   A host whose end the code sets at run time (`http://user${domain}`) is kept as
+   `meta['host_prefix']` and goes the same way, on that exact name only.
    The consumer's `meta` records `target_repo`, `target_via` (the source) and, for a
    map entry, `target_evidence` (the file). A public dotted host nothing maps is
    `external` and never linked. So is a call whose base token and path match a
@@ -170,7 +174,10 @@ links are appended after it.
    `base_resolved_pass`, `candidate_pass` (`unique_path`, `ambiguous_path`, `prefix_stripped`), `segment_pass` (`param_segment`) and `service_pass`; topic
    `binding_pass` (`binding_routed`); data `shared_table_pass` (`shared_table`) and
    `qualified_table_pass` (a `schema.table` consumer the exact pass missed links to a
-   bare `table` provider when exactly one repo declares it).
+   bare `table` provider when exactly one repo declares it). In the exact pass and
+   both of these, `data.own_schema_first` keeps a repo that creates a table to its own.
+   Within a repo, `SchemaScripts` (`matching/schemas.py`) takes the exact and model
+   links to another database's schema script, and to a model on that database, away.
    HTTP's `accepts` (`matching/http.py`) holds every pass to one rule: a generic
    operational path (`/health`, `/metrics`, the root) links only to the consumer's
    resolved target repo, or with none to its own repo when its base or host does not
@@ -234,6 +241,7 @@ with named reasons. Each rule is one function in `_RULES`:
 | `too_few_services` | `insufficient` |
 | `no_cross_service_edges` | `insufficient` |
 | `build_edges_only` (every edge is a `package` edge) | `partial` |
+| `services_without_runtime_edge` (linked only by a `package` edge) | `partial` |
 | `isolated_services` | `partial` |
 | `repos_without_contracts` (read, yielded nothing) | `partial` |
 
@@ -242,7 +250,7 @@ does with it:
 
 | Output | `insufficient` | `partial` |
 |--------|----------------|-----------|
-| Architecture metrics | Score, propagation cost, core size and cycle count are `None`, core members and roles empty; type `undetermined` | Figures computed, reasons attached |
+| Architecture metrics | Score, propagation cost, core size and cycle count are `None`, core members and roles empty; type `undetermined` | Figures computed, reasons attached. Every view prints `evidence.coverage` beside the score |
 | Conformance, `workspace check` | `cycles_determined: false`; "dependency cycles not determined", exit 0 | "no dependency cycles among the edges detected (partial evidence)" |
 | Blast radius | `evidence` attached | `evidence` attached |
 | MCP `get_architecture`, `get_blast_radius`, `get_conformance`, REST | Carry the same `evidence` block | Same |
@@ -266,6 +274,7 @@ Everything lives in `.repowise-workspace/`:
 | `contracts.json` | `contracts`, `contract_links`, `service_links`, `service_names`, `extraction_stats`, `repo_provenance` | `CONTRACTS_VERSION`; per repo `head`, `config_fp`, `services_fp`, `indexed`, `extracted_at`; the service-name map's `fingerprint` |
 | `cross_repo_edges.json` | Co-change pairs, package dependencies, repo summaries | File mtime against each repo's `state.json` |
 | `system_graph.json` | Nodes, edges, diagnostics, `repo_provenance` | `version` |
+| `run_view.json` | Programs, topics, stores, outside systems, and the edges between them, each with the file it was read from | `RUN_VIEW_VERSION`; a file of another version is not read |
 | `breaking_changes.json` | Provider breaks since the previous store | `generated_at` |
 | `conformance.json` | Violations, cycles, `evidence` | |
 | `analysis_config.json` | The `contracts:` and `conformance:` settings the last analysis ran with, and the version of each format it wrote. Either one changed: the next update runs the analysis with no repo changed | `WorkspaceConfig.analysis_fingerprint()`, `update/phases.py::_analysis_stamp` |
@@ -527,8 +536,8 @@ HTTP coverage is calls resolved over calls located, plus one per file making a n
   counts a token inside a string literal, counts each file once whatever its call
   count, and a file whose calls were located but unresolved can be counted both
   there and as unresolved.
-- Evidence is read from the graph alone. `build_edges_only` treats every `package`
-  edge as a build reference.
+- Evidence is read from the graph alone. Every `package` edge counts as a build
+  reference.
 - A member's refresh digest does not read the working tree: an uncommitted edit the
   editor generator reads live shows at the next commit, index write or day.
 - An extraction setting edit re-extracts every repo.

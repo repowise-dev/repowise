@@ -59,7 +59,7 @@ from repowise.core.workspace.origins import LinkStrategy, legacy_strategy
 from repowise.core.workspace.repo_index import load_services_by_repo, services_or_last
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Collection, Iterable
 
 _log = logging.getLogger("repowise.workspace.system_graph")
 
@@ -346,7 +346,7 @@ class SystemGraph:
 # ---------------------------------------------------------------------------
 
 
-def _node_id(repo: str, service_path: str | None) -> str:
+def node_id(repo: str, service_path: str | None) -> str:
     return repo if service_path is None else f"{repo}::{service_path}"
 
 
@@ -361,7 +361,7 @@ def resolve_service_id(
     like a package dependency on a whole repo). The builder and every read
     that maps a file to a service call this, so they cannot disagree.
     """
-    return _node_id(repo, _service_path(repo, file_path, services_by_repo))
+    return node_id(repo, _service_path(repo, file_path, services_by_repo))
 
 
 def _service_path(
@@ -406,6 +406,14 @@ def _provided_id(contract: Contract) -> str | None:
     return contract.contract_id
 
 
+def names_whole_services(contract_ids: Collection[str]) -> bool:
+    """Whether every id is a gRPC service as a whole (``Service/*``): what a client is
+    known to call when no method is named."""
+    return bool(contract_ids) and all(
+        cid.startswith("grpc::") and cid.endswith("/*") for cid in contract_ids
+    )
+
+
 class _GraphBuilder:
     """Accumulates nodes and aggregated edges as contracts/edges are walked.
 
@@ -429,7 +437,7 @@ class _GraphBuilder:
         like a package dependency on a whole repo).
         """
         service = _service_path(repo, file_path, self._services)
-        nid = _node_id(repo, service)
+        nid = node_id(repo, service)
         if nid not in self._nodes:
             self._nodes[nid] = SystemNode(
                 id=nid,

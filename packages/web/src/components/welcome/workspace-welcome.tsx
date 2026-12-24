@@ -46,7 +46,7 @@ export interface WorkspaceWelcomeFacts {
   /** Indexed members and their files. */
   repoCount: number;
   fileCount: number;
-  /** Contract links between members; null when not read. */
+  /** Contract links from one member to another; null when not read. */
   contractLinks: number | null;
   /** The pair that changed together most. */
   /** `sessions`: the work sessions the busiest cross-repo file pair shared. */
@@ -273,7 +273,7 @@ function WorkspaceCards({ facts, onNavigate }: { facts: WorkspaceWelcomeFacts; o
       series: 1,
       label: t("contracts.label"),
       value: format.number(facts.contractLinks),
-      unit: t("contracts.unit"),
+      unit: t("contracts.unit", { count: facts.contractLinks }),
       caption: t("contracts.caption"),
       href: "/workspace/contracts",
       open: t("contracts.open"),

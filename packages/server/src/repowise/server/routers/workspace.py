@@ -201,7 +201,9 @@ async def get_workspace(
         cross_repo_summary = WorkspaceCrossRepoSummary(**summary)
         if enricher.has_contract_data:
             cs = enricher.get_contract_summary()
-            contract_summary = WorkspaceContractSummary(**cs)
+            contract_summary = WorkspaceContractSummary(
+                **cs, links_between_repos=enricher.count_links_between_repos()
+            )
 
     return WorkspaceResponse(
         is_workspace=True,
