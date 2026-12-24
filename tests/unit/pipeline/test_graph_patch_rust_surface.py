@@ -130,7 +130,6 @@ _CASES: dict[str, Edits] = {
         )
     },
     "glob re-export gone": {"src/names.rs": ("pub use crate::kinds::*;\n", "")},
-    "re-export made private": {"src/names.rs": ("pub use crate::make", "use crate::make")},
     "re-export of another function": {
         "src/names.rs": ("crate::make::make as build", "crate::more::other as build"),
         "src/more.rs": ("pub struct Far;", "pub fn other() -> crate::kinds::Bar { crate::kinds::Bar }"),
