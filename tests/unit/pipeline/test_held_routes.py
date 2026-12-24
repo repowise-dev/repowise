@@ -16,14 +16,14 @@ from typing import Any
 
 import pytest
 from click.testing import CliRunner
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from repowise.cli.helpers import save_state
 from repowise.cli.main import cli
 from repowise.core.code_origin import _linguist_rules
 from repowise.core.ingestion import ASTParser
 from repowise.core.persistence.crud import list_http_routes, stored_routes_fingerprint
-from repowise.core.persistence.models import Repository
+from repowise.core.persistence.models import HealthFileMetric, Repository
 from repowise.core.pipeline import held_routes, run_pipeline
 from repowise.core.pipeline.full_index import index_repo_full
 from repowise.core.pipeline.phases import ingestion
@@ -442,6 +442,33 @@ def test_a_file_that_stops_parsing_keeps_the_rows_its_stored_symbols_give(
     assert reads == [True, False]
     updated = _stored(repo)
     assert "/people" in _paths(updated)
+    assert updated == _reread(repo)
+
+
+def test_a_file_that_stops_parsing_is_judged_as_the_store_will_judge_it(
+    repo: Path, reads, monkeypatch
+) -> None:
+    """Its health row goes with the parse, so the path decides its origin, not the old row."""
+    _index(repo)
+    reads.clear()
+
+    async def judged_vendored(session: Any, repo_id: str) -> None:
+        await session.execute(
+            update(HealthFileMetric)
+            .where(HealthFileMetric.file_path == "api/app.py")
+            .values(code_origin="vendored")
+        )
+        await session.commit()
+
+    _with_store(repo, judged_vendored)
+    next((repo / ".repowise").rglob("parse_cache.pkl")).unlink()
+    refused = _never_parse(monkeypatch, "api/app.py")
+    _write(repo, {"api/more.py": FILES["api/app.py"].replace("/users", "/more")})
+    _update(repo)
+    assert refused
+    assert reads == [True, False]
+    updated = _stored(repo)
+    assert "/users" in _paths(updated)
     assert updated == _reread(repo)
 
 
