@@ -175,6 +175,60 @@ def _resolve_in_own_root(
     return _module_file(_under("/".join(parts[:-depth]), dotted), ctx.path_set)
 
 
+_ROOT_CLONE_SUFFIXES = ("-master", "-main", "-dev", "-develop", "-head")
+
+
+def _root_package_names(ctx: ResolverContext) -> frozenset[str]:
+    """Package names the repository root itself answers to when it has ``__init__.py``."""
+    names = getattr(ctx, "_python_root_package_names", None)
+    if names is not None:
+        return names
+    if "__init__.py" not in ctx.path_set or ctx.repo_path is None:
+        ctx._python_root_package_names = frozenset()
+        return ctx._python_root_package_names
+
+    repo_dir = ctx.repo_path
+    raw_name = (repo_dir.resolve() if repo_dir.name in ("", ".") else repo_dir).name
+    candidates: set[str] = set()
+
+    def _add(candidate: str) -> None:
+        for variant in (candidate, candidate.replace("-", "_")):
+            if variant and variant.isidentifier() and variant not in STDLIB_NAMES:
+                candidates.add(variant)
+
+    _add(raw_name)
+    lowered = raw_name.lower()
+    for suffix in _ROOT_CLONE_SUFFIXES:
+        if lowered.endswith(suffix) and len(raw_name) > len(suffix):
+            _add(raw_name[: -len(suffix)])
+            break
+
+    pyproject = repo_dir / "pyproject.toml"
+    try:
+        if pyproject.is_file():
+            import tomllib
+
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8", errors="ignore"))
+            proj_name = data.get("project", {}).get("name")
+            if isinstance(proj_name, str):
+                _add(proj_name)
+    except Exception:
+        pass
+
+    ctx._python_root_package_names = frozenset(candidates)
+    return ctx._python_root_package_names
+
+
+def _resolve_root_package(module_path: str, ctx: ResolverContext) -> str | None:
+    """Resolve ``<repo_pkg>.<submod>`` when the repository root itself is the package."""
+    head, _, rest = module_path.partition(".")
+    if head not in _root_package_names(ctx):
+        return None
+    if not rest:
+        return "__init__.py"
+    return _module_file(rest.replace(".", "/"), ctx.path_set)
+
+
 def _resolve_in_repo(module_path: str, dotted: str, ctx: ResolverContext) -> str | None:
     """The repo file importable as *module_path* from a repo import root, or None."""
     # The source-root-aware module index maps the fully-qualified dotted name
@@ -190,6 +244,7 @@ def _resolve_in_repo(module_path: str, dotted: str, ctx: ResolverContext) -> str
         _module_file(dotted, ctx.path_set)
         or _module_file(f"src/{dotted}", ctx.path_set)
         or _suffix_match(module_path, dotted, ctx)
+        or _resolve_root_package(module_path, ctx)
     )
 
 
@@ -249,7 +304,7 @@ def resolve_python_import_all(
                 continue
             # Keep submodules in the package already resolved above; a merged
             # index can otherwise select another root's same-named package.
-            hit = _module_file(f"{base_dir}/{name}", ctx.path_set)
+            hit = _module_file(_under(base_dir, name), ctx.path_set)
             if hit is None and not imp.is_relative:
                 hit = index.get(f"{imp.module_path}.{name}")
             if hit is None or hit == base:
@@ -320,7 +375,11 @@ def _namespace_dirs(module_path: str, importer_path: str, ctx: ResolverContext) 
     roots = [] if _is_package_dir(importer_dir, ctx.path_set) else [importer_dir]
     roots += _enclosing_roots(module_path, importer_path, ctx)
     dotted = module_path.replace(".", "/")
-    return [_under(root, dotted) for root in dict.fromkeys(roots)]
+    dirs = [_under(root, dotted) for root in dict.fromkeys(roots)]
+    head, _, rest = module_path.partition(".")
+    if rest and head in _root_package_names(ctx):
+        dirs.append(rest.replace(".", "/"))
+    return list(dict.fromkeys(dirs))
 
 
 def _namespace_member(
