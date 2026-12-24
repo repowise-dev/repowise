@@ -97,7 +97,7 @@ from .call_receiver_typing import (
 )
 from .call_swift import SwiftCallsMixin
 from .decorator_names import is_property_accessor, property_mutator_role
-from .external_calls import ExternalCallSite
+from .external_calls import TYPED_BINDINGS, ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
 from .lang_helpers.java_text_bodies import TextBody
 from .lang_helpers.preproc_twins import macro_calls_itself, macro_definitions
@@ -1309,7 +1309,9 @@ class CallResolver(
                     log.debug("external_call_site_failed", path=file_path, error=repr(exc))
                 if site is not None:
                     external.append(site)
-            if undecided is not None and why is not None and site is None:
+            # The type of a value tells the library, not that no code of the repo runs.
+            settled = site is not None and site.binding not in TYPED_BINDINGS
+            if undecided is not None and why is not None and not settled:
                 name = call.target_name
                 if not (call.receiver_name or call.receiver_call):
                     name = renamed.get(name, name)

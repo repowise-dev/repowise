@@ -481,7 +481,7 @@ def _refined_plan(
                 resolutions=resolutions,
                 engine_reads=engine_reads,
             )
-        return with_root_changes(graph_builder, patch_plan, resolutions)
+        return with_root_changes(graph_builder, patch_plan, resolutions, engine_reads)
     except Exception as exc:
         logger.warning("graph_patch_scope_failed", error=str(exc))
         return PatchPlan(False, reason=f"patch planning failed: {exc}")
@@ -1380,6 +1380,13 @@ async def rebuild_graph_and_git(
     }
     if reused:
         graph_builder.incremental_graph_decision["metrics"] = "reused"
+
+    from ..held_routes import hold_routes_of_update
+
+    with timed(timings, "rebuild.routes"):
+        await hold_routes_of_update(
+            repo_path, file_diffs, graph_builder, parsed_files, source_map
+        )
 
     if timings is not None:
         timings.stop("rebuild")

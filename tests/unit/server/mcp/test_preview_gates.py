@@ -61,6 +61,13 @@ def test_shipped_table_states():
         assert finding_registry.preview_for("health", path) is None
 
 
+def test_the_csharp_label_covers_the_kinds_its_sample_judged():
+    from repowise.core.analysis.dead_code.models import DeadCodeKind
+
+    labelled = {k for k in DeadCodeKind if preview_for("dead_code", "src/A.cs", k.value)}
+    assert labelled == set(DeadCodeKind) - {DeadCodeKind.UNUSED_METHOD}
+
+
 def test_preview_note_quotes_the_measurement():
     assert preview_note(_row("refactoring", "preview")) == _NOTE
     unmeasured = LanguageGate(

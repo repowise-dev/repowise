@@ -88,6 +88,8 @@ def workspace_metrics(path: str | None, fmt: str, as_json: bool) -> None:
         f"\n  Architecture score  [bold {score_color}]{metrics.score:.1f}[/bold {score_color}]"
         f" / 10   [dim]({metrics.architecture_type}{qualifier})[/dim]"
     )
+    if evidence is not None:
+        console.print(f"  Score coverage      {evidence['coverage']}")
     console.print(
         f"  Propagation cost    [bold]{metrics.propagation_cost_pct:.1f}%[/bold]"
         f"   [dim]avg share of other services each one can reach[/dim]"

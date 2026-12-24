@@ -36,7 +36,7 @@ from repowise.core.ingestion.framework_routes import (
 )
 from repowise.core.ingestion.framework_routes_js import (
     chain_head,
-    js_imports,
+    js_bindings,
     module_key,
     resolve_module,
 )
@@ -97,7 +97,6 @@ _CHAINED_USE_RE = re.compile(r"\s*\.\s*use\s*\(")
 _ANONYMOUS_DEFAULT = "<default>"
 _REQUIRE_SPEC_RE = re.compile(r"""require\s*\(\s*['"]([^'"]+)['"]""")
 _BARE_NAME_RE = re.compile(r"[\w$]+")
-_NAMESPACE_IMPORT_RE = re.compile(r"""\bimport\s+\*\s+as\s+([\w$]+)\s+from\s+['"]([^'"]+)['"]""")
 # What a module exports as its default: `module.exports = x`, `export default x`
 # or `export { x as default }`.
 _DEFAULT_EXPORT_RE = re.compile(
@@ -150,7 +149,7 @@ class _File:
     @property
     def imports(self) -> dict[str, tuple[str, str]]:
         if self._imports is None:
-            self._imports = _module_bindings(self.content)
+            self._imports = js_bindings(self.content)
         return self._imports
 
     def _read_mounts(self, ctx: ScanContext) -> None:
@@ -297,14 +296,6 @@ def _key(module: str, exported: str) -> str:
     return f"{module}:{exported}"
 
 
-def _module_bindings(content: str) -> dict[str, tuple[str, str]]:
-    """``local name -> (spec, exported name)``, a namespace import
-    (``import * as users``) read like a whole-module ``require``."""
-    out = {m.group(1): (m.group(2), "default") for m in _NAMESPACE_IMPORT_RE.finditer(content)}
-    out.update(js_imports(content))
-    return out
-
-
 def _imported_router(target: str, imports: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
     """``(spec, exported name)`` of the router a mount names from another
     module: an inline ``require('./x')``, an imported name, or a member of an
@@ -443,6 +434,7 @@ class ExpressDialect:
                 line=line_at(ctx.content, route.offset),
                 handler=handler.name,
                 handler_lines=handler.lines,
+                handler_wraps=handler.wraps,
             )
             if c is not None:
                 out.append(c)
@@ -486,7 +478,7 @@ def _reexports(ctx: ScanContext, f: _File, out: dict[str, str]) -> None:
         add_mounts(out, declare_mount(_REEXPORT + _key(module, bound[1]), _key(f.module, exported)))
 
 
-def _exported_locals(content: str) -> dict[str, tuple[str, str | None]]:
+def _exported_locals(content: str, *, commonjs: bool = True) -> dict[str, tuple[str, str | None]]:
     """``exported name -> (local name, module spec)`` for the names the file exports by name.
 
     ``module.exports = { user }`` and ``export { user }`` export ``user`` as
@@ -495,11 +487,13 @@ def _exported_locals(content: str) -> dict[str, tuple[str, str | None]]:
     The spec is None for those; ``export { router as user } from './user'`` names
     ``router`` of ``./user``, not a local, so its spec is ``./user``. An entry
     whose value is not a bare name (``{ user: makeRouter() }``) is left out.
+    With *commonjs* false, only the ``export`` lists are read.
     """
     out: dict[str, tuple[str, str | None]] = {}
     for m in _EXPORT_LIST_RE.finditer(content):
-        out.update(_export_list_entries(m.group(1), m.group(2)))
-    for m in _EXPORTS_ASSIGN_RE.finditer(content):
+        if commonjs or m.group(0).startswith("export"):
+            out.update(_export_list_entries(m.group(1), m.group(2)))
+    for m in _EXPORTS_ASSIGN_RE.finditer(content) if commonjs else ():
         out[m.group(1)] = (m.group(2), None)
     return out
 

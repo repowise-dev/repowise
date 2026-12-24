@@ -172,10 +172,12 @@ def _body_lines(symbol: Any) -> int:
 def _docstring_beyond_summary(symbol: Any) -> bool:
     """Whether the docstring says more than the line the file page prints."""
     # Deferred: the page generator imports this module.
-    from ..page_generator.file_facts import first_sentence
+    from ..page_generator.file_facts import opening
+    from ..page_generator.structural import as_markdown
 
+    # Parameters count as more: the spotlight prints them, the file page does not.
     doc = (symbol.docstring or "").strip()
-    return bool(doc) and " ".join(doc.split()) != first_sentence(doc).rstrip("…")
+    return bool(doc) and " ".join(doc.split()) != opening(as_markdown(doc)).rstrip("…")
 
 
 def spotlight_eligible(symbol: Any, use: SymbolUse) -> bool:

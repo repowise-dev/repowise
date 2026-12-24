@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection
 
-from ..strings import match_paren
+from ..strings import fallback_operands, match_paren
 
 # `{id?}`, `{id:int?}`, `{*rest?}`: a route parameter marked optional.
 _OPTIONAL_PARAM_RE = re.compile(r"\{(\*{0,2}[A-Za-z_]\w*(?::[^{}?]*)?)\?\}")
@@ -193,7 +193,7 @@ def strip_leading_base_expr(path: str) -> tuple[str, str]:
     if m.group(2) is None:
         return new_path, m.group(1).strip()
     # ``${env.API_HOST || location.host}``: the configured name comes first.
-    return new_path, re.split(r"\|\||\?\?", m.group(2))[0].strip()
+    return new_path, fallback_operands(m.group(2))[0]
 
 
 # A trailing interpolated suffix, e.g. ``/repos${qs}``. Anchored, and required
@@ -245,6 +245,13 @@ def trailing_glued_name(path: str) -> str | None:
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
+#: ``meta`` key: the part of a call's path that the default of its ``base_token`` setting
+#: holds. A deploy file that sets the setting replaces it.
+DEFAULT_BASE_KEY = "default_base"
+#: ``meta`` key: the call drops the path of its ``base_token``'s value, as ``urljoin`` does.
+HOST_ONLY_KEY = "base_host_only"
+
+
 def base_token_identifier(base_token: str) -> str:
     """Reduce a base expression to its trailing identifier for config lookup.
 
@@ -291,6 +298,26 @@ def is_unusable_consumer_path(path: str) -> bool:
 LOCALHOST_HOSTS = frozenset({"localhost", "127.0.0.1", "0.0.0.0", "::1"})
 
 
+# `user${domain}/x`: one literal label, one hole up to the port or the path.
+_HOST_PREFIX_RE = re.compile(r"([a-z0-9][\w-]*)\$?\{[^{}]*\}(?=[:/]|$)(?![^/]*@)", re.I)
+
+
+def host_prefix(url: str) -> str | None:
+    """The lower-cased start of a host whose end the code sets at run time, else ``None``.
+
+    ``http://user${domain}/cards`` -> ``user``, the service whatever the DNS
+    suffix is. ``None`` when :func:`absolute_host` reads the host, and when
+    literal text follows the hole (``api${env}.example.com``): that host may be
+    anyone's. Ceiling: a hole that ends the name itself (``order${kind}`` for
+    ``orders``) reads as ``order`` when a service has that name too.
+    """
+    after = _after_authority(url)
+    if after is None or absolute_host(url) is not None:
+        return None
+    m = _HOST_PREFIX_RE.match(after)
+    return m.group(1).lower() if m else None
+
+
 def names_a_target(host: str | None, base_token: str, bound_bases: Collection[str] = ()) -> bool:
     """True when a consumer URL carries something that can place it on a service.
 
@@ -313,12 +340,14 @@ def consumer_meta(
     client: str,
     base_token: str = "",
     host: str | None = None,
+    host_prefix: str | None = None,
 ) -> dict:
     """Build a consumer contract's ``meta`` dict.
 
     ``base_stripped`` / ``base_token`` record an unresolved base placeholder so
     the matcher resolves the call's target service from the suffix; ``host``
     records a literal absolute host so the matcher can exclude third-party APIs.
+    ``host_prefix`` stands in for a host whose end is a hole (:func:`host_prefix`).
     """
     meta: dict = {"method": method, "path": norm_path, "client": client}
     if base_token:
@@ -328,4 +357,41 @@ def consumer_meta(
             meta["base_token"] = ident
     if host:
         meta["host"] = host
+    if host_prefix:
+        meta["host_prefix"] = host_prefix
     return meta
+
+
+# Common API mount / version path prefixes. When exact matching fails, the
+# candidate pass strips these leading segments (plus unresolved base ``{param}``
+# segments) from both provider and consumer paths so a consumer that hits
+# ``/api/v1/users`` can still link to a provider mounted at ``/users`` (or vice
+# versa). Such links are emitted as lower-confidence ``candidate`` matches
+# (:attr:`LinkStrategy.PREFIX_STRIPPED`).
+#
+# Kept deliberately small: only segments that are almost never real resource
+# names. Words like ``internal``/``public``/``gateway`` are excluded because
+# they double as legitimate route segments and would conflate unrelated routes.
+MOUNT_PREFIX_SEGMENTS = frozenset({"api", "rest"})
+VERSION_SEGMENT_RE = re.compile(r"^v\d+$")
+
+
+def candidate_http_path(path: str) -> str:
+    """Reduce an HTTP path to its mount-agnostic core for candidate matching.
+
+    Strips leading unresolved base ``{param}`` segments and known mount/version
+    prefixes so routes that differ only by an API mount or version prefix
+    collapse to the same key:
+
+    - ``/api/v1/users`` → ``/users``
+    - ``/{param}/resource`` → ``/resource``
+    - ``/v1/resource`` → ``/resource``
+    """
+    segments = [s for s in path.split("/") if s]
+    while segments and (
+        segments[0] == "{param}"
+        or segments[0] in MOUNT_PREFIX_SEGMENTS
+        or VERSION_SEGMENT_RE.match(segments[0])
+    ):
+        segments.pop(0)
+    return "/" + "/".join(segments)

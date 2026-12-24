@@ -236,8 +236,9 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 - With `--defer-docs`, `status` reports `stale_pages`. Run `update --index-only` to render the template pages, and `update --full` for the model-written ones.
 - A workspace repo without `.repowise/` gets first-time indexing (index-only, free).
 
-**Session decisions.** Docs-mode updates (and `init`) can mine local agent transcripts for decisions. This is local
-only and **off by default**: turn it on with `repowise decision source set session --on` ([CONFIG.md](CONFIG.md)).
+**Session decisions.** Docs-mode updates (and `init`) can mine local agent transcripts for decisions. This is
+**off by default**: turn it on with `repowise decision source set session --on` ([CONFIG.md](CONFIG.md)). The files are read
+on your machine, and the model you configured gets short quotes from them ([details](../layers/DECISIONS.md)).
 
 **`--full` on a full index.** Brings the new commits in with no cascade cap, has the model rewrite every stale page it
 wrote (one cost preview, skipped by `--yes`), renders any structural page still stale, then reports what is left.
@@ -614,7 +615,7 @@ repowise dead-code --safe-only --min-confidence 0.8 --repo backend
 |------|--------------|---------|
 | `--min-confidence` | Minimum confidence. | `0.4` |
 | `--safe-only` | Only safe-to-delete findings. | off |
-| `--kind` | `unreachable_file`, `unused_export`, `unused_internal`, `zombie_package`. | all |
+| `--kind` | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package`. | all |
 | `--format` | `table`, `json`, `md`. | `table` |
 | `--include-internals` / `--no-include-internals` | Private/underscore symbols. | off |
 | `--include-zombie-packages` / `--no-include-zombie-packages` | Unused declared packages. | on |
@@ -767,7 +768,7 @@ an expiry. Commit the file with the change.
 
 ```bash
 repowise security dismiss c4e2a810 --reason false_positive --note "Input is a constant table."
-repowise security dismiss --paths "examples/**" --kinds sql_fstring --reason accepted_risk --note "Samples." --expires 180d
+repowise security dismiss --paths "examples/**" --kinds fstring_sql --reason accepted_risk --note "Samples." --expires 180d
 ```
 
 | Flag | What it does | Default |

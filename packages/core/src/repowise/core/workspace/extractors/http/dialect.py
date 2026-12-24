@@ -12,7 +12,7 @@ import re
 from collections.abc import Collection
 from typing import TYPE_CHECKING
 
-from repowise.core.workspace.origins import ContractOrigin
+from repowise.core.workspace.origins import HANDLER_WRAPS_KEY, ContractOrigin
 
 from ..dialect import build_contract
 from ..langs import JS_TS
@@ -22,6 +22,7 @@ from .paths import (
     consumer_meta,
     extract_path_from_url,
     flatten_interpolations,
+    host_prefix,
     is_opaque_url,
     is_unusable_consumer_path,
     names_a_target,
@@ -41,6 +42,9 @@ METHODS = r"get|post|put|delete|patch"
 METHODS_UPPER = r"GET|POST|PUT|DELETE|PATCH"
 
 _VERB_TOKENS = frozenset(METHODS.split("|"))
+
+# A base ending in ``/`` before a path starting with one; a URL inside the path keeps its ``://``.
+_DOUBLED_SLASH_RE = re.compile(r"(?<!:)/{2,}")
 
 # Identifier tokens, splitting camelCase and acronym runs: ``apiJSONPost`` ->
 # ``api``, ``JSON``, ``Post``.
@@ -88,6 +92,7 @@ def build_provider_contract(
     origin: ContractOrigin = ContractOrigin.ROUTE_REGISTRATION,
     handler: str | None = None,
     handler_lines: tuple[int, int] | None = None,
+    handler_wraps: tuple[str, ...] = (),
 ) -> Contract | None:
     """Build a provider contract, or ``None`` if the path is unusable.
 
@@ -103,6 +108,9 @@ def build_provider_contract(
 
     *handler_lines* are the first and last line of a handler written inside the
     registration. It has no symbol, so its lines are what a reader joins calls on.
+
+    *handler_wraps* are the names handed to a handler that is a call
+    (``adminOnly(users.list)``), see :mod:`.wrapped`.
     """
     if not path_raw.strip():
         return None
@@ -122,6 +130,7 @@ def build_provider_contract(
             "framework": framework,
             **({"handler": handler} if handler else {}),
             **({"handler_lines": list(handler_lines)} if handler_lines else {}),
+            **({HANDLER_WRAPS_KEY: list(handler_wraps)} if handler_wraps else {}),
         },
     )
 
@@ -148,7 +157,8 @@ def build_consumer_contract(
     call to it is kept when its host, or a base placeholder one of
     *bound_bases* names, places it on a target (:func:`names_a_target`), so the
     matcher can resolve it. A root call with neither is still dropped, as the
-    path alone would match any service.
+    path alone would match any service. So is one with only the start of a host
+    (:func:`host_prefix`): whether that names a service is known when matching.
 
     A JS call at *offset* whose URL ends in the first parameter of the
     function holding it (`` baseFetch(`/api/v1${endpoint}`) `` inside
@@ -164,6 +174,7 @@ def build_consumer_contract(
     path, base_token = strip_leading_base_expr(path)
     if "${" in path:
         path = flatten_interpolations(path)
+    path = _DOUBLED_SLASH_RE.sub("/", path)
     if offset is not None and ctx.suffix in JS_TS:
         tail = trailing_glued_name(path)
         if tail and js_first_parameter_scope(ctx.content, tail, offset):
@@ -182,5 +193,5 @@ def build_consumer_contract(
         symbol_name=f"{client}:{method} {url}",
         origin=origin,
         line=line,
-        meta=consumer_meta(method, norm_path, client, base_token, host),
+        meta=consumer_meta(method, norm_path, client, base_token, host, host_prefix(url)),
     )

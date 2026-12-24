@@ -257,3 +257,9 @@ class WorkspaceSetupResponse(BaseModel):
     #: The workspace form of the finish-setup prompt, naming the members with
     #: steps left; ``None`` when none has.
     prompt: str | None = None
+
+
+class WorkspaceFirstCallsResponse(BaseModel):
+    #: Alias to the time of the first agent call its index answered; a member
+    #: with none yet is left out.
+    first_calls: dict[str, str]

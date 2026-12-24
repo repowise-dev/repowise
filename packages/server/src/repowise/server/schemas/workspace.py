@@ -70,6 +70,8 @@ class WorkspaceCrossRepoSummary(BaseModel):
 class WorkspaceContractSummary(BaseModel):
     total_contracts: int = 0
     total_links: int = 0
+    #: The links whose two ends are in different repositories.
+    links_between_repos: int = 0
     by_type: dict[str, int] = {}
 
 
@@ -347,6 +349,8 @@ class WorkspaceSystemNode(BaseModel):
     is_orphan_provider: bool = False
     is_orphan_consumer: bool = False
     is_isolated: bool = False
+    #: What it provides, by contract type. Empty in a graph an older release wrote.
+    provides: dict[str, int] = {}
     #: Id of the service group this node belongs to; None when ungrouped.
     group: str | None = None
 
@@ -489,6 +493,8 @@ class WorkspaceExtractionDiagnostics(BaseModel):
     #: ``None`` on an artifact written before the count existed.
     unrecognised_message_files: dict[str, int] | None = None
     unrecognised_message_file_count: int | None = None
+    #: Per repo, routes located whose full path the source does not settle.
+    http_routes_unresolved: dict[str, int] = {}
 
     symbol_identity: dict[str, WorkspaceSymbolIdentity] = {}
     schema_coverage: WorkspaceSchemaCoverage = WorkspaceSchemaCoverage()
@@ -517,9 +523,12 @@ class WorkspaceGraphEvidence(BaseModel):
 
     state: Literal["measured", "partial", "insufficient"]
     determined: bool
+    #: What an architecture score rests on, in words, shown wherever the score is.
+    coverage: str = ""
     summary: str = ""
     reasons: list[WorkspaceEvidenceReason] = []
     services: int = 0
+    services_covered: int = 0
     runtime_edges: int = 0
     build_edges: int = 0
     providers: int = 0
@@ -544,6 +553,8 @@ class WorkspaceSystemMapEdge(WorkspaceSystemEdge):
     contract_refs: list[str] | None = None
     #: Distinct refs the full edge keeps.
     ref_count: int = 0
+    #: The refs are gRPC services as a whole, not methods of one.
+    whole_services: bool = False
 
 
 class WorkspaceSystemGraphMapResponse(BaseModel):

@@ -290,6 +290,26 @@ export interface OverviewExploreCounts {
   coverage: { line_coverage_pct: number; ingested_at: string | null } | null;
 }
 
+/** A kind of entry point, as the index stores it. */
+export type EntryKind =
+  | "program"
+  | "route"
+  | "command"
+  | "tool"
+  | "job"
+  | "consumer"
+  | "ui_page"
+  | "engine_callback"
+  | "public_api";
+
+/** What starts the code. */
+export interface OverviewStarts {
+  /** The programs' names; empty with more than three, or none. */
+  programs: string[];
+  /** The two largest kinds, in reading order, with all there are of each. */
+  kinds: { kind: EntryKind; count: number }[];
+}
+
 export interface OverviewSummaryResponse {
   repo: OverviewRepoMeta;
   stats: OverviewStats;
@@ -309,4 +329,7 @@ export interface OverviewSummaryResponse {
   sync: OverviewSyncStatus;
   /** Optional: a server predating it omits the block. */
   explore?: OverviewExploreCounts;
+  /** The How It Works page; `null` without one. `starts` is `null` when the
+   *  index does not know what starts the code, which is not "nothing". */
+  how_it_works?: { page_id: string; starts: OverviewStarts | null } | null;
 }

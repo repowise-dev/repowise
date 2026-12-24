@@ -48,7 +48,7 @@ from repowise.core.analysis.doc_drift.extractor import extract as extract_refere
 from repowise.core.analysis.doc_drift.models import DriftKind
 from repowise.core.analysis.doc_drift.resolver import readings
 from repowise.core.code_origin import code_origin
-from repowise.core.git_refs import remote_name
+from repowise.core.git_refs import project_name
 from repowise.core.ingestion.languages.registry import REGISTRY
 
 _PATH_KINDS = (DriftKind.PATH, DriftKind.LINK)
@@ -184,7 +184,7 @@ class AdrFileBinder:
         if path not in self._origins:
             pf = self._code[path]
             if self._project is None:
-                self._project = remote_name(str(self._repo_path)) or self._repo_path.name
+                self._project = project_name(self._repo_path)
             # Read as the health pass stores ``health_file_metrics.code_origin``.
             origin = code_origin(
                 path,

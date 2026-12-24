@@ -429,6 +429,7 @@ class TestGetWorkspace:
         data = resp.json()
         assert data["contract_summary"]["total_contracts"] == 4
         assert data["contract_summary"]["total_links"] == 1
+        assert data["contract_summary"]["links_between_repos"] == 1
         assert data["contract_summary"]["by_type"]["http"] == 3
 
     @pytest.mark.asyncio
@@ -2109,6 +2110,44 @@ class TestGetWorkspaceSetup:
         assert data["prompt"].startswith("You are Claude Code")
         assert "this workspace: `./backend`." in data["prompt"]
         assert "`./frontend`" not in data["prompt"]
+
+    @pytest.mark.asyncio
+    async def test_first_calls_are_the_setup_rows_own_and_open_no_index(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from repowise.core.analysis.actions import setup as setup_rules
+
+        asked: list[Path] = []
+
+        def usage(root):
+            asked.append(Path(root))
+            at = "2026-11-20T10:00:00Z" if Path(root).name == "backend" else None
+            return {"agent_calls": 1, "claude_code_calls": 0, "first_call_at": at}
+
+        monkeypatch.setattr(setup_rules, "agent_usage", usage)
+        monkeypatch.setattr(workspace, "resolve_session_factory", MagicMock(side_effect=AssertionError))
+        app = _make_workspace_app(ws_config=_make_ws_config(), workspace_root=str(tmp_path))
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            data = (await c.get("/api/workspace/setup/first-calls")).json()
+        # The member with no call yet is left out.
+        assert data == {"first_calls": {"backend": "2026-11-20T10:00:00Z"}}
+        assert asked == [(tmp_path / m.path).resolve() for m in _make_ws_config().repos]
+
+        # A member that cannot be read is left out, not a failed poll.
+        for error in (PermissionError, RuntimeError):
+
+            def broken(root, error=error):
+                if Path(root).name != "backend":
+                    raise error(root)
+                return usage(root)
+
+            monkeypatch.setattr(setup_rules, "agent_usage", broken)
+            assert workspace._first_calls(_make_ws_config(), tmp_path) == data["first_calls"]
+
+        async with AsyncClient(
+            transport=ASGITransport(app=_make_workspace_app()), base_url="http://test"
+        ) as c:
+            assert (await c.get("/api/workspace/setup/first-calls")).status_code == 404
 
     def test_stored_data_that_no_longer_counts_reads_stale_never_on(self) -> None:
         assert workspace._evidence_state(True, (), stale=True) == "stale"

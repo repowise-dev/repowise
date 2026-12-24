@@ -143,7 +143,7 @@ async def test_an_index_stores_what_it_reads_from_the_files_it_holds(
     result = _walked(repo, ["skipped/"])
     given = {}
 
-    async def refresh(_session, _repo_id, _repo_path, *, held=None) -> None:
+    async def refresh(_session, _repo_id, _repo_path, *, held=None, **_) -> None:
         given["held"] = held
 
     monkeypatch.setattr(module, name, refresh)

@@ -9,7 +9,11 @@ import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.models import FileInfo, Symbol
-from repowise.core.ingestion.nested_identity import members_of_shared_names, owning_type_id
+from repowise.core.ingestion.nested_identity import (
+    members_of_shared_names,
+    owners_by_id,
+    owning_type_id,
+)
 
 _PARSER = ASTParser()
 
@@ -287,3 +291,160 @@ def test_a_namesake_does_not_answer_for_the_other(tmp_path: Path) -> None:
         "class B {\n static class Inner {\n  void f() { }\n }\n}\n"
     )
     assert _edges(_graph(tmp_path, {"F.java": source}), "calls") == set()
+
+
+def _owners(path: str, language: str, source: str) -> dict[str, str]:
+    def local(symbol_id: str) -> str:
+        return symbol_id.partition("::")[2]
+
+    found = owners_by_id(_symbols(path, language, source))
+    return {local(member): local(owner) for member, owner in found.items()}
+
+
+@pytest.mark.parametrize("language", _NESTED)
+def test_a_member_of_a_nested_class_has_that_class_as_owner(language: str) -> None:
+    path, source = _NESTED[language]
+    owners = _owners(path, language, source)
+    assert owners["Inner::run"] == "First::Inner"
+    both = _owners(path, language, source + source.replace("First", "Second"))
+    assert both["First::Inner::run"] == "First::Inner"
+    assert both["Second::Inner::run"] == "Second::Inner"
+
+
+def test_a_csharp_member_in_a_namespace_block_has_an_owner() -> None:
+    source = (
+        "namespace X.Y {\n class Foo {\n  void Run() { }\n  class In {\n   void Go() { }\n  }\n }\n}\n"
+        "namespace Foo {\n class Foo<T> {\n  void Own() { }\n }\n}\n"
+    )
+    owners = _owners("F.cs", "csharp", source)
+    assert owners["Foo::Run"] == "X.Y::Foo"
+    assert owners["In::Go"] == "Foo::In"
+    assert owners["Foo::Own"] == "Foo::Foo"
+    assert owners["X.Y::Foo"] == "X.Y"
+
+
+def test_a_type_on_the_lines_of_its_namesake_namespace_is_the_owner() -> None:
+    assert (
+        _owners("F.cs", "csharp", "namespace X { class X { void Run() { } } }")["X::Run"] == "X::X"
+    )
+
+
+def test_the_parts_of_one_class_own_what_each_declares() -> None:
+    part = " partial class P {{\n  void {0}() {{ }}\n }}\n"
+    source = "namespace X {\n" + part.format("A") + part.format("B") + "}\n"
+    owners = _owners("F.cs", "csharp", source)
+    assert owners["P::A"] == owners["P::B"] == "X::P"
+
+    reopened = "module M\n  class C\n    def a; end\n  end\n  class C\n    def b; end\n  end\nend\n"
+    owners = _owners("f.rb", "ruby", reopened)
+    assert owners["C::a"] == owners["C::b"] == "M::C"
+
+
+@pytest.mark.parametrize(
+    ("path", "language", "source", "member", "owner"),
+    [
+        ("f.go", "go", "package p\nfunc (t *T) Run() {}\ntype T struct{}\n", "T::Run", "T"),
+        ("f.rs", "rust", "struct T;\nimpl T {\n fn run() { }\n}\n", "T::run", "T"),
+        ("f.rs", "rust", "struct T;\nmod m {\n impl T {\n  fn run() { }\n }\n}\n", "T::run", "T"),
+        ("f.swift", "swift", "class T {\n}\nextension T {\n func run() { }\n}\n", "T::run", "T"),
+        ("f.cpp", "cpp", "struct T { void run(); };\nvoid T::run() { }\n", "T::run", "T"),
+        (
+            "f.cpp",
+            "cpp",
+            "struct A {\n struct In;\n};\nstruct A::In {\n void run() { }\n};\n",
+            "A::In::run",
+            "A::In",
+        ),
+    ],
+)
+def test_a_member_written_outside_its_type_is_owned_by_name(
+    path: str, language: str, source: str, member: str, owner: str
+) -> None:
+    assert _owners(path, language, source)[member] == owner
+
+
+def test_a_cpp_body_belongs_to_the_class_that_declares_it() -> None:
+    source = (
+        "struct Inner {\n void f();\n void h();\n};\n"
+        "template <class T> struct First {\n struct Inner {\n  void g();\n };\n};\n"
+        "template <class T>\nvoid First<T>::Inner::g() { }\nvoid Inner::h() { }\n"
+    )
+    owners = _owners("f.cpp", "cpp", source)
+    assert owners["Inner::g"] == "First::Inner"
+    assert owners["Inner::h"] == "Inner"
+
+
+def test_a_block_for_a_type_of_another_file_keeps_its_members() -> None:
+    # The impl does not mean the namesake in the module, which it cannot see.
+    rust = "use other::T;\nimpl T {\n fn run() { }\n}\nmod tests {\n struct T;\n}\n"
+    assert _owners("f.rs", "rust", rust)["T::run"] == "T"
+    swift = "class O {\n class T {\n }\n}\nextension T {\n func run() { }\n}\n"
+    assert _owners("f.swift", "swift", swift)["T::run"] == "T"
+
+
+def test_a_member_of_a_configured_type_has_the_variant_its_impl_is_for() -> None:
+    def variant(name: str) -> str:
+        return f"{name}! {{\n struct T {{ }}\n impl T {{\n  fn {name}(&self) {{ }}\n }}\n}}\n"
+
+    owners = _owners("f.rs", "rust", variant("cfg_a") + variant("cfg_b"))
+    assert owners["T::cfg_a"] == "T#cfg(cfg_a!)"
+    assert owners["T::cfg_b"] == "T#cfg(cfg_b!)"
+
+
+def test_an_impl_apart_from_a_configured_type_keeps_its_dispatch(tmp_path: Path) -> None:
+    source = (
+        "trait Run {\n fn run(&self);\n}\ncfg_a! {\n struct T { }\n}\n"
+        "impl Run for T {\n fn run(&self) { }\n}\n"
+    )
+    graph = _graph(tmp_path, {"f.rs": source})
+    assert _edges(graph, "dispatches_to") == {("f.rs::Run::run", "f.rs::T::run")}
+
+
+def test_an_impl_in_a_module_of_its_type_s_name() -> None:
+    source = "mod t {\n struct t;\n impl t {\n  fn run() { }\n }\n}\n"
+    assert _owners("f.rs", "rust", source)["t::run"] == "t::t"
+    # The type is in another module, or another file: the impl stands for it.
+    elsewhere = "mod t {\n pub mod inner {\n  pub struct t;\n }\n impl inner::t {\n  fn run() { }\n }\n}\n"
+    assert _owners("f.rs", "rust", elsewhere)["t::run"] == "t::t"
+    imported = "mod u {\n use x::u;\n impl u {\n  fn run() { }\n }\n}\n"
+    assert _owners("f.rs", "rust", imported)["u::run"] == "u::u"
+
+
+@pytest.mark.parametrize("first", ["class A {{ static {} }}", "{}"], ids=["both nested", "one nested"])
+def test_two_types_on_one_line_are_not_told_apart(first: str) -> None:
+    first = first.format("class I { void f() {} }")
+    source = f"{first} class B {{ static class I {{ void g() {{}} }} }}\n"
+    assert not {"I::f", "I::g"} & set(_owners("F.java", "java", source))
+
+
+def test_an_unclear_owner_is_none() -> None:
+    two = (
+        "struct A {\n struct I {\n  void f();\n };\n};\nstruct B {\n struct I {\n  void f();\n };\n};\n"
+        "void A::I::f() { }\nvoid B::I::f() { }\n"
+    )
+    assert "I::f" not in _owners("f.cpp", "cpp", two)
+
+
+def test_the_members_of_an_anonymous_class_are_not_the_outer_ones() -> None:
+    source = (
+        "class A {\n static class Task {\n"
+        "  Runnable r = new Runnable() {\n   public void run() { }\n  };\n  void own() { }\n }\n}\n"
+    )
+    owners = _owners("F.java", "java", source)
+    assert owners["Task::own"] == "A::Task"
+    assert not [m for m in owners if m.endswith("::run")]
+
+
+def test_a_kotlin_extension_belongs_to_the_class_it_is_written_in() -> None:
+    source = "class A {\n  class In {\n    fun String.shout() { }\n  }\n}\nfun A.In.wide() { }\n"
+    owners = _owners("f.kt", "kotlin", source)
+    assert owners == {"A::In": "A", "In::shout": "A::In"}
+
+
+def test_an_interface_in_a_namespace_block_dispatches(tmp_path: Path) -> None:
+    source = (
+        "namespace X {\n interface IJob {\n  void Run();\n }\n"
+        " class Job : IJob {\n  public void Run() { }\n }\n}\n"
+    )
+    graph = _graph(tmp_path, {"F.cs": source})
+    assert _edges(graph, "dispatches_to") == {("F.cs::IJob::Run", "F.cs::Job::Run")}

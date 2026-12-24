@@ -26,6 +26,7 @@ from repowise.core.analysis.security_scan import (
     scan_source,
     scan_source_map,
 )
+from tests.unit._timing import assert_linear_growth
 
 SNIPPY = b"""import pickle
 
@@ -1247,24 +1248,14 @@ class TestEverySnippetIsMasked:
         assert check_finding_line([line], 1, hit["snippet"], hit["kind"]).verified
 
     def test_a_repeated_value_masks_in_linear_time(self) -> None:
-        import time
+        def source(count: int) -> str:
+            return " ".join(f'password = "{self.PW}";' for _ in range(count)) + "\n"
 
-        sources = [
-            " ".join(f'password = "{self.PW}";' for _ in range(count)) + "\n"
-            for count in (2500, 10000)
-        ]
-        timings: list[list[float]] = [[], []]
-        # Alternate sizes and take the best of three runs to reduce scheduling noise.
-        for _ in range(3):
-            for source, samples in zip(sources, timings, strict=True):
-                started = time.perf_counter()
-                (hit,) = scan_source("a.py", source)
-                samples.append(time.perf_counter() - started)
-                _assert_no_raw(hit["snippet"], self.PW)
+        def scan(text: str) -> None:
+            (hit,) = scan_source("a.py", text)
+            _assert_no_raw(hit["snippet"], self.PW)
 
-        small, large = (min(samples) for samples in timings)
-        # A 4x input should take about 4x as long, not the 16x of quadratic work.
-        assert large < 8 * small, f"4x input took {large / small:.2f}x as long"
+        assert_linear_growth(scan, source(2500), source(10000))
 
     def test_long_github_pat_straddling_the_cut_is_masked(self) -> None:
         pat = "github_pat_" + "".join(chr(ord("A") + (i * 7) % 26) for i in range(82))
@@ -2448,6 +2439,20 @@ def test_objc_nsstring_literal_preserves_backslash_escape() -> None:
     )
     assert "int x = 42;" in masked
     assert masked == 'NSString *s = @                 ;\nint x = 42;\n'
+
+
+@pytest.mark.parametrize("raw", ['r#"["\']"#', 'r"C:\\"', 'br##"a "# b"##', 'r#"x"#'])
+def test_rust_raw_string_ends_at_its_own_quote(raw: str) -> None:
+    from repowise.core.analysis.security.masking import mask_comments_and_strings, mask_dialect
+
+    options = {"hash_comments": False, **mask_dialect("src/lib.rs")}
+    opener = raw[: raw.index('"')]
+    after = '; code(x.r#type); // a "note"\nlet b = "*/*"; more();'
+    code = "; code(x.r#type);" + " " * 12 + "\nlet b =      ; more();"
+    masked = mask_comments_and_strings(raw + after, **options)
+    assert masked == opener + " " * (len(raw) - len(opener)) + code
+    kept = mask_comments_and_strings(raw + after, strings=False, **options)
+    assert kept == raw + after.replace('// a "note"', " " * 11)
 
 
 def test_rust_lifetimes_and_labels_do_not_swallow_subsequent_code() -> None:

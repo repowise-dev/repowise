@@ -40,6 +40,7 @@ framework application (``entry_candidacy.boots_application``) and
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from pathlib import PurePosixPath
 from typing import Any
@@ -51,7 +52,7 @@ from repowise.core.entry_candidacy import (
     entry_point_depth,
 )
 from repowise.core.ids import is_external
-from repowise.core.support_paths import is_example_path
+from repowise.core.support_paths import is_example_project_path
 
 
 def _name_bucket(path: str, conventional_stems: frozenset[str]) -> int:
@@ -93,7 +94,7 @@ def entry_point_rank_key(
       0. **tier** — a file a package manifest names (``bin``, ``main``,
          ``exports["."]``, a console script) or that boots a framework
          application is declared, not guessed, so it outranks every filename
-         guess. Example, demo and benchmark code (``is_example_path``) ranks
+         guess. Example, demo and benchmark code (``is_example_project_path``) ranks
          after the system's own entries in either case: a sample's
          ``Main.java`` demonstrates the system rather than starting it.
       1. **name bucket** — a conventional entry name (``main``/``app``/``cli``/
@@ -111,7 +112,7 @@ def entry_point_rank_key(
       5. **path** — deterministic final tiebreak.
     """
     return (
-        (0 if path in manifest_entries else 1) + (2 if is_example_path(path) else 0),
+        (0 if path in manifest_entries else 1) + (2 if is_example_project_path(path) else 0),
         _name_bucket(path, conventional_stems),
         -max(reach, 0).bit_length(),
         entry_point_depth(path),
@@ -297,3 +298,22 @@ def orientation_entry_points_view(paths: Iterable[str]) -> list[str]:
         and path_origin(p) == "production"
     ]
     return runtime or paths
+
+
+#: The overview's own summary line, as its keyless template writes it.
+_OVERVIEW_ENTRIES = re.compile(
+    r"^`[^`\n]+` is [^\n]*?\bcodebase of \d+ files[^\n]*? Execution starts at "
+    r"(`[^`\n]+`(?:, `[^`\n]+`)*)(?: and (\d+) other entry points?)?\.",
+    re.MULTILINE,
+)
+
+
+def overview_names(content: str, entry_points: Iterable[str]) -> bool:
+    """Whether an overview written without a model names some of *entry_points* and counts the rest.
+
+    Their order is left out: it follows the import graph.
+    """
+    said = _OVERVIEW_ENTRIES.search(content)
+    named = said[1][1:-1].split("`, `") if said else []
+    now = set(entry_points)
+    return now.issuperset(named) and len(now) == len(named) + int((said and said[2]) or 0)

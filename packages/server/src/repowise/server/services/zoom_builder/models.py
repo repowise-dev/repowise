@@ -35,6 +35,14 @@ class ZoomMetrics:
 
 
 @dataclass(frozen=True)
+class ZoomEntryFile:
+    """A file that starts the code, and the walkthrough of what it starts."""
+
+    path: str
+    walkthrough_page_id: str | None = None
+
+
+@dataclass(frozen=True)
 class ZoomNode:
     """One node in the containment tree."""
 
@@ -74,6 +82,8 @@ class ZoomNode:
     # The containers (deployables) this subtree's files belong to, most files
     # first. One id means the node lies wholly inside that container.
     container_ids: tuple[str, ...] = ()
+    # The first of the subtree's entry files, which ``entry_point_count`` counts.
+    entry_files: tuple[ZoomEntryFile, ...] = ()
 
 
 def evolve(node: ZoomNode, **changes: object) -> ZoomNode:

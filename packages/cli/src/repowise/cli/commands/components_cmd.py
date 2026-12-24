@@ -132,12 +132,18 @@ def components_list(repo: str | None, fmt: str) -> None:
         }
         for c in resolved.components
     ]
+    renamed = [
+        c.renaming.sentence(c.declared_in or "catalog", c.name)
+        for c in resolved.components
+        if c.renaming
+    ]
     if fmt == "json":
         emit_json(
             {
                 "components": rows,
                 "unassigned_files": len(resolved.unassigned),
                 "catalog_errors": len(data["catalog"].errors),
+                "renamed": renamed,
             }
         )
         return
@@ -155,6 +161,8 @@ def components_list(repo: str | None, fmt: str) -> None:
             escape(", ".join(r.get("tags") or [])),
         )
     console.print(table)
+    for line in renamed:
+        console.print(f"[yellow]{escape(line)}[/yellow]")
     if resolved.unassigned:
         console.print(f"[dim]{len(resolved.unassigned)} file(s) belong to no component.[/dim]")
     if not data["indexed"]:

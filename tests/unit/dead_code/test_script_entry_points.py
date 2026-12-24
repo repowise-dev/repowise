@@ -38,7 +38,7 @@ def test_a_python_main_guard_is_not_unreachable():
 
 
 def test_a_script_whose_docstring_runs_it_is_not_unreachable():
-    # repowise: scripts/gen_readme_hero.py, run by hand per its usage line.
+    # A drawing script run by hand per its usage line.
     body = b'"""Draw the hero.\n\n    python scripts/hero.py light\n"""\nimport sys\nprint(sys.argv)\n'
     files = _unreachable({"scripts/hero.py": {"symbols": []}}, {"scripts/hero.py": body})
     assert files == set()

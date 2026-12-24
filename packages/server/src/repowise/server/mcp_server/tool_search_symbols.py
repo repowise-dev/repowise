@@ -63,6 +63,7 @@ from repowise.server.mcp_server._retrieval_rank import (
     path_word_counts,
     path_words,
 )
+from repowise.server.mcp_server._search_scope import searched, searched_clause
 from repowise.server.mcp_server._symbol_lookup import symbol_rank_key
 
 # Candidate ceiling: scoring/sorting happens in Python, so the SQL pre-filter
@@ -424,8 +425,8 @@ async def issue_files(ctx: Any, text: str, names: set[str] | None = None) -> Iss
             ]
     spec = _get_exclude_spec(ctx.path)
     return IssueFiles(
-        [p for p in traced if not is_excluded(p, spec)],
-        [p for p in named if not is_excluded(p, spec)],
+        [p for p in traced if searched(p) and not is_excluded(p, spec)],
+        [p for p in named if searched(p) and not is_excluded(p, spec)],
     )
 
 
@@ -474,6 +475,7 @@ async def search_symbols_single(
         stmt = select(WikiSymbol).where(
             WikiSymbol.repository_id == repository.id,
             clause,
+            searched_clause(WikiSymbol.file_path),
         )
         if symbol_kind:
             stmt = stmt.where(WikiSymbol.kind == symbol_kind)
@@ -709,7 +711,7 @@ async def _search_one_path(ctx: Any, query: str, limit: int) -> list[dict]:
     for page_id, title, target_path, freshness in rows:
         if not target_path or freshness == "tombstone":
             continue
-        if is_excluded(target_path, spec):
+        if is_excluded(target_path, spec) or not searched(target_path):
             continue
         substring = max(_path_score(target_path, q) for q in qnorms)
         score = max(substring, word_hits.get(target_path, substring))
@@ -746,6 +748,7 @@ async def _indexed_files(
             GraphNode.repository_id == repo_id,
             GraphNode.node_type == "file",
             or_(*map(holds, qnorms), *every_word),
+            searched_clause(GraphNode.node_id),
         )
         .order_by(func.length(GraphNode.node_id), GraphNode.node_id)
         .limit(_MAX_CANDIDATES)

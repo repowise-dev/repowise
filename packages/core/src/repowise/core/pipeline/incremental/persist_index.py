@@ -396,6 +396,13 @@ async def persist_external_calls(ctx: IncrementalPersist) -> None:
         await persist_external_call_sites(ctx.session, ctx.repo_id, ctx.graph_builder)
 
 
+async def persist_undecided_calls(ctx: IncrementalPersist) -> None:
+    from repowise.core.pipeline.persist import persist_open_calls
+
+    with timed(ctx.timings, "persist.open_calls"):
+        await persist_open_calls(ctx.session, ctx.repo_id, ctx.graph_builder)
+
+
 async def backfill_related(ctx: IncrementalPersist) -> None:
     # Refresh related-pages metadata across the whole wiki. LLM-free, so even
     # index-only updates heal pages generated before the feature shipped (or
@@ -444,7 +451,17 @@ async def refresh_route_table(ctx: IncrementalPersist) -> None:
             ctx.file_diffs,
             log=ctx.log,
             held=held_by_build(ctx.graph_builder, ctx.source_map),
+            graph_builder=ctx.graph_builder,
+            graph=ctx.graph_code(),
         )
+
+
+async def refresh_entry_list(ctx: IncrementalPersist) -> None:
+    # Joins the routes just stored with the graph.
+    from repowise.core.pipeline.persist import persist_entries
+
+    with timed(ctx.timings, "persist.entries"):
+        await persist_entries(ctx.session, ctx.repo_id, ctx.graph_builder, ctx.parsed_files)
 
 
 async def refresh_statement_site_index(ctx: IncrementalPersist) -> None:
@@ -457,6 +474,8 @@ async def refresh_statement_site_index(ctx: IncrementalPersist) -> None:
             ctx.file_diffs,
             log=ctx.log,
             held=held_by_build(ctx.graph_builder, ctx.source_map),
+            graph_builder=ctx.graph_builder,
+            graph=ctx.graph_code(),
         )
 
 
@@ -616,6 +635,10 @@ EXTERNAL_CALLS_STEP = Step(
     when=lambda ctx: getattr(ctx.graph_builder, "external_call_sites", None) is not None,
 )
 
+#: Shared with the docs-mode writer. Compares every file's record, so a skipped write
+#: heals itself on the next update.
+OPEN_CALLS_STEP = Step("Open calls persist", persist_undecided_calls)
+
 # Range-scoped steps are the ones a later run cannot heal on its own; the
 # membership test is in persist_incremental_index's docstring.
 INCREMENTAL_STEPS: tuple[Step, ...] = (
@@ -666,6 +689,7 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
     Step("Graph edges persist", persist_edges, range_scoped=True),
     BUILD_UNITS_STEP,
     EXTERNAL_CALLS_STEP,
+    OPEN_CALLS_STEP,
     Step("Related-pages backfill", backfill_related),
     Step(
         "Knowledge-graph persist",
@@ -686,6 +710,7 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
     Step("Document sections persist", persist_document_sections, guarded=False),
     # After the prune, so a handler never binds to a deleted file's symbol.
     Step("Route table refresh", refresh_route_table),
+    Step("Entry list", refresh_entry_list),
     Step("Statement site refresh", refresh_statement_site_index),
     Step("Git rollups", refresh_git_rollups, when=_has_git_input),
     Step(

@@ -155,6 +155,7 @@ def parse_is_empty(parsed: Any) -> bool:
                 parsed.type_refs,
                 parsed.local_refs,
                 parsed.registrars,
+                parsed.celery_names,
                 parsed.references,
                 parsed.schema_refs,
             )
@@ -194,6 +195,7 @@ def surface_fingerprint(parsed: Any) -> str:
         sorted(parsed.exports),
         sorted(parsed.export_aliases.items()),
         sorted(parsed.registrars),
+        sorted(parsed.celery_names),
         sorted(
             (
                 (

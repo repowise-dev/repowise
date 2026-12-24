@@ -1781,12 +1781,30 @@ def _language_family(language: str) -> tuple[str, ...]:
     return _JVM if language in _JVM else (language,)
 
 
+# ``{ a: b } = await import(...)`` and ``export { a as b } from``, on one line or several.
+_FOREIGN_NAMES = re.compile(
+    r"\{([^{}]*)\}\s*(?:from\b|=\s*(?:await\s+)?(?:require|import)\b)"
+)
+
+
+def _imports_renamed(rel: str, lines: list[str], name: str) -> bool:
+    """Whether this file takes *name* from another file under another name."""
+    python = Path(rel).suffix in _PYTHON_EXTENSIONS
+    imports = _import_lines(lines) - _import_lines(lines, _EXPORT_START)
+    if _renames(lines, name, imports, python)[1]:
+        return True
+    esc = re.escape(name)
+    other = re.compile(rf"(?<![\w$.]){esc}\s*(?::|\bas\b)\s*(?!{esc}\b)[\w$]")
+    return any(other.search(m[1]) for m in _FOREIGN_NAMES.finditer("\n".join(lines)))
+
+
 def _defines_own(lines: list[str], name: str) -> bool:
     """Whether *lines* define a symbol of their own called *name*.
 
     Such a file's uses are that symbol's, not this one's (a mirrored
     constant, another package's class of the same name), so it is no
-    evidence of a missed site. A declaration keyword, a typed method
+    evidence of a missed site, unless it also imports the name under another
+    (:func:`_imports_renamed`). A declaration keyword, a typed method
     header, or a plain assignment of the name counts. An assignment only
     counts outside any open bracket: ``name=name`` inside an open call is
     a keyword argument, which is a use, so bracket depth is tracked (a
@@ -1847,7 +1865,11 @@ def _unscanned_hits(
         if member_exts is not None and PurePosixPath(rel).suffix in member_exts:
             # The first such file is enough to say why, and keeps the reason short.
             member_hit = member_hit or rel
-        elif lines is not None and _defines_own(lines, name):
+        elif (
+            lines is not None
+            and _defines_own(lines, name)
+            and not _imports_renamed(rel, lines, name)
+        ):
             continue
         else:
             others.append(rel)

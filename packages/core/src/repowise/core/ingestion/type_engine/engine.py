@@ -10,7 +10,7 @@ import structlog
 from ..models import UNPLACED, CallSite
 from ..open_calls import Undecided
 from ..resolved_call import ResolvedCall
-from .evaluate import Answer
+from .evaluate import Answer, Receiver
 from .facts import Body, Header, SiteKey, unpack_bodies, unpack_header
 from .frontend import LIBRARY, FrontEnd
 from .index import Index, MemberInfo
@@ -69,6 +69,10 @@ class TypeEngine:
     def outside(self, file_path: str, call: CallSite) -> tuple[str, ...]:
         """The full names of what *call* runs outside the repo, none where that is not known."""
         return self._answer(file_path, call).outside
+
+    def receiver(self, file_path: str, call: CallSite) -> Receiver | None:
+        """The library type *call* is on, where that is known."""
+        return self._answer(file_path, call).receiver
 
     def _answer(self, file_path: str, call: CallSite) -> Answer:
         key: SiteKey = call.start_byte

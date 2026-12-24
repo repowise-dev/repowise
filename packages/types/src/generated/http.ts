@@ -5383,6 +5383,79 @@ export interface RouteRun {
   window: ProductionWindow;
 }
 
+export interface RunViewEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: "calls" | "routes" | "publishes" | "delivers" | "writes" | "reads" | "uses";
+  protocol: string | null;
+  basis: "contract" | "config";
+  count: number;
+  whole_services?: boolean;
+  level: "guess" | "unmeasured" | "proven" | null;
+  repos: string[];
+  evidence: RunViewEvidence[];
+  evidence_total: number;
+  evidence_more?: Record<string, number> | null;
+  root_file: boolean;
+}
+
+export interface RunViewEvidence {
+  repo: string | null;
+  file: string;
+  line: number | null;
+  says: string;
+}
+
+export interface RunViewNode {
+  id: string;
+  kind: "app" | "worker" | "job" | "client" | "gateway" | "topic" | "store" | "outside" | "unplaced";
+  name: string;
+  repo: string | null;
+  repos: string[];
+  service_id: string | null;
+  path: string | null;
+  basis: "deploy_file" | "runnable_code" | "contract" | "config";
+  detail: Record<string, unknown>;
+  libraries: string[];
+  provides?: Record<string, number>;
+  evidence: RunViewEvidence[];
+  evidence_total: number;
+  evidence_more?: Record<string, number> | null;
+  root_file: boolean;
+  unread?: boolean | null;
+  unwritten?: boolean | null;
+}
+
+export interface RunViewNote {
+  repo: string | null;
+  code: string;
+  text: string;
+}
+
+export interface RunViewResponse {
+  available?: true;
+  version: number;
+  generated_at: string;
+  repos: string[];
+  services_first: RunViewServicesFirst;
+  nodes: RunViewNode[];
+  edges: RunViewEdge[];
+  notes: RunViewNote[];
+}
+
+export interface RunViewServicesFirst {
+  show: boolean;
+  why: string;
+  running: number;
+  connections: number;
+}
+
+export interface RunViewUnavailable {
+  available?: false;
+  reason: string;
+}
+
 /** One agent's savings, labelled from the identity registry. */
 export interface SavingsAgentRow {
   agent: string;
@@ -6615,6 +6688,7 @@ export interface WorkspaceContractLinkEntry {
 export interface WorkspaceContractSummary {
   total_contracts?: number;
   total_links?: number;
+  links_between_repos?: number;
   by_type?: Record<string, number>;
 }
 
@@ -6748,10 +6822,15 @@ export interface WorkspaceExtractionDiagnostics {
   topic_names_unresolved?: number;
   unrecognised_message_files?: Record<string, number> | null;
   unrecognised_message_file_count?: number | null;
+  http_routes_unresolved?: Record<string, number>;
   symbol_identity?: Record<string, WorkspaceSymbolIdentity>;
   schema_coverage?: WorkspaceSchemaCoverage;
   code_api?: WorkspaceCodeApiCoverage;
   openapi?: WorkspaceOpenApiCoverage;
+}
+
+export interface WorkspaceFirstCallsResponse {
+  first_calls: Record<string, string>;
 }
 
 export interface WorkspaceGraphEdge {
@@ -6772,9 +6851,11 @@ export interface WorkspaceGraphEdge {
 export interface WorkspaceGraphEvidence {
   state: "measured" | "partial" | "insufficient";
   determined: boolean;
+  coverage?: string;
   summary?: string;
   reasons?: WorkspaceEvidenceReason[];
   services?: number;
+  services_covered?: number;
   runtime_edges?: number;
   build_edges?: number;
   providers?: number;
@@ -7074,6 +7155,7 @@ export interface WorkspaceSystemMapEdge {
   strategy?: string | null;
   family?: string | null;
   ref_count?: number;
+  whole_services?: boolean;
 }
 
 export interface WorkspaceSystemNode {
@@ -7088,6 +7170,7 @@ export interface WorkspaceSystemNode {
   is_orphan_provider?: boolean;
   is_orphan_consumer?: boolean;
   is_isolated?: boolean;
+  provides?: Record<string, number>;
   group?: string | null;
 }
 
@@ -7167,6 +7250,11 @@ export interface ZoomContainerResponse {
   file_count?: number;
 }
 
+export interface ZoomEntryFileResponse {
+  path: string;
+  walkthrough_page_id?: string | null;
+}
+
 export interface ZoomExternalResponse {
   id: string;
   name: string;
@@ -7224,6 +7312,7 @@ export interface ZoomNodeResponse {
   on_flow?: boolean;
   technologies?: string[];
   container_ids?: string[];
+  entry_files?: ZoomEntryFileResponse[];
 }
 
 export interface ZoomRelationResponse {

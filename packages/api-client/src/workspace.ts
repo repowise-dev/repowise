@@ -18,7 +18,13 @@ import type {
   WorkspaceTestImpactResponse,
   ExtractionDiagnostics,
 } from "./types";
-import type { WorkspaceSetupRepo, WorkspaceSetupResponse } from "@repowise-dev/types/generated/http";
+import type {
+  RunViewResponse,
+  RunViewUnavailable,
+  WorkspaceFirstCallsResponse,
+  WorkspaceSetupRepo,
+  WorkspaceSetupResponse,
+} from "@repowise-dev/types/generated/http";
 import type { AgentPromptFlavor } from "@repowise-dev/types/agent-prompts";
 
 export type { WorkspaceSetupRepo, WorkspaceSetupResponse };
@@ -167,6 +173,16 @@ export async function getWorkspaceLinksBetween(
   );
 }
 
+/** What the deploy files start and what it talks to, or why there is no such view. */
+export async function getWorkspaceRunView(): Promise<RunViewResponse | RunViewUnavailable> {
+  return apiGet<RunViewResponse | RunViewUnavailable>("/api/workspace/run-view");
+}
+
+/** The run view of one repository, also of one in a workspace. There is none when `contracts.in_repo` is off. */
+export async function getRepoRunView(repoId: string): Promise<RunViewResponse | RunViewUnavailable> {
+  return apiGet<RunViewResponse | RunViewUnavailable>(`/api/repos/${repoId}/run-view`);
+}
+
 /**
  * Cross-repo blast radius from a service node (or repo alias): the downstream
  * services impacted if it changes, ranked by impact. Reads the same system
@@ -292,4 +308,11 @@ export async function removeWorkspaceRepo(
  */
 export async function getWorkspaceSetup(opts: { flavor?: AgentPromptFlavor } = {}): Promise<WorkspaceSetupResponse> {
   return apiGet<WorkspaceSetupResponse>("/api/workspace/setup", opts.flavor ? { flavor: opts.flavor } : undefined);
+}
+
+/** When each member's index answered its first agent call, by alias: the one
+ *  setup fact a waiting page asks for again. A member with none is left out. */
+export async function getWorkspaceFirstCalls(): Promise<Record<string, string>> {
+  const { first_calls } = await apiGet<WorkspaceFirstCallsResponse>("/api/workspace/setup/first-calls");
+  return first_calls;
 }

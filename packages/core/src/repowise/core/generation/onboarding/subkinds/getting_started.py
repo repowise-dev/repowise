@@ -11,26 +11,47 @@ guides. Ranking contributing documents first made the page a guide to
 building the repository's own frontend, and never said how to run the product.
 
 Gate: some setup source exists, a user or contributor document, a declared
-manifest script, or a recognised package ecosystem.
+manifest script, a command the repository's build or CI files state, or a
+recognised package ecosystem.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from ...entry_points import orientation_entry_points
-from ..docs import DocSection, doc_sections, is_dev_doc, is_user_doc, rank_sections
+from ..docs import (
+    DocSection,
+    doc_sections,
+    is_dev_doc,
+    is_user_doc,
+    rank_sections,
+    readme_intro,
+)
 from ..registry import SubkindSpec, register
 from ..signals import OnboardingSignals
 from ..slots import SLOT_GETTING_STARTED, SLOT_HOW_IT_WORKS, SLOT_TITLES
+from ..stated_commands import StatedCommand, stated_commands
 from ..surface import Surface, Surfaces
 
+MAX_ENTRY_POINTS = 6
 _MAX_MANIFEST_SCRIPTS = 16
+#: The list as the keyless template prints it: above every quoted document, which
+#: can hold the same heading.
+_ENTRY_SECTION = re.compile(
+    r"\s*# Getting Started\n\s*(?:## Toolchain\n\s*[^\n]+\n\s*)?## Entry points\n((?:\s*- `.+`(?:\n|\Z))+)"
+)
 _MAX_DEPS_LISTED = 12
+_DOC_CHARS = 16000
+_INTRO_CHARS = 4000
 #: Prose range under the default style: user path, then the develop block.
 _WORDS = (800, 1000)
+#: The range when the documentation is shorter than this: a page padded to the
+#: full length would say more than the repository does.
+_THIN_WORDS, _THIN_CHARS = (250, 500), 3000
 
 _USER_WORDS = (
     "install", "quickstart", "quick start", "getting started", "set it up", "set up",
@@ -68,6 +89,9 @@ class GettingStartedContext:
     package_managers: list[str] = field(default_factory=list)
     runtime_dependencies: list[dict] = field(default_factory=list)
     dev_dependencies: list[dict] = field(default_factory=list)
+    #: The README from the top, less what :attr:`user_docs` quotes: what the project
+    #: is, and how a README that has no install heading says to run it.
+    introduction: list[DocSection] = field(default_factory=list)
     #: The user path: README and user-guide sections, best first.
     user_docs: list[DocSection] = field(default_factory=list)
     #: The contributor path: CONTRIBUTING and development guides.
@@ -77,10 +101,27 @@ class GettingStartedContext:
     tools: list[Surface] = field(default_factory=list)
     api: list[Surface] = field(default_factory=list)
     manifest_scripts: list[ManifestScript] = field(default_factory=list)
+    #: What the Makefile, tox, ``pyproject.toml`` and the pull request CI run.
+    stated_commands: list[StatedCommand] = field(default_factory=list)
     entry_points: list[str] = field(default_factory=list)
     #: Wiki pages the reader can open next, by title.
     neighbours: list[str] = field(default_factory=list)
     word_budget: tuple[int, int] = _WORDS
+
+    def subject(self) -> str:
+        """What a reader would type: the page is written again when one of these changes.
+
+        The commands only. A reworded paragraph leaves the page true.
+        """
+        sections = (*self.introduction, *self.user_docs, *self.dev_docs)
+        documented = {code for s in sections for code in (*s.spans, *_indented(s.text))}
+        return "|".join(sorted({*documented, *(c.command for c in self.stated_commands)}))
+
+
+def _indented(text: str) -> set[str]:
+    """The lines of indented code blocks, which :attr:`DocSection.spans` does not hold."""
+    lines = (line for line in text.splitlines() if line.startswith(("   ", "\t")))
+    return {line.strip() for line in lines if not re.match(r"\s*(?:[-*+]|\d+[.)])\s", line)}
 
 
 def _package_runner(path: str, source_map: dict[str, bytes]) -> str:
@@ -177,6 +218,12 @@ def _partition_dependencies(
     return package_managers, runtime[:_MAX_DEPS_LISTED], dev[:_MAX_DEPS_LISTED]
 
 
+def listed_entry_points(content: str) -> list[str]:
+    """The entry points a page written without a model lists."""
+    section = _ENTRY_SECTION.match(content)
+    return re.findall(r"^- `(.+)`$", section[1], re.MULTILINE) if section else []
+
+
 def _user_doc_filter(path: str) -> bool:
     return is_user_doc(path) and not is_dev_doc(path)
 
@@ -187,23 +234,31 @@ def _build(signals: OnboardingSignals) -> GettingStartedContext | None:
     found = signals.surfaces or Surfaces()
     programs = found.programs
     typed = [f"{p} " for p in programs]
+    intro = readme_intro(sections, char_cap=_INTRO_CHARS)
     user_docs = rank_sections(
         sections, typed + list(_USER_WORDS), heading_words=_USER_WORDS,
-        path_filter=_user_doc_filter, char_cap=16000, per_section=3000,
+        path_filter=_user_doc_filter, char_cap=_DOC_CHARS - _INTRO_CHARS, per_section=3000,
     )
+    quoted = {(s.path, s.start) for s in user_docs}
+    intro = [s for s in intro if (s.path, s.start) not in quoted]
     dev_docs = rank_sections(
         sections, typed + list(_DEV_WORDS + _USER_WORDS), heading_words=_DEV_WORDS,
         path_filter=is_dev_doc, char_cap=7000, per_section=2400,
     )
     manifest_scripts = _manifest_scripts(signals.source_map)
-    if not (package_managers or user_docs or dev_docs or manifest_scripts):
+    stated = stated_commands(signals.repo_path)
+    # A README's opening is a setup source when it shows something to type.
+    shown = any(s.spans or _indented(s.text) for s in intro)
+    if not (package_managers or user_docs or dev_docs or manifest_scripts or stated or shown):
         return None
+    documented = sum(len(s.text) for s in (*intro, *user_docs, *dev_docs))
     neighbours = [SLOT_TITLES[SLOT_HOW_IT_WORKS], *(j.title for j in signals.journeys)]
     return GettingStartedContext(
         repo_name=signals.repo_name,
         package_managers=package_managers,
         runtime_dependencies=runtime,
         dev_dependencies=dev,
+        introduction=intro,
         user_docs=user_docs,
         dev_docs=dev_docs,
         programs=programs,
@@ -211,8 +266,10 @@ def _build(signals: OnboardingSignals) -> GettingStartedContext | None:
         tools=found.tools[:8],
         api=found.api,
         manifest_scripts=manifest_scripts,
-        entry_points=orientation_entry_points(signals.repo_structure, limit=6),
+        stated_commands=stated,
+        entry_points=orientation_entry_points(signals.repo_structure, limit=MAX_ENTRY_POINTS),
         neighbours=neighbours,
+        word_budget=_THIN_WORDS if documented < _THIN_CHARS else _WORDS,
     )
 
 
