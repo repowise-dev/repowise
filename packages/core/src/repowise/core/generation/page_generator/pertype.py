@@ -45,6 +45,7 @@ from ..models import (
     compute_source_hash,
 )
 from ..nav_titles import NAV_TITLE_KEY, split_nav_title
+from ..onboarding.starts import with_starts
 from ..overview_tables import (
     Capability,
     build_capability_table,
@@ -795,7 +796,8 @@ class PerTypeGenerationMixin:
             page = _stub_fallback(stub, "onboarding", exc)
             return self._attach_source_evidence(page, page_key, evidence)
         written = check_written(
-            response.content,
+            # Not the model's, and it would hide the reading list a stored page ends with.
+            with_starts(response.content, ""),
             user_prompt,
             evidence.included,
             signals.page_titles,
