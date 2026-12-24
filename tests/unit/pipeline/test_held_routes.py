@@ -422,8 +422,8 @@ def test_a_file_that_never_parses_does_not_stop_the_early_read(
     reads.clear()
     _write(repo, {"api/more.py": FILES["api/app.py"].replace("/users", "/more")})
     _update(repo)
-    # Without a graph snapshot an update cannot tell which Go edges the store kept, so it reads twice.
-    assert reads == ([True, False] if path.endswith(".go") else [True])
+    # With no graph snapshot an update cannot tell which Go edges the store kept, so it reads twice.
+    assert reads == [True, False]
     updated = _stored(repo)
     assert "/more" in _paths(updated)
     assert updated == _reread(repo)

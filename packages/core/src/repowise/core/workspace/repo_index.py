@@ -238,7 +238,7 @@ class RepoIndex:
     # -- Public API --------------------------------------------------------
 
     def fingerprint(self) -> str:
-        """Equal for two indexes that give a read the same symbols and external imports."""
+        """Equal for two indexes with the same symbols and the same imports leaving the repo."""
         symbols = sorted(
             (s.symbol_id, s.name, s.qualified_name, s.kind, s.start_line, s.end_line)
             for held in self._by_file.values()
