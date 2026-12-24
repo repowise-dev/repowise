@@ -135,6 +135,15 @@ def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict
             "No conformance rules are declared; reporting dependency cycles only (none found)."
         )
 
+    empty = report.get("empty_matchers") or []
+    if empty:
+        names = sorted({one["matcher"] for one in empty})
+        named = ", ".join(f"'{name}'" for name in names[:3])
+        more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+        summary += f" Rule names that match no service in the system graph: {named}{more}."
+    elif report.get("matchers_not_checked"):
+        summary += f" Rule names were not checked: {report['matchers_not_checked']}."
+
     return {
         "rules_evaluated": report.get("rules_evaluated", 0),
         "violations": shown_violations,
@@ -152,4 +161,5 @@ def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict
         "cycles_determined": report.get("cycles_determined"),
         "evidence": evidence or None,
         "summary": summary,
+        **({"empty_matchers": empty[:_MCP_VIOLATION_LIMIT]} if empty else {}),
     }

@@ -668,6 +668,9 @@ rules:
   (`missing` or `present`), `contract_break`, `decision_crossed`,
   `bus_factor_below`. No risk-score condition.
 - A rule whose evidence is missing (no index, attribution off) never fires.
+- A name, tag or criticality no component has gets a warning with the closest
+  name, and does not change the exit code. Without an index, or with a catalog
+  entry that did not load, the names are not checked and the output says so.
 - A wrapped gate runs exactly as the command alone. `doc_drift` is scoped to
   the change (`since`) unless set.
 - `require_owner_review` and `require_tests` are reported and exit 0. Only
@@ -1870,7 +1873,10 @@ conformance:
 | `description` | `""` | Rationale shown in reports |
 
 Rules apply only to structural edges (HTTP, gRPC, socket, event, package, db),
-never to behavioral co-change.
+never to behavioral co-change. A `source` or `target` that matches no service
+gets a warning with the closest name, and does not change the exit code. While
+the last workspace update left a repo unread, no name is called missing and the
+output says which repo.
 
 ## Deprecated / legacy aliases
 
