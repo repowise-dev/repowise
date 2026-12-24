@@ -89,15 +89,40 @@ def snake_case(name: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
 
 
-def pluralize(name: str) -> str:
-    """Naive English pluralization, matching the common ActiveRecord cases.
+# The inflector rules Rails and Laravel share for the last word of a table name, first
+# match wins. A word that ends in `s` is a plural already.
+_UNCOUNTABLE = "equipment|information|rice|money|species|series|fish|sheep|news|police"
+_PLURALS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern), plural)
+    for pattern, plural in (
+        (rf"(^|_)({_UNCOUNTABLE})$", r"\1\2"),
+        (r"(^|_)person$", r"\1people"),
+        (r"(^|_)(people|children|men|women)$", r"\1\2"),
+        (r"(^|_)child$", r"\1children"),
+        (r"(^|_)(wo)?man$", r"\1\2men"),
+        (r"(quiz)$", r"\1zes"),
+        (r"(matr|vert|ind)(?:ix|ex)$", r"\1ices"),
+        (r"([^aeiouy]|qu)y$", r"\1ies"),
+        (r"sis$", "ses"),
+        (r"([ti])um$", r"\1a"),
+        (r"(data|media|criteria)$", r"\1"),
+        (r"(buffal|tomat|potat|her|ech)o$", r"\1oes"),
+        (r"([lr])f$", r"\1ves"),
+        (r"(li|wi|kni)fe$", r"\1ves"),
+        (r"(alias|status|bus|virus|x|ch|ss|sh)$", r"\1es"),
+        (r"s$", "s"),
+        (r"$", "s"),
+    )
+)
 
-    Deliberate ceiling: irregular nouns (person/people) are wrong here and
-    yield a missed link, not a false one. Upgrade path: vendor a real
-    inflector if Rails smoke tests show it matters.
+
+def pluralize(name: str) -> str:
+    """The plural of *name* (snake case), as Rails and Laravel name a table.
+
+    Deliberate ceiling: the common rules, not each library's whole list. A word outside
+    them yields a missed link, not a false one. Upgrade path: vendor an inflector.
     """
-    if name.endswith(("s", "x", "z", "ch", "sh")):
-        return name + "es"
-    if name.endswith("y") and len(name) > 1 and name[-2] not in "aeiou":
-        return name[:-1] + "ies"
-    return name + "s"
+    for pattern, plural in _PLURALS:
+        if pattern.search(name):
+            return pattern.sub(plural, name, count=1)
+    return name

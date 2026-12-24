@@ -1,0 +1,323 @@
+"""Queries sent through a model class: ``User::where(...)->first()``, ``$user->save()``.
+
+The table is the model's, and the model is usually declared in another file, so a file is
+read once (:meth:`ModelPass.scan`) for the classes it declares and the calls it makes, and
+the calls are named when every class is known (:meth:`ModelPass.finish`). A call on a class
+that is not a model of the repo gives nothing.
+
+What a language contributes is a :class:`ModelGrammar`: its method names and how its
+chains are written. The rules here are the libraries' common ones. A query that chains no
+write reads. One held in a variable is followed inside its function.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import TYPE_CHECKING, ClassVar
+
+from .dialect import dedup_consumers
+
+if TYPE_CHECKING:
+    from repowise.core.workspace.contracts import Contract
+
+    from ..base import ScanContext
+
+
+class Held(Enum):
+    """What an expression of a model's query holds."""
+
+    QUERY = "query"  # not sent yet
+    MODEL = "model"  # one record
+    MANY = "many"  # loaded records
+    OTHER = "other"  # a count, a boolean, a value of another class
+
+
+@dataclass(frozen=True)
+class ModelClass:
+    """One class of the repo, as its file declares it."""
+
+    #: The names its parent may have, the likeliest first.
+    parents: tuple[str, ...] = ()
+    table: str | None = None
+    #: The class sets its table in a way that cannot be read: its name says nothing.
+    unread_table: bool = False
+    abstract: bool = False
+    #: Methods that return a query of this model.
+    scopes: frozenset[str] = frozenset()
+    #: Its other class methods. Each sends its own statements, whatever its name.
+    own: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class ModelUse:
+    """One statement sent through a class, whose table is not known yet."""
+
+    #: The names the class may have, the likeliest first.
+    models: tuple[str, ...]
+    verb: str
+    offset: int
+    line: int
+    #: The class method the chain starts with, and whether the library has it.
+    first: str | None = None
+    known: bool = True
+
+
+@dataclass(frozen=True)
+class ModelGrammar:
+    """The method names of one library, and its links."""
+
+    #: One link of a chain at a position: groups ``name`` and ``call``.
+    link: re.Pattern[str]
+    #: Whether a method opens or extends a query.
+    is_query: Callable[[str], bool]
+    #: Methods that send a query, with what they give back.
+    reads: Mapping[str, Held]
+    #: Methods of a query that write, with their verb and what they give back.
+    writes: Mapping[str, tuple[str, Held]]
+    #: Methods of one record that write.
+    record_writes: Mapping[str, str]
+    #: Methods of one record that read its row again.
+    record_reads: frozenset[str]
+    #: Methods of one record that open a query of its model.
+    record_query: re.Pattern[str]
+    #: Methods of one record that return it.
+    record_same: frozenset[str]
+    #: Class methods that build a record without storing it.
+    builds: frozenset[str]
+    #: The position after a call's arguments, from the position after the method name.
+    after_call: Callable[[str, int], int]
+
+
+@dataclass(frozen=True)
+class Chain:
+    """What a chain of calls did: its verbs, what it holds and where it ends."""
+
+    verbs: tuple[str, ...]
+    held: Held
+    end: int
+    #: The first method, on the class itself, and whether the library has it.
+    first: str | None = None
+    known: bool = True
+
+
+def read_chain(text: str, pos: int, held: Held | None, grammar: ModelGrammar) -> Chain:
+    """The chain at *pos* on a value that holds *held*, or on the class itself (``None``)."""
+    verbs: list[str] = []
+    first, known = None, True
+    while held is not Held.OTHER and (link := grammar.link.match(text, pos)):
+        name = link.group("name")
+        if held is None:
+            first, known, held = name, _known(name, grammar), Held.QUERY
+        if known or name != first:
+            verb, held = _step(name, held, grammar)
+            if verb:
+                verbs.append(verb)
+        pos = grammar.after_call(text, link.end())
+    return Chain(tuple(verbs), held or Held.OTHER, pos, first, known)
+
+
+def _known(name: str, grammar: ModelGrammar) -> bool:
+    return (
+        name in grammar.reads
+        or name in grammar.writes
+        or name in grammar.builds
+        or grammar.is_query(name)
+    )
+
+
+def _step(name: str, held: Held, grammar: ModelGrammar) -> tuple[str | None, Held]:
+    """``(verb sent, what is held then)`` of the method *name* on a value that holds *held*."""
+    if held is Held.MODEL:
+        return _record_step(name, grammar)
+    if held is Held.MANY:
+        if name == "each":
+            return None, Held.MODEL
+        return None, Held.MODEL if grammar.reads.get(name) is Held.MODEL else Held.OTHER
+    if name in grammar.builds:
+        return None, Held.MODEL
+    if name in grammar.writes:
+        return grammar.writes[name]
+    if name in grammar.reads:
+        return "select", grammar.reads[name]
+    return None, Held.QUERY
+
+
+def _record_step(name: str, grammar: ModelGrammar) -> tuple[str | None, Held]:
+    if name in grammar.record_writes:
+        return grammar.record_writes[name], Held.OTHER
+    if name in grammar.record_reads:
+        return "select", Held.MODEL
+    if name in grammar.record_same:
+        return None, Held.MODEL
+    return None, Held.QUERY if grammar.record_query.match(name) else Held.OTHER
+
+
+@dataclass
+class Variable:
+    models: tuple[str, ...]
+    held: Held
+    #: The class method it came from (:class:`ModelUse`).
+    first: str | None = None
+    known: bool = True
+    #: The query it holds, stored as a read until something sends it.
+    pending: ModelUse | None = None
+
+
+@dataclass
+class Uses:
+    """The statements of one file, and what its variables hold at the current position."""
+
+    ctx: ScanContext
+    grammar: ModelGrammar
+    found: list[ModelUse] = field(default_factory=list)
+    variables: dict[str, Variable] = field(default_factory=dict)
+
+    def on_class(self, models: tuple[str, ...], at: int, pos: int) -> tuple[Variable, int]:
+        """Read the chain at *pos* on the class *models*, named at *at*."""
+        chain = read_chain(self.ctx.content, pos, None, self.grammar)
+        value = Variable(models, chain.held, chain.first, chain.known)
+        self._record(value, chain, at)
+        return value, chain.end
+
+    def on_value(self, held: Variable, at: int, pos: int) -> tuple[Variable, int]:
+        """Read the chain at *pos* on what *held* holds."""
+        chain = read_chain(self.ctx.content, pos, held.held, self.grammar)
+        if held.pending in self.found and chain.verbs:
+            # The query is sent here, so where it was built sends nothing.
+            self.found.remove(held.pending)
+            held.pending = None
+        value = Variable(held.models, chain.held, held.first, held.known, held.pending)
+        self._record(value, chain, at)
+        return value, chain.end
+
+    def _record(self, value: Variable, chain: Chain, at: int) -> None:
+        line = self.ctx.content.count("\n", 0, at) + 1
+        uses = [
+            ModelUse(value.models, verb, at, line, value.first, value.known)
+            for verb in chain.verbs or ("select",)
+        ]
+        if chain.verbs:
+            self.found.extend(uses)
+        elif chain.held is Held.QUERY and value.pending is None:
+            value.pending = uses[0]
+            self.found.append(uses[0])
+
+
+@dataclass
+class FileReader:
+    """Reads one file's calls, in order: a language says what its events are."""
+
+    #: What a file is searched for. Its group ``assigned`` names a variable and ends where
+    #: the value starts.
+    event_re: ClassVar[re.Pattern[str]]
+    #: The text that ends a statement.
+    statement_end: ClassVar[str]
+
+    ctx: ScanContext
+    uses: Uses
+    #: The variable an assignment just named, and where its value starts.
+    _target: tuple[str, int] | None = field(default=None, init=False)
+
+    def read(self) -> list[ModelUse]:
+        text = self.ctx.content
+        for m in self.event_re.finditer(text):
+            if self._target and text.find(self.statement_end, self._target[1], m.start()) != -1:
+                self._assign(None)  # the statement ended on a value nothing here reads
+            if name := m.group("assigned"):
+                self._assign(None)
+                self._target = (name, m.end())
+                continue
+            value = self._event(m)
+            if self._target is not None:
+                self._assign(value if m.start() == self._target[1] else None)
+        return self.uses.found
+
+    def _event(self, m: re.Match[str]) -> Variable | None:
+        """What the expression at *m* holds, None for an event that is none."""
+        raise NotImplementedError
+
+    def _assign(self, value: Variable | None) -> None:
+        if self._target is not None:
+            self._bind(self._target[0], value)
+            self._target = None
+
+    def _bind(self, name: str, value: Variable | None) -> None:
+        if value is None or value.held is Held.OTHER:
+            self.uses.variables.pop(name, None)
+        else:
+            self.uses.variables[name] = value
+
+
+class ModelPass:
+    """The classes and the calls of one repo (a :class:`..dialect.RepoPass`).
+
+    *read* gives one file's classes, by full name, and its calls. *table_of* names the
+    table of a class in the library's convention, from the classes of the repo.
+    """
+
+    def __init__(
+        self,
+        client: str,
+        read: Callable[[ScanContext], tuple[dict[str, ModelClass], Iterable[ModelUse]]],
+        table_of: Callable[[str, Mapping[str, ModelClass]], str | None],
+        shared_scopes: Callable[[ScanContext], Iterable[str]] = lambda _ctx: (),
+    ) -> None:
+        self._client = client
+        self._read = read
+        self._table_of = table_of
+        self._shared = shared_scopes
+        self._classes: dict[str, ModelClass] = {}
+        self._scopes: set[str] = set()
+        self._uses: list[tuple[ScanContext, list[ModelUse]]] = []
+
+    def scan(self, ctx: ScanContext) -> None:
+        classes, uses = self._read(ctx)
+        for name, found in classes.items():
+            # A file that opens a class again to add a method names no parent.
+            if name not in self._classes or found.parents:
+                self._classes[name] = found
+        self._scopes.update(self._shared(ctx))
+        if uses := list(uses):
+            self._uses.append((ctx, uses))
+
+    def finish(self) -> list[Contract]:
+        tables = {name: self._table_of(name, self._classes) for name in self._classes}
+        out: list[Contract] = []
+        for ctx, uses in self._uses:
+            named = [
+                (table, use.verb, use.line)
+                for use in sorted(uses, key=lambda u: u.offset)
+                if (table := self._table(use, tables)) and not ctx.in_comment(use.offset)
+            ]
+            out.extend(dedup_consumers(ctx, self._client, named))
+        return out
+
+    def _table(self, use: ModelUse, tables: Mapping[str, str | None]) -> str | None:
+        model = next((m for m in use.models if m in tables), None)
+        if model is None or not self._is_query(model, use):
+            return None
+        return tables[model]
+
+    def _is_query(self, model: str, use: ModelUse) -> bool:
+        """Whether the class method *use* starts with gives a query, not a value of its own."""
+        if use.first is None:
+            return True
+        family = [self._classes[name] for name in lineage(model, self._classes)]
+        if any(use.first in cls.scopes for cls in family):
+            return True
+        if any(use.first in cls.own for cls in family):
+            return False
+        return use.known or use.first in self._scopes
+
+
+def lineage(name: str, classes: Mapping[str, ModelClass]) -> list[str]:
+    """*name* and the classes of the repo it extends, nearest first."""
+    out: list[str] = []
+    current: str | None = name
+    while current is not None and current not in out:
+        out.append(current)
+        current = next((p for p in classes[current].parents if p in classes), None)
+    return out

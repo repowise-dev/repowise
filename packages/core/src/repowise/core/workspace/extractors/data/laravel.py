@@ -1,6 +1,6 @@
 """Laravel data dialects: Eloquent models, schema migrations, the query builder.
 
-* **Eloquent** (provider): ``protected $table = 'x'``, or Laravel's own
+* **Eloquent** (provider): ``protected $table = 'x'`` or ``#[Table('x')]``, or Laravel's own
   convention when a model names none, the snake-case plural of the class
   (``GuestlistEntry`` -> ``guestlist_entries``).
 * **Migrations** (provider): ``Schema::create('x', ...)`` declares the table,
@@ -27,7 +27,7 @@ from .dialect import (
     dedup_emit,
     found_names,
 )
-from .names import pluralize, snake_case
+from .eloquent_calls import TABLE_ATTRIBUTE_RE, conventional_table
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -38,7 +38,7 @@ _WRITE_ALIASES = {"upsert": "insert", "updateorinsert": "update", "truncate": "d
 
 
 class EloquentDialect:
-    """Eloquent models: the ``$table`` property, else the class-name convention."""
+    """Eloquent models: the table a model names, else the class-name convention."""
 
     name = "eloquent"
     extensions = PHP
@@ -61,10 +61,12 @@ class EloquentDialect:
         found = found_names(self._TABLE_RE, ctx.content, ContractOrigin.EXPLICIT_TABLE)
         if not found and any(i in ctx.content for i in self._ELOQUENT_IMPORT):
             found = found_names(
+                TABLE_ATTRIBUTE_RE, ctx.content, ContractOrigin.EXPLICIT_TABLE
+            ) or found_names(
                 self._MODEL_CLASS_RE,
                 ctx.content,
                 ContractOrigin.NAME_CONVENTION,
-                lambda cls: pluralize(snake_case(cls)),
+                conventional_table,
             )
         return dedup_emit(ctx, self.name, found)
 

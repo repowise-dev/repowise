@@ -56,7 +56,7 @@ Two ends link only when they can be one broker's destination. The same broker al
 
 ## Data contracts
 
-Data/DB contracts use the id scheme `data::<table>` and render as a `db` edge in the [system graph](../scale/WORKSPACES.md#system-graph). An ORM model with no explicit table name takes its library's default: the Prisma model name, the TypeORM class name in snake case, the Sequelize model name pluralized, the Eloquent class name in snake case and plural.
+Data/DB contracts use the id scheme `data::<table>` and render as a `db` edge in the [system graph](../scale/WORKSPACES.md#system-graph). An ORM model with no explicit table name takes its library's default: the Prisma model name, the TypeORM class name in snake case, the Sequelize model name pluralized, the Eloquent class name in snake case and plural. In PHP, a query through a model of the repo (`Post::where(...)->get()`, `$post->save()` on a parameter, property or variable that holds one) uses the model's table. A relation (`$user->posts()`) is not read.
 
 A file has one consumer row per table (query builders: per table and verb), on the function that uses the table first. The other functions of the file that use it are in the row's `meta.places`, each with its `line`, `verb` and `symbol_id`. What one function reads and writes, as `get_execution_flows` shows it, counts them all.
 

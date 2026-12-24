@@ -135,7 +135,7 @@ In Python, a `requests`, `httpx` or `aiohttp` call is also resolved through the 
 | SQL | `CREATE TABLE` / `VIEW` / `MATERIALIZED VIEW`, `ALTER TABLE` | |
 | JS / TS | Prisma, TypeORM, Sequelize, Drizzle, Knex migrations | SQL strings, Knex queries |
 | Python | SQLAlchemy, SQLModel, Django, Alembic | SQL strings |
-| PHP | Eloquent, Laravel migrations | SQL strings, `DB::table` |
+| PHP | Eloquent, Laravel migrations | SQL strings, `DB::table`, calls on Eloquent models |
 | Java / Kotlin | JPA | SQL strings |
 | Go | | SQL strings |
 | C# | EF Core models and migrations | SQL strings |
