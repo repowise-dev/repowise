@@ -28,7 +28,7 @@ import logging
 from collections import ChainMap
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.build_units.services import NO_SERVICES, RepoServices, load_repo_services
@@ -135,7 +135,10 @@ def _route_config() -> Any:
 
 
 def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) -> str:
-    """What the stored rows were read with: extractor versions, the repo's excludes and services."""
+    """What the stored rows were read with: extractor versions, the analyzer's for its code
+    origins, the repo's excludes and services."""
+    from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+
     from .contracts import CONTRACTS_VERSION
     from .repo_contracts import _repo_exclude_patterns
 
@@ -143,6 +146,7 @@ def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) ->
         [
             ROUTE_TABLE_VERSION,
             CONTRACTS_VERSION,
+            HEALTH_ANALYZER_VERSION,
             _repo_exclude_patterns(repo_path),
             services.fingerprint(),
         ]
@@ -151,11 +155,14 @@ def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) ->
 
 
 def routes_relevant(paths: Iterable[str]) -> bool:
-    """Whether any of *paths* can change the route table (a false yes costs one read)."""
+    """Whether any of *paths* can change the route table (a false yes costs one read).
+
+    ``.gitattributes`` can: it marks folders vendored or generated.
+    """
     from .repo_contracts import _relevance
 
     relevant = _relevance(_route_config())
-    return any(relevant(p) for p in paths)
+    return any(PurePosixPath(p).name == ".gitattributes" or relevant(p) for p in paths)
 
 
 async def read_routes(

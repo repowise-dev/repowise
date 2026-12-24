@@ -20,6 +20,8 @@ from sqlalchemy import select, update
 
 from repowise.cli.helpers import save_state
 from repowise.cli.main import cli
+from repowise.core import code_origin
+from repowise.core.analysis.health import engine
 from repowise.core.code_origin import _linguist_rules
 from repowise.core.ingestion import ASTParser
 from repowise.core.persistence.crud import list_http_routes, stored_routes_fingerprint
@@ -312,7 +314,7 @@ def test_every_update_stores_what_its_stored_index_gives(repo: Path, reads) -> N
         assert _paths(updated) == served, what
         assert updated == _reread(repo), what
     # Origins are judged as a full index judges them, also of a file the diff does not name.
-    _write(repo, {".gitattributes": "plugin/** linguist-vendored\n", "api/app.py": APP})
+    _write(repo, {".gitattributes": "plugin/** linguist-vendored\n"})
     _linguist_rules.cache_clear()  # kept for the life of a process
     _update(repo, "a folder marked vendored")
     updated = _stored(repo)
@@ -470,6 +472,43 @@ def test_a_file_that_stops_parsing_keeps_its_stored_origin(repo: Path, reads, mo
     updated = _stored(repo)
     assert "/users" not in _paths(updated)
     assert updated == _reread(repo)
+
+
+def test_an_upgrade_that_moves_origins_does_not_hold_the_stored_rows(
+    repo: Path, reads, monkeypatch
+) -> None:
+    _index(repo)
+    assert "/users" in _paths(_stored(repo))
+    reads.clear()
+    monkeypatch.setattr(engine, "HEALTH_ANALYZER_VERSION", engine.HEALTH_ANALYZER_VERSION + 1)
+    monkeypatch.setattr(code_origin, "_is_docs_example", lambda _path, dirs, _root: "api" in dirs)
+    code_origin.path_origin.cache_clear()
+    _write(repo, {"README.md": "# App\n"})
+    _update(repo)
+    code_origin.path_origin.cache_clear()
+    updated = _stored(repo)
+    assert reads == [True]
+    assert _paths(updated) == {"/base", "/tools", "/items"}
+
+
+def test_a_file_left_out_of_the_run_does_not_come_back_with_a_second_read(
+    repo: Path, reads, monkeypatch
+) -> None:
+    _index(repo)
+    assert "/users" in _paths(_stored(repo))
+    reads.clear()
+    refused = _never_parse(monkeypatch, "web/handlers.js")
+    _write(
+        repo,
+        {
+            ".repowiseIgnore": "api/\n",
+            "web/handlers.js": FILES["web/handlers.js"] + "// edited\n",
+        },
+    )
+    _update(repo)
+    assert refused
+    assert reads == [True, False]
+    assert "/users" not in _paths(_stored(repo))
 
 
 @pytest.mark.parametrize("contracts", ["on", "off", "workspace member"])
