@@ -6615,6 +6615,7 @@ export interface WorkspaceContractLinkEntry {
 export interface WorkspaceContractSummary {
   total_contracts?: number;
   total_links?: number;
+  links_between_repos?: number;
   by_type?: Record<string, number>;
 }
 
@@ -7078,6 +7079,7 @@ export interface WorkspaceSystemMapEdge {
   strategy?: string | null;
   family?: string | null;
   ref_count?: number;
+  whole_services?: boolean;
 }
 
 export interface WorkspaceSystemNode {

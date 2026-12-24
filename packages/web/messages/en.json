@@ -3685,6 +3685,7 @@
     "unit": {
       "http": "{n, plural, one {# route} other {# routes}}",
       "grpc": "{n, plural, one {# gRPC method} other {# gRPC methods}}",
+      "grpc_service": "{n, plural, one {# gRPC service} other {# gRPC services}}",
       "socket": "{n, plural, one {# socket channel} other {# socket channels}}",
       "event": "{n, plural, one {# topic} other {# topics}}",
       "db": "{n, plural, one {# table} other {# tables}}",

@@ -60,6 +60,17 @@ def test_structural_edge_carries_a_count_not_its_refs() -> None:
     assert (http["weight"], http["strategy"], http["structural"]) == (3, "exact_path", True)
 
 
+def test_a_grpc_edge_says_whether_it_names_whole_services() -> None:
+    def whole(*refs: str) -> bool:
+        edge = {"id": "a->b:grpc", "source": "a", "target": "b", "kind": "grpc"}
+        (lean,) = lean_system_graph({"edges": [{**edge, "contract_refs": [*refs]}]})["edges"]
+        return lean["whole_services"]
+
+    assert whole("grpc::shop.Cart/*", "grpc::shop.Cart/*")
+    assert not whole("grpc::shop.Cart/*", "grpc::shop.Cart/Get")
+    assert not whole()
+
+
 def test_co_change_edge_keeps_its_file_pairs() -> None:
     co = lean_system_graph(_graph())["edges"][1]
     assert co["contract_refs"] == ["a.py~b.ts", "c.py~d.ts"]

@@ -3498,6 +3498,7 @@
     "unit": {
       "http": "{n, number} 条路由",
       "grpc": "{n, number} 个 gRPC 方法",
+      "grpc_service": "{n, number} 个 gRPC 服务",
       "socket": "{n, number} 个套接字通道",
       "event": "{n, number} 个主题",
       "db": "{n, number} 个数据表",

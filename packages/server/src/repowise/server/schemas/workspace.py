@@ -70,6 +70,8 @@ class WorkspaceCrossRepoSummary(BaseModel):
 class WorkspaceContractSummary(BaseModel):
     total_contracts: int = 0
     total_links: int = 0
+    #: The links whose two ends are in different repositories.
+    links_between_repos: int = 0
     by_type: dict[str, int] = {}
 
 
@@ -546,6 +548,8 @@ class WorkspaceSystemMapEdge(WorkspaceSystemEdge):
     contract_refs: list[str] | None = None
     #: Distinct refs the full edge keeps.
     ref_count: int = 0
+    #: The refs are gRPC services as a whole, not methods of one.
+    whole_services: bool = False
 
 
 class WorkspaceSystemGraphMapResponse(BaseModel):

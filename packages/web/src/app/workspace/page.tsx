@@ -182,7 +182,7 @@ export default async function WorkspaceDashboardPage() {
     name: workspace.workspace_name ?? null,
     repoCount: indexed.length,
     fileCount: totals.files,
-    contractLinks: contracts?.total_links ?? null,
+    contractLinks: contracts?.links_between_repos ?? null,
     topCoChange: topPair
       ? { a: topPair.source_repo, b: topPair.target_repo, sessions: topPair.frequency }
       : null,

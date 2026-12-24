@@ -29,6 +29,8 @@ export interface WorkspaceCrossRepoSummary {
 export interface WorkspaceContractSummary {
   total_contracts: number;
   total_links: number;
+  /** The links whose two ends are in different repositories. Absent from an older server. */
+  links_between_repos?: number;
   by_type: Record<string, number>;
 }
 
@@ -299,6 +301,8 @@ export interface SystemEdge {
   contract_refs?: string[] | null;
   /** Distinct refs the full edge keeps; set by the lean view in place of the list. */
   ref_count?: number;
+  /** The refs are gRPC services as a whole, not methods of one; set by the lean view. */
+  whole_services?: boolean;
   /** Strategy of the link that gave the edge its confidence; null on a co-change edge. */
   strategy?: LinkStrategyWire | null;
   /** The kind's family, set by core (an unknown kind is `history`). */
