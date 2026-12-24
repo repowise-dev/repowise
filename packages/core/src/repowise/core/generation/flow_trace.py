@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import heapq
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import Any
@@ -122,6 +122,15 @@ class FlowStep:
 RELATIONS = ("calls", "passes_to", "has_method")
 
 
+def reached_by_calls(steps: Sequence[FlowStep]) -> set[int]:
+    """Indexes of the steps the entry reaches by calls alone: these run as part of it."""
+    reached = {0}
+    for at, step in enumerate(steps):
+        if step.relation == "calls" and step.parent in reached:
+            reached.add(at)
+    return reached
+
+
 def _tokens(text: str) -> set[str]:
     return {t for t in _TOKEN_SPLIT.split(text.lower()) if t}
 
@@ -170,6 +179,7 @@ class _Walk:
     sites: dict[str, CallSite] = field(default_factory=dict)
     one_of: dict[str, tuple[str, ...]] = field(default_factory=dict)
     factor: dict[str, float] = field(default_factory=dict)
+    depth: dict[str, int] = field(default_factory=dict)
     other_calls: dict[str, list[int]] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
     source: dict[str, list[str]] = field(default_factory=dict)
@@ -196,7 +206,7 @@ class _Walk:
     def _declares(self, node: str, callee: str) -> bool:
         """An edge between declarations, which no code runs: an override, a base class."""
         return self._dispatches(node, callee) or (
-            self.index.graph.edges[node, callee].get("edge_type") == "extends"
+            self.index.graph.edges[node, callee].get("edge_type") in ("extends", "implements")
         )
 
     def _body(self, node: str) -> str:
@@ -206,7 +216,7 @@ class _Walk:
         return "none" if attrs.get("is_declaration") else "work"
 
     def _renamed(self, node: str) -> str | None:
-        """The function a constant is another name of: ``const ncu = run as Ncu``."""
+        """The function a constant is another name of: ``const start = run as Start``."""
         attrs = self.index.attrs(node)
         if attrs.get("kind") not in ("constant", "variable"):
             return None
@@ -216,7 +226,8 @@ class _Walk:
             return None
         target = self.index.attrs(named[0]).get("name") or ""
         value = rf"(?<![=!<>])=\s*(?:\w+\.)*{re.escape(target)}\s*(?:(?:as|satisfies)\s.*)?;?\s*$"
-        return named[0] if re.search(value, code_only(lines[start - 1]).rstrip()) else None
+        text = lines[start - 1 : max(attrs.get("end_line") or start, start)]
+        return named[0] if re.search(value, " ".join(map(code_only, text)).rstrip()) else None
 
     def has_body(self, node: str) -> bool:
         return self._body(node) != "none"
@@ -239,7 +250,10 @@ class _Walk:
         return method
 
     def _placed(self, node: str) -> bool:
-        """Whether *node* has its place; one only handed over so far moves to who calls it."""
+        """Whether *node* has its place; one only handed over so far moves to who calls it.
+
+        Ceiling: one whose own callees are already placed stays where it is.
+        """
         return node in self.kept and not (
             self.sites[node].relation == "passes_to" and node not in self.other_calls
         )
@@ -256,7 +270,7 @@ class _Walk:
                 self._skip(callee)
                 continue
             runs = callee if site.on_base else self.answer(callee)
-            if not self._placed(runs):
+            if runs != node and not self._placed(runs):
                 calls.setdefault(runs, []).append((site, callee))
         fresh = []
         for runs, found in calls.items():
@@ -286,7 +300,10 @@ class _Walk:
         return found
 
     def _methods(self, root: str, taken: set[str]) -> list[tuple[str, CallSite]]:
-        """The public methods of a class the flow enters at, all of them when none is public."""
+        """The public methods of a class the flow enters at.
+
+        A class with none, such as a Go handler type, is run by its own package: all of them.
+        """
         own = [m for m in self.index.methods(root) if m not in taken]
         public = [m for m in own if self.index.attrs(m).get("visibility") in (None, "public")]
         methods = [m for m in public or own if not is_plumbing(self.index.attrs(m), m)]
@@ -312,14 +329,12 @@ class _Walk:
 
         fresh.sort(key=rank)
         calls = [item for item in fresh if item[1].relation != "passes_to"]
-        if len(calls) <= THIN_ORCHESTRATOR:
-            # What is handed over takes the room that is left, never a call's.
-            room = THIN_ORCHESTRATOR - len(calls)
-            given = [item for item in fresh if item[1].relation == "passes_to"][:room]
-            fresh = sorted(calls + given, key=rank)
-            keep = len(fresh)
-        else:
-            keep = FANOUT[min(depth, len(FANOUT) - 1)]
+        # What is handed over takes the room calls leave beside it, never a call's.
+        room = max(THIN_ORCHESTRATOR - len(calls), 0)
+        given = [item for item in fresh if item[1].relation == "passes_to"][:room]
+        thin = len(calls) <= THIN_ORCHESTRATOR
+        fresh = sorted(calls + given, key=rank)
+        keep = len(fresh) if thin else FANOUT[min(depth, len(FANOUT) - 1)]
         chosen: list[tuple[str, CallSite]] = []
         handlers = 0
         for callee, site in fresh:
@@ -336,12 +351,13 @@ class _Walk:
         self.kept[root] = []
         self.sites[root] = UNPLACED
         self.factor[root] = 1.0
+        self.depth[root] = 0
         heap: list[tuple[float, int, str, int]] = [(0.0, 0, root, 0)]
         counter = 0
         while heap and len(self.kept) < MAX_STEPS:
             _, _, node, depth = heapq.heappop(heap)
-            if node in self.other_calls:
-                continue  # expanded already, from the place it moved to
+            if node in self.other_calls or depth != self.depth[node]:
+                continue  # it moved to another place since
             # Error and interrupt exits get one step, never a subtree.
             if depth >= MAX_DEPTH or self.sites[node].context == "handler":
                 continue
@@ -369,6 +385,7 @@ class _Walk:
         self.kept[parent].append(callee)
         self.kept[callee] = []
         self.sites[callee] = site
+        self.depth[callee] = depth
         self.factor[callee] = self.factor[parent] * _discount(site)
         return self.weight(callee) * self.factor[callee] * DEPTH_DECAY**depth
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from itertools import pairwise
 from pathlib import Path
 
 import jinja2
@@ -36,6 +38,11 @@ def _site(source: str, name: str = "work"):
         "fn run() {\n    rows.map(Row::work)\n}",
         "function run() {\n  useCallback<Row>(work);\n}",
         "const run = memo(work);",
+        "def run():\n    handlers[kind](work)",
+        "function run() {\n  this.on?.(work);\n}",
+        "function run() {\n  pool.submit(work as Handler);\n}",
+        "fn run() {\n    spawn::<Fut>(work)\n}",
+        "void Run() {\n    var c = new Command { Handler = work };\n}",
     ],
 )
 def test_an_argument_of_a_call_is_handed_over(source):
@@ -56,6 +63,11 @@ def test_an_argument_of_a_call_is_handed_over(source):
         "def run():\n    return table[work]",
         "def run():\n    submit(workers, rework)",
         "def run(items, work):\n    pass",
+        "func (s *S) run() error {\n\ts.handler = work\n}",
+        "function run(): void {\n  this.handler = work\n}",
+        "function run() {\n  if (a) {\n    go()\n  } else {\n    h = work\n  }\n}",
+        "function run() {\n  useEffect(() => {\n    ref.current = work\n  }, [])\n}",
+        "function run() {\n  query(`\n    submit(work)\n  `);\n}",
         "def run(items, cb=work):\n    pass",
         "public async Task run(Order work) {\n}",
         "def run():\n    def inner(items, work):\n        pass",
@@ -91,6 +103,14 @@ def test_text_that_only_looks_like_a_block_comment_hides_nothing():
     assert _site("function run() {\n  glob('src/**/*.ts');\n  submit(work);\n  glob('*/x');\n}")
 
 
+def test_a_very_long_line_is_read_at_once():
+    lines = ["function run() { " + "a.b.c." * 20_000 + " submit(work) }"]
+    code = body_code(lines, 1, 1)
+    started = time.process_time()
+    assert given_site(lines, code, 1, "work") is not None
+    assert time.process_time() - started < 2
+
+
 _SOURCES = {
     "app.py": ["def run():", "    load()", "    submit(work)", "", "alias = work", "wrapped = cached(work)"],
     "client.py": ["class Client:", "    def get(self): ...", "    def _send(self): ...", "    def put(self): ..."],
@@ -102,7 +122,8 @@ def _graph(**kinds: str) -> nx.DiGraph:
     g.add_node("app.py", node_type="file", is_test=False)
     for name, line in (("run", 1), ("load", 20), ("work", 30), ("deep", 40), ("alias", 5), ("wrapped", 6)):
         g.add_node(f"app.py::{name}", node_type="symbol", name=name, file_path="app.py",
-                   kind=kinds.get(name, "function"), start_line=line, end_line=line + 3)
+                   kind=kinds.get(name, "function"), start_line=line,
+                   end_line=line if kinds.get(name) == "constant" else line + 3)
     g.add_edge("app.py::work", "app.py::deep", edge_type="calls", confidence=1.0, call_lines=[31])
     return g
 
@@ -158,10 +179,20 @@ def _client() -> nx.DiGraph:
 
 
 def test_a_class_a_flow_enters_at_opens_its_public_methods():
-    steps = _steps(_client(), "client.py::Client")
+    g = _client()
+    g.add_node("base.py::Base", node_type="symbol", name="Base", kind="interface",
+               file_path="base.py", start_line=1, end_line=2)
+    g.add_edge("client.py::Client", "base.py::Base", edge_type="implements", confidence=0.9)
+    steps = _steps(g, "client.py::Client")
     assert [(s.name, s.relation) for s in steps.values()] == [
         ("Client", "calls"), ("Client.get", "has_method"), ("Client.put", "has_method"),
     ]
+
+
+def test_a_class_without_public_methods_opens_the_ones_it_has():
+    g = _client()
+    g.remove_nodes_from(["client.py::Client::get", "client.py::Client::put"])
+    assert list(_steps(g, "client.py::Client")) == ["Client", "Client._send"]
 
 
 def test_a_class_further_down_opens_nothing():
@@ -172,13 +203,20 @@ def test_a_class_further_down_opens_nothing():
     assert list(_steps(g, "app.py::run")) == ["run", "Client"]
 
 
-def _told(*steps: tuple[str, str, str]) -> tuple[str, str, str]:
-    """The keyless page, the diagram and How It Works of a flow of (name, relation, context)."""
+def _told(*steps: tuple[str, str, str], under=None) -> tuple[str, str, str]:
+    """The keyless page, the diagram and How It Works of a flow of (name, relation, context).
+
+    *under* is a step of the last one.
+    """
     rows = [
         FlowStep(f"app.py::{name}", name, "app.py", n, n + 1, min(n - 1, 1), min(n - 2, 0), n,
                  context=context, relation=relation)
         for n, (name, relation, context) in enumerate(steps, start=1)
     ]
+    if under:
+        name, relation, context = under
+        rows.append(FlowStep(f"app.py::{name}", name, "app.py", 9, 9, 2, len(rows) - 1, 9,
+                             context=context, relation=relation))
     plan = FlowPlan(rows[0].symbol_id, "Run", tuple(rows), 1, 1.0)
     env = jinja2.Environment(
         loader=jinja2.FileSystemLoader(Path(generation.__file__).parent / "templates"),
@@ -194,6 +232,7 @@ def test_a_function_handed_over_is_never_said_to_be_called():
         ("load", "calls", "always"),
         ("work", "passes_to", "loop"),
         ("late", "passes_to", "early_exit"),
+        under=("retry", "calls", "handler"),
     )
     assert "`load` `app.py:2-3`, called by step 1\n" in page
     assert "`work` `app.py:3-4`, handed over as a value by step 1 in a loop" in page
@@ -211,10 +250,12 @@ def test_the_methods_of_a_class_are_not_told_as_an_order():
     assert first == ""
 
 
-def test_what_is_handed_over_never_takes_the_place_of_a_call():
-    lines = ["def run():", *(f"    call{i}()" for i in range(8)), "    submit(work)"]
+@pytest.mark.parametrize(("count", "calls", "given"), [(7, 7, True), (8, 8, False), (9, 6, False)])
+def test_what_is_handed_over_never_takes_the_place_of_a_call(count, calls, given):
+    lines = ["def run():", *(f"    call{i}()" for i in range(count)), "    submit(work)"]
     g = _graph()
-    for i in range(8):
+    g.nodes["app.py::run"]["end_line"] = len(lines)
+    for i in range(count):
         g.add_node(f"app.py::call{i}", node_type="symbol", name=f"call{i}", kind="function",
                    file_path="app.py", start_line=50 + i, end_line=50 + i)
         g.add_edge("app.py::run", f"app.py::call{i}", edge_type="calls", confidence=1.0,
@@ -222,7 +263,8 @@ def test_what_is_handed_over_never_takes_the_place_of_a_call():
     g.add_edge("app.py::run", "app.py::work", edge_type="references", confidence=0.93)
     out = {n: sum(1 for _ in g.successors(n)) for n in g}
     steps, _ = trace_steps(_CallIndex(g, out), "app.py::run", lambda path: lines)
-    assert [s.name for s in steps] == ["run", *(f"call{i}" for i in range(8))]
+    names = [s.name for s in steps]
+    assert (sum(n.startswith("call") for n in names), "work" in names) == (calls, given)
 
 
 def test_the_base_of_a_class_is_not_a_step_it_calls():
@@ -263,3 +305,44 @@ def test_how_it_works_follows_calls_alone():
         ]
     ]
     assert _called(FlowPlan("run", "Run", tuple(rows), 1, 1.0)) == ["run", "load"]
+
+
+def test_a_function_whose_declaration_it_answers_itself_keeps_its_place():
+    g = _graph()
+    g.add_node("app.py::base", node_type="symbol", name="base", kind="method", is_declaration=True,
+               file_path="base.py", start_line=1, end_line=1)
+    g.add_edge("app.py::run", "app.py::work", edge_type="references", confidence=0.93)
+    g.add_edge("app.py::work", "app.py::base", edge_type="calls", confidence=1.0, call_lines=[31])
+    g.add_edge("app.py::base", "app.py::work", edge_type="dispatches_to", confidence=1.0)
+    assert list(_steps(g, "app.py::run"))[:2] == ["run", "work"]
+
+
+def test_a_moved_function_opens_nothing_below_the_depth_limit():
+    g = _graph()
+    chain = ["run", "a", "b", "c", "work"]
+    for name in chain[1:4]:
+        g.add_node(f"app.py::{name}", node_type="symbol", name=name, kind="function",
+                   file_path="app.py", start_line=60, end_line=61)
+        for i in range(12):  # heavier than ``work``, so opened before it
+            g.add_node(f"p{i}/{name}.py::x{i}", node_type="symbol", name=f"output{i}", kind="function",
+                       file_path=f"p{i}/{name}.py", start_line=1, end_line=1)
+            g.add_edge(f"app.py::{name}", f"p{i}/{name}.py::x{i}", edge_type="calls", confidence=1.0)
+    for caller, callee in pairwise(chain):
+        g.add_edge(f"app.py::{caller}", f"app.py::{callee}", edge_type="calls", confidence=1.0)
+    g.remove_edge("app.py::run", "app.py::a")
+    g.add_edge("app.py::run", "app.py::a", edge_type="calls", confidence=1.0, call_lines=[2])
+    g.add_edge("app.py::run", "app.py::work", edge_type="references", confidence=0.93)
+    steps = _steps(g, "app.py::run")
+    assert (steps["work"].relation, steps["work"].depth) == ("calls", 4)
+    assert "deep" not in steps
+
+
+def test_a_constant_written_over_two_lines_goes_on_to_its_function():
+    g = _graph(alias="constant")
+    g.add_edge("app.py::run", "app.py::alias", edge_type="calls", confidence=1.0, call_lines=[2])
+    g.add_edge("app.py::alias", "app.py::work", edge_type="references", confidence=0.93)
+    g.nodes["app.py::alias"]["end_line"] = 6
+    lines = ["def run():", "    alias()", "", "", "const alias =", "  work as Handler;"]
+    out = {n: sum(1 for _ in g.successors(n)) for n in g}
+    steps, _ = trace_steps(_CallIndex(g, out), "app.py::run", lambda path: lines)
+    assert [s.name for s in steps] == ["run", "work", "deep"]

@@ -31,6 +31,7 @@ from repowise.core.entries.model import ROUTE
 from ....support_paths import is_example_project_path
 from ...entry_points import orientation_entry_points
 from ...flow_titles import doc_line, in_markdown
+from ...flow_trace import reached_by_calls
 from ..docs import DocSection, doc_sections, rank_by_overlap, terms
 from ..registry import SubkindSpec, register
 from ..signals import OnboardingSignals, file_layer_map
@@ -277,11 +278,7 @@ def walkthrough_digest(rows: Sequence[Walkthrough]) -> str:
 
 def _called(plan: FlowPlan) -> list[str]:
     """The steps the entry reaches by calls alone, which is how the prompt reads them."""
-    reached: dict[int, str] = {}
-    for at, step in enumerate(plan.steps):
-        if at == 0 or (step.relation == "calls" and step.parent in reached):
-            reached[at] = step.symbol_id
-    return list(reached.values())
+    return [plan.steps[at].symbol_id for at in sorted(reached_by_calls(plan.steps))]
 
 
 def _flows(plans: Sequence[FlowPlan], layers: dict[str, str]) -> list[FlowTrace]:
