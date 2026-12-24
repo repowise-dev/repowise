@@ -69,6 +69,8 @@ _PARAMETER_RE = re.compile(
     r"\s*(?:[\w.]+\s*)?[(,]\s*(?:\w+:\s*)?(?:static\s+)?\(?\s*(\w+)\s*\)?\s*=>"
     r"|\??\s*(\w+)\s*(?:[,);]|=(?!>))"
 )
+# After a `}` in the middle of a chain: `HasKey(o => new { o.X }).ToTable(`.
+_CHAIN_GOES_ON_RE = re.compile(r"\s*[),]")
 _FIRST_WORD_RE = re.compile(r"\s*(?:this\.)?(\w+)\s*\.")
 
 _FLUENT_TOKENS = ("EntityTypeBuilder", "ModelBuilder", "Entity<")
@@ -175,10 +177,11 @@ def _entity_at(
     start = max(ctx.uncommented.rfind(c, 0, at) for c in ";{}") + 1
     if named_at >= start:
         return entity  # the statement says its entity itself
+    if _CHAIN_GOES_ON_RE.match(ctx.uncommented, start):
+        return entity
+    # Calls on a variable. A name that is not in *variables* is some other builder's.
     first = _FIRST_WORD_RE.match(ctx.uncommented, start)
-    # Calls on a variable, else a chain that goes on after a `}`. A name that is not in
-    # *variables* is some other builder's.
-    return variables.get(first[1]) if first else entity
+    return variables.get(first[1]) if first else None
 
 
 def _read_fluent(ctx: ScanContext, out: _File) -> None:
