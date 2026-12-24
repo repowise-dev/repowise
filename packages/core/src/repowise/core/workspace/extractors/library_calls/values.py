@@ -212,7 +212,7 @@ class Values:
             case Member(of=of, name=name):
                 if of == This():
                     live, settled = frame.fn.reaching(f".{name}", frame.line)
-                    if settled and not self._is_set_elsewhere(frame.fn, name):
+                    if settled and not self._may_be_set_by_a_call(frame, name, live):
                         at = [(a.value, replace(frame, line=a.line)) for a in live]
                         return self._one_of(at, depth) or [(Hole(name),)]
                 owners = self._of(of, frame, depth)
@@ -301,10 +301,18 @@ class Values:
         return isinstance(value, tuple) and value != (UNSETTLED,) and is_unknown(value)
 
     @staticmethod
-    def _is_set_elsewhere(fn: Function, name: str) -> bool:
-        """Whether another method, which *fn* may call first, gives the attribute *name* too."""
+    def _may_be_set_by_a_call(frame: Frame, name: str, live: list[Assigned]) -> bool:
+        """Whether a method that runs between *live* and *frame* may give *name* another value."""
+        fn = frame.fn
         fields = fn.owner.fields.get(name, ()) if fn.owner is not None else ()
-        return any(g.fn is not None and g.fn is not fn and not g.fn.constructs for g in fields)
+        elsewhere = any(g.fn not in (None, fn) and not g.fn.constructs for g in fields)
+        since = min((a.line for a in live), default=0)
+        return elsewhere and any(
+            isinstance(c.callee, Member)
+            and isinstance(c.callee.of, This)
+            and since < c.lines[0] < frame.line
+            for c in fn.calls
+        )
 
     def _with_affix(self, choice: Choice, frame: Frame, depth: int) -> list[Value]:
         """``x if x.startswith("/") else "/" + x``, and ``x[:-1] if x.endswith("/") else x``.
@@ -663,7 +671,7 @@ class Values:
         self, fn: Function, args: dict[str, tuple[Expr, Frame]], this: Instance | None, depth: int
     ) -> list[Assigned]:
         """The returns of *fn* that the tests which *args* settle do not rule out."""
-        left = list(fn.returns)
+        left = [(r, dict(fn.block(r.line))) for r in fn.returns]
         runs: set[tuple[int, int]] = set()  # the arms that are known to be the ones
         for b, branch in enumerate(fn.branches):
             start = branch.arms[0].start
@@ -677,15 +685,13 @@ class Values:
             runs.add((b, arm))
             around = {x for x in fn.block(start) if x[0] != b} - runs
             leaves = arm < len(branch.arms) and branch.arms[arm].leaves
-            for r in list(left):
-                at_return = dict(fn.block(r.line))
-                if around <= at_return.items():
-                    skipped = (
-                        leaves and r.line > start if b not in at_return else at_return[b] != arm
-                    )
-                    if skipped:
-                        left.remove(r)
-        return left
+            left = [
+                (r, at_return)
+                for r, at_return in left
+                if not around <= at_return.items()
+                or (at_return[b] == arm if b in at_return else r.line < start or not leaves)
+            ]
+        return [r for r, _ in left]
 
     def _method(self, this: Instance, fn: Function) -> Function | None:
         """What *this* has in the place of *fn*, a method its class or a base of it declares.

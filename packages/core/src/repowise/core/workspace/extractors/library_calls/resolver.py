@@ -56,8 +56,8 @@ _VERB_FIRST = frozenset({"request", "stream", "build_request"})
 #: ``meta`` key: how many callers above the library call the contract sits.
 HOPS_KEY = "hops"
 _MAX_HOPS = 9
-# Requests one library call is followed into, the nearest callers first.
-_MAX_REQUESTS = 1000
+# Requests of one library call that are followed to their callers, the nearest first.
+_MAX_CLIMBS = 300
 # Values a call's arguments can have together before the request counts as unknown.
 _MAX_OPTIONS = 16
 # What a library can send a request to: an ``http`` URL, or one that opens with an unknown part.
@@ -65,8 +65,8 @@ _MAX_OPTIONS = 16
 _URL_RE = re.compile(r"https?://|\$\{", re.IGNORECASE)
 # ``base + "https://x"``, which only the arm for a relative URL would write.
 _ABSOLUTE_AFTER_BASE_RE = re.compile(r"[^?]+https?://", re.IGNORECASE)
-# ``http://h${prefix}/x``: the unknown part is the start of the path, not of the host.
-_GLUED_HOST_RE = re.compile(r"https?://[^/${}]*\w\$\{", re.IGNORECASE)
+# ``http://h.com${prefix}/x``: the unknown part is the start of the path, not of the host.
+_GLUED_HOST_RE = re.compile(r"https?://[^/${}]*[.:][^/${}]*\w\$\{", re.IGNORECASE)
 _QUERY_NAME_RE = re.compile(r"^(q|qs|args|suffix|search|filters?)$|query|param", re.IGNORECASE)
 _HOLE_RE = re.compile(r"\$\{([^}]*)\}")
 _GLUED_RE = re.compile(r"(?<=[^/])(?:\$\{[^}]*\})+$")
@@ -194,6 +194,10 @@ class _Request(NamedTuple):
         return self._replace(verb=verb, base=base, path=path)
 
 
+#: A library call, where it is, and its request at one place that writes it.
+_Found = tuple[_Sink, tuple[str, int], _Request]
+
+
 class _Resolver:
     def __init__(self, repo_alias: str, project: Project) -> None:
         self._alias = repo_alias
@@ -202,7 +206,7 @@ class _Resolver:
 
     def resolve(self) -> Iterator[ResolvedCall]:
         """Every request once. One that can carry several verbs has an unknown one."""
-        found = list(dict.fromkeys(self._requests()))
+        found = _well_slashed(list(dict.fromkeys(self._requests())))
         methods: dict[tuple[Function, Call, str], set[str]] = defaultdict(set)
         for _, _, request in found:
             methods[request.fn, request.call, _url(request.url)].add(request.method)
@@ -225,7 +229,7 @@ class _Resolver:
                 hops=request.hops,
             )
 
-    def _requests(self) -> Iterator[tuple[_Sink, tuple[str, int], _Request]]:
+    def _requests(self) -> Iterator[_Found]:
         """Each library call with where it is, and its request at each place that writes it."""
         for path in sorted(self._files()):
             module = self._project.module(path)
@@ -327,9 +331,9 @@ class _Resolver:
 
         The nearest callers come first, and a request met again leads nowhere new.
         """
-        waiting = deque([(start, frozenset({start.call}))])
+        waiting, climbed = deque([(start, frozenset({start.call}))]), 0
         seen: set[_Request] = set()
-        while waiting and len(seen) < _MAX_REQUESTS:
+        while waiting:
             request, passed = waiting.popleft()
             if (known := request._replace(hops=0)) in seen:
                 continue
@@ -337,6 +341,8 @@ class _Resolver:
             above = self._above(request, passed)
             if not above:
                 yield self._with_fields(request)
+            elif (climbed := climbed + 1) > _MAX_CLIMBS:
+                continue
             for owner, caller, call in above:
                 own = isinstance(call.callee, Member) and isinstance(call.callee.of, This)
                 this = caller.owner if own else request.this
@@ -483,6 +489,27 @@ class _Resolver:
         if isinstance(request.url[0], Hole) and request.url[0].host_only:
             meta[HOST_ONLY_KEY] = True
         return replace(contract, meta=meta)
+
+
+def _well_slashed(found: list[_Found]) -> list[_Found]:
+    """*found* without the readings of a call that another one differs from in slashes only.
+
+    ``if not path.startswith("/"): path = "/" + path`` leaves ``/apiusers`` or
+    ``/api//users`` beside the ``/api/users`` that is sent, whatever way it is written.
+    """
+
+    def rank(url: str) -> tuple[bool, int]:
+        return "//" not in url.partition("://")[2], url.count("/")
+
+    texts = [_url(request.url) for _, _, request in found]
+    keys = [
+        (at, request.fn, request.call, request.verb, text.replace("/", ""))
+        for (_, at, request), text in zip(found, texts, strict=True)
+    ]
+    best: dict[tuple[object, ...], str] = {}
+    for key, text in zip(keys, texts, strict=True):
+        best[key] = max(best.get(key, text), text, key=rank)
+    return [f for f, key, text in zip(found, keys, texts, strict=True) if best[key] == text]
 
 
 def _adds_an_unknown(url: str) -> bool:

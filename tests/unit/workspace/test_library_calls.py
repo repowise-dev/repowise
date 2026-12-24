@@ -653,6 +653,29 @@ def slashed():
     return Slashed(API)
 
 
+def slashed_otherwise(path):
+    if path and path[0] != "/":
+        url = API + "/" + path
+    else:
+        url = API + path
+    requests.get(url)
+
+
+def slashes_otherwise():
+    slashed_otherwise("users/five")  # -> GET /v2/users/five
+    slashed_otherwise("/users/six")  # -> GET /v2/users/six
+
+
+class Reused:
+    def one(self):
+        self.url = API + "/one"
+        requests.get(self.url)  # -> GET /v2/one
+
+    def two(self):
+        self.url = API + "/two"
+        requests.get(self.url)  # -> GET /v2/two
+
+
 def one_condition_twice(prod):
     host = "http://a.example.com" if prod else "http://b.example.com"
     prefix = "/v1" if prod else "/v2"
