@@ -8,6 +8,7 @@ import pytest
 
 from repowise.core.workspace.contracts import (
     CONTRACTS_FILENAME,
+    ROUTES_UNRESOLVED_STAT,
     Contract,
     ContractLink,
     ContractStore,
@@ -655,6 +656,160 @@ async def me(): ...
         assert "http::POST::/path" in ids
         assert "http::GET::/systems/{param}" in ids
         assert "http::GET::/health" in ids
+
+    def _utoipa_routes(self, tmp_path: Path, source: str) -> set[tuple[str, str]]:
+        """``(contract id, handler)`` of each route in a file that uses utoipa-axum."""
+        head = "use utoipa_axum::{router::OpenApiRouter, routes};\n"
+        self._write_file(tmp_path, "src/main.rs", head + source)
+        found = HttpExtractor().extract(tmp_path, "rust-svc")
+        return {(c.contract_id, c.meta["handler"]) for c in found if c.role == "provider"}
+
+    def test_rust_utoipa_axum_provider(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "src/main.rs", """
+            use utoipa_axum::{router::OpenApiRouter, routes};
+
+            #[utoipa::path(get, path = "/pets/{id}", responses((status = 200)))]
+            async fn get_pet() -> &'static str { "pet" }
+
+            #[utoipa::path(post, path = "/pets", responses((status = 201)))]
+            async fn create_pet() -> &'static str { "ok" }
+
+            async fn health() -> &'static str { "ok" }
+
+            fn app() -> OpenApiRouter {
+                OpenApiRouter::new()
+                    .routes(routes!(get_pet))
+                    .routes(routes!(create_pet))
+                    .route("/health", axum::routing::get(health))
+            }
+        """)
+        contracts = HttpExtractor().extract(tmp_path, "rust-svc")
+        assert {
+            (c.contract_id, c.meta["framework"], c.meta["handler"], c.line)
+            for c in contracts
+            if c.role == "provider"
+        } == {
+            ("http::GET::/pets/{param}", "axum", "get_pet", 14),
+            ("http::POST::/pets", "axum", "create_pet", 15),
+            ("http::GET::/health", "axum", "health", 16),
+        }
+
+    def test_rust_utoipa_axum_handlers_verbs_and_modules(self, tmp_path: Path) -> None:
+        found = self._utoipa_routes(tmp_path, """
+            /// Settings, as `[a, (b` in a comment must not unbalance.
+            #[utoipa::path(
+                // the verb
+                get,
+                tag = "Settings",
+                description = "Reads ) the \\"path\\", path = \\"/wrong\\"",
+                responses((status = 200, body = Vec<Setting>), (status = 404)),
+                // where
+                path = "/settings", // here
+            )]
+            #[axum::debug_handler(state = App)]
+            pub(crate) async fn list(State(app): State<App>) -> Json<Vec<Setting>> { todo!() }
+
+            #[utoipa::path(method(get, head), path = r"/live", context_path = "/v1")]
+            async fn live() {}
+
+            #[utoipa::path(put, path = "")]
+            async fn root() {}
+
+            mod pets {
+                #[utoipa::path(delete, path = "/pets/{id}")]
+                pub async fn remove() {}
+                #[utoipa::path(delete, path = "/toys/{id}")]
+                pub async fn list() {}
+                pub mod admin {
+                    #[utoipa::path(patch, path = "/pets/all")]
+                    pub async fn tidy() {}
+                }
+            }
+
+            fn app() -> OpenApiRouter {
+                OpenApiRouter::new()
+                    .routes(routes!(list, pets::remove, pets::admin::tidy,))
+                    .routes(utoipa_axum::routes![
+                        self::live, // both verbs
+                        root
+                    ])
+            }
+        """)
+        assert found == {
+            ("http::GET::/settings", "list"),
+            ("http::DELETE::/pets/{param}", "pets::remove"),
+            ("http::PATCH::/pets/all", "pets::admin::tidy"),
+            ("http::GET::/v1/live", "live"),
+            ("http::HEAD::/v1/live", "live"),
+            ("http::PUT::/", "root"),
+        }
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            pytest.param(
+                '#[utoipa::path(get, path = "/x")]\nasync fn x() {}\n', id="only-documented"
+            ),
+            pytest.param(
+                '#[utoipa::path(get, path = "/x")]\nasync fn x() {}\n'
+                "// .routes(routes!(x))\n/* routes!(x) */\n"
+                'const HELP: &str = "routes!(x)";\n',
+                id="macro-in-a-comment-or-string",
+            ),
+            pytest.param(
+                '// #[utoipa::path(get, path = "/x")]\nasync fn x() {}\n'
+                "fn app() { OpenApiRouter::new().routes(routes!(x)) }\n",
+                id="attribute-in-a-comment",
+            ),
+            pytest.param(
+                "#[utoipa::path(get, path = X_PATH)]\nasync fn x() {}\n"
+                '#[utoipa::path(get, path = concat!("/", "y"))]\nasync fn y() {}\n'
+                '#[utoipa::path(get, path = "/z", context_path = BASE)]\nasync fn z() {}\n'
+                'const X_PATH: &str = "/x";\n'
+                "fn app() { OpenApiRouter::new().routes(routes!(x, y, z)) }\n",
+                id="path-not-a-literal",
+            ),
+            pytest.param(
+                '#[utoipa::path(get, path = "/x")]\nasync fn x() {}\n'
+                "mod users;\n"
+                "fn app() { OpenApiRouter::new().routes(routes!(users::x, y)) }\n",
+                id="handler-of-another-file",
+            ),
+            pytest.param(
+                '#[cfg(a)]\n#[utoipa::path(get, path = "/x")]\nasync fn x() {}\n'
+                '#[cfg(not(a))]\n#[utoipa::path(get, path = "/y")]\nasync fn x() {}\n'
+                "fn app() { OpenApiRouter::new().routes(routes!(x)) }\n",
+                id="two-attributes-that-differ",
+            ),
+        ],
+    )
+    def test_rust_utoipa_axum_reads_no_route(self, tmp_path: Path, source: str) -> None:
+        assert self._utoipa_routes(tmp_path, source) == set()
+
+    def test_rust_utoipa_axum_counts_the_paths_it_cannot_read(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "src/main.rs", """
+            #[utoipa::path(get, path = X_PATH)]
+            async fn x() {}
+            #[utoipa::path(get, path = "/documented")]
+            async fn y() {}
+            fn app() -> OpenApiRouter { OpenApiRouter::new().routes(routes!(x)) }
+        """)
+        stats: dict[str, int] = {}
+        assert HttpExtractor().extract(tmp_path, "rust-svc", stats=stats) == []
+        assert stats == {ROUTES_UNRESOLVED_STAT: 1}
+
+    def test_rocket_routes_macro_is_not_utoipa_axum(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "src/main.rs", """
+            use rocket::{get, routes};
+
+            #[utoipa::path(get, path = "/documented")]
+            #[get("/served")]
+            fn show() {}
+
+            fn app() { rocket::build().mount("/api", routes![show]) }
+        """)
+        contracts = HttpExtractor().extract(tmp_path, "rust-svc")
+        assert {c.contract_id for c in contracts} == {"http::GET::/api/served"}
 
     def test_rust_axum_chained_methods(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "src/routes.rs", """

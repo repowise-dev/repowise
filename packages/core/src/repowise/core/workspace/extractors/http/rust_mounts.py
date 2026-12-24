@@ -80,7 +80,7 @@ _CALL_RE = re.compile(r"\s*(?:::)?\w+(?:\s*::\s*\w+)*\s*\(")
 # `users::router().route("/me", get(me))`: another function's router, gone on with here.
 _EXTENDS_RE = re.compile(r"[;{}=]\s*(?P<path>(?:::)?\w+(?:\s*::\s*\w+)*)\s*(?P<paren>\()")
 _BUILDS_RE = re.compile(
-    r"\s*\.\s*(?:route|nest|nest_service|merge|layer|route_layer|with_state|fallback|service)\s*\("
+    r"\s*\.\s*(?:routes?|nest|nest_service|merge|layer|route_layer|with_state|fallback|service)\s*\("
 )
 # `if base.is_empty() { app } else { Router::new().nest(base, app) }`: the plain branch.
 _PLAIN_RE = re.compile(r"\{\s*(?P<then>\w+)\s*\}\s*else\b|\belse\s*\{\s*(?P<other>\w+)\s*\}")
@@ -93,7 +93,9 @@ _OWNER_RE = re.compile(
 _GENERICS_RE = re.compile(r"<[^<>]*>")
 _TYPE_RE = re.compile(r"[\w:]+")
 #: The types the three frameworks build routes in.
-_ROUTER_RE = re.compile(r"->.*\b(?:Router|Scope|Resource|Route|Rocket|App)\b", re.DOTALL)
+_ROUTER_RE = re.compile(
+    r"->.*\b(?:(?:OpenApi)?Router|Scope|Resource|Route|Rocket|App)\b", re.DOTALL
+)
 _TAIL_RE = re.compile(r"\s*\}")
 _HEADER_END_RE = re.compile(r"[{;]")
 _BRACKET_RE = re.compile(r"[\[\](){}]")
@@ -124,6 +126,8 @@ class _Fn(_Span):
     #: What stands between the name and the body, the parameters among it.
     header: str
     is_test: bool
+    #: The name below every `impl` and module around it: `v1::api::router`.
+    path: str
 
 
 @dataclass(frozen=True)
@@ -456,6 +460,7 @@ def _functions(source: str) -> tuple[_Fn, ...]:
                 owner,
                 code[m.end() : body.start() if body is not None else len(code)],
                 any(first <= line <= last for first, last in tests),
+                "::".join([*around, m["name"]]),
             )
         )
     return tuple(out)
@@ -684,6 +689,18 @@ class Routers:
     @cached_property
     def _file(self) -> RustMounts:
         return RustMounts(self._ctx)
+
+    def functions(self, path: str, offset: int) -> list[int]:
+        """Where each function of this file that *path*, written at *offset*, names starts.
+        One written twice for two builds is there twice."""
+        around = self._file.function(offset)
+        modules = around.path.split("::")[:-1] if around is not None else []
+        # From the module it is written in outwards: `use super::*` is common.
+        for depth in range(len(modules), -1, -1):
+            full = "::".join([*modules[:depth], path.removeprefix("self::")])
+            if found := [f.start for f in self._file.functions if f.path == full]:
+                return found
+        return []
 
     def served(self, offset: int, path: str | None) -> str | None:
         """*path*, registered at *offset*, below everything around it; None when that

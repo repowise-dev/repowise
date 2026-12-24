@@ -56,6 +56,31 @@ pub fn create_router() -> Router {
     ) == {"/users", "/users/{param}", "/live", "/version"}
 
 
+def test_routes_of_utoipa_axum_have_the_prefix_of_their_router(tmp_path: Path) -> None:
+    assert _paths(
+        tmp_path,
+        {
+            "src/main.rs": """mod pets;
+use utoipa_axum::router::OpenApiRouter;
+fn app() {
+    let (router, api) = OpenApiRouter::new().nest("/api", v1()).split_for_parts();
+}
+fn v1() -> OpenApiRouter { OpenApiRouter::new().nest("/v1", all()) }
+fn all() -> OpenApiRouter { pets::router() }
+""",
+            "src/pets.rs": """use utoipa_axum::{router::OpenApiRouter, routes};
+pub fn router() -> OpenApiRouter { base().routes(routes!(show)) }
+fn base() -> OpenApiRouter { OpenApiRouter::new().routes(routes!(list)) }
+
+#[utoipa::path(get, path = "/pets")]
+async fn list() {}
+#[utoipa::path(get, path = "/pets/{id}")]
+async fn show() {}
+""",
+        },
+    ) == {"/api/v1/pets", "/api/v1/pets/{param}"}
+
+
 def test_prefixes_add_up_through_files_and_variables(tmp_path: Path) -> None:
     assert _paths(
         tmp_path,
