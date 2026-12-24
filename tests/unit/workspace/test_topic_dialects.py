@@ -1576,6 +1576,88 @@ class TestGoKafka:
         assert _extract(tmp_path, "main.go", src) == []
 
 
+_EH_JS = "import { EventHubProducerClient } from '@azure/event-hubs';\n"
+_EH_PY = "from azure.eventhub import EventHubConsumerClient\n"
+_EH_NET = "using Azure.Messaging.EventHubs;\n"
+
+
+class TestAzureEventHubs:
+    @pytest.mark.parametrize(
+        ("rel", "src"),
+        [
+            (
+                "send.ts",
+                _EH_JS + 'new EventHubProducerClient(process.env.EVENT_HUBS!, "orders");\n'
+                'new EventHubConsumerClient("$Default", process.env.EVENT_HUBS!, "orders");\n',
+            ),
+            (
+                "worker.py",
+                _EH_PY + 'EventHubProducerClient(NAMESPACE, "orders", credential)\n'
+                "EventHubConsumerClient(\n"
+                "    fully_qualified_namespace=NAMESPACE,\n"
+                '    consumer_group="$Default",\n'
+                '    eventhub_name="orders",\n'
+                ")\n",
+            ),
+            (
+                "worker_cs.py",
+                _EH_PY + "EventHubProducerClient.from_connection_string(\n"
+                '    conn, eventhub_name="orders")\n'
+                "EventHubConsumerClient.from_connection_string(\n"
+                '    conn, consumer_group="$Default", eventhub_name="orders")\n',
+            ),
+            (
+                "Worker.cs",
+                _EH_NET + 'var p = new EventHubProducerClient(connectionString, "orders");\n'
+                'var c = new EventHubConsumerClient("$Default", connectionString, "orders");\n',
+            ),
+        ],
+    )
+    def test_a_producer_and_a_consumer_meet_on_the_hub(
+        self, tmp_path: Path, rel: str, src: str
+    ) -> None:
+        rows = _extract(tmp_path, rel, src)
+        assert sorted((c.role, c.contract_id, c.meta["broker"]) for c in rows) == [
+            ("consumer", "topic::orders", "azure_eventhubs"),
+            ("provider", "topic::orders", "azure_eventhubs"),
+        ]
+
+    def test_an_event_processor_client_names_the_hub_fourth(self, tmp_path: Path) -> None:
+        src = _EH_NET + (
+            'var p = new EventProcessorClient(store, "$Default", connectionString, "orders");\n'
+        )
+        c = _one(_extract(tmp_path, "Processor.cs", src), "consumer")
+        assert (c.contract_id, c.symbol_name) == (
+            "topic::orders",
+            "EventProcessorClient('orders')",
+        )
+
+    @pytest.mark.parametrize(
+        ("rel", "src"),
+        [
+            ("a.ts", _EH_JS + 'new EventHubConsumerClient("$Default", "Endpoint=sb://x/");\n'),
+            ("b.ts", _EH_JS + 'new EventHubConsumerClient("$Default", conn, checkpointStore);\n'),
+            ("c.ts", _EH_JS + "new EventHubProducerClient(conn, { retryOptions: {} });\n"),
+            ("d.ts", _EH_JS + "new EventHubProducerClient(conn, process.env.HUB);\n"),
+            ("e.ts", _EH_JS + 'new EventHubProducerClient(conn, process.env.HUB || "orders");\n'),
+            ("f.py", _EH_PY + 'EventHubProducerClient(ns, os.getenv("HUB", "orders"), cred)\n'),
+            (
+                "g.py",
+                _EH_PY + 'EventHubConsumerClient.from_connection_string(conn, "$Default")\n',
+            ),
+            (
+                "H.cs",
+                _EH_NET + 'new EventProcessorClient(store, "$Default", "Endpoint=sb://x/");\n',
+            ),
+            ("i.ts", _EH_JS + '// new EventHubProducerClient(conn, "old-orders");\n'),
+            ("j.py", _EH_PY + '# EventHubProducerClient(ns, "old-orders", cred)\n'),
+            ("k.ts", 'new EventHubProducerClient(conn, "orders");\n'),
+        ],
+    )
+    def test_no_hub_name_is_guessed(self, tmp_path: Path, rel: str, src: str) -> None:
+        assert _extract(tmp_path, rel, src) == []
+
+
 _SB = "using Azure.Messaging.ServiceBus;\n"
 
 
