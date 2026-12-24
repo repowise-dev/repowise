@@ -9,7 +9,7 @@ diagnostics, MCP and REST all say the same thing about the same artifact:
 * ``insufficient``: fewer than two services carry a contract, or no structural
   edge joins any two. Scores, cycle verdicts and impact sets are not determined.
 * ``partial``: edges exist, but part of the estate is out of sight (only build
-  references, services with no detected dependency, repos that yielded no
+  references, services with no link to another service, repos that yielded no
   contracts). Figures are computed and carry the reasons beside them, and a
   score is shown with its :attr:`~GraphEvidence.coverage`.
 * ``measured``: every service takes part in a runtime dependency.
@@ -198,8 +198,8 @@ def _isolated_services(facts: _Facts) -> EvidenceReason | None:
         code="isolated_services",
         state=EVIDENCE_PARTIAL,
         message=(
-            f"{len(isolated)} of {len(facts.services)} service(s) have no detected "
-            f"dependency in either direction: {_named(isolated)}"
+            f"{len(isolated)} of {len(facts.services)} service(s) have no dependency on "
+            f"another service in either direction: {_named(isolated)}"
         ),
         subjects=isolated,
     )

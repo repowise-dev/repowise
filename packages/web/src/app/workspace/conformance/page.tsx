@@ -126,7 +126,7 @@ export default async function ConformancePage() {
       <PageLede
         label={t("ledeLabel")}
         value={fixed(metrics?.score, 1)}
-        unit={t("ledeUnit")}
+        unit={metrics?.score != null ? t("ledeUnit") : undefined}
         {...(metrics?.architecture_type
           ? {
               band: {

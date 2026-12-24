@@ -101,7 +101,7 @@ def _services(graph: Any) -> dict[str, Any]:
     consuming = sum(1 for n in graph.nodes if n.consumer_count)
     details = capped([f"{repo}: {', '.join(sorted(names))}" for repo, names in sorted(by_repo.items())])
     if isolated:
-        details.append(f"no detected dependency either way: {capped_names(isolated)}")
+        details.append(f"no dependency on another service either way: {capped_names(isolated)}")
     return check(
         "services",
         reason=(
