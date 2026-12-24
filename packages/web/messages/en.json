@@ -2060,7 +2060,6 @@
       "files": "Files",
       "hotspots": "Hotspots",
       "entryPoints": "Entry points",
-      "onFlow": "On flow",
       "dead": "Dead",
       "relations": "Relations",
       "capSuffix": "{cap} on the map.",
@@ -2161,13 +2160,7 @@
         "deadHint": "Dead-code files"
       },
       "toolbar": {
-        "trace": "Trace",
-        "traceTitle": "Trace a dependency path or an execution flow",
-        "traceTitleFlowsOnly": "Trace an execution flow",
-        "traceAriaPathOpen": "Trace: dependency path open",
-        "traceAriaFlowsOpen": "Trace: execution flows open",
         "findPath": "Find dependency path",
-        "executionFlows": "Execution flows",
         "searchPlaceholder": "Search nodes…",
         "searchLabel": "Search graph nodes",
         "clearSearch": "Clear search"
