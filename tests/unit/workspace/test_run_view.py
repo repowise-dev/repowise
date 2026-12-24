@@ -10,7 +10,12 @@ from typing import Any
 import pytest
 
 from repowise.core.build_units.services import RepoServices
-from repowise.core.workspace.config import WORKSPACE_DATA_DIR, RepoEntry, WorkspaceConfig
+from repowise.core.workspace.config import (
+    WORKSPACE_DATA_DIR,
+    ManualContractLink,
+    RepoEntry,
+    WorkspaceConfig,
+)
 from repowise.core.workspace.contracts import Contract, ContractLink, ContractStore
 from repowise.core.workspace.repo_contracts import run_repo_contract_extraction
 from repowise.core.workspace.repo_index import load_libraries_by_repo, load_services_by_repo
