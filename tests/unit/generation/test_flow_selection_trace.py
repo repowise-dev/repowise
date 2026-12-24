@@ -436,3 +436,53 @@ def test_an_overload_is_answered_by_the_same_overload():
     # Another class with a single method does not hide the one with overloads.
     both = [*found, "b.cs::Bi::Embed"]
     assert _same_overload("i.cs::IAi::Embed", both) == tuple(both)
+
+
+# ---------------------------------------------------------------------------
+# What the page says of a step
+# ---------------------------------------------------------------------------
+
+
+def _page(g: nx.DiGraph) -> str:
+    from pathlib import Path
+
+    import jinja2
+
+    from repowise.core import generation
+
+    (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+    templates = Path(generation.__file__).parent / "templates"
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(templates), undefined=jinja2.StrictUndefined)
+    context = flow_context(plan, g, {}, {})
+    return env.get_template("stub/flow_page.j2").render(ctx=context)
+
+
+def test_a_page_names_the_interface_method_a_step_is_called_through():
+    page = _page(_with_implementations("disk"))
+    assert "`disk.save` `app/disk.py:1-9`, called by step 1 through `Store.save`" in page
+
+
+def test_a_page_lists_the_alternatives_of_a_step_and_says_only_one_runs():
+    page = _page(_with_implementations("a", "b", "c", "d", "e", "f"))
+    (line,) = [text for text in page.splitlines() if "One of these runs" in text]
+    assert line.count("app/") == 5  # the step and four alternatives
+    assert line.endswith("`app/d.py:1-9` and 2 more")
+
+
+def test_a_page_shows_the_first_sentence_of_a_docstring_without_markup():
+    g = _with_implementations("disk")
+    g.nodes["app/disk.py::disk::save"]["docstring"] = (
+        "Keep it for :class:`.Loader`. More.\n\n:param order: the order"
+    )
+    assert "through `Store.save`: Keep it for `Loader`" in _page(g)
+
+
+def test_the_reuse_subject_follows_the_implementations():
+    from repowise.core.generation.page_generator.flow import _subject
+
+    def subject(*names: str) -> str:
+        g = _with_implementations(*names)
+        (plan,) = select_flow_plans(g, read=lambda path: _INTERFACE.get(path, []))
+        return _subject(plan, {}, build_material(plan, g, lambda path: [], ()))
+
+    assert subject("a", "b") != subject("a", "b", "c")

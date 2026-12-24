@@ -71,6 +71,7 @@ class Implementation:
     name: str
     path: str
     start_line: int | None
+    end_line: int | None = None
 
 
 @dataclass(frozen=True)

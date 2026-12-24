@@ -47,9 +47,19 @@ _KIND_ORDER = {
 _NOT_DEFINITIONS = frozenset({"impl", "property"})
 
 
+# Where a docstring stops being prose: ``@param x``, ``:returns:``.
+_DOC_TAG_RE = re.compile(
+    r"(?m)^\s*(?:@(?:param|returns?|throws|exception|see|since|author|deprecated|template|var"
+    r"|typeParam|remarks|example|internal|private|public|inheritdoc)\b"
+    r"|:(?:param|type|returns?|rtype|raises?)\b[^:\n]*:)"
+)
+_BREAK_TAG_RE = re.compile(r"</?(?:p|br)\s*/?>")
+
+
 def first_sentence(text: object, limit: int = _SYMBOL_DOC_LIMIT) -> str:
     """The first sentence of a docstring's prose, flattened to one line."""
-    prose = "\n".join(ln for ln in as_markdown(text).splitlines() if not ln.startswith("#"))
+    prose = _BREAK_TAG_RE.sub(" ", _DOC_TAG_RE.split(str(text or ""), maxsplit=1)[0])
+    prose = "\n".join(ln for ln in as_markdown(prose).splitlines() if not ln.startswith("#"))
     paragraph = prose.strip().split("\n\n", 1)[0]
     flat = " ".join(paragraph.split())
     sentence = _SENTENCE_END_RE.split(flat, 1)[0]

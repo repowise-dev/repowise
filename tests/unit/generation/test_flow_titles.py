@@ -83,3 +83,21 @@ def test_a_title_keeps_its_stars_and_underscores_in_markdown() -> None:
     )
     assert in_markdown("How run in a/__main__.py works") == "How run in `a/__main__.py` works"
     assert in_markdown("Send it (send_mail)") == "Send it (send_mail)"
+
+
+@pytest.mark.parametrize(
+    ("doc", "shown"),
+    [
+        ("Send it with :meth:`__call__` of :class:`.AppContext`.", "Send it with `__call__` of `AppContext`"),
+        ("Load the app\n@param name the name", "Load the app"),
+        ("Load the app\n:param environ: the environment", "Load the app"),
+        ("Checks {@link UserStore#find} and {@code null}.", "Checks `UserStore.find` and `null`"),
+        ("See {@link Store the store}. More.", "See the store"),
+        ("One line.<p>Another one.", "One line"),
+        ("@property methods are read, not called.", "@property methods are read, not called"),
+    ],
+)
+def test_the_first_sentence_reads_as_prose(doc: str, shown: str) -> None:
+    from repowise.core.generation.page_generator.file_facts import first_sentence
+
+    assert first_sentence(doc).rstrip(".") == shown
