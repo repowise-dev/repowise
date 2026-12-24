@@ -370,7 +370,8 @@ def _verbs(tmp_path: Path, wrapper: str, calls: str) -> list[str]:
     return sorted(c.meta["method"] for c in found if c.role == "consumer")
 
 
-_SPREADS = "const send = (url, options) => fetch(url, %s);\n"
+# An HTTP-like name, which the reader that goes by names would take for a GET.
+_SPREADS = "const request = (url, options) => fetch(url, %s);\n"
 
 
 @pytest.mark.parametrize(
@@ -384,18 +385,17 @@ _SPREADS = "const send = (url, options) => fetch(url, %s);\n"
         ("{ ...options, headers }", ", options", []),
         ("{ method: 'PUT', ...options }", "", ["PUT"]),
         ("{ method: 'PUT', ...options }", ", { method: 'PATCH' }", ["PATCH"]),
-        ("{ ...options, method: 'PUT' }", ", { body }", ["PUT"]),
+        ("{ ...options, method: 'PUT' }", ", { method: 'PATCH' }", ["PUT"]),
         ("{ ...options, 'method': 'PUT' }", "", ["PUT"]),
         ("{ ...(options || {}), headers }", ", { method: 'POST' }", ["POST"]),
         ("{ ...options ?? {} }", ", { method: 'POST' }", ["POST"]),
         ("{ ...options! /* the caller's */ }", ", { method: 'POST' }", ["POST"]),
         ("{ ...(options as RequestInit) }", ", { method: 'POST' }", ["POST"]),
+        ("{ ...(options.body && { body: options.body }) }", "", ["GET"]),
+        ("{ ...(options.body ? { body: options.body } : {}) }", "", ["GET"]),
         ("{ ...options?.init }", ", { init: { method: 'POST' } }", []),
         ("{ ...(body && { method: 'PUT', body }) }", "", []),
-        ("{ ...(body && { headers: options.headers, ...options }) }", "", []),
-        ("{ ...(options.body && { body: options.body }) }", "", ["GET"]),
-        ("{ ...(options.body ? { body: { a: 1 } } : options) }", "", []),
-        ("{ ...(options.body ? { body: options.body } : {}) }", "", ["GET"]),
+        ("{ ...(body && { headers: options.headers, ...options }) }", "", ["GET"]),
         ("{ ...(raw ? options : options.body && { body }) }", ", raw", []),
         ("{ ...(options || (body && { body })) }", ", raw", []),
         ("{ ...Object.assign({}, options, body && { body }) }", ", raw", []),
@@ -412,13 +412,17 @@ _SPREADS = "const send = (url, options) => fetch(url, %s);\n"
         ("{ method: options.method }", ", { method: raw.method }", []),
         ("{ ...(options?.kind === 'json' ? { headers } : undefined) }", ", raw", ["GET"]),
         ("{ ...defaults, headers }", "", ["GET"]),
+        ("{ ...options }", ", x ? { next: 1 } : { cache: 'no-store' }", ["GET"]),
+        ("{ ...options }", ", x ? { next: 1 } : undefined", ["GET"]),
+        ("{ ...options }", ", x ? { method: 'POST' } : { next: 1 }", []),
+        ("{ ...options }", ", x ? { method: 'PUT', a } : { method: 'PUT' }", ["PUT"]),
         ("{ // the caller's\n ...options }", ", { method: 'POST' } as RequestInit", ["POST"]),
     ],
 )
 def test_a_method_in_options_the_wrapper_spreads(
     tmp_path: Path, sent: str, passed: str, verbs: list[str]
 ) -> None:
-    assert _verbs(tmp_path, _SPREADS % sent, f"send('/orders'{passed});\n") == verbs
+    assert _verbs(tmp_path, _SPREADS % sent, f"request('/orders'{passed});\n") == verbs
 
 
 @pytest.mark.parametrize(
@@ -432,9 +436,9 @@ def test_a_method_in_options_the_wrapper_spreads(
         ("const init = { ...options };\n  init['method'] = 'PUT';\n  return fetch(url, init);", []),
         ("const init = { ...options };\n  init['body'] = b;\n  return fetch(url, init);", ["POST"]),
         ("const init = { ...options };\n  Object.assign(init, { a });\n  return fetch(url, init);", ["POST"]),
-        ("const init = { a };\n  Object.assign(init, { ...options });\n  return fetch(url, init);", []),
+        ("const init = { a };\n  Object.assign(init, { ...options });\n  return fetch(url, init);", ["POST"]),
         ("const init = { a };\n  Object.assign(init, { [k]: 'PUT' });\n  return fetch(url, init);", []),
-        ("const init = { ...options };\n  Object.assign(init, x);\n  return fetch(url, init);", []),
+        ("const init = { ...options };\n  Object.assign(init, x);\n  return fetch(url, init);", ["POST"]),
         ("let init: Opts = { headers };\n  if (a) init = { method: b };\n  return fetch(url, init);", []),
         ("const { body = { method: 1 }, ...rest } = options;\n  return fetch(url, { ...rest });", ["POST"]),
     ],
@@ -445,6 +449,264 @@ def test_a_local_the_wrapper_makes_of_the_callers_options(
     wrapper = f"function send(url, options) {{\n  {body}\n}}\n"
     call = "function save() {\n  const opts = { method: 'POST' };\n  send('/orders', opts);\n}\n"
     assert _verbs(tmp_path, wrapper, call) == verbs
+
+
+_BODY = "async function apiFetch<T>(path: string, options: Opts = {}): Promise<T> {\n  %s\n}\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "left_out"),
+    [
+        ("const { method = 'GET', body, ...rest } = options;\n  return fetch(path, { method, body, ...rest });", ""),
+        ("const { method, body } = options;\n  return fetch(path, { method, body });", ""),
+        ("let method = options.method || 'GET';\n  return fetch(path, { ...options, method });", ""),
+        ("const method = options.method?.toUpperCase() ?? 'GET';\n  return fetch(path, { method });", ""),
+        ("const init: Opts = { ...options };\n  init.method = options.method ?? 'GET';\n  return fetch(path, init);", ""),
+        ("return fetch(path, Object.assign({ method: 'GET' }, options));", ""),
+        ("log({ method: options.method });\n  log('method:', path);\n  return fetch(path, withAuth(options));", ""),
+        # What a call that writes no method sends hangs on more than the options' method.
+        ("return fetch(path, { method: options.method || (options.body ? 'POST' : 'GET') });", "GET"),
+        ("let method = options.method;\n  if (x) method = 'PUT';\n  return fetch(path, { method });", "GET"),
+        ("await fetch('/token', { method: 'POST' });\n  return fetch(path, withAuth(options));", "GET"),
+    ],
+)
+def test_the_method_a_caller_writes_wins(tmp_path: Path, body: str, left_out: str) -> None:
+    calls = "apiFetch('/orders');\n" + "".join(
+        f"apiFetch<A>('/orders', {{ method: '{verb}' }});\n" for verb in ("DELETE", "POST")
+    )
+    want = [verb for verb in ("DELETE", "GET", "POST") if verb != left_out]
+    assert _verbs(tmp_path, _BODY % body, calls) == want
+
+
+_HANDS_ON = "const %s = (url, options) => fetch(`/v1${url}`, withAuth(options));\n"
+_WRITES = "const %s = (url, options) => request(url, { method: 'POST', ...options });\n" + _HANDS_ON % "request"
+_TWO = "const %s = (url, params, options) => fetch(`/v1${url}`, withAuth(options, params));\n"
+_NAMED = (
+    "const %s = (url, options) => apiPost(url, defaults, options);\n"
+    "const apiPost = (url, config, options) => fetch(`/v1${url}`, withAuth(config, options));\n"
+)
+_MERGES = "const %s = (url, config, options) => fetch(`/v1${url}`, withAuth(config, options));\n"
+_NESTS = "const %s = (url, config, options) => fetch(`/v1${url}`, build({ ...config.init, ...options }));\n"
+_WAITS = (
+    "const %s = (url, config, options) => {\n  wait(config.timeout);\n"
+    "  return fetch(`/v1${url}`, withAuth(options));\n};\n"
+)
+_LAYERED = "const %%s = (url, params, options) => %s(url, params, options);\n" + _TWO
+_BUILDS = "const %s = (url, data) => fetch(`/v1${url}`, build('DELETE', data));\n"
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "name", "passed", "rows"),
+    [
+        (_HANDS_ON, "request", "", ["GET"]),
+        (_HANDS_ON, "request", ", init", ["POST"]),
+        (_HANDS_ON, "request", ", { init: { method: 'POST' } }", []),
+        (_HANDS_ON, "request", ", json(b)", []),
+        (_HANDS_ON, "requestApi.request", ", init", ["POST"]),
+        (_HANDS_ON, "apiPost", ", { cache }", ["POST"]),
+        (_HANDS_ON, "apiPost", ", { method: 'PUT' }", ["PUT"]),
+        (_HANDS_ON, "apiPost", ", form", ["POST"]),
+        (_HANDS_ON.replace("(url, ", "(url, params, "), "request", ", { page: 1 }, init", ["POST"]),
+        (_HANDS_ON.replace("(url, ", "(url, config, "), "request", ", { page: 1 }", ["GET"]),
+        (_LAYERED % ("request", "request"), "send", ", { page: 1 }, init", ["POST"]),
+        (_LAYERED % ("request", "request"), "send", "", ["GET"]),
+        (_LAYERED % ("request", "request"), "send", ", {}, opts", []),
+        (_LAYERED % ("request", "request"), "apiGet", ", {}, opts", ["GET"]),
+        (_LAYERED % ("apiPost", "apiPost"), "send", ", form", ["POST"]),
+        ("const %s = (o) => request('/orders', o, { method: 'PUT' });\n" + _TWO % "request", "send", "", ["PUT"]),
+        ("const %s = (o, b) => request('/orders', o, json(b));\n" + _TWO % "request", "send", "", []),
+        ("const %s = (o) => request('/orders', { method: 'PUT', ...o });\n" + _HANDS_ON % "request", "send", "", ["PUT"]),
+        (_TWO, "request", ", filters", ["GET"]),
+        ("const %s = (options) => request('/orders', filters, options);\n" + _TWO % "request", "send", "", ["GET"]),
+        (_NAMED, "send", ", { method: 'PUT' }", ["PUT"]),
+        (_NAMED, "send", "", ["POST"]),
+        (_MERGES, "request", ", init, { method: 'PUT' }", ["PUT"]),
+        ("const %s = (o) => request('/orders', defaults, { method: 'PUT', ...o });\n" + _MERGES % "request", "send", "", ["PUT"]),
+        ("const %s = (config, o) => request('/orders', config, { method: 'PUT', ...o });\n" + _MERGES % "request", "send", "", ["PUT"]),
+        (_NESTS, "request", ", { init: { method: 'POST' } }", []),
+        (_WAITS, "request", ", cfg", ["GET"]),
+        (_WAITS, "request", ", cfg, { headers }", ["GET"]),
+        (_WAITS, "request", ", cfg, init", ["POST"]),
+        (_WRITES, "send", "", ["POST"]),
+        (_WRITES, "send", ", { headers }", ["POST"]),
+        (_WRITES, "send", ", { method: 'PUT' }", ["PUT"]),
+        ("const %s = (url, options) => request(url, options);\n" + _HANDS_ON % "request", "send", ", init", ["POST"]),
+        ("const %s = (url, options) => apiPost(url, options);\n" + _HANDS_ON % "apiPost", "send", ", { cache }", ["POST"]),
+        (_BUILDS, "request", ", { method: 'PUT' }", ["PUT"]),
+        (_BUILDS, "apiDelete", ", b", ["DELETE"]),
+        (_BUILDS, "request", ", b", []),
+    ],
+)
+@pytest.mark.parametrize("imported", [False, True])
+def test_a_wrapper_whose_request_does_not_show_its_method(
+    tmp_path: Path, wrapper: str, name: str, passed: str, rows: list[str], imported: bool
+) -> None:
+    owner, _, member = name.rpartition(".")
+    text = wrapper % member
+    if owner:
+        text = f"const {owner} = {{\n  {text[len('const ') :].replace(' = ', ': ', 1).rstrip(chr(10)).rstrip(';')},\n}};\n"
+    used = "const init = { method: 'POST' };\n" + f"{name}('/orders'{passed});\n"
+    top = owner or member
+    files = (
+        {"w.js": "export " + text, "a.js": f"import {{ {top} }} from './w';\n{used}"}
+        if imported
+        else {"a.js": text + used}
+    )
+    found = HttpExtractor().extract(_write(tmp_path, files), "web")
+    assert [c.contract_id for c in found if c.role == "consumer"] == [
+        f"http::{verb}::/v1/orders" for verb in rows
+    ]
+
+
+@pytest.mark.parametrize(
+    "above",
+    [
+        "function request(url: string): Promise<A>\nfunction request(url: string, o: O): Promise<B>\n",
+        "declare function request(url: string): void\n",
+    ],
+)
+def test_an_overload_with_no_semicolon_has_no_body(tmp_path: Path, above: str) -> None:
+    text = (
+        above
+        + "function request(\n  url: string,\n  o?: O\n): Promise<\n  A\n  | B\n>\n{\n"
+        + "  return fetch(url, { ...o })\n}\n"
+    )
+    assert _verbs(tmp_path, text, "request('/orders', { method: 'PUT' })\n") == ["PUT"]
+
+
+def test_a_declared_function_takes_no_body_from_the_next_one(tmp_path: Path) -> None:
+    text = (
+        "declare function track(url: string): void\n"
+        "export function send(url: string) { return fetch(url, { method: 'POST' }) }\n"
+    )
+    assert _verbs(tmp_path, text, "track('/orders')\n") == []
+
+
+@pytest.mark.parametrize("name", ["init", "init: RequestInit"])
+@pytest.mark.parametrize(
+    ("options", "verbs"),
+    [("{ method: 'POST', body }", ["POST"]), ("{ body } as RequestInit", ["GET"]), ("x ? { method: 'PUT' } : a", [])],
+)
+def test_a_fetch_whose_options_are_a_local(
+    tmp_path: Path, options: str, verbs: list[str], name: str
+) -> None:
+    text = f"async function save() {{\n  const {name} = {options};\n"
+    assert _verbs(tmp_path, text, "  await fetch('/orders', init);\n}\n") == verbs
+
+
+@pytest.mark.parametrize(
+    ("chosen", "passed", "verbs"),
+    [
+        ('(options.method ?? "GET").toUpperCase()', "", ["GET"]),
+        ('(options.method ?? "GET").toUpperCase()', ", { signal }", ["GET"]),
+        ('(options.method ?? "GET").toUpperCase()', ", { method: 'patch' }", ["PATCH"]),
+        ("options?.method || 'post'", "", ["POST"]),
+        ("options?.method || 'post'", ", { method: 'PUT' }", ["PUT"]),
+        ('(options.method ?? "GET").toUpperCase()', ", json(body, 'PATCH')", []),
+        ("(options.method ?? fallback).toUpperCase()", "", []),
+        ("(other.method ?? 'GET').toUpperCase()", "", []),
+        ("options.method ?? 'GET' + suffix", "", []),
+    ],
+)
+def test_a_method_the_wrapper_picks_from_the_callers_options_or_its_own(
+    tmp_path: Path, chosen: str, passed: str, verbs: list[str]
+) -> None:
+    wrapper = (
+        "async function send(url, options = {}) {\n"
+        f"  const method = {chosen};\n"
+        "  return fetch(url, { ...options, method, headers });\n}\n"
+    )
+    inline = f"const call = (url, options) => fetch(url, {{ method: {chosen} }});\n"
+    assert _verbs(tmp_path, wrapper, f"send('/orders'{passed});\n") == verbs
+    assert _verbs(tmp_path, inline, f"call('/orders'{passed});\n") == verbs
+
+
+@pytest.mark.parametrize(
+    ("body", "passed", "verbs"),
+    [
+        ("const o = withAuth(options);\n  return fetch(url, o);", "", ["GET"]),
+        ("const o = withAuth(options);\n  return fetch(url, o);", ", { method: 'POST' }", ["POST"]),
+        ("const o = withAuth(options);\n  return fetch(url, o);", ", json(body)", []),
+        ("return fetch(url, { ...sent(options) });", ", { method: 'PUT' }", ["PUT"]),
+        ("options.method = options.method || 'GET';\n  return fetch(url, options);", "", ["GET"]),
+        ("return fetch(url, { method: verbOf(url), ...sent(options) });", "", []),
+        ("return fetch(url, build({ ...options, 'method': 'POST' }));", "", []),
+        ("options['method'] = 'POST';\n  return fetch(url, sent(options));", "", []),
+        ("// the caller's method: any\n  return fetch(url, sent(options));", "", ["GET"]),
+        ("if (options.method !== 'GET') sign();\n  return fetch(url, sent(options));", "", ["GET"]),
+    ],
+)
+def test_options_the_wrapper_hands_to_other_code(
+    tmp_path: Path, body: str, passed: str, verbs: list[str]
+) -> None:
+    wrapper = f"function request(url, options) {{\n  {body}\n}}\n"
+    assert _verbs(tmp_path, wrapper, f"request('/orders'{passed});\n") == verbs
+
+
+def test_a_body_the_wrapper_turns_into_options_is_not_a_get(tmp_path: Path) -> None:
+    wrapper = "const request = (url, body) => fetch(url, jsonPost(body));\n"
+    assert _verbs(tmp_path, wrapper, "request('/orders');\n") == []
+
+
+@pytest.mark.parametrize(
+    ("constant", "url", "paths"),
+    [
+        ("/api/users", "${BASE}/${id}", ["/api/users/{param}"]),
+        ("/api/users", "${BASE}/${id}/posts", ["/api/users/{param}/posts"]),
+        ("/api/v1", "${BASE}/${id}/items", ["/api/v1/{param}/items"]),
+        ("/api/v1", "${BASE}/${id}", []),  # the caller's path
+    ],
+)
+def test_an_id_after_a_path_of_its_own_is_a_route(
+    tmp_path: Path, constant: str, url: str, paths: list[str]
+) -> None:
+    text = (
+        f"import axios from 'axios';\nconst BASE = '{constant}';\n"
+        f"export const one = (id) => axios.get(`{url}`);\n"
+    )
+    (tmp_path / "a.ts").write_text(text, encoding="utf-8")
+    found = HttpExtractor().extract(tmp_path, "web")
+    assert [c.contract_id for c in found] == [f"http::GET::{p}" for p in paths]
+
+
+def test_a_wrapper_that_hands_its_options_on_keeps_its_imported_base(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "config.ts": "export const API = '/api/v1';\n",
+            "a.ts": (
+                "import { API } from './config';\nfunction apiFetch(path, options = {}) {\n"
+                "  const init = buildInit(options);\n  return fetch(`${API}${path}`, init);\n}\n"
+                "apiFetch('/orders');\n"
+            ),
+        },
+    )
+    found = HttpExtractor().extract(tmp_path, "web")
+    assert [c.contract_id for c in found] == ["http::GET::/api/v1/orders"]
+
+
+def test_a_fetch_with_an_apostrophe_in_a_comment_of_its_options(tmp_path: Path) -> None:
+    text = (
+        "async function request(path, method = 'GET') {\n  return fetch(`/api${path}`, {\n"
+        "    method,\n    // The browser names a form's own type.\n    headers: {},\n  });\n}\n"
+        "request('/orders', 'POST');\n"
+    )
+    (tmp_path / "a.ts").write_text(text, encoding="utf-8")
+    found = HttpExtractor().extract(tmp_path, "web")
+    assert [c.contract_id for c in found] == ["http::POST::/api/orders"]
+
+
+def test_a_member_named_like_a_statement_ends_no_expression(tmp_path: Path) -> None:
+    wrapper = (
+        "const http = {\n  get: (url) => fetch(url),\n  export: () => fetch('/export'),\n"
+        "  put: (url) => fetch(url, { method: 'PUT' }),\n};\n"
+    )
+    assert "PUT" in _verbs(tmp_path, wrapper, "http.put('/orders');\n")
+
+
+def test_a_method_in_a_local_of_the_caller(tmp_path: Path) -> None:
+    calls = "const verb = 'PUT';\nrequest('/orders', { method: verb });\n"
+    assert _verbs(tmp_path, _SPREADS % "{ ...options }", calls) == ["PUT"]
 
 
 def test_a_route_with_the_method_of_a_request_it_was_handed(tmp_path: Path) -> None:
@@ -458,6 +720,24 @@ def test_locals_spread_into_each_other_stay_quick(tmp_path: Path) -> None:
     lines.append("return fetch(url, { ...a39 });")
     wrapper = "function send(url) {\n" + "\n".join(lines) + "\n}\n"
     assert _verbs(tmp_path, wrapper, "send('/orders');\n") == []
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "async function send<T>(url: string, options: RequestInit = {}): Promise<T> {",
+        "function send(url: string, options?: Opts): { ok: boolean } {",
+        "const send = async <T>(url: string, options?: Opts): Promise<{ data: T }> => {",
+        "const send = (url: string, options?: Opts): Promise<Response> => {",
+    ],
+)
+def test_a_wrapper_with_a_return_type(tmp_path: Path, head: str) -> None:
+    wrapper = head + "\n  return fetch(`/api${url}`, { ...options });\n}\n"
+    call = "function save() {\n  const opts = { method: 'POST' };\n  send('/orders', opts);\n}\n"
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/a.ts").write_text(wrapper + call, encoding="utf-8")
+    found = [c.contract_id for c in HttpExtractor().extract(tmp_path, "web")]
+    assert found == ["http::POST::/api/orders"]
 
 
 def test_options_spread_into_a_local_first_are_the_callers(tmp_path: Path) -> None:
@@ -499,10 +779,80 @@ def test_a_route_of_its_own_keeps_the_method_it_has_when_a_caller_may_add_option
     tmp_path: Path,
 ) -> None:
     wrapper = _SPREADS % "{ ...options }"
-    assert _verbs(tmp_path, wrapper, "const orders = (o) => send('/orders', o);\n") == ["GET"]
+    assert _verbs(tmp_path, wrapper, "const orders = (o) => request('/orders', o);\n") == ["GET"]
 
 
 def test_a_method_argument_that_names_no_verb_is_not_a_get(tmp_path: Path) -> None:
     wrapper = "const send = (method, url) => fetch(url, { method });\n"
     calls = "send('POST', '/orders');\nsend(verb, '/orders');\n"
     assert _verbs(tmp_path, wrapper, calls) == ["POST"]
+
+
+@pytest.mark.parametrize(
+    ("config", "path", "token"),
+    [
+        ("export const ROOT = '';\nexport const E = `${ROOT}/api/v1`;\n", "/api/v1/orders", ""),
+        ("export const E = '/api/v1';\n", "/api/v1/orders", ""),
+        ("export const E = process.env.API;\n", "/orders", "API"),
+        ("export const E = process.env.API || 'https://h.example.com/v2';\n", "/v2/orders", "API"),
+        ("export const E = base();\n", "/orders", "E"),
+    ],
+)
+def test_a_fetch_on_a_base_from_another_file(
+    tmp_path: Path, config: str, path: str, token: str
+) -> None:
+    files = {
+        "package.json": "{}",
+        "src/config.ts": config,
+        "src/a.ts": "import { E } from './config';\nawait fetch(`${E}/orders`);\n",
+    }
+    assert _tokens(_write(tmp_path, files)) == {("src/a.ts", path, token)}
+
+
+@pytest.mark.parametrize(
+    ("host", "path", "token"),
+    [
+        ("const HOST = window.HOST ?? '';\n", "/api/v1/orders", "API"),
+        ("import { HOST } from './config';\n", "/shop/api/v1/orders", "SHOP"),
+    ],
+)
+def test_a_wrapper_on_a_constant_with_a_path_after_an_open_host(
+    tmp_path: Path, host: str, path: str, token: str
+) -> None:
+    files = {
+        "src/config.ts": "export const HOST = process.env.SHOP || 'https://x.example.com/shop';\n",
+        "src/core.ts": host + "const API = `${HOST}/api/v1`;\n"
+        "export async function request<T>(path: string, options?: RequestInit): Promise<T> {\n"
+        "  const res = await fetch(`${API}${path}`, { ...options });\n  return res.json();\n}\n",
+        "src/a.ts": "import { request } from './core';\nrequest<Order>('/orders');\n",
+    }
+    found = {row for row in _tokens(_write(tmp_path, files)) if row[0] == "src/a.ts"}
+    assert found == {("src/a.ts", path, token)}
+
+
+def test_a_call_on_a_base_its_function_takes(tmp_path: Path) -> None:
+    text = (
+        "export async function authFetch(url, options) { return fetch(url, { ...options }); }\n"
+        "export const models = (baseUrl = API) => authFetch(`${baseUrl}/api/models`);\n"
+        "export const child = (path, id) => authFetch(`${path}/${id}`);\n"
+    )
+    assert _calls(_write(tmp_path, {"a.js": text})) == {("a.js", 2, "GET", "/api/models")}
+
+
+def test_a_constant_of_the_file_wins_over_an_import_elsewhere(tmp_path: Path) -> None:
+    files = {
+        "src/config.ts": "export const E = '/api/v1';\n",
+        "src/a.ts": "import { E as Base } from './config';\nconst E = '/own';\n"
+        "fetch(`${E}/orders`);\nfetch(`${Base}/orders`);\n",
+    }
+    found = {path for _file, path, _token in _tokens(_write(tmp_path, files))}
+    assert found == {"/own/orders", "/api/v1/orders"}
+
+
+def test_a_class_field_on_an_imported_base(tmp_path: Path) -> None:
+    files = {
+        "src/config.ts": "export const E = '/api/v1';\n",
+        "src/a.ts": "import { E } from './config';\nclass Orders {\n  private base = `${E}/orders`;\n"
+        "  list() { return fetch(`${this.base}/open`); }\n}\n",
+    }
+    assert _tokens(_write(tmp_path, files)) == {("src/a.ts", "/api/v1/orders/open", "")}
