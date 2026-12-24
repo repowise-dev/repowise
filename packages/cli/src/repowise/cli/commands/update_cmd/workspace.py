@@ -198,18 +198,20 @@ def _workspace_outcome(*, prune_held: bool, failed: list[str]) -> UpdateOutcome:
 
 
 def _rerun_analysis_if_config_changed(ws_root: Path, ws_config: Any, started_at: datetime) -> None:
-    """Re-run the cross-repo analysis when only its settings changed.
+    """Re-run the cross-repo analysis when only its settings or its formats changed.
 
-    An edited ``contracts:`` or ``conformance:`` block moves no repo, so the
-    staleness scan alone would leave the edit without effect until some repo
-    changed. Settings that only affect matching re-link the stored contracts
-    without reading any repo.
+    An edited ``contracts:`` or ``conformance:`` block moves no repo, and
+    neither does an upgrade, so the staleness scan alone would leave both
+    without effect until some repo changed. Settings that only affect matching
+    re-link the stored contracts without reading any repo.
     """
     from repowise.core.workspace.update import analysis_config_changed, run_cross_repo_hooks
 
     if not analysis_config_changed(ws_config, ws_root):
         return
-    console.print("Workspace settings changed: re-running cross-repo analysis...")
+    console.print(
+        "Workspace settings or the Repowise version changed: re-running cross-repo analysis..."
+    )
     try:
         run_async(run_cross_repo_hooks(ws_config, ws_root, []))
     except Exception as exc:
@@ -631,7 +633,7 @@ def _workspace_docs_update(
             inherit_workspace_distill_verdict((ws_root / entry.path).resolve())
 
     # Cross-repo hooks once, over the union of index-only and docs repos, or
-    # for an edited contracts: or conformance: block with no repo changed.
+    # for edited settings or an upgrade with no repo changed.
     if len(ws_config.repos) >= 2 and (
         changed_aliases or analysis_config_changed(ws_config, ws_root)
     ):
@@ -769,7 +771,9 @@ def _print_docs_update_summary(
     console.print()
     # "Complete" would overclaim while the real regeneration runs elsewhere.
     if docs.prune_held or any(getattr(r, "prune_refused", False) for r in core_results):
-        console.print(f"[yellow]Workspace update incomplete: deleted-file prune unresolved[/yellow]: {summary}.")
+        console.print(
+            f"[yellow]Workspace update incomplete: deleted-file prune unresolved[/yellow]: {summary}."
+        )
     elif deferred and not (docs.updated or core_updated):
         console.print(
             f"[yellow]Workspace update deferred[/yellow]: {summary}. "
