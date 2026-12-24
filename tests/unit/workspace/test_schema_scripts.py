@@ -118,3 +118,25 @@ def test_a_qualified_reader_takes_the_script_of_its_own_database() -> None:
     reader = _row("consumer", "biz/q.py", "app.settings", "biz")
     rows = [*TWO_DATABASES, reader, *_reads("biz", "cluster", "release")]
     assert _scripts_of("settings", rows) == {"biz": {CONFIG}}
+
+
+def test_a_copy_with_one_more_table_does_not_shield_the_script_it_extends() -> None:
+    copy = "sql/h2/configdb.sql"
+    models = [_row("provider", f"biz/{t}.py", t, "biz") for t in ("settings", "cluster", "release")]
+    rows = [
+        *TWO_DATABASES,
+        *_script(copy, "settings", "cluster", "release", "audit"),
+        *models,
+        *_reads("portal", "settings", "role", "favorite"),
+    ]
+    assert _scripts_of("settings", rows)["portal"] == {PORTAL}
+
+
+def test_a_full_dump_stays_beside_the_script_of_the_database() -> None:
+    dump = "sql/all.sql"
+    rows = [
+        *TWO_DATABASES,
+        *_script(dump, "settings", "cluster", "release", "role", "favorite"),
+        *_reads("biz", "settings", "cluster", "release"),
+    ]
+    assert _scripts_of("settings", rows) == {"biz": {CONFIG, dump}}

@@ -51,36 +51,33 @@ class SchemaScripts:
         """*providers* without those of a database *reader*'s service does not use.
 
         That is another database's script, and a model in a service that reads
-        only such scripts. One script always stays, and so does one creating
-        only part of what another does: it does not say whose it is.
+        only such scripts. One script always stays.
         """
-        scripts = self._whole(reader.repo, providers)
+        scripts = frozenset(
+            p.file_path for p in providers if p.repo == reader.repo and _is_script(p)
+        )
         if len(scripts) < 2:
             return providers
         own = self._scripts_of(reader, scripts)
+        other = scripts - own
+        if not other:
+            return providers
+        telling = own - self._partial(reader.repo, scripts)
         return [
             p
             for p in providers
             if p.repo != reader.repo
             or (
-                p.file_path in own or p.file_path not in scripts
+                p.file_path not in other
                 if p.meta.get("schema") == "create"
-                else own & self._scripts_of(p, scripts)
+                else telling & self._scripts_of(p, scripts)
             )
         ]
 
-    def _whole(self, repo: str, providers: list[Contract]) -> frozenset[str]:
-        """The files of *providers* that are schema scripts of *repo*, without partial ones."""
-        created = {
-            p.file_path: self._created[(repo, p.file_path)]
-            for p in providers
-            if p.repo == repo and _is_script(p)
-        }
-        return frozenset(
-            path
-            for path, tables in created.items()
-            if not any(tables < o for o in created.values())
-        )
+    def _partial(self, repo: str, scripts: frozenset[str]) -> set[str]:
+        """Those of *scripts* creating only part of what another does: they fit every service."""
+        created = {path: self._created[(repo, path)] for path in scripts}
+        return {path for path in scripts if any(created[path] < o for o in created.values())}
 
     def _scripts_of(self, c: Contract, scripts: frozenset[str]) -> set[str]:
         """Those of *scripts* that can build the database of *c*'s service."""
