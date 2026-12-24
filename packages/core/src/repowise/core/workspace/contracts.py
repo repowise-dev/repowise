@@ -832,7 +832,9 @@ async def run_contract_extraction(
         names = ServiceNameMap.from_dict(prior.service_names)
     else:
         names = await asyncio.to_thread(build_service_name_map, repo_paths, workspace_root)
-    matched = link_contracts(all_contracts, contract_config.service_bases, names)
+    matched = link_contracts(
+        all_contracts, contract_config.service_bases, names, services_by_repo
+    )
     links = matched.links
 
     # Merge manual links
@@ -869,7 +871,10 @@ async def run_contract_extraction(
 
 
 def link_contracts(
-    contracts: list[Contract], service_bases: dict[str, str], names: ServiceNameMap
+    contracts: list[Contract],
+    service_bases: dict[str, str],
+    names: ServiceNameMap,
+    services_by_repo: Mapping[str, RepoServices] | None = None,
 ) -> MatchState:
     """Resolve each consumer's target service or third-party host, then match.
 
@@ -880,7 +885,7 @@ def link_contracts(
     from .matching.third_party import mark_third_party_calls
 
     apply_base_paths(contracts, names.base_paths)
-    annotate_consumer_targets(contracts, service_bases, names)
+    annotate_consumer_targets(contracts, service_bases, names, services_by_repo)
     mark_third_party_calls(contracts)
     return run_matching(contracts, names.routes)
 

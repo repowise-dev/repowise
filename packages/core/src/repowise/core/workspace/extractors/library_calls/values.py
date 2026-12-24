@@ -138,6 +138,16 @@ def text_of(value: Value) -> Template:
     return (Hole(value.dotted.rpartition(".")[2] if isinstance(value, Library) else "object"),)
 
 
+def _has_affix(template: Template, affix: str, *, at_start: bool) -> bool | None:
+    """Whether *template* starts, or ends, with *affix*; None when its written part does not say."""
+    if not template:  # a setting whose default is empty
+        return None
+    end = template[0 if at_start else -1]
+    if not isinstance(end, str) or (len(end) < len(affix) and len(template) > 1):
+        return None
+    return end.startswith(affix) if at_start else end.endswith(affix)
+
+
 def _whole(template: Template) -> str | None:
     """The text *template* is when all of it is written."""
     written = [p for p in template if isinstance(p, str)]
@@ -362,10 +372,7 @@ class Values:
         if len(found) != 1 or not found[0]:
             return None
         written = written_out(found[0]) if by_default else found[0]
-        end = written[0 if at_start else -1]
-        if not isinstance(end, str) or (len(end) < len(text) and len(written) > 1):
-            return None
-        return end.startswith(text) if at_start else end.endswith(text)
+        return _has_affix(written, text, at_start=at_start)
 
     # -- Tables ------------------------------------------------------------
 
@@ -494,6 +501,11 @@ class Values:
             case Library(dotted=dotted):
                 return [Library(f"{dotted}.{name}")]
         return [(Hole(name),)]
+
+    def forget(self) -> None:
+        """Drop what is kept between reads: one that failed may have left half of it."""
+        self._overridden.clear()
+        self._extended.clear()
 
     def _is_overridden(self, cls: Class, name: str) -> bool:
         """Whether a subclass of *cls* gives *name* a value, or a function, of its own."""

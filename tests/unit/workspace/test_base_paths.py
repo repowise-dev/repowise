@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.build_units.services import RepoServices
 from repowise.core.workspace.contracts import Contract
 from repowise.core.workspace.matching import annotate_consumer_targets, run_matching
 from repowise.core.workspace.matching.base_paths import apply_base_paths
@@ -440,12 +441,66 @@ def test_a_deployed_address_and_what_the_call_keeps_of_it(tmp_path: Path) -> Non
     annotate_consumer_targets([root], {}, names)
     assert root.contract_id == "http::GET::/"
 
+    # A public address is a third party, whatever the default is.
+    _write(tmp_path, "web/compose.yml", _compose("build: .", "https://api.partner.example/v1"))
+    names = build_service_name_map({"web": tmp_path / "web", "orders": tmp_path / "orders"})
+    local = {"host": "localhost", "default_base": "/api"}
+    call = _http("web", "consumer", "/api/users", file="main.py", **local, **token)
+    annotate_consumer_targets([call], {}, names)
+    assert call.meta["external"] and "target_repo" not in call.meta
+    annotate_consumer_targets([call], {"API_URL": "orders"}, names)
+    assert (call.meta.get("external"), call.meta["target_repo"]) == (None, "orders")
+
     # `urljoin(API_URL, "/x")` keeps the host of the address, not its path.
     _write(tmp_path, "web/compose.yml", _WEB)
     names = build_service_name_map({"web": tmp_path / "web", "orders": tmp_path / "orders"})
     call = _http("web", "consumer", "/x", file="main.py", base_host_only=True, **token)
     annotate_consumer_targets([call], {}, names)
     assert (call.meta["target_repo"], call.meta["path"]) == ("orders", "/x")
+
+
+@pytest.mark.parametrize(
+    ("address", "bases", "target"),
+    [
+        ("https://api.partner.example/v1", {}, None),
+        ("https://api.partner.example/v1", {"api.partner.example": "orders"}, "orders"),
+        # Its other calls are routes of `orders`.
+        ("https://api.acme.com/v1", {}, "orders"),
+        # A machine of the deployment that no file maps: the path still says whose route it is.
+        ("http://10.0.0.5:8000", {}, ""),
+        ("http://orders.shop:80", {}, ""),
+        ("http://orders.shop.svc:80", {}, ""),
+    ],
+)
+def test_a_deployed_address_is_outside_only_when_it_surely_is(
+    tmp_path: Path, address: str, bases: dict[str, str], target: str | None
+) -> None:
+    for rel in ("web/main.py", "orders/main.py"):
+        _write(tmp_path, rel, "")
+    _write(tmp_path, "web/compose.yml", _compose("build: .", address))
+    names = build_service_name_map({r: tmp_path / r for r in ("web", "orders")})
+    routes = [_http("orders", "provider", f"/api/{p}") for p in "abcd"]
+    meta = {"host": "localhost", "base_token": "API_URL", "default_base": "/api"}
+    call = _http("web", "consumer", "/api/d", file="main.py", **meta)
+    others = [
+        _http("web", "consumer", f"/api/{p}", file="b.py", host="api.acme.com") for p in "abc"
+    ]
+    annotate_consumer_targets([*routes, call, *others], bases, names)
+    assert bool(call.meta.get("external")) == (target is None)
+    assert call.meta.get("target_repo", "") == (target or "")
+
+
+def test_a_program_found_by_the_name_of_a_services_folder_gets_its_settings(tmp_path: Path) -> None:
+    for rel in ("shop/apps/cart/main.py", "shop/apps/pay/main.py", "orders/main.py"):
+        _write(tmp_path, rel, "")
+    _write(tmp_path, "shop/compose.yml", _compose("image: acme/cart:1", "http://orders/v2"))
+    names = build_service_name_map({r: tmp_path / r for r in ("shop", "orders")})
+    services = {"shop": RepoServices(paths=("apps/cart", "apps/pay"))}
+    meta = {"host": "localhost", "base_token": "API_URL", "default_base": "/v1"}
+    for known, repo in (({}, None), (services, "orders")):
+        call = _http("shop", "consumer", "/v1/x", file="apps/cart/main.py", **meta)
+        annotate_consumer_targets([call], {}, names, known)
+        assert call.meta.get("target_repo") == repo
 
 
 @pytest.mark.parametrize("bases", [{"API_URL": "users"}, {"api.example.com": "users"}])

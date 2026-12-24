@@ -13,11 +13,12 @@ from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
 
 from repowise.core.workspace.deployed import APP, deployed_units
-from repowise.core.workspace.service_names import ENV, ServiceName, ServiceNameMap
+from repowise.core.workspace.service_names import ENV, HOST, ServiceName, ServiceNameMap
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Mapping
 
+    from repowise.core.build_units.services import RepoServices
     from repowise.core.workspace.contracts import Contract
 
 
@@ -31,19 +32,27 @@ class _Set(NamedTuple):
 class SettingValues:
     """The settings of each repo's programs, from the deploy files *names* was read from.
 
-    *place* gives the repo a host names, None for a host outside the workspace.
+    *place* gives the repo a host names, or None, and whether the host is known to be
+    outside the workspace. *services* are those of each repo, as the run view has them:
+    a workload can be placed by the name of a service's folder.
     """
 
-    def __init__(self, names: ServiceNameMap, place: Callable[[str], str | None]) -> None:
+    def __init__(
+        self,
+        names: ServiceNameMap,
+        place: Callable[[str], tuple[str | None, bool]],
+        services: Mapping[str, RepoServices],
+    ) -> None:
         self._names = names
         self._place = place
+        self._services = services
 
     @cached_property
     def _set(self) -> tuple[dict[tuple[str, str], list[_Set]], dict[str, set[str]]]:
         """By repo and setting what each program of the repo is given, and the programs' folders."""
         out: dict[tuple[str, str], list[_Set]] = defaultdict(list)
         folders: dict[str, set[str]] = defaultdict(set)
-        for unit in deployed_units(self._names, {}).units:
+        for unit in deployed_units(self._names, self._services).units:
             if unit.kind != APP:
                 continue
             folders[unit.repo].add(unit.folder)
@@ -53,14 +62,19 @@ class SettingValues:
         return out, folders
 
     def of(self, call: Contract) -> ServiceName | None:
-        """Where the setting *call* starts with leads, None when no file says so for its program."""
+        """Where the setting *call* starts with leads, None when no file says so for its program.
+
+        For an address outside the workspace it is that host, with no repo.
+        """
         key = str(call.meta.get("base_token") or "").lower()
         known = self._names.lookup(key, ENV)
         rows = self._rows(call.repo, key, call.file_path)
         if not rows:
             return known if known is not None and self._is_own_env_file(known, call) else None
-        repos = {self._place(row.host) for row in rows}
-        repo = repos.pop() if len(repos) == 1 else None
+        places = {self._place(row.host) for row in rows}
+        repo, outside = places.pop() if len(places) == 1 else (None, False)
+        if outside:
+            return ServiceName(rows[0].host, HOST, "", rows[0].source, rows[0].file)
         if repo is None:
             return None
         # The map keeps one path a key: another program's may be another one, so then none is known.

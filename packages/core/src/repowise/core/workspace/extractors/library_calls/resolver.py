@@ -9,12 +9,14 @@ own request helper gives one contract at each place it is used.
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 from collections import defaultdict, deque
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, NamedTuple
+from functools import partial
+from typing import TYPE_CHECKING, NamedTuple, TypeVar
 
 from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX, ContractOrigin
 
@@ -49,6 +51,9 @@ from .values import Client, Frame, Library, Values
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
     from repowise.core.workspace.repo_index import RepoIndex
+
+_log = logging.getLogger("repowise.workspace.library_calls")
+_T = TypeVar("_T")
 
 _PACKAGES = frozenset(lib.module for lib in PYTHON_HTTP_LIBRARIES)
 #: Functions of a library or a client that take the verb first: ``request("GET", url)``.
@@ -122,15 +127,18 @@ def with_resolved_calls(
             for line in range(call.lines[0], call.lines[1] + 1):
                 at_line[call.file_path, line].append(call.contract)
     kept: list[Contract] = []
+    read, completing = set[object](), set[object]()
     for row in contracts:
         same = [c for c in at_line.get((row.file_path, row.line or 0), ()) if _same_verb(c, row)]
-        if row.role != "consumer" or row.contract_type != "http" or not same:
+        if row.role != "consumer" or row.contract_type != "http":
+            same = []
+        longer = {_key(c) for c in same if _completes(c, row)}
+        completing |= longer
+        if not longer:
             kept.append(row)
-        elif not all(_completes(c, row) for c in same):
-            kept.append(row)
-            for c in same:
-                added.pop(_key(c), None)
-    return [*kept, *added.values()]
+            read |= {_key(c) for c in same}
+    # A line can hold two calls: what completes one row is not a second reading of the other.
+    return [*kept, *(c for key, c in added.items() if key not in read - completing)]
 
 
 def _key(call: Contract) -> tuple[object, ...]:
@@ -145,6 +153,9 @@ def _same_verb(a: Contract, b: Contract) -> bool:
 
 def _completes(longer: Contract, row: Contract) -> bool:
     """Whether *longer* is *row*'s request with the path its base holds in front."""
+    hosts = {c.meta.get("host") for c in (row, longer)} - {None}
+    if len(hosts) > 1:
+        return False
     path, whole = (c.contract_id.rpartition("::")[2] for c in (row, longer))
     return whole != path and whole.endswith(path)
 
@@ -213,7 +224,8 @@ class _Resolver:
         seen: set[tuple[object, ...]] = set()
         for sink, at, request in found:
             method, *others = methods[request.fn, request.call, _url(request.url)]
-            contract = self._contract(request, sink, "*" if others else method)
+            made = partial(self._contract, request, sink, "*" if others else method)
+            contract = self._or_skip(made, request.fn, request.call.lines[0], None)
             leads = (contract.contract_id, contract.meta.get("host")) if contract else None
             key = (at, request.fn, request.call, leads)
             if key in seen:
@@ -229,14 +241,25 @@ class _Resolver:
                 hops=request.hops,
             )
 
+    def _or_skip(self, read: Callable[[], _T], fn: Function, line: int, other: _T) -> _T:
+        """What *read* gives, or *other* when it fails: one odd call costs no other call."""
+        try:
+            return read()
+        except Exception:
+            _log.warning("Reading the library call at %s:%d failed", fn.path, line, exc_info=True)
+            self._values.forget()
+            return other
+
     def _requests(self) -> Iterator[_Found]:
         """Each library call with where it is, and its request at each place that writes it."""
         for path in sorted(self._files()):
             module = self._project.module(path)
             for fn in (module.top, *module.functions) if module is not None else ():
                 for call in fn.calls:
-                    for sink, request in self._written(fn, call):
-                        yield sink, (path, call.lines[0]), request
+                    at = path, call.lines[0]
+                    written = partial(list, self._written(fn, call))
+                    for sink, request in self._or_skip(written, fn, call.lines[0], []):
+                        yield sink, at, request
 
     def _files(self) -> set[str]:
         """Files with a library row, and those that share a client of theirs.
@@ -252,12 +275,13 @@ class _Resolver:
                 waiting += self._project.stored.heirs.get(path, ())
                 module = self._project.module(path)
                 for fn in module.functions if module is not None else ():
-                    returned = [
-                        v for r in fn.returns for v in self._values.read(r.value, Frame(fn, r.line))
-                    ]
-                    if any(isinstance(v, Client) for v in returned):
+                    if self._or_skip(partial(self._returns_a_client, fn), fn, fn.start, False):
                         waiting += [caller.path for caller, _ in self._project.callers(fn)]
         return found
+
+    def _returns_a_client(self, fn: Function) -> bool:
+        returned = [v for r in fn.returns for v in self._values.read(r.value, Frame(fn, r.line))]
+        return any(isinstance(v, Client) for v in returned)
 
     # -- Which calls -------------------------------------------------------
 

@@ -16,12 +16,14 @@ from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import Contract, run_contract_extraction
 from repowise.core.workspace.extractors.library_calls import (
     ResolvedCall,
+    project,
     resolve_library_calls,
     values,
     with_resolved_calls,
 )
-from repowise.core.workspace.extractors.library_calls.expressions import Call
+from repowise.core.workspace.extractors.library_calls.expressions import Call, Expr, Module
 from repowise.core.workspace.extractors.library_calls.python_reader import read_python
+from repowise.core.workspace.extractors.library_calls.templates import Template
 from repowise.core.workspace.repo_index import open_repo_index, open_workspace_index
 
 FILES = {
@@ -585,6 +587,11 @@ def settings(uid):
     requests.get(urljoin(SETTING + "/v1", f"/rooted/{uid}"))  # -> GET /rooted/{param}
 
 
+def with_an_empty_default():
+    bare = os.getenv("BARE_URL", "/").rstrip("/")
+    requests.get(API + ("/bare" if bare.startswith("/") else "/full"))  # -> GET /v2/bare|/v2/full
+
+
 def one_of_two(kind):
     if kind == "users":
         return API + "/users"
@@ -942,6 +949,40 @@ async def test_many_subclasses_do_not_use_up_the_steps_of_a_value(
     assert call.contract.meta["path"] == "/x"  # not `/v1/x`: `Last` has another base
 
 
+async def test_a_file_or_a_call_that_fails_costs_no_other_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    call = "import requests\n\n\ndef {}():\n    requests.get('https://api.example.com/{}')\n"
+    files = {
+        "bad.py": call.format("a", "a"),
+        "b.py": call.format("odd", "b") + call.format("c", "c"),
+    }
+    for path, source in {**files, "requirements.txt": "requests\n"}.items():
+        (tmp_path / path).write_text(source, encoding="utf-8")
+    await index_repo_full(tmp_path)
+    texts = values.Values.texts
+
+    def read(path: str, source: str) -> Module | None:
+        return read_python(path, source) if path != "bad.py" else 1 / 0  # type: ignore[return-value]
+
+    def fail(self: values.Values, expr: Expr, frame: values.Frame) -> list[Template]:
+        return texts(self, expr, frame) if frame.fn.name != "odd" else 1 / 0  # type: ignore[return-value]
+
+    monkeypatch.setattr(project, "read_python", read)
+    monkeypatch.setattr(values.Values, "texts", fail)
+    index = await open_repo_index("repo", tmp_path)
+    assert index is not None
+    try:
+        resolved = await resolve_library_calls("repo", index, files)
+    finally:
+        await index.close()
+    assert [c.contract and c.contract.contract_id for c in resolved] == ["http::GET::/c"]
+    logged = [
+        r.getMessage() for r in caplog.records if r.name == "repowise.workspace.library_calls"
+    ]
+    assert any("bad.py" in m for m in logged) and any("b.py:5" in m for m in logged)
+
+
 async def test_no_index_resolves_nothing() -> None:
     assert await resolve_library_calls("repo", None, FILES) == []
 
@@ -974,7 +1015,9 @@ def _resolved(path: str, lines: tuple[int, int]) -> ResolvedCall:
         (["/users"], ["/v1/users"], ["/v1/users"]),
         # The two do not describe one path: the text reader's row stays alone.
         (["/users"], ["/teams"], ["/users"]),
-        (["/users"], ["/v1/users", "/users"], ["/users"]),
+        # One of two readings of the line completes the row, and both are sent.
+        (["/users"], ["/v1/users", "/users"], ["/v1/users", "/users"]),
+        (["/users"], ["/v1/users", "/orders"], ["/v1/users", "/orders"]),
     ],
 )
 def test_a_call_read_twice_keeps_one_reading(
@@ -982,6 +1025,18 @@ def test_a_call_read_twice_keeps_one_reading(
 ) -> None:
     rows = with_resolved_calls([_call(p, 4) for p in read], [_resolved(p, (3, 5)) for p in known])
     assert [c.contract_id.rpartition("::")[2] for c in rows] == kept
+
+
+def test_two_calls_on_one_line_each_keep_a_reading() -> None:
+    read = [_call(p, 4) for p in ("/users", "/orders")]
+    known = [_resolved(p, (4, 4)) for p in ("/v1/users", "/orders")]
+    for rows in (read, read[::-1]):
+        ids = [c.contract_id.rpartition("::")[2] for c in with_resolved_calls(rows, known)]
+        assert ids == ["/orders", "/v1/users"]
+
+    row, other = _call("/users", 4), _resolved("/v1/users", (4, 4))
+    row.meta["host"], other.contract.meta["host"] = "a.example.com", "b.example.com"
+    assert with_resolved_calls([row], [other]) == [row]
 
 
 def test_a_route_on_the_same_line_is_not_a_reading_of_the_call() -> None:

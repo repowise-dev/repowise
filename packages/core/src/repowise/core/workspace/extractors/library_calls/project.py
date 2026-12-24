@@ -8,6 +8,7 @@ which one leaves the repo, comes from the stored graph (``calls`` edges and
 from __future__ import annotations
 
 import json
+import logging
 import posixpath
 import re
 from collections import defaultdict
@@ -21,6 +22,8 @@ from .python_reader import read_python
 
 if TYPE_CHECKING:
     from repowise.core.workspace.repo_index import RepoIndex
+
+_log = logging.getLogger("repowise.workspace.library_calls")
 
 
 class LibrarySite(NamedTuple):
@@ -98,6 +101,17 @@ async def load_stored_calls(index: RepoIndex, packages: Collection[str]) -> Stor
     return stored
 
 
+def _read(path: str, source: str) -> Module | None:
+    """The file at *path*, or None: one that fails costs its own calls only."""
+    try:
+        return read_python(path, source)
+    except Exception:
+        _log.warning(
+            "Reading the library calls of %s failed; skipped that file", path, exc_info=True
+        )
+        return None
+
+
 def _on(call: Call, lines: Collection[int]) -> bool:
     return any(call.lines[0] <= line <= call.lines[1] for line in lines)
 
@@ -120,7 +134,7 @@ class Project:
     def module(self, path: str) -> Module | None:
         if path not in self._modules:
             source = self.sources.get(path)
-            module = self._modules[path] = read_python(path, source) if source else None
+            module = self._modules[path] = _read(path, source) if source else None
             symbols = {
                 (s.name, s.end_line): s.symbol_id for s in self._index.symbols_for_file(path)
             }

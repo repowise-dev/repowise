@@ -49,8 +49,9 @@ from .common import find_matching_keys, internal, own_repo_first, prefer_target_
 from .setting_values import SettingValues
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
+    from repowise.core.build_units.services import RepoServices
     from repowise.core.workspace.contracts import Contract
 
     from .common import MatchState
@@ -164,9 +165,27 @@ def _host_label(host: str, repo_aliases: set[str]) -> str:
     return host.split(".")[0] if internal_dns else host
 
 
-def _repo_of_host(host: str, repo_aliases: set[str], names: ServiceNameMap) -> str | None:
-    placed = _place_label(_host_label(host, repo_aliases), repo_aliases, names)
-    return placed.repo if placed is not None else None
+def _place_host(
+    host: str, repo_aliases: set[str], names: ServiceNameMap
+) -> tuple[str | None, bool, ServiceName | None]:
+    """The target of a call to *host*, as :func:`_resolve_consumer_target` gives it."""
+    if host in LOCALHOST_HOSTS:
+        # No service identity: resolved by path uniqueness, not excluded as third-party.
+        return None, False, None
+    label = _host_label(host, repo_aliases)
+    placed = _place_label(label, repo_aliases, names)
+    if placed is not None:
+        return placed.repo, False, placed
+    # An unmapped internal or bare hostname is not third-party, a public dotted one is.
+    return None, label == host and "." in host, None
+
+
+def _is_outside(host: str, repo_aliases: set[str], names: ServiceNameMap) -> bool:
+    """Whether *host*, which names no repo, is surely not a machine of this deployment."""
+    first = host.partition(".")[0]
+    if first.isdigit() or host.endswith(".svc") or _place_label(first, repo_aliases, names):
+        return False  # an IP address, or `orders.shop`: a service and its namespace
+    return _place_host(host, repo_aliases, names)[1]
 
 
 def _resolve_consumer_target(
@@ -197,20 +216,11 @@ def _resolve_consumer_target(
     meta = consumer.meta
     host = meta.get("host")
     if DEFAULT_BASE_KEY in meta and (via := _instead_of_default(consumer, service_bases, values)):
-        return via.repo, False, via
+        return via.repo or None, not via.repo, via
     if host:
         if host in service_bases:
             return service_bases[host], False, ServiceName(host, HOST, service_bases[host], VIA_SERVICE_BASES, "")
-        if host in LOCALHOST_HOSTS:
-            # No service identity: resolved by path uniqueness, not excluded as third-party.
-            return None, False, None
-        label = _host_label(host, repo_aliases)
-        placed = _place_label(label, repo_aliases, names)
-        if placed is not None:
-            return placed.repo, False, placed
-        if label != host or "." not in host:
-            return None, False, None  # unmapped internal or bare hostname, not third-party
-        return None, True, None  # public dotted host, unmapped → third-party
+        return _place_host(host, repo_aliases, names)
     prefix = meta.get("host_prefix")
     if prefix:
         if prefix in service_bases:
@@ -258,6 +268,7 @@ def annotate_consumer_targets(
     contracts: list[Contract],
     service_bases: dict[str, str] | None = None,
     names: ServiceNameMap | None = None,
+    services_by_repo: Mapping[str, RepoServices] | None = None,
 ) -> None:
     """Stamp each HTTP consumer's ``meta`` with its resolved target / external bit.
 
@@ -286,7 +297,12 @@ def annotate_consumer_targets(
     for b in names.base_paths:
         bases[b.repo].add(normalize_http_path(b.path))
     tails = _route_tails(contracts, bases)
-    values = SettingValues(names, lambda host: _repo_of_host(host, repo_aliases, names))
+
+    def place(host: str) -> tuple[str | None, bool]:
+        repo = sb.get(host) or _place_host(host, repo_aliases, names)[0]
+        return repo, repo is None and _is_outside(host, repo_aliases, names)
+
+    values = SettingValues(names, place, services_by_repo or {})
     for c in contracts:
         if c.role != "consumer" or c.contract_type != "http":
             continue
@@ -305,6 +321,8 @@ def annotate_consumer_targets(
             target, via = _apply_gateway_route(c, target, via, names)
         if external:
             c.meta["external"] = True
+            if via is not None:
+                c.meta[DEPLOYED_HOST] = via.name
         elif target:
             c.meta["target_repo"] = target
             if via is not None and target in repo_aliases:
@@ -346,8 +364,10 @@ def _public_host(c: Contract) -> str | None:
     """The public host an HTTP call marked third-party names, ``None`` for any other contract."""
     if c.role != "consumer" or c.contract_type != "http" or not c.meta.get("external"):
         return None
-    host = c.meta.get("host")
-    return str(host) if host and not c.meta.get("base_token") else None
+    host = c.meta.get(DEPLOYED_HOST)
+    if not host and not c.meta.get("base_token"):
+        host = c.meta.get("host")
+    return str(host) if host else None
 
 
 _Route = tuple[str, tuple[str, ...]]
@@ -489,6 +509,8 @@ def _serving_repo(calls: list[Contract], routes: _RouteIndex) -> str | None:
 #: Stamped when the start of a host is a known name. An unknown one leaves the
 #: call matched by its path, as if it named no host.
 PREFIX_PLACED = "host_prefix_placed"
+#: The host outside the workspace that a deploy file gives, where the code's default has another.
+DEPLOYED_HOST = "deployed_host"
 
 _TARGET_KEYS = (
     "target_repo",
@@ -497,6 +519,7 @@ _TARGET_KEYS = (
     "target_evidence",
     "route_path",
     PREFIX_PLACED,
+    DEPLOYED_HOST,
 )
 
 
