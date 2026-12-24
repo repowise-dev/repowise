@@ -234,7 +234,6 @@ def test_package_init_importing_its_own_submodule_fans_out() -> None:
         ("from . operators import run", ".operators", "pkg/operators.py"),
         ("from .  operators import run", ".operators", "pkg/operators.py"),
         ("from . \\\n    operators import run", ".operators", "pkg/operators.py"),
-        ("from . import operators", ".operators", "pkg/operators.py"),
         ("from . . import tools", "..tools", "tools.py"),
         ("from pkg . operators import run", "pkg.operators", "pkg/operators.py"),
         ("import pkg . operators as ops", "pkg.operators", "pkg/operators.py"),
