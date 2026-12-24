@@ -449,6 +449,12 @@ async def test_job_starts_of_one_target_leave_room_for_a_call_of_another(session
     assert [r["edge_type"] for r in ev.rows] == ["calls", *["starts_job"] * 9, "imports"]
     assert "merge (app/teams.py" in callers.caller_sentence(ev.rows)
 
+    # Asked what queues them, the starts lead.
+    ev = await callers.caller_evidence(
+        session, rid, "What queues sync_users and sync_teams?", {"sync_users", "sync_teams"}, []
+    )
+    assert [r["edge_type"] for r in ev.rows] == [*["starts_job"] * 9, "calls", "imports"]
+
 
 @pytest.mark.asyncio
 async def test_a_job_start_shows_its_line_and_who_imports_the_code_that_queues_it(

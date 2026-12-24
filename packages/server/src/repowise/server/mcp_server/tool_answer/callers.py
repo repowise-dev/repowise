@@ -513,10 +513,11 @@ async def caller_evidence(
             row["test"] = True
     rows = filter_dicts_by_key(rows, "file", exclude_spec)
     starts = any(r["edge_type"] == "starts_job" for r in rows)
-    if not starts and not is_caller_question(question, question_ids):
+    asks_callers = is_caller_question(question, question_ids)
+    if not starts and not asks_callers:
         return NO_EVIDENCE
-    # One target's job starts never push another target's caller past the row limit.
-    rank = {"calls": 0, "starts_job": 1} if starts else {}
+    # The kind asked about first, so another target's rows never push it past the row limit.
+    rank = {"calls": 0, "starts_job": 1 if asks_callers else -1} if starts else {}
     rows.sort(key=lambda r: (bool(r.get("test")), rank.get(r["edge_type"], 2)))
     await attach_call_text(repo_root, rows[:_MAX_ROWS])
     # Unserved rows are never checked against the live file.
