@@ -2177,12 +2177,14 @@ export interface DecisionStatusUpdate {
  *
  * ``distance`` is ``-1`` and ``path`` empty when none exists; only then is
  * ``visual_context`` present, carrying the nearest common ancestors and
- * bridge suggestions the UI falls back to.
+ * bridge suggestions the UI falls back to. ``guessed_hops`` holds the position
+ * of each hop whose link was matched by name only, and is absent without one.
  */
 export interface DependencyPathResponse {
   path?: string[];
   distance: number;
   explanation: string;
+  guessed_hops?: number[];
   visual_context?: Record<string, unknown> | null;
 }
 
@@ -6561,6 +6563,63 @@ export interface WorkspaceBreakingChangesResponse {
   total_impacted_consumers?: number;
 }
 
+export interface WorkspaceBriefingChange {
+  repo: string;
+  id: string;
+  ref?: string | null;
+  title: string;
+}
+
+/** ``source`` depends on ``target``; ``kind`` is a system graph edge kind. */
+export interface WorkspaceBriefingLink {
+  source: string;
+  target: string;
+  kind: string;
+  count: number;
+  same_name?: boolean;
+}
+
+export interface WorkspaceBriefingRepo {
+  alias: string;
+  purpose: string;
+  changes: number;
+  summaries: number;
+  history_from?: string | null;
+}
+
+/**
+ * What the workspace's repositories are together, and the work that spanned
+ * them in a window.
+ */
+export interface WorkspaceBriefingResponse {
+  window: WorkspaceBriefingWindow;
+  repos: WorkspaceBriefingRepo[];
+  links: WorkspaceBriefingLink[];
+  unread?: string[];
+  overview?: string | null;
+  changed?: WorkspaceBriefingWork[] | null;
+  prose_status: "none" | "off" | "ready" | "writing" | "failed";
+}
+
+/**
+ * ``7d`` and ``30d`` count back from the newest change of the whole
+ * workspace, ``until``. All null when no repository has changes.
+ */
+export interface WorkspaceBriefingWindow {
+  kind: "7d" | "30d" | "since";
+  since?: string | null;
+  until?: string | null;
+  cursor?: string | null;
+  history_reset?: boolean;
+}
+
+/** One piece of work, with its changes in two or more repositories. */
+export interface WorkspaceBriefingWork {
+  title: string;
+  detail: string;
+  changes: WorkspaceBriefingChange[];
+}
+
 export interface WorkspaceCoChangeEntry {
   source_repo: string;
   source_file: string;
@@ -6943,6 +7002,24 @@ export interface WorkspaceOrphanProvider {
   other_files?: string[];
 }
 
+/**
+ * A package whose manifest declares a dependency on another package of its repo.
+ *
+ * Declared, not seen in use: for npm, shipped code also imports it.
+ */
+export interface WorkspacePackageDeclaration {
+  repo: string;
+  source: string | null;
+  source_service: string;
+  source_package: string;
+  source_folder: string;
+  target: string | null;
+  target_service: string;
+  target_package: string;
+  target_folder: string;
+  manifest: string;
+}
+
 /** One manifest dependency of one repo on another, as ``cross_repo_edges.json`` stores it. */
 export interface WorkspacePackageDepEntry {
   source_repo: string;
@@ -7130,6 +7207,7 @@ export interface WorkspaceSystemGraphMapResponse {
   nodes?: WorkspaceSystemNode[];
   edges?: WorkspaceSystemMapEdge[];
   groups?: WorkspaceServiceGroup[];
+  declared_packages?: WorkspacePackageDeclaration[];
 }
 
 export interface WorkspaceSystemGraphResponse {
@@ -7139,6 +7217,7 @@ export interface WorkspaceSystemGraphResponse {
   edges?: WorkspaceSystemEdge[];
   diagnostics?: WorkspaceExtractionDiagnostics;
   groups?: WorkspaceServiceGroup[];
+  declared_packages?: WorkspacePackageDeclaration[];
 }
 
 /** An edge of the map's lean view. Mirrors ``core.workspace.system_map_view``. */

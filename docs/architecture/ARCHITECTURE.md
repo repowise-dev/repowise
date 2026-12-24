@@ -963,8 +963,9 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `safe_to_delete` only set at confidence >= `SAFE_CONFIDENCE_THRESHOLD` (0.7),
   and NOT for files matching dynamic patterns (`*Plugin*`, `*Handler*`,
   `*Adapter*`, `*Middleware*`), and NOT for paths carrying a runtime-load risk
-  factor. The rungs above are an evidence scale, not the tier boundaries; the
-  boundaries live in `core/analysis/dead_code/risk_factors.py`
+  factor. Never set for a whole file: `unreachable_file` is a review candidate
+  at any confidence. The rungs above are an evidence scale, not the tier
+  boundaries; the boundaries live in `core/analysis/dead_code/risk_factors.py`
 
 **Never flagged as dead:**
 - `__init__.py` public re-exports

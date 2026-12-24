@@ -1526,3 +1526,53 @@ def test_regex_alternation_falls_back_when_any_branch_cannot_narrow(scan_repo, m
     assert reasons == []
     assert "src/intl.py" in {r["path"] for r in rows}
     assert "src/core/retry.ts" in {r["path"] for r in rows}
+
+
+def test_a_scan_reads_slow_files_side_by_side_and_keeps_their_order(tmp_path, monkeypatch) -> None:
+    import threading
+
+    names = [f"f{i:02}.py" for i in range(12)]
+    for name in names:
+        (tmp_path / name).write_text("NEEDLE = 1\n", encoding="utf-8")
+    real, together = _line_hits._load, threading.Barrier(4)
+
+    def slow(root, rel):
+        # Opens only once four files are being read at the same time.
+        together.wait(10)
+        return real(root, rel)
+
+    monkeypatch.setattr(_line_hits, "_load", slow)
+    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", 30.0)
+    rows, reasons = _line_hits.scan_literal(tmp_path, names, "NEEDLE", True)
+    assert [r["path"] for r in rows] == names
+    assert reasons == []
+
+
+def test_a_scan_never_opens_a_path_outside_the_repo(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (tmp_path / "secret.py").write_text("NEEDLE = 1\n", encoding="utf-8")
+    opened = []
+    monkeypatch.setattr("builtins.open", lambda path, *a, **k: opened.append(path))
+    rows, reasons = _line_hits.scan_literal(root, ["../secret.py"], "NEEDLE", True)
+    assert rows == [] and opened == []
+    assert reasons == ["unreadable: ../secret.py"]
+
+
+def test_a_stopped_scan_does_not_wait_for_files_still_being_read(tmp_path, monkeypatch) -> None:
+    import threading
+
+    release, finished = threading.Event(), []
+
+    def stuck(root, rel):
+        release.wait(5)
+        finished.append(rel)
+        return 0, b""
+
+    monkeypatch.setattr(_line_hits, "_load", stuck)
+    monkeypatch.setattr(_line_hits, "MAX_SCAN_SECONDS", -1.0)
+    _, reasons = _line_hits.scan_literal(tmp_path, ["a.py", "b.py"], "NEEDLE", True)
+    still_reading = not finished
+    release.set()
+    assert still_reading
+    assert "scanned 0 of 2 files" in reasons[0]

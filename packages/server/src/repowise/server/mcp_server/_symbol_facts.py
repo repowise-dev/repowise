@@ -40,7 +40,6 @@ from repowise.core.ingestion.resolution_basis import (
     STRONG_CALL_ORIGINS,
     STRONG_CALL_ORIGINS_BY_LANGUAGE,
     link_level,
-    supports_claim,
 )
 from repowise.core.ingestion.symbol_identity import file_of_symbol, module_symbol_id
 from repowise.core.persistence.models import FunctionFact, GraphEdge, GraphNode, HealthFileMetric
@@ -58,11 +57,6 @@ _MAX_FIELDS_NAMED = 4
 
 def _language(path: str) -> str | None:
     return EXTENSION_TO_LANGUAGE.get(PurePosixPath(path).suffix)
-
-
-def shows_call_origin(origin: str | None, target_path: str) -> bool:
-    """:func:`supports_claim`, for a reader that holds the target's file only."""
-    return supports_claim(origin, target_path)
 
 
 def _counts_as_caller(source: str, origin: str | None, symbol_id: str, exclude_spec: Any) -> bool:
@@ -283,6 +277,5 @@ async def symbol_card_facts(
 
 __all__ = [
     "MAX_TEST_LINKS",
-    "shows_call_origin",
     "symbol_card_facts",
 ]

@@ -225,7 +225,9 @@ links are appended after it.
    `binding_pass` (`binding_routed`); data `shared_table_pass` (`shared_table`) and
    `qualified_table_pass` (a `schema.table` consumer the exact pass missed links to a
    bare `table` provider when exactly one repo declares it). In the exact pass and
-   both of these, `data.own_schema_first` keeps a repo that creates a table to its own.
+   both of these, `data.own_schema_first` keeps a repo that creates a table to its own,
+   and a repo that creates most of the tables one of its services models to every table
+   that service declares.
    Within a repo, `SchemaScripts` (`matching/schemas.py`) takes the exact and model
    links to another database's schema script, and to a model on that database, away.
    HTTP's `accepts` (`matching/http.py`) holds every pass to one rule: a generic
@@ -269,6 +271,15 @@ between one pair stay separate, so a caller can tell an `event` leg
 `test_system_graph.py::test_adjacency_is_the_one_view_every_walk_reads` pins its
 shape (parallel edges kept, `impact` flips direction, `behavioral` adds co-change
 both ways).
+
+`SystemGraph.declared_packages` holds what the packages inside one repo declare of
+each other, one row per pair, with the folder, name and service id of both and the
+manifest that says it. The rows are not edges, and no walk, score, rule or grouping
+reads them. `source` and `target` are None where the graph has no node for the package:
+the rows add none. They come from the stored build units through
+`load_package_dependencies` (`build_units/services.py`), which also decides what a
+service ships in the run view, so an npm dependency counts only when shipped code
+imports it. A repo that cannot be read keeps its last rows.
 
 #### Service names
 
@@ -437,6 +448,7 @@ Everything lives in `.repowise-workspace/`:
 | `breaking_changes.json` | Provider breaks since the previous store | `generated_at` |
 | `conformance.json` | Violations, cycles, `evidence` | |
 | `analysis_config.json` | The `contracts:` and `conformance:` settings the last analysis ran with, and the version of each format it wrote. Either one changed: the next update runs the analysis with no repo changed | `WorkspaceConfig.analysis_fingerprint()`, `update/phases.py::_analysis_stamp` |
+| `briefings.json` | The model's text for `GET /api/workspace/briefing`: the last 20 overviews, and 20 windows of each kind. Deleting it costs a model call to write again | `PROMPT_VERSION` in `workspace/briefing.py` |
 | `member_refresh.json` | One digest per member repo | `update_cmd/member_refresh.py::member_fingerprint` |
 | `workspace.db` | Path and symbol lookup, components, recent changes, health, freshness, the per-repo figures `GET /api/workspace` and `/graph` serve | Each repo's `state.json`; the figures also by `wiki.db` stat, read live when it moved; safe to delete |
 

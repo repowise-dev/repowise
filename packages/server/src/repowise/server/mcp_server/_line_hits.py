@@ -24,9 +24,11 @@ import stat
 import subprocess
 import threading
 import time
-from collections import Counter
-from collections.abc import Callable, Container, Iterator, Sequence
+from collections import Counter, deque
+from collections.abc import Callable, Container, Generator, Iterator, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +99,11 @@ MAX_SCAN_FILES = 20_000
 MAX_SCAN_BYTES = 32_000_000
 # Wall-clock ceiling on the literal scan; past it the lines are marked incomplete.
 MAX_SCAN_SECONDS = 0.5
+# Files a scan reads at once, and how many it reads before their turn. Opening a
+# file can take longer than matching it (a virus scanner on access), so read one
+# after another they spend the whole time budget.
+_SCAN_READERS = 8
+_READ_AHEAD = 16
 # Past this git grep is abandoned for the Python scan.
 _GIT_GREP_SECONDS = 5.0
 _SNIFF_BYTES = 8192
@@ -855,25 +862,53 @@ def _scan(
     ``None`` reads every file's text. *per_line* searches each line on its own
     (a regex query), skipping over-long lines."""
     run = _ScanRun(root, pattern, definition, raw, per_line)
-    for i, rel in enumerate(files):
-        if i >= MAX_SCAN_FILES:
-            run.reasons.append(f"over {MAX_SCAN_FILES} files")
-            break
-        found = run.read(rel) if time.monotonic() <= run.deadline else _STOP_TIME
-        if found is _STOP_TIME:
-            run.reasons.append(
-                f"time budget: scanned {i} of {len(files)} files{_unscanned(files[i:])}"
-            )
-            break
-        if found is _STOP_BYTES:
-            run.reasons.append(
-                f"over {MAX_SCAN_BYTES // 1_000_000} MB: scanned {i} of {len(files)}"
-                f" files, source first{_unscanned(files[i:])}"
-            )
-            break
-        if found is not None:
-            run.serve(rel, *found)
+    with contextlib.closing(_read_ahead(root, files[:MAX_SCAN_FILES])) as loads:
+        for i, (rel, load) in enumerate(loads):
+            found = run.read(rel, load) if time.monotonic() <= run.deadline else _STOP_TIME
+            if found is _STOP_TIME:
+                run.reasons.append(
+                    f"time budget: scanned {i} of {len(files)} files{_unscanned(files[i:])}"
+                )
+                return run.finish()
+            if found is _STOP_BYTES:
+                run.reasons.append(
+                    f"over {MAX_SCAN_BYTES // 1_000_000} MB: scanned {i} of {len(files)}"
+                    f" files, source first{_unscanned(files[i:])}"
+                )
+                return run.finish()
+            if found is not None:
+                run.serve(rel, *found)
+    if len(files) > MAX_SCAN_FILES:
+        run.reasons.append(f"over {MAX_SCAN_FILES} files")
     return run.finish()
+
+
+def _load(root: Path, rel: str) -> tuple[int, bytes | None]:
+    """*rel*'s size and bytes; no bytes past the whole-read cap."""
+    if not _inside(rel):
+        raise PermissionError(rel)  # never opened; :meth:`_ScanRun.read` reports it
+    with open(root / rel, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        return size, None if size > _MAX_FILE_BYTES else fh.read()
+
+
+def _read_ahead(
+    root: Path, files: list[str]
+) -> Generator[tuple[str, Future[tuple[int, bytes | None]]]]:
+    """Each file with its pending :func:`_load`, in order, a few read at once."""
+    queue = iter(files)
+    waiting: deque[tuple[str, Future[tuple[int, bytes | None]]]] = deque()
+    pool = ThreadPoolExecutor(_SCAN_READERS, thread_name_prefix="scan")
+    try:
+        while True:
+            for rel in islice(queue, _READ_AHEAD - len(waiting)):
+                waiting.append((rel, pool.submit(_load, root, rel)))
+            if not waiting:
+                return
+            yield waiting.popleft()
+    finally:
+        # A stopped scan does not wait for a slow file it no longer needs.
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 # What :meth:`_ScanRun.read` returns when the scan must stop at a file.
@@ -906,7 +941,7 @@ class _ScanRun:
         self.undecodable = self.binary_hits = self.long_lines = 0
         self.per_line = per_line
 
-    def read(self, rel: str) -> Any:
+    def read(self, rel: str, load: Future[tuple[int, bytes | None]]) -> Any:
         """``(lines, streamed)`` matching in *rel*, ``None`` to skip it, or a stop marker."""
         from repowise.core.ingestion.document_extractors import is_extracted_document
 
@@ -914,14 +949,13 @@ class _ScanRun:
             self.unreadable.append(rel)
             return None
         try:
-            with open(self.root / rel, "rb") as fh:
-                size = os.fstat(fh.fileno()).st_size
-                if size > _MAX_FILE_BYTES:
+            size, data = load.result()
+            if data is None:
+                with open(self.root / rel, "rb") as fh:
                     return self._read_large(rel, fh, size)
-                if self.scanned + size > MAX_SCAN_BYTES:
-                    return _STOP_BYTES
-                self.scanned += size
-                data = fh.read()
+            if self.scanned + size > MAX_SCAN_BYTES:
+                return _STOP_BYTES
+            self.scanned += size
         except FileNotFoundError:
             return None  # deleted since indexing: nothing to match
         except OSError:

@@ -238,3 +238,30 @@ async def test_replace_governance_findings_details_json_roundtrip(async_session)
     parsed = json.loads(row.details_json)
     assert parsed["decision_id"] == "d1"
     assert parsed["staleness_score"] == pytest.approx(0.8)
+
+
+async def test_the_queue_is_folded_again_only_when_a_governance_row_moved(
+    async_session, monkeypatch
+):
+    from repowise.core.analysis.health import governance
+    from repowise.core.persistence import crud
+    from repowise.core.pipeline.persist import refresh_governance_findings
+
+    repo = await insert_repo(async_session)
+    found = [_gov_finding("src/app.py")]
+    folds: list[str] = []
+
+    async def fold(_session, repo_id, **_kwargs):
+        folds.append(repo_id)
+
+    monkeypatch.setattr(crud, "finalize_refactoring_opportunities", fold)
+
+    async def refresh(findings) -> int:
+        monkeypatch.setattr(governance, "build_governance_findings", lambda **_kwargs: findings)
+        await refresh_governance_findings(async_session, repo.id)
+        return len(folds)
+
+    assert await refresh(found) == 1
+    assert await refresh(found) == 1
+    # The last finding going moves the queue too.
+    assert await refresh([]) == 2

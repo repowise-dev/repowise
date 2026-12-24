@@ -137,8 +137,8 @@ from repowise.server.mcp_server.tool_answer.callers import (
     attach_graph_callers,
     caller_evidence,
     caller_lines,
-    is_caller_question,
     is_impact_question,
+    may_ask_for_callers,
 )
 from repowise.server.mcp_server.tool_answer.citations import answer_files
 from repowise.server.mcp_server.tool_answer.clauses import cover_clauses
@@ -650,7 +650,7 @@ async def _origin_answer(ask: _Ask, scope: str | None) -> dict | None:
 
 async def _graph_callers(ask: _Ask, retrieved: _Retrieved):
     """The graph's callers as evidence for a caller question; no query otherwise."""
-    if not is_caller_question(ask.question, retrieved.question_ids):
+    if not may_ask_for_callers(ask.question, retrieved.question_ids):
         return NO_EVIDENCE
     try:
         async with get_session(ask.ctx.session_factory) as session:

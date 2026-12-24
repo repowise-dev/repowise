@@ -318,6 +318,32 @@ export interface SystemGraph {
   diagnostics?: ExtractionDiagnostics;
   /** Service groups; absent or empty when the estate is too small to group. */
   groups?: ServiceGroup[];
+  /**
+   * Dependencies between the packages inside each repo. They do not feed the score,
+   * cycles, dependency rules or blast radius. Absent or empty from an older server.
+   */
+  declared_packages?: PackageDeclaration[];
+}
+
+/**
+ * A package whose manifest declares a dependency on another package of its repo.
+ * Declared, not seen in use: for npm, shipped code also imports it.
+ */
+export interface PackageDeclaration {
+  repo: string;
+  /** Id of the package's node; null when the graph has none for it. */
+  source: string | null;
+  /** Service id, which a run view part has as its `service_id`. */
+  source_service: string;
+  source_package: string;
+  /** `""` for the repo root. */
+  source_folder: string;
+  target: string | null;
+  target_service: string;
+  target_package: string;
+  target_folder: string;
+  /** The file that declares it. */
+  manifest: string;
 }
 
 // ---------------------------------------------------------------------------

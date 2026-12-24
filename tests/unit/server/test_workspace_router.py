@@ -1306,7 +1306,35 @@ class TestGetSystemGraph:
         assert data["groups"] == []  # two services: too few to group
         assert {n["group"] for n in data["nodes"]} == {None}
         assert "diagnostics" in data
+        assert data["declared_packages"] == []
         assert all("contract_refs" in e and "ref_count" not in e for e in data["edges"])
+
+    @pytest.mark.asyncio
+    async def test_both_views_serve_the_declared_packages(self, tmp_path: Path) -> None:
+        _make_system_graph_enricher(tmp_path)
+        path = tmp_path / "system_graph.json"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        row = {
+            "repo": "backend",
+            "source": "backend::api",
+            "source_service": "backend::api",
+            "source_package": "api",
+            "source_folder": "api",
+            "target": None,
+            "target_service": "backend::libs/core",
+            "target_package": "core",
+            "target_folder": "libs/core",
+            "manifest": "api/pyproject.toml",
+        }
+        raw["declared_packages"] = [row]
+        _write_json(path, raw)
+        enricher = CrossRepoEnricher(tmp_path / "cross_repo_edges.json", system_graph_path=path)
+        app = _make_workspace_app(ws_config=_make_ws_config(), enricher=enricher)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            full = (await c.get("/api/workspace/system-graph")).json()
+            lean = (await c.get("/api/workspace/system-graph?view=map")).json()
+        assert full["declared_packages"] == lean["declared_packages"] == [row]
 
     @pytest.mark.asyncio
     async def test_fills_family_on_an_older_artifact(self, tmp_path: Path) -> None:
@@ -1396,6 +1424,7 @@ class TestGetSystemGraph:
             "nodes": [],
             "edges": [],
             "groups": [],
+            "declared_packages": [],
         }
         assert bad.status_code == 422
 

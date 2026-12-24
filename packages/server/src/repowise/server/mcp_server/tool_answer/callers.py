@@ -10,12 +10,14 @@ question is untouched.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.ingestion.models import TRIGGER_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import constructs_label, file_of_symbol
 from repowise.core.persistence.crud import construction_edges, get_graph_nodes_by_ids
 from repowise.core.persistence.models import GraphEdge, GraphNode
@@ -60,6 +62,13 @@ _NAMED_CALLER_QUESTION = re.compile(
     r"|\bdepend(?:s|ing)?\s+on\b|\bused\s+by\b",
     re.IGNORECASE,
 )
+#: Asks who queues a job. These words describe much else, so they count only when the
+#: question names the symbol and the graph holds a start of it.
+_START_QUESTION = re.compile(
+    _SUBJECT + r"(?:starts?|queues?|enqueues?)\b"
+    r"|\bwhere\s+(?:is|are|was|were)\s+[^?]{1,80}?\s+(?:started|queued|enqueued)\b",
+    re.IGNORECASE,
+)
 
 #: Asks which file or function wires something up, or what must change, without
 #: necessarily naming a symbol: "which non-test file dynamically loads it".
@@ -97,20 +106,20 @@ _MAX_ROWS = 8
 
 
 class CallerEvidence(NamedTuple):
-    """Graph caller rows, production first, and whether the question named the target."""
+    """Rows for what calls or starts a target, production first; whether the question named it."""
 
     rows: list[dict]
     named: bool = False
 
     @property
     def graph_answered(self) -> bool:
-        """A named target with a direct production call: enough to grade on.
+        """A named target production code calls or starts directly: enough to grade on.
 
         Hop and importer rows are leads, and a target resolved from retrieval
         may be the wrong symbol, so neither lifts a grade.
         """
         return self.named and any(
-            r["edge_type"] == "calls" and "via_wrapper" not in r and not r.get("test")
+            r["edge_type"] in TRIGGER_EDGE_TYPES and "via_wrapper" not in r and not r.get("test")
             for r in self.rows
         )
 
@@ -123,6 +132,13 @@ def is_caller_question(question: str, question_ids: set[str]) -> bool:
     if _CALLER_QUESTION.search(question):
         return True
     return bool(_named_ids(question_ids)) and bool(_NAMED_CALLER_QUESTION.search(question))
+
+
+def may_ask_for_callers(question: str, question_ids: set[str]) -> bool:
+    """A caller question, or one asking who starts a named symbol as a job."""
+    return is_caller_question(question, question_ids) or (
+        bool(_named_ids(question_ids)) and bool(_START_QUESTION.search(question))
+    )
 
 
 def is_impact_question(question: str, question_ids: set[str]) -> bool:
@@ -306,7 +322,8 @@ async def _direct_edges(
     cross_file: bool,
     exclude_spec: Any = None,
 ) -> list[GraphEdge]:
-    """One target's inbound calls, capped on their own so a hub cannot starve the rest.
+    """One target's inbound calls and job starts, capped on their own so a hub cannot
+    starve the rest.
 
     Callers in excluded files are dropped before the cap, so they never take an
     allowed caller's place.
@@ -316,10 +333,16 @@ async def _direct_edges(
         .where(
             GraphEdge.repository_id == repo_id,
             GraphEdge.target_node_id == target.node_id,
-            GraphEdge.edge_type == "calls",
+            GraphEdge.edge_type.in_(TRIGGER_EDGE_TYPES),
             GraphEdge.confidence >= MIN_CALL_CONFIDENCE,
         )
-        .order_by(GraphEdge.confidence.desc(), GraphEdge.source_node_id, GraphEdge.id)
+        # Calls first, so job starts never push one past the cap.
+        .order_by(
+            GraphEdge.edge_type,
+            GraphEdge.confidence.desc(),
+            GraphEdge.source_node_id,
+            GraphEdge.id,
+        )
     )
     found = await fetch_allowed_edges(
         session,
@@ -404,7 +427,7 @@ async def caller_evidence(
     files importing it by name, which is how a handler or extension gets
     registered. Served call rows carry ``call_line`` and its live ``text``.
     """
-    if not is_caller_question(question, question_ids):
+    if not may_ask_for_callers(question, question_ids):
         return NO_EVIDENCE
     named = _named_ids(question_ids)
     flags = await graph_file_tests(session, repo_id)
@@ -441,9 +464,11 @@ async def caller_evidence(
     for target in targets:
         mine = edges[target.node_id]
         for e in mine:
-            if e.source_node_id in seen:
-                continue
-            seen.add(e.source_node_id)
+            # A function may call one target and queue another: a start is a row of its own.
+            if e.edge_type == "calls":
+                if e.source_node_id in seen:
+                    continue
+                seen.add(e.source_node_id)
             src = nodes.get(e.source_node_id)
             rows.append(
                 caller_row(
@@ -451,7 +476,7 @@ async def caller_evidence(
                     src.file_path if src else file_of_symbol(e.source_node_id),
                     src.start_line if src else None,
                     target.node_id,
-                    "calls",
+                    e.edge_type,
                     first_call_line(e.call_lines_json),
                 )
             )
@@ -491,7 +516,13 @@ async def caller_evidence(
         if flags.is_test(row["file"]):
             row["test"] = True
     rows = filter_dicts_by_key(rows, "file", exclude_spec)
-    rows.sort(key=lambda r: bool(r.get("test")))
+    starts = any(r["edge_type"] == "starts_job" for r in rows)
+    asks_callers = is_caller_question(question, question_ids)
+    if not starts and not asks_callers:
+        return NO_EVIDENCE
+    # The kind asked about first, so another target's rows never push it past the row limit.
+    rank = {"calls": 0, "starts_job": 1 if asks_callers else -1} if starts else {}
+    rows.sort(key=lambda r: (bool(r.get("test")), rank.get(r["edge_type"], 2)))
     await attach_call_text(repo_root, rows[:_MAX_ROWS])
     # Unserved rows are never checked against the live file.
     for row in rows[_MAX_ROWS:]:
@@ -517,7 +548,7 @@ async def _registering_files(
     callers = [
         nodes[r["caller"]]
         for r in rows
-        if r["edge_type"] == "calls"
+        if r["edge_type"] in TRIGGER_EDGE_TYPES
         and "via_wrapper" not in r
         and r["caller"] in nodes
         and nodes[r["caller"]].kind in ("function", "method", "class")
@@ -594,6 +625,10 @@ def _phrase(row: dict) -> str:
         return f"{row['file']} imports {target}"
     if wrapper:
         return f"{short_id(row['caller'])} ({where}) calls {target} via wrapper {short_id(wrapper)}"
+    if row["edge_type"] == "starts_job":
+        return (
+            f"{short_id(row['caller'])} ({where}) starts {target} as a job, which runs separately"
+        )
     if row.get("via"):
         # A construction row: ``constructs Foo``.
         return f"{short_id(row['caller'])} ({where}) {row['via']}"
@@ -606,12 +641,16 @@ def caller_lines(rows: list[dict]) -> list[str]:
 
 
 def caller_sentence(rows: list[dict]) -> str | None:
-    """The keyless ``answer`` lead: production rows, then the count of test callers."""
+    """The keyless ``answer`` lead: production rows, then the counts of test rows."""
     production = [r for r in rows if not r.get("test")]
-    tests = sum(1 for r in rows if r.get("test") and r["edge_type"] == "calls")
+    tests = Counter(
+        kind for _, kind in {(r["caller"], r["edge_type"]) for r in rows if r.get("test")}
+    )
     parts = [_phrase(r) for r in production[:_MAX_ROWS]]
-    if tests:
-        parts.append(f"{tests} test caller{'s' if tests != 1 else ''}")
+    if calls := tests["calls"]:
+        parts.append(f"{calls} test caller{'s' if calls != 1 else ''}")
+    if starts := tests["starts_job"]:
+        parts.append(f"{starts} test{'s that queue' if starts != 1 else ' that queues'} the job")
     if not parts:
         return None
     return "From the call graph: " + "; ".join(parts) + "."
