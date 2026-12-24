@@ -1280,6 +1280,18 @@ class TestWorkspaceCheckBreaking:
         assert data["breaking_changes"] == []
         assert data["breaking_changes_available"] is False
 
+    def test_a_rule_name_no_service_has_is_a_warning(self, runner, tmp_path):
+        self._write_config(tmp_path)
+        config = tmp_path / ".repowise-workspace.yaml"
+        rules = "conformance:\n  rules:\n    - {source: frontand, target: api}\n"
+        config.write_text(config.read_text(encoding="utf-8") + rules, encoding="utf-8")
+        self._save_graph(tmp_path)
+        result = runner.invoke(cli, ["workspace", "check", str(tmp_path)])
+        assert result.exit_code == 0, result.output
+        said = " ".join(result.output.split())
+        assert "'frontand' matches no service in the system graph. Did you mean 'frontend'?" in said
+        assert "'api' matches no" not in said
+
     def test_no_rules_and_no_cycles_text(self, runner, tmp_path):
         self._write_config(tmp_path)
         self._save_graph(tmp_path)
@@ -1460,7 +1472,7 @@ class TestWorkspaceMetrics:
         assert result.exit_code == 0, result.output
         assert "Architecture score  not determined" in result.output
         assert "10.0" not in result.output
-        assert "1 repo(s) were read but yielded no contracts" in result.output
+        assert "1 repo read but with no contracts found" in result.output
         assert "Service roles" not in result.output
         data = json.loads(
             runner.invoke(cli, ["workspace", "metrics", str(tmp_path), "--format", "json"]).output

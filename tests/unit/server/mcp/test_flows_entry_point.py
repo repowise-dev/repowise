@@ -6,7 +6,16 @@ from datetime import UTC, datetime
 
 import pytest
 
-from repowise.core.persistence.models import GraphNode
+from repowise.core.persistence.models import GraphNode, StatementSiteRow, StatementSitesStamp
+from repowise.core.workspace.contracts import (
+    INDEXED_KEY,
+    Contract,
+    ContractStore,
+    write_contract_store,
+)
+from repowise.core.workspace.repo_contracts import repo_contracts_path
+from repowise.server.mcp_server import _state
+from repowise.server.mcp_server._enrichment import CrossRepoEnricher
 
 _SYMBOL_ID = "src/auth/service.py::AuthService"
 
@@ -47,3 +56,106 @@ async def test_unknown_entry_point_still_reports_not_found(symbol_node):
     result = await get_execution_flows(entry_point="NoSuchThing")
 
     assert result["error"] == "Symbol not found: 'NoSuchThing'"
+
+
+async def _effects(entry_point: str = _SYMBOL_ID) -> dict:
+    from repowise.server.mcp_server.tool_flows import get_execution_flows
+
+    result = await get_execution_flows(entry_point=entry_point)
+    return result["flows"][0]["effects"]
+
+
+def _store(repo: str, *, indexed: str = "1") -> ContractStore:
+    call = Contract(
+        repo=repo,
+        contract_id="http::GET::/users",
+        contract_type="http",
+        role="consumer",
+        file_path="src/auth/service.py",
+        symbol_name="get",
+        confidence=0.9,
+        line=7,
+        symbol_id=_SYMBOL_ID,
+        origin="client_call",
+    )
+    return ContractStore(contracts=[call], repo_provenance={repo: {INDEXED_KEY: indexed}})
+
+
+async def test_effects_without_a_contract_file_say_calls_were_not_read(
+    symbol_node, session, repo_id
+):
+    session.add(StatementSitesStamp(repository_id=repo_id, fingerprint="f"))
+    session.add(
+        StatementSiteRow(
+            repository_id=repo_id,
+            ordinal=0,
+            file_path="src/auth/service.py",
+            line=9,
+            channel="sql",
+            target="table",
+            name="users",
+            verb="select",
+            via="model",
+            symbol_id=_SYMBOL_ID,
+        )
+    )
+    await session.commit()
+
+    block = await _effects()
+
+    assert block["rows"] == [
+        {"effect": "reads", "ref": "data::users", "line": 9, "read_from": "model"}
+    ]
+    assert "contracts.in_repo is off" in block["not_read"]["requests_and_messages"]
+    assert "database" not in block["not_read"]
+
+
+async def test_effects_read_the_repos_own_contracts(symbol_node, tmp_path):
+    path = repo_contracts_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_contract_store(_store("test-repo"), path)
+
+    block = await _effects()
+
+    assert block["rows"] == [
+        {
+            "effect": "requests",
+            "ref": "http::GET::/users",
+            "line": 7,
+            "read_from": "client_call",
+        }
+    ]
+    assert "requests_and_messages" not in block["not_read"]
+    # Never read for this index, so an empty list of tables is not "no tables".
+    assert "repowise update" in block["not_read"]["database"]
+
+    write_contract_store(_store("test-repo", indexed=""), path)
+    block = await _effects()
+    assert block["rows"] == []
+    assert "before this repo had an index" in block["not_read"]["requests_and_messages"]
+
+
+async def test_effects_take_only_this_repos_workspace_rows(symbol_node, monkeypatch):
+    """Symbol ids are repo-relative, so a namesake in another repo must not answer."""
+    from repowise.server.mcp_server._helpers import _resolve_repo_context
+
+    alias = (await _resolve_repo_context(None)).alias
+    mine, other = _store(alias), _store("other")
+    other.contracts[0].contract_id = "http::GET::/not-mine"
+    store = ContractStore(
+        contracts=[*other.contracts, *mine.contracts],
+        repo_provenance={**mine.repo_provenance, **other.repo_provenance},
+    )
+    monkeypatch.setattr(
+        _state, "_cross_repo_enricher", CrossRepoEnricher.from_data(contracts=store.to_dict())
+    )
+
+    assert [row["ref"] for row in (await _effects())["rows"]] == ["http::GET::/users"]
+
+
+async def test_the_default_answer_has_no_effects(symbol_node, session, repo_id):
+    from repowise.server.mcp_server.tool_flows import get_execution_flows
+
+    result = await get_execution_flows()
+
+    assert all("effects" not in flow for flow in result["flows"])

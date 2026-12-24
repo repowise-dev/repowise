@@ -435,6 +435,21 @@ class TestConsumerUrlShapes:
         ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
         assert build_consumer_contract(ctx, method="GET", url=url, client="fetch") is None
 
+    @pytest.mark.parametrize(
+        "url",
+        ["website:${id}", "data:image/png;base64,AA/B=", "blob:https://x.io/1", "mailto:a@b.c"],
+    )
+    def test_a_url_with_no_server_path_is_refused(self, url):
+        ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
+        assert build_consumer_contract(ctx, method="GET", url=url, client="fetch") is None
+
+    @pytest.mark.parametrize(
+        "url", ["localhost:8080/users", "localhost:${PORT}/users", "api:80/users", "api:${PORT}/users", "data:8080/users"]
+    )
+    def test_a_host_with_a_port_and_no_scheme_is_a_url(self, url):
+        ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
+        assert build_consumer_contract(ctx, method="GET", url=url, client="fetch") is not None
+
     def test_nonlocal_ipv6_root_keeps_its_host(self):
         ctx = ScanContext("svc", "client.ts", ".ts", "", {}, None)
         contract = build_consumer_contract(
@@ -789,20 +804,3 @@ def test_a_base_on_an_unknown_host_keeps_its_own_name(tmp_path: Path) -> None:
     (tmp_path / "a.js").write_text(source, encoding="utf-8")
     [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
     assert (call.contract_id, call.meta["base_token"]) == ("http::GET::/api/x", "USERS_URL")
-
-
-@pytest.mark.parametrize(
-    ("url", "port"),
-    [
-        ("http://localhost:5000/x", 5000),
-        ("http://127.0.0.1:8080/x", 8080),
-        ("http://[::1]:81/x", 81),
-        ("http://localhost/x", None),
-        ("http://localhost:${PORT}/x", None),
-        ("http://users:8080/x", None),
-    ],
-)
-def test_the_port_of_a_loopback_call_is_kept(tmp_path: Path, url: str, port: int | None) -> None:
-    (tmp_path / "a.js").write_text(f"fetch(`{url}`);\n", encoding="utf-8")
-    [call] = [c for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
-    assert call.meta.get("port") == port

@@ -141,7 +141,7 @@ async def update_workspace(
     stale_repos = await _select_stale_repos(
         workspace_root, entries, include_working_tree, results, restamp_up_to_date
     )
-    # An edited contracts: or conformance: block is work too, with no repo stale.
+    # Edited settings or an upgrade are work too, with no repo stale.
     if dry_run or not (
         stale_repos or (run_hooks and analysis_config_changed(ws_config, workspace_root))
     ):
@@ -538,7 +538,7 @@ async def _finish_workspace_pass(
 ) -> None:
     """Save the updated workspace config, then run the cross-repo hooks.
 
-    The hooks run when a repo changed or the cross-repo settings did.
+    The hooks run when a repo changed, or the cross-repo settings or formats did.
     """
     if changed_aliases:
         ws_config.save(workspace_root)

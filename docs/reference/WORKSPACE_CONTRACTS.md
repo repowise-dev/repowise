@@ -107,9 +107,31 @@ Test, example, docs, vendored, generated and build-output files are skipped. Fil
 
 A gateway source states routes: a path prefix the gateway forwards to a service, and the path it forwards. Each route is a `gateway_route` edge from the gateway's repo to the service. A call that reaches the gateway (its host names the gateway, or a relative call from the gateway's own pages) is linked to the routed service on the forwarded path, or becomes a `host_only` edge when no route there serves it.
 
+## What the deploy files run
+
+The same reading says which programs the workspace runs, what code each is built from and which ports it declares. It is stored with the name map in `contracts.json` (`service_names.workloads` and `service_names.images`), and `repowise.core.workspace.deployed.deployed_units` joins it into one row per program.
+
+| Files read | A program is | Its code |
+|---|---|---|
+| Compose files | A service | The `build` folder and `dockerfile`, else its image |
+| `*.yaml` under `k8s/`, `deploy/`, `charts/`, `helm/`, `config/`, ... | A Deployment, StatefulSet, DaemonSet, CronJob or Job, by its first container | Its image |
+| `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | An image: its base, command and `EXPOSE` ports | Its folder, or the nearest folder above with code of its own |
+| An Aspire app host | An `AddProject` | The project's directory |
+| `Procfile` | A line. `release` runs once | The file's folder |
+| `template.yaml` or `sam.yaml` with a SAM function, `fly.toml`, `wrangler.toml`, `wrangler.jsonc`, `vercel.json`, `cdk.json` | The folder | The folder |
+
+- An image is placed by the last part of its name: the `image` a Compose service gives its own `build`, else a repo alias, then a Dockerfile's folder or a service's folder, in any repo of the workspace. A name that fits two folders is not placed.
+- Programs of one file on one folder that start different commands or images are separate rows. Several deploy files describe one system, so the file that starts the most programs on a folder says how many there are. A workload of another file joins the program with its name, or with its command and image. Where the folder has one program, it is that program. Where it has several and none fits, it is listed apart (`unmatched`). A job that ends or has a schedule is always a row of its own.
+- Known stores, brokers and tools (PostgreSQL, Kafka, Grafana) are listed apart, as are images that are no code of the workspace.
+- A workload whose image name is a variable or a template is one more start of the program or store with its own name, when exactly one has it. Otherwise it is left out and counted (`unread`).
+- A Dockerfile that no deploy file names is a program only in a repo with no deploy file.
+- A port or an image name with a variable or a Helm template in it is not known, and nothing is placed by it. In a command it stays unread, a template as `$value`. The exception is what Compose fills in itself: a default (`${PORT:-8080}`), and the `.env` file beside the Compose file for `build`, `image`, `ports` and `expose`.
+
+Not read: ECS and Terraform task definitions, Kubernetes manifests outside the folders above, a second container of a pod, a port set only in code or in `launchSettings.json`.
+
 ## Contracts over REST
 
-`GET /api/workspace/contracts` lists contracts and links, filterable by `contract_type`, `repo` and `role`. Each contract carries its line, symbol id and the extractor's `meta`. Each link carries both symbol ids and both service boundaries. The request/response `schema` is left off the list. Fetch it with `GET /api/workspace/contracts/detail?repo=<alias>&file=<path>&id=<contract-id>`, which returns one contract with its schema, links and unmatched reason. All three parameters are required, since a contract id alone is not unique across repos.
+`GET /api/workspace/contracts` lists contracts and links, filterable by `contract_type`, `repo` and `role`. Each contract carries its line, symbol id and the extractor's `meta`. Each link carries both symbol ids and the service of each end. The request/response `schema` is left off the list. Fetch it with `GET /api/workspace/contracts/detail?repo=<alias>&file=<path>&id=<contract-id>`, which returns one contract with its schema, links and unmatched reason. All three parameters are required, since a contract id alone is not unique across repos.
 
 ## Package matching
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json as _json
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 _log = logging.getLogger("repowise.workspace.update")
 
 #: Which ``contracts:`` and ``conformance:`` settings the last cross-repo
-#: analysis ran with, in ``.repowise-workspace/``.
+#: analysis ran with and which formats it wrote, in ``.repowise-workspace/``.
 ANALYSIS_CONFIG_FILENAME = "analysis_config.json"
 
 
@@ -62,11 +62,13 @@ async def run_cross_repo_hooks(
     from ..repo_index import WorkspaceIndex, open_workspace_index
 
     timings = PhaseTimingRecorder()
+    owed = analysis_config_changed(ws_config, workspace_root)
 
-    # One read connection per repo serves all five phases; the HTTP and code
-    # extractors read it, so nothing is opened when both are off. Deferred:
-    # extraction opens only the repos it re-extracts and the packages they
-    # import, so a run with one repo changed loads one repo's symbols.
+    # The symbol indexes contract extraction reads, one connection per repo, opened
+    # only when HTTP or code contracts are on. The services phase opens each
+    # member's store on its own. Deferred: extraction opens only the repos it
+    # re-extracts and the packages they import, so a run with one repo changed
+    # loads one repo's symbols.
     contracts = ws_config.contracts
     workspace_index = (
         await open_workspace_index(ws_config, workspace_root, deferred=True)
@@ -80,20 +82,31 @@ async def run_cross_repo_hooks(
     finally:
         await workspace_index.close()
 
+    if owed:
+        # Another release can read routes differently, and a member with no new
+        # commit is not updated on its own.
+        for entry in ws_config.repos:
+            if entry.alias not in changed_repos:
+                read = await _refresh_member_routes((workspace_root / entry.path).resolve())
+                settled = settled and read
+
     from ..store import refresh_workspace_store
 
     timings.on_phase_start("workspace_store", None)
     try:
         await refresh_workspace_store(ws_config, workspace_root)
     except Exception:
+        settled = False
         _log.warning("Workspace store refresh failed", exc_info=True)
     timings.on_phase_done("workspace_store")
     _log_phase(timings, "workspace_store")
 
-    # A failed extraction or graph is retried on the next update rather than
-    # stamped as having run under these settings.
+    # A run that failed anywhere is retried on the next update: not stamped as
+    # done, nor left with the stamp of the run before it.
     if settled:
         stamp_analysis_config(ws_config, workspace_root)
+    else:
+        _stamp_path(workspace_root).unlink(missing_ok=True)
 
     # Each updated repo snapshotted its components before contracts were
     # extracted at its new commit; measure them now. An unchanged provider
@@ -106,9 +119,10 @@ async def run_cross_repo_hooks(
 
 
 def analysis_config_changed(ws_config: WorkspaceConfig, workspace_root: Path) -> bool:
-    """Whether the cross-repo settings differ from those the last analysis ran with.
+    """Whether the last analysis ran with other settings, or wrote other formats.
 
-    No stamp counts as changed: the analysis never ran, or ran before stamps
+    With the formats, an upgrade takes effect without waiting for a commit. No
+    stamp counts as changed: the analysis never ran, or ran before stamps
     existed, and one run settles it. A workspace too small for the analysis
     never changes.
     """
@@ -118,13 +132,38 @@ def analysis_config_changed(ws_config: WorkspaceConfig, workspace_root: Path) ->
         stamp = _json.loads(_stamp_path(workspace_root).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return True
-    return not isinstance(stamp, dict) or stamp.get(
-        "fingerprint"
-    ) != ws_config.analysis_fingerprint(workspace_root)
+    return stamp != _analysis_stamp(ws_config, workspace_root)
+
+
+def _analysis_stamp(ws_config: WorkspaceConfig, workspace_root: Path) -> dict[str, Any]:
+    """The settings an analysis run now would use and the formats it would write.
+
+    Each version is read where its format is defined, so a bump there is enough.
+    """
+    from ..breaking_change import BREAKING_CHANGES_VERSION
+    from ..conformance import ConformanceReport
+    from ..contracts import CONTRACTS_VERSION
+    from ..cross_repo import CrossRepoOverlay
+    from ..repo_routes import ROUTE_TABLE_VERSION
+    from ..store import SCHEMA_VERSION
+    from ..system_graph import SYSTEM_GRAPH_VERSION
+
+    return {
+        "fingerprint": ws_config.analysis_fingerprint(workspace_root),
+        "formats": {
+            "breaking_changes": BREAKING_CHANGES_VERSION,
+            "conformance": ConformanceReport().version,
+            "contracts": CONTRACTS_VERSION,
+            "cross_repo_edges": CrossRepoOverlay().version,
+            "routes": ROUTE_TABLE_VERSION,
+            "system_graph": SYSTEM_GRAPH_VERSION,
+            "workspace_store": SCHEMA_VERSION,
+        },
+    }
 
 
 def stamp_analysis_config(ws_config: WorkspaceConfig, workspace_root: Path) -> None:
-    """Record the cross-repo settings this analysis ran with. Best-effort."""
+    """Record the settings this analysis ran with and the formats it wrote. Best-effort."""
     from ...fsutils import atomic_write_text
     from ..config import WORKSPACE_DATA_DIR
 
@@ -132,7 +171,7 @@ def stamp_analysis_config(ws_config: WorkspaceConfig, workspace_root: Path) -> N
         (workspace_root / WORKSPACE_DATA_DIR).mkdir(parents=True, exist_ok=True)
         atomic_write_text(
             _stamp_path(workspace_root),
-            _json.dumps({"fingerprint": ws_config.analysis_fingerprint(workspace_root)}),
+            _json.dumps(_analysis_stamp(ws_config, workspace_root)),
         )
     except OSError:
         _log.warning("Could not stamp the cross-repo analysis config", exc_info=True)
@@ -147,20 +186,41 @@ def _stamp_path(workspace_root: Path) -> Path:
 async def _refresh_contract_facts(repo_path: Path) -> None:
     """Best-effort: a failure leaves the run's contracts unavailable."""
     from ...events.store import refresh_contract_facts
+
+    await _in_member_store(repo_path, "Contract facts", refresh_contract_facts)
+
+
+async def _refresh_member_routes(repo_path: Path) -> bool:
+    """Read a member's routes again if other extractors read them; False on a failure."""
+    from ...persistence.crud.http_routes import stored_routes_fingerprint
+    from ..repo_routes import refresh_route_table
+
+    async def refresh(session: Any, repo_id: str) -> bool:
+        await refresh_route_table(session, repo_id, repo_path, changed_paths=())
+        # A failed read raises nothing: it clears the stamp of the rows it kept.
+        return await stored_routes_fingerprint(session, repo_id) is not None
+
+    return await _in_member_store(repo_path, "Routes", refresh)
+
+
+async def _in_member_store(
+    repo_path: Path, what: str, refresh: Callable[[Any, str], Awaitable[Any]]
+) -> bool:
+    """Run *refresh* on the store of the member at *repo_path*; False, and logged, on a failure."""
     from ...persistence import create_engine, create_session_factory, get_session
     from ...persistence.crud import get_repository_by_path
     from ...persistence.database import has_db_store, resolve_db_url
 
     if not has_db_store(repo_path):
-        return
+        return True
     engine = create_engine(resolve_db_url(repo_path))
     try:
         async with get_session(create_session_factory(engine)) as session:
             repo = await get_repository_by_path(session, str(repo_path))
-            if repo is not None:
-                await refresh_contract_facts(session, repo.id)
+            return repo is None or await refresh(session, repo.id) is not False
     except Exception:
-        _log.warning("Contract facts not refreshed for %s", repo_path, exc_info=True)
+        _log.warning("%s not refreshed for %s", what, repo_path, exc_info=True)
+        return False
     finally:
         await engine.dispose()
 
@@ -174,9 +234,8 @@ async def _run_phases(
 ) -> tuple[bool, set[str]]:
     """The five cross-repo phases, over an already-open workspace index.
 
-    Returns whether extraction and the system graph both succeeded, and the
-    repos whose provided contracts or their cross-repo consumer links differ
-    from the previous extraction.
+    Returns whether every phase succeeded, and the repos whose provided contracts
+    or their cross-repo consumer links differ from the previous extraction.
     """
     from ..contracts import ContractStore, load_contract_store
 
@@ -189,7 +248,7 @@ async def _run_phases(
     # write is explicit and the 360 KB parse happens once.
     previous_store = load_contract_store(workspace_root) or ContractStore()
 
-    overlay, store, extraction_ok = await _analysis_and_extraction_phases(
+    overlay, store, analysis_ok, extraction_ok = await _analysis_and_extraction_phases(
         ws_config,
         workspace_root,
         changed_repos,
@@ -201,16 +260,19 @@ async def _run_phases(
     system_graph = await _system_graph_phase(
         ws_config, workspace_root, timings, store, overlay, services_by_repo
     )
-    _breaking_change_phase(workspace_root, timings, previous_store, store, extraction_ok)
+    breaking_ok = _breaking_change_phase(
+        workspace_root, timings, previous_store, store, extraction_ok
+    )
 
     # Conformance + cycles — check declared dependency rules and detect circular
     # service dependencies over the freshly-built system graph.
-    if system_graph is not None:
-        _conformance_phase(ws_config, workspace_root, timings, system_graph)
+    conformance_ok = system_graph is not None and _conformance_phase(
+        ws_config, workspace_root, timings, system_graph
+    )
 
     _log.info("Cross-repo phase timings (seconds): %s", timings.timings)
     moved = _contract_counts_moved(previous_store, store) if extraction_ok else set()
-    return extraction_ok and system_graph is not None, moved
+    return analysis_ok and extraction_ok and breaking_ok and conformance_ok, moved
 
 
 def _contract_counts_moved(previous: ContractStore, store: ContractStore) -> set[str]:
@@ -255,10 +317,10 @@ async def _analysis_and_extraction_phases(
     workspace_index: WorkspaceIndex,
     services_by_repo: dict[str, RepoServices],
     previous_store: ContractStore,
-) -> tuple[CrossRepoOverlay, ContractStore, bool]:
+) -> tuple[CrossRepoOverlay, ContractStore, bool, bool]:
     """Run cross-repo analysis and contract extraction together.
 
-    Returns ``(overlay, store, extraction_ok)``. A failed analysis yields an
+    Returns ``(overlay, store, analysis_ok, extraction_ok)``. A failed analysis yields an
     empty overlay; a failed extraction yields *previous_store*, so the system
     graph keeps the contracts still on disk.
     """
@@ -342,7 +404,7 @@ async def _analysis_and_extraction_phases(
             1 for p in store.repo_provenance.values() if p.get("extracted_at") != store.generated_at
         ),
     )
-    return overlay, store, extraction_ok
+    return overlay, store, not isinstance(overlay_result, Exception), extraction_ok
 
 
 async def _system_graph_phase(
@@ -383,8 +445,10 @@ def _breaking_change_phase(
     previous_store: ContractStore,
     store: ContractStore,
     extraction_ok: bool,
-) -> None:
+) -> bool:
     """Diff the previous (on-disk) contracts against the fresh set and persist the report.
+
+    False when that failed.
 
     Skipped when extraction read no repo at all: it raised, or it returned an
     empty store because fewer than two repos are indexed. That says nothing
@@ -406,6 +470,7 @@ def _breaking_change_phase(
             "breaking_change",
             breaking=len(report.changes) if report else 0,
         )
+        return report is not None
     else:
         _log.warning(
             "Skipping breaking-change detection: extraction read no repo "
@@ -413,6 +478,7 @@ def _breaking_change_phase(
             extraction_ok,
             len(previous_store.contracts),
         )
+    return True
 
 
 def _conformance_phase(
@@ -420,8 +486,8 @@ def _conformance_phase(
     workspace_root: Path,
     timings: PhaseTimingRecorder,
     system_graph: SystemGraph,
-) -> None:
-    """Check declared dependency rules and service cycles over the system graph."""
+) -> bool:
+    """Check declared rules and service cycles over the system graph; False when that failed."""
     from ..conformance import run_conformance_check
 
     conformance = None
@@ -441,3 +507,4 @@ def _conformance_phase(
         cycles=conformance.total_cycles if conformance else 0,
         cycles_capped=conformance.total_capped if conformance else False,
     )
+    return conformance is not None

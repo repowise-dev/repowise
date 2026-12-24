@@ -16,7 +16,8 @@ from repowise.core.ingestion.traverser import (
 from repowise.core.pipeline import run_pipeline
 from repowise.core.pipeline.held_files import held_by_build, held_by_result
 from repowise.core.pipeline.incremental.graph import build_repo_graph
-from repowise.core.workspace import statement_sites
+from repowise.core.pipeline.persist import persist_routes, persist_statement_sites
+from repowise.core.workspace import repo_routes, statement_sites
 from repowise.core.workspace.contracts import _enabled_extractors
 from repowise.core.workspace.extractors import base
 from repowise.core.workspace.repo_routes import _route_config
@@ -127,3 +128,24 @@ async def test_a_full_index_and_an_update_hand_over_the_same_files(repo: Path) -
         repo, ["skipped/"], collect_sources=True, include_submodules=True
     )
     assert held_by_build(builder, sources) is None
+
+
+@pytest.mark.parametrize(
+    ("step", "module", "name"),
+    [
+        (persist_routes, repo_routes, "refresh_route_table"),
+        (persist_statement_sites, statement_sites, "refresh_statement_sites"),
+    ],
+)
+async def test_an_index_stores_what_it_reads_from_the_files_it_holds(
+    repo: Path, monkeypatch, step, module, name
+) -> None:
+    result = _walked(repo, ["skipped/"])
+    given = {}
+
+    async def refresh(_session, _repo_id, _repo_path, *, held=None) -> None:
+        given["held"] = held
+
+    monkeypatch.setattr(module, name, refresh)
+    await step(result, None, "r1")
+    assert given["held"] == held_by_result(result) is not None

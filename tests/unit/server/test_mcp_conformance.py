@@ -333,3 +333,11 @@ def test_the_score_an_agent_reads_says_what_it_covers(names, found):
     assert payload["score_coverage"] == f"calls, events or shared data link {found} services"
     partial = f"The score rests on partial evidence: {payload['score_coverage']}."
     assert (partial in payload["summary"]) == (len(names) == 3)
+
+
+def test_the_summary_counts_a_name_that_matches_nothing_once():
+    from repowise.server.mcp_server.tool_conformance import conformance_payload
+
+    repeated = [{"where": f"Rule {n}", "matcher": "frontand"} for n in range(4)]
+    summary = conformance_payload({"rules_evaluated": 4, "empty_matchers": repeated})["summary"]
+    assert summary.endswith("Rule names that match no service in the system graph: 'frontand'.")

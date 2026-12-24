@@ -104,9 +104,12 @@ it is handed every gated file, then names its contracts once.
 After the dialects, `code_api.py` adds published-package contracts,
 `merge_openapi_providers` folds an OpenAPI operation into the code route it
 describes, `bind_symbol_ids` binds each contract to a symbol in the repo's index
-(a Go or Node route whose handler has no symbol of its own stays unbound:
-`meta.registered_in` names the function that registers it, and
-`meta.handler_lines` holds the lines of a handler written inside a Node router call),
+(a Go, Express, Hono, Koa or Elysia route whose handler is not found stays unbound: a
+Go handler's name must settle on one symbol of the repo, and a handler of the four
+Node routers must be a function of the registering file, so an imported or inline one
+is not bound. `meta.registered_in` then names the symbol around the registering call,
+when there is one, and `meta.handler_lines` holds the lines of a handler written
+inside a Node router call),
 and `network_probe.count_unrecognised_call_files` counts the files that call out
 with no consumer contract read from them. It runs again over `MESSAGE_PROBE_ROWS`
 for files on a messaging SDK with no topic contract, kept apart from the HTTP
@@ -256,12 +259,12 @@ Everything lives in `.repowise-workspace/`:
 
 | File | Holds | Stamp |
 |------|-------|-------|
-| `contracts.json` | `contracts`, `contract_links`, `service_links`, `service_names`, `extraction_stats`, `repo_provenance` | `CONTRACTS_VERSION`; per repo `head`, `config_fp`, `extracted_at`; the service-name map's `fingerprint` |
+| `contracts.json` | `contracts`, `contract_links`, `service_links`, `service_names`, `extraction_stats`, `repo_provenance` | `CONTRACTS_VERSION`; per repo `head`, `config_fp`, `services_fp`, `indexed`, `extracted_at`; the service-name map's `fingerprint` |
 | `cross_repo_edges.json` | Co-change pairs, package dependencies, repo summaries | File mtime against each repo's `state.json` |
 | `system_graph.json` | Nodes, edges, diagnostics, `repo_provenance` | `version` |
 | `breaking_changes.json` | Provider breaks since the previous store | `generated_at` |
 | `conformance.json` | Violations, cycles, `evidence` | |
-| `analysis_config.json` | The `contracts:` and `conformance:` settings the last analysis ran with | `WorkspaceConfig.analysis_fingerprint()` |
+| `analysis_config.json` | The `contracts:` and `conformance:` settings the last analysis ran with, and the version of each format it wrote. Either one changed: the next update runs the analysis with no repo changed | `WorkspaceConfig.analysis_fingerprint()`, `update/phases.py::_analysis_stamp` |
 | `member_refresh.json` | One digest per member repo | `update_cmd/member_refresh.py::member_fingerprint` |
 | `workspace.db` | Path and symbol lookup, components, recent changes, health, freshness, the per-repo figures `GET /api/workspace` and `/graph` serve | Each repo's `state.json`; the figures also by `wiki.db` stat, read live when it moved; safe to delete |
 
@@ -275,6 +278,7 @@ schema reconcile.
 | Change | Re-extracts | Re-matches | Reuses |
 |--------|-------------|------------|--------|
 | A repo's HEAD moved, its tree is dirty, or upstream marked it changed | That repo | Everything | Every other repo's stored rows |
+| A repo's stored services differ from the ones its rows were placed in (`services_fp`) | That repo | Everything | Every other repo's stored rows |
 | An extraction setting (`detect_*`, `exclude_globs`, `contract_project_pattern`), the published-package set or the message-type set | Every repo | Everything | The co-change overlay, when no repo changed |
 | A matching setting (`service_bases`, `manual_links`) or a `conformance:` rule | Nothing | Everything | All stored rows; the service-name map when its fingerprint holds |
 | `CONTRACTS_VERSION` moved, or no stored contracts | Every repo, once | Everything | Nothing |

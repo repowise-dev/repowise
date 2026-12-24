@@ -100,7 +100,7 @@ from .typeorm_queries import read_typeorm_sites
 _log = logging.getLogger("repowise.workspace.statement_sites")
 
 #: Bumped when this module changes what a row holds (see :func:`sites_fingerprint`).
-STATEMENT_SITES_VERSION = 13
+STATEMENT_SITES_VERSION = 14
 #: Origins that never issue a production statement.
 _SKIPPED_ORIGINS = frozenset({"test", "docs_example", "vendored", "build"})
 _SUFFIXES = (".py", ".sql")
@@ -111,6 +111,8 @@ _PREFILTER_RE = re.compile(
     r"|(?<![.\w])(?:select|insert|update|delete)\s*\("
     r"|(?i:[\"']\s*(?:SELECT\s[^\"']*?\bFROM|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b)"
 )
+#: The files a site can be read in; elsewhere no query is seen.
+STATEMENT_SUFFIXES = frozenset({*_SUFFIXES, *_PRISMA_SUFFIXES, _GO_SUFFIX, _JAVA_SUFFIX})
 _WORD_RE = re.compile(r"[A-Za-z_]\w*")
 _IMPORTS_DJANGO_RE = re.compile(
     r"^[ \t]*(?:from[ \t]+django\b|import[ \t][^\n#]*\bdjango\b)", re.MULTILINE
@@ -3115,6 +3117,7 @@ async def refresh_statement_sites(
 
 __all__ = [
     "STATEMENT_SITES_VERSION",
+    "STATEMENT_SUFFIXES",
     "attach_functions",
     "graph_calls",
     "read_python_sites",

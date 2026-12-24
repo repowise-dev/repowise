@@ -123,6 +123,10 @@ class _Facts:
     node_repos: set[str]
 
 
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
 def _named(subjects: list[str]) -> str:
     shown = ", ".join(subjects[:_MAX_NAMED])
     extra = len(subjects) - _MAX_NAMED
@@ -152,8 +156,8 @@ def _no_cross_service_edges(facts: _Facts) -> EvidenceReason | None:
         code="no_cross_service_edges",
         state=EVIDENCE_INSUFFICIENT,
         message=(
-            f"no dependency between services was detected ({facts.providers} provider(s) "
-            f"and {facts.consumers} consumer(s) located, none linked across services)"
+            f"no dependency between services was detected ({_count(facts.providers, 'provider')} "
+            f"and {_count(facts.consumers, 'consumer')} located, none linked across services)"
         ),
     )
 
@@ -165,8 +169,8 @@ def _build_edges_only(facts: _Facts) -> EvidenceReason | None:
         code="build_edges_only",
         state=EVIDENCE_PARTIAL,
         message=(
-            f"every detected dependency is a build reference ({facts.build_edges} package "
-            "or project edge(s)); no runtime call, event or shared table was linked"
+            "every detected dependency is a build reference "
+            f"({_count(facts.build_edges, 'package or project edge')}); no runtime call, event or shared table was linked"
         ),
     )
 
@@ -198,8 +202,8 @@ def _isolated_services(facts: _Facts) -> EvidenceReason | None:
         code="isolated_services",
         state=EVIDENCE_PARTIAL,
         message=(
-            f"{len(isolated)} of {len(facts.services)} service(s) have no dependency on "
-            f"another service in either direction: {_named(isolated)}"
+            f"{len(isolated)} of {_count(len(facts.services), 'service')} {'has' if len(isolated) == 1 else 'have'} no dependency "
+            f"on another service in either direction: {_named(isolated)}"
         ),
         subjects=isolated,
     )
@@ -213,8 +217,8 @@ def _repos_without_contracts(facts: _Facts) -> EvidenceReason | None:
         code="repos_without_contracts",
         state=EVIDENCE_PARTIAL,
         message=(
-            f"{len(missing)} repo(s) were read but yielded no contracts, so they are "
-            f"not in the graph: {_named(missing)}"
+            f"{_count(len(missing), 'repo')} read but with no contracts found, so not in the graph: "
+            f"{_named(missing)}"
         ),
         subjects=missing,
     )
