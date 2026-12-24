@@ -204,7 +204,8 @@ async def get_dead_code(
     summary.call_resolution_basis names only languages with 10%+ guessed edges.
 
     Args:
-        kind: unreachable_file | unused_export | unused_internal | zombie_package.
+        kind: unreachable_file | unused_export | unused_internal | unused_method |
+            zombie_package.
         min_confidence: default 0.4 (0.7 = cleanup-ready), or a tier name.
         tier: "high" | "medium" | "low".
         safe_only: deletion-ready findings only.
