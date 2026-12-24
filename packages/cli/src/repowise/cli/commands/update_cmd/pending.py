@@ -15,7 +15,9 @@ from repowise.cli.helpers import (
     console,
     load_state,
     pending_commit_ahead,
+    read_update_pending,
     update_pending_since,
+    write_update_pending,
 )
 
 
@@ -47,12 +49,19 @@ def _waiting(start: Path, since: float) -> Iterator[tuple[Path, str]]:
     from repowise.core.workspace.config import find_workspace_root
 
     root = find_workspace_root(start)
-    if root is not None and read_workspace_update_lock(root) is not None:
-        return  # Another update holds it now, and looks for them when it ends.
-    for path in _locked_repos(start, root):
-        # An update keeps its lock until the process exits. Freed before the marker
-        # is read, so a commit made after that runs its own update.
+    repos = _locked_repos(start, root)
+    # An update keeps its lock until the process exits. Freed before a marker is
+    # read, so a commit made after that runs its own update.
+    for path in repos:
         release_own_update_lock(path)
+    if root is not None and read_workspace_update_lock(root) is not None:
+        # The update holding it now looks for them when it ends, but only for ones
+        # written since it began: written again, this run's count as that.
+        for path in repos:
+            if update_pending_since(path, since):
+                write_update_pending(path, read_update_pending(path))
+        return
+    for path in repos:
         if read_update_lock(path) is not None:
             continue
         # An older marker is no commit this run turned away: its repo may not be

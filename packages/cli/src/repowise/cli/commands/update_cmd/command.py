@@ -1576,6 +1576,9 @@ def _acquire_update_lock(run: UpdateRun) -> UpdateOutcome | None:
         telemetry.add_command_outcome(outcome="deferred")
         return _emit_done(run, UpdateOutcome.DEFERRED)
     locks = try_acquire_update_locks(repo_path, head)
+    if locks.blocking_owner is not None and _leave_head_pending(run):
+        # The holder may have looked for the marker and gone before it was written.
+        locks = try_acquire_update_locks(repo_path, head)
     if locks.blocking_owner is not None:
         if locks.blocking_scope == "workspace":
             _report_workspace_lock_held(run, locks.blocking_owner)
@@ -1639,7 +1642,7 @@ def _report_workspace_lock_held(run: UpdateRun, existing_lock: dict) -> None:
             f"pid {existing_lock.get('pid')} is stuck and can be stopped; "
             "this repo will update on the next run.[/yellow]"
         )
-    if not _leave_head_pending(run):
+    if run.dry_run:
         return
     console.print(
         f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "
@@ -1668,7 +1671,7 @@ def _report_lock_held(run: UpdateRun, existing_lock: dict) -> None:
     if lock_is_suspect(age):
         advice = stuck_lock_advice(existing_lock, log="[bold].repowise/.update.log[/bold]")
         console.print(f"[yellow]{advice}[/yellow]")
-    if not _leave_head_pending(run):
+    if run.dry_run:
         return
     console.print(
         f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "

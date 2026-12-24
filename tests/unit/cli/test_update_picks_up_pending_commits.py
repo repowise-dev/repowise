@@ -22,13 +22,20 @@ from click.testing import CliRunner
 from repowise.cli.commands.update_cmd import command
 from repowise.cli.commands.update_cmd.pending import update_pending_commits
 from repowise.cli.exit_codes import EXIT_DEGRADED
-from repowise.cli.helpers import load_state, read_update_pending, save_state, write_update_pending
+from repowise.cli.helpers import (
+    load_state,
+    read_update_pending,
+    save_state,
+    update_pending_since,
+    write_update_pending,
+)
 from repowise.cli.main import cli
 from repowise.core.update_lock import (
     read_update_lock,
     release_update_lock,
     try_acquire_update_lock,
     update_lock_path,
+    workspace_update_lock_path,
 )
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from tests.unit.cli.test_update_progress_json import _events, _split_output_runner
@@ -181,6 +188,26 @@ def test_a_dry_run_leaves_no_commit_for_another_update(indexed) -> None:
     assert read_update_pending(indexed) is None
 
 
+def test_an_update_that_missed_the_holder_runs_itself(indexed, monkeypatch) -> None:
+    """The holder looked for waiting commits, then ended, before the marker was written."""
+    head = _commit(indexed, "def alpha():\n    return 2\n")
+    holder = {"pid": os.getppid(), "target_commit": "def", "started_at": time.time()}
+    update_lock_path(indexed).write_text(json.dumps(holder), encoding="utf-8")
+    real = command.write_update_pending
+
+    def write(repo: Path, commit: str) -> None:
+        real(repo, commit)
+        update_lock_path(indexed).unlink()
+
+    monkeypatch.setattr(command, "write_update_pending", write)
+    result = CliRunner().invoke(cli, ["update", str(indexed), "--no-workspace"])
+    release_update_lock(indexed)
+
+    assert result.exit_code == 0, result.output
+    assert load_state(indexed)["last_sync_commit"] == head
+    assert read_update_pending(indexed) is None
+
+
 def test_a_repo_another_update_holds_is_left_to_it(tmp_path) -> None:
     repo = tmp_path / "repo"
     _repo(repo)
@@ -189,6 +216,31 @@ def test_a_repo_another_update_holds_is_left_to_it(tmp_path) -> None:
     update_lock_path(repo).write_text(json.dumps(holder), encoding="utf-8")
 
     update_pending_commits(_single(repo), 0, lambda *_: pytest.fail("another update runs"))
+
+
+def test_a_workspace_another_update_holds_is_handed_its_commits(tmp_path) -> None:
+    """That update only counts commits turned away since it began."""
+    for name in ("api", "web"):
+        _repo(tmp_path / name)
+    WorkspaceConfig(repos=[RepoEntry(path=n, alias=n) for n in ("api", "web")]).save(tmp_path)
+    api, web = tmp_path / "api", tmp_path / "web"
+    waiting = _commit(api, "x = 1\n")
+    for repo, written in ((api, 5000), (web, 1000)):
+        write_update_pending(repo, waiting)
+        os.utime(repo / ".repowise" / ".update.pending", (written, written))
+    holder = {"pid": os.getppid(), "target_commit": None, "started_at": time.time()}
+    lock = workspace_update_lock_path(tmp_path)
+    lock.parent.mkdir(exist_ok=True)
+    lock.write_text(json.dumps(holder), encoding="utf-8")
+    assert try_acquire_update_lock(api, None) is None
+    began = time.time()
+
+    update_pending_commits(_single(api), 4000, lambda *_: pytest.fail("another update runs"))
+
+    assert read_update_lock(api) is None  # the holder can index it
+    assert read_update_pending(api) == waiting
+    assert update_pending_since(api, began)
+    assert not update_pending_since(web, began)  # not this run's
 
 
 def test_it_stops_when_an_update_cannot_advance_the_index(tmp_path) -> None:

@@ -107,6 +107,21 @@ def test_core_clear_stale_update_pending_matches_cli(tmp_path: Path) -> None:
     assert read_update_pending(repo) == c2
 
 
+def test_a_marker_replaced_while_it_is_checked_is_kept(tmp_path: Path, monkeypatch) -> None:
+    from repowise.cli._helpers import markers
+
+    repo, c0, c1, c2 = _repo_with_three_commits(tmp_path)
+    write_update_pending(repo, c0)
+
+    def check(*_args) -> bool:
+        write_update_pending(repo, c2)
+        return False
+
+    monkeypatch.setattr(markers, "_pending_commit_still_ahead", check)
+    consume_update_pending(repo, c1)
+    assert read_update_pending(repo) == c2
+
+
 def _consumers() -> list:
     from repowise.core.workspace.update import clear_stale_update_pending
 

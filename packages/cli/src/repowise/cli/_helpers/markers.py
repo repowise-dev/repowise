@@ -126,8 +126,8 @@ def read_update_pending(repo_path: Path) -> str | None:
 def update_pending_since(repo_path: Path, since: float) -> bool:
     """Whether the pending marker was written at or after *since* (``time.time()``)."""
     try:
-        # A file's time may be up to two seconds coarser than the clock.
-        return _update_pending_path(repo_path).stat().st_mtime >= since - 2
+        # A file's time comes from a coarser clock, a few milliseconds behind.
+        return _update_pending_path(repo_path).stat().st_mtime >= since - 0.1
     except OSError:
         return False
 
@@ -189,7 +189,11 @@ def consume_update_pending(repo_path: Path, indexed_head: str | None) -> None:
     exact ``pending == head`` match, so once HEAD advanced past the pending
     commit (or that commit was rebased away) the marker leaked indefinitely.
     """
-    if pending_commit_ahead(repo_path, indexed_head) is None:
+    pending_head = read_update_pending(repo_path)
+    if pending_head is None or _pending_commit_still_ahead(repo_path, pending_head, indexed_head):
+        return
+    # A commit turned away while git answered has replaced it: that one is waiting.
+    if read_update_pending(repo_path) == pending_head:
         clear_update_pending(repo_path)
 
 
