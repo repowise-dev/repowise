@@ -236,9 +236,10 @@ _TEMPLATE_INTERP_RE = re.compile(r"\$\{([^{}]+)\}")
 # Dropped from an interpolated expression (``settings.base.rstrip('/')``) so a
 # base-token reader sees the attribute, not ``rstrip``.
 _TRAILING_CALL_RE = re.compile(r"\.\s*\w+\s*\([^()]*\)\s*$")
-# A dotted name converted to text by a no-argument method: `id.toString()`, `name.strip()`.
+# A dotted name converted to text: `id.toString()`, `name.strip()`, `encodeURIComponent(id)`.
 _CONVERSION_RE = re.compile(
     NAME_RE.pattern + r"\.\s*(?:toString|trim|toLowerCase|toUpperCase|strip|lower|upper)\s*\(\s*\)"
+    r"|encodeURIComponent\s*\(\s*" + NAME_RE.pattern + r"\s*\)"
 )
 
 

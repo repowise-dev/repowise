@@ -887,6 +887,48 @@ def test_jquery_calls(tmp_path: Path, source: str, found: list[str]) -> None:
 
 
 @pytest.mark.parametrize(
+    ("source", "found"),
+    [
+        ("fetch('/orders/' + id);", ["GET::/orders/{param}"]),
+        ("fetch('/orders/' + id, { method: 'DELETE' });", ["DELETE::/orders/{param}"]),
+        ("fetch('/orders/' +\n  id + '/lines', init);", ["GET::/orders/{param}/lines"]),
+        ("fetch('/orders/' + encodeURIComponent(order.id));", ["GET::/orders/{param}"]),
+        ("fetch(`/shops/${shop}/orders/` + id);", ["GET::/shops/{param}/orders/{param}"]),
+        ("apiFetch('/orders/' + id, { method: 'PUT' });", ["PUT::/orders/{param}"]),
+        ("axios.get('/orders/' + encodeURIComponent(id));", ["GET::/orders/{param}"]),
+        ("fetch('/orders?q=' + query());", ["GET::/orders"]),
+        ("fetch('/orders?' + $.param(extra), { method: 'POST' });", ["POST::/orders"]),
+        ("fetch('/orders/' + pick(id));", []),
+        ("fetch('/orders/' + (all ? 'all' : id));", []),
+        ("fetch('/orders').then(r => r.status + 1);", ["GET::/orders"]),
+        ("const S = '/lines';\nfetch('/orders/' + id + S);", ["GET::/orders/{param}/lines"]),
+        ("const V = 'v2';\napiFetch('/api/' + V + '/orders');", ["GET::/api/v2/orders"]),
+        ("fetch('/orders/' + id + '?q=' + text(q));", ["GET::/orders/{param}"]),
+        ("fetch('/orders' + '?' + new URLSearchParams(p));", ["GET::/orders"]),
+        ("fetch(`/orders/${f({ a: 1 })?.id}` + '/lines');", ["GET::/orders/{param}/lines"]),
+        ("apiFetch('/orders/' /* one */ + id // the order\n);", ["GET::/orders/{param}"]),
+        ("fetch('/orders/' + id", []),
+        ('apiFetch(`/orders/${m["k"]}/` + id /* c */);', ["GET::/orders/{param}/{param}"]),
+    ],
+)
+def test_a_url_joined_from_parts_is_read_whole(
+    tmp_path: Path, source: str, found: list[str]
+) -> None:
+    (tmp_path / "a.js").write_text(source, encoding="utf-8")
+    calls = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert calls == [f"http::{f}" for f in found]
+
+
+def test_an_imported_part_of_a_joined_url_is_read(tmp_path: Path) -> None:
+    (tmp_path / "paths.ts").write_text("export const LINES = '/lines';\n", encoding="utf-8")
+    (tmp_path / "a.ts").write_text(
+        "import { LINES } from './paths';\nfetch('/orders/' + id + LINES);\n", encoding="utf-8"
+    )
+    calls = [c.contract_id for c in HttpExtractor().extract(tmp_path) if c.role == "consumer"]
+    assert calls == ["http::GET::/orders/{param}/lines"]
+
+
+@pytest.mark.parametrize(
     ("name", "source"),
     [
         (
