@@ -17,6 +17,7 @@ from repowise.core.workspace.config import (
     WorkspaceConfig,
 )
 from repowise.core.workspace.contracts import Contract, ContractLink, ContractStore
+from repowise.core.workspace.extractors.masstransit import NAMED_HERE
 from repowise.core.workspace.repo_contracts import run_repo_contract_extraction
 from repowise.core.workspace.repo_index import load_libraries_by_repo, load_services_by_repo
 from repowise.core.workspace.run_view import (
@@ -625,6 +626,74 @@ def test_a_shared_topic_says_only_what_the_visible_repo_wrote(tmp_path: Path) ->
     assert _nodes(view)["quiet"]["unwritten"] is True
     assert whole["detail"] == {"broker": "kafka"}
     assert not any("unwritten" in n or n["detail"] for n in seen.values())
+
+
+def _event(repo: str, role: str, *, named: bool, name: str = "Zz.My:OrderPlaced") -> Contract:
+    """A MassTransit end; *named* when *repo* writes or declares the full type name itself."""
+    mark = {NAMED_HERE: True} if named else {}
+    cid = f"topic::{name.lower()}"
+    return _contract(repo, None, cid, role, topic=name, broker="masstransit", **mark)
+
+
+def _view_of_events(root: Path, contracts: list[Contract]) -> View:
+    repos = {c.repo for c in contracts} | {"b"}
+    code = {f"{r}/main.go": "package main\n" for r in repos}
+    # It also calls out, so ``a`` is linked to more than the topic.
+    out = _contract("a", None, "http::GET::/x", "consumer", host="api.stripe.com", external=True)
+    return _view(root, code, {r: RepoServices() for r in sorted(repos)}, [*contracts, out])
+
+
+@pytest.mark.parametrize("role", ["provider", "consumer"])
+@pytest.mark.parametrize("both_ends", [False, True])
+def test_a_type_only_a_hidden_repo_declares_is_not_named(
+    tmp_path: Path, role: str, both_ends: bool
+) -> None:
+    other = "consumer" if role == "provider" else "provider"
+    rows = [_event("a", role, named=False)]
+    if both_ends:
+        rows.append(_event("b", other, named=True))
+    view = _view_of_events(tmp_path, rows)
+    assert "Zz.My:OrderPlaced" in _nodes(view)
+    seen = visible_run_view(view, ["a"])
+    assert set(_nodes(seen)) == {"a", "api.stripe.com"}
+    assert "orderplaced" not in repr(seen).lower()
+    # Its own code is still what lists the program, and what it provides is what it names.
+    program = _nodes(seen)["a"]
+    says = "sends a message" if role == "provider" else "reads messages"
+    assert [e["says"] for e in program["evidence"]] == [says]
+    assert program["provides"] == {}
+    assert visible_run_view(view, ["a", "b"]) is view
+
+
+def test_a_type_a_visible_repo_names_is_shown(tmp_path: Path) -> None:
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=False), _event("c", "consumer", named=True)]
+    )
+    seen = visible_run_view(view, ["a", "c"])
+    assert ("a", "publishes", "Zz.My:OrderPlaced") in _edges(seen)
+    assert ("Zz.My:OrderPlaced", "delivers", "c") in _edges(seen)
+    assert set(_nodes(visible_run_view(view, ["c"]))) == {"c", "Zz.My:OrderPlaced"}
+
+
+def test_a_stored_topic_that_does_not_say_who_names_it_is_left_out(tmp_path: Path) -> None:
+    view = _view_of_events(
+        tmp_path, [_event("a", "provider", named=True), _event("c", "consumer", named=True)]
+    )
+    assert "Zz.My:OrderPlaced" in _nodes(visible_run_view(view, ["a"]))
+    for node in view["nodes"]:
+        node.pop("named_by", None)
+    assert "Zz.My:OrderPlaced" not in _nodes(visible_run_view(view, ["a"]))
+
+
+def test_the_base_path_of_a_hidden_server_is_not_told(tmp_path: Path) -> None:
+    placed = _contract(
+        "a", None, "http::GET::/ledger/x", "consumer", method="GET", declared_path="/x"
+    )
+    view = _view_of_events(tmp_path, [placed, _event("a", "provider", named=True)])
+    assert [e["says"] for e in _nodes(view)["a"]["evidence"]] == ["calls GET /ledger/x"]
+    seen = visible_run_view(view, ["a"])
+    assert [e["says"] for e in _nodes(seen)["a"]["evidence"]] == ["calls GET /x"]
+    assert "ledger" not in repr(seen)
 
 
 def test_a_hidden_caller_is_not_told_by_the_code_it_calls(tmp_path: Path) -> None:

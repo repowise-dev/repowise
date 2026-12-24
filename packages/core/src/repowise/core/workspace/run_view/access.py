@@ -71,7 +71,10 @@ def visible_run_view(view: Row, allowed_repos: Collection[str]) -> Row:
 
     What was read from one place (a program, a store, an image) needs every repo
     it was read from. A topic or an outside system is a name that several repos
-    write, and needs one of them. A row read from a file at the workspace root
+    write, and needs one of them. A topic needs one that names it itself
+    (``named_by``): the name can be found in another repo, and a view that does
+    not say is taken as such. ``says_own`` and ``provides_own`` stand in for what
+    was told with the help of another repo. A row read from a file at the workspace root
     (``root_file``) can name any repo, so only a reader of every repo sees it.
     """
     allowed = frozenset(allowed_repos)
@@ -113,6 +116,12 @@ def _visible_node(node: Row, allowed: frozenset[str]) -> Row | None:
     if not repos or (row := _with_visible_evidence(node, allowed)) is None:
         return None
     row["repos"] = repos
+    if node["kind"] == "topic":
+        row["named_by"] = [r for r in node.get("named_by", ()) if r in allowed]
+        if not row["named_by"]:
+            return None
+    if (provides := row.pop("provides_own", None)) is not None:
+        row["provides"] = provides
     if shared:
         # Read from any of its repos. "No reader found" may be false, and
         # leaving it out for some topics only would tell which.
@@ -129,9 +138,14 @@ def _visible_edge(edge: Row, allowed: frozenset[str]) -> Row | None:
     return _with_visible_evidence(edge, allowed)
 
 
+def _own_words(evidence: Row) -> Row:
+    rest = {k: v for k, v in evidence.items() if k != "says_own"}
+    return {**rest, "says": evidence.get("says_own", evidence["says"])}
+
+
 def _with_visible_evidence(row: Row, allowed: frozenset[str]) -> Row | None:
     """*row* with its visible evidence; the total from before would tell of the rest."""
-    evidence = [e for e in row["evidence"] if e["repo"] in allowed]
+    evidence = [_own_words(e) for e in row["evidence"] if e["repo"] in allowed]
     if not evidence:
         return None
     more = {r: n for r, n in row.get("evidence_more", {}).items() if r in allowed}
