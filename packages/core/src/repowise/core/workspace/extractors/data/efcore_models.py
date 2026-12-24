@@ -9,7 +9,8 @@ Tests and samples name only their own contexts.
 Ceiling: an entity is known by its class name alone. A replaced name counts for the one
 context that holds a class of that name, or for the nearest of several in the directory
 tree, and for none when two directories are as near. A set of a type parameter is not
-read, and ``ToTable`` inside ``UsingEntity<Join>`` does not rename the ``Join`` class.
+read, and ``ToTable`` inside ``UsingEntity<Join>`` does not rename the ``Join`` class. A chain on a
+variable with a ``{`` in it counts for the entity named last.
 """
 
 from __future__ import annotations
@@ -54,6 +55,8 @@ _FLUENT_RE = re.compile(
     r"\.ToTable\(\s*(?:name:\s*)?" + _TABLE + r"(?:\s*,\s*(?:schema:\s*)?\"(?P<schema>[^\"\n]+)\")?"
     r"|\b(?:IEntityTypeConfiguration|EntityTypeBuilder|Entity)<\s*(?P<configured>[\w.]+)\s*>"
     r"|\.Entity\(\s*(?:typeof\(\s*(?P<typed>[\w.]+)\s*\)|\"(?P<quoted>[^\"\n]+)\")?"
+    # A part configured in a method of its own.
+    r"|\bOwnedNavigationBuilder<[^>\n]*>"
     # The table of a join or of an owned part, not the entity's own.
     r"|\b(?P<other>UsingEntity|OwnsOne|OwnsMany)\b"
 )
@@ -61,7 +64,7 @@ _FLUENT_RE = re.compile(
 # The variable or parameter that holds a configuration: `var order = b.Entity<Order>()`,
 # `Entity<Order>(order => ` or `EntityTypeBuilder<Order> order`.
 _ASSIGNED_RE = re.compile(r"(\w+)\s*=\s*\w+\s*\.?\s*$")
-_PARAMETER_RE = re.compile(r"\s*(?:[(,]\s*(\w+)\s*=>|(\w+)\s*[,)])")
+_PARAMETER_RE = re.compile(r"\s*(?:(?:\w+\s*)?[(,]\s*(\w+)\s*=>|(\w+)\s*[,)])")
 _FIRST_WORD_RE = re.compile(r"\s*(\w+)\s*\.")
 
 _FLUENT_TOKENS = ("EntityTypeBuilder", "ModelBuilder", "Entity<")
@@ -147,32 +150,32 @@ def _holder(ctx: ScanContext, configured: re.Match[str]) -> str | None:
     return (parameter[1] or parameter[2]) if parameter else None
 
 
-def _statement_word(ctx: ScanContext, at: int) -> str | None:
-    """The first word of the statement *at* is in: what a chain of calls starts from."""
-    content = ctx.uncommented
-    start = max(content.rfind(c, 0, at) for c in ";{}") + 1
-    first = _FIRST_WORD_RE.match(content, start, at + 1)
-    return first[1] if first else None
+def _statement_start(ctx: ScanContext, at: int) -> int:
+    return max(ctx.uncommented.rfind(c, 0, at) for c in ";{}") + 1
 
 
 def _read_fluent(ctx: ScanContext, out: _File) -> None:
     """The tables ``ToTable`` names, and the entities they are for."""
     variables: dict[str, str] = {}
     entity = None
-    part_end = 0
+    entity_at = part_end = 0
     for m in code_matches(ctx, _FLUENT_RE):
         if m["other"]:
             part_end = max(part_end, _part_end(ctx, m))
         elif m["table"]:
             found = _named(ctx, m)
             out.named.append(found)
-            named = variables.get(_statement_word(ctx, m.start()) or "", entity)
+            named = entity
+            # Calls on a variable, unless the statement says its entity itself.
+            if entity_at < (start := _statement_start(ctx, m.start())):
+                first = _FIRST_WORD_RE.match(ctx.uncommented, start)
+                named = variables.get(first[1], entity) if first else entity
             if named and m.start() >= part_end:
                 out.entities[named].append(found)
         else:
-            # `Entity(name)` with a variable says no name, and ends the entity before it.
+            # An owned part, or `Entity(name)` with a variable, ends the entity before it.
             configured = m["configured"] or m["typed"] or m["quoted"]
-            entity = _last(configured) if configured else None
+            entity, entity_at = _last(configured) if configured else None, m.start()
             holder = _holder(ctx, m)
             if holder and entity:
                 variables[holder] = entity

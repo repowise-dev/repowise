@@ -433,6 +433,31 @@ class TestOrmProviders:
         )
         assert found == {("Context.cs", f"tbl_{x}") for x in "abcd"}
 
+    @pytest.mark.parametrize(
+        "configuration",
+        [
+            'm.Entity<A>(Configure); m.Entity<B>().ToTable("tbl_b"); }\n'
+            "void Configure(EntityTypeBuilder<A> m) { m.HasKey(a => a.Id); ",
+            'm.Entity<B>(b => b.ToTable("tbl_b")); ',
+            'm.Entity<A>(m => { m.HasKey(a => a.Id); }); m.Entity<B>(e => e.ToTable("tbl_b")); ',
+            'm.Entity<B>().ToTable("tbl_b"); }\nvoid Part(OwnedNavigationBuilder<B, Address> b) {\n'
+            '  b.ToTable("addresses"); ',
+            'm.Entity<B>(b => { b.ToTable("tbl_b"); }); m.Entity(type, b => { b.ToTable("any"); }); ',
+        ],
+        ids=["one name for two builders", "lambda", "both", "part in a method", "run-time type"],
+    )
+    def test_efcore_table_counts_for_the_entity_its_statement_names(
+        self, tmp_path: Path, configuration: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext { public DbSet<A> As { get; set; }\n"
+            "public DbSet<B> Bs { get; set; } }",
+            Model="static class Model {\nvoid Early(EntityTypeBuilder<A> m) { m.HasKey(a => a.Id); }\n"
+            f"void Create(ModelBuilder m) {{ {configuration}}} }}",
+        )
+        assert {t for path, t in found if path == "Context.cs"} == {"as", "tbl_b"}
+
     def test_efcore_name_built_from_parts_keeps_the_property_name(self, tmp_path: Path) -> None:
         found = self._efcore_models(
             tmp_path,
