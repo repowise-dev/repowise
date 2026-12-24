@@ -337,7 +337,8 @@ Each target gets an equal share of the budget. Over its share, a target drops sy
 | `lines` | Identifier, literal, alternation or regex query: `{path, line, kind, text}`, definitions first, max 50. An `a\|b` query serves one group per alternative |
 | `matched_as` | `alternation` or `regex`: how a grep-shaped query was read |
 | `unmatched` | Alternatives with no line. With `complete: true` they occur nowhere |
-| `complete`, `reasons` | Whether `lines` is every match, and why not |
+| `complete`, `reasons` | Whether `lines` is every match (in `scope`, when one is given), and why not |
+| `scope_note`, `scope_suggestions` | The prefixes of `scope` no indexed file lives under. With none left nothing is searched, `note` says so and the suggestions are the nearest directories. A scoped search that finds nothing names where it looked |
 
 | Row | Fields |
 |-----|--------|

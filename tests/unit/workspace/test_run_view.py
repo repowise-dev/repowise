@@ -19,6 +19,7 @@ from repowise.core.workspace.run_view import (
     RUN_VIEW_VERSION,
     build_run_view,
     load_run_view,
+    readable_run_view,
     services_first,
     visible_run_view,
     write_run_view,
@@ -699,6 +700,9 @@ def test_a_view_is_stored_and_a_failed_build_removes_the_old_one(
     repos = {"shop": tmp_path / "shop"}
     view = asyncio.run(write_run_view(ContractStore(), services, repos, tmp_path))
     assert view is not None and load_run_view(tmp_path) == view
+    # A caller that stores the view itself gets the same check without a folder.
+    assert readable_run_view(view) == view
+    assert readable_run_view({**view, "version": RUN_VIEW_VERSION + 1}) is None
 
     def fail(*_: object) -> None:
         raise RuntimeError

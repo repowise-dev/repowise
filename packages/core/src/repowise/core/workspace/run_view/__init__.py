@@ -73,6 +73,11 @@ def load_run_view(folder: Path) -> dict[str, Any] | None:
         view = json.loads((folder / RUN_VIEW_FILENAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return readable_run_view(view)
+
+
+def readable_run_view(view: Any) -> dict[str, Any] | None:
+    """*view*, parsed by a caller that stores it itself; None when this version cannot read it."""
     return view if isinstance(view, dict) and view.get("version") == RUN_VIEW_VERSION else None
 
 
@@ -81,6 +86,7 @@ __all__ = [
     "RUN_VIEW_VERSION",
     "build_run_view",
     "load_run_view",
+    "readable_run_view",
     "save_run_view",
     "services_first",
     "visible_run_view",
