@@ -1,0 +1,79 @@
+"""A route whose handler is wrapped (``asyncHandler(users.list)``) is served by what is wrapped."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repowise.core.workspace.extractors.http.wrapped import wrapped_names
+from repowise.core.workspace.route_handlers import HANDLER_WRAPS_KEY
+
+from .test_route_handlers import _routes
+
+
+@pytest.mark.parametrize(
+    ("code", "names"),
+    [
+        ("wrap(users.list)", ("users.list",)),
+        ("a.page(pm(hasID(a.List), auth.Read), 3)", ("auth.Read", "a.List")),
+        ("wrap<Req>(list)", ("list",)),
+        ("this.list.bind(this)", ("this.list",)),
+        ("wrap({ schema }, list)", ("list",)),
+        ("login()", ()),
+        ("wrap((req, res) => list(req))", ()),
+        ("wrap(func(c echo.Context) error { return nil }, list)", ()),
+        # What answers is the last call, which this does not read.
+        ("wrap(list).then(send)", ()),
+        ("make(list)(users)", ()),
+    ],
+)
+def test_the_names_a_wrapper_is_given(code: str, names: tuple[str, ...]) -> None:
+    assert wrapped_names(code) == names
+
+
+@pytest.mark.parametrize(
+    ("handler", "found"),
+    [
+        ("wrap(users.list)", ("users.list", "users.js::list")),
+        ("log(wrap(users.list))", ("users.list", "users.js::list")),
+        # Two functions: which one answers is not said.
+        ("compose(users.auth, users.list)", None),
+        # A name from a package may be the handler.
+        ("compose(users.auth, pkg.list)", None),
+        ("users.list()", None),
+    ],
+)
+def test_a_wrapped_node_handler(
+    tmp_path: Path, handler: str, found: tuple[str, str] | None
+) -> None:
+    app = "import express from 'express';\nimport pkg from 'pkg';\nimport * as users from './users';\n"
+    files = {
+        "app.js": f"{app}const app = express();\napp.get('/x', {handler});\n",
+        "users.js": "export function list(req, res) {}\nexport function auth(req, res, next) {}\n",
+    }
+    route = _routes(tmp_path, files)["/x"]
+    if found is None:
+        assert (route.meta.get("handler"), route.symbol_id) == (None, None)
+    else:
+        assert (route.meta["handler"], route.symbol_id) == found
+        assert HANDLER_WRAPS_KEY not in route.meta
+
+
+def test_a_wrapped_go_handler(tmp_path: Path) -> None:
+    files = {
+        "go.mod": "module x\n",
+        "auth/auth.go": 'package auth\n\nconst Read = "read"\n\nfunc Check(c any) {}\n',
+        "a.go": 'package main\n\nimport (\n\t"github.com/gin-gonic/gin"\n\t"x/auth"\n)\n\n'
+        "type App struct{}\n\nfunc (a *App) List(c *gin.Context) {}\n\n"
+        "func routes(a *App, r *gin.Engine) {\n"
+        '\tr.GET("/one", a.page(pm(a.List, auth.Read)))\n'
+        '\tr.GET("/two", pm(a.List, auth.Check))\n}\n',
+    }
+    routes = _routes(tmp_path, files)
+    # A constant is not the handler, so the other name is. Two functions settle nothing.
+    assert routes["/one"].symbol_id == "a.go::App::List"
+    assert (routes["/two"].symbol_id, routes["/two"].meta[HANDLER_WRAPS_KEY]) == (
+        None,
+        ["a.List", "auth.Check"],
+    )

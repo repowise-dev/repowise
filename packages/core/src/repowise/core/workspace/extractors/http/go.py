@@ -36,11 +36,12 @@ from repowise.core.ingestion.framework_routes_gorilla import gorilla_groups, gor
 from ..base import line_at
 from ..calls import FileStrings, outside_comments
 from ..langs import GO
-from ..strings import GO_SYNTAX, call_arguments
+from ..strings import GO_SYNTAX, call_arguments, match_paren
 from .dialect import build_provider_contract
 from .go_register import RegisterPaths, route_prefix, router_args, unreadable_groups
 from .mounts import compose_prefix, group_prefixes
 from .paths import strip_leading_base_expr
+from .wrapped import wrapped_names
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -55,6 +56,15 @@ if TYPE_CHECKING:
 def _handler(route: RouteMatch) -> str | None:
     """A wrapped handler names the middleware, not the route's own function."""
     return None if route.handler_call else route.handler
+
+
+def _wraps(ctx: ScanContext, route: RouteMatch) -> tuple[str, ...]:
+    """The names a wrapped handler is given: ``pm(hasID(a.ViewList), auth.PermList)``."""
+    if not route.handler_call or route.handler_offset is None:
+        return ()
+    code = ctx._mask(strings=True) or ctx.content
+    close = match_paren(code, code.index("(", route.handler_offset))
+    return wrapped_names(code[route.handler_offset : close + 1]) if close > 0 else ()
 
 
 def _method(verb: str) -> str | None:
@@ -124,6 +134,7 @@ class GoDialect:
                     framework="go",
                     line=line_at(content, route.offset),
                     handler=_handler(route),
+                    handler_wraps=_wraps(ctx, route),
                 )
                 if c is not None:
                     out.append(c)

@@ -31,6 +31,8 @@ if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
     from repowise.core.workspace.repo_index import IndexedSymbol, RepoIndex
 
+#: ``meta`` key: the names a wrapped handler was given, until one is settled as the handler.
+HANDLER_WRAPS_KEY = "handler_wraps"
 #: Node routers, whose route is a call that takes the handler (``app.get('/x', h)``).
 NODE_ROUTERS = frozenset({"express", "hono", "koa", "elysia"})
 #: Frameworks whose route is an annotation, attribute or decorator on its
@@ -58,6 +60,7 @@ _QUALIFIER_RE = re.compile(r"::|\.")
 _JS_FUNCTION_KINDS = frozenset({"function", "variable", "constant"})
 #: What a member of a module or object can be.
 _JS_MEMBER_KINDS = _JS_FUNCTION_KINDS | {"method"}
+_GO_FUNCTION_KINDS = frozenset({"function", "method"})
 #: ``(file, object or class in it)``; None for the module itself.
 _JsValue = tuple[str, str | None]
 #: Barrels re-export a few levels deep; a longer chain is a cycle.
@@ -86,6 +89,8 @@ class RouteHandlers:
         framework, expr = meta.get("framework"), meta.get("handler")
         if expr and (found := self.named(route, expr)) is not None:
             return found
+        if wraps := meta.get(HANDLER_WRAPS_KEY):
+            return self._wrapped(route, wraps)
         if route.line is None:
             return None
         at_line = self._index.declared_symbol_at(route.file_path, route.line)
@@ -95,6 +100,24 @@ class RouteHandlers:
             # Several controllers have a ``findAll``; the one the route sits on is it.
             return at_line if framework in _DECLARATIVE and names(at_line, expr) else None
         return at_line if self._sits_on(route, framework, at_line) else None
+
+    def _wrapped(self, route: Contract, wraps: list[str]) -> IndexedSymbol | None:
+        """The one function among the names a wrapped handler is given.
+
+        Every other name must be settled as something else (a permission constant):
+        with two functions, or a name this cannot place, which one answers is not said.
+        The name found becomes the route's handler.
+        """
+        found = {name: self.named(route, name) for name in wraps}
+        node = (route.meta or {}).get("framework") in NODE_ROUTERS
+        # A JavaScript constant may hold a function (``const list = wrap(...)``).
+        kinds = _JS_MEMBER_KINDS if node else _GO_FUNCTION_KINDS
+        functions = [n for n, s in found.items() if s is not None and s.kind in kinds]
+        if None in found.values() or len(functions) != 1:
+            return None
+        del route.meta[HANDLER_WRAPS_KEY]
+        route.meta["handler"] = functions[0]
+        return found[functions[0]]
 
     def _sits_on(self, route: Contract, framework: str | None, symbol: IndexedSymbol) -> bool:
         """Whether *symbol*, the one at *route*'s line, is what the registration is written on."""
