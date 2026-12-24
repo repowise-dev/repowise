@@ -1360,11 +1360,9 @@ class CallResolver(
             found = self._cpp_type_name_callee(found, call)
         settled = self._settle_callee(found, call) if found else None
         if settled is not None:
-            bodies = self._competing_definitions(file_path, settled.callee_id)
-            if len(bodies) > 1:
-                return None, Undecided("unresolved", bodies)
-            if bodies:
-                settled = replace(settled, callee_id=bodies[0])
+            settled, why = self._at_linked_body(file_path, settled)
+            if settled is None:
+                return None, why
             if self._c_left_to_an_include(file_path, settled.callee_id):
                 return None, Undecided("unresolved", (settled.callee_id,))
             guessed = settled.origin in GUESSED_ORIGINS

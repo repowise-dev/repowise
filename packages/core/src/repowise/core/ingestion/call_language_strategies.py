@@ -1183,7 +1183,8 @@ class LanguageStrategiesMixin:
             return None, None
         if self._c_conditional_macro(hit.callee_id):
             return None, Undecided("unresolved", (hit.callee_id,))
-        return self._settle_callee(hit, call), None
+        settled = self._settle_callee(hit, call)
+        return self._at_linked_body(file_path, settled) if settled else (None, None)
 
     def _names_own_member(self, file_path: str, call: CallSite, caller_id: str) -> bool:
         """Does the C++ caller's class, or a base of it, declare the bare name *call* writes?
@@ -1233,6 +1234,16 @@ class LanguageStrategiesMixin:
         if self._language_of(file_path) not in C_LINKAGE_LANGUAGES or not _is_unqualified(call):
             return ()
         return tuple(sorted(self._cpp_reachable_named(file_path, call)))
+
+    def _at_linked_body(
+        self, file_path: str, settled: ResolvedCall
+    ) -> tuple[ResolvedCall | None, Undecided | None]:
+        """*settled* at the one body a C or C++ prototype is linked with, open where it
+        may be linked with several."""
+        bodies = self._competing_definitions(file_path, settled.callee_id)
+        if len(bodies) > 1:
+            return None, Undecided("unresolved", bodies)
+        return replace(settled, callee_id=bodies[0]) if bodies else settled, None
 
     def _competing_definitions(self, file_path: str, callee_id: str) -> tuple[str, ...]:
         """The bodies C or C++ prototype *callee_id* may be linked with, when it has several.
