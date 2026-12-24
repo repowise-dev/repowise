@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from datetime import datetime
 
@@ -249,18 +248,14 @@ def _scans_in_linear_time(
     page: Callable[[int], bytes],
     n: int,
     factor: int = 4,
-    rounds: int = 15,
     exponent: float = 1.5,
 ) -> None:
-    # The scan is memoised per source; clear it so every run scans. A small page
-    # scans in a few ms, so one scheduler stall on a loaded runner can land in
-    # every one of 5 rounds; best of 15 rides it out.
+    # The scan is memoised per source; clear it so every run scans.
     assert_linear_growth(
         lambda src: prepare_source("astro", src),
         page(n),
         page(factor * n),
         reset=_cached_scan.cache_clear,
-        rounds=rounds,
         factor=factor,
         exponent=exponent,
     )
@@ -279,24 +274,20 @@ def test_one_start_tag_page_scans_in_linear_time(page: Callable[[int], bytes], n
     # somewhere between 8k and 128k units, at a size that depends on the runner:
     # a 2-3x step. Starting at 64k (about 9 MB of stack) puts the small side at
     # or past that step, so across a 16x input the scan reads about 13-30x
-    # against a 64x bound, while quadratic growth would read 256x. Each side
-    # takes 70 ms to 1 s here, so 5 rounds already ride out a stall.
+    # against a 64x bound, while quadratic growth would read 256x.
     # CI has read 65x here for a linear scan (the step can land past 64k), so
     # the bound is 16**1.75 = 128x, still half the 256x of quadratic growth.
-    _scans_in_linear_time(page, n, factor=16, rounds=5, exponent=1.75)
+    _scans_in_linear_time(page, n, factor=16, exponent=1.75)
 
 
 def test_the_start_tag_guard_still_fails_a_quadratic_scan() -> None:
-    # Same factor and rounds as the default: a scan whose cost grows with the
-    # square of the page (about 256x over 16x) must not pass. A busy wait stands
-    # in for the scan; a sleep rounds 0.1 ms up to the OS timer tick on Windows.
+    # A scan whose cost grows with the square of the page (about 256x over 16x)
+    # must not pass. A sum stands in for the scan.
     def quadratic(src: bytes) -> None:
-        end = time.perf_counter() + len(src) ** 2 * 1e-10
-        while time.perf_counter() < end:
-            pass
+        sum(range(len(src) ** 2 // 100))
 
     with pytest.raises(AssertionError, match="16x input took"):
-        assert_linear_growth(quadratic, b"x" * 1_000, b"x" * 16_000, rounds=15, factor=16)
+        assert_linear_growth(quadratic, b"x" * 1_000, b"x" * 16_000, factor=16)
 
 
 @pytest.mark.parametrize(

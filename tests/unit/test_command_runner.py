@@ -79,15 +79,17 @@ def test_a_timeout_kills_the_children_the_command_started(tmp_path: Path) -> Non
 def test_a_timed_run_blocks_until_exit_instead_of_polling(monkeypatch) -> None:
     # Popen.wait(timeout=...) sleep-polls in steps up to 50 ms on POSIX, which
     # snapped perf measure walls to that step. The timeout is a watchdog's job.
+    command = _python("pass")
     timeouts: list[float | None] = []
     real_wait = subprocess.Popen.wait
 
     def spy(self, timeout=None):
-        timeouts.append(timeout)
+        if self.args == command:  # other processes of this test session wait here too
+            timeouts.append(timeout)
         return real_wait(self, timeout)
 
     monkeypatch.setattr(subprocess.Popen, "wait", spy)
-    run = run_command(_python("pass"), timeout=30)
+    run = run_command(command, timeout=30)
     assert run.ok and not run.timed_out
     assert timeouts == [None]
 
