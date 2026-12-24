@@ -333,6 +333,8 @@ class _Builder:
             found = self._workload_named(workload, name)
             if found is not None:
                 return found[0]
+            if not inside:  # ``postgres.prod``: a namespace, as likely as a domain
+                return None
         if is_public_host(host):
             return self._outside(host)
         if not domain and (kind := IMAGE_KINDS.get(host)) in (STORE, BROKER):
@@ -479,15 +481,11 @@ class _Builder:
         """
         units = self._units.get(repo, [])
         if own := [(u, n) for u, n in units if u.service == service]:
-            nearest = _around(own, file or f"{service or ''}/_")
-            folders = {u.folder for u, _ in own}
-            if nearest:
-                return _likeliest(nearest, does)
-            if len(folders) > 1 or service is None:
+            return _own_program(own, service, file, does)
+        if service is None:
+            if units:
                 return None
-            # The service's one deployed folder, and the file is beside it.
-            return _Program(_likeliest(own, does).node, sure=False)
-        if service is not None:
+        else:
             library = node_id(repo, service)
             if shipping := [(u, n) for u, n in units if library in n.libraries]:
                 one_folder = len({u.folder for u, _ in shipping}) == 1
@@ -495,8 +493,6 @@ class _Builder:
             if around := _around(units, f"{service}/_"):
                 # Inside the folder an image is built from, and no manifest says it is used.
                 return _Program(_likeliest(around, does).node, sure=False)
-        elif units:
-            return None
         node = self._undeployed(repo, service, does, create)
         return _Program(node) if node else None
 
@@ -646,6 +642,18 @@ def _around(units: list[tuple[DeployedUnit, _Node]], file: str) -> list[tuple[De
 def _listens(unit: DeployedUnit) -> bool:
     """Whether it has a port. Programs of one image share what the image exposes."""
     return any(w.ports for w in unit.workloads) if unit.workloads else bool(unit.ports)
+
+
+def _own_program(
+    own: list[tuple[DeployedUnit, _Node]], service: str | None, file: str, does: str
+) -> _Program | None:
+    """The one of a service's *own* programs that runs *file*."""
+    if nearest := _around(own, file or f"{service or ''}/_"):
+        return _likeliest(nearest, does)
+    if service is None or len({u.folder for u, _ in own}) > 1:
+        return None
+    # The service's one deployed folder, and the file is beside it.
+    return _Program(_likeliest(own, does).node, sure=False)
 
 
 def _likeliest(group: list[tuple[DeployedUnit, _Node]], does: str) -> _Program:

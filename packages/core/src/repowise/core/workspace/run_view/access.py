@@ -32,6 +32,18 @@ def services_first(nodes: Iterable[Row], edges: Iterable[Row]) -> Row:
         if n["kind"] in _RUNNING and n["basis"] == "deploy_file" and n["repo"] is not None
     }
     running = len({key[:3] if key[2] else key for key in counted.values()})
+    connections = sum(1 for pair in _joined(edges) if len(pair) == 2 and pair <= counted.keys())
+    show = running >= 2 and connections >= 1
+    # What the files say, not that it runs now.
+    why = (
+        f"{running or 'no'} unit{'' if running == 1 else 's'} in the deploy files, "
+        f"{connections or 'no'} known connection{'' if connections == 1 else 's'}"
+    )
+    return {"show": show, "why": why, "running": running, "connections": connections}
+
+
+def _joined(edges: Iterable[Row]) -> set[frozenset[str]]:
+    """The pairs that call each other, or share a topic or a store."""
     joined: set[frozenset[str]] = set()
     senders: dict[str, set[str]] = defaultdict(set)
     readers: dict[str, set[str]] = defaultdict(set)
@@ -39,8 +51,7 @@ def services_first(nodes: Iterable[Row], edges: Iterable[Row]) -> Row:
     for edge in edges:
         source, target, kind = edge["source"], edge["target"], edge["kind"]
         if kind in ("calls", "routes"):
-            if source in counted and target in counted:
-                joined.add(frozenset((source, target)))
+            joined.add(frozenset((source, target)))
         elif kind == "publishes":
             senders[target].add(source)
         elif kind == "delivers":
@@ -52,14 +63,7 @@ def services_first(nodes: Iterable[Row], edges: Iterable[Row]) -> Row:
         joined |= {frozenset((s, r)) for s in sending for r in readers[topic]}
     for using in users.values():
         joined |= {frozenset((a, b)) for a in using for b in using}
-    connections = sum(1 for pair in joined if len(pair) == 2 and all(p in counted for p in pair))
-    show = running >= 2 and connections >= 1
-    # What the files say, not that it runs now.
-    why = (
-        f"{running or 'no'} unit{'' if running == 1 else 's'} in the deploy files, "
-        f"{connections or 'no'} known connection{'' if connections == 1 else 's'}"
-    )
-    return {"show": show, "why": why, "running": running, "connections": connections}
+    return joined
 
 
 def visible_run_view(view: Row, allowed_repos: Collection[str]) -> Row:
@@ -74,35 +78,7 @@ def visible_run_view(view: Row, allowed_repos: Collection[str]) -> Row:
     if allowed.issuperset(view["repos"]):
         return view
 
-    def kept(row: Row) -> Row | None:
-        """*row* with its visible evidence; the total from before would tell of the rest."""
-        evidence = [e for e in row["evidence"] if e["repo"] in allowed]
-        if not evidence:
-            return None
-        more = {r: n for r, n in row.get("evidence_more", {}).items() if r in allowed}
-        total = len(evidence) + sum(more.values())
-        rest = {k: v for k, v in row.items() if k != "evidence_more"}
-        shown = {**rest, "evidence": evidence, "evidence_total": total}
-        return {**shown, "evidence_more": more} if more else shown
-
-    nodes: dict[str, Row] = {}
-    for node in view["nodes"]:
-        shared = node["kind"] in SHARED
-        repos = [r for r in node["repos"] if r in allowed]
-        if not shared and (node["root_file"] or len(repos) < len(node["repos"])):
-            continue
-        if not repos or (row := kept(node)) is None:
-            continue
-        row["repos"] = repos
-        if shared:
-            # Read from any of its repos. "No reader found" may be false, and
-            # leaving it out for some topics only would tell which.
-            row["detail"] = {"host": row["name"]} if row["kind"] == "outside" else {}
-            row["root_file"] = False
-            row.pop("unread", None)
-            row.pop("unwritten", None)
-        nodes[row["id"]] = row
-
+    nodes = {row["id"]: row for n in view["nodes"] if (row := _visible_node(n, allowed))}
     edges = [
         row
         for edge in view["edges"]
@@ -110,7 +86,7 @@ def visible_run_view(view: Row, allowed_repos: Collection[str]) -> Row:
         and allowed.issuperset(edge["repos"])
         and edge["source"] in nodes
         and edge["target"] in nodes
-        and (row := kept(edge)) is not None
+        and (row := _with_visible_evidence(edge, allowed)) is not None
     ]
     routed = Counter(e["source"] for e in edges if e["kind"] == "routes")
     for node in nodes.values():
@@ -129,6 +105,36 @@ def visible_run_view(view: Row, allowed_repos: Collection[str]) -> Row:
         "edges": edges,
         "notes": [n for n in view["notes"] if n["repo"] in allowed],
     }
+
+
+def _visible_node(node: Row, allowed: frozenset[str]) -> Row | None:
+    shared = node["kind"] in SHARED
+    repos = [r for r in node["repos"] if r in allowed]
+    if not shared and (node["root_file"] or len(repos) < len(node["repos"])):
+        return None
+    if not repos or (row := _with_visible_evidence(node, allowed)) is None:
+        return None
+    row["repos"] = repos
+    if shared:
+        # Read from any of its repos. "No reader found" may be false, and
+        # leaving it out for some topics only would tell which.
+        row["detail"] = {"host": row["name"]} if row["kind"] == "outside" else {}
+        row["root_file"] = False
+        row.pop("unread", None)
+        row.pop("unwritten", None)
+    return row
+
+
+def _with_visible_evidence(row: Row, allowed: frozenset[str]) -> Row | None:
+    """*row* with its visible evidence; the total from before would tell of the rest."""
+    evidence = [e for e in row["evidence"] if e["repo"] in allowed]
+    if not evidence:
+        return None
+    more = {r: n for r, n in row.get("evidence_more", {}).items() if r in allowed}
+    total = len(evidence) + sum(more.values())
+    rest = {k: v for k, v in row.items() if k != "evidence_more"}
+    shown = {**rest, "evidence": evidence, "evidence_total": total}
+    return {**shown, "evidence_more": more} if more else shown
 
 
 __all__ = ["MIN_ROUTED", "services_first", "visible_run_view"]

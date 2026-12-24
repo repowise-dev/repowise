@@ -306,6 +306,20 @@ def test_a_public_host_is_not_the_program_of_its_first_label(
     assert called == {target or host}
 
 
+@pytest.mark.parametrize(
+    ("host", "outside"), [("cache.default", set()), ("api.stripe.com", {"api.stripe.com"})]
+)
+def test_a_host_in_another_namespace_is_not_an_outside_system(
+    tmp_path: Path, host: str, outside: set[str]
+) -> None:
+    files = {
+        "shop/web/main.go": "package main\n",
+        "shop/compose.yml": f"services:\n  web: {{build: web, environment: {{A_URL: 'http://{host}'}}}}\n",
+    }
+    view = _view(tmp_path, files, {"shop": RepoServices(("web",))})
+    assert {n["name"] for n in view["nodes"] if n["kind"] == "outside"} == outside
+
+
 def test_programs_of_one_service_are_told_apart_by_folder(tmp_path: Path) -> None:
     sub = _contract("shop", "svc", "topic::jobs", "consumer", topic="jobs")
     sub.file_path = "svc/worker/sub.go"
@@ -755,6 +769,11 @@ def test_a_repo_whose_libraries_cannot_be_read_is_noted_and_tried_again(
     assert analysis_config_changed(config, tmp_path)
     assert notes() == []
     assert not analysis_config_changed(config, tmp_path)
+
+
+def test_a_repo_without_an_index_has_no_known_libraries(tmp_path: Path) -> None:
+    read = load_libraries_by_repo({"shop": tmp_path}, {"shop": RepoServices(("web",))})
+    assert asyncio.run(read) == {}
 
 
 @pytest.mark.parametrize("left", ["nothing", "an older version", "a failed build"])

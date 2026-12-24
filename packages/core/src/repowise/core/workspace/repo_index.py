@@ -478,7 +478,7 @@ async def load_libraries_by_repo(
 ) -> dict[str, dict[str, tuple[str, ...]]]:
     """What each service of each repo ships (:func:`..build_units.services.load_libraries`).
 
-    A repo with services that is not in it could not be read.
+    A repo with services that is not in it could not be read, or has no index.
     """
     from repowise.core.build_units.services import load_libraries
 
@@ -491,14 +491,14 @@ async def load_libraries_by_repo(
         for alias, path in repo_paths.items()
         if alias in services_by_repo and services_by_repo[alias].paths
     }
-    return await _read_each(split, load, no_index={})
+    return await _read_each(split, load, no_index=None)
 
 
 async def _read_each(
     repo_paths: Mapping[str, Path],
     load: Callable[[str, Any, str], Awaitable[_T | None]],
     *,
-    no_index: _T,
+    no_index: _T | None,
 ) -> dict[str, _T]:
     """*load* over each repo's index, at once. One that failed or gave None is left out."""
     from .registry import open_repo_db, repo_db_path
