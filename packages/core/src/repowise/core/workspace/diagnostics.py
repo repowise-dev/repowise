@@ -590,13 +590,15 @@ def _classify_unmatched(
     candidates = providers_by_norm_id.get(normalize_contract_id(consumer.contract_id))
     if not candidates:
         return UnmatchedReason.NO_PROVIDER
+    rules = MATCHERS.get(consumer.contract_type)
+    if rules is not None and rules.narrow is not None:
+        candidates = rules.narrow(candidates, consumer)
     # A matching provider exists. If every one shares this consumer's repo AND
     # service boundary, the call is intra-service and was filtered on purpose;
     # so is one its own service serves first (`TypeMatcher.own_service_first`).
     internal = [
         same_service(p.repo, p.service, consumer.repo, consumer.service) for p in candidates
     ]
-    rules = MATCHERS.get(consumer.contract_type)
     own_first = rules.own_service_first if rules is not None else None
     if all(internal) or (own_first is not None and any(internal) and own_first(consumer)):
         return UnmatchedReason.INTERNAL_ONLY

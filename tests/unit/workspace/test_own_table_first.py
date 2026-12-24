@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 
 from repowise.core.workspace.contracts import Contract
+from repowise.core.workspace.diagnostics import UnmatchedReason, build_diagnostics
+from repowise.core.workspace.extractors.data.ddl import ddl_targets
 from repowise.core.workspace.matching import match_contracts
 
 
@@ -76,3 +78,31 @@ def test_a_qualified_reader_takes_the_bare_table_its_own_repo_creates() -> None:
     own = _row("wiki", "provider", "db/1.sql", "db", schema="create")
     reader = _row("wiki", "consumer", "api/query.py", "api", table="core.users")
     assert _links(OTHER, own, reader) == {("wiki/api/query.py", "wiki/db/1.sql")}
+
+
+def test_a_test_that_creates_the_table_does_not_make_its_repo_an_owner() -> None:
+    fixture = _row("wiki", "provider", "tests/schema.sql", "db", schema="create")
+    model = _row("wiki", "provider", "api/user.py", "api")
+    assert _links(OTHER, fixture, model) == {("wiki/api/user.py", "shop/migrations/1.sql")}
+
+
+def test_a_test_does_not_hide_the_schema_its_repo_creates() -> None:
+    fixture = _row("wiki", "provider", "__tests__/schema.sql", "db", schema="create")
+    own = _row("wiki", "provider", "db/1.sql", "db", schema="create")
+    model = _row("wiki", "provider", "api/user.py", "api")
+    assert _links(OTHER, fixture, own, model) == {("wiki/api/user.py", "wiki/db/1.sql")}
+
+
+def test_a_reader_of_its_own_table_is_reported_as_internal() -> None:
+    rows = [
+        OTHER,
+        _row("wiki", "provider", "db/1.sql", schema="create"),
+        _row("wiki", "consumer", "query.py"),
+    ]
+    found = build_diagnostics(rows, match_contracts(rows)).in_service_consumers
+    assert [u.reason for u in found] == [UnmatchedReason.INTERNAL_ONLY]
+
+
+@pytest.mark.parametrize("word", ["TEMP", "TEMPORARY"])
+def test_a_temporary_table_is_no_declaration(word: str) -> None:
+    assert ddl_targets(f"CREATE {word} TABLE users AS SELECT * FROM accounts;") == []

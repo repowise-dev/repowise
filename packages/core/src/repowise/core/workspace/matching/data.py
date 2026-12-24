@@ -53,10 +53,12 @@ def own_schema_first(providers: list[Contract], reader: Contract) -> list[Contra
     whose tests alone create it (a fixture copies the shared schema).
     """
     own = [p for p in providers if p.repo == reader.repo]
-    creates = any(
-        p.meta.get("schema") == "create" and path_origin(p.file_path) != "test" for p in own
-    )
+    creates = any(p.meta.get("schema") == "create" and not _in_test(p) for p in own)
     return own if creates else providers
+
+
+def _in_test(c: Contract) -> bool:
+    return path_origin(c.file_path) == "test"
 
 
 def shared_table_pass(state: MatchState) -> None:
@@ -67,7 +69,7 @@ def shared_table_pass(state: MatchState) -> None:
     creates it (:func:`own_schema_first`): two services that each migrate
     ``users`` are far more often two apps with their own databases than one
     shared table, and two services that only model a table say nothing about
-    whose it is. Each modelling
+    whose it is. A declaration in a test says nothing either way. Each modelling
     service is linked once, from its first model to the owner's strongest
     declaration.
     """
@@ -76,7 +78,8 @@ def shared_table_pass(state: MatchState) -> None:
             continue
         by_service: dict[tuple[str, str | None], list[Contract]] = defaultdict(list)
         for p in providers:
-            by_service[(p.repo, p.service)].append(p)
+            if not _in_test(p):
+                by_service[(p.repo, p.service)].append(p)
         if len(by_service) < 2:
             continue
         best = [min(group, key=_rank) for group in by_service.values()]
