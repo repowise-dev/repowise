@@ -106,8 +106,20 @@ async def test_effects_without_a_contract_file_say_calls_were_not_read(
     assert block["rows"] == [
         {"effect": "reads", "ref": "data::users", "line": 9, "read_from": "model"}
     ]
-    assert "contracts.in_repo is off" in block["not_read"]["requests_and_messages"]
+    assert "repowise update" in block["not_read"]["requests_and_messages"]
     assert "database" not in block["not_read"]
+
+
+async def test_effects_leave_a_stored_file_unread_once_the_setting_is_off(symbol_node, tmp_path):
+    path = repo_contracts_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_contract_store(_store("test-repo"), path)
+    path.with_name("config.yaml").write_text("contracts:\n  in_repo: false\n")
+
+    block = await _effects()
+
+    assert not block["rows"]
+    assert "contracts.in_repo is off" in block["not_read"]["requests_and_messages"]
 
 
 async def test_effects_read_the_repos_own_contracts(symbol_node, tmp_path):

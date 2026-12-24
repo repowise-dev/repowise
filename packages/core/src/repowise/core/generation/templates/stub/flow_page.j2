@@ -3,7 +3,7 @@
     them; what a model adds is the explanation of why each step is there. -#}
 # {{ ctx.title }}
 
-{% if ctx.kind != "Function" %}{{ ctx.kind }} `{{ ctx.public }}` starts{% else %}This operation starts{% endif %} in `{{ ctx.steps[0].name }}` (`{{ ctx.steps[0].path }}`). The {{ ctx.steps | length }} steps below are the calls that carry it, in the order the code makes them.
+{% if ctx.kind != "Function" %}{{ ctx.kind }} `{{ ctx.public }}` starts{% else %}This operation starts{% endif %} in `{{ ctx.steps[0].name }}` (`{{ ctx.steps[0].path }}`). The {{ ctx.steps | length }} steps below are the calls that carry it, in the order the code makes them.{% if ctx.at_step_limit %} The list holds at most {{ ctx.steps | length }} steps, so smaller calls can be missing.{% endif %}
 
 <!-- flow-diagram -->
 

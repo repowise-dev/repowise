@@ -97,6 +97,11 @@ describe("WorkspaceWelcomeMoment", () => {
     expect(sessionMomentTaken()).toBe(true);
   });
 
+  it("counts one link in the singular", async () => {
+    wrap(<WorkspaceWelcomeMoment facts={{ ...FACTS, contractLinks: 1 }} />);
+    expect(await screen.findByText("link between repos")).toBeTruthy();
+  });
+
   it("stays shut once seen on this machine", async () => {
     mocks.welcomeSeen = { [WORKSPACE_WELCOME_KEY]: "2026-11-19T00:00:00Z" };
     wrap(<WorkspaceWelcomeMoment facts={FACTS} />);

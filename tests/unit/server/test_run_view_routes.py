@@ -73,8 +73,21 @@ async def test_repo_view(app: FastAPI, session_factory: Any, tmp_path: Path) -> 
         repo = await crud.upsert_repository(session, name="shop", local_path=str(tmp_path))
         await session.commit()
         path = f"/api/repos/{repo.id}/run-view"
-    assert "contracts.in_repo" in (await _get(app, path)).json()["reason"]
+    assert "Run `repowise update`" in (await _get(app, path)).json()["reason"]
     (tmp_path / ".repowise").mkdir(exist_ok=True)
     save_run_view(VIEW, tmp_path / ".repowise")
     assert (await _get(app, path)).json() == {"available": True, **VIEW}
     assert (await _get(app, "/api/repos/none/run-view")).status_code == 404
+
+    # A stored view stays hidden while the setting is off, and in a workspace that covers it.
+    config = tmp_path / ".repowise" / "config.yaml"
+    config.write_text("contracts:\n  in_repo: false\n")
+    off = (await _get(app, path)).json()
+    assert off["available"] is False
+    assert "`contracts.in_repo` is off" in off["reason"]
+    config.write_text("")
+    members = tmp_path / ".repowise-workspace.yaml"
+    members.write_text("version: 1\nrepos:\n  - {path: ., alias: shop}\n")
+    assert (await _get(app, path)).json()["available"] is False
+    config.write_text("contracts:\n  in_repo: true\n")
+    assert (await _get(app, path)).json()["available"] is True

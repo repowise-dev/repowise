@@ -120,13 +120,17 @@ export function getBacklinks(
 /**
  * Build a lookup: anchor → target_page_id for fast O(1) rewrite inside
  * the MDX preprocessor. Multiple anchors mapping to the same target are
- * fine; conflicting anchors are resolved first-wins.
+ * fine; conflicting anchors are resolved first-wins. Page names (written in
+ * bold) and code references (in backticks) can read alike, so each is looked
+ * up in an index of its own.
  */
 export function buildAnchorIndex(
   links: WikiLinkRef[],
+  { names }: { names: boolean },
 ): Map<string, { pageId: string; kind: WikiLinkKind }> {
   const idx = new Map<string, { pageId: string; kind: WikiLinkKind }>();
   for (const link of links) {
+    if ((link.kind === "page") !== names) continue;
     if (!idx.has(link.anchor)) {
       idx.set(link.anchor, { pageId: link.target_page_id, kind: link.kind });
     }

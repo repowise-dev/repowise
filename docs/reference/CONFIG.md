@@ -1004,26 +1004,35 @@ Performance group, together with `wiki.page_versions_keep` and
 
 ## The `contracts:` block
 
-Contracts inside one repository, off by default. When on, `init` and `update`
-read the repo's HTTP routes and client calls, gRPC services, sockets and
-message topics into `.repowise/contracts.json` and link each caller to the
-route it reaches. Each run prints the contracts found, links inside the repo
+Contracts inside one repository, on by default. `init`, `update` and a sync from
+the web UI read the repo's HTTP routes and client calls, gRPC services, sockets
+and message topics into `.repowise/contracts.json` and link each caller to the
+route it reaches. The commands print the contracts found, links inside the repo
 (`contract_links`) and links to other repos known only by host
-(`service_links`). `get_context` on a route or client file then shows its
-callers or the routes it calls, and `get_change_risk` names callers a change
-leaves without their route. `.repowise/run_view.json` beside it says
-[what runs](../scale/WORKSPACES.md#what-runs) in the repo. A workspace keeps
-its own contracts in `.repowise-workspace/contracts.json`.
+(`service_links`); a repo with none prints nothing. `get_context` on a route or
+client file then shows its callers or the routes it calls, and
+`get_change_risk` names callers a change leaves without their route.
+`.repowise/run_view.json` beside it says
+[what runs](../scale/WORKSPACES.md#what-runs) in the repo. An index made before
+this was the default gets both on the next `update`, new commit or not.
+
+A workspace member is left out: the workspace keeps its contracts, links inside
+one member included, in `.repowise-workspace/contracts.json`. A member that sets
+`in_repo: true` itself also gets its own files, refreshed when it is updated
+alone (`repowise update --no-workspace`).
+
+To turn it off (what an earlier run stored is no longer shown, and the next
+`update` of the repository itself removes it):
 
 ```yaml
 contracts:
-  in_repo: true
+  in_repo: false
 ```
 
 <!-- BEGIN GENERATED settings:contracts (python scripts/gen_config_docs.py) -->
 | Key | Default | What it does |
 |-----|---------|--------------|
-| `in_repo` | `false` | Extract this repo's HTTP, gRPC, socket and topic contracts into .repowise/contracts.json on init and update, and link callers to routes across its services. |
+| `in_repo` | `true` | Extract this repo's HTTP, gRPC, socket and topic contracts into .repowise/contracts.json on init and update, and link callers to routes across its services. Unset, a workspace member is left out: its workspace links the same calls. |
 <!-- END GENERATED settings:contracts -->
 
 ## The `assertions:` block
