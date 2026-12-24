@@ -432,6 +432,8 @@ def _render_pages(
                 stats_out["embed_error_type"] = error_type
         return pages
     except Exception as exc:
+        import traceback as _tb  # TEMP DEBUG
+        print("DEBUG TB", repr(exc), "\n" + _tb.format_exc())  # TEMP DEBUG
         degraded.append(f"{degrade_label}: {exc}")
         return []
 
