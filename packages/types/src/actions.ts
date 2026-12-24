@@ -228,10 +228,13 @@ export interface WorkspaceRepoActions {
   reason: string;
   /** The strongest work per horizon (act now and plan tiers), with totals. */
   horizons: Partial<Record<ActionHorizonKey, ActionHorizon>>;
+  /** The primary owner of each listed action's file, by path. Absent from an older server. */
+  owners?: Record<string, string>;
 }
 
 export interface WorkspaceCrossRepoAction {
-  kind: "breaking_contract";
+  /** `changed_contract`: a change that may not break its consumers. */
+  kind: "breaking_contract" | "changed_contract";
   title: string;
   impact: string;
   count: number;
