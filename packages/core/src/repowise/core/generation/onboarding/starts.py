@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -58,9 +58,13 @@ class StartGroup:
 
 
 def run_starts(
-    graph_builder: Any, parsed_files: Sequence[Any], page_metadata: Mapping[str, Any]
+    graph_builder: Any,
+    parsed_files: Sequence[Any],
+    page_metadata: Mapping[str, Any],
+    plans: Sequence[FlowPlan],
 ) -> list[StartGroup]:
-    """What starts the code in this run, else what the stored page shows (*page_metadata*).
+    """What starts the code in this run, else what the stored page shows (*page_metadata*),
+    with the walkthroughs of *plans*.
 
     A run that holds no routes cannot say what starts the code, and a list
     without them would read as if the routes were gone. When an entry of the
@@ -71,7 +75,7 @@ def run_starts(
 
     listed = entries_of_run(graph_builder, parsed_files)
     if listed is not None:
-        return start_groups(listed)
+        return start_groups(listed, plans)
     groups = [
         StartGroup(g["kind"], g["count"], tuple(Start(**s) for s in g["starts"]))
         for g in page_metadata.get(STARTS_KEY) or ()
@@ -81,11 +85,11 @@ def run_starts(
     named = all(s.file in graph for g in groups for s in g.starts)
     stored = getattr(graph_builder, "stored_entries", None)
     if stored is None:
-        return groups if named else []
+        return _linked(groups, plans) if named else []
     left = _still_there(stored, graph_builder, parsed_files)
     if groups and named and len(left.entries) == len(stored.entries):
-        return groups
-    return start_groups(left)
+        return _linked(groups, plans)
+    return start_groups(left, plans)
 
 
 def _still_there(listed: EntryList, graph_builder: Any, parsed_files: Sequence[Any]) -> EntryList:
@@ -112,11 +116,12 @@ def _still_there(listed: EntryList, graph_builder: Any, parsed_files: Sequence[A
     return EntryList(kept, {kind: n - gone[kind] for kind, n in listed.counts.items()})
 
 
-def start_groups(listed: EntryList) -> list[StartGroup]:
-    """Each kind found, in the kinds' order. No links yet (:func:`linked`)."""
-    by_kind: dict[str, list[Entry]] = {}
+def start_groups(listed: EntryList, plans: Sequence[FlowPlan] = ()) -> list[StartGroup]:
+    """Each kind found, in the kinds' order, with the walkthroughs of *plans*."""
+    title_of = _titles(plans)
+    by_kind: dict[str, list[tuple[Entry, str]]] = {}
     for entry in listed.entries:
-        by_kind.setdefault(entry.kind, []).append(entry)
+        by_kind.setdefault(entry.kind, []).append((entry, title_of(entry.kind, entry)))
     return [
         StartGroup(kind, listed.counts[kind], tuple(_shown(by_kind[kind], listed.counts[kind])))
         for kind in KINDS
@@ -124,25 +129,23 @@ def start_groups(listed: EntryList) -> list[StartGroup]:
     ]
 
 
-def linked(groups: Iterable[StartGroup], plans: Sequence[FlowPlan]) -> list[StartGroup]:
-    """*groups* with the walkthrough of each entry: the one told by its name.
+def _titles(plans: Sequence[FlowPlan]) -> Callable[[str, Entry | Start], str]:
+    """The title of the walkthrough of an entry of a kind, told by its name, "" for none.
 
     A run without routes tells a route's walkthrough by its function alone:
     the first entry of that function gets the link.
     """
     by_name = {(p.kind, p.public, p.steps[0].path): p.title for p in reversed(plans)}
     by_node = {p.entry_id: p.title for p in plans if p.kind == FUNCTION}
+    return lambda kind, e: by_name.get((kind, e.name, e.file)) or by_node.pop(e.node, "")
+
+
+def _linked(groups: Iterable[StartGroup], plans: Sequence[FlowPlan]) -> list[StartGroup]:
+    """Stored *groups* with the walkthroughs there are now."""
+    title_of = _titles(plans)
     return [
-        replace(
-            group,
-            starts=tuple(
-                replace(
-                    s, title=by_name.get((group.kind, s.name, s.file)) or by_node.pop(s.node, "")
-                )
-                for s in group.starts
-            ),
-        )
-        for group in groups
+        replace(g, starts=tuple(replace(s, title=title_of(g.kind, s)) for s in g.starts))
+        for g in groups
     ]
 
 
@@ -151,35 +154,44 @@ def stored_starts(groups: Iterable[StartGroup]) -> list[dict[str, Any]]:
     return [asdict(group) for group in groups]
 
 
-def _start(entry: Entry, area: str = "", size: int = 1) -> Start:
+def _start(entry: Entry, title: str, area: str = "", size: int = 1) -> Start:
     # A program is not inside another one.
     program = None if entry.kind == PROGRAM else entry.program
-    return Start(entry.name, entry.file, entry.node, program, area, size)
+    return Start(entry.name, entry.file, entry.node, program, area, size, title)
 
 
-def _shown(entries: list[Entry], count: int) -> list[Start]:
-    """All of a short list, else its largest areas, at least one of each program while there is room."""
+def _shown(entries: list[tuple[Entry, str]], count: int) -> list[Start]:
+    """All of a short list, else its areas: those with a walkthrough, then the largest.
+
+    Each program has at least one while there is room.
+    """
     if count <= _LISTED:
         # Two that read the same are one row: a file can register a route twice.
-        alike = Counter((e.program, e.name, e.file) for e in entries)
-        first = {(e.program, e.name, e.file): e for e in reversed(entries)}
-        return [_start(first[key], size=n) for key, n in alike.items()]
-    areas: dict[tuple[str | None, str], list[Entry]] = {}
-    for entry in entries:
-        areas.setdefault((entry.program, _area(entry.name)), []).append(entry)
+        alike = Counter((e.program, e.name, e.file) for e, _ in entries)
+        first = {(e.program, e.name, e.file): (e, title) for e, title in reversed(entries)}
+        return [_start(*first[key], size=n) for key, n in alike.items()]
+    areas: dict[tuple[str | None, str], list[tuple[Entry, str]]] = {}
+    for entry, title in entries:
+        areas.setdefault((entry.program, _area(entry.name)), []).append((entry, title))
     starts = [
-        _start(min(members, key=_spokesman), area, len(members))
+        _start(*min(members, key=_spokesman), area, len(members))
         for (_, area), members in areas.items()
     ]
-    starts.sort(key=lambda s: -s.size)
-    first = {s.program: s for s in reversed(starts)}
-    starts.sort(key=lambda s: first[s.program] is not s)
-    return sorted(starts[:_AREAS], key=lambda s: -s.size)
+    starts.sort(key=_place)
+    first_of = {s.program: s for s in reversed(starts)}
+    starts.sort(key=lambda s: first_of[s.program] is not s)
+    return sorted(starts[:_AREAS], key=_place)
 
 
-def _spokesman(entry: Entry) -> tuple[int, bool]:
-    """The shortest path speaks for its area, and reading it before changing it."""
-    return entry.name.count("/"), not entry.name.startswith("GET ")
+def _place(start: Start) -> tuple[bool, int]:
+    return not start.title, -start.size
+
+
+def _spokesman(member: tuple[Entry, str]) -> tuple[bool, int, bool]:
+    """For its area speaks an entry with a walkthrough, then the shortest path, and
+    reading it before changing it."""
+    entry, title = member
+    return not title, entry.name.count("/"), not entry.name.startswith("GET ")
 
 
 # Segments that say nothing of what a route is for.
