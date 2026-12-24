@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
 
+from .budget import Budget
 from .expressions import Call, Expr, Function, Member, Module, Name, Unread
 from .python_reader import read_python
 
@@ -123,6 +124,7 @@ class Project:
     def __init__(self, sources: Mapping[str, str], index: RepoIndex, stored: StoredCalls) -> None:
         self.sources = {p: text for p, text in sources.items() if p.endswith(".py")}
         self.stored = stored
+        self.budget = Budget()
         self._index = index
         self._modules: dict[str, Module | None] = {}
         self._ids: dict[Function, str] = {}

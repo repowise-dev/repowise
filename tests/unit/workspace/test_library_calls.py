@@ -16,6 +16,7 @@ from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import Contract, run_contract_extraction
 from repowise.core.workspace.extractors.library_calls import (
     ResolvedCall,
+    budget,
     project,
     resolve_library_calls,
     values,
@@ -1314,56 +1315,85 @@ async def test_a_file_or_a_call_that_fails_costs_no_other_call(
     assert any("bad.py" in m for m in logged) and any("b.py:5" in m for m in logged)
 
 
-async def test_a_file_that_takes_too_many_steps_gives_no_part_of_a_call(
+async def _resolve_within(
+    steps: int, repo: Path, files: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> list[ResolvedCall]:
+    monkeypatch.setattr(budget, "MAX_FILE_STEPS", steps)
+    index = await open_repo_index("repo", repo)
+    assert index is not None
+    try:
+        return await resolve_library_calls("repo", index, files)
+    finally:
+        await index.close()
+
+
+async def test_a_file_that_takes_too_many_steps_shows_no_part_of_what_it_sends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ways = "".join(f"    send(base + '/w{i}', path)\n" for i in range(12))
     files = {
-        "big.py": "import requests\n\n\ndef send(base, path):\n    requests.get(base + path)\n"
-        f"\n\ndef call(base, path):\n{ways}\n\ndef go():\n    call('https://a.example.com', '/x')\n",
-        "small.py": "import requests\n\n\ndef f():\n    requests.get('https://a.example.com/y')\n",
+        "big.py": """import requests
+
+API = "https://a.example.com/api"
+
+
+def fetch(path):
+    if path.startswith("/"):
+        requests.get(API + path)
+    else:
+        requests.get(API + "/" + path)
+
+
+def save(path, new):
+    if new:
+        requests.post(API + path)
+    else:
+        requests.put(API + path)
+
+
+def go():
+    fetch("users/all")
+    save("/orders", None)
+""",
+        "small.py": """import requests
+
+
+def f():
+    requests.get("https://a.example.com/y")
+""",
     }
     for path, source in {**files, "requirements.txt": "requests\n"}.items():
         (tmp_path / path).write_text(source, encoding="utf-8")
     await index_repo_full(tmp_path)
-    monkeypatch.setattr(values, "MAX_FILE_STEPS", 60)
-    index = await open_repo_index("repo", tmp_path)
-    assert index is not None
-    try:
-        resolved = await resolve_library_calls("repo", index, files)
-    finally:
-        await index.close()
-    assert [
-        (c.file_path, c.contract and c.contract.contract_id, c.cut_short) for c in resolved
-    ] == [
-        ("small.py", "http::GET::/y", False),
-        ("big.py", None, True),
-    ]
+    kinds = set()
+    for steps in (*range(10, 100, 3), 500_000):
+        resolved = await _resolve_within(steps, tmp_path, files, monkeypatch)
+        rows = {c.contract.contract_id for c in resolved if c.contract is not None}
+        cut = [(c.file_path, c.library_symbol) for c in resolved if c.cut_short]
+        if cut:
+            assert rows == {"http::GET::/y"}
+            assert cut == [("big.py", f"requests.{verb}") for verb in ("get", "get", "post", "put")]
+        else:
+            assert rows == {"http::GET::/y", "http::GET::/api/users/all", "http::*::/api/orders"}
+        kinds.add(bool(cut))
+    assert kinds == {True, False}
 
 
-async def test_a_name_that_is_given_many_values_uses_up_the_steps_of_its_file(
+async def test_looking_through_the_values_of_a_name_takes_steps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ways = "".join(
         f"    if n == {i}:\n        url = 'https://a.example.com/{i}'\n        requests.get(url)\n"
         for i in range(60)
     )
-    source = f"import requests\n\n\ndef f(n):\n    url = 'https://a.example.com/q'\n{ways}"
-    (tmp_path / "a.py").write_text(source, encoding="utf-8")
+    files = {"a.py": f"import requests\n\n\ndef f(n):\n    url = 'https://a.example.com/q'\n{ways}"}
+    (tmp_path / "a.py").write_text(files["a.py"], encoding="utf-8")
     (tmp_path / "requirements.txt").write_text("requests\n", encoding="utf-8")
     await index_repo_full(tmp_path)
-    monkeypatch.setattr(values, "MAX_FILE_STEPS", 600)
-    index = await open_repo_index("repo", tmp_path)
-    assert index is not None
-    try:
-        resolved = await resolve_library_calls("repo", index, {"a.py": source})
-    finally:
-        await index.close()
-    # Each call looks through all 61 values, which costs more than the few steps it takes.
-    read = [c.contract.contract_id for c in resolved if c.contract is not None]
-    assert read == [f"http::GET::/{i}" for i in range(len(read))]
-    assert 0 < len(read) < 40
-    assert len(read) + sum(c.cut_short for c in resolved) == 60
+    # Without the 61 values that each call looks through, 1000 steps would do.
+    for steps, is_cut in ((1000, True), (500_000, False)):
+        resolved = await _resolve_within(steps, tmp_path, files, monkeypatch)
+        assert len(resolved) == 60
+        assert {c.cut_short for c in resolved} == {is_cut}
 
 
 async def test_no_index_resolves_nothing() -> None:
