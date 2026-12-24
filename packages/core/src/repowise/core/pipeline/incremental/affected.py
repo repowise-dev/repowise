@@ -10,8 +10,8 @@ changed by name. An unchanged file can only resolve differently when
   comparing with what the last build recorded;
 * it spells an identifier the edit touched, or one a re-export renames it to,
   or a file-name word of an added or removed file (type references look
-  files up by stem). In a language whose typed reads are kept only its bases and
-  type references are looked up by name, so only those are read for it;
+  files up by stem). In a language whose typed reads are kept, its bases and
+  type references are compared with those names, not its text;
 * it imports a file whose default export changed;
 * its typed calls rest on a declaration the edit changed, or on one it now adds
   where a name was looked for in vain: the last build saved what each file read
