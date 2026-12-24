@@ -547,6 +547,27 @@ def test_a_fetch_on_a_base_from_another_file(
     assert _tokens(_write(tmp_path, files)) == {("src/a.ts", path, token)}
 
 
+@pytest.mark.parametrize(
+    ("host", "path", "token"),
+    [
+        ("const HOST = window.HOST ?? '';\n", "/api/v1/orders", "API"),
+        ("import { HOST } from './config';\n", "/shop/api/v1/orders", "SHOP"),
+    ],
+)
+def test_a_wrapper_on_a_constant_with_a_path_after_an_open_host(
+    tmp_path: Path, host: str, path: str, token: str
+) -> None:
+    files = {
+        "src/config.ts": "export const HOST = process.env.SHOP || 'https://x.example.com/shop';\n",
+        "src/core.ts": host + "const API = `${HOST}/api/v1`;\n"
+        "export async function request<T>(path: string, options?: RequestInit): Promise<T> {\n"
+        "  const res = await fetch(`${API}${path}`, { ...options });\n  return res.json();\n}\n",
+        "src/a.ts": "import { request } from './core';\nrequest<Order>('/orders');\n",
+    }
+    found = {row for row in _tokens(_write(tmp_path, files)) if row[0] == "src/a.ts"}
+    assert found == {("src/a.ts", path, token)}
+
+
 def test_a_call_on_a_base_its_function_takes(tmp_path: Path) -> None:
     text = (
         "export async function authFetch(url, options) { return fetch(url, { ...options }); }\n"

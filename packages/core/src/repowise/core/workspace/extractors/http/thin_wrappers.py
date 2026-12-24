@@ -43,7 +43,7 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -59,6 +59,7 @@ from ..strings import (
     FALLBACK_OP_RE,
     JS_SYNTAX,
     Arg,
+    base_with_path,
     call_arguments,
     fallback_operands,
     js_bound_names,
@@ -844,8 +845,29 @@ def _read(ctx: ScanContext, sinks: bool, code: str | None = None) -> _File:
     clients = file_client_names(ctx) if sinks else frozenset()
     file = _File(ctx.content, code, strings, clients, _functions(code), wrappers)
     if sinks or wrappers:
+        imported = set(wrappers)
         _derive_wrappers(file)
+        for name in wrappers.keys() - imported:
+            wrappers[name] = _on_own_base(ctx, strings, wrappers[name])
     return file
+
+
+def _on_own_base(ctx: ScanContext, strings: FileStrings, wrapper: Wrapper) -> Wrapper:
+    """*wrapper* with the path of the constant its template starts with
+    (``const API = `${HOST}/api/v1` ``) written out.
+
+    The constant's name stays the base, as :func:`..strings.url_on_base` keeps it, unless
+    the host is imported: then its own name does, for :func:`_settled_bases` to read.
+    """
+    first = _HOLE_RE.match(wrapper.template)
+    if first is None or first.group(2) or first.group(1) in wrapper.params:
+        return wrapper
+    held = base_with_path(first.group(1), JS_SYNTAX, strings.constants, ctx.content)
+    if held is None:
+        return wrapper
+    imported = any(held["host"] == "${" + local + "}" for local, _ in _import_keys(ctx))
+    base = held["host"] if imported else held["literal"] or first.group()
+    return replace(wrapper, template=base + held["path"] + wrapper.template[first.end() :])
 
 
 _FETCH_CALL_RE = re.compile(r"(?<![\w$.])fetch\s*\(")
