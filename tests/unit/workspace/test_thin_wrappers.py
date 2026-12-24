@@ -220,6 +220,8 @@ def test_a_wrapper_base_imported_through_a_re_export_gives_its_variable(tmp_path
     [
         {"src/config.ts": "let E = process.env.API;\nE = 'https://x';\nexport { E };\n"},
         {"src/config.ts": "export let E = process.env.API;\nE = 'https://x';\n"},
+        {"src/config.ts": "export let E = '/v1';\nexport const use = v => { E = v; };\n"},
+        {"src/config.web.ts": _SETTING, "src/config.native.ts": "export const E = '/native';\n"},
         {"src/config.ts": _X + "export { X as Q };\nmodule.exports = { E: X };\n"},
         {"src/config.ts": _X + "export { X as Q };\nexports.E = X;\n"},
         {"src/config.ts": _SETTING, "tsconfig.json": '{"compilerOptions": {"baseUrl": 7}}'},
@@ -313,6 +315,11 @@ _SPREADS = "const request = (url, options) => fetch(url, %s);\n"
         ("{ ...build(options, raw ? 1 : 2) }", ", raw", []),
         ("{ ...(body && { ...merge(defaults, options) }) }", ", raw", []),
         ("{ ...(body && { [options.key]: 'POST' }) }", ", raw", []),
+        ("{ ...((raw || body) && { body: raw || body }) }", ", raw", ["GET"]),
+        ("{ ...options }", ", { method: raw.method }", []),
+        ("{ ...options }", ", { method: raw.method, ...rest }", []),
+        ("{ method: 'POST', ...options }", ", { method: raw.method }", []),
+        ("{ method: options.method }", ", { method: raw.method }", []),
         ("{ ...(options?.kind === 'json' ? { headers } : undefined) }", ", raw", ["GET"]),
         ("{ ...defaults, headers }", "", ["GET"]),
         ("{ // the caller's\n ...options }", ", { method: 'POST' } as RequestInit", ["POST"]),
@@ -322,6 +329,37 @@ def test_a_method_in_options_the_wrapper_spreads(
     tmp_path: Path, sent: str, passed: str, verbs: list[str]
 ) -> None:
     assert _verbs(tmp_path, _SPREADS % sent, f"request('/orders'{passed});\n") == verbs
+
+
+@pytest.mark.parametrize(
+    ("body", "verbs"),
+    [
+        ("const { method, ...rest } = options;\n  return fetch(url, { method: 'PATCH', ...rest });", ["PATCH"]),
+        ("const { headers = {}, ...rest } = options;\n  return fetch(url, { ...rest });", ["POST"]),
+        ("const { auth, ...rest }: Opts = options;\n  return fetch(url, { ...rest });", ["POST"]),
+        ("const init: RequestInit = { ...options };\n  return fetch(url, { ...init });", ["POST"]),
+        ("const init = { ...options };\n  init.method = 'PUT';\n  return fetch(url, init);", []),
+    ],
+)
+def test_a_local_the_wrapper_makes_of_the_callers_options(
+    tmp_path: Path, body: str, verbs: list[str]
+) -> None:
+    wrapper = f"function send(url, options) {{\n  {body}\n}}\n"
+    call = "function save() {\n  const opts = { method: 'POST' };\n  send('/orders', opts);\n}\n"
+    assert _verbs(tmp_path, wrapper, call) == verbs
+
+
+def test_a_route_with_the_method_of_a_request_it_was_handed(tmp_path: Path) -> None:
+    calls = "function proxy(req) {\n  return send('/orders', { method: req.method });\n}\n"
+    assert _verbs(tmp_path, _SPREADS % "{ ...options }", calls) == []
+
+
+def test_locals_spread_into_each_other_stay_quick(tmp_path: Path) -> None:
+    lines = ["const a0 = {};", "const a1 = {};"]
+    lines += [f"const a{n} = {{ ...a{n - 1}, ...a{n - 2} }};" for n in range(2, 40)]
+    lines.append("return fetch(url, { ...a39 });")
+    wrapper = "function send(url) {\n" + "\n".join(lines) + "\n}\n"
+    assert _verbs(tmp_path, wrapper, "send('/orders');\n") == []
 
 
 def test_options_spread_into_a_local_first_are_the_callers(tmp_path: Path) -> None:

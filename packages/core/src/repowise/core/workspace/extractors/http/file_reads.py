@@ -276,8 +276,9 @@ class World:
             found = self._resolver()(imp, rel_path, "typescript")
         except Exception:  # a config the resolver cannot read leaves the import unread
             return None
-        # A package has a target too, ``external:react``.
-        return next((f for f in found if not f.startswith("external:")), None)
+        # A package has a target too, ``external:react``; two files (one per platform) are no answer.
+        files = [f for f in found if not f.startswith("external:")]
+        return files[0] if len(files) == 1 else None
 
     def listening(self, ctx: ScanContext, asked: _Asked, listed: Listing) -> ScanContext:
         """*ctx* with each way out of its file noted in *asked*."""

@@ -30,9 +30,9 @@ to the files importing them through the mount pass.
 Ceilings: a path built conditionally (``slug ? `${r}/${slug}` : r``) is no
 template, so that wrapper is not read. A class method is left to the readers of
 ``this.http`` clients. An import is followed to the file the graph build resolves it to.
-``export default X``, ``export *``, ``export let``, ``export var`` and a CommonJS export carry no
-setting. ``import type { E }`` settles ``E`` as a value import does. An imported constant is
-read with no scope: ``${API}`` in a template is the import also where a parameter ``API`` holds,
+``export default X``, ``export *`` and a CommonJS export carry no setting, and an ``export let``
+or ``export var`` that the file sets again carries nothing. ``import type { E }`` settles ``E`` as a value import does. An imported constant is
+read with no scope: ``${API}`` in a template is the import also where a parameter or a local ``API`` holds,
 so a wrapper whose own parameter has that name (``API => fetch(`${API}/x`)``) is not read.
 A call that passes its options in a name the function does not set once is not read, as
 the method may be among them.
@@ -94,9 +94,11 @@ _MEMBER_NAME_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?")
 # An entry of an options object: `method: verb`, or the shorthand `method`.
 _ENTRY_RE = re.compile(r"""(['"]?)(?P<key>[A-Za-z_$][\w$]*)\1\s*(?::\s*(?P<value>.+))?""", re.DOTALL)
 _WORD_RE = re.compile(r"[A-Za-z_$][\w$]*")
-# A method the caller names, with the one the wrapper falls back to (``${options.method||POST}``).
+# A method the caller names: ``${options.method}`` where the wrapper reads that entry,
+# ``${options.method?}`` where it takes the options whole, so an absent one is a GET, or
+# the method in the wrapper's own options (``${options.method||POST}``).
 _METHOD_HOLE_RE = re.compile(
-    r"\$\{(?P<param>[A-Za-z_$][\w$]*)(?:\.(?P<key>[A-Za-z_$][\w$]*))?(?:\|\|(?P<default>[A-Z]+))?\}"
+    r"\$\{(?P<param>[A-Za-z_$][\w$]*)(?:\.(?P<key>[A-Za-z_$][\w$]*))?(?:(?P<whole>\?)|\|\|(?P<default>[A-Z]+))?\}"
 )
 _TRAILING_COMMENT_RE = re.compile(r"(?://[^\n]*|/\*(?:(?!\*/).)*\*/)\s*$", re.DOTALL)
 # An argument that passes nothing.
@@ -347,6 +349,7 @@ def _method(
     strings: FileStrings,
     local: Local,
     key: str = "method",
+    hops: int = 4,
 ) -> str | None:
     """The method that entry *key* of the request *options* names, as :func:`_verb` gives it.
 
@@ -354,6 +357,8 @@ def _method(
     (``{ method: 'POST', ...options }``) is the caller's method where it names one.
     """
     options = options.strip()
+    if hops == 0:
+        return None  # objects spread into each other, further than any seen
     if _MEMBER_NAME_RE.fullmatch(options) and options not in scope:
         name = options
         options = local(name) or name
@@ -362,7 +367,7 @@ def _method(
     if options in _NOT_PASSED:
         return ""
     if options in scope:
-        return f"${{{options}.{key}}}"  # a config object the caller passes
+        return f"${{{options}.{key}?}}"  # a config object the caller passes
     if not options.startswith("{"):
         return None
     found: str | None = ""
@@ -371,7 +376,7 @@ def _method(
         if entry.startswith("..."):
             spread = _spread_value(entry[3:])
             if spread in scope or local(spread) is not None:
-                found = _overridden(found, _method(spread, scope, strings, local, key))
+                found = _overridden(found, _method(spread, scope, strings, local, key, hops - 1))
             elif _may_set(spread, key, scope):
                 found = None  # Ceiling: any other spread (shared defaults) is taken to name none.
         elif (named := _ENTRY_RE.fullmatch(entry)) is not None and named.group("key") == key:
@@ -385,7 +390,7 @@ def _without(name: str, local: Local) -> Local:
 
 
 # ``cond && {`` and ``cond ? {``. A condition with a choice of its own is not read.
-_CONDITION_RE = re.compile(r"""(?:[^{}?|'"`]|\?\.|'[^'{}]*'|"[^"{}]*")+?(?P<op>&&|\?(?!\.))\s*(?=\{)""")
+_CONDITION_RE = re.compile(r"""(?:[^{}?|'"`()]|\([^(){}'"`]*\)|\?\.|'[^'{}]*'|"[^"{}]*")+?(?P<op>&&|\?(?!\.))\s*(?=\{)""")
 
 
 def _written_out(spread: str) -> list[str] | None:
@@ -429,7 +434,7 @@ def _may_set(spread: str, key: str, scope: tuple[str, ...]) -> bool:
 
 def _spread_value(text: str) -> str:
     """What ``...(options || {})`` and its casts and comments spread: ``options``."""
-    text = COMMENTS_RE.sub("", text, count=1).strip()
+    text = re.sub(r"[ \t]{2,}", " ", COMMENTS_RE.sub("", text, count=1)).strip()
     text = TS_CAST_RE.sub("", _TRAILING_COMMENT_RE.sub("", text)).strip()
     if text.startswith("(") and match_paren(text, 0) == len(text) - 1:
         return _spread_value(text[1:-1])
@@ -444,10 +449,10 @@ def _overridden(method: str | None, by: str | None) -> str | None:
     if by is None or method is None:
         return None
     hole = _METHOD_HOLE_RE.fullmatch(by)
-    if hole is None or hole.group("default") or not method:
+    if hole is None or not hole.group("whole") or not method:
         return by
     # What two callers' objects may each name is not one hole.
-    return f"{by[:-1]}||{method}}}" if not method.startswith("${") else None
+    return f"{by[:-2]}||{method}}}" if not method.startswith("${") else None
 
 
 # What may stand before the path a caller passes: base holes and a host, then one `/`.
@@ -637,21 +642,28 @@ def _written_lead(arg: str, params: tuple[str, ...]) -> str | None:
 
 
 _REST_RE = re.compile(
-    r"\b(?:const|let|var)\s*\{[^{}]*\.\.\.\s*(?P<rest>[A-Za-z_$][\w$]*)\s*\}\s*=\s*(?P<source>[A-Za-z_$][\w$]*)"
+    r"\b(?:const|let|var)\s*\{(?P<taken>(?:[^{}]|\{[^{}]*\})*)\.\.\.\s*(?P<rest>[A-Za-z_$][\w$]*)\s*\}"
+    r"\s*(?::[^=;\n]+)?=\s*(?P<source>[A-Za-z_$][\w$]*)"
 )
+_LOCAL_OBJECT_RE = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*\{")
+_SET_METHOD_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\.method\s*=(?!=)")
 
 
 def _locals(file: _File, fn: _Function) -> dict[str, str]:
     """``{name: object literal}`` for each `const name = {...}` in *fn*'s body, and what a
-    destructuring leaves over (``const { auth, ...rest } = options``) as the name it is taken from."""
+    destructuring leaves over (``const { auth, ...rest } = options``) as the name it is taken from.
+    One whose method is set afterwards holds no object to read."""
     out: dict[str, str] = {}
-    for m in re.finditer(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*\{", file.code[fn.body_start : fn.body_end]):
-        brace = fn.body_start + m.end() - 1
+    for m in _LOCAL_OBJECT_RE.finditer(file.code, fn.body_start, fn.body_end):
+        brace = m.end() - 1
         close = match_paren(file.content, brace, closer="}")
         if close > 0:
             out[m.group(1)] = file.content[brace : close + 1]
     for m in _REST_RE.finditer(file.code, fn.body_start, fn.body_end):
-        out[m.group("rest")] = m.group("source")
+        taken = "method" in _WORD_RE.findall(m.group("taken"))
+        out[m.group("rest")] = "{}" if taken else m.group("source")
+    for m in _SET_METHOD_RE.finditer(file.code, fn.body_start, fn.body_end):
+        out[m.group(1)] = "?"
     return out
 
 
@@ -830,15 +842,23 @@ def thin_wrapper_mounts(ctx: ScanContext) -> dict[str, str]:
     return out
 
 
+def _set_again(code: str, name: str, declared: int) -> bool:
+    """Whether the masked *code* assigns *name* anywhere but where it is *declared*."""
+    assigned = re.compile(rf"(?<![\w$.]){re.escape(name)}\s*(?:[-+*/]|\|\||&&|\?\?)?=(?![=>])")
+    return any(
+        m.end() > declared or code[m.end() : declared].strip() for m in assigned.finditer(code)
+    )
+
+
 def _constant_mounts(ctx: ScanContext, module: str, code: str) -> dict[str, str]:
     """Exported URL constants, settings (``${process.env.API}``) and re-exports as mount entries."""
     strings = FileStrings(ctx.content, JS_SYNTAX)
     out: dict[str, str] = {}
     for m in _EXPORT_CONST_RE.finditer(ctx.content):
         expr = ctx.content[m.end() : _expression_end(code, m.end())]
-        text = _exported_constant(expr, strings)
-        if not text and m.group(0).split()[1] == "const":  # a let or var can be set again
-            text = setting_text(expr)
+        if not re.search(r"\bconst\b", m.group(0)) and _set_again(code, m.group("name"), m.end()):
+            continue
+        text = _exported_constant(expr, strings) or setting_text(expr)
         if text is not None and is_rooted_url(text):
             out[f"{_CONSTANT_KEY}{module}:{m.group('name')}"] = text
     if _EXPORT_CLAUSE_RE.search(ctx.content) is None:
@@ -931,7 +951,9 @@ def _read_call(
         ctx.note_unresolved(offset)
         return
     hole = _METHOD_HOLE_RE.fullmatch(method)
-    if (hole and not hole.group("key")) or _scope_lead(lead, scope) is not None:
+    if (hole and not (hole.group("whole") or hole.group("default"))) or (
+        _scope_lead(lead, scope) is not None
+    ):
         return  # a layer passing its own parameters on: its callers are the calls
     if hole:  # a route of its own, whose caller may pass more options
         method = hole.group("default") or ""
