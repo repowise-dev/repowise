@@ -100,6 +100,7 @@ from .decorator_names import is_property_accessor, property_mutator_role
 from .external_calls import TYPED_BINDINGS, ExternalCallSite
 from .lang_helpers.anonymous_classes import is_anonymous_member
 from .lang_helpers.java_text_bodies import TextBody
+from .lang_helpers.luau import LUAU_TABLE_FIELD
 from .lang_helpers.preproc_twins import macro_calls_itself, macro_definitions
 from .lang_helpers.python import is_local_definition
 from .language_data import (
@@ -145,10 +146,11 @@ log = structlog.get_logger(__name__)
 # bare call there is a free function and this tier would resolve it wrongly.
 _IMPLICIT_RECEIVER_LANGUAGES = frozenset({"java", "cpp", "apex", "pascal"})
 
-# JS/TS (and the single-file components parsed as TypeScript): a member is only
-# reachable as ``this.foo()`` or ``obj.foo()``, so a bare ``foo()`` inside a
-# class method never means a member of that class, whatever the file declares.
-_BARE_CALL_SKIPS_MEMBERS_LANGUAGES = TS_JS_LANGUAGES
+# JS/TS (and the single-file components parsed as TypeScript) plus Luau: a
+# member is only reachable through an explicit receiver (``this.foo()``,
+# ``self:foo()``, ``M.foo()``), so a bare ``foo()`` inside a method never means
+# a member of that class or table, whatever the file declares.
+_BARE_CALL_SKIPS_MEMBERS_LANGUAGES = TS_JS_LANGUAGES | {"luau"}
 
 # In Go a bare ``foo()`` inside a method never means a member either (it needs a
 # receiver), so a top-level symbol of the name beats a same-named member. Unlike the
@@ -845,7 +847,7 @@ class CallResolver(
             self._property_accessor_ids.add(index_id)
         # Same rules as the per-file index, for the global-unique tier.
         bodiless_method = sym.is_declaration and sym.parent_name is not None
-        if not (bodiless_method or sym.kind in _EXTENSION_KINDS or is_anonymous_member(sym)):
+        if not (bodiless_method or sym.kind in _EXTENSION_KINDS or _excluded_from_global_bare(sym)):
             self._global_symbols[sym.name].append(index_id)
 
     def _record_callability(self, index_id: str, uncallable: bool) -> None:
@@ -2850,6 +2852,14 @@ class CallResolver(
         return found
 
 
+def _excluded_from_global_bare(sym: Symbol) -> bool:
+    return is_anonymous_member(sym) or LUAU_TABLE_FIELD in sym.modifiers
+
+
+def _is_top_level_bare(sym: Symbol) -> bool:
+    return sym.parent_name is None and LUAU_TABLE_FIELD not in sym.modifiers
+
+
 def _index_bare_name(
     sym: Symbol, index_id: str, file_syms: dict[str, str], top_level: dict[str, str]
 ) -> None:
@@ -2874,7 +2884,7 @@ def _index_bare_name(
     # is never top-level, so ``top_level`` needs no such check.
     if not is_anonymous_member(sym):
         file_syms[sym.name] = index_id
-    if sym.parent_name is None:
+    if _is_top_level_bare(sym):
         top_level[sym.name] = index_id
 
 

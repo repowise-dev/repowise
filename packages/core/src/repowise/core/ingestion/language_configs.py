@@ -760,6 +760,12 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
         symbol_node_types={
             "function_declaration": "function",
             "type_definition": "type_alias",
+            # Non-callable placeholders so nested function fields inside a
+            # top-level table constructor are not dropped by the callable
+            # ancestor filter; refined in ``luau_symbol_kind``.
+            "variable_declaration": "constant",
+            "assignment_statement": "constant",
+            "field": "function",
         },
         import_node_types=["function_call"],
         export_node_types=[],

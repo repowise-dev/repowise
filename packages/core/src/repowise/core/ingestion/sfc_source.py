@@ -1097,6 +1097,10 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
         from .parser_helpers import prepare_apex_source
 
         return prepare_apex_source(source)
+    if language == "luau" and source:
+        from .lang_helpers.luau_source_prep import prepare_luau_source
+
+        return prepare_luau_source(source)
     if language == "kotlin" and source:
         from .lang_helpers.source_prep import prepare_kotlin_source
 

@@ -33,6 +33,16 @@ from ..extractors.synthetic_symbols.csharp_extension_blocks import (
 from ..extractors.tcl import is_tcl_switch_arm, tcl_proc_namespace
 from ..extractors.visibility import py_module_all_names, ts_deferred_export_names
 from ..lang_helpers import swift
+from ..lang_helpers.luau import (
+    LUAU_TABLE_FIELD,
+    LuauFileExports,
+    collect_luau_file_exports,
+    luau_leading_attributes,
+    luau_parent_name,
+    luau_signature,
+    luau_symbol_kind,
+    refine_luau_visibility,
+)
 from ..lang_helpers.pascal import _inherit_pascal_declared_visibility, _pascal_visibility
 from ..lang_helpers.python import LOCAL, is_member, lexical_owner
 from ..lang_helpers.source_prep import cpp_class_head_macros
@@ -263,6 +273,37 @@ def _java_enum_constant(def_node: Node, config: LanguageConfig, src: str) -> str
     return None
 
 
+def _cpp_exports_for(
+    matches: list[dict], language: str, src: str, original_source: bytes
+) -> CppExportTypes:
+    if language != "cpp":
+        return CppExportTypes()
+    return collect_cpp_export_types(matches, src, cpp_class_head_macros(original_source))
+
+
+def _build_symbol_pass(
+    matches: list[dict],
+    config: LanguageConfig,
+    file_info: FileInfo,
+    src: str,
+    original_source: bytes,
+) -> _SymbolPass:
+    language = file_info.language
+    ts_exports = ts_deferred_export_names(src) if language in _TS_JS_LANGUAGES else None
+    py_names = py_module_all_names(src) if language == "python" else None
+    luau_exports = collect_luau_file_exports(matches, src) if language == "luau" else None
+    return _SymbolPass(
+        config,
+        file_info,
+        src,
+        _cpp_exports_for(matches, language, src, original_source),
+        ts_exports,
+        py_names,
+        original_source=original_source,
+        luau_exports=luau_exports,
+    )
+
+
 def _extract_symbols(
     matches: list[dict],
     config: LanguageConfig,
@@ -272,33 +313,9 @@ def _extract_symbols(
 ) -> list[Symbol]:
     language = file_info.language
     symbols: list[Symbol] = []
-    # Parallel to ``symbols`` (same indices) -- consumed for Pascal and
-    # Objective-C, to dedupe interface-declaration vs. implementation
-    # method pairs after the loop, and for TS overload signatures. See
-    # _dedupe_pascal_interface_symbols / _dedupe_objc_interface_symbols.
     node_types: list[str] = []
-    # Also parallel to ``symbols``, Objective-C only: which of @interface /
-    # @implementation / @protocol declared each member, so a protocol's
-    # method is never deduped against a same-named class method.
     objc_container_kinds: list[str | None] = []
-
-    # Deferred-export names (``export { x }`` / ``export default x``),
-    # computed once per file for the TS/JS visibility refinement.
-    ts_deferred_exports: frozenset[str] | None = None
-    if language in _TS_JS_LANGUAGES:
-        ts_deferred_exports = ts_deferred_export_names(src)
-    # Literal module ``__all__`` names, once per file for the Python
-    # refinement. None means no signal (built at runtime or absent).
-    py_all_names: frozenset[str] | None = None
-    if language == "python":
-        py_all_names = py_module_all_names(src)
-    cpp_exports = (
-        collect_cpp_export_types(matches, src, cpp_class_head_macros(original_source))
-        if language == "cpp"
-        else CppExportTypes()
-    )
-
-    file = _SymbolPass(config, file_info, src, cpp_exports, ts_deferred_exports, py_all_names)
+    file = _build_symbol_pass(matches, config, file_info, src, original_source)
     # TS/JS: index of each ``Foo.prototype.m = ...`` / ``Foo.m = ...`` symbol -> ``Foo``.
     assigned_owners: dict[int, str] = {}
     # Rust: the type each trait method is written for, by ``id()`` of its symbol.
@@ -450,6 +467,8 @@ class _SymbolPass:
     cpp_exports: CppExportTypes
     ts_deferred_exports: frozenset[str] | None
     py_all_names: frozenset[str] | None
+    original_source: bytes = b""
+    luau_exports: LuauFileExports | None = None
     # (start_line, name, name offset) of every match kept so far: dedups decorated twins.
     seen: set[tuple[int, str, int]] = field(default_factory=set)
 
@@ -487,17 +506,6 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         return None
     kind, end_line = spanned
 
-    modifier_texts = [_node_text(m, src) for m in capture_dict.get("symbol.modifiers", [])]
-    visibility, is_exported_symbol = _refine_visibility(
-        def_node,
-        language,
-        config.visibility_fn(name, modifier_texts),
-        name,
-        file.ts_deferred_exports,
-        file.py_all_names,
-        src,
-    )
-
     parent_name = function_owner or object_owner or _resolve_parent_name(
         def_node,
         config,
@@ -507,6 +515,11 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         src,
         no_export_type=export_type is None,
         export_type_parents=file.cpp_exports.parents,
+    )
+
+    modifier_texts = [_node_text(m, src) for m in capture_dict.get("symbol.modifiers", [])]
+    visibility, is_exported_symbol = _symbol_visibility(
+        def_node, (name, parent_name), modifier_texts, file
     )
 
     # Anonymous Go interface methods have no named owner and are not symbols.
@@ -530,18 +543,13 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         name=name,
         qualified_name=_build_qualified_name(file_info.path, scope, name),
         kind=kind if nested_function else _method_or_kind(kind, parent_name, def_node, language),  # type: ignore[arg-type]
-        signature=_normalize_newlines(
-            build_signature(node_type, name, params_text, def_node, src, language=language)
-        ) or "",
+        signature=_normalize_newlines(_symbol_signature(def_node, name, params_text, file)) or "",
         start_line=start_line,
         end_line=end_line,
         docstring=_normalize_newlines(
             extract_symbol_docstring(def_node, src, language)
         ),
-        decorators=(
-            [m for m in modifier_texts if m.startswith("@")]
-            + _attribute_decorators(def_node, language, src)
-        ),
+        decorators=_symbol_decorators(def_node, modifier_texts, file),
         visibility="private" if function_owner else visibility,  # type: ignore[arg-type]
         is_async=_is_async_node(def_node, src, name),
         language=language,
@@ -555,12 +563,59 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         explicit_interface=_explicit_interface(def_node, language),
         **_kotlin_receiver_fields(def_node, params_nodes, language, name),
         modifiers=(
-            _declared_modifiers(def_node, config.modifier_node_types, src)
+            _symbol_declared_modifiers(def_node, file)
             + _cpp_member_qualifiers(def_node, language)
             + ((LOCAL,) if function_owner and (language in _TS_JS_LANGUAGES or not nested_function) else ())
         ),
     )
     return symbol, def_node
+
+
+def _symbol_visibility(
+    def_node: Node,
+    names: tuple[str, str | None],
+    modifier_texts: list[str],
+    file: _SymbolPass,
+) -> tuple[str, bool]:
+    name, parent_name = names
+    lang = file.file_info.language
+    if lang == "luau":
+        return refine_luau_visibility(def_node, name, parent_name, file.luau_exports)
+    return _refine_visibility(
+        def_node,
+        lang,
+        file.config.visibility_fn(name, modifier_texts),
+        name,
+        file.ts_deferred_exports,
+        file.py_all_names,
+        file.src,
+    )
+
+
+def _symbol_decorators(
+    def_node: Node, modifier_texts: list[str], file: _SymbolPass
+) -> list[str]:
+    at_mods = [m for m in modifier_texts if m.startswith("@")]
+    lang = file.file_info.language
+    if lang == "luau":
+        return at_mods + luau_leading_attributes(def_node, file.original_source)
+    return at_mods + _attribute_decorators(def_node, lang, file.src)
+
+
+def _symbol_declared_modifiers(def_node: Node, file: _SymbolPass) -> tuple[str, ...]:
+    if file.file_info.language == "luau" and def_node.type == "field":
+        return (LUAU_TABLE_FIELD,)
+    return _declared_modifiers(def_node, file.config.modifier_node_types, file.src)
+
+
+def _symbol_signature(def_node: Node, name: str, params_text: str, file: _SymbolPass) -> str:
+    """Human-readable signature for *def_node*, reading Luau types from ``original_source``."""
+    lang = file.file_info.language
+    if lang == "luau":
+        sig = luau_signature(def_node, name, file.src, file.original_source)
+        if sig is not None:
+            return sig
+    return build_signature(def_node.type, name, params_text, def_node, file.src, language=lang)
 
 
 def _function_owner(def_node: Node, name: str, language: str) -> tuple[str | None, bool]:
@@ -588,6 +643,27 @@ def _is_ts_definition(capture_dict: dict, language: str) -> bool:
         return False
     is_argument = nodes[0].type in ("arrow_function", "function_expression")
     return not is_argument or handed_out_owner(nodes[0], names[0].text.decode()) is not None
+
+
+_LUAU_REFINED_NODES = frozenset({"variable_declaration", "assignment_statement", "field"})
+_FIXED_NODE_KINDS = {"export_statement": "function", "pair": "method"}
+
+
+def _luau_refined_kind(def_node: Node, name: str, file: _SymbolPass) -> str | None:
+    return luau_symbol_kind(
+        def_node, name, file.luau_exports or LuauFileExports(), file.src
+    )
+
+
+def _post_refine_kind(
+    kind: str, def_node: Node, name: str, file: _SymbolPass
+) -> str | None:
+    fixed = _FIXED_NODE_KINDS.get(def_node.type)
+    if fixed is not None:
+        return fixed
+    if file.file_info.language == "luau" and def_node.type in _LUAU_REFINED_NODES:
+        return _luau_refined_kind(def_node, name, file)
+    return kind
 
 
 def _kind_and_end_line(
@@ -623,19 +699,13 @@ def _kind_and_end_line(
 
     if def_node.type in _MODULE_ANCHORED_NODE_TYPES:
         kind = _module_binding_kind(def_node, name, language, src)
-        if kind is None:
-            return None
     elif def_node.type == "assignment_expression":
         # ``obj.f = function () {}``: the query matched a function value. One
         # assigned per call (a constructor's ``self.f = ...``) declares nothing.
-        if not ts_assignment_runs_at_load(def_node):
-            return None
-        kind = "function"
-    elif def_node.type == "export_statement":
-        kind = "function"
-    elif def_node.type == "pair":  # as ``{ save() {} }`` is
-        kind = "method"
-    return kind, end_line
+        kind = "function" if ts_assignment_runs_at_load(def_node) else None
+    else:
+        kind = _post_refine_kind(kind, def_node, name, file)
+    return (kind, end_line) if kind is not None else None
 
 
 def _method_or_kind(kind: str, parent_name: str | None, def_node: Node, language: str) -> str:
@@ -747,13 +817,60 @@ def _resolve_parent_name(
     if language == "fsharp":
         return _fsharp_parent_name(def_node, src)
 
-    # C out-of-line ``void Foo::method()`` names its class in the scope.
-    if language == "c" and name_nodes:
-        return _qualified_cpp_parent(name_nodes[0], src)
+_QUALIFIED_NAME_PARENT_FNS = {
+    "c": lambda _d, n, s: _qualified_cpp_parent(n, s),
+    "pascal": lambda _d, n, s: _qualified_pascal_parent(n, s),
+    "perl": lambda d, n, s: perl_sub_owner(d, _node_text(n, s)),
+    "tcl": lambda d, n, s: tcl_proc_namespace(d, _node_text(n, s)),
+}
 
-    # Pascal out-of-line ``function TFoo.Bar`` names its class in the header.
-    if language == "pascal" and name_nodes:
-        return _qualified_pascal_parent(name_nodes[0], src)
+
+def _name_scoped_parent(
+    def_node: Node, name_nodes: list[Node], language: str, src: str
+) -> str | None:
+    fn = _QUALIFIED_NAME_PARENT_FNS.get(language)
+    if fn is not None and name_nodes:
+        return fn(def_node, name_nodes[0], src)
+    return luau_parent_name(def_node, name_nodes, src) if language == "luau" else None
+
+
+def _resolve_parent_name(
+    def_node: Node,
+    config: LanguageConfig,
+    receiver_nodes: list[Node],
+    name_nodes: list[Node],
+    language: str,
+    src: str,
+    *,
+    no_export_type: bool,
+    export_type_parents: dict[int, str],
+) -> str | None:
+    """The enclosing type or module name, trying each language's own shape."""
+    if language == "cpp":
+        export_parents = export_type_parents if no_export_type else None
+        return _cpp_parent_name(def_node, config, name_nodes, src, export_parents)
+
+    # Ruby ``class Api::UsersController``: the parent is the namespace written
+    # in the name, the same path its methods' parent (the whole name) carries.
+    if language == "ruby" and name_nodes:
+        scope = _ruby_definition_scope(name_nodes[0], src)
+        if scope is not None:
+            return scope
+
+    parent_name = _find_parent(def_node, config, receiver_nodes, src)
+    if parent_name is not None:
+        return parent_name
+
+    # Dart mixin_declaration exposes no ``name`` field, so
+    # ``_find_parent``'s field lookup misses mixin members.
+    if language == "dart":
+        return _dart_mixin_parent(def_node, config, src)
+
+    # F#: no type node carries a ``name`` field -- the name hangs off
+    # a ``type_name`` child -- so the generic walk finds the ancestor
+    # and then reads nothing off it.
+    if language == "fsharp":
+        return _fsharp_parent_name(def_node, src)
 
     # Elixir: ``defmodule`` is a ``call``; the name is its first argument.
     if language == "elixir":
@@ -767,15 +884,7 @@ def _resolve_parent_name(
     if language == "cobol":
         return cobol_condition_parent(def_node)
 
-    # Perl: ``package X;`` scopes the subs after it as siblings, not children,
-    # and ``sub B::f`` names its package itself.
-    if language == "perl" and name_nodes:
-        return perl_sub_owner(def_node, _node_text(name_nodes[0], src))
-
-    # Tcl: ``namespace eval`` blocks and a qualified proc name set the namespace.
-    if language == "tcl" and name_nodes:
-        return tcl_proc_namespace(def_node, _node_text(name_nodes[0], src))
-    return None
+    return _name_scoped_parent(def_node, name_nodes, language, src)
 
 
 def _cpp_parent_name(
@@ -907,7 +1016,7 @@ def _finalize_symbols(
     if lang == "python":
         symbols = _drop_python_rebindings(symbols)
         split_python_property_mutators(symbols)
-    if lang in _TS_JS_LANGUAGES:
+    if lang in (*_TS_JS_LANGUAGES, "luau"):
         split_type_value_twins(symbols)
     if lang == "rust":
         # Here and not at extraction: a macro block may hold one of the impls.

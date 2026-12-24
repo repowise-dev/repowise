@@ -709,8 +709,14 @@ _VALUE_KINDS = frozenset({"constant", "variable", "function"})
 _TYPE_SUFFIX = "#type"
 
 
+def _is_valued_twin_kind(symbol: Symbol) -> bool:
+    if symbol.kind in _VALUE_KINDS:
+        return True
+    return symbol.language == "luau" and symbol.kind == "class"
+
+
 def split_type_value_twins(symbols: list[Symbol]) -> None:
-    valued = {symbol.id for symbol in symbols if symbol.kind in _VALUE_KINDS}
+    valued = {symbol.id for symbol in symbols if _is_valued_twin_kind(symbol)}
     for symbol in symbols:
         if symbol.kind in _TYPE_ONLY_KINDS and symbol.id in valued:
             symbol.id = f"{symbol.id}{_TYPE_SUFFIX}"
