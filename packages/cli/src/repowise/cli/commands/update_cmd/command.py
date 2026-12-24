@@ -58,6 +58,7 @@ from repowise.cli.helpers import (
 )
 from repowise.cli.ui.mode_names import scope_line
 from repowise.core.cache_seal import sweep_orphan_temps
+from repowise.core.damaged_index import damaged_index
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.ingestion.extractor_claims import (
     EXTRACTOR_CLAIMS_KEY,
@@ -770,7 +771,7 @@ def _errors_reported(run: UpdateRun):
         raise  # The owning update reports this only after saving the hold.
     except Exception as exc:
         if run.emitter is not None:
-            run.emitter.error(str(exc))
+            run.emitter.error(" ".join(damaged_index(exc) or (str(exc),)))
         raise
 
 
