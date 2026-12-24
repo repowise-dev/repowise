@@ -117,6 +117,8 @@ class FlowStep:
     # How the caller reaches this step, one of :data:`RELATIONS`. Only ``calls`` reads
     # as "then it runs".
     relation: str = "calls"
+    # Its place by weight among the steps of the same caller, 0 for the heaviest.
+    rank: int = 0
 
 
 #: ``calls``; ``passes_to``: handed over as a value, for the receiver to run;
@@ -369,16 +371,16 @@ class _Walk:
             if node == root and (runs := self.answer(root)) != root:
                 fresh.append((runs, replace(UNPLACED, named=root)))
             chosen = self.choose(fresh, depth)
-            taken = {c for c, _ in chosen}
-            self.other_calls[node] = sorted(
-                {site.line for c, site in fresh if c not in taken and site.line}
-            )
             for callee, site in chosen:
                 if len(self.kept) >= MAX_STEPS:
                     break
                 counter += 1
                 prio = self._keep(node, callee, site, depth + 1)
                 heapq.heappush(heap, (-prio, counter, callee, depth + 1))
+            taken = self.kept[node]
+            self.other_calls[node] = sorted(
+                {site.line for c, site in fresh if c not in taken and site.line}
+            )
 
     def _keep(self, parent: str, callee: str, site: CallSite, depth: int) -> float:
         """Record *callee* under *parent*; return its expansion priority."""
@@ -409,7 +411,7 @@ def trace(
     walk.expand(root)
     steps: list[FlowStep] = []
 
-    def visit(node: str, depth: int, parent: int) -> None:
+    def visit(node: str, depth: int, parent: int, rank: int = 0) -> None:
         site = walk.sites[node]
         # ``super().save()`` runs the base itself, whatever another call to it can run.
         one_of = () if site.on_base else walk.one_of.get(node, ())
@@ -425,11 +427,13 @@ def trace(
                 has_body=not one_of or walk.has_body(node),
                 via=site.named,
                 relation=site.relation,
+                rank=rank,
             )
         )
         here = len(steps) - 1
-        for child in sorted(walk.kept[node], key=lambda c: (walk.sites[c].order, c)):
-            visit(child, depth + 1, here)
+        by_weight = walk.kept[node]
+        for child in sorted(by_weight, key=lambda c: (walk.sites[c].order, c)):
+            visit(child, depth + 1, here, by_weight.index(child))
 
     visit(root, 0, -1)
     names = {s.name.rsplit(".", 1)[-1] for s in steps}
