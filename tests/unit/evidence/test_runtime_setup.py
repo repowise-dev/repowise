@@ -11,6 +11,7 @@ import pytest
 
 from repowise.core.analysis.published_packages import BuildFacts, go_main_packages
 from repowise.core.code_origin import is_benchmark_function, is_benchmark_path
+from repowise.core.entries.programs import console_scripts, python_scripts
 from repowise.core.evidence.runtime_setup import (
     ARGS_PLACEHOLDER,
     RuntimeInputs,
@@ -20,7 +21,6 @@ from repowise.core.evidence.runtime_setup import (
     stores_run,
 )
 from repowise.core.evidence.setup import evidence_setup, offered_classes, runtime_offer
-from repowise.core.generation.flow_entries import console_scripts, python_scripts
 from repowise.core.test_runners.stacks import detect_repo_stacks
 
 SHA = "a" * 40
