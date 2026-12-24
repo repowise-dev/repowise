@@ -39,12 +39,22 @@ def update_pending_commits(target: Any, since: float, update: Callable[[Path, bo
 
 
 def _waiting(start: Path, since: float) -> Iterator[tuple[Path, str]]:
-    from repowise.core.update_lock import release_own_update_lock
+    from repowise.core.update_lock import (
+        read_update_lock,
+        read_workspace_update_lock,
+        release_own_update_lock,
+    )
+    from repowise.core.workspace.config import find_workspace_root
 
-    for path in _locked_repos(start):
+    root = find_workspace_root(start)
+    if root is not None and read_workspace_update_lock(root) is not None:
+        return  # Another update holds it now, and looks for them when it ends.
+    for path in _locked_repos(start, root):
         # An update keeps its lock until the process exits. Freed before the marker
         # is read, so a commit made after that runs its own update.
         release_own_update_lock(path)
+        if read_update_lock(path) is not None:
+            continue
         # An older marker is no commit this run turned away: its repo may not be
         # the one asked for, and an update of it can cost model calls.
         if not update_pending_since(path, since):
@@ -54,11 +64,20 @@ def _waiting(start: Path, since: float) -> Iterator[tuple[Path, str]]:
             yield path, head
 
 
-def _locked_repos(start: Path) -> list[Path]:
-    """*start*, and in a workspace every member: they share its lock."""
-    from repowise.core.workspace.config import WorkspaceConfig, find_workspace_root
+def member_alias(target: Any, path: Path) -> str | None:
+    """The name *path* has in the workspace *target* updates, if it updates one."""
+    if not target.is_workspace:
+        return None
+    for entry in target.ws_config.repos:
+        if (target.ws_root / entry.path).resolve() == path:
+            return entry.alias
+    return None
 
-    root = find_workspace_root(start)
+
+def _locked_repos(start: Path, root: Path | None) -> list[Path]:
+    """*start*, and in the workspace at *root* every member: they share its lock."""
+    from repowise.core.workspace.config import WorkspaceConfig
+
     if root is None:
         return [start]
     try:
@@ -71,7 +90,4 @@ def _locked_repos(start: Path) -> list[Path]:
 def _covered(target: Any, path: Path) -> bool:
     if not target.is_workspace:
         return path == target.repo_path
-    if target.repo_filter is None:
-        return True
-    entry = target.ws_config.get_repo(target.repo_filter)
-    return path == (target.ws_root / entry.path).resolve()
+    return target.repo_filter in (None, member_alias(target, path))

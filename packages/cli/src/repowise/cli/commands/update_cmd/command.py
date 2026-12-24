@@ -540,6 +540,15 @@ def update_command(
         defer_docs=defer_docs,
     )
     started = time.time()
+    # Before the run: it can index a repo, which changes what no path resolves to.
+    target = None
+    with contextlib.suppress(click.ClickException):  # run_update reports it
+        target = resolve_command_target(
+            path=path,
+            workspace_flag=workspace,
+            no_workspace_flag=no_workspace,
+            repo_alias=repo_alias,
+        )
     outcomes = [
         run_update(
             path=path,
@@ -554,10 +563,11 @@ def update_command(
             **options,
         )
     ]
-    if outcomes[0] not in (UpdateOutcome.DEFERRED, UpdateOutcome.DRY_RUN) and not dry_run:
+    updated = not dry_run and outcomes[0] not in (UpdateOutcome.DEFERRED, UpdateOutcome.DRY_RUN)
+    if target is not None and updated:
         from repowise.core.workspace.update import member_error
 
-        from .pending import update_pending_commits
+        from .pending import member_alias, update_pending_commits
 
         def update_again(repo_path: Path, covered: bool) -> None:
             # Under JSON the first run sent the one ``done`` event and left the
@@ -567,20 +577,18 @@ def update_command(
                 no_docs = False if docs_flag is False else None
                 given = dict(concurrency=concurrency, index_only=index_only, docs_flag=no_docs)
             given["verbose"] = verbose and progress != "json"
+            where: dict[str, Any] = dict(path=str(repo_path), no_workspace=True)
+            alias = member_alias(target, repo_path)
+            if alias is not None:  # a workspace update refreshes the links between repos too
+                where = dict(path=str(target.ws_root), workspace=True, repo_alias=alias)
             try:
-                outcomes.append(run_update(path=str(repo_path), no_workspace=True, **given))
+                outcomes.append(run_update(**where, **given))
             except Exception as exc:
                 if repo_path == target.repo_path:
                     raise
                 outcomes.append(UpdateOutcome.MEMBERS_FAILED)
                 _print_member_error(repo_path.name, member_error(exc))
 
-        target = resolve_command_target(
-            path=path,
-            workspace_flag=workspace,
-            no_workspace_flag=no_workspace,
-            repo_alias=repo_alias,
-        )
         update_pending_commits(target, started, update_again)
     if UpdateOutcome.PRUNE_REFUSED in outcomes:
         raise failed_exit("prune_held")
@@ -752,6 +760,7 @@ def _start_run(opts: UpdateOptions) -> UpdateRun:
     """Start the run clock and pick the progress output (rich or JSON events)."""
     # ``run`` is the denominator of every stage row; stages nest and overlap.
     run = UpdateRun(start=time.monotonic(), timings=PhaseTimings(), defer_docs=opts.defer_docs)
+    run.dry_run = opts.dry_run
     run.timings.start("run")
 
     if opts.progress == "json":
@@ -1559,7 +1568,7 @@ def _acquire_update_lock(run: UpdateRun) -> UpdateOutcome | None:
     if init_owner is not None:
         from repowise.cli.platform import telemetry
 
-        write_update_pending(repo_path, head)
+        _leave_head_pending(run)
         console.print(
             "[yellow]A `repowise init` is running on this repo; "
             "deferring this update until it finishes.[/yellow]"
@@ -1594,6 +1603,13 @@ def _acquire_update_lock(run: UpdateRun) -> UpdateOutcome | None:
     return None
 
 
+def _leave_head_pending(run: UpdateRun) -> bool:
+    """Leave HEAD for the running update to pick up; a dry run asks for no update."""
+    if not run.dry_run:
+        write_update_pending(run.repo_path, run.head)
+    return not run.dry_run
+
+
 def _report_workspace_lock_held(run: UpdateRun, existing_lock: dict) -> None:
     """Defer to the workspace update in flight, leaving HEAD pending for it.
 
@@ -1610,7 +1626,6 @@ def _report_workspace_lock_held(run: UpdateRun, existing_lock: dict) -> None:
 
     head = run.head
     age = lock_age_seconds(existing_lock)
-    write_update_pending(run.repo_path, head)
     console.print(
         f"[yellow]A workspace update is already running "
         f"(pid {existing_lock.get('pid')}, holding the workspace lock "
@@ -1624,6 +1639,8 @@ def _report_workspace_lock_held(run: UpdateRun, existing_lock: dict) -> None:
             f"pid {existing_lock.get('pid')} is stuck and can be stopped; "
             "this repo will update on the next run.[/yellow]"
         )
+    if not _leave_head_pending(run):
+        return
     console.print(
         f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "
         "the running update or the next one of this repo picks it up. This run "
@@ -1642,7 +1659,6 @@ def _report_lock_held(run: UpdateRun, existing_lock: dict) -> None:
     head = run.head
     age = lock_age_seconds(existing_lock)
     target_short = (existing_lock.get("target_commit") or "")[:8]
-    write_update_pending(run.repo_path, head)
     console.print(
         f"[yellow]Another `repowise update` is already running "
         f"(pid {existing_lock.get('pid')}, target {target_short}, "
@@ -1652,6 +1668,8 @@ def _report_lock_held(run: UpdateRun, existing_lock: dict) -> None:
     if lock_is_suspect(age):
         advice = stuck_lock_advice(existing_lock, log="[bold].repowise/.update.log[/bold]")
         console.print(f"[yellow]{advice}[/yellow]")
+    if not _leave_head_pending(run):
+        return
     console.print(
         f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "
         "the running update or the next one picks it up. This run regenerated "

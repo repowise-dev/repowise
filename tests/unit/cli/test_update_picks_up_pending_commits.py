@@ -6,6 +6,8 @@ commit used to wait for whichever update came next.
 
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
 import subprocess
 import time
@@ -26,6 +28,7 @@ from repowise.core.update_lock import (
     read_update_lock,
     release_update_lock,
     try_acquire_update_lock,
+    update_lock_path,
 )
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from tests.unit.cli.test_update_progress_json import _events, _split_output_runner
@@ -95,6 +98,97 @@ def test_a_commit_made_during_an_update_is_indexed_by_it(
         assert conn.execute("SELECT 1 FROM wiki_symbols WHERE name = 'late'").fetchone()
     if progress == "json":
         assert [event["event"] for event in _events(result)].count("done") == 1
+
+
+@pytest.fixture
+def indexed(tmp_path, monkeypatch) -> Path:
+    monkeypatch.setenv("REPOWISE_SKIP_EDITOR_SETUP", "1")
+    repo = tmp_path / "ws" / "api"
+    _repo(repo)
+    (repo / ".repowise" / "state.json").unlink()
+    init = CliRunner().invoke(cli, ["init", str(repo), "--index-only", "--yes"])
+    assert init.exit_code == 0, init.output
+    release_update_lock(repo)
+    return repo
+
+
+def test_an_amend_that_changes_no_file_is_recorded_once(indexed, monkeypatch) -> None:
+    _commit(indexed, "def alpha():\n    return 2\n")
+    real, runs = command.run_update, []
+
+    def run_update(**options: Any) -> command.UpdateOutcome:
+        outcome = real(**options)
+        runs.append(outcome)
+        if len(runs) == 1:
+            _git(indexed, "commit", "-q", "--amend", "-m", "reworded")
+            write_update_pending(indexed, _git(indexed, "rev-parse", "HEAD"))
+        return outcome
+
+    monkeypatch.setattr(command, "run_update", run_update)
+    args = ["update", str(indexed), "--no-workspace", "--index-only"]
+    result = CliRunner().invoke(cli, args)
+    release_update_lock(indexed)
+
+    assert result.exit_code == 0, result.output
+    assert len(runs) == 2
+    assert load_state(indexed)["last_sync_commit"] == _git(indexed, "rev-parse", "HEAD")
+    assert read_update_pending(indexed) is None
+
+
+def test_a_member_is_picked_up_through_the_workspace(indexed, monkeypatch) -> None:
+    """Its links to the other repos are refreshed for the second commit too."""
+    from repowise.core.workspace import update as workspace_update
+
+    root = indexed.parent
+    _repo(root / "web")
+    names = ("api", "web")
+    WorkspaceConfig(repos=[RepoEntry(path=name, alias=name) for name in names]).save(root)
+    _commit(indexed, "def alpha():\n    return 2\n")
+    real_analyze, seen = command._analyze_changes, []
+    real_hooks, linked = workspace_update.run_cross_repo_hooks, []
+
+    def analyze(run: Any) -> None:
+        if not seen:
+            _commit(indexed, "def late():\n    pass\n")
+            seen.append(command.run_update(path=str(indexed), no_workspace=True))
+        real_analyze(run)
+
+    async def hooks(ws_config: Any, ws_root: Path, changed: list[str], **kwargs: Any) -> Any:
+        linked.append(changed)
+        return await real_hooks(ws_config, ws_root, changed, **kwargs)
+
+    monkeypatch.setattr(command, "_analyze_changes", analyze)
+    monkeypatch.setattr(workspace_update, "run_cross_repo_hooks", hooks)
+    result = CliRunner().invoke(cli, ["update", str(root), "--repo", "api"])
+    release_update_lock(indexed)
+
+    assert result.exit_code == 0, result.output
+    assert seen == [command.UpdateOutcome.DEFERRED]
+    assert load_state(indexed)["last_sync_commit"] == _git(indexed, "rev-parse", "HEAD")
+    assert linked == [["api"], ["api"]]
+
+
+def test_a_dry_run_leaves_no_commit_for_another_update(indexed) -> None:
+    _commit(indexed, "def alpha():\n    return 2\n")
+    holder = {"pid": os.getppid(), "target_commit": "def", "started_at": time.time()}
+    update_lock_path(indexed).write_text(json.dumps(holder), encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["update", str(indexed), "--no-workspace", "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert "already running" in result.output
+    assert "marked as pending" not in result.output
+    assert read_update_pending(indexed) is None
+
+
+def test_a_repo_another_update_holds_is_left_to_it(tmp_path) -> None:
+    repo = tmp_path / "repo"
+    _repo(repo)
+    write_update_pending(repo, _commit(repo, "x = 1\n"))
+    holder = {"pid": os.getppid(), "target_commit": "def", "started_at": time.time()}
+    update_lock_path(repo).write_text(json.dumps(holder), encoding="utf-8")
+
+    update_pending_commits(_single(repo), 0, lambda *_: pytest.fail("another update runs"))
 
 
 def test_it_stops_when_an_update_cannot_advance_the_index(tmp_path) -> None:
@@ -179,20 +273,25 @@ def test_a_failing_member_is_named_after_the_finished_update(tmp_path, monkeypat
     WorkspaceConfig(repos=[RepoEntry(path=n, alias=n) for n in ("api", "web")]).save(tmp_path)
     waiting = _commit(tmp_path / "web", "x = 1\n")
     updated: list[str] = []
+    given: dict[str, Any] = {}
 
     def run_update(path: str, **options: Any) -> command.UpdateOutcome:
         updated.append(Path(path).name)
         write_update_pending(tmp_path / "web", waiting)
-        assert options["index_only"]
         if updated[-1] == "web":
+            given.update(options)
             raise RuntimeError("no provider here")
         return command.UpdateOutcome.REGENERATED
 
     monkeypatch.setattr(command, "run_update", run_update)
     result = CliRunner().invoke(
-        cli, ["update", str(tmp_path / "api"), "--no-workspace", "--index-only"]
+        cli,
+        ["update", str(tmp_path / "api"), "--no-workspace", "--no-docs", "--model", "m", "--yes"],
     )
 
     assert updated == ["api", "web"]
+    # No pages, as asked; the rest of the options were for the other repo.
+    assert given["docs_flag"] is False
+    assert not {"model", "yes", "include_working_tree"} & set(given)
     assert "no provider here" in result.output
     assert result.exit_code == EXIT_DEGRADED

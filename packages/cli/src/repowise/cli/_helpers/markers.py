@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from repowise.cli._helpers.git import as_commit_id
+from repowise.cli._helpers.git import as_commit_id, get_head_commit
 from repowise.cli._helpers.paths import ensure_repowise_dir, get_repowise_dir
 
 # ---------------------------------------------------------------------------
@@ -141,12 +141,13 @@ def clear_update_pending(repo_path: Path) -> None:
 def _pending_commit_still_ahead(
     repo_path: Path, pending_head: str, indexed_head: str | None
 ) -> bool:
-    """True only when ``pending_head`` is a resolvable commit strictly ahead of
-    ``indexed_head`` — a newer commit the index has not caught up to yet.
+    """Whether the index still has to catch up to ``pending_head``.
 
-    Equal commits, ancestors of ``indexed_head``, and commits that no longer
-    resolve (rebased or gc'd away) all return ``False``, so the caller clears
-    them instead of leaving the marker behind forever.
+    It does when ``pending_head`` is strictly ahead of ``indexed_head``, or is
+    the checked-out commit: after an amend or a rebase the indexed one is no
+    ancestor. Equal commits, older ones and ones that no longer resolve return
+    ``False``, so the caller clears them instead of leaving the marker behind
+    forever.
     """
     if not indexed_head or pending_head == indexed_head:
         return False
@@ -156,15 +157,14 @@ def _pending_commit_still_ahead(
         return False
     try:
         # ``indexed_head`` is an ancestor of ``pending_head`` => pending is
-        # newer than what we indexed and worth keeping. A non-zero exit
-        # (including an unresolvable pending commit) means "not ahead".
+        # newer than what we indexed and worth keeping.
         result = subprocess.run(
             ["git", "merge-base", "--is-ancestor", "--end-of-options", indexed_head, pending_head],
             cwd=str(repo_path),
             capture_output=True,
             timeout=10,
         )
-        return result.returncode == 0
+        return result.returncode == 0 or pending_head == get_head_commit(repo_path)
     except Exception:
         return False
 
@@ -184,8 +184,8 @@ def consume_update_pending(repo_path: Path, indexed_head: str | None) -> None:
     A bailed update writes the latest HEAD to ``.update.pending`` (see
     :func:`write_update_pending`) so the in-flight update can tell more commits
     landed. The update that actually holds the lock calls this when it
-    finishes: the marker is obsolete unless it points to a commit strictly
-    *ahead* of the one just indexed. The previous consumer only cleared on an
+    finishes: the marker is obsolete unless it points to a commit the index
+    still has to catch up to. The previous consumer only cleared on an
     exact ``pending == head`` match, so once HEAD advanced past the pending
     commit (or that commit was rebased away) the marker leaked indefinitely.
     """

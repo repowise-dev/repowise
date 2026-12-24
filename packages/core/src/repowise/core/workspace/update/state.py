@@ -85,8 +85,9 @@ def clear_stale_update_pending(repo_path: Path, indexed_head: str | None) -> Non
 
     A deferred update records the latest HEAD in this marker; the update that
     holds the lock calls this on success. The marker is kept only when it
-    points strictly *ahead* of ``indexed_head``; equal, ancestor and
-    unresolvable commits are cleared.
+    points strictly *ahead* of ``indexed_head``, or at the checked-out commit
+    (after an amend or a rebase the indexed one is no ancestor); equal, older
+    and unresolvable commits are cleared.
     """
     pending_path = repo_path / ".repowise" / ".update.pending"
     try:
@@ -96,11 +97,11 @@ def clear_stale_update_pending(repo_path: Path, indexed_head: str | None) -> Non
     if pending_head and indexed_head and pending_head != indexed_head:
         try:
             # indexed_head is an ancestor of pending_head => strictly ahead,
-            # keep it. Non-zero (incl. unresolvable pending) => safe to clear.
+            # keep it.
             ahead = run_git(
                 ["merge-base", "--is-ancestor", indexed_head, pending_head], repo_path, timeout=10
             )
-            if ahead.returncode == 0:
+            if ahead.returncode == 0 or pending_head == get_head_commit(repo_path):
                 return
         except Exception:
             pass
