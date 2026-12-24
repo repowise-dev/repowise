@@ -610,6 +610,15 @@ class TestWorkspaceExportsField:
         assert resolve_via_workspaces("@org/ui/access", ctx) == found
         assert resolve_via_workspaces("@org/ui/lib/rbac", ctx) == found
 
+    def test_exports_win_over_a_nested_manifest_of_the_same_subpath(self, tmp_path: Path) -> None:
+        # Node reads the subpath from ``exports`` and never opens ``rbac/package.json``.
+        _setup_workspace(tmp_path, "@org/ui", {"exports": {"./rbac": "./dist/src/rbac/index.js"}})
+        nested = tmp_path / "packages/ui/rbac/package.json"
+        nested.parent.mkdir(parents=True)
+        nested.write_text('{"main": "./other.ts"}')
+        ctx = _ctx(tmp_path, ["packages/ui/src/rbac/index.ts", "packages/ui/rbac/other.ts"])
+        assert resolve_via_workspaces("@org/ui/rbac", ctx) == "packages/ui/src/rbac/index.ts"
+
     def test_exports_checked_in_build_that_keeps_src_is_not_read_as_source(
         self, tmp_path: Path
     ) -> None:
