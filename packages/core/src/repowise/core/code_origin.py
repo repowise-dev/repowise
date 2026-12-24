@@ -43,8 +43,10 @@ from .copied_code import (
     squash,
 )
 from .support_paths import (
+    BENCHMARK_DIR_TOKENS,
     DOC_EXTENSIONS,
     EXAMPLE_DIR_TOKENS,
+    SOURCE_ROOT,
     is_compound_example_dir,
     is_example_app_dir,
 )
@@ -1198,7 +1200,7 @@ _DOCS_ROOT_TOKENS = frozenset({"docs", "docs_src"})
 # run the system (tooling below). Unlike ``support_paths`` these count only as
 # the first segment or under a docs root: ``src/pkg/examples/`` is as often
 # shipped code (an example registry, a runner) as a sample.
-_EXAMPLE_TOKENS = (EXAMPLE_DIR_TOKENS - {"bench", "benches", "benchmarks"}) | {"playground"}
+_EXAMPLE_TOKENS = (EXAMPLE_DIR_TOKENS - BENCHMARK_DIR_TOKENS) | {"playground"}
 _TUTORIAL_PREFIX = "tutorial"
 
 
@@ -1211,14 +1213,13 @@ def _is_example_dir(segment: str) -> bool:
 # (ripgrep's ``crates/grep/examples/``). Outside a ``src/`` tree only: under
 # it, ``examples`` is a module of the crate.
 _TOOL_EXAMPLE_DIRS = {".rs": "examples"}
-_SOURCE_ROOT = "src"
 
 
 def _is_tool_example(name: str, dirs: list[str]) -> bool:
     example_dir = _TOOL_EXAMPLE_DIRS.get(PurePosixPath(name).suffix.lower())
     if example_dir is None or example_dir not in dirs:
         return False
-    return _SOURCE_ROOT not in dirs[: dirs.index(example_dir)]
+    return SOURCE_ROOT not in dirs[: dirs.index(example_dir)]
 
 
 # A docs-named folder that is not plainly ``docs`` counts only with evidence:
@@ -1642,7 +1643,7 @@ def _is_tooling_dir(i: int, d: str, dirs: list[str]) -> bool:
     if d == _TOOLS_DIR:
         return i == 0 or dirs[i - 1] in _TOOLS_PARENT_DIRS
     if d in _SOURCE_MODULE_TOKENS:
-        return _SOURCE_ROOT not in dirs[:i]
+        return SOURCE_ROOT not in dirs[:i]
     return d != _SERVED_SCRIPTS_DIR or _SERVED_DIRS.isdisjoint(dirs[:i])
 
 

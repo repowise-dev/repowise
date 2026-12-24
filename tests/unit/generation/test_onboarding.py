@@ -608,6 +608,13 @@ def test_how_it_works_reads_an_application_main_as_a_service() -> None:
     assert ctx.archetype == "service"
     assert ctx.archetype_evidence == [f"application main: `{main}`"]
 
+    # So does one in the package project generators name by default.
+    main = "src/main/java/com/example/demo/DemoApplication.java"
+    sig = replace(sig, repo_structure=replace(sig.repo_structure, application_mains=[main]))
+    ctx = spec.build_context(sig)
+    assert ctx is not None
+    assert ctx.archetype_evidence == [f"application main: `{main}`"]
+
     # A sample main shipped with a library does not make the repo a service.
     sample = "examples/demo/src/main/java/org/acme/DemoApplication.java"
     sig = replace(sig, repo_structure=replace(sig.repo_structure, application_mains=[sample]))

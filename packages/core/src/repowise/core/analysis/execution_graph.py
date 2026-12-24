@@ -26,7 +26,7 @@ from repowise.core.code_origin import CodeOrigin, code_origin
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES
 from repowise.core.ingestion.resolution_basis import RETIRED_GUESSES
 from repowise.core.ingestion.symbol_identity import file_of_symbol, module_symbol_id
-from repowise.core.support_paths import is_example_path
+from repowise.core.support_paths import is_example_project_path
 from repowise.core.test_paths import is_test_double_path, is_test_related_path
 
 UNRELIABLE_EXECUTION_ORIGINS = RETIRED_GUESSES | {"global_unique"}
@@ -74,7 +74,7 @@ def is_excluded_execution_path(path: str, *, is_test: bool | None = None) -> boo
     return (
         test
         or is_test_double_path(path)
-        or is_example_path(path)
+        or is_example_project_path(path)
         or code_origin(path, is_test=is_test) in _NOT_IN_FLOWS
     )
 
