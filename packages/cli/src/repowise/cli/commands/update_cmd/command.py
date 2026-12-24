@@ -3213,8 +3213,7 @@ def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if _index_moved_ahead(run):
         # Saving what this run read earlier would undo that update's record.
         release_update_lock(run.repo_path)
-        if not opts.dry_run:
-            write_update_pending(run.repo_path, run.head)
+        _leave_head_pending(run)
         console.print(
             "[yellow]Another update changed this index while this one was starting. "
             "Nothing was written: run `repowise update` again.[/yellow]"
