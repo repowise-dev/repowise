@@ -800,19 +800,21 @@ def _one_repo_strategy(providers: list[Contract]) -> LinkStrategy:
 
 
 def own_repo_mounts(state: MatchState, consumer: Contract) -> bool:
-    """Whether one route of *consumer*'s own repo serves it once mount and version prefixes are off.
+    """Whether one route of *consumer*'s own repo is its path behind a mount or version prefix.
 
     A call through a client wrapper names neither host nor base, so its path may lack the
     prefix the wrapper adds (``/auth/login`` for ``/api/v1/auth/login``). Another repo that
     declares the shorter path word for word is then weaker evidence, and the call is left to
-    :func:`candidate_pass`. Two such routes do not say which one it calls, so they change
-    nothing. A native ``fetch`` writes the whole path, so it is not asked, and neither is a
-    call its own service already serves.
+    :func:`candidate_pass`. A wrapper only adds: a route under another version, or one with
+    a parameter in front, is not the call's. Nor is one of two routes that pass links. A
+    native ``fetch`` writes the whole path, so it is not asked, and neither is a call its own
+    service already serves.
     """
     if (
         not is_relative(consumer)
         or reaches_own_origin(consumer)
         or consumer.meta.get("target_repo")
+        or consumer.meta.get("host_prefix")
         or state.is_matched(consumer)
     ):
         return False
@@ -824,7 +826,11 @@ def own_repo_mounts(state: MatchState, consumer: Contract) -> bool:
         for p in _mount_index(state).get(_candidate_http_path(split[1]), ())
         if p.repo == consumer.repo and _method_fits(split[0], p)
     ]
-    return len(own) == 1 and not internal(own[0], consumer) and accepts(own[0], consumer)
+    if len(own) != 1 or internal(own[0], consumer) or not accepts(own[0], consumer):
+        return False
+    served = _split_http_id(normalize_contract_id(own[0].contract_id))
+    prefix = served[1].removesuffix(split[1]) if served is not None else ""
+    return bool(prefix) and prefix != served[1] and "{" not in prefix
 
 
 def _mount_index(state: MatchState) -> dict[str, list[Contract]]:

@@ -92,8 +92,15 @@ def test_the_own_repo_wins_with_a_mount_prefix_the_call_does_not_show() -> None:
         [("orders", "/api/v1/orders"), ("web", "/api/v1/orders")],
         [("web", "/api/v1/orders")],
         [("orders", "/shop/orders")],
+        [("orders", "/{param}/orders")],
     ],
-    ids=["two services", "another service and its own", "its own service", "not a mount prefix"],
+    ids=[
+        "two services",
+        "another service and its own",
+        "its own service",
+        "not a mount prefix",
+        "a parameter in front",
+    ],
 )
 def test_the_exact_route_wins_without_one_prefixed_route_elsewhere_in_the_repo(own: list) -> None:
     assert _links(_orders(*own)) == {_OTHER}
@@ -104,12 +111,23 @@ def test_the_exact_route_wins_without_one_prefixed_route_elsewhere_in_the_repo(o
     [
         ({"client": "fetch"}, None),
         ({"base_token": "API_URL"}, None),
+        ({"host_prefix": "orders-"}, None),
         ({"host": "orders-api"}, {"orders-api": "b"}),
     ],
-    ids=["native fetch", "unread base", "mapped host"],
+    ids=["native fetch", "unread base", "part of a host", "mapped host"],
 )
 def test_a_call_that_says_where_it_goes_keeps_the_exact_route(meta: dict, bases) -> None:
     assert _links(_orders(("orders", "/api/orders"), **meta), bases) == {_OTHER}
+
+
+@pytest.mark.parametrize("own", ["/api/v1/orders", "/rest/orders", "/orders"])
+def test_a_route_that_is_not_the_whole_call_behind_a_prefix_does_not_win(own: str) -> None:
+    contracts = [
+        _c("b", "orders", "provider", "http::GET::/api/v2/orders"),
+        _c("a", "orders", "provider", f"http::GET::{own}"),
+        _c("a", "web", "consumer", "http::GET::/api/v2/orders"),
+    ]
+    assert _links(contracts) == {_OTHER}
 
 
 def test_a_call_its_own_service_serves_is_not_moved_to_a_prefixed_route() -> None:
