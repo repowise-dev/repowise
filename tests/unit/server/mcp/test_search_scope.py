@@ -145,13 +145,15 @@ async def test_uses_in_the_scope_are_listed_for_a_name_defined_outside_it(monore
 
 async def test_reading_the_scope_leaves_the_uses_under_another_name_unsettled(monorepo, tmp_path):
     renamed = "renamed on import or export: packages/ui/view.py"
-    served = ([], [renamed, "low-confidence call edges", "java: same-package use is not scanned"])
+    read = "member: calls through untyped receivers are not scanned"
+    stale = "stale: 1 graph call lines no longer name it"
+    served = ([], [renamed, read, stale])
     names = ["settle_account"]
 
     with searching_in("packages/ui"):
         _rows, reasons = await _in_scope_lines(served, tmp_path, names, names)
 
-    assert reasons == [renamed]
+    assert reasons == [renamed, stale]
 
 
 def _commit_files(root: Path, files: dict[str, str]) -> None:
@@ -164,13 +166,21 @@ def _commit_files(root: Path, files: dict[str, str]) -> None:
 
 
 async def test_a_document_that_names_a_symbol_defined_elsewhere_is_listed(monorepo, tmp_path):
-    text = "Call settle_account to settle.\n\u8c03\u7528settle_account\u7ed3\u7b97\nunsettle_account\n"
+    text = "Call settle_account to settle.\n\u8c03\u7528settle_account\u7ed3\u7b97\nunsettle_account\nsettle_account\u00e9\n"
     _commit_files(tmp_path, {"docs/guide.md": text})
 
     result = await _search("settle_account", scope="docs")
 
     assert [r["line"] for r in result["lines"]] == [1, 2]
     assert result["complete"] is True
+
+
+async def test_every_name_of_the_query_is_read_in_the_scope(monorepo, tmp_path):
+    _commit_files(tmp_path, {"packages/ui/d.py": "foo_bar = settle_account()\nfoo_bar += 1\n"})
+
+    result = await _search("settle_account foo_bar", scope="packages/ui")
+
+    assert {r["line"] for r in result["lines"]} == {1, 2}
 
 
 async def test_another_symbol_of_the_name_in_the_scope_is_listed_whole(monorepo, tmp_path):

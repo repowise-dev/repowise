@@ -1913,14 +1913,11 @@ async def _dispatch_kin(
 
 
 #: The reasons that doubt only lines spelling the name, which a read of every file for
-#: the name settles. The rest leave a use under another name open.
-SPELLED_LINE_REASONS = re.compile(
-    r"call edges without line numbers|low-confidence call edges|stale: |over \d+ sites"
-    r"|(?:member: )?an unscanned file names it|\d+ more unscanned files hold the name"
-    r"|member: calls through untyped receivers|another class defines its own member"
-    r"|may be called through a module object"
-    r"|[\w ]+: (?:same-package use is not scanned|no package declaration)"
-    r"|[\w ]+: another package shares its directory"
+#: the name settles. The rest may hide a use under another name.
+SPELLED_LINE_REASONS = (
+    "member: calls through untyped receivers",
+    "another class defines its own member",
+    "may be called through a module object",
 )
 
 

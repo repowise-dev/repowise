@@ -778,20 +778,24 @@ def scan_literal(
     return _scan(root, files, pattern, _definition_re(needle, word).search, needle.encode("utf-8"))
 
 
+#: Thai to Lao, Khmer, kana, Han and Hangul, as ranges of a character class.
+_UNSPACED = "\\u0e00-\\u0eff\\u1780-\\u17ff\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af"
+
+
 def _word_bounded(needle: str) -> str:
     """*needle* as a whole word: a bound at an end that is a name character
     or a flag's dash, none before a dot (``.pyi`` ends ``foo.pyi``). After a
     hyphenated needle a hyphen continues the name (``tree-sitter-c`` is not in ``tree-sitter-c-sharp``);
-    before one it may open a flag (``--no-distill-hook``). Beside an ASCII name
-    only ASCII letters continue it: prose in a script with no spaces does not."""
-    name_char = "A-Za-z0-9_$" if needle.isascii() else r"\w$"
-    tail_chars = rf"{name_char}\-" if "-" in needle else name_char
+    before one it may open a flag (``--no-distill-hook``). Prose in a script
+    that sets no space around a name does not continue an ASCII one."""
+    letter = rf"[^\W{_UNSPACED}]" if needle.isascii() else r"\w"
     if re.match(r"[\w$]", needle):
-        head = rf"(?<![{name_char}])"
+        head = rf"(?<!{letter})(?<!\$)"
     else:
         # A flag (``-x``) is not the tail of ``foo-x`` or ``--x``.
-        head = rf"(?<![{name_char}\-])" if needle.startswith("-") else ""
-    tail = rf"(?![{tail_chars}])" if re.search(r"[\w$]$", needle) else ""
+        head = rf"(?<!{letter})(?<![$\-])" if needle.startswith("-") else ""
+    after = r"[$\-]" if "-" in needle else r"\$"
+    tail = rf"(?!{letter}|{after})" if re.search(r"[\w$]$", needle) else ""
     return f"{head}{re.escape(needle)}{tail}"
 
 
@@ -1459,20 +1463,20 @@ async def _in_scope_lines(
 
     An edit set spans the repo, so a symbol's uses in the scope are kept
     wherever it is defined. It leaves out prose and other symbols of the name,
-    so every line of the scope that spells what was asked for is added. That
-    read settles a doubt about such lines, never one about a use under another
-    name. A qualified query (``Engine.run``) is not every line spelling ``run``:
-    only its own text is read, and settles nothing.
+    so every line of the scope that spells one of *candidates* is added. That
+    read settles a doubt about lines spelling *names*, never one about a use
+    under another name. A qualified query (``Engine.run``) is not every line
+    spelling ``run``: only its own text is read, and settles nothing.
     """
     rows = [r for r in served[0] if searched(r["path"])]
     qualified = not set(names) <= set(candidates)
     reasons = [
         _SHARED_NAME.sub(r"\1: uses under another name are not searched", r)
         for r in served[1]
-        if qualified or not SPELLED_LINE_REASONS.match(r)
+        if qualified or not r.startswith(SPELLED_LINE_REASONS)
     ]
     seen = {(r["path"], r["line"]) for r in rows}
-    for name in candidates if qualified else names:
+    for name in candidates:
         found, why = await asyncio.to_thread(_scan_listed, root, name, True)
         rows += [r for r in found if (r["path"], r["line"]) not in seen]
         seen.update((r["path"], r["line"]) for r in found)
