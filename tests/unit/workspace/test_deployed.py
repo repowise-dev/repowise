@@ -142,17 +142,24 @@ def test_a_folder_with_no_code_builds_the_code_above_it(tmp_path: Path) -> None:
             "src/cart/cart.py": "x = 1\n",
             "src/images/Dockerfile": "FROM httpd\nCMD x\n",
             "src/proxy/Dockerfile": "FROM envoyproxy/envoy:v1\nCMD x\n",
+            "web/Dockerfile": "FROM java\nCMD y\n",
+            "backup/Dockerfile": "FROM alpine\nCMD ./run.sh\n",
+            "backup/run.sh": "x\n",
             "compose.yml": (
                 "services:\n"
                 "  server: {build: {context: ., dockerfile: docker/server/Dockerfile}, ports: ['8000:8080']}\n"
                 "  images: {build: src/images}\n"
                 "  proxy: {build: src/proxy}\n"
+                "  web: {build: web}\n"
+                "  backup: {build: backup}\n"
             ),
         },
         "src/cart",
     )
     assert _units(found) == [
         ("", "server", "app"),
+        ("", "web", "app"),
+        ("backup", "backup", "app"),
         ("src/images", "images", "app"),
         ("src/proxy", "proxy", "tool"),
     ]
@@ -394,9 +401,9 @@ def test_an_image_is_the_code_it_copies(tmp_path: Path) -> None:
         "libs",
     )
     assert _units(found) == [
+        ("", "both", "app"),
         ("api", "shop", "app"),
         ("api", "worker", "app"),
-        ("both", "both", "app"),
         ("ui", "proxy", "app"),
     ]
 
@@ -454,6 +461,8 @@ def test_what_only_builds_ends_or_tests_is_no_running_program(tmp_path: Path) ->
                 "    depends_on: {tables: {condition: service_completed_successfully}}\n"
                 "  tables: {image: 'shop:dev', command: make tables}\n"
                 "  db-migrate: {image: 'shop:dev', command: migrate}\n"
+                "  setup-worker: {image: 'shop:dev', command: work}\n"
+                "  setup: {image: 'shop:dev', command: wizard, ports: ['80']}\n"
                 "  api-tests: {image: 'shop:dev', command: rspec}\n"
                 "  graphs: {build: grafana}\n"
             ),
@@ -467,6 +476,8 @@ def test_what_only_builds_ends_or_tests_is_no_running_program(tmp_path: Path) ->
     )
     assert [(u.folder, u.name, u.once) for u in found.units if u.kind == "app"] == [
         ("", "db-migrate", True),
+        ("", "setup", False),
+        ("", "setup-worker", False),
         ("", "tables", True),
         ("", "web", False),
         ("aws/resize", "resize", False),

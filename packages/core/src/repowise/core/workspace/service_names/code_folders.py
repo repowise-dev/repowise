@@ -24,6 +24,12 @@ _CODE_SUFFIXES = tuple(
     if spec.is_code and spec.tag not in REGISTRY.infra_languages()
     for suffix in spec.extensions
 )
+_SCRIPT_SUFFIXES = tuple(
+    suffix
+    for spec in REGISTRY.all_specs()
+    if spec.is_code and spec.tag in REGISTRY.infra_languages()
+    for suffix in spec.extensions
+)
 #: Folders that hold how the code is deployed, whatever scripts lie in them.
 _DEPLOY_FOLDERS = frozenset(
     {
@@ -69,12 +75,15 @@ class CodeFolders:
     def __init__(self, root: Path) -> None:
         self._root = root
         self._code: set[str] = set()
+        self._scripts: set[str] = set()
         self._packages: set[str] = set()
 
     def add(self, folder: str, filenames: Iterable[str]) -> None:
         for name in filenames:
             if name.endswith(_CODE_SUFFIXES):
                 self._code.add(folder)
+            elif name.endswith(_SCRIPT_SUFFIXES):
+                self._scripts.add(folder)
             if REGISTRY.is_package_manifest(name):
                 self._packages.add(folder)
 
@@ -104,11 +113,11 @@ class CodeFolders:
         return any(True for c in copies for _ in self._programs(posixpath.join(context, c)))
 
     def _nearest(self, folder: str) -> str:
-        """*folder* when it holds code or says nothing of a deployment, else the nearest folder
-        above that does, but not one that only groups others: ``src`` is no program for
-        holding ``src/cart``."""
+        """*folder* when it holds code, or scripts and is not named for a deployment, else the
+        nearest folder above with code, but not one that only groups others: ``src`` is no
+        program for holding ``src/cart``."""
         above = folder
-        if folder and not any(map(_is_deploy, folder.split("/"))):
+        if folder in self._scripts and not any(map(_is_deploy, folder.split("/"))):
             return folder
         while above and not self.holds(above):
             above = posixpath.dirname(above)

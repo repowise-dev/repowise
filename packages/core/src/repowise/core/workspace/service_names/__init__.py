@@ -114,8 +114,11 @@ _NOT_RUN: frozenset[CodeOrigin] = _NOT_DEPLOYED | {"tooling"}
 _EDITOR_FOLDER = ".devcontainer"
 #: ``docker-compose.test.yml``, ``Dockerfile.e2e``: it runs the tests, not the system.
 _TEST_STACK_RE = re.compile(r"(?:^|[-_.])(?:e2e|tests?)(?:[-_.]|$)", re.IGNORECASE)
-#: ``db-migrate``, ``seed``: a program that ends, whatever starts it.
-_ONCE_RE = re.compile(r"(?:^|[-_.])(?:init|migrat(?:e|ion|ions|or)|seed(?:er)?|setup)(?:[-_.]|$)")
+#: ``db-migrate``, ``seed``: a program that ends, whatever starts it. ``setup-worker`` stays up.
+_ONCE_RE = re.compile(
+    r"^(?!.*(?:api|server|worker))"
+    r"(?:.*[-_.])?(?:init|migrat(?:e|ion|ions|or)|seed(?:er)?|setup)(?:[-_.]|$)"
+)
 _MAX_BYTES = 512_000
 
 
@@ -523,7 +526,7 @@ def _deployed(
         image=w.image,
         command=w.command,
         schedule=w.schedule,
-        once=w.once or bool(_ONCE_RE.search(w.name)),
+        once=w.once or (not w.ports and bool(_ONCE_RE.match(w.name))),
         ports=w.ports,
         host_ports=w.host_ports,
         hosts=w.hosts,
