@@ -15,7 +15,6 @@ from repowise.core.persistence.batches import rows_in
 from repowise.core.persistence.models import GraphNode
 from repowise.core.test_paths import is_test_path, is_test_related_path, is_test_support_path
 
-
 _UNCLASSIFIED = (None, "", "unknown")
 
 
