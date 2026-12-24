@@ -8,7 +8,6 @@ JSONC ``extends`` walk). A committed build is the file itself and is never remap
 
 from __future__ import annotations
 
-import posixpath
 import re
 import subprocess
 from collections.abc import Container
