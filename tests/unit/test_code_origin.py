@@ -2139,6 +2139,13 @@ def test_a_commonjs_module_probing_for_require_stays_production() -> None:
     assert code_origin("lib/loader.js", probe) == "production"
     wrapper = "(function e(t,n,r){ return t + n + r; })(1, 2, 3);\n"
     assert code_origin("lib/sum.js", wrapper) == "production"
+    later = (
+        "(function e(t,n,r){ return t + n + r; })(1, 2, 3);\n"
+        + "// helpers\n" * 40
+        + 'var req = typeof require == "function" && require;\n'
+        + "if (!req) throw new Error('MODULE_NOT_FOUND');\n"
+    )
+    assert code_origin("lib/sum.js", later) == "production"
 
 
 def test_a_workspace_packages_own_banner_stays_production() -> None:

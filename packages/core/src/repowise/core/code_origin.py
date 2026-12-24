@@ -444,6 +444,7 @@ _BROWSERIFY_REQUIRE_PROBE_RE = re.compile(
     r"(?:typeof\s+require\s*==\s*[\"']function[\"']|[\"']function[\"']\s*==\s*typeof\s+require)"
     r"\s*&&\s*require"
 )
+_BROWSERIFY_PRELUDE_SPAN = 400
 _SHEBANG_RE = re.compile(r"\A#![^\n]*\n")
 _EXTRACTED_LICENSE_RE = re.compile(
     r"\A﻿?\s*/\*!\s*For license information please see \S+\.LICENSE\.txt\s*\*/"
@@ -477,10 +478,13 @@ def _is_unminified_bundle(name: str, header: str) -> bool:
 
 
 def _is_browserify_prelude(body: str, code_at: int) -> bool:
+    if not _BROWSERIFY_PRELUDE_RE.match(body, code_at):
+        return False
+    # The probe and the error code both sit in the prelude's own opening.
+    end = code_at + _BROWSERIFY_PRELUDE_SPAN
     return bool(
-        _BROWSERIFY_PRELUDE_RE.match(body, code_at)
-        and _BROWSERIFY_REQUIRE_PROBE_RE.search(body, code_at)
-        and "MODULE_NOT_FOUND" in body
+        _BROWSERIFY_REQUIRE_PROBE_RE.search(body, code_at, end)
+        and "MODULE_NOT_FOUND" in body[code_at:end]
     )
 
 
