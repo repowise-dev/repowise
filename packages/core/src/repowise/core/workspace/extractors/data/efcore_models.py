@@ -10,7 +10,8 @@ Ceiling: an entity is known by its class name alone. A replaced name counts for 
 context that holds a class of that name, or for the nearest of several in the directory
 tree, and for none when two directories are as near. A set of a type parameter is not
 read, and ``ToTable`` inside ``UsingEntity<Join>`` does not rename the ``Join`` class. A chain on a
-variable with a ``{`` in it counts for the entity named last.
+variable with a ``{`` in it counts for the entity named last, and a second name for a
+variable (``var x = order;``) is not followed.
 """
 
 from __future__ import annotations
@@ -63,8 +64,11 @@ _FLUENT_RE = re.compile(
 
 # The variable or parameter that holds a configuration: `var order = b.Entity<Order>()`,
 # `Entity<Order>(order => ` or `EntityTypeBuilder<Order> order`.
-_ASSIGNED_RE = re.compile(r"(\w+)\s*=\s*\w+\s*\.?\s*$")
-_PARAMETER_RE = re.compile(r"\s*(?:(?:\w+\s*)?[(,]\s*(\w+)\s*=>|(\w+)\s*[,)])")
+_ASSIGNED_RE = re.compile(r"(\w+)\s*=\s*[\w.()\s]*$")
+_PARAMETER_RE = re.compile(
+    r"\s*(?:[\w.]+\s*)?[(,]\s*(?:\w+:\s*)?(?:static\s+)?\(?\s*(\w+)\s*\)?\s*=>"
+    r"|\??\s*(\w+)\s*(?:[,);]|=(?!>))"
+)
 _FIRST_WORD_RE = re.compile(r"\s*(\w+)\s*\.")
 
 _FLUENT_TOKENS = ("EntityTypeBuilder", "ModelBuilder", "Entity<")

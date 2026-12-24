@@ -471,6 +471,28 @@ class TestOrmProviders:
         )
         assert {t for path, t in found if path == "Context.cs"} == {"as", "tbl_b"}
 
+    @pytest.mark.parametrize(
+        "configuration",
+        [
+            'void M() { var e = this.mb.Entity<A>(); e.ToTable("t"); }',
+            'void M() { var e = Builder().Entity<A>(); e.ToTable("t"); }',
+            'void M() { mb.Entity<A>(static e => { e.ToTable("t"); }); }',
+            'void M() { mb.Entity<A>((e) => { e.ToTable("t"); }); }',
+            'void M() { mb.Entity<A>(buildAction: e => { e.ToTable("t"); }); }',
+            'void M(EntityTypeBuilder<A>? e) { e.ToTable("t"); }',
+            'EntityTypeBuilder<A> _e; void M() { _e.ToTable("t"); }',
+            'void M() { mb.Entity<A>(e => { e.ToTable("t"); }); '
+            'mb.Entity(type.ClrType, e => { e.ToTable("any"); }); }',
+        ],
+    )
+    def test_efcore_builder_goes_by_any_name(self, tmp_path: Path, configuration: str) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Context="class Db : DbContext { public DbSet<A> As { get; set; } }",
+            Model=f"class Model {{ ModelBuilder mb; {configuration} }}",
+        )
+        assert {t for path, t in found if path == "Context.cs"} == {"t"}
+
     def test_efcore_name_built_from_parts_keeps_the_property_name(self, tmp_path: Path) -> None:
         found = self._efcore_models(
             tmp_path,
