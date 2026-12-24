@@ -21,7 +21,7 @@ import { MICRO_LABEL, NODE_ICON, NOTE, TEXT_LINK } from "./map-styles";
 import { nodeKind } from "./node-kinds";
 import type { SystemPageCopy } from "./page-copy";
 import { buildPartPrompt } from "./part-prompt";
-import { serviceDiagnostics, serviceResolver } from "./system-map-model";
+import { serviceResolver, unmatchedOf } from "./system-map-model";
 import { RUN_ROLES, nameList, questionsFor, type AnswerRow, type PartAnswers, type SystemPart, type SystemView } from "./system-view";
 import type { Trace, TraceMode } from "./trace";
 import type { Impact, LoadImpact } from "./use-impact";
@@ -36,14 +36,6 @@ export interface SystemPageHost extends EvidenceHost {
   repoHref?: ((repo: string) => string | null) | undefined;
   /** The code of one part in its own repository's pages. */
   partHref?: ((repo: string, path: string | null) => string | null) | undefined;
-}
-
-/** Why calls matched nothing, the most common reason first. */
-function reasonList(byReason: Record<string, number>, copy: SystemPageCopy): string {
-  return Object.entries(byReason)
-    .sort((a, b) => b[1] - a[1])
-    .map(([reason, n]) => copy.unmatchedReason(reason, n))
-    .join(", ");
 }
 
 export interface SystemAnswersProps extends SystemPageHost {
@@ -99,7 +91,7 @@ export function SystemAnswers(props: SystemAnswersProps) {
   // Known per service, so only the first program of a service says it.
   const speaks = part.service !== null && view.byService.get(part.service)?.[0]?.id === part.id;
   const unmatched = useMemo(
-    () => serviceDiagnostics(props.diagnostics ?? graph.diagnostics, part.service ?? "", serviceResolver(graph)),
+    () => unmatchedOf(props.diagnostics ?? graph.diagnostics, part.service ?? "", serviceResolver(graph)),
     [props.diagnostics, graph, part.service],
   );
   const asks = questionsFor(part.kind);
@@ -134,7 +126,7 @@ export function SystemAnswers(props: SystemAnswersProps) {
             answers.calls,
             none(answers.outside.length ? copy.callsNoneInside : copy.callsNone),
             links,
-            speaks && unmatched.unmatched > 0 && <p className={NOTE}>{copy.unmatchedCalls(unmatched.unmatched, reasonList(unmatched.unmatchedByReason, copy))}</p>,
+            speaks && unmatched.calls + unmatched.tableReads > 0 && <p className={NOTE}>{copy.unmatched(unmatched)}</p>,
           )}
         {asks.data &&
           column(

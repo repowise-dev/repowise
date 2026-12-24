@@ -11,7 +11,6 @@ type PhraseKey = Exclude<keyof SystemPageCopy, PlainKey>;
 const PLAIN = (Object.keys(SYSTEM_PAGE_COPY) as (keyof SystemPageCopy)[]).filter(
   (key): key is PlainKey => typeof SYSTEM_PAGE_COPY[key] === "string",
 );
-const REASONS = new Set(["no_provider", "external_host", "internal_only", "unlinked", "ambiguous_provider"]);
 const PROVIDED = new Set(["http", "grpc", "socket", "topic", "data", "code"]);
 const KINDS = new Set([
   ...["service", "app", "web", "frontend", "cli", "client", "gateway", "worker", "job", "library", "plugin"],
@@ -74,8 +73,10 @@ export function useSystemPageCopy(): SystemPageCopy {
       likely: (what) => t("likely", { what }),
       importsFrom: (what) => t("importsFrom", { what }),
       importedBy: (what) => t("importedBy", { what }),
-      unmatchedReason: (reason, n) => t(`unmatchedReason.${REASONS.has(reason) ? reason : "other"}`, { n }),
-      unmatchedCalls: (n, reasons) => t("unmatchedCalls", { n, reasons }),
+      unmatched: ({ calls, tableReads, outsideHosts }) => {
+        const said = calls && tableReads ? t("unmatchedBoth", { calls, reads: tableReads }) : calls ? t("unmatchedCalls", { n: calls }) : t("unmatchedReads", { n: tableReads });
+        return outsideHosts ? `${said} ${t("unmatchedOutside", { n: outsideHosts })}` : said;
+      },
       publishesTo: (what) => t("publishesTo", { what }),
       readsFrom: (what) => t("readsFrom", { what }),
       usesTables: (what) => t("usesTables", { what }),

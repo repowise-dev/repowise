@@ -29,22 +29,22 @@ export function serviceResolver(graph: { nodes: readonly Pick<SystemNode, "repo"
   };
 }
 
-export interface ServiceDiagnostics {
-  unmatched: number;
-  unmatchedByReason: Record<string, number>;
+/** Calls and table reads of one service with no provider here, and its calls to outside hosts, which were never meant to have one. */
+export interface UnmatchedOfService {
+  calls: number;
+  tableReads: number;
+  outsideHosts: number;
 }
 
-export function serviceDiagnostics(
-  diagnostics: ExtractionDiagnostics | null | undefined,
-  nodeId: string,
-  resolve: ServiceResolver,
-): ServiceDiagnostics {
-  const out: ServiceDiagnostics = { unmatched: 0, unmatchedByReason: {} };
-  if (!diagnostics) return out;
-  for (const u of diagnostics.unmatched_consumers ?? []) {
-    if (resolve(u.repo, u.file_path) !== nodeId) continue;
-    out.unmatched += 1;
-    out.unmatchedByReason[u.reason] = (out.unmatchedByReason[u.reason] ?? 0) + 1;
+/** One is a contract id in one file, however often the file repeats it, as in the count of the whole workspace. */
+export function unmatchedOf(diagnostics: ExtractionDiagnostics | null | undefined, service: string, resolve: ServiceResolver): UnmatchedOfService {
+  const out: UnmatchedOfService = { calls: 0, tableReads: 0, outsideHosts: 0 };
+  const seen = new Set<string>();
+  for (const u of diagnostics?.unmatched_consumers ?? []) {
+    const key = [u.repo, u.file_path, u.contract_id, u.reason].join("\u0000");
+    if (u.reason === "internal_only" || seen.has(key) || resolve(u.repo, u.file_path) !== service) continue;
+    seen.add(key);
+    out[u.reason === "external_host" ? "outsideHosts" : u.contract_type === "data" ? "tableReads" : "calls"] += 1;
   }
   return out;
 }

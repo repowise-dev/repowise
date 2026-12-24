@@ -6,6 +6,7 @@
 import { formatNumber } from "../../lib/format";
 import { nodeKind } from "./node-kinds";
 import type { LinkRole } from "./system-view";
+import type { UnmatchedOfService } from "./system-map-model";
 import type { UnreadWhat } from "./unread";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${formatNumber(n)} ${n === 1 ? one : many}`;
@@ -32,14 +33,6 @@ const PROVIDED: Record<string, [string, string]> = {
   topic: ["topic", "topics"],
   data: ["table", "tables"],
   code: ["export", "exports"],
-};
-
-const UNMATCHED_REASON: Record<string, string> = {
-  no_provider: "to a route not found here",
-  external_host: "to a third-party host",
-  internal_only: "inside its own service",
-  unlinked: "with a provider that did not match",
-  ambiguous_provider: "to a route several repositories serve",
 };
 
 const ROLE: Record<LinkRole, string> = {
@@ -244,9 +237,10 @@ export const SYSTEM_PAGE_COPY = {
   dataNone: "None found.",
   importsFrom: (what: string) => `${what} from it`,
   importedBy: (what: string) => `${what} of this`,
-  /** One reason some calls matched nothing, after their count. */
-  unmatchedReason: (reason: string, n: number) => `${formatNumber(n)} ${UNMATCHED_REASON[reason] ?? "for another reason"}`,
-  unmatchedCalls: (n: number, reasons: string) => `${plural(n, "more call")} matched nothing in this workspace: ${reasons}.`,
+  unmatched: ({ calls, tableReads, outsideHosts }: UnmatchedOfService) => {
+    const what = [calls && plural(calls, "more call"), tableReads && plural(tableReads, "table read")].filter(Boolean).join(" and ");
+    return `${what} could not be matched in this workspace.${outsideHosts ? ` Not counted: ${plural(outsideHosts, "call")} to outside hosts.` : ""}`;
+  },
   publishesTo: (what: string) => `sends ${what}`,
   readsFrom: (what: string) => `receives ${what}`,
   usesTables: (what: string) => `uses ${what} it defines`,

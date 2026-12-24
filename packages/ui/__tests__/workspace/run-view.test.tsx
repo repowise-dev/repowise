@@ -146,14 +146,15 @@ describe("system page over a run view", () => {
 
   it("says once which calls of a service matched nothing, on the program that answers calls", () => {
     const job = { ...RUN_VIEW.nodes.find((n) => n.id === "orders")!, id: "migrate", name: "a-migrate", kind: "job" as const };
-    const diagnostics = { unmatched_consumers: [{ repo: "shop", file_path: "src/orders/api.py", reason: "no_provider" }] } as unknown as ExtractionDiagnostics;
+    const call = (contract_id: string, reason = "no_provider", contract_type = "http") => ({ repo: "shop", file_path: "src/orders/api.py", contract_id, reason, contract_type });
+    const diagnostics = { unmatched_consumers: [call("http::GET::/a"), call("http::GET::/a"), call("data::t", "unlinked", "data"), call("http::GET::x.example/b", "external_host"), call("http::GET::/own", "internal_only")] } as unknown as ExtractionDiagnostics;
     const show = (part: string) =>
       render(<SystemPage graph={RUN_GRAPH} diagnostics={diagnostics} runView={{ ...RUN_VIEW, nodes: [job, ...RUN_VIEW.nodes] }} state={{ ...WHOLE_SYSTEM, part }} onStateChange={() => {}} />);
     const { unmount } = show("orders");
-    expect(screen.getByText(/1 more call matched nothing/)).toBeInTheDocument();
+    expect(screen.getByText(/^1 more call and 1 table read could not be matched in this workspace\. Not counted: 1 call to outside hosts\.$/)).toBeInTheDocument();
     unmount();
     show("migrate");
-    expect(screen.queryByText(/matched nothing/)).toBeNull();
+    expect(screen.queryByText(/could not be matched/)).toBeNull();
   });
 
   it("says on its box what a service provides", () => {

@@ -3,7 +3,7 @@ import type { SystemEdge, SystemGraph, SystemNode } from "@repowise-dev/types/wo
 import { edgeFamilyOf, linkWeight } from "../../src/workspace/system-map/edge-families";
 import { edgeKindStyle } from "../../src/workspace/system-map/edge-kinds";
 import { nodeKind } from "../../src/workspace/system-map/node-kinds";
-import { serviceDiagnostics, serviceResolver } from "../../src/workspace/system-map/system-map-model";
+import { serviceResolver, unmatchedOf } from "../../src/workspace/system-map/system-map-model";
 
 function node(id: string, repo: string, service_path: string | null = null): SystemNode {
   return {
@@ -68,10 +68,7 @@ describe("system map model", () => {
   });
 
   it("attributes unmatched consumers to the owning service", () => {
-    expect(serviceDiagnostics(graph.diagnostics, "mono::packages/web", serviceResolver(graph))).toEqual({
-      unmatched: 1,
-      unmatchedByReason: { no_provider: 1 },
-    });
+    expect(unmatchedOf(graph.diagnostics, "mono::packages/web", serviceResolver(graph))).toEqual({ calls: 1, tableReads: 0, outsideHosts: 0 });
   });
 });
 
