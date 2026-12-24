@@ -286,9 +286,7 @@ def test_a_new_command_is_listed_and_a_run_without_routes_keeps_the_list(repo: P
     from repowise.cli.commands.update_cmd.stale_targets import stale_flow_pages
 
     commands = repo / "tools.py"
-    commands.write_text(
-        "import click\n\n\n@click.command()\ndef sync():\n    return 1\n"
-    )
+    commands.write_text("import click\n\n\n@click.command()\ndef sync():\n    return 1\n")
     index = _index(repo)
 
     def queued(index) -> set[str]:
@@ -311,7 +309,9 @@ def test_a_new_command_is_listed_and_a_run_without_routes_keeps_the_list(repo: P
 
 
 @pytest.mark.parametrize("routes_held", [True, False])
-def test_an_excluded_file_starts_nothing_after_the_update(repo: Path, routes_held: bool) -> None:
+def test_an_excluded_file_starts_nothing_after_the_update(
+    repo: Path, monkeypatch, routes_held: bool
+) -> None:
     from repowise.cli.commands.update_cmd.deterministic import load_prior_page_ids
     from repowise.cli.commands.update_cmd.stale_targets import stale_flow_pages
 
@@ -325,10 +325,22 @@ def test_an_excluded_file_starts_nothing_after_the_update(repo: Path, routes_hel
     asyncio.run(_store_entries(repo, index))
 
     after = _index(repo, exclude_patterns=["secret.py"])
-    if not routes_held:
-        after.graph_builder.held_routes = None
     run = _run(repo, after)
     run.file_diffs = [SimpleNamespace(path="secret.py", old_path=None)]
+    if not routes_held:
+        from repowise.core.pipeline import held_routes
+
+        async def broken(*_args, **_kwargs):
+            raise RuntimeError("no read")
+
+        after.graph_builder.held_routes = None
+        monkeypatch.setattr(held_routes, "_read", broken)
+        asyncio.run(
+            held_routes.hold_routes_of_update(
+                repo, run.file_diffs, after.graph_builder, after.parsed_files, {}
+            )
+        )
+        assert after.graph_builder.held_routes is None
     stale_flow_pages(run)
     assert run.degraded == [] and _HOW in run.stale_deterministic_ids
     (page,) = _render(repo, after, {_HOW}, [], load_prior_page_ids(repo))

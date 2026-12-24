@@ -217,7 +217,7 @@ class GraphBuilder(
         self._entry_list_cache: tuple[Any, ...] | None = None
         # The run's routes (``pipeline.held_routes``), read against this graph.
         self.held_routes: Any | None = None
-        # The last run's entry list, for an update that holds no routes.
+        # The last run's entry list, held by a run without routes.
         self.stored_entries: Any | None = None
         # Why the run holds none, for its log line.
         self.routes_not_held: str | None = None
