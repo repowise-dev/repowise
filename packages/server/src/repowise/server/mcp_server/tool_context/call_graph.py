@@ -65,6 +65,10 @@ _SYMBOL_NEIGHBOR_LIMIT = 50
 #: dispatch target, not a proven call, and Java rows are long.
 _INTERFACE_ROW_CAP = 10
 
+#: Test callers listed beside production ones; the rest are counted and banked. They
+#: rarely decide an edit, and a well-tested class has dozens.
+_TEST_ROW_CAP = 5
+
 #: Rows carried per relation kind, far below the call cap: the kind and the
 #: honest total answer "what else reaches this, and how".
 _RELATION_ROW_CAP = 5
@@ -456,6 +460,10 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
         _with_indirect_callers(run, rows, limit) if direction == "in" else (rows, rows[:limit])
     )
     total = len(rows)
+    direct = [r["symbol_id"] for r in emitted]
+    cut = total > len(emitted)
+    if direction == "in":
+        emitted = await _few_tests(run, rows, emitted)
     visible = cap_collection(
         result_data,
         key,
@@ -474,14 +482,14 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
             "repowise omission reference; grep remains useful when graph "
             "coverage itself may be incomplete."
         )
-    else:
+    if not cut:
         # Appended only under the cap, so the callers_* counts never include
         # wrapper hops.
         hop = await forwarding_wrapper_callers(
             run.session,
             run.repository.id,
             run.node,
-            [r["symbol_id"] for r in visible],
+            direct,
             known_nodes=run.node_map,
             exclude_spec=run.exclude_spec,
         )
@@ -502,13 +510,33 @@ async def _production_first(run: _CallGraphRun, rows: list[dict[str, Any]]) -> l
     Only a list the cap cuts is reordered, so the rows served are the ones a
     change breaks first; confidence order holds within each group.
     """
-    origins = await file_origins(run.session, run.repository.id, (r.get("file") for r in rows))
-    return sorted(
-        rows,
-        key=lambda r: (
-            (origins.get(r.get("file") or "") or path_origin(r.get("file") or "")) != "production"
-        ),
-    )
+    origins = await _row_origins(run, rows)
+    return sorted(rows, key=lambda r: origins[r.get("file") or ""] != "production")
+
+
+async def _row_origins(run: _CallGraphRun, rows: list[dict[str, Any]]) -> dict[str, str]:
+    """The code origin of each file in *rows*."""
+    files = {r.get("file") or "" for r in rows}
+    stored = await file_origins(run.session, run.repository.id, files)
+    return {file: stored.get(file) or path_origin(file) for file in files}
+
+
+async def _few_tests(
+    run: _CallGraphRun, rows: list[dict[str, Any]], emitted: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """*emitted* with at most ``_TEST_ROW_CAP`` test callers, last, where production code
+    calls the symbol too. ``callers_in_tests`` then counts every one in *rows*."""
+    if len(emitted) <= _TEST_ROW_CAP + 1:
+        return emitted
+    origins = await _row_origins(run, rows)
+    tests = [r for r in emitted if origins[r.get("file") or ""] == "test"]
+    if len(tests) <= _TEST_ROW_CAP or "production" not in {
+        origins[r.get("file") or ""] for r in emitted
+    }:
+        return emitted
+    run.result_data["callers_in_tests"] = sum(origins[r.get("file") or ""] == "test" for r in rows)
+    others = [r for r in emitted if origins[r.get("file") or ""] != "test"]
+    return others + tests[:_TEST_ROW_CAP]
 
 
 def _with_indirect_callers(
@@ -539,6 +567,10 @@ def _callers_order(run: _CallGraphRun, shown: int, total: int) -> str:
         parts.append(
             f"then up to {_INTERFACE_ROW_CAP} reaching it through an interface (via: interface)"
         )
+    if in_tests := run.result_data.get("callers_in_tests"):
+        parts.append(f"then {_TEST_ROW_CAP} of the {in_tests} in tests")
+        if len(parts) == 1:
+            return f"{shown} of {total} callers: production code by confidence, {parts[0]}"
     if not parts:
         return f"top {shown} of {total} callers, production code first, by confidence"
     return f"{shown} of {total} callers: direct callers by confidence, " + ", ".join(parts)
