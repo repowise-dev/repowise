@@ -347,7 +347,7 @@ async def test_a_repo_with_no_index_confirms_nothing(tmp_path: Path):
     assert await _marked(tmp_path, index_api=False) is None
 
 
-async def test_an_uncommitted_file_is_read(tmp_path: Path):
+async def test_a_file_not_added_yet_is_read(tmp_path: Path):
     api = _checkout(tmp_path / "api", {"app/routes.py": "ROUTES = []\n"})
     (api / "app" / "new.py").write_text('add("/badges", handler)\n', encoding="utf-8")
     await make_repo_index(api, {}, alias="api")
