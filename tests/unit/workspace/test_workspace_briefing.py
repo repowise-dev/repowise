@@ -27,11 +27,13 @@ from repowise.core.update_lock import (
 from repowise.core.workspace import briefing as wb
 from repowise.core.workspace import briefing_local as local
 from repowise.core.workspace.config import RepoEntry, WorkspaceConfig, ensure_workspace_data_dir
+from repowise.core.workspace.origins import LinkStrategy
 from repowise.core.workspace.registry import open_repo_db, repo_db_path
 from repowise.core.workspace.system_graph import (
     SystemEdge,
     SystemGraph,
     SystemNode,
+    _GraphBuilder,
     save_system_graph,
 )
 
@@ -104,8 +106,10 @@ def test_a_fenced_reply_is_read_and_an_unusable_one_refused():
     built = _built()
     fenced = f"```json\n{_reply(_item('web/pr-1', 'api/pr-1'))}\n```"
     assert wb.read_reply(fenced, built, wb.WorkspaceText()).overview == "A shop."
-    for bad in (None, "", "I cannot do that.", '{"overview": "cut o', '{"overview": "A shop."}'):
+    for bad in (None, "", "I cannot do that.", '{"overview": "cut o', '{"overview": 3}'):
         assert wb.read_reply(bad, built, wb.WorkspaceText()) is None
+    half = wb.read_reply('{"overview": "A shop.", "changed": null}', built, wb.WorkspaceText())
+    assert half == wb.WorkspaceText("A shop.", None)
     # Nothing spanning repositories is an answer, not a failure.
     assert wb.read_reply(_reply(), built, wb.WorkspaceText()).changed == []
 
@@ -160,14 +164,45 @@ def test_a_long_purpose_is_cut_once_for_the_model_and_the_reader():
     assert f"- web: {shown}" in built.material
 
 
-def test_a_table_name_match_is_not_told_as_a_data_exchange():
-    line = next(
-        ln
-        for ln in _built(links=(wb.RepoLink("web", "api", "db", 2),)).material.splitlines()
-        if ln.startswith("- web -> api")
-    )
-    assert "names the same database tables" in line and "separate databases" in line
-    assert "exchange" not in line and "share" not in line
+def _table_edge(*links: tuple[str, float]) -> SystemGraph:
+    """web and api joined on tables by (strategy, confidence) *links*, built as an update does."""
+    graph = _GraphBuilder({})
+    for n, (strategy, confidence) in enumerate(links):
+        graph.add_edge("web", "api", "db", "exact", confidence, f"data::t{n}", strategy)
+    nodes = [SystemNode(id=a, repo=a, service_path=None, name=a) for a in ("web", "api")]
+    return SystemGraph(generated_at="", nodes=nodes, edges=list(graph._edges.values()))
+
+
+def _told(links: list[wb.RepoLink]) -> list[str]:
+    lines = _built(links=links).material.splitlines()
+    return [ln.split(": ", 1)[1] for ln in lines if ln.startswith("- web -> api")]
+
+
+NAMED = "names the same database tables (possibly in separate databases)"
+USED = "uses database tables it declares"
+
+
+@pytest.mark.parametrize(
+    ("links", "same_name", "told"),
+    [
+        ([(LinkStrategy.SHARED_TABLE, 0.85)], True, NAMED),
+        ([(LinkStrategy.EXACT_ID, 0.7)], False, USED),
+        # Both on one edge: the strongest speaks, and what it says is true of the edge.
+        ([(LinkStrategy.SHARED_TABLE, 0.6), (LinkStrategy.EXACT_ID, 0.7)], False, USED),
+        ([(LinkStrategy.EXACT_ID, 0.7), (LinkStrategy.SHARED_TABLE, 0.85)], True, NAMED),
+    ],
+)
+def test_a_table_only_named_is_told_apart_from_one_that_is_queried(links, same_name, told):
+    got = wb.repo_links(_table_edge(*links))
+    assert got == [wb.RepoLink("web", "api", "db", len(links), same_name)]
+    assert _told(got) == [told]
+
+
+def test_a_query_found_where_only_names_matched_writes_the_overview_again():
+    named, used = (_built(links=(wb.RepoLink("web", "api", "db", 1, s),)) for s in (True, False))
+    assert named.overview_key != used.overview_key
+    both = [wb.RepoLink("web", "api", "db", 2, True), wb.RepoLink("web", "api", "db", 1)]
+    assert _told(both) == [NAMED, USED]
 
 
 def test_a_cursor_reads_back_and_anything_else_is_refused():
@@ -452,6 +487,67 @@ async def test_a_member_unread_for_good_does_not_hold_the_text_for_ever(ws, monk
     got = await ws.read()
     assert got["prose_status"] == "ready" and got["unread"] == ["api"]
     assert (await ws.read())["prose_status"] == "ready" and len(provider.systems) == 1
+
+
+async def test_another_readers_success_does_not_release_a_build_without_the_member(ws, monkeypatch):
+    provider = _use(monkeypatch, _reply())
+    real, built = local._built, []
+
+    async def overtaken(root, roots, req):
+        built.append(await real(root, roots, req))
+        local._note_unread(roots, req.window, [])  # another reader has read every member since
+        return built[-1]
+
+    monkeypatch.setattr(local, "_built", overtaken)
+    repo_db_path(ws.root / "api").write_bytes(b"damaged" * 500)
+    got = await ws.read()
+    assert got["unread"] == ["api"] and got["prose_status"] == "writing"
+    assert built and provider.systems == []
+
+
+async def test_a_member_that_fails_late_does_not_set_where_the_window_starts(ws):
+    real = local._changes
+
+    async def failing(member, linked):
+        if member.alias == "web":
+            raise ValueError("a row that does not parse")
+        return await real(member, linked)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(local, "_changes", failing)
+        got = await ws.read(prose=False)
+    assert got["unread"] == ["web"] and got["repos"][0]["changes"] == 2
+    assert got["window"]["until"] == (NOW - timedelta(days=365)).isoformat()
+    assert got["window"]["since"] == (NOW - timedelta(days=372)).isoformat()
+
+
+async def test_the_good_half_of_a_reply_is_kept_and_only_the_rest_asked_again(ws, monkeypatch):
+    provider = _use(monkeypatch, '{"overview": "A \\ud83d shop.", "changed": null}')
+    year = {"since": NOW - timedelta(days=500)}
+    for _ in range(2):
+        got = await ws.read("since", **year)
+        assert (got["overview"], got["prose_status"]) == ("A ? shop.", "failed")
+    assert len(provider.systems) == 1
+    local._RUNS.failures.clear()  # as after the wait
+    provider.reply = _reply()
+    got = await ws.read("since", **year)
+    assert (got["overview"], got["prose_status"]) == ("A ? shop.", "ready")
+    assert '"overview"' not in provider.systems[1]
+
+
+async def test_a_write_that_waited_its_turn_looks_again_before_it_pays(ws, monkeypatch):
+    provider = _use(monkeypatch, _reply())
+    async with local._turn(ws.root.resolve()):
+        assert (await ws.read(wait=0.0))["prose_status"] == "writing"
+        reader = asyncio.create_task(ws.read())
+        await asyncio.sleep(0.2)
+        lock = init_in_progress(ws.root / "api")
+        lock.__enter__()
+    try:
+        assert (await reader)["prose_status"] == "writing" and provider.systems == []
+    finally:
+        lock.__exit__(None, None, None)
+    assert (await ws.read())["prose_status"] == "ready"
 
 
 async def test_a_workspace_update_holds_the_text_back(ws, monkeypatch):

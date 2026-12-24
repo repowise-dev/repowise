@@ -437,7 +437,7 @@ Everything lives in `.repowise-workspace/`:
 | `breaking_changes.json` | Provider breaks since the previous store | `generated_at` |
 | `conformance.json` | Violations, cycles, `evidence` | |
 | `analysis_config.json` | The `contracts:` and `conformance:` settings the last analysis ran with, and the version of each format it wrote. Either one changed: the next update runs the analysis with no repo changed | `WorkspaceConfig.analysis_fingerprint()`, `update/phases.py::_analysis_stamp` |
-| `briefings.json` | The model's text for `GET /api/workspace/briefing`: overviews and the last 20 windows. Deleting it costs a model call to write again | `PROMPT_VERSION` in `workspace/briefing.py` |
+| `briefings.json` | The model's text for `GET /api/workspace/briefing`: the last 20 overviews, and 20 windows of each kind. Deleting it costs a model call to write again | `PROMPT_VERSION` in `workspace/briefing.py` |
 | `member_refresh.json` | One digest per member repo | `update_cmd/member_refresh.py::member_fingerprint` |
 | `workspace.db` | Path and symbol lookup, components, recent changes, health, freshness, the per-repo figures `GET /api/workspace` and `/graph` serve | Each repo's `state.json`; the figures also by `wiki.db` stat, read live when it moved; safe to delete |
 

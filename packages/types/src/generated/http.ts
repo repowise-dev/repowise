@@ -6574,6 +6574,7 @@ export interface WorkspaceBriefingLink {
   target: string;
   kind: string;
   count: number;
+  same_name?: boolean;
 }
 
 export interface WorkspaceBriefingRepo {

@@ -137,7 +137,9 @@ def build_input(repo_root: Path | str, row: Any, facts: Any, origins: Mapping[st
 
 
 def plain_copy(text: str) -> str:
-    """No em dashes in any surface's copy: the model is told so, and held to it."""
+    """Model text as every surface shows it: no em dashes (the model is told so,
+    and held to it), and no half of a surrogate pair, which UTF-8 cannot store."""
+    text = text.encode("utf-8", "replace").decode()
     return text.strip().replace(" — ", ", ").replace("—", ", ")
 
 

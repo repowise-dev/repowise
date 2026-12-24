@@ -183,6 +183,25 @@ async def _changes(member: _Member, linked: set[str]) -> RepoChanges:
     )
 
 
+async def _read_changes(
+    members: Sequence[_Member], roots: Mapping[str, Path], req: Request, linked: Mapping[str, set]
+) -> list[RepoChanges]:
+    """The changes of every member that reads. One that does not may have set the
+    common start, so the others are read again without it."""
+    _from_common_start(members, req)
+    read = await asyncio.gather(
+        *(
+            _or_none(m.alias, roots[m.alias], req.window, _changes(m, linked.get(m.alias, set())))
+            for m in members
+        )
+    )
+    if all(read) or req.window == SINCE:
+        return [r for r in read if r]
+    return await _read_changes(
+        [m for m, r in zip(members, read, strict=True) if r], roots, req, linked
+    )
+
+
 def _iso(moment: datetime | None) -> str | None:
     return moment.isoformat() if moment else None
 
@@ -232,21 +251,9 @@ async def _read(root: Path, roots: Mapping[str, Path], req: Request) -> Workspac
     )
     members = [m for m in opened if m]
     try:
-        _from_common_start(members, req)
-        read = await asyncio.gather(
-            *(
-                _or_none(
-                    m.alias,
-                    roots[m.alias],
-                    req.window,
-                    _changes(m, linked.get(m.alias, set())),
-                )
-                for m in members
-            )
-        )
+        repos = await _read_changes(members, roots, req, linked)
     finally:
         await asyncio.gather(*(m.engine.dispose() for m in members))
-    repos = [r for r in read if r]
     names = {r.alias for r in repos}
     windows = {m.alias: m.window for m in members if m.window and m.alias in names}
     return build_briefing(
@@ -296,19 +303,20 @@ def _note_unread(roots: Mapping[str, Path], kind: str, unread: Sequence[str]) ->
     return bool(failed)
 
 
-def _may_come_back(roots: Mapping[str, Path], kind: str) -> bool:
-    """Whether a member became unreadable within :data:`RETRY_SECONDS`. Text
-    written now would leave it out, and be paid for again once it reads; after
-    that it is taken as gone, so one damaged index does not hold the text for ever."""
-    now = time.monotonic()
-    found = (_UNREAD.get((kind, path)) for path in roots.values())
-    return any(at is not None and now - at < RETRY_SECONDS for at in found)
+def _may_come_back(roots: Mapping[str, Path], facts: Mapping[str, Any]) -> bool:
+    """Whether a member these *facts* leave out became unreadable within
+    :data:`RETRY_SECONDS`, or has been read since. Text written now would be paid
+    for again once it reads; after that it is taken as gone, so one damaged index
+    does not hold the text for ever."""
+    kind, now = facts["window"]["kind"], time.monotonic()
+    left_out = [path for alias, path in _indexed(roots).items() if alias in facts["unread"]]
+    return any(now - _UNREAD.get((kind, path), now) < RETRY_SECONDS for path in left_out)
 
 
 # -- the kept text ------------------------------------------------------------------
 
-#: Windows are kept by kind, so one reader's many ``since`` windows never push
-#: out the standing ones.
+#: Windows are kept by the kind that paid for them, so one reader's many
+#: ``since`` windows do not push out the text written for a standing one.
 _WINDOWS = (*WINDOW_DAYS, SINCE)
 _PARTS = ("overviews", *_WINDOWS)
 _Texts = dict[str, dict[str, Any]]
@@ -393,11 +401,16 @@ def _run_key(root: Path, built: WorkspaceBriefing) -> tuple[str, ...]:
     return (str(root), built.overview_key, built.key)
 
 
-async def _write(root: Path, primary: Path, built: WorkspaceBriefing) -> WorkspaceText | None:
-    """The kept text completed by one model call, and kept."""
+async def _write(
+    root: Path, primary: Path, roots: Mapping[str, Path], built: WorkspaceBriefing
+) -> WorkspaceText | None:
+    """The kept text with what one model call adds, and kept."""
     async with _turn(root):
         # Unreadable raises: what is missing is unknown, so nothing is paid for.
         kept = await asyncio.to_thread(_kept, root, built)
+        # Asked again here: an update may have begun while this waited its turn.
+        if any(built.missing(kept)) and await asyncio.to_thread(_held, root, roots, built):
+            return kept
         try:
             text = await _ask(primary, built, kept)
             if text is not None and text != kept:
@@ -405,7 +418,7 @@ async def _write(root: Path, primary: Path, built: WorkspaceBriefing) -> Workspa
         except Exception:
             _RUNS.failed(_run_key(root, built))
             raise
-        if text is None:
+        if text is None or any(built.missing(text)):
             _RUNS.failed(_run_key(root, built))
         return text
 
@@ -434,7 +447,7 @@ async def _ask(
         await engine.dispose()
 
 
-def _held(root: Path, roots: Mapping[str, Path], kind: str) -> bool:
+def _held(root: Path, roots: Mapping[str, Path], built: WorkspaceBriefing) -> bool:
     """Whether what the text is about may be moving: a member or the workspace is
     being updated, or a member's index may yet be read again."""
     from repowise.core.update_lock import read_workspace_update_lock
@@ -442,7 +455,7 @@ def _held(root: Path, roots: Mapping[str, Path], kind: str) -> bool:
     return (
         read_workspace_update_lock(root) is not None
         or _any(prose_held, roots)
-        or _may_come_back(roots, kind)
+        or _may_come_back(roots, built.facts)
     )
 
 
@@ -495,7 +508,7 @@ async def _complete(
     entry = ws_config.get_primary()
     if entry is None or not await asyncio.to_thread(prose_wanted, roots[entry.alias]):
         return kept, "off"
-    if await asyncio.to_thread(_held, root, roots, built.facts["window"]["kind"]):
+    if await asyncio.to_thread(_held, root, roots, built):
         return kept, "writing"
     if entry.alias in built.facts["unread"]:  # nowhere to record the spend
         return kept, "off"
@@ -503,11 +516,14 @@ async def _complete(
     key = _run_key(root, built)
     if _RUNS.cooling(key):
         return kept, "failed"
-    task = _RUNS.start(key, lambda: _write(root, primary, built))
+    task = _RUNS.start(key, lambda: _write(root, primary, roots, built))
     if not await _RUNS.waited(task, wait):
         return kept, "writing"
-    text = _RUNS.result(task)
-    return (text, "ready") if text else (kept, "failed")
+    if (text := _RUNS.result(task)) is None:
+        return kept, "failed"
+    if not any(built.missing(text)):
+        return text, "ready"
+    return text, "failed" if _RUNS.cooling(key) else "writing"
 
 
 __all__ = ["Request", "workspace_briefing"]

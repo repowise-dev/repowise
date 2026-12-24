@@ -931,6 +931,9 @@ class WorkspaceBriefingLink(BaseModel):
     target: str
     kind: str
     count: int
+    #: The strongest link is equal table names alone: the tables may be in
+    #: separate databases.
+    same_name: bool = False
 
 
 class WorkspaceBriefingChange(BaseModel):
