@@ -82,11 +82,9 @@ def visible_run_view(view: Row, allowed_repos: Collection[str]) -> Row:
     edges = [
         row
         for edge in view["edges"]
-        if not edge["root_file"]
-        and allowed.issuperset(edge["repos"])
-        and edge["source"] in nodes
+        if edge["source"] in nodes
         and edge["target"] in nodes
-        and (row := _with_visible_evidence(edge, allowed)) is not None
+        and (row := _visible_edge(edge, allowed)) is not None
     ]
     routed = Counter(e["source"] for e in edges if e["kind"] == "routes")
     for node in nodes.values():
@@ -123,6 +121,12 @@ def _visible_node(node: Row, allowed: frozenset[str]) -> Row | None:
         row.pop("unread", None)
         row.pop("unwritten", None)
     return row
+
+
+def _visible_edge(edge: Row, allowed: frozenset[str]) -> Row | None:
+    if edge["root_file"] or not allowed.issuperset(edge["repos"]):
+        return None
+    return _with_visible_evidence(edge, allowed)
 
 
 def _with_visible_evidence(row: Row, allowed: frozenset[str]) -> Row | None:
