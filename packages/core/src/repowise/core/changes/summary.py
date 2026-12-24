@@ -75,9 +75,7 @@ def _structure_facts(facts: Any) -> dict[str, Any]:
     if renamed:
         out["files_renamed"] = renamed[:15]
     if facts.dependencies:
-        out["dependencies"] = [
-            f"{r['change']}: {r['name']} ({r['ecosystem']})" for r in facts.dependencies
-        ]
+        out["dependencies"] = [f"{r['change']}: {r['name']} ({r['ecosystem']})" for r in facts.dependencies]
     if facts.links:
         out["new_links_between_components"] = [
             f"{r['from_component']} -> {r['to_component']}" for r in facts.links
@@ -354,7 +352,9 @@ async def start_after_update(session_factory: Any, repo_id: str, repo_path: Path
         if not summaries_wanted(repo_path):
             return False
         async with get_session(session_factory) as session:
-            pending = await changes_without_summary(session, repo_id, PROMPT_VERSION, newest=NEWEST)
+            pending = await changes_without_summary(
+                session, repo_id, PROMPT_VERSION, newest=NEWEST
+            )
     except Exception as exc:
         logger.debug("change_summary_check_failed", error=str(exc))
         return False

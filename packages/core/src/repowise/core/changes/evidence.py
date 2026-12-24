@@ -301,9 +301,7 @@ def _structure_value(facts: StructureFacts) -> dict[str, Any]:
     """Counts over every row, so a capped list still reports the totals."""
     deps = facts.dependencies
     return {
-        "files": {
-            s: sum(r["status"] == s for r in facts.files) for s in ("added", "removed", "renamed")
-        },
+        "files": {s: sum(r["status"] == s for r in facts.files) for s in ("added", "removed", "renamed")},
         "manifests": list(facts.manifests),
         "dependencies": None
         if deps is None
@@ -615,13 +613,7 @@ def _outcomes(inputs: EvidenceInputs) -> EvidenceItem:
     if block.get("unknown"):
         # Stamped, so a kept unknown is read again only once HEAD moves.
         return EvidenceItem(
-            kind,
-            label,
-            "unknown",
-            "unresolved",
-            None,
-            [{"reason": block["unknown"], **stamp}],
-            source,
+            kind, label, "unknown", "unresolved", None, [{"reason": block["unknown"], **stamp}], source
         )
     links = [dict(r) for r in block.get("links") or ()]
     rate = block.get("file_fix_rate")
@@ -838,9 +830,7 @@ def _contracts_text(key: str, p: Mapping[str, Any]) -> str:
     if key == "contracts_unchecked":
         return f"{touched}; signatures not compared"
     broke = (
-        _n(p["breaking"], "breaking signature change")
-        if p["breaking"]
-        else "no breaking signature change"
+        _n(p["breaking"], "breaking signature change") if p["breaking"] else "no breaking signature change"
     )
     return f"{touched}; {broke}"
 
@@ -886,18 +876,14 @@ _TEXT: dict[str, Any] = {
     "unknown": lambda k, p: f"Not known: {p['reason']}" if p["reason"] else "Not known",
     "structure": _structure_text,
     "components_touched": lambda k, p: f"{_n(p['count'], 'component')}: {_listed(p)}",
-    "components_outside": lambda k, p: (
-        f"Outside every component ({_n(p['files'], 'changed file')})"
-    ),
+    "components_outside": lambda k, p: f"Outside every component ({_n(p['files'], 'changed file')})",
     "suggested_reviewers": lambda k, p: _listed(p),
     "owners": _owners_text,
     "reaching_tests": _tests_text,
     "contracts": _contracts_text,
     "contracts_unchecked": _contracts_text,
     "cross_repo_consumers": lambda k, p: (
-        f"{_n(p['links'], 'consumer')} in {_listed(p)}"
-        if p["links"]
-        else "No consumer in another repo"
+        f"{_n(p['links'], 'consumer')} in {_listed(p)}" if p["links"] else "No consumer in another repo"
     ),
     "decisions_none": lambda k, p: "No decision crossed",
     "decisions_crossed": lambda k, p: (

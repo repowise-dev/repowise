@@ -1099,9 +1099,7 @@ async def _production_links(
     from repowise.core.changes.structure import link_rows
 
     rows = await link_rows(session, repo_id, Path(root), added, [e.path for e in manifest])
-    kept = set(
-        await _production(session, repo_id, sorted({p for r in rows for p in (r["from"], r["to"])}))
-    )
+    kept = set(await _production(session, repo_id, sorted({p for r in rows for p in (r["from"], r["to"])})))
     return [r for r in rows if r["from"] in kept and r["to"] in kept]
 
 
@@ -1126,9 +1124,7 @@ async def _structure(
 
     files = st.file_rows(manifest)
     # A fixture's or an example's manifest declares nothing the product depends on.
-    kept = set(
-        await _production(session, repo_id, [e.path for e in st.touched_manifests(manifest)])
-    )
+    kept = set(await _production(session, repo_id, [e.path for e in st.touched_manifests(manifest)]))
     entries = [e for e in st.touched_manifests(manifest) if e.path in kept]
     deps, deps_reason = await _dependencies(root, pair, entries)
     facts = {

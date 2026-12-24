@@ -260,7 +260,9 @@ async def period_evidence(
             built = await _build_page(
                 run, missing, lambda r, s=start, ids=ids: s + ids.index(r.change_id) + 1
             )
-        kept = await _read_kept(run, [r for r in rows if r.change_id not in built], key, catalog)
+        kept = await _read_kept(
+            run, [r for r in rows if r.change_id not in built], key, catalog
+        )
         await session.commit()
         for row in rows:
             yield row, built.get(row.change_id) or kept.get(row.change_id)

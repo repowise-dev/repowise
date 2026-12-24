@@ -137,12 +137,7 @@ def _named_by(parsed: Any, code: str) -> dict[str, set[str]]:
     """``{top-level name: the words it names}``, what stands outside them under :data:`ANY`."""
     from repowise.core.changes.structure import _CALLABLES, _CONTAINERS
 
-    named: dict[str, set[str]] = defaultdict(set)
-    for s in parsed.symbols or ():
-        if s.parent_name is None or s.visibility != "private":
-            named[s.parent_name or s.name] |= set(_NAME.findall(s.signature or ""))
-    for h in parsed.heritage or ():
-        named[h.child_name] |= set(_NAME.findall(h.parent_name))
+    named = _signed(parsed)
     lines = code.split("\n")
     top = [s for s in parsed.symbols or () if s.parent_name is None]
     for s in (s for s in top if s.kind in _CALLABLES | _CONTAINERS):
@@ -154,6 +149,17 @@ def _named_by(parsed: Any, code: str) -> dict[str, set[str]]:
         if s.end_line > s.start_line or not _STATEMENT_AFTER.search("".join(lines[span])):
             lines[span] = [""] * len(lines[span])
     named[ANY] |= set(_NAME.findall("\n".join(lines)))
+    return named
+
+
+def _signed(parsed: Any) -> dict[str, set[str]]:
+    """``{top-level name: the words of its signature, its members' and its bases}``."""
+    named: dict[str, set[str]] = defaultdict(set)
+    for s in parsed.symbols or ():
+        if s.parent_name is None or s.visibility != "private":
+            named[s.parent_name or s.name] |= set(_NAME.findall(s.signature or ""))
+    for h in parsed.heritage or ():
+        named[h.child_name] |= set(_NAME.findall(h.parent_name))
     return named
 
 
