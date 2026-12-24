@@ -1,0 +1,175 @@
+# The workspaces the connections are graded in (connections.txt), by the setup each stands for.
+#
+# A workspace with `set` counts in the recall: "built on" systems had rules built with them
+# in view, "held out" ones were picked by a seeded rule and never opened before their labels
+# were frozen. Do not tune a rule on a held out system: read what it misses by cause, and fix
+# the cause on another repository.
+# The others check that a system keeps the same links beside others and that nothing links
+# two that never call each other. `inside` checks the other repositories out in a folder of
+# that one, ignored by its git.
+
+[cbioportal]
+setup = "1 one repo, one service"
+repos = ["cbioportal"]
+
+[openlmis-requisition]
+setup = "1 one repo, one service"
+repos = ["openlmis-requisition"]
+
+[apollo]
+setup = "2 monorepo"
+set = "built on"
+repos = ["apollo"]
+
+[bank-of-anthos]
+setup = "2 monorepo"
+set = "built on"
+repos = ["bank-of-anthos"]
+
+[eShop]
+setup = "2 monorepo"
+set = "built on"
+repos = ["eShop"]
+
+[Kavita]
+setup = "2 monorepo"
+set = "built on"
+repos = ["Kavita"]
+
+[mealie]
+setup = "2 monorepo"
+set = "built on"
+repos = ["mealie"]
+
+[open-webui]
+setup = "2 monorepo"
+set = "built on"
+repos = ["open-webui"]
+
+[bindery]
+setup = "2 monorepo"
+set = "held out"
+repos = ["bindery"]
+
+[catalyst]
+setup = "2 monorepo"
+set = "held out"
+repos = ["catalyst"]
+
+[coolstore-microservices]
+setup = "2 monorepo"
+set = "held out"
+repos = ["coolstore-microservices"]
+
+[go-micro-boilerplate]
+setup = "2 monorepo"
+set = "held out"
+repos = ["go-micro-boilerplate"]
+
+[mlToolKits]
+setup = "2 monorepo"
+set = "held out"
+repos = ["mlToolKits"]
+
+[sample-spring-microservices-kubernetes]
+setup = "2 monorepo"
+set = "held out"
+repos = ["sample-spring-microservices-kubernetes"]
+
+[VN-Law-Advisor]
+setup = "2 monorepo"
+set = "held out"
+repos = ["VN-Law-Advisor"]
+
+[flagsmith-alone]
+setup = "2 monorepo"
+repos = ["flagsmith"]
+
+[sockshop]
+setup = "3 many small repos"
+set = "built on"
+repos = [
+    "sockshop/carts",
+    "sockshop/catalogue",
+    "sockshop/front-end",
+    "sockshop/orders",
+    "sockshop/payment",
+    "sockshop/queue-master",
+    "sockshop/shipping",
+    "sockshop/user",
+]
+
+[openlmis]
+setup = "3 many small repos"
+set = "built on"
+repos = [
+    "openlmis-requisition",
+    "openlmis/openlmis-buq",
+    "openlmis/openlmis-cce",
+    "openlmis/openlmis-service-util",
+]
+
+# A monorepo, a proxy that calls its API and the package both use.
+[flagsmith]
+setup = "4 monorepo beside repos"
+set = "built on"
+repos = ["flagsmith", "edge-proxy", "flagsmith-engine"]
+
+# The monorepo deploys every service, the others hold their packages and the frontend.
+[gsrs]
+setup = "4 monorepo beside repos"
+set = "held out"
+repos = [
+    "gsrs/gsrs3-main-deployment",
+    "gsrs/gsrs-spring-module-adverse-events",
+    "gsrs/gsrs-spring-module-clinical-trials",
+    "gsrs/gsrs-spring-module-drug-applications",
+    "gsrs/gsrs-spring-module-drug-products",
+    "gsrs/gsrs-spring-module-substances",
+    "gsrs/gsrs-spring-starter",
+    "gsrs/GSRSFrontend",
+]
+
+# Three shops with the same words in their routes: orders, basket, catalogue.
+[three-shops]
+setup = "5 unrelated systems"
+repos = [
+    "eShop",
+    "coolstore-microservices",
+    "sockshop/carts",
+    "sockshop/catalogue",
+    "sockshop/front-end",
+    "sockshop/orders",
+    "sockshop/payment",
+    "sockshop/queue-master",
+    "sockshop/shipping",
+    "sockshop/user",
+]
+
+# Products with a frontend each and `/api/users` in most of them.
+[self-hosted-apps]
+setup = "5 unrelated systems"
+repos = ["mealie", "open-webui", "Kavita", "flagsmith", "bindery"]
+
+[flagsmith-nested]
+setup = "6 repos inside a repo"
+inside = "flagsmith"
+repos = ["flagsmith", "edge-proxy", "flagsmith-engine"]
+
+[sockshop-nested]
+setup = "6 repos inside a repo"
+inside = "sockshop/front-end"
+repos = [
+    "sockshop/carts",
+    "sockshop/catalogue",
+    "sockshop/front-end",
+    "sockshop/orders",
+    "sockshop/payment",
+    "sockshop/queue-master",
+    "sockshop/shipping",
+    "sockshop/user",
+]
+
+[openlmis-two-services]
+setup = "7 shared packages, no call"
+repos = ["openlmis/openlmis-buq", "openlmis/openlmis-cce", "openlmis/openlmis-service-util"]

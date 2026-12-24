@@ -7,7 +7,7 @@ import json
 import sys
 import tomllib
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -24,6 +24,7 @@ def _load(name: str) -> ModuleType:
 
 
 grading = _load("grading")
+connections = _load("connections")
 
 
 def _http(line: int, name: str, role: str = "consumer", file: str = "a.py"):
@@ -101,3 +102,142 @@ def test_the_stored_files_agree() -> None:
     assert all(len(spec["commit"]) == 40 for spec in repos.values())
     assert len({label.key for label in labels}) == len(labels)
     assert {label.key for label in labels} == set(baseline)
+
+
+SYSTEM = """
+service | shop | web | shop:web, shop:lib
+service | shop | api | shop:api, shop:lib
+service | shop | jobs | jobs:
+service | bank | ledger | bank:
+pair | shop | web | api | http | real | shop:web/a.ts:10 -> shop:api/r.py:20
+pair | shop | jobs | api | table | real | jobs:j.py:5 -> shop:api/m.py:7
+pair | shop | jobs | web | http | either | jobs:j.py:9 -> shop:web/b.ts:1
+pair | shop | api | ? | http | runtime | shop:api/hook.py:3
+pair | shop | api | api.stripe.com | http | external | shop:api/pay.py:4
+"""
+
+
+def _end(role: str, repo: str, file: str, line: int, service: str | None = None, **meta: str):
+    return SimpleNamespace(
+        role=role,
+        repo=repo,
+        file_path=file,
+        line=line,
+        service=service,
+        contract_type="http",
+        meta=meta,
+    )
+
+
+def _link(source: str, target: str, kind: str = "http"):
+    ends = [*source.split(":"), *target.split(":")]
+    names = ("consumer_repo", "consumer_file", "provider_repo", "provider_file")
+    return SimpleNamespace(
+        **dict(zip(names, ends, strict=True)), contract_type=kind, contract_id="x"
+    )
+
+
+def _grade(*links, contracts=(), repos=("shop", "jobs", "bank")):
+    return connections.grade_connections(
+        *connections.parse_connections(SYSTEM), contracts, links, repos
+    )
+
+
+def test_one_link_shows_a_pair_and_an_unlabelled_one_is_wrong() -> None:
+    result = _grade(
+        _link("shop:web/a.ts", "shop:api/r.py"),
+        _link("shop:api/x.py", "shop:web/a.ts"),
+        _link("jobs:j.py", "shop:web/b.ts"),
+        _link("shop:web/a.ts", "bank:l.py"),
+    )
+    assert result.found == {"shop: web -> api (http)"}
+    assert set(result.missed) == {"shop: jobs -> api (table)"}
+    assert set(result.wrong) == {"shop: api -> web (http)", "shop: web -> bank/ledger (http)"}
+    assert result.runtime == 1
+
+
+def test_links_that_are_no_pair() -> None:
+    result = _grade(
+        _link("shop:web/a.ts", "shop:web/b.ts"),
+        _link("shop:lib/c.ts", "shop:api/r.py"),
+        _link("shop:scripts/seed.py", "shop:api/r.py"),
+    )
+    assert (result.found, result.wrong, result.unplaced) == (set(), {}, 1)
+
+
+def test_a_link_to_a_repository_shows_a_service_that_lives_there() -> None:
+    assert _grade(_link("shop:web/a.ts", "shop:")).wrong == {}
+    assert set(_grade(_link("jobs:j.py", "bank:")).wrong) == {"shop: jobs -> bank/ledger (http)"}
+
+
+def test_only_services_whose_home_is_in_the_workspace_count() -> None:
+    result = _grade(repos=("shop",))
+    assert [c.key for c in result.real] == ["shop: web -> api (http)"]
+
+
+def test_a_miss_names_the_end_that_was_not_read() -> None:
+    key = "shop: web -> api (http)"
+    call = _end("consumer", "shop", "web/a.ts", 12, "web")
+    route = _end("provider", "shop", "api/r.py", 20, "api")
+    assert _grade().missed[key] == "call and route not read"
+    assert _grade(contracts=[call]).missed[key] == "route not read"
+    assert _grade(contracts=[call, route]).missed[key] == connections.NOT_JOINED
+    together = [_end(e.role, e.repo, e.file_path, e.line) for e in (call, route)]
+    assert _grade(contracts=together).missed[key] == connections.ONE_SERVICE
+    far = _end("consumer", "shop", "web/a.ts", 200)
+    assert _grade(contracts=[far, route]).missed[key] == "call not read"
+
+
+def test_an_outside_service_is_named_by_the_host_of_its_callers_call() -> None:
+    key = "shop: api -> api.stripe.com (http)"
+    named = _end("consumer", "shop", "api/pay.py", 4, host="api.stripe.com")
+    other = _end("consumer", "jobs", "pay.py", 4, host="api.stripe.com")
+    assert _grade(contracts=[named]).external == {key: True}
+    assert _grade(contracts=[other]).external == {key: False}
+
+
+def test_a_new_wrong_pair_is_worse_and_a_gone_one_better() -> None:
+    better, worse = connections.connection_moves(
+        {"a": "found", "b": "wrong", "c": "missed"}, {"a": "missed", "c": "found", "d": "wrong"}
+    )
+    assert better == ["b: wrong -> not shown", "c: missed -> found"]
+    assert worse == ["a: found -> missed", "d: not shown -> wrong"]
+
+
+def test_the_interval_holds_the_share() -> None:
+    low, high = connections.interval(9, 10)
+    assert (round(low, 2), round(high, 2)) == (0.60, 0.98)
+    assert connections.interval(0, 0) == (0.0, 1.0)
+
+
+def test_the_stored_connections_agree() -> None:
+    services, pairs = connections.parse_connections(
+        (BOARD / "connections.txt").read_text(encoding="utf-8")
+    )
+    repos = tomllib.loads((BOARD / "repos.toml").read_text(encoding="utf-8"))
+    workspaces = tomllib.loads((BOARD / "workspaces.toml").read_text(encoding="utf-8"))
+    baseline = json.loads((BOARD / "connections_baseline.json").read_text(encoding="utf-8"))
+
+    assert {path.partition(":")[0] for s in services for path in s.paths} <= set(repos)
+    assert {end.partition(":")[0] for c in pairs for end in c.ends} <= set(repos)
+    assert len({c.key for c in pairs if c.status != "runtime"}) == sum(
+        c.status != "runtime" for c in pairs
+    )
+    named = {(s.system, s.name) for s in services}
+    for c in pairs:
+        assert c.status in connections.STATUSES
+        assert c.kind in connections.KINDS.values()
+        assert (c.system, c.source) in named
+        inside = c.status in (connections.REAL, connections.EITHER)
+        assert ((c.system, c.target) in named) == inside
+        assert len(c.ends) == (2 if inside else 1)
+
+    counted = [spec["repos"] for spec in workspaces.values() if "set" in spec]
+    assert len({repo for of in counted for repo in of}) == sum(map(len, counted))
+    assert all(set(spec["repos"]) <= set(repos) for spec in workspaces.values())
+    real = {
+        f"{name} | {c.key}"
+        for name, spec in workspaces.items()
+        for c in connections.grade_connections(services, pairs, [], [], spec["repos"]).real
+    }
+    assert real == {key for key, verdict in baseline.items() if verdict in ("found", "missed")}
