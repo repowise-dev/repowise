@@ -443,7 +443,7 @@ def _write_editor_files(run: InitRun, steps: Any) -> list[Path]:
     # Before the editor files, which quote Fix first from these views.
     with steps.step("views"):
         refresh_read_snapshots(repo_path)
-    # Opt-in; off, it reads one setting and writes nothing.
+    # No step row of its own: a repo without contracts would show one for nothing.
     refresh_repo_contracts(repo_path)
     if not editor_setup:
         return write_editor_project_files(

@@ -399,6 +399,8 @@ export interface ExtractionDiagnostics {
   /** Per repo, files using a messaging SDK and no topic contract; `null` before the count existed. */
   unrecognised_message_files?: Record<string, number> | null;
   unrecognised_message_file_count?: number | null;
+  /** Per repo, routes located whose full path the source does not settle, so left out. */
+  http_routes_unresolved?: Record<string, number>;
 }
 
 /** One reason a graph's evidence is short of measured. */

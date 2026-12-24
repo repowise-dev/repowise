@@ -245,8 +245,8 @@ def _finish_outcome(
             refresh_read_snapshots(repo_path)
         with timed(timings, "routes"):
             refresh_stale_routes(repo_path)
-        # Opt-in; off, it reads one setting and writes nothing (no timing row).
-        refresh_repo_contracts(repo_path)
+        with timed(timings, "contracts"):
+            refresh_repo_contracts(repo_path)
     with timed(timings, "editor_files"):
         _refresh_editor_stamp(repo_path, agents_md, degraded)
 
@@ -884,6 +884,7 @@ def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             concurrency=opts.concurrency,
             yes=opts.yes,
         )
+        refresh_repo_contracts(run.repo_path)
     return _emit_done(run, UpdateOutcome.REGENERATED)
 
 
@@ -2831,6 +2832,7 @@ def _run_cross_repo_hooks(run: UpdateRun) -> None:
     try:
         ws_root = find_workspace_root(run.repo_path)
         if ws_root is not None:
+            from repowise.cli.commands.workspace_cmd._shared import print_pattern_changes
             from repowise.core.workspace import WorkspaceConfig
             from repowise.core.workspace.update import run_cross_repo_hooks
 
@@ -2840,6 +2842,7 @@ def _run_cross_repo_hooks(run: UpdateRun) -> None:
                 console.print("Running cross-repo analysis...")
                 run_async(run_cross_repo_hooks(ws_config, ws_root, [alias]))
                 console.print("[green]Cross-repo analysis updated.[/green]")
+                print_pattern_changes(ws_root)
     except Exception as exc:
         # Never fails the update, but is not reported as clean either.
         run.degraded.append(f"Cross-repo analysis: {exc}")

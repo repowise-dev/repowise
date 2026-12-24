@@ -46,7 +46,8 @@ One call shown is enough for the pair.
 - **Cannot be read**: the target is only known at run time. Not in the recall.
 - **Outside named**: a call to a service outside, and whether its host is read. Not in the
   recall, printed only: the rows are a sample and no baseline holds them.
-- **Unplaced links**: links with an end in no labelled service, such as a setup script.
+- **Unplaced links**: links with an end in no labelled service, such as a setup script, or
+  known only as a repository that holds several.
 - Each miss says which end was not read, near the line its label cites.
 
 `workspaces.toml` holds the setups people have: one service, a monorepo, many small

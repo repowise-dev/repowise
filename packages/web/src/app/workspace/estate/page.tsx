@@ -124,8 +124,7 @@ export default async function EstatePage() {
     null,
   );
   const contracts = findCheck(report, "estate-contracts", "contracts");
-  const links = Object.values(checkData<Record<string, number>>(contracts, "links_by_match_type", {}))
-    .reduce((a, b) => a + b, 0);
+  const links = checkData<number | null>(contracts, "links_between_repos", null);
   const dangling = findCheck(report, "estate-contracts", "dangling-calls");
   const architecture = findCheck(report, "estate-map", "architecture");
 
@@ -142,7 +141,7 @@ export default async function EstatePage() {
     },
     {
       label: t("ribbon.links"),
-      value: contracts?.data ? formatNumber(links) : "",
+      value: links === null ? "" : formatNumber(links),
       sub: t("ribbon.linksSub"),
     },
     {

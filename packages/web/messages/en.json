@@ -2399,7 +2399,7 @@
       "tip": "Restart your agent in the workspace root so it loads the workspace server.",
       "contracts": {
         "label": "Contracts",
-        "unit": "links between repos",
+        "unit": "{count, plural, one {link between repos} other {links between repos}}",
         "caption": "HTTP routes and shared schemas one repo serves and another calls.",
         "open": "Open contracts"
       },

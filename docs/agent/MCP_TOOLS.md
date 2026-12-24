@@ -256,6 +256,7 @@ Hybrid search routed by query shape: identifiers hit the symbol index, paths res
 | `kind` | string | none | `implementation`, `test`, `config` or `doc` (prose files and document sections). `code` is the first three together |
 | `symbol_kind` | string | none | Symbol filter, e.g. `function`, `class`, `method` |
 | `page_type` | string | none | One page type, usually `file_page` or `module_page`. Accepted, not advertised |
+| `scope` | string | none | Path prefix to search under, e.g. `"packages/ui"`; several, comma-separated. With `repo="all"` it is read in every repo |
 | `repo` | string | default repo | In a workspace, `"all"` searches every repo; a single-repo server does not advertise it and serves it as the one repo |
 
 **Returns** `results`, `candidates` (openable file paths), and `lines` with `complete` for identifier, literal, alternation and regex queries ([fields](../reference/MCP_RESPONSE_FIELDS.md#search_codebase)). Before a Read, read `candidates`: some `results` are pages, not files.
@@ -264,6 +265,7 @@ Hybrid search routed by query shape: identifiers hit the symbol index, paths res
 search_codebase(query="GitIndexer index_repo")
 search_codebase(query="login", mode="symbol", symbol_kind="method")
 search_codebase(query="short_code|share_code|public_code")
+search_codebase(query="useSession", scope="packages/auth, apps/web")
 ```
 
 On an index with no embedder, `_meta.semantic_search: false` marks every reply, and rows are keyword matches.
@@ -488,7 +490,7 @@ Opt-in. The top-scored entry points with a breadth-first call trace from each, m
 get_execution_flows(entry_point="src/cli/main.py::main", max_depth=4)
 ```
 
-Naming an `entry_point` adds `effects`: what running it does outside the process. Each row is one of `requests` (HTTP, gRPC, socket), `sends` (a message or event), `reads`, `writes` or `runs` (a database function, or a statement whose verb the code does not show), with the function and line, the calls it took to get there, and how sure the weakest call link is. The rows are a floor. `stopped` counts what the walk met and did not follow, and `not_read` names what it could not see, so an empty list never means the entry point does nothing. Requests and messages come from the stored contracts, which a workspace or `contracts.in_repo` keeps.
+Naming an `entry_point` adds `effects`: what running it does outside the process. Each row is one of `requests` (HTTP, gRPC, socket), `sends` (a message or event), `reads`, `writes` or `runs` (a database function, or a statement whose verb the code does not show), with the function and line, the calls it took to get there, and how sure the weakest call link is. The rows are a floor. `stopped` counts what the walk met and did not follow, and `not_read` names what it could not see, so an empty list never means the entry point does nothing. Requests and messages come from the stored contracts: the workspace's, or the repo's own unless `contracts.in_repo` is off.
 
 ---
 

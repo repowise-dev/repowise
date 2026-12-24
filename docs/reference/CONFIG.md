@@ -626,14 +626,18 @@ the same way, so a developer portal shares it. See
 | `repowise.dev/criticality` | `low`, `medium`, `high`, `critical`. |
 | `repowise.dev/tags`, `repowise.dev/capability` | Tags and capability. |
 
-- Without a file, components derive from workspace services, then build units
+- Without a file, components derive from build units
   (when the units below the repo root hold at least half of the code files, with the rest in
   `outside-build-units`), then module pages, then top-level directories.
 - A declared component claims files its globs match, and the first declared
   wins. One named like a derived component replaces it and, without paths,
   keeps its directory.
-- Derived names come from the directory. When two clash, the deeper one adds
-  its parent (`workspace-web`).
+- A component from a build unit has the name of its service: the last part of
+  the package name, else the directory. Other derived names come from the
+  directory. When two clash, the deeper one adds its parent (`workspace-web`).
+- A name an earlier release gave a component (the directory, or the whole
+  package name) still finds it in a catalog file and in a policy, as long as
+  one component had it.
 
 ## `.repowise/policies.yaml`
 
@@ -671,6 +675,15 @@ rules:
 - A name, tag or criticality no component has gets a warning with the closest
   name, and does not change the exit code. Without an index, or with a catalog
   entry that did not load, the names are not checked and the output says so.
+- A component's earlier name still matches, with a warning that says the new one.
+  When another component has that name now, the rule covers the one that had it in
+  the stored snapshots or system graph. With neither it could be either: `match`
+  covers both and `exclude` covers neither until you write which one, and the
+  warning says so. A component's folder
+  (`apps/api`) also works as its name, and always means that component.
+- The same holds for an entry with no paths in `.repowise/components.yaml` or
+  `catalog-info.yaml`, which with neither stays on the component that has the
+  name now. `repowise components list` prints the warning.
 - A wrapped gate runs exactly as the command alone. `doc_drift` is scoped to
   the change (`since`) unless set.
 - `require_owner_review` and `require_tests` are reported and exit 0. Only
@@ -1004,26 +1017,35 @@ Performance group, together with `wiki.page_versions_keep` and
 
 ## The `contracts:` block
 
-Contracts inside one repository, off by default. When on, `init` and `update`
-read the repo's HTTP routes and client calls, gRPC services, sockets and
-message topics into `.repowise/contracts.json` and link each caller to the
-route it reaches. Each run prints the contracts found, links inside the repo
+Contracts inside one repository, on by default. `init`, `update` and a sync from
+the web UI read the repo's HTTP routes and client calls, gRPC services, sockets
+and message topics into `.repowise/contracts.json` and link each caller to the
+route it reaches. The commands print the contracts found, links inside the repo
 (`contract_links`) and links to other repos known only by host
-(`service_links`). `get_context` on a route or client file then shows its
-callers or the routes it calls, and `get_change_risk` names callers a change
-leaves without their route. `.repowise/run_view.json` beside it says
-[what runs](../scale/WORKSPACES.md#what-runs) in the repo. A workspace keeps
-its own contracts in `.repowise-workspace/contracts.json`.
+(`service_links`); a repo with none prints nothing. `get_context` on a route or
+client file then shows its callers or the routes it calls, and
+`get_change_risk` names callers a change leaves without their route.
+`.repowise/run_view.json` beside it says
+[what runs](../scale/WORKSPACES.md#what-runs) in the repo. An index made before
+this was the default gets both on the next `update`, new commit or not.
+
+A workspace member is left out: the workspace keeps its contracts, links inside
+one member included, in `.repowise-workspace/contracts.json`. A member that sets
+`in_repo: true` itself also gets its own files, refreshed when it is updated
+alone (`repowise update --no-workspace`).
+
+To turn it off (what an earlier run stored is no longer shown, and the next
+`update` of the repository itself removes it):
 
 ```yaml
 contracts:
-  in_repo: true
+  in_repo: false
 ```
 
 <!-- BEGIN GENERATED settings:contracts (python scripts/gen_config_docs.py) -->
 | Key | Default | What it does |
 |-----|---------|--------------|
-| `in_repo` | `false` | Extract this repo's HTTP, gRPC, socket and topic contracts into .repowise/contracts.json on init and update, and link callers to routes across its services. |
+| `in_repo` | `true` | Extract this repo's HTTP, gRPC, socket and topic contracts into .repowise/contracts.json on init and update, and link callers to routes across its services. Unset, a workspace member is left out: its workspace links the same calls. |
 <!-- END GENERATED settings:contracts -->
 
 ## The `assertions:` block
@@ -1875,8 +1897,10 @@ conformance:
 
 Rules apply only to structural edges (HTTP, gRPC, socket, event, package, db),
 never to behavioral co-change. A `source` or `target` that matches no service
-gets a warning with the closest name, and does not change the exit code. While
-the last workspace update left a repo unread, no name is called missing and the
+gets a warning with the closest name, and does not change the exit code. One
+that uses a service's folder name from 0.65 still applies to
+that service, with the new name in the warning
+([more](../scale/WORKSPACES.md#architecture-conformance)). While the last workspace update left a repo unread, no name is called missing and the
 output says which repo.
 
 ## Deprecated / legacy aliases

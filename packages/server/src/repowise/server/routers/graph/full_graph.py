@@ -64,7 +64,7 @@ def _flow_member_ids(
 
     In-memory mirror of ``mcp_server._graph_utils.bfs_trace`` (same rules:
     ``calls`` edges only, highest-confidence unvisited successor, confidence
-    >= 0.5, test/demo paths excluded) over the already-fetched edge list, so
+    >= 0.5, files a flow leaves out skipped) over the already-fetched edge list, so
     the export doesn't re-query edges per hop.
 
     ``calls`` edges only ever join symbol nodes, so the trace itself is a list
