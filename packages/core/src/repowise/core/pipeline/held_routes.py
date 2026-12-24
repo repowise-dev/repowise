@@ -33,7 +33,11 @@ logger = structlog.get_logger(__name__)
 
 
 class RunOrigins(Mapping[str, str]):
-    """``code_origin`` of the files a run parsed, as its health pass stores it."""
+    """``code_origin`` of the files a run parsed, as its health pass stores it.
+
+    A run over a graph read back from the store holds no texts: they are read
+    from the disk its files were parsed from.
+    """
 
     def __init__(
         self,
@@ -52,11 +56,13 @@ class RunOrigins(Mapping[str, str]):
 
     def __getitem__(self, path: str) -> str:
         from repowise.core.code_origin import code_origin
+        from repowise.core.copied_code import read_head
 
         if path not in self._read:
+            text = self._sources.get(path)
             self._read[path] = code_origin(
                 path,
-                self._sources.get(path),
+                read_head(str(self._root / path)) if text is None else text,
                 is_test=bool(self._files[path].is_test),
                 project=self._project,
                 repo_root=self._root,
