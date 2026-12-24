@@ -389,6 +389,7 @@ class TestOrmProviders:
             M__1='b.CreateTable(name: "Users");\nb.CreateTable(name: "Plans");\n'
             'b.CreateTable(name: "Jobs");\nb.CreateTable(name: "Buyers", schema: Schemas.Sales);\n'
             'b.CreateTable(name: "app_" + Suffix, columns: t => new { });\n'
+            'b.CreateTable(name: "Sellers", schema: $"{Prefix}_sales");\n'
             'b.CreateTable(name: "Files");',
             M__2='b.RenameTable(name: "Users", newName: Names.Accounts);\n'
             'b.RenameTable(name: "Jobs", newName: Names.Tasks, newSchema: "ops");\n'
@@ -411,7 +412,8 @@ class TestOrmProviders:
             ('b.AddColumn(type: "TEXT"); b.AddColumn(type: "nvarchar(max)");', None),
             ('b.AddColumn(type: "text"); b.AddColumn(type: "integer");', None),
             ('b.X("Sqlite:Autoincrement", true).X("SqlServer:Identity", "1, 1");', None),
-            ('b.AddColumn(type: "TEXT").Annotation("MySql:Identity", 1);', "sqlite"),
+            ('b.AddColumn(type: "TEXT"); b.X("Sqlite:Autoincrement").X("MySql:Id");', "sqlite"),
+            ('b.AddColumn(type: "TEXT").Annotation("SqlServer:Identity", "1, 1");', None),
         ],
         ids=[
             "annotation",
@@ -420,6 +422,7 @@ class TestOrmProviders:
             "postgres types",
             "two servers",
             "stray annotation",
+            "server",
         ],
     )
     def test_efcore_migrations_for_sqlite_only_are_embedded(

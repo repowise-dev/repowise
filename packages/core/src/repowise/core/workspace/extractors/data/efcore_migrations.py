@@ -35,9 +35,9 @@ if TYPE_CHECKING:
 _STEP_RE = re.compile(
     r"\bvoid\s+(?P<method>Up|Down)\s*\("
     r"|\.\s*(?P<op>CreateTable|DropTable|RenameTable)\s*\("
-    r'(?P<args>(?:\s*\w+:\s*(?:"[^"\n]*"|[\w.]+),?)+)(?P<partial>\s*[+.])?'
+    r'(?P<args>(?:\s*\w+:\s*(?:[$@]*"[^"\n]*"|[\w.]+),?)+)(?P<partial>\s*[+.])?'
 )
-_ARG_RE = re.compile(r'(\w+):\s*(?:"([^"\n]*)"|(?!null\b)[\w.]+)')
+_ARG_RE = re.compile(r'(\w+):\s*(?:"([^"\n]*)"|[$@]+"|(?!null\b)[\w.]+)')
 
 # The provider an annotation is for: `.Annotation("Sqlite:Autoincrement", true)`. One set
 # of migrations may serve several.
@@ -113,10 +113,12 @@ class _MigrationPass:
     def _for_sqlite(self, context: str) -> bool:
         """Whether *context*'s migrations are written for SQLite and no other provider.
 
-        Its column types say so even beside a stray annotation for another provider.
+        A set annotated for SQLite and another provider is SQLite's by its column types.
         """
-        types = self._types[context]
-        return (bool(types) and types <= _SQLITE_TYPES) or self._annotated[context] == {"sqlite"}
+        types, annotated = self._types[context], self._annotated[context]
+        if annotated == {"sqlite"}:
+            return True
+        return bool(types) and types <= _SQLITE_TYPES and (not annotated or "sqlite" in annotated)
 
     def finish(self) -> list[Contract]:
         live: dict[tuple[str, str], Contract | None] = {}
