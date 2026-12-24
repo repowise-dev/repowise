@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { cn } from "../../lib/cn";
 import type { SystemPageCopy } from "./page-copy";
 import { BOX_HEIGHT, BOX_WIDTH, layoutSystem, type LayoutLine, type SystemLayout } from "./system-layout";
-import { linkFrom, linkTo, type SystemLink, type SystemPart, type SystemView } from "./system-view";
+import { folderBeside, linkFrom, linkTo, type SystemLink, type SystemPart, type SystemView } from "./system-view";
 import { linkWords, providesWords } from "./link-words";
 
 interface DrawnLine extends LayoutLine {
@@ -154,6 +154,8 @@ export function SystemDrawing({ drawing, view, selected: chosen, onSelect, copy 
 }
 
 function boxDetail(part: SystemPart, repos: number, copy: SystemPageCopy): string {
+  const folder = folderBeside(part);
+  if (folder) return repos > 1 ? `${part.repo}/${folder}` : folder;
   if (repos > 1 && part.name !== part.repo) return copy.inRepo(part.repo);
   return providesWords(part, copy) || copy.kind(part.kind);
 }
@@ -175,7 +177,7 @@ function Box({ part, kind, style, detail, pressed, faded, onClick }: BoxProps) {
       onClick={onClick}
       aria-pressed={pressed}
       aria-label={`${part.label}, ${kind}, ${detail}`}
-      title={part.label}
+      title={[part.label, folderBeside(part)].filter(Boolean).join(", ")}
       style={style}
       className={cn(
         "absolute flex cursor-pointer flex-col justify-center rounded-md border border-[var(--color-border-hover)] bg-[var(--color-bg-surface)] px-2 text-left leading-tight hover:bg-[var(--color-bg-elevated)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]",

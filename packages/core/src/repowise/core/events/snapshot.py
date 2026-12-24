@@ -20,7 +20,7 @@ import json
 import logging
 import secrets
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -178,8 +178,13 @@ async def _components(session: Any, repository_id: str, repo_root: Path) -> tupl
     return found, {name: paths for name, paths in found.resolved.files.items() if paths}
 
 
+def component_definition(paths: Iterable[str], root: str | None, source: str) -> str:
+    """What a component is, as every snapshot has stored it."""
+    return _digest(json.dumps([sorted(paths), root, source]))
+
+
 def _definition(comp: Any) -> str:
-    return _digest(json.dumps([sorted(comp.paths), comp.root, comp.source]))
+    return component_definition(comp.paths, comp.root, comp.source)
 
 
 def _shown_hotspot(path: str, git_rows: dict[str, dict[str, Any]]) -> bool:

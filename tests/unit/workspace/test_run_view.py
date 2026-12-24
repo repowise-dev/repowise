@@ -419,7 +419,24 @@ def test_code_in_the_folder_of_an_image_is_given_to_it_as_a_guess(tmp_path: Path
     }
     sent = _contract("shop", "tools", "topic::jobs", "provider", topic="jobs")
     view = _view(tmp_path, files, {"shop": RepoServices(("tools",))}, [sent])
-    assert _edges(view)[("web", "publishes", "jobs")]["level"] == "guess"
+    assert _edges(view)[("shop", "publishes", "jobs")]["level"] == "guess"
+
+
+def test_the_one_program_of_a_service_has_the_name_of_the_service(tmp_path: Path) -> None:
+    """The system map calls it that. Two programs of one service keep their deploy names."""
+    files = {
+        "shop/cart/src/main.go": "package main\n",
+        "shop/pay/main.go": "package main\n",
+        "shop/compose.yml": (
+            "services:\n  basket: {build: cart/src}\n"
+            "  pay-api: {build: pay, command: serve}\n  pay-jobs: {build: pay, command: work}\n"
+        ),
+    }
+    services = RepoServices(("cart/src", "pay"), packages={"cart/src": "github.com/acme/cart"})
+    view = _view(tmp_path, files, {"shop": services})
+    nodes = {n["name"]: n for n in view["nodes"]}
+    assert set(nodes) == {"cart", "pay-api", "pay-jobs"}
+    assert [e["says"] for e in nodes["cart"]["evidence"]] == ["basket builds cart/src"]
 
 
 def test_a_program_picked_from_several_on_one_folder_is_a_guess(tmp_path: Path) -> None:
@@ -606,7 +623,7 @@ def test_what_a_hidden_repo_deploys_is_not_shown_by_name(tmp_path: Path) -> None
         ),
     }
     view = _view(tmp_path, files, {"a": RepoServices(), "b": RepoServices()})
-    assert ("web", "uses", "ledger") in _edges(view)
+    assert ("b", "uses", "ledger") in _edges(view)
     seen = visible_run_view(view, ["b"])
     assert {(n["kind"], n["repo"] or n["repos"][0]) for n in seen["nodes"]} == {
         ("app", "b"),
@@ -663,6 +680,22 @@ def test_a_program_needs_every_repo_it_was_read_from(tmp_path: Path) -> None:
     view = _view(tmp_path, files, {"cart": RepoServices(), "infra": RepoServices()})
     assert _nodes(view)["cart"]["repos"] == ["cart", "infra"]
     assert visible_run_view(view, ["cart"])["nodes"] == []
+
+
+def test_a_repo_that_could_not_be_read_keeps_the_last_names_of_its_services(tmp_path: Path) -> None:
+    files = {
+        "shop/cart/src/main.go": "package main\n",
+        "shop/cart/src/Dockerfile": "FROM scratch\nCOPY main.go /\nCMD cart\n",
+        "shop/compose.yml": "services:\n  cart: {build: cart/src}\n",
+    }
+    _write(tmp_path, files)
+    contract = _contract("shop", "cart/src", "http::GET::/cart", "provider")
+    last = {"shop": RepoServices(("cart/src",), {"cart/src": "cartservice"})}
+    repos = {"shop": tmp_path / "shop"}
+    names = build_service_name_map(repos, tmp_path)
+    store = ContractStore(contracts=[contract], service_names=names.to_dict())
+    view = asyncio.run(write_run_view(store, {}, repos, tmp_path, last))
+    assert view is not None and set(_nodes(view)) == {"cartservice"}
 
 
 def test_a_view_is_stored_and_a_failed_build_removes_the_old_one(

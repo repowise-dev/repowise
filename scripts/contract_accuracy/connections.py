@@ -5,6 +5,8 @@ enough. Nothing here extracts a contract or reads a repository. The rules:
 
 - A link is placed on the labelled services by its two files, the longest labelled
   path winning. A library compiled into several services places it on each of them.
+  An end with no file is placed by the service the link names. With no service either it
+  is the whole repository, and counts only when that is one labelled service.
 - A ``real`` pair is *found* when a link of its kind joins the two services, else
   *missed*. Pairs that need no answer are never counted as missed or wrong: ``either``
   (true, but a map may leave it out) and ``runtime`` (no source says who is called).
@@ -122,10 +124,15 @@ class Placer:
                 repo, _, folder = path.partition(":")
                 self._by_path.setdefault((repo, folder), set()).add(service)
 
-    def services(self, repo: str, file: str) -> set[Service]:
-        """Those with the longest path over *file*; all of *repo* when no file is known."""
-        if not file:
-            return {s for (r, _), found in self._by_path.items() if r == repo for s in found}
+    def services(self, repo: str, file: str, service: str | None = None) -> set[Service]:
+        """Those with the longest path over *file*, or over the folder *service* with no file.
+
+        With neither, the end is the repository: a service when it holds only that one.
+        """
+        if not file and not service:
+            whole = {s for (r, _), found in self._by_path.items() if r == repo for s in found}
+            return whole if len(whole) == 1 else set()
+        file = file or f"{service}/_"
         parts = file.split("/")
         for depth in range(len(parts), -1, -1):
             if found := self._by_path.get((repo, "/".join(parts[:depth]))):
@@ -169,8 +176,8 @@ def grade_connections(
 def _place(link: Any, placer: Placer, allowed: Mapping[PairId, Connection], result: Result) -> None:
     """Count the pairs *link* shows."""
     kind = KINDS[link.contract_type]
-    sources = placer.services(link.consumer_repo, link.consumer_file)
-    targets = placer.services(link.provider_repo, link.provider_file)
+    sources = placer.services(link.consumer_repo, link.consumer_file, link.consumer_service)
+    targets = placer.services(link.provider_repo, link.provider_file, link.provider_service)
     if not sources or not targets:
         result.unplaced += 1
         return

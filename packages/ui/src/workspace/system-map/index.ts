@@ -7,7 +7,7 @@ export { SystemPage, type SystemPageProps } from "./system-page";
 export type { SystemPageHost } from "./system-answers";
 export { SYSTEM_PAGE_COPY, type SystemPageCopy } from "./page-copy";
 export { WHOLE_SYSTEM, parseSystemPage, writeSystemPage, type SystemPageState } from "./page-state";
-export { buildSystemView, type SystemView } from "./system-view";
+export { buildSystemView, folderBeside, type SystemView } from "./system-view";
 export type { LoadImpact } from "./use-impact";
 export type { ContractRef, LinksBetweenOptions, LoadLinksBetween } from "./link-evidence";
 export type { SystemMapRouteLink, SystemMapRouteLoader } from "./search-index";

@@ -239,21 +239,26 @@ services (`analysis/c4/containers.py`). A repo with no package shows its
 top-level directories beside the folders it deploys, and one whose index has no
 units yet the directories alone.
 
-- A **package unit** below the repo root is a service, named by its folder. The
+- A **package unit** below the repo root is a service, identified by its folder. The
   deepest folder holding a file wins, which is how the unit owning the file is
   decided too.
 - **Two package units on one root** (a Python server and its npm client) are
   told apart by the file's language. Of those with shipped code in their
   languages, the first by manifest name keeps the folder, and another with other
-  languages is named by its manifest path, `pyproject.toml`, and shown under the
-  last part of its package name, or the manifest path when another box has that
-  name. A unit with no such code adds nothing.
+  languages is identified by its manifest path, `pyproject.toml`. A unit with no
+  such code adds nothing.
 - A folder with a **`Dockerfile` and shipped code** outside every package is a
   service.
 - A folder whose code is a test, an example, vendored or tooling
   (`code_origin.NON_SERVING_ORIGINS`) is not a service.
 - A target of a build file (CMake, Bazel) is not a service: it is part of a
   program, not a package root.
+
+`RepoServices.name_of` says what a service is called, and every surface asks it,
+components included (`build_units/names.py`). It is the last part of the package
+name, else the folder. The shallowest folder keeps a name two of them want, and
+a second package on one root falls back to its manifest path. A repo itself goes
+by its name in the workspace. Paths, never names, are the ids.
 
 A service's path is enough to place a file, so a stored system graph gives the
 same answer from its nodes alone. Rows that carry a service are stamped with
