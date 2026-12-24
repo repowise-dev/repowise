@@ -285,6 +285,25 @@ def test_stub_overview_says_its_line_figure_is_an_estimate(jinja_env, repo_overv
     assert "**Lines:** about 12,345 across all files, estimated from size" in result
 
 
+def test_stub_overview_quotes_the_readme_and_claims_no_complexity(jinja_env, repo_overview_ctx):
+    from dataclasses import replace
+
+    from repowise.core.generation.flow_entries import DocSection
+
+    template = jinja_env.get_template("stub/repo_overview.j2")
+    ctx = replace(
+        repo_overview_ctx, communities=[{"id": 1, "label": "core", "size": 4, "cohesion": 0.3}]
+    )
+    git = {"hotspot_count": 2, "stable_count": 3, "top_churn_files": [], "oldest_file": ""}
+    said = DocSection("README.md", "", 3, 5, "It views images.\n\n## Fast", ())
+    page = template.render(ctx=ctx, repo_git_summary=git, introduction=said)
+    assert "From the README (`README.md:3-5`):\n\n> It views images.\n> \n> ## Fast\n" in page
+    assert page.index("## What it is") < page.index("## Project Summary")
+    assert "- **core**: 4 files\n" in page
+    assert "cohesion" not in page and "complexity" not in page
+    assert "## What it is" not in template.render(ctx=ctx, repo_git_summary=git)
+
+
 def test_repo_overview_has_heading(jinja_env, repo_overview_ctx):
     result = render(jinja_env, "repo_overview.j2", repo_overview_ctx)
     assert "##" in result

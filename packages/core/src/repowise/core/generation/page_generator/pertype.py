@@ -545,6 +545,7 @@ class PerTypeGenerationMixin:
         parsed_files: list[ParsedFile] | None = None,
         capabilities: Sequence[Capability] = (),
         material: Any = None,
+        introduction: Any = None,
         structural_only: bool = False,
     ) -> GeneratedPage:
         """Write the front page; *structural_only* renders the keyless page this run."""
@@ -567,7 +568,7 @@ class PerTypeGenerationMixin:
         prior_names = dict(prior.metadata).get(SYSTEM_MAP_NAMES) if prior else None
         if self._config.deterministic or structural_only:
             stub = self._stub_repo_overview(
-                ctx, repo_name, f"Repository Overview: {repo_name}", repo_git_summary
+                ctx, repo_name, f"Repository Overview: {repo_name}", repo_git_summary, introduction
             )
             # Stored names survive a keyless render, for the next keyed one to reuse.
             page = _with_system_map(
@@ -604,7 +605,7 @@ class PerTypeGenerationMixin:
             )
         except Exception as exc:
             stub = self._stub_repo_overview(
-                ctx, repo_name, f"Repository Overview: {repo_name}", repo_git_summary
+                ctx, repo_name, f"Repository Overview: {repo_name}", repo_git_summary, introduction
             )
             page = _with_system_map(
                 _with_package_table(
