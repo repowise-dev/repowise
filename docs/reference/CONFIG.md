@@ -1021,8 +1021,8 @@ one member included, in `.repowise-workspace/contracts.json`. A member that sets
 `in_repo: true` itself also gets its own files, refreshed when it is updated
 alone (`repowise update --no-workspace`).
 
-To turn it off (the next `update` removes what an earlier run stored, and
-nothing shows it before that):
+To turn it off (what an earlier run stored is no longer shown, and the next
+`update` of the repository itself removes it):
 
 ```yaml
 contracts:
