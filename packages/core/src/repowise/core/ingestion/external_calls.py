@@ -16,6 +16,7 @@ types (``java.lang.Thread``) are kept too, with no graph node.
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, fields
 from typing import Any, Literal, NamedTuple
 
@@ -73,6 +74,17 @@ ExternalBinding = Literal[
     "returned",
     "inherited",
 ]
+
+#: The bindings that rest on the type of the receiver, not on an import of the callee.
+TYPED_BINDINGS: frozenset[str] = frozenset({"declared", "constructed", "returned", "inherited"})
+
+_TYPES_ONLY = re.compile(r"(mypy_boto3|types_boto3|types_aiobotocore|types_aioboto3)(_\w+)?")
+
+
+def only_declares_types(package: str) -> bool:
+    """Whether *package* holds type declarations and no code. A call on such a type runs the
+    library it describes (``boto3``), never this package."""
+    return _TYPES_ONLY.fullmatch(package) is not None
 
 
 class BoundType(NamedTuple):

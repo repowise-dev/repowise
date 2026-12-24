@@ -14,7 +14,7 @@ from ...definitions import NEVER, Frame, arms, join, kept
 from ...evaluate import OUTSIDE, Answer, LimitError, Receiver
 from ...facts import Body, Expr
 from ...index import MemberInfo, TypeInfo
-from ...library_values import Given, LibraryValues, is_type
+from ...library_values import UNCERTAIN, Given, LibraryValues, is_annotated, is_type
 from ...types import NULL, Type, parameters_in, substitute
 from ...values import Hit, leaving
 from .loaders import loaded
@@ -164,7 +164,10 @@ class PythonReader(LibraryValues):
             held = self.index.own(info, name)
             if not held:
                 continue
-            return None if self._given_again(whole, name, info) else self._given_in(info, held[0].decl)
+            decl = held[0].decl
+            if self.given_again(whole, name, info):
+                return None if is_annotated(decl) else UNCERTAIN
+            return self._given_in(info, decl)
         return None
 
     def _given_in(self, info: TypeInfo, decl: Any) -> Given | None:
@@ -174,22 +177,11 @@ class PythonReader(LibraryValues):
             if computed is not None and computed[1] is not None and computed[1][:2] == ("d", "property"):
                 return self.returned_by(computed[1][2])
             # What a class body makes may stand for something else on an instance.
-            if decl.value is None or decl.value[0] != "any" or not _is_none(decl.value[1][0]):
+            if is_annotated(decl):
                 return None
+            if decl.value is None or decl.value[0] != "any" or not _is_none(decl.value[1][0]):
+                return UNCERTAIN
         return Given((info.key, decl.name), info.home, (decl.value,))
-
-    def _given_again(self, t: Any, name: str, owner: TypeInfo) -> bool:
-        """Whether a type of the repo below *t* declares the *name* that *t* has from
-        *owner*: the value may be of that type."""
-        info = self.index.types.get(t[1])
-        declaring = {one.key for one in self.index.declaring(name)}
-        if info is None or declaring <= {owner.key}:
-            return False
-        for below in self.index.below(t, self.index.lang.spelled(info)):
-            line = [at.info.key for at in self.index.ancestors(below).chain if at.info is not None]
-            if next((key for key in line if key in declaring), owner.key) != owner.key:
-                return True
-        return False
 
     def returned_by(self, function: Any) -> Given | None:
         if function is None or function[0] != "b":
@@ -197,6 +189,8 @@ class PythonReader(LibraryValues):
         info = self._program.member(function[1])
         if from_library(info.place.path) or info.decl.ret is not None or "generator" in info.decl.mods:
             return None
+        if not _SAME_RESULT.issuperset(info.decl.mods) or self.runs_another(info):
+            return UNCERTAIN
         return Given((info.id,), info.place.path, (info.decl.value,))
 
     # -- Names -------------------------------------------------------------
@@ -621,6 +615,14 @@ _STAND_INS = re.compile(
     r"sqlalchemy\.orm\.(\w+\.)*\w*Mapped|django\.db\.models\.(\w+\.)*(\w+Field|ForeignKey)"
     r"|werkzeug\.(\w+\.)*LocalProxy|django\.utils\.functional\.\w*LazyObject"
     r"|(celery\.local|lazy_object_proxy)\.Proxy|wrapt\.(\w+\.)*\w*Proxy|unittest\.mock\.\w+"
+)
+
+
+#: What may stand on a function that hands back what its body does: the last names of its
+#: decorators, and ``async``. Any other decorator may give something else.
+_SAME_RESULT = frozenset(
+    {"async", "staticmethod", "classmethod", "property", "cached_property", "cache", "lru_cache"}
+    | {"abstractmethod", "override", "final"}
 )
 
 

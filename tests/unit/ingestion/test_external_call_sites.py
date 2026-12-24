@@ -11,6 +11,7 @@ from repowise.core.ingestion.external_calls import ExternalCallSite, package_roo
 from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import parse_file
+from tests.unit._open_calls import open_calls
 
 _LANG = {".py": "python", ".ts": "typescript", ".js": "javascript"}
 
@@ -482,6 +483,86 @@ def test_an_attribute_that_a_subclass_makes_again_has_no_certain_type(tmp_path: 
     other = "\nclass B(A):\n    def __init__(self):\n        self.c = requests.Session()\n"
     assert [row[1] for row in _typed(_build(tmp_path / "alone", {"a.py": one}))] == [9]
     assert _typed(_build(tmp_path / "both", {"a.py": one + other})) == set()
+
+
+_PY_MAKER = """import httpx
+import requests
+
+class A:
+    def make(self):
+        return httpx.Client()
+
+    def __init__(self):
+        self.c = self.make()
+
+    def go(self, x):
+        self.make().get(x)
+        self.c.get(x)
+"""
+_TS_MAKER = """import Redis from 'ioredis';
+import { Pool } from 'pg';
+export class A {
+  c = new Redis();
+  make() { return new Redis(); }
+  get made() { return new Redis(); }
+  go() { this.c.get(1); this.make().get(1); this.made.get(1); }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "rel, src, below, rows",
+    [
+        ("a.py", _PY_MAKER, "class B(A):\n    def make(self):\n        return requests.Session()\n", 2),
+        ("a.ts", _TS_MAKER, "class B extends A { make() { return new Pool() as any; } }\n", 3),
+        ("a.ts", _TS_MAKER, "class B extends A { get made() { return new Pool() as any; } }\n", 3),
+        ("a.ts", _TS_MAKER, "class B extends A { c = new Pool() as any; }\n", 3),
+    ],
+)
+def test_what_a_subclass_makes_otherwise_has_no_certain_type(
+    tmp_path: Path, rel: str, src: str, below: str, rows: int
+) -> None:
+    assert len(_typed(_build(tmp_path / "alone", {rel: src}))) == rows
+    left = _typed(_build(tmp_path / "both", {rel: src + below}))
+    assert len(left) == (0 if rel == "a.py" else rows - 1)
+
+
+@pytest.mark.parametrize(
+    "decorator, typed",
+    [
+        ("@contextmanager", False),
+        ("@app.task(bind=True)", False),
+        ("@lru_cache(maxsize=1)", True),
+        ("@functools.cache", True),
+    ],
+)
+def test_a_decorated_function_is_read_where_the_decorator_keeps_its_result(
+    tmp_path: Path, decorator: str, typed: bool
+) -> None:
+    src = (
+        "import functools\nfrom contextlib import contextmanager\nfrom functools import lru_cache\n"
+        f"import httpx\nfrom tasks import app\n\n{decorator}\ndef make():\n    return httpx.Client()\n\n"
+        "def f(x):\n    make().get(x)\n    c = make()\n    c.get(x)\n"
+    )
+    assert len(_typed(_build(tmp_path, {"a.py": src}))) == (2 if typed else 0)
+
+
+def test_a_class_body_value_has_no_certain_type_on_an_instance(tmp_path: Path) -> None:
+    src = (
+        "from colors import Color\n\nclass A:\n    c = Color.Red\n\n"
+        "    def go(self, x):\n        self.c.mix(x)\n"
+    )
+    assert _typed(_build(tmp_path, {"a.py": src})) == set()
+
+
+def test_a_typed_row_leaves_the_call_open(tmp_path: Path) -> None:
+    src = (
+        "import httpx\n\nclass One:\n    def get(self): ...\n\nclass Two:\n    def get(self): ...\n\n"
+        "def f(x):\n    c = httpx.Client()\n    c.get(x)\n"
+    )
+    built = _build(tmp_path, {"a.py": src})
+    assert [row[1] for row in _typed(built)] == [11]
+    assert "get" in {call.name for call in open_calls(built.graph())}
 
 
 def test_a_typed_call_in_a_test_file_gives_no_row(tmp_path: Path) -> None:

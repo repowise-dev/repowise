@@ -18,7 +18,8 @@ from typing import Any, NamedTuple
 from ...code_origin import path_origin
 from .definitions import Definitions, Frame, arms
 from .evaluate import MAX_STEPS, Answer, LimitError, Receiver
-from .facts import Expr
+from .facts import Expr, Member
+from .index import MemberInfo, TypeInfo
 from .reads import Key
 from .types import NO_IMPORT, NULL, Type
 
@@ -35,8 +36,9 @@ _MAX_HOPS = 30
 _MAX_STEPS = 50_000
 #: ``None`` or ``null``: it has no members, so whatever else the name holds is meant.
 _EMPTY = Receiver("", "")
-#: A library's own name (``vscode.ExtensionMode.Production``), not a value of that type.
-_A_NAME = Receiver("", "name")
+#: What is certain to have no type here, such as a library's own name
+#: (``vscode.ExtensionMode.Production``), which is no value of that type.
+_NO_TYPE = Receiver("", "none")
 
 
 class Given(NamedTuple):
@@ -49,6 +51,15 @@ class Given(NamedTuple):
     values: Sequence[Expr]
 
 
+#: Several places may decide the value, so it has no type, whatever its expression shows.
+UNCERTAIN = Given(("",), "", ())
+
+
+def is_annotated(decl: Member) -> bool:
+    """Whether the type of what *decl* holds is written there."""
+    return decl.value is not None and decl.value[0] == "annotated"
+
+
 class LibraryValues(Definitions):
     """Says which library type the receiver of a call has."""
 
@@ -58,11 +69,12 @@ class LibraryValues(Definitions):
         raise NotImplementedError
 
     def given_to(self, expr: Any, env: Frame) -> Given | None:
-        """What the name or attribute *expr* is given, None where that is not all known."""
+        """What the name or attribute *expr* is given, None where that is not all known,
+        :data:`UNCERTAIN` where it may be something else."""
         raise NotImplementedError
 
     def returned_by(self, function: Any) -> Given | None:
-        """What the repo's *function* hands back, None where that is not all known."""
+        """What the repo's *function* hands back, as :meth:`given_to` says it."""
         raise NotImplementedError
 
     def members_of(self, t: Any) -> Type:
@@ -118,7 +130,7 @@ class LibraryValues(Definitions):
     def _outside_value(self, expr: Any, name: str, env: Frame) -> Receiver | None:
         """The type *name* of *expr*, by what made it where that gives the same."""
         made = self._library_type(expr, env)
-        if made is not None and (made == _A_NAME or made.type == name):
+        if made is not None and (made == _NO_TYPE or made.type == name):
             return made
         return Receiver(name, "declared")
 
@@ -160,7 +172,7 @@ class LibraryValues(Definitions):
         given = self.given_to(expr, env) if form in _NAMES else None
         made = self._type_given(given) or self._written_type(expr, env)
         named = made is not None and given is None and self._names(expr, made.type, env)
-        return _A_NAME if named else made
+        return _NO_TYPE if named else made
 
     def _names(self, expr: Any, name: str, env: Frame) -> bool:
         """Whether *expr* is what the library calls *name*, not a value of that type."""
@@ -182,16 +194,36 @@ class LibraryValues(Definitions):
         held = _EMPTY
         for expr in given:
             made = self._library_type(expr, env, hops)
-            if made is None or made == _A_NAME:
+            if made is None or made == _NO_TYPE:
                 return made
             if made is not _EMPTY and held is not _EMPTY and made.type != held.type:
                 return None
             held = made if held is _EMPTY else held
         return held
 
+    def given_again(self, t: Any, name: str, owner: TypeInfo) -> bool:
+        """Whether a type of the repo below *t* declares the *name* that *t* has from
+        *owner*: the value may be of that type."""
+        info = self.index.types.get(t[1])
+        declaring = {one.key for one in self.index.declaring(name)}
+        if info is None or declaring <= {owner.key}:
+            return False
+        for below in self.index.below(t, self.index.lang.spelled(info)):
+            line = [at.info.key for at in self.index.ancestors(below).chain if at.info is not None]
+            if next((key for key in line if key in declaring), owner.key) != owner.key:
+                return True
+        return False
+
+    def runs_another(self, function: MemberInfo) -> bool:
+        """Whether a call of the method *function* may run that of a type below its own."""
+        owner = function.owner
+        if owner is None:
+            return False
+        return self.given_again(self.index.instance(owner), function.name, owner)
+
     def _type_given(self, given: Given | None) -> Receiver | None:
-        if given is None:
-            return None
+        if given is None or given is UNCERTAIN:
+            return None if given is None else _NO_TYPE
 
         def compute() -> Receiver | None:
             reader = self.reader_of(given.path)

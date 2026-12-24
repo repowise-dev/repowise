@@ -10,7 +10,7 @@ from ...evaluate import OUTSIDE, Answer, LimitError, Receiver
 from ...facts import Body, Expr, Param
 from ...frontend import LIBRARY
 from ...index import MemberInfo
-from ...library_values import Given
+from ...library_values import UNCERTAIN, Given, is_annotated
 from ...types import NO_IMPORT, NULL, Type
 from .operations import Argument, Operations, Shape
 from .program import Program, from_library, is_static, produced
@@ -244,6 +244,8 @@ class TypeScriptReader(WrittenTypes):
             return self.returned_by(("b", held[0].id))
         if len(held) != 1 or held[0].decl.kind != "field":
             return None
+        if not is_static(held[0]) and not is_annotated(held[0].decl) and self.runs_another(held[0]):
+            return UNCERTAIN
         return Given((held[0].id,), held[0].place.path, (held[0].decl.value,))
 
     def _declared_as(self, t: Any, name: str) -> Sequence[MemberInfo]:
@@ -265,6 +267,8 @@ class TypeScriptReader(WrittenTypes):
         info = self._program.run(self._program.member(function[1]))
         if from_library(info.place.path) or info.decl.ret is not None or "generator" in info.decl.mods:
             return None
+        if not is_static(info) and self.runs_another(info):
+            return UNCERTAIN
         return Given((info.id,), info.place.path, (info.decl.value,))
 
     # -- Functions and objects of the body ---------------------------------
