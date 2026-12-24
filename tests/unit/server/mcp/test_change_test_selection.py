@@ -992,9 +992,9 @@ def test_a_direct_selector_stands_for_its_file(tmp_path) -> None:
         direct=["tests/test_a.py::t"],
     )
 
-    # The id stands for its file, which is not listed again; test_b.py would
-    # take the head past the characters the two files take, so it waits.
-    assert block["tests_to_run"] == ["tests/test_a.py::t"]
+    # The id stands for its file, which is not listed again; test_b.py takes
+    # one of the places left.
+    assert block["tests_to_run"] == ["tests/test_a.py::t", "tests/test_b.py"]
     assert block["truncated"] is True
     assert block["summary"].startswith("3 test(s) to run for this change")
 
@@ -1013,9 +1013,8 @@ def test_direct_test_links_lead_the_listed_tests(tmp_path) -> None:
         direct=["tests/test_b.py::test_edit"],
     )
 
-    # The test id leads; the head never takes more characters than the file
-    # list it replaces ("tests/test_a.py" + "tests/test_b.py"), so it stops there.
-    assert block["tests_to_run"] == ["tests/test_b.py::test_edit"]
+    # The test id leads, and the other reached test takes the place left.
+    assert block["tests_to_run"] == ["tests/test_b.py::test_edit", "tests/test_a.py"]
     assert block["tests_to_run_kind"] == "test_id"
     assert block["total"] == 3 and block["truncated"] is True
 
