@@ -704,12 +704,19 @@ def _keep_former_names(
     graph.undated = _undated(last.undated if last else {}, repos, loaded)
     if last is None:
         return
-    before = {n.id: n for n in [*last.known_nodes, *last.gone]}
     linked = {n.id for n in graph.nodes}
-    for was in before.values():
-        if was.id not in linked and was.service_path:
-            now = _unlinked(was, loaded.get(was.repo)) if was.repo in repos else None
-            (graph.unlinked if now else graph.gone).append(now or was)
+    for was in [*last.known_nodes, *last.gone]:
+        if was.id in linked or not was.service_path:
+            continue
+        # One that was gone is back only when its repo was read and has it.
+        there = was.repo in (loaded if was in last.gone else repos)
+        now = _unlinked(was, loaded.get(was.repo)) if there else None
+        (graph.unlinked if now else graph.gone).append(now or was)
+    _name_formers(graph, last)
+
+
+def _name_formers(graph: SystemGraph, last: SystemGraph) -> None:
+    before = {n.id: n for n in [*last.known_nodes, *last.gone]}
     for node in graph.known_nodes:
         if was := before.get(node.id):
             node.former = _former(node, was, last.version)

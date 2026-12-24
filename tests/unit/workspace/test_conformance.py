@@ -640,6 +640,9 @@ def test_a_service_that_loses_its_links_keeps_its_earlier_name() -> None:
     gone = _graph([], [])
     _keep_former_names(gone, first, here, {"novu": RepoServices(("libs/internal-sdk",))})
     assert [n.id for n in gone.unlinked] == ["novu::libs/internal-sdk"]
+    not_read = _graph([], [])
+    _keep_former_names(not_read, gone, here, {})
+    assert "novu::apps/api" in [n.id for n in not_read.gone]
     for update in range(2):
         again = _moved_api(None, None) if update else _graph([], [])
         paths = here if update else {"novu": RepoServices(("libs/internal-sdk",))}
