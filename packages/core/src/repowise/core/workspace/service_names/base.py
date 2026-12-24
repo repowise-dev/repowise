@@ -279,7 +279,8 @@ def known_image_name(image: str) -> str:
 def port_numbers(values: Iterable[object]) -> tuple[int, ...]:
     """The port numbers among *values*, in order, once each."""
     # At most five digits: a longer number is no port, and int() refuses a very long one.
-    found = [int(text) for text in map(str, values) if len(text) <= 5 and text.isdecimal()]
+    digits = (str(v).lstrip("0") for v in values)
+    found = [int(text) for text in digits if len(text) <= 5 and text.isdecimal()]
     return tuple(dict.fromkeys(p for p in found if 0 < p < 65536))
 
 

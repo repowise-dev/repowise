@@ -772,7 +772,7 @@ def test_a_number_too_long_for_a_port_leaves_the_rest_of_the_file(tmp_path: Path
     compose = "services:\n  {}:\n    image: org/shop\n    ports: ['{}:80']\n"
     (tmp_path / "shop" / "good").mkdir(parents=True)
     (tmp_path / "shop" / "compose.yml").write_text(compose.format("odd", "1" * 5000))
-    (tmp_path / "shop" / "good" / "compose.yml").write_text(compose.format("cart", "8080"))
+    (tmp_path / "shop" / "good" / "compose.yml").write_text(compose.format("cart", "008080"))
     found = build_service_name_map(_repos(tmp_path, "shop"))
     ports = {w.name: (w.ports, w.host_ports) for w in found.workloads}
     assert ports == {"odd": ((80,), ()), "cart": ((80,), (8080,))}
@@ -795,12 +795,13 @@ def test_a_file_a_source_fails_on_is_counted_and_the_others_are_read(
         "a.odd": "odd",
         "shop/a.odd": "odd",
         "shop/b.odd": "cart",
+        "shop/c.odd": "x" * 512_001,
         "shop/demo/a.odd": "odd",
     }.items():
         (tmp_path / rel).write_text(text)
     found = build_service_name_map(_repos(tmp_path, "shop"), tmp_path)
     assert _mapped(found) == {"cart": ("shop", "odd")}
-    assert found.unread == ("shop/a.odd", "a.odd")
+    assert found.unread == ("shop/a.odd", "shop/c.odd", "a.odd")
     assert ServiceNameMap.from_dict(found.to_dict()) == found
 
 

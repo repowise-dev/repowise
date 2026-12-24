@@ -344,8 +344,9 @@ def _claims_in(
     for source in SOURCES:
         if not source.gates(path.name, parent_dirs):
             continue
-        if text is None and (text := _read(path)) is None:
-            break  # read once, however many sources gate it
+        if text is None and (text := _read(path)) is None:  # once, however many sources gate it
+            _log.warning("Skipped %s: too large or not readable", path)
+            return out, True
         if source.marker and source.marker not in text:
             continue
         try:
