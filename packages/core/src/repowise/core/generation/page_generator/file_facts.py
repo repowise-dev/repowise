@@ -69,7 +69,7 @@ _DOC_TAG_RE = re.compile(
 _MESSAGE_TAG_RE = re.compile(
     r"\A\s*[@\\](?:(?P<deprecated>deprecated)\b(?!-)\s*|(?P<throws>throws)\b(?!-)\s*"
     r"|(?P<returns>returns?)\b(?!-)\s*(?:\{(?:[^{}]|\{[^{}]*\})*\}"
-    r"|(?:[\w\\|?]+<(?:[^<>\n]|<(?:[^<>\n]|<[^<>\n]*>)*>)*>)+|array\{[^@]*\})?)",
+    r"|(?:[\w\\|?]+(?:<(?:[^<>\n]|<(?:[^<>\n]|<[^<>\n]*>)*>)*>|\{(?:[^{}]|\{[^{}]*\})*\}))+)?)",
     re.IGNORECASE,
 )
 # A comment line written for a tool: ``swagger:route GET /x``, ``go:generate ..``, ``pylint: ..``.
@@ -101,7 +101,7 @@ def first_sentence(text: object, limit: int = _SYMBOL_DOC_LIMIT) -> str:
     prose = _CODE_TAG_RE.sub(lambda m: f"`{m.group(1).strip()}`", prose)
     prose = _BREAK_TAG_RE.sub(lambda m: m.group(1) or " ", prose)
     sentence = opening(as_markdown(prose), limit - len(label))
-    if label and " " not in sentence:
+    if not sentence or (label == "Returns: " and " " not in sentence):
         return ""  # ``@return string``: a type, not a message
     return label + sentence
 

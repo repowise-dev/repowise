@@ -124,6 +124,9 @@ def test_a_title_keeps_its_stars_and_underscores_in_markdown() -> None:
         ("@return null|array<array-key, Event>|list<int>", ""),
         ("@return array{\nid: string,\n}", ""),
         ("@return string", ""),
+        ("@return array{id: int, tags: array{a: int}} the row, see {@link Store}", "Returns: the row, see `Store`"),
+        ("@return null|array{token: string, id: int}", ""),
+        ("@deprecated obsolete.", "Deprecated: obsolete"),
         ("@throws BusyError if the slot is taken", "Throws: BusyError if the slot is taken"),
     ],
 )
