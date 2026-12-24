@@ -113,6 +113,14 @@ async def _read(contracts: Path, repo: str, repo_path: Path) -> dict[str, Any] |
     if repo not in store.service_names.get("repos", ()):
         return None
     repos = {repo: repo_path}
-    return await read_run_view(
-        one_repo_store(store, repo), await load_services_by_repo(repos), repos
-    )
+    services = await load_services_by_repo(repos)
+    named = None if repo in services else _last_named(contracts)
+    return await read_run_view(one_repo_store(store, repo), services, repos, named)
+
+
+def _last_named(contracts: Path) -> Mapping[str, RepoServices] | None:
+    """The services as the workspace beside *contracts* named them last."""
+    from ..system_graph import load_system_graph, services_from_nodes
+
+    graph = load_system_graph(contracts.parent.parent)
+    return services_from_nodes(n.to_dict() for n in graph.known_nodes) if graph else None

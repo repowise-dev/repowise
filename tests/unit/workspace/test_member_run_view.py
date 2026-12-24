@@ -21,6 +21,7 @@ from repowise.core.workspace.extractors import MassTransitExtractor, build_messa
 from repowise.core.workspace.run_view import member, member_run_view, one_repo_store
 from repowise.core.workspace.run_view.build import build_run_view
 from repowise.core.workspace.service_names import build_service_name_map
+from repowise.core.workspace.system_graph import SystemGraph, SystemNode, save_system_graph
 
 SERVICES = {"mono": RepoServices(("api", "web")), "zz-hidden": RepoServices(("api", "zz-secret"))}
 
@@ -161,6 +162,25 @@ def test_a_view_is_built_once_until_a_file_it_reads_changes(
         assert len(builds) == 3
 
     asyncio.run(run())
+
+
+def test_a_member_that_cannot_be_read_keeps_its_last_names(tmp_path: Path) -> None:
+    member._builds.clear()
+    store = _store(tmp_path, "mono", "zz-hidden")
+    store.service_names["workloads"] = []  # services nothing deploys go by their package
+    save_contract_store(store, tmp_path)
+    names = {"mono": {"web": "@shop/storefront"}, "zz-hidden": {"api": "zz-api"}}
+    nodes = [
+        SystemNode(f"{repo}::{path}", repo, path, name)
+        for repo, by_path in names.items()
+        for path, name in by_path.items()
+    ]
+    save_system_graph(SystemGraph(nodes=nodes), tmp_path)
+    (tmp_path / "mono" / ".repowise" / "wiki.db").write_text("not a database", encoding="utf-8")
+    view = asyncio.run(member_run_view(tmp_path, "mono", tmp_path / "mono"))
+    assert view is not None and "zz" not in json.dumps(view)
+    # One with no earlier name goes by its folder.
+    assert {n["name"] for n in view["nodes"] if n["repo"]} == {"@shop/storefront", "api"}
 
 
 def test_few_views_are_kept_and_no_failure(
