@@ -146,6 +146,12 @@ left out, and the per-repo count is `http_routes_unresolved`.
   error, alone or after a value (or it returns a handler). A Node function takes two
   parameters or one context, does not take an error first, and does not call `next()`,
   which passes the request on.
+- A Laravel route names a method (`[UserController::class, 'show']`), a class whose
+  `__invoke` serves it, or a resource controller, where the action says the method. The
+  class is found by the route file's `use` clauses and `composer.json`, and the method on
+  it, on its traits or on its parents. A class declared twice, a method nobody declares,
+  and a trait or parent outside the repo that may declare it leave the route unbound.
+  `'UserController@show'` and a method name inside `Route::controller(...)` are not read.
 - Any other name must settle on one symbol of the file, then of the repo.
 
 When the source does not settle it, the route stays unbound: an inline handler, an

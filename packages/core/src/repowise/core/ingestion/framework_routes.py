@@ -48,6 +48,8 @@ class RouteMatch:
     handler_call: bool = False
     #: Where *handler* starts, for a reader of what that call wraps.
     handler_offset: int | None = None
+    #: The method of the class *handler* that serves the route, when the call says it.
+    action: str | None = None
 
 
 @dataclass(frozen=True)
@@ -608,6 +610,11 @@ _LARAVEL_HANDLER_RE = re.compile(
     r"""|["'](?P<legacy>[\w\\]+)@\w+["']"""
     r"|(?P<cls>[\w\\]+)\s*::\s*class"
 )
+# The whole handler argument, when it is `[C::class, 'method']` or `C::class`.
+_LARAVEL_ACTION_RE = re.compile(
+    r"""\s*(?:\[\s*[\w\\]+\s*::\s*class\s*,\s*["'](?P<method>\w+)["']\s*,?\s*\]"""
+    r"|[\w\\]+\s*::\s*class)\s*,?\s*"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -851,11 +858,17 @@ def _resource_routes(
             yield RouteMatch("RESOURCE", None, None, handler, offset, call.paren)
             continue
         collection, member = _resource_paths(name, shallow)
-        for _action, verbs, suffix, on_member in actions:
+        for action, verbs, suffix, on_member in actions:
             path = _join_segments([*segments, (member if on_member else collection) + suffix])
             for verb in verbs:
                 yield RouteMatch(
-                    verb, None if path is None else f"/{path}", None, handler, offset, call.paren
+                    verb,
+                    None if path is None else f"/{path}",
+                    None,
+                    handler,
+                    offset,
+                    call.paren,
+                    action=action,
                 )
 
 
@@ -887,15 +900,17 @@ def _verb_routes(
     # Only past the path argument: it can itself contain `X::class` or a quoted
     # 'word@word', neither of which is the handler
     # (`Route::get(trans('Contact@us'), [PageController::class, ...])`).
-    handler: str | None = None
+    handler = action = None
     if len(spans) > 1:
         m = _LARAVEL_HANDLER_RE.search(args, spans[1][0])
         if m:
             handler = m.group("array") or m.group("legacy") or m.group("cls")
+            if whole := _LARAVEL_ACTION_RE.fullmatch(args, spans[1][0]):
+                action = whole.group("method") or "__invoke"
         elif _literal(args[slice(*spans[1])]) is not None:
             handler = controller  # a bare method name, inside `controller(...)`
     for verb in verbs:
-        yield RouteMatch(verb, path, None, handler, offset, call.paren)
+        yield RouteMatch(verb, path, None, handler, offset, call.paren, action=action)
 
 
 def laravel_routes(content: str, prefix: str = "") -> Iterator[RouteMatch]:
@@ -914,8 +929,9 @@ def laravel_routes(content: str, prefix: str = "") -> Iterator[RouteMatch]:
     routinely a concatenation containing a call of its own, which a scan to the
     next comma reads wrongly and a scan to the next paren stops short of.
 
-    ``handler`` is the controller class only; the member name the array form
-    also carries is dropped, since the graph consumer links to the class's file.
+    ``handler`` is the controller class, which the graph consumer links to.
+    ``action`` is its method: the one the array form names, ``__invoke`` for a
+    bare class, and the resource action a route stands for.
     """
     scan = _laravel_scan(content)
     for offset, calls, at in scan.routes:

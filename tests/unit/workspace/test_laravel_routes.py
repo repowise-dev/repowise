@@ -325,3 +325,25 @@ class TestContracts:
             "http::GET::/api/events/{param}/tickets",
             "http::POST::/api/events/{param}/tickets",
         }
+
+
+def test_a_route_says_the_method_that_serves_it() -> None:
+    php = """<?php
+Route::get('a', [UserController::class, 'show',]);
+Route::match(['get', 'post'], 'b', PingController::class);
+Route::get('c', 'UserController@show');
+Route::get('d', function () { return app(PingController::class); });
+Route::controller(UserController::class)->group(fn () => Route::get('e', 'show'));
+Route::resource('photos', PhotoController::class)->only(['create', 'update']);
+"""
+    assert [(r.verb, r.handler, r.action) for r in laravel_routes(php)] == [
+        ("GET", "UserController", "show"),
+        ("GET", "PingController", "__invoke"),
+        ("POST", "PingController", "__invoke"),
+        ("GET", "UserController", None),
+        ("GET", "PingController", None),
+        ("GET", "UserController", None),
+        ("GET", "PhotoController", "create"),
+        ("PUT", "PhotoController", "update"),
+        ("PATCH", "PhotoController", "update"),
+    ]

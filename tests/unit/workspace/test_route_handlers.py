@@ -530,3 +530,120 @@ def test_a_handlers_file_is_read_as_the_index_walked_it(tmp_path: Path) -> None:
         row.symbol_id = None
         bind_symbol_ids([row], index, root=tmp_path, texts=texts)
         assert row.symbol_id == expected
+
+
+_CONTROLLERS = "app/Http/Controllers"
+_LARAVEL = {
+    "composer.json": '{"require": {"laravel/framework": "^12"}, "autoload": {"psr-4": {"App\\\\": "app/"}}}'
+}
+
+
+def _php(namespace: str, body: str) -> str:
+    return f"<?php\n\nnamespace App\\Http\\Controllers{namespace};\n\n{body}\n"
+
+
+def _laravel(root: Path, uses: str, routes: str, files: dict[str, str]) -> dict[str, str | None]:
+    web = f"<?php\n\n{uses}\nuse Illuminate\\Support\\Facades\\Route;\n\n{routes}\n"
+    controllers = {f"{_CONTROLLERS}/{name}": text for name, text in files.items()}
+    return _handlers(root, {**_LARAVEL, "routes/web.php": web, **controllers})
+
+
+_SHOW = "class UserController\n{\n    public function show() {}\n}"
+
+
+@pytest.mark.parametrize(
+    ("uses", "written"),
+    [
+        ("use App\\Http\\Controllers\\Admin\\UserController;", "UserController"),
+        ("use App\\Http\\Controllers\\Admin\\UserController as Users;", "Users"),
+        ("use App\\Http\\Controllers\\Admin\\{HomeController, UserController};", "UserController"),
+        ("use App\\Http\\Controllers\\Admin\\{UserController as Users};", "Users"),
+        ("use App\\Http\\Controllers;", "Controllers\\Admin\\UserController"),
+        ("", "\\App\\Http\\Controllers\\Admin\\UserController"),
+    ],
+)
+def test_a_laravel_route_is_served_by_the_class_its_file_imports(
+    tmp_path: Path, uses: str, written: str
+) -> None:
+    found = _laravel(
+        tmp_path,
+        uses,
+        f"Route::get('/x', [{written}::class, 'show']);",
+        {
+            "Admin/UserController.php": _php("\\Admin", _SHOW),
+            "Api/UserController.php": _php("\\Api", _SHOW),
+        },
+    )
+    assert found == {"/x": f"{_CONTROLLERS}/Admin/UserController.php::UserController::show"}
+
+
+def test_a_laravel_class_or_resource_says_its_method(tmp_path: Path) -> None:
+    found = _laravel(
+        tmp_path,
+        "use App\\Http\\Controllers\\{PhotoController, PingController};",
+        "Route::get('/ping', PingController::class)->name('ping');\n"
+        "Route::apiResource('photos', PhotoController::class)->only(['index', 'show']);\n"
+        "Route::get('/inline', fn () => app(PingController::class));\n"
+        "Route::get('/old', 'PingController@show');",
+        {
+            "PingController.php": _php("", "class PingController\n{\n    function __invoke() {}\n}"),
+            "PhotoController.php": _php("", "class PhotoController\n{\n    function Index() {}\n}"),
+        },
+    )
+    assert found == {
+        "/ping": f"{_CONTROLLERS}/PingController.php::PingController::__invoke",
+        "/photos": f"{_CONTROLLERS}/PhotoController.php::PhotoController::Index",
+        "/photos/{param}": None,  # the controller declares no `show`
+        "/inline": None,
+        "/old": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("child", "handler"),
+    [
+        ("class UserController extends Base\n{\n}", "Base.php::Base::show"),
+        ("class UserController extends Base\n{\n    use Shows;\n}", "Shows.php::Shows::show"),
+        # Outside the repo, and may declare the method.
+        ("class UserController extends \\Vendor\\Base\n{\n}", None),
+        ("class UserController extends Base\n{\n    use \\Vendor\\Shows;\n}", None),
+        # Two traits declare it, or a trait's method is renamed to it.
+        ("class UserController\n{\n    use Shows, AlsoShows;\n}", None),
+        ("class UserController extends Base\n{\n    use Lists { index as show; }\n}", None),
+        # A comment and a closure use nothing.
+        (
+            "class UserController extends Base\n{\n    // use Shows;\n    function a() {\n"
+            "        $b = 1;\n        return function ()\n            use ($b) {};\n    }\n}",
+            "Base.php::Base::show",
+        ),
+        ("class UserController extends UserController\n{\n}", None),
+    ],
+)
+def test_a_laravel_method_may_come_from_a_trait_or_a_parent(
+    tmp_path: Path, child: str, handler: str | None
+) -> None:
+    found = _laravel(
+        tmp_path,
+        "use App\\Http\\Controllers\\UserController;",
+        "Route::get('/x', [UserController::class, 'show']);",
+        {
+            "UserController.php": _php("", child),
+            "Base.php": _php("", "abstract class Base\n{\n    function show() {}\n}"),
+            "Shows.php": _php("", "trait Shows\n{\n    function show() {}\n}"),
+            "AlsoShows.php": _php("", "trait AlsoShows\n{\n    function show() {}\n}"),
+            "Lists.php": _php("", "trait Lists\n{\n    function index() {}\n}"),
+        },
+    )
+    assert found == {"/x": handler and f"{_CONTROLLERS}/{handler}"}
+
+
+def test_a_laravel_class_declared_twice_or_elsewhere_serves_nothing(tmp_path: Path) -> None:
+    files = {
+        **_LARAVEL,
+        "routes/web.php": "<?php\nuse App\\Http\\Controllers\\{Twice, Gone};\n"
+        "Route::get('/twice', [Twice::class, 'show']);\nRoute::get('/gone', [Gone::class, 'show']);\n",
+        f"{_CONTROLLERS}/Twice.php": _php("", "class Twice\n{\n    function show() {}\n}"),
+        "copy/Twice.php": _php("", "class Twice\n{\n    function show() {}\n}"),
+        f"{_CONTROLLERS}/Admin/Gone.php": _php("\\Admin", "class Gone\n{\n    function show() {}\n}"),
+    }
+    assert _handlers(tmp_path, files) == {"/twice": None, "/gone": None}

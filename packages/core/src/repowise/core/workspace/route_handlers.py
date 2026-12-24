@@ -82,6 +82,8 @@ _GO_HANDLER_RE = re.compile(
 #: The declaration a Go package name stands in, alone or in a block.
 _GO_DECLARES_RE = re.compile(r"(const|var|func|type)\b")
 _GO_LITERAL_RE = re.compile(r"\s*(?:var\s+)?\w+[^=\n]*=\s*(?:[\"`\d-]|(?:true|false)\b)")
+#: ``use Lists, Shows;`` in a class body, or ``use Lists { ... }`` with its renames.
+_PHP_TRAITS_RE = re.compile(r"^[ \t]*use\s+([\w\\\s,]+?)\s*(?:;|\{([^}]*)\})", re.M)
 _GO_RECEIVER_RE = re.compile(r"^func \([^()]*\) ")
 #: A Node handler's parameters: a request and more, or the one context Koa and Hono pass.
 #: One that takes an error first answers only for a failed request.
@@ -100,6 +102,8 @@ _RETURNS_RE = re.compile(
 _JsValue = tuple[str, str | None]
 #: A barrel that imports a name and exports it takes two; a longer chain is a cycle.
 _MAX_MODULE_HOPS = 12
+#: Likewise for the parents and traits of a PHP class.
+_MAX_PARENTS = 12
 
 
 class RouteHandlers:
@@ -117,6 +121,7 @@ class RouteHandlers:
         self._texts = texts or {}
         self._go = _GoPackages(index, root, self._text)
         self._js = _JsModules(index, self._text)
+        self._php = _PhpClasses(index, root, self._text)
 
     def of(self, route: Contract) -> IndexedSymbol | None:
         """The function serving *route*, an HTTP provider, or None rather than a guess."""
@@ -234,6 +239,8 @@ class RouteHandlers:
             return self._go.handler(contract.file_path, contract.line, parts)
         if framework == "next-app":
             return self._js.declared(contract.file_path, expr)
+        if framework == "laravel":
+            return self._php.handler(contract.file_path, *parts) if len(parts) == 2 else None
         if len(parts) == 1:
             local = _only(self._index.symbols_for_file(contract.file_path), expr)
             if local is not None:
@@ -588,6 +595,108 @@ class _GoPackages:
             and _QUALIFIER_RE.split(sym.qualified_name)[-2:] == [type_name, method]
         ]
         return found[0] if len(found) == 1 else None
+
+
+class _PhpClasses:
+    """Laravel handlers, a method of a class the route file's ``use`` clauses name.
+
+    The class is found by its full name, as the import graph finds it, so controllers
+    that share a short name stay apart. A class the repository declares twice, or not
+    at all, settles nothing.
+    """
+
+    def __init__(
+        self, index: RepoIndex, root: Path | None, text: Callable[[str], str | None]
+    ) -> None:
+        self._index = index
+        self._root = root
+        self._text = text
+        self._context: Any = None
+        self._qualifiers: dict[str, Callable[[str], str]] = {}
+        self._namespaces: dict[str, str | None] = {}
+
+    def handler(self, file_path: str, cls: str, method: str) -> IndexedSymbol | None:
+        """The function ``cls::method`` is, as *file_path* means the class."""
+        try:
+            return self._method(self._full_name(file_path, cls), method)
+        except LookupError:
+            return None
+
+    def _method(self, fqn: str, name: str, depth: int = 0) -> IndexedSymbol | None:
+        """The method *name* of class *fqn*: its own, else a trait's, else its parent's.
+
+        Raises LookupError where the answer rests on a class that is not settled: a
+        trait or parent in ``vendor/`` may declare the method too.
+        """
+        if depth > _MAX_PARENTS:
+            raise LookupError(fqn)
+        cls = self._class(fqn)
+        path = cls.file_path
+        own = f"{cls.symbol_id}::{name}".lower()  # PHP method names ignore case
+        for symbol in self._index.symbols_for_file(path):
+            if symbol.kind == "method" and symbol.symbol_id.lower() == own:
+                return symbol
+        code = self._body(cls)
+        from_traits = []
+        for used, renames in _PHP_TRAITS_RE.findall(code):
+            if re.search(rf"\b{name}\b", renames, re.I):
+                raise LookupError(name)
+            for trait in used.split(","):
+                found = self._method(self._full_name(path, trait.strip()), name, depth + 1)
+                from_traits += [found] if found is not None else []
+        if len(from_traits) > 1:
+            raise LookupError(name)
+        if from_traits:
+            return from_traits[0]
+        parent = re.search(rf"\bclass\s+{cls.name}\s+extends\s+([\w\\]+)", code)
+        if parent is None:
+            return None
+        return self._method(self._full_name(path, parent[1]), name, depth + 1)
+
+    def _class(self, fqn: str) -> IndexedSymbol:
+        """The one class or trait *fqn* names."""
+        from repowise.core.ingestion.resolvers import ResolverContext
+        from repowise.core.ingestion.resolvers.php import resolve_php_class
+
+        namespace, _, short = fqn.rpartition("\\")
+        declared = [
+            s
+            for s in self._index.symbols_named(short)
+            if s.kind in ("class", "trait")
+            and s.file_path.endswith(".php")
+            and (self._namespace(s.file_path) or "").lower() == namespace.lower()
+        ]
+        if len(declared) != 1:
+            raise LookupError(fqn)
+        if self._context is None:
+            self._context = ResolverContext(
+                path_set=set(self._index.files()), stem_map={}, graph=None, repo_path=self._root
+            )
+        if resolve_php_class(fqn, self._context) != declared[0].file_path:
+            raise LookupError(fqn)
+        return declared[0]
+
+    def _full_name(self, file_path: str, cls: str) -> str:
+        """*cls*, as written in *file_path*, with its namespace."""
+        if file_path not in self._qualifiers:
+            from repowise.core.ingestion.languages.php_same_namespace import php_name_qualifier
+
+            self._qualifiers[file_path] = php_name_qualifier(file_path, self._text(file_path) or "")
+        return self._qualifiers[file_path](cls)
+
+    def _namespace(self, file_path: str) -> str | None:
+        if file_path not in self._namespaces:
+            from repowise.core.ingestion.languages.php_same_namespace import file_namespace
+
+            self._namespaces[file_path] = file_namespace(self._text(file_path) or "")
+        return self._namespaces[file_path]
+
+    def _body(self, cls: IndexedSymbol) -> str:
+        """The lines of *cls*, comments blanked."""
+        from repowise.core.ingestion.languages.php_same_namespace import blank_php_comments
+
+        lines = (self._text(cls.file_path) or "").split("\n")
+        return blank_php_comments("\n".join(lines[cls.start_line - 1 : cls.end_line]))
 
 
 def names(symbol: IndexedSymbol, expr: str) -> bool:
