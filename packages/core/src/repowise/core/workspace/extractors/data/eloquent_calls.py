@@ -7,8 +7,8 @@ a model or a query of one. The table is read from the model as Eloquent names it
 
 Ceilings: a relation (``$user->posts()->delete()``, ``with('posts')``) names no class and
 is not read, nor is a model of a package or code inside a string. A query a function only
-builds reads here. A record a call may have found or made (``firstOrNew``) is saved as an
-update, and so is a parameter. A table named by a trait's ``getTable`` is not seen.
+builds reads here. A record a parameter holds is taken for a stored one. A table named by a
+trait's ``getTable`` is not seen.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from .model_calls import (
     Variable,
     after_arguments,
     blanked,
+    joined,
     lineage,
 )
 
@@ -59,10 +60,8 @@ def _all(held: Held, names: str) -> dict[str, Held]:
 
 
 _READS = {
-    **_all(
-        Held.MODEL,
-        "find findOrFail findOr findOrNew first firstOrFail firstWhere firstOr firstOrNew sole",
-    ),
+    **_all(Held.MODEL, "find findOrFail findOr first firstOrFail firstWhere firstOr sole"),
+    **_all(Held.EITHER, "findOrNew firstOrNew"),
     **_all(Held.MANY, "get all findMany cursor lazy lazyById lazyByIdDesc paginate"),
     **_all(Held.MANY, "simplePaginate cursorPaginate"),
     **_all(Held.OTHER, "count exists doesntExist sum avg average min max value valueOrFail"),
@@ -228,7 +227,10 @@ GRAMMAR = ModelGrammar(
     ),
     builds=frozenset({"make"}),
     stores=frozenset({"save", "saveOrFail", "saveQuietly"}),
-    leaves=frozenset({"from", "fromSub", "fromRaw", "setTable", "setModel"}),
+    or_else=frozenset({"??", "?:"}),
+    leaves=frozenset(
+        ["from", "fromSub", "fromRaw", "setTable", "setModel", "getConnection", "table"]
+    ),
     literals=_LITERAL_RE,
     comments=("//", "#", "/*"),
 )
@@ -262,15 +264,16 @@ _EVENT_RE = re.compile(
     r"(?=[$\\A-Z\[acefilnst])(?:"
     # A variable: read, given a value, or a property of the object.
     r"\$(?:this->(?P<held>\w+)(?=\s*(?:\?->|->|as\s))"
-    r"|(?<!->\$)(?<!::\$)(?P<assigned>\w+)\s*(?:\?\?)?=(?![=>])\s*\(?(?:clone\s+)?"
+    r"|(?<!->\$)(?<!::\$)(?P<assigned>(?:this->)?\w+)\s*(?:\?\?)?=(?![=>])\s*\(?(?:clone\s+)?"
     r"|(?P<var>\w+)(?=\s*(?:\?->|->|\s+as\s)))"
     # A class: the type of a parameter or property, or what a method is called on.
     rf"|(?<![\w\\$>:|&])(?:(?P<ref>{_REF})(?:(?:\|null)?\s+&?\$(?P<typed>\w+)|{_CALLED})"
     rf"|(?P<own>self|static){_CALLED}|new\s+(?P<new>{_REF}|self|static)\b"
-    r"|(?P<function>function|fn)\b\s*&?\s*\w*\s*(?=\()"
+    r"|(?P<function>function|fn)\b\s*+&?\s*+\w*+\s*+(?=\()"
     # `foreach (... as $k => $x)`, and `[$a, $b] =` or `list($a, $b) =`.
     r"|as\s+(?P<each>(?=[$\[&])[^){;]{1,200})\)"
     r"|(?:\[|list\s*\()(?P<several>[\[\]()\s\w$,=>&]{0,300}?)[\])]\s*=(?![=>])"
+    r"|(?P<unnamed>(?<!:)class)(?=\s*[({]|\s+(?:extends|implements)\b)"
     r"|(?:class|trait|interface|enum)\s+(?P<cls>\w+)(?=(?:\s*:\s*\w+)?(?:\s+extends\s+[\w\\]+)?"
     r"(?:\s+implements\s[\w\\,\s]{1,1000})?\s*\{)))"
 )
@@ -278,6 +281,7 @@ _PROPERTY_RE = re.compile(r"\b(?:public|protected|private|readonly)\s+\??$")
 _NAME_RE = re.compile(r"\$(\w+)")
 _EACH_RE = re.compile(r"(?:\$\w+\s*=>\s*)?&?\$(\w+)\s*$")
 _BODY_RE = re.compile(r"\s*(?:use\s*\((?P<use>[^)]*)\)\s*)?(?::[\w\\|&?\s]+)?(?=\{)")
+_ARGUMENTS_RE = re.compile(r"\s*(?=\()")
 _VALUE_END_RE = re.compile(r"[,;()\[\]{}]")
 
 
@@ -291,8 +295,9 @@ def _classes(text: str, code: str, full: Callable[[str], str]) -> dict[str, Mode
         end = heads[i + 1].start() if i + 1 < len(heads) else len(code)
         body = code[head.end() : end]
         parent = head.group("parent")
-        table = TABLE_ATTRIBUTE_RE.search(text, heads[i - 1].end() if i else 0, head.start())
-        table = table or _TABLE_RE.search(text, head.end(), end)
+        table = _TABLE_RE.search(text, head.end(), end) or TABLE_ATTRIBUTE_RE.search(
+            text, heads[i - 1].end() if i else 0, head.start()
+        )
         out[full(head.group("name"))] = ModelClass(
             parents=(full(parent),) if parent else (),
             table=table.group(1) if table else None,
@@ -357,16 +362,20 @@ class _Reader(FileReader):
     full: Callable[[str], str]
     cls: tuple[str, ...] = ()
     props: dict[str, Variable] = field(default_factory=dict)
-    #: The functions around the position: where each ends, and the variables outside it.
-    _functions: list[tuple[int, dict[str, Variable]]] = field(default_factory=list)
+    #: The functions and unnamed classes around the position: where each ends, and the
+    #: variables, the class and its properties outside it.
+    _around: list[tuple[int, dict[str, Variable], tuple[str, ...], dict[str, Variable]]] = field(
+        default_factory=list
+    )
 
     def _event(self, m: re.Match[str]) -> Variable | None:
-        while self._functions and self._functions[-1][0] < m.start():
-            self.uses.variables = self._functions.pop()[1]
+        while self._around and self._around[-1][0] < m.start():
+            _, self.uses.variables, self.cls, self.props = self._around.pop()
         if m.group("cls"):
             self.cls = (self.full(m.group("cls")),)
-            self.uses.variables.clear()
-            self.props.clear()
+            self.uses.variables, self.props = {}, {}
+        elif m.group("unnamed"):
+            self._unnamed(m.end())
         elif m.group("function"):
             self._enter(m)
         elif m.group("each"):
@@ -386,19 +395,45 @@ class _Reader(FileReader):
         for name in _NAME_RE.findall(names):
             self._bind(name, None)
 
+    def _bind(self, name: str, value: Variable | None) -> None:
+        prop = name.removeprefix("this->")
+        if prop == name:
+            super()._bind(name, value)
+        elif value is not None and prop in self.props:
+            # It keeps the type it is declared with, and any method may have stored it.
+            now = joined(self.props[prop], value)
+            if now.held is Held.EITHER:
+                self.props[prop] = now
+
+    def _go_into(self, end: int, variables: dict[str, Variable]) -> None:
+        self._around.append((end, self.uses.variables, self.cls, self.props))
+        self.uses.variables = variables
+
+    def _unnamed(self, pos: int) -> None:
+        """Go into ``new class (...) extends X {``: no table of the repo is its own."""
+        self._assign(None)
+        code, closes = self.uses.code, self.uses.closes
+        head = _ARGUMENTS_RE.match(code, pos)
+        body = code.find("{", after_arguments(code, head.end(), closes) if head else pos)
+        self._go_into(closes.get(body, len(code)), {})
+        self.cls, self.props = (), {}
+
     def _enter(self, m: re.Match[str]) -> None:
         """Go into a function: its variables are its own, but for what a closure takes."""
+        self._assign(None)
         code, closes, outer = self.uses.code, self.uses.closes, self.uses.variables
         after = closes.get(m.end(), len(code)) + 1
         params = set(_NAME_RE.findall(code, m.end(), after))
         if m.group("function") == "fn":
-            end, taken = self._value_end(after), set(outer)
+            end, inner = self._value_end(after), dict(outer)
         else:
             body = _BODY_RE.match(code, after)
             end = closes.get(body.end(), len(code)) if body else after
             taken = set(_NAME_RE.findall(body.group("use") or "")) if body else set()
-        self._functions.append((end, outer))
-        self.uses.variables = {n: v for n, v in outer.items() if n in taken - params}
+            inner = {name: outer[name] for name in taken & outer.keys()}
+        for name in params & inner.keys():
+            del inner[name]
+        self._go_into(end, inner)
 
     def _value_end(self, pos: int) -> int:
         """Where the expression at *pos* ends."""

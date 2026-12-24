@@ -70,6 +70,17 @@ def _uses(root: Path, files: dict[str, str]) -> set[tuple[str, str]]:
          {("posts", "insert"), ("posts", "delete")}),
         ("$p = Post::find($id); $p->save();", {("posts", "select"), ("posts", "update")}),
         ("$post->from->save(); $post->delete();", {("posts", "delete")}),
+        ("$p = Post::find($id); if (!$p) { $p = new Post; } $p->save();",
+         {("posts", "select"), ("posts", "insert"), ("posts", "update")}),
+        ("$p = Post::find($id) ?? new Post; $p->save();",
+         {("posts", "select"), ("posts", "insert"), ("posts", "update")}),
+        ("$p = Post::find($id) ?: new Post(); $p->delete();",
+         {("posts", "select"), ("posts", "delete")}),
+        ("Post::firstOrNew($rows)->save();",
+         {("posts", "select"), ("posts", "insert"), ("posts", "update")}),
+        ("$this->held = new Post; $this->held->save();", {("posts", "insert"), ("posts", "update")}),
+        ("$x = new class { function g() { $this->delete(); } }; $post->delete();",
+         {("posts", "delete")}),
         ("(new Post())->newQuery()->where('a', 1)->update($rows);", {("posts", "update")}),
         ("$q = Post::query(); if ($id) { $q->where('a', 1); } return $q->first();",
          {("posts", "select")}),
@@ -120,6 +131,9 @@ def test_a_call_names_the_table_of_its_model(
         "['a' => $post] = $other; $post->delete();",
         "list($b, $post) = $other; $post->delete();",
         "$post ??= $other; $post->delete();",
+        "$post = retry(3, fn () => $other); $post->delete();",
+        "$post = function () { return 1; }; $post->delete();",
+        "Post::query()->getConnection()->table('x')->delete();",
         "$post = $other ? $id : $rows; $post->delete();",
         "$other->each(function ($post) { $post->delete(); });",
         "$other->each(fn ($post) => $post->delete());",
@@ -138,6 +152,23 @@ def test_a_table_named_in_a_comment_is_not_the_models(tmp_path: Path) -> None:
     assert _uses(tmp_path, files) == {("songs", "select")}
     tables = {c.contract_id for c in DataExtractor().extract(tmp_path, "shop", None)}
     assert tables == {"data::songs"}
+
+
+def test_an_unnamed_class_is_not_the_model_around_it(tmp_path: Path) -> None:
+    body = "function f() { $x = new class(1) extends B { function g() { $this->delete(); } }; "
+    model = _IMPORT + "class Song extends Model { " + body + "$this->update([]); } }\n"
+    assert _uses(tmp_path, {"app/Models/Song.php": model}) == {("songs", "update")}
+
+
+def test_a_class_two_apps_declare_names_a_table_only_when_they_agree(tmp_path: Path) -> None:
+    code = _QUERY_FILE % "Tag::count(); Post::count();"
+    files = {f"{app}/{path}": text for app in "ab" for path, text in _MODELS.items()}
+    files |= {
+        "b/app/Models/Tag.php": _IMPORT + "class Tag extends Model {}\n",
+        "a/app/Services/S.php": code,
+        "b/app/Services/S.php": code,
+    }
+    assert _uses(tmp_path, files) == {("posts", "select")}
 
 
 def test_a_pivot_is_named_in_the_singular(tmp_path: Path) -> None:
@@ -163,6 +194,8 @@ def test_a_pivot_is_named_in_the_singular(tmp_path: Path) -> None:
         '"\\',
         "class A implements ",
         "\nfinal ",
+        "fn " + " " * 5000,
+        "$a=new P;fn()=>1;",
         "/*",
         "<<<A\n",
         "function($a){",
@@ -172,7 +205,7 @@ def test_a_pivot_is_named_in_the_singular(tmp_path: Path) -> None:
     ],
 )
 def test_a_hostile_file_is_read_in_time(text: str) -> None:
-    content = "<?php\n" + text * (100_000 // len(text))
+    content = "<?php\n" + text * (100_000 // len(text)) + "\nPost::find(1);"
     started = time.process_time()
     EloquentCallsDialect().extract(ScanContext("shop", "x.php", ".php", content))
     assert time.process_time() - started < 5

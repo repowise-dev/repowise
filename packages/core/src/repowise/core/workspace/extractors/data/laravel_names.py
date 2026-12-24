@@ -3,7 +3,7 @@
 ``Str::snake(Str::pluralStudly($class))``: the last word of the class name takes the plural
 of Laravel's own inflector, whose rules are not those of Rails (``Campus`` -> ``campuses``).
 
-Ceiling: rare words the inflector lists (``Moose``, ``Portuguese``) and the plurals an app
+Ceiling: rare words the inflector lists (``Jedi``, ``Portuguese``) and the plurals an app
 registers itself are not known, and get the regular plural.
 """
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, ClassVar
 
@@ -33,6 +33,7 @@ class Held(Enum):
     QUERY = "query"  # not sent yet
     MODEL = "model"  # one record
     NEW = "new"  # one record that is not stored yet
+    EITHER = "either"  # one record, stored or not
     MANY = "many"  # loaded records
     OTHER = "other"  # a count, a boolean, a value of another class
 
@@ -91,6 +92,8 @@ class ModelGrammar:
     builds: frozenset[str]
     #: Methods that store a record: an insert when it is a new one.
     stores: frozenset[str]
+    #: What stands between a value and the one taken when it is empty.
+    or_else: frozenset[str]
     #: Methods after which a query or a record is on a table that is not the model's.
     leaves: frozenset[str]
     #: The comments and the strings of the language. A match that starts with one of
@@ -155,6 +158,8 @@ def read_chain(
         if held is None:
             first, known, held = name, _known(name, grammar), Held.QUERY
         if known or name != first:
+            if held is Held.EITHER and name in grammar.stores:
+                verbs.append("insert")
             verb, held = _step(name, held, grammar)
             if verb:
                 verbs.append(verb)
@@ -169,6 +174,9 @@ def after_arguments(text: str, pos: int, closes: Mapping[int, int]) -> int:
     return closes.get(pos, len(text)) + 1
 
 
+_RECORD = (Held.MODEL, Held.NEW, Held.EITHER)
+
+
 def _known(name: str, grammar: ModelGrammar) -> bool:
     return (
         name in grammar.reads
@@ -180,7 +188,7 @@ def _known(name: str, grammar: ModelGrammar) -> bool:
 
 def _step(name: str, held: Held, grammar: ModelGrammar) -> tuple[str | None, Held]:
     """``(verb sent, what is held then)`` of the method *name* on a value that holds *held*."""
-    if held in (Held.MODEL, Held.NEW):
+    if held in _RECORD:
         return _record_step(name, held, grammar)
     if held is Held.MANY:
         if name == "each":
@@ -286,22 +294,36 @@ class FileReader:
     #: What the last chain gave and where it ended, for a loop over it.
     _last: tuple[Variable, int] | None = field(default=None, init=False)
 
+    #: The variable last given the value of a chain, and that chain.
+    _default: tuple[str, tuple[Variable, int] | None] = field(default=("", None), init=False)
+
     def read(self) -> list[ModelUse]:
         text = self.uses.code
         for m in self.event_re.finditer(text):
             if self._target and text.find(self.statement_end, self._target[1], m.start()) != -1:
                 self._assign(None)  # the statement ended on a value nothing here reads
-            if name := m.group("assigned"):
+            if self._target and m.start() != self._target[1]:
                 self._assign(None)
+            if name := m.group("assigned"):
                 self._target = (name, m.end())
                 continue
+            before = self._last
             value = self._event(m)
             if self._target is not None:
-                self._assign(value if m.start() == self._target[1] else None)
+                self._default = (self._target[0], self._last)
+                self._assign(value)
+            elif before is not None and self._default == (self._default[0], before):
+                self._or_else(value, before[1], m.start())
         return self.uses.found
 
+    def _or_else(self, value: Variable | None, end: int, at: int) -> None:
+        """The variable just assigned holds *value* when what it was given is empty."""
+        if value is not None and self.uses.code[end:at].strip() in self.uses.grammar.or_else:
+            self._bind(self._default[0], value)
+
     def _event(self, m: re.Match[str]) -> Variable | None:
-        """What the expression at *m* holds, None for an event that is none."""
+        """What the expression at *m* holds, None for an event that is none. One that goes
+        into a scope of its own ends the assignment first."""
         raise NotImplementedError
 
     def _assign(self, value: Variable | None) -> None:
@@ -321,7 +343,15 @@ class FileReader:
         if value is None or value.held is Held.OTHER:
             self.uses.variables.pop(name, None)
         else:
-            self.uses.variables[name] = value
+            self.uses.variables[name] = joined(self.uses.variables.get(name), value)
+
+
+def joined(old: Variable | None, new: Variable) -> Variable:
+    """What a variable holds that is given *new*: ``if (!$x) { $x = new X; }`` may not run."""
+    states = {old.held if old else None, new.held}
+    if old is None or old.models != new.models or len(states) < 2 or not states <= {*_RECORD}:
+        return new
+    return Variable(new.models, Held.EITHER)
 
 
 class ModelPass:
@@ -349,9 +379,7 @@ class ModelPass:
     def scan(self, ctx: ScanContext) -> None:
         classes, uses = self._read(ctx)
         for name, found in classes.items():
-            # A file that opens a class again to add a method names no parent.
-            if name not in self._classes or found.parents:
-                self._classes[name] = found
+            self._classes[name] = _merged(self._classes.get(name), found)
         self._scopes.update(self._shared(ctx))
         if uses := list(uses):
             self._uses.append((ctx, uses))
@@ -384,6 +412,22 @@ class ModelPass:
         if any(use.first in cls.own for cls in family):
             return False
         return use.known or use.first in self._scopes
+
+
+def _merged(old: ModelClass | None, new: ModelClass) -> ModelClass:
+    """One class declared in two files. Two apps of a repo can each have a ``User``."""
+    if old is None:
+        return new
+    if not (old.parents and new.parents):
+        # A file that opens a class again to add a method names no parent.
+        return new if new.parents else old
+    same = (old.parents, old.table) == (new.parents, new.table)
+    return replace(
+        new,
+        unread_table=not same or old.unread_table or new.unread_table,
+        scopes=old.scopes | new.scopes,
+        own=old.own | new.own,
+    )
 
 
 def lineage(name: str, classes: Mapping[str, ModelClass]) -> list[str]:
