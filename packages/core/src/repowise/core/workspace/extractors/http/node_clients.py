@@ -19,7 +19,8 @@ builder records as the call's base token, exactly as for a hand-written
 
 Ceilings: a ``fetch`` call keeps the name of an imported setting (``${API}/users``)
 as its token. A call on an imported constant whose environment read has a default
-(``process.env.API ?? "/x"``) takes the default and no token, as a thin wrapper does.
+(``process.env.API ?? "/x"``) takes the default and no token, as a thin wrapper does;
+a default on a public host gives the variable and the default's path.
 
 Angular's ``HttpClient`` is a type, not a callable: its clients are the
 receivers declared with it (:func:`.angular.http_client_receivers`). URLs also fold

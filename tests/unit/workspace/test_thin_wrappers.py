@@ -255,6 +255,26 @@ def test_a_parameter_shadowing_a_wrapper_is_not_it(tmp_path: Path) -> None:
     assert _calls(_write(tmp_path, {"a.js": text})) == {("a.js", 3, "GET", "/api/orders")}
 
 
+@pytest.mark.parametrize(
+    ("default", "path", "token"),
+    [
+        ("https://api.example.com/v1/", "/v1/orders", "API"),
+        ("https://api.example.com", "/orders", "API"),
+        ("http://localhost:8080/v1", "/v1/orders", ""),
+        ("/v1", "/v1/orders", ""),
+    ],
+)
+def test_a_setting_with_a_public_default_stays_the_base(
+    tmp_path: Path, default: str, path: str, token: str
+) -> None:
+    files = {
+        "package.json": "{}",
+        "src/config.ts": f"export const E = process.env.API || '{default}';\n",
+        "src/a.ts": _CALLER,
+    }
+    assert _tokens(_write(tmp_path, files)) == {("src/a.ts", path, token)}
+
+
 def _verbs(tmp_path: Path, wrapper: str, calls: str) -> list[str]:
     repo = _write(tmp_path, {"api.js": wrapper + calls})
     found = [c for c in HttpExtractor().extract(repo, "web") if c.meta.get("path") == "/orders"]

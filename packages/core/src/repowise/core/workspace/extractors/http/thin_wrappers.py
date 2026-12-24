@@ -70,6 +70,7 @@ from ..strings import (
 from .client_calls import TS_CAST_RE, is_rooted_url, method_from_argument
 from .dialect import build_consumer_contract
 from .express import _exported_locals
+from .paths import LOCALHOST_HOSTS, absolute_host, extract_path_from_url
 from .wrappers import GENERIC_ARGS
 
 if TYPE_CHECKING:
@@ -738,12 +739,23 @@ def _imports_wrapper(ctx: ScanContext) -> bool:
 
 
 def _exported_constant(expr: str, strings: FileStrings) -> str | None:
-    """The text an exported constant holds; an environment read gives its literal fallback."""
+    """The text an exported constant holds; an environment read gives its literal fallback.
+
+    A fallback on a public host is what runs where nobody sets the variable, so
+    the variable stays the base and only the fallback's path is put after it.
+    """
     text = strings.text(expr)
-    if text is None:
-        fallback = _ENV_FALLBACK_RE.match(expr.strip())
-        text = strings.text(fallback.group("value")) if fallback else None
-    return text if text is not None and "${" not in text else None
+    if text is not None:
+        return text if "${" not in text else None
+    fallback = _ENV_FALLBACK_RE.match(expr.strip())
+    text = strings.text(fallback.group("value")) if fallback else None
+    if text is None or "${" in text:
+        return None
+    setting = setting_text(fallback_operands(expr)[0])
+    host = absolute_host(text)
+    if setting is None or host is None or host in LOCALHOST_HOSTS:
+        return text
+    return setting + extract_path_from_url(text).rstrip("/")
 
 
 def thin_wrapper_mounts(ctx: ScanContext) -> dict[str, str]:
