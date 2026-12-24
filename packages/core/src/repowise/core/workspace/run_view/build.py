@@ -24,6 +24,7 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices
 
 from ..contracts import Contract, ContractLink, ContractStore, normalize_contract_id
 from ..deployed import APP, DeployedUnit, Deployment, deployed_units
+from ..extractors.socket.dialect import is_event
 from ..origins import LinkStrategy, match_type_for
 from ..service_names import DeployedWorkload, ServiceNameMap
 from ..service_names.base import image_name
@@ -202,12 +203,14 @@ class _Builder:
         self._services = services
         self._shipped = libraries
         self.nodes: dict[str, _Node] = {}
-        self.edges: dict[tuple[str, str, str], _Edge] = {}
+        self.edges: dict[tuple[str, str, str, str], _Edge] = {}
         self._units: dict[str, list[tuple[DeployedUnit, _Node]]] = defaultdict(list)
         #: ``(file, workload name)`` to its node, None for one that is not drawn.
         self._by_workload: dict[tuple[str, str], _Node | None] = {}
         #: The first contract of each service, one it serves or reads if there is any.
         self._first_contract: dict[tuple[str, str | None], Contract] = {}
+        #: The ids of the socket messages. Any other socket contract is an endpoint.
+        self._messages: set[str] = set()
         self._written: set[str] = set()
         self._read: set[str] = set()
 
@@ -386,6 +389,8 @@ class _Builder:
         spoken = [c for c in store.contracts if c.contract_type in {*_CALLS, "topic"}]
         for contract in sorted(spoken, key=lambda c: not _runs(c)):
             self._first_contract.setdefault((contract.repo, contract.service), contract)
+            if _is_message(contract):
+                self._messages.add(normalize_contract_id(contract.contract_id))
         for link in store.contract_links:
             if link.contract_type in _CALLS:
                 self._call(link, ends)
@@ -410,9 +415,17 @@ class _Builder:
         consumer_id = link.consumer_contract_id or contract_id
         end = ends.get((link.consumer_repo, consumer_file, consumer_id, "consumer"))
         spoken = _spoken(contract_id)
+        source, target = caller.node, server.node
         made = (link.consumer_repo, consumer_file, end.line if end else None, f"calls {spoken}")
+        if normalize_contract_id(contract_id) in self._messages:
+            # A message goes from its provider, whichever end opened the socket. The system graph
+            # says who depends on whom, so there the receiver stays the source.
+            source, target = target, source
+            sent = ends.get((link.provider_repo, link.provider_file, contract_id, "provider"))
+            line = sent.line if sent else None
+            made = (link.provider_repo, link.provider_file, line, f"sends {spoken}")
         level = _LEVEL[match_type_for(link.strategy) if link.strategy else link.match_type]
-        edge = self._edge(caller.node, server.node, "calls", link.contract_type, "contract")
+        edge = self._edge(source, target, "calls", link.contract_type, "contract")
         edge.add_contract(contract_id, level if caller.sure and server.sure else "guess", made)
 
     def _outside_call(self, contract: Contract, host: str) -> None:
@@ -523,11 +536,7 @@ class _Builder:
                 libraries=self._libraries(repo, service),
             )
         )
-        if contract.contract_type == "topic":
-            does = "reads" if runs else "sends to"
-        else:
-            does = "serves" if runs else "calls"
-        says = f"{does} {_spoken(contract.contract_id)}"
+        says = f"{_verb(contract)} {_spoken(contract.contract_id)}"
         node.evidence.add(repo, contract.file_path, contract.line, says)
         return node
 
@@ -544,12 +553,12 @@ class _Builder:
     def _edge(
         self, source: _Node, target: _Node, kind: str, protocol: str | None, basis: str
     ) -> _Edge:
-        key = (source.id, target.id, kind)
-        edge = self.edges.get(key)
-        if edge is None or (edge.basis == "config" and basis == "contract"):
+        ends = (source.id, target.id, kind)
+        if basis == "contract":
             # The code says more than the configuration that agrees with it.
-            edge = self.edges[key] = _Edge(source.id, target.id, kind, protocol, basis)
-        return edge
+            self.edges.pop((*ends, ""), None)
+        key = (*ends, protocol or "")
+        return self.edges.setdefault(key, _Edge(*ends, protocol, basis))
 
     def view(self, repos: list[str], generated_at: str) -> dict[str, Any]:
         used = {end for edge in self.edges.values() for end in (edge.source, edge.target)}
@@ -585,7 +594,7 @@ class _Builder:
         ends = (self.nodes[edge.source], self.nodes[edge.target])
         repos = {n.repo for n in ends if n.repo} | {row[0] for row in edge.evidence.rows if row[0]}
         return {
-            "id": _id("edge", edge.source, edge.target, edge.kind),
+            "id": _id("edge", edge.source, edge.target, edge.kind, edge.protocol),
             "source": edge.source,
             "target": edge.target,
             "kind": edge.kind,
@@ -670,6 +679,19 @@ def _likeliest(group: list[tuple[DeployedUnit, _Node]], does: str) -> _Program:
 def _runs(contract: Contract) -> bool:
     """Whether code with *contract* has to be running: it serves calls or reads a topic."""
     return contract.role == ("consumer" if contract.contract_type == "topic" else "provider")
+
+
+def _is_message(contract: Contract) -> bool:
+    return contract.contract_type == "socket" and is_event(contract.meta)
+
+
+def _verb(contract: Contract) -> str:
+    provides = contract.role == "provider"
+    if contract.contract_type == "topic":
+        return "sends to" if provides else "reads"
+    if _is_message(contract):
+        return "sends" if provides else "receives"
+    return "serves" if provides else "calls"
 
 
 def _spoken(contract_id: str) -> str:
