@@ -499,7 +499,7 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
         )
         hop = filter_dicts_by_key(hop, "file", run.exclude_spec)
         if "callers_in_tests" in result_data:
-            hop = await _wrapper_rows_beside_few_tests(run, hop, visible)
+            hop = await _wrapper_rows_beside_few_tests(run, hop)
         if hop:
             result_data[key] = visible + hop
     await attach_call_text(run.repo_root, result_data[key], run.node.node_id)
@@ -528,16 +528,15 @@ async def _row_origins(run: _CallGraphRun, rows: list[dict[str, Any]]) -> dict[s
 
 
 async def _wrapper_rows_beside_few_tests(
-    run: _CallGraphRun, hop: list[dict[str, Any]], visible: list[dict[str, Any]]
+    run: _CallGraphRun, hop: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """The *hop* rows outside tests whose wrapper is listed, where the list holds few tests.
-
-    A test helper left out takes its callers with it. The rest are banked.
-    """
-    listed = {r["symbol_id"] for r in visible}
+    """The *hop* rows outside tests, where the list holds few tests; the rest are banked."""
     origins = await _row_origins(run, hop)
-    kept = [h for h in hop if h["via_wrapper"] in listed and origins[h.get("file") or ""] != "test"]
-    dropped = [h for h in hop if h not in kept]
+    kept = [h for h in hop if origins[h.get("file") or ""] != "test"]
+    dropped = [h for h in hop if origins[h.get("file") or ""] == "test"]
+    # Never checked against the live file.
+    for row in dropped:
+        row.pop("call_line", None)
     said = [f"Rows added after them, through a wrapper (via_wrapper): {len(kept)}."] if kept else []
     if dropped:
         said.append(f"Callers of a wrapper, in tests, not shown: {len(dropped)}.")

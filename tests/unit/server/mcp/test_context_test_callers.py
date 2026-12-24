@@ -97,7 +97,7 @@ async def test_a_note_never_says_tests_follow_when_none_is_listed(setup_mcp, ses
 
 
 @pytest.mark.asyncio
-async def test_callers_of_a_wrapper_follow_only_a_listed_wrapper(setup_mcp, session):
+async def test_callers_of_a_wrapper_follow_only_from_outside_tests(setup_mcp, session):
     # Both wrappers forward to the class and share its name in part, one is a test helper.
     helper, factory = "tests/zz_helpers.py::make_store", "app/factory.py::make_store"
     repo = (await session.execute(select(Repository))).scalars().first()
@@ -105,6 +105,7 @@ async def test_callers_of_a_wrapper_follow_only_a_listed_wrapper(setup_mcp, sess
         ("tests/a.py::uses", helper),
         ("tests/b.py::boots", factory),
         ("app/main.py::boot", factory),
+        ("app/seed.py::fill", helper),
     ):
         session.add(
             GraphEdge(
@@ -123,12 +124,13 @@ async def test_callers_of_a_wrapper_follow_only_a_listed_wrapper(setup_mcp, sess
     assert rows == [
         (factory, None),
         *((t, None) for t in _tests(5)),
+        ("app/seed.py::fill", helper),
         ("app/main.py::boot", factory),
     ]
     note = reply["_callers_note"]
     assert note.startswith("Showing 6 of 14 callers: ") and "tests last (13 in all)" in note
     assert note.endswith(
-        "Rows added after them, through a wrapper (via_wrapper): 1. "
+        "Rows added after them, through a wrapper (via_wrapper): 2. "
         "Callers of a wrapper, in tests, not shown: 2."
     )
 
