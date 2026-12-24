@@ -151,3 +151,15 @@ def test_the_setting_is_registered_on_and_rebuilds_nothing(tmp_path: Path) -> No
     off = config_dependency_fingerprints(tmp_path, config={})
     on = config_dependency_fingerprints(tmp_path, config={"contracts": {"in_repo": True}})
     assert {k for k in on if on[k] != off[k]} == {"state_only"}
+
+
+def test_routes_left_out_are_said(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "main.ts").write_text("app.setGlobalPrefix(process.env.PREFIX);\n")
+    (repo / "cats.ts").write_text(
+        "import { Controller, Get } from '@nestjs/common';\n"
+        "@Controller('cats')\nexport class Cats {\n  @Get()\n  all() {}\n}\n"
+    )
+
+    _index_outcome.refresh_repo_contracts(repo)
+
+    assert "1 route(s) left out" in " ".join(capsys.readouterr().out.split())
