@@ -2219,20 +2219,22 @@ filter columns. A count has a computed projection. An insert can include
 `DEFAULT` for fields omitted in code. A `save` with a primary key can check
 for an existing row before it inserts or updates.
 
-A bare `getRepository(User)`, a type
-alias or subclass of `Repository<User>` and a manager handed to a transaction
-count too, when the parameter has the type `EntityManager` or a name that ends
-in `manager`.
+A bare `getRepository(User)` and a type alias or subclass of `Repository<User>`
+count too. So does a manager handed to a transaction, when the parameter has the
+type `EntityManager` or a name that ends in `manager`.
 
 The reader follows an inline `createQueryBuilder` through simple `where` and
 `andWhere` predicates to a terminal read. Any other repository, manager or
-builder call on an entity the reader knows still names its table and verb, with the relations its options,
-`eager: true` mappings or joins say it loads. Such a site (`call`) shows in a
-function's effects, but its columns and filters are not known, so it takes no
-runtime statement and keeps a competing function from getting credit for one.
-An escaped builder, or relations the call does not say, leave open sites on
-the entity and its reachable relations. Resolution uses unique class names across the checkout. It does
-not trace repository values through arbitrary helpers or custom naming strategies.
+builder call on an entity the reader knows still names its table and verb, with
+the relations its options, `eager: true` mappings or joins say it loads. Such a
+site (`call`) shows in a function's effects, but its columns and filters are not
+known. So it takes no runtime statement, and keeps a competing function from
+getting credit for one.
+
+An escaped builder, or relations the call does not say, leave open sites on the
+entity and its reachable relations. Resolution uses unique class names across
+the checkout. It does not trace repository values through arbitrary helpers or
+custom naming strategies.
 
 ### Prisma
 

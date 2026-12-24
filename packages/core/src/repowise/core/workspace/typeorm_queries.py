@@ -203,31 +203,33 @@ class _Entity:
 
 
 def _entity(cls: Any, args: list[Any]) -> _Entity | None:
-    name = cls.child_by_field_name("name")
-    if name is None:
+    cls_name = cls.child_by_field_name("name")
+    named = _entity_names(args)
+    if cls_name is None or named is None:
         return None
-    table = _string(args[0]) if args else None
-    options = args[1:] if table else args
-    opts = _object(options[0]) if options else {}
-    if (
-        opts is None
-        or opts.keys() - _ENTITY_OPTIONS
-        or ("schema" in opts and not _string(opts["schema"]))
-    ):
-        return None
-    if "name" in opts:
-        table = _string(opts["name"])
-        if not table:
-            return None
-    schema = _string(opts.get("schema"))
+    table, schema = named
     entity = _Entity(
-        (table or _default_table(name.text.decode())).lower(), schema.lower() if schema else None
+        (table or _default_table(cls_name.text.decode())).lower(),
+        schema.lower() if schema else None,
     )
     for member in cls.child_by_field_name("body").named_children:
         for kind, params in _decorators(member):
             _column(entity, member, kind, params)
     entity.incomplete |= any(c.type == "class_heritage" for c in cls.named_children)
     return entity
+
+
+def _entity_names(args: list[Any]) -> tuple[str | None, str | None] | None:
+    """The table and schema ``@Entity`` gives, None when its options are not read."""
+    table = _string(args[0]) if args else None
+    options = args[1:] if table else args
+    opts = _object(options[0]) if options else {}
+    if opts is None or opts.keys() - _ENTITY_OPTIONS:
+        return None
+    said = {key: _string(opts[key]) for key in ("name", "schema") if key in opts}
+    if not all(said.values()):
+        return None
+    return said.get("name") or table, said.get("schema")
 
 
 def _column(entity: _Entity, member: Any, kind: str, args: list[Any]) -> None:
@@ -751,21 +753,20 @@ def _builder_reads(
     if verb is None and any(op in _SENDS for op, _ in links):
         verb = "select"
     alias = _string(args[0]) if args else None
-    joined: list[_Load] = []
-    for op, params in links:
-        if not _JOIN_RE.match(op):
-            continue
-        # ``leftJoinAndMapOne('u.photo', Photo, ...)`` names the property to fill first.
-        at = 1 if "Map" in op else 0
-        head = params[at] if params and len(params) > at else None
-        owner, _, prop = (_string(head) or "").partition(".")
-        if head is not None and head.type == "identifier":
-            joined.append(_Load(head.text.decode(), eager=False))
-        elif prop in entity.relations and owner == alias:
-            joined.append(_Load(entity.relations[prop].target, eager=False))
-        else:
-            return verb, None
-    return verb, joined
+    joined = [_joined(entity, alias, *link) for link in links if _JOIN_RE.match(link[0])]
+    read = [_Load(name, eager=False) for name in joined if name is not None]
+    return verb, read if len(read) == len(joined) else None
+
+
+def _joined(entity: _Entity, alias: str | None, op: str, params: list[Any] | None) -> str | None:
+    """The entity a join of the builder *alias* names, None when it is not read."""
+    # ``leftJoinAndMapOne('u.photo', Photo, ...)`` names the property to fill first.
+    at = 1 if "Map" in op else 0
+    head = params[at] if params and len(params) > at else None
+    if head is not None and head.type == "identifier":
+        return head.text.decode()
+    owner, _, prop = (_string(head) or "").partition(".")
+    return entity.relations[prop].target if prop in entity.relations and owner == alias else None
 
 
 def _asked(entity: _Entity, options: Any) -> list[_Load] | None:
@@ -852,17 +853,25 @@ def _sites(
             bound = ("manager", "")
         kind, name = bound
         if kind == "manager":
-            name = _target(args)
-            if op in _ROW_WRITES and args and (entity := _row(call, args[0], bindings)):
-                name = entity  # ``manager.save(user)`` names no entity itself
-            else:
-                args = args[1:] if args else None
+            name, args = _managed(call, op, args, bindings)
         links = _builder_links(call, calls) if op == "createQueryBuilder" else []
         name = _builder_target(links, models) or name
         if models.get(name) is not None:
             yield from _entity_sites(file.path, call, op, args, name, models, links)
         elif op in _KNOWN_ALONE or op == "createQueryBuilder" or kind == "repo":
             yield StatementSite(file.path, line, "sql", "table", None, None, "open")
+
+
+def _managed(
+    call: Any,
+    op: str,
+    args: list[Any] | None,
+    bindings: dict[tuple[Any, str], tuple[str, str] | None],
+) -> tuple[str, list[Any] | None]:
+    """The entity a manager's method is given, and its arguments as a repository takes them."""
+    if op in _ROW_WRITES and args and (entity := _row(call, args[0], bindings)):
+        return entity, args  # ``manager.save(user)`` names no entity itself
+    return _target(args), args[1:] if args else None
 
 
 def _entity_sites(
