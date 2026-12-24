@@ -112,6 +112,16 @@ _NOT_RUN: frozenset[CodeOrigin] = _NOT_DEPLOYED | {"tooling"}
 #: The container an editor opens the repo in.
 _EDITOR_FOLDER = ".devcontainer"
 _CODE_SUFFIXES = tuple(REGISTRY.all_code_extensions())
+_SCRIPT_SUFFIXES = tuple(
+    suffix
+    for spec in REGISTRY.all_specs()
+    if spec.tag in REGISTRY.infra_languages()
+    for suffix in spec.extensions
+)
+#: Folders that package a program: the scripts beside their Dockerfile are not its code.
+_DEPLOY_FOLDERS = frozenset({"deploy", "docker"})
+#: Where Maven projects keep a module's Dockerfiles.
+_MAVEN_FOLDER = "/src/main/"
 _MAX_BYTES = 512_000
 
 
@@ -350,7 +360,8 @@ def _walk(alias: str, root: Path, out: _Reading) -> None:
     for dirpath, _dirs, filenames in walk_repo(root, prune_dirs=_PRUNE):
         rel_dir = dirpath.relative_to(root)
         parents = tuple(p.lower() for p in rel_dir.parts)
-        if any(name.endswith(_CODE_SUFFIXES) for name in filenames):
+        no_code = _SCRIPT_SUFFIXES if parents and parents[-1] in _DEPLOY_FOLDERS else ()
+        if any(name.endswith(_CODE_SUFFIXES) and not name.endswith(no_code) for name in filenames):
             code_folders.add(_posix(rel_dir))
         for filename in sorted(filenames):
             claims = _claims_in(dirpath / filename, parents)
@@ -391,8 +402,12 @@ def _code_folder(folder: str, code_folders: set[str]) -> str:
     """The folder whose code the Dockerfile in *folder* builds: itself when it holds code.
 
     Else the nearest folder above that does (``docker/`` builds the repo), but not one
-    that only groups others: ``src`` is no program for holding ``src/cart``.
+    that only groups others: ``src`` is no program for holding ``src/cart``. In a Maven
+    module, ``src/main/docker`` builds the module.
     """
+    module, maven, _ = f"/{folder}/".partition(_MAVEN_FOLDER)
+    if maven:
+        return module.strip("/")
     above = folder
     while above and not _holds_code(above, code_folders):
         above = posixpath.dirname(above)

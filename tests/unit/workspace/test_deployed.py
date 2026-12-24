@@ -140,7 +140,7 @@ def test_a_folder_with_no_code_builds_the_code_above_it(tmp_path: Path) -> None:
             "app.py": "x = 1\n",
             "docker/server/Dockerfile": "FROM java\nCMD x\nEXPOSE 8080\n",
             "src/cart/cart.py": "x = 1\n",
-            "src/images/Dockerfile": "FROM caddy\nCMD x\n",
+            "src/images/Dockerfile": "FROM httpd\nCMD x\n",
             "src/proxy/Dockerfile": "FROM envoyproxy/envoy:v1\nCMD x\n",
             "compose.yml": (
                 "services:\n"
@@ -158,6 +158,38 @@ def test_a_folder_with_no_code_builds_the_code_above_it(tmp_path: Path) -> None:
     ]
     assert [i.file for i in found.units[0].images] == ["docker/server/Dockerfile"]
     assert declared_ports(found) == {("shop", None): frozenset({8000, 8080})}
+
+
+def test_a_folder_that_packages_a_program_is_not_the_program(tmp_path: Path) -> None:
+    java = "FROM eclipse-temurin\nCMD java -jar app.jar\n"
+    found = _deployment(
+        tmp_path,
+        {
+            "main.py": "x = 1\n",
+            "docker/Dockerfile": "FROM python\nCOPY . /app\nCMD python main.py\n",
+            "docker/entry.sh": "x\n",
+            "backup/Dockerfile": "FROM alpine\nCMD ./run.sh\n",
+            "backup/run.sh": "x\n",
+            "chat/src/main/java/Chat.java": "class Chat {}\n",
+            "chat/src/main/docker/Dockerfile": java,
+            "chat/src/main/docker/run.sh": "x\n",
+            "proxy/Dockerfile": "FROM caddy:2\nCOPY Caddyfile /etc/caddy/\n",
+            "compose.yml": (
+                "services:\n"
+                "  app: {build: {context: ., dockerfile: docker/Dockerfile}}\n"
+                "  backup: {build: backup}\n"
+                "  chat: {build: {context: chat, dockerfile: src/main/docker/Dockerfile}}\n"
+                "  proxy: {build: proxy}\n"
+            ),
+        },
+        "chat",
+    )
+    assert _units(found) == [
+        ("", "app", "app"),
+        ("backup", "backup", "app"),
+        ("chat", "chat", "app"),
+        ("proxy", "proxy", "tool"),
+    ]
 
 
 def test_a_dockerfile_counts_alone_only_without_deploy_files(tmp_path: Path) -> None:

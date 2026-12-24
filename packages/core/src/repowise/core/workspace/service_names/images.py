@@ -13,7 +13,7 @@ _BY_KIND = {
     ),
     BROKER: "activemq cp-kafka kafka nats pulsar rabbitmq redpanda zookeeper",
     TOOL: (
-        "alertmanager busybox envoy flagd fluentd grafana heapster jaeger kibana kube-state-metrics "
+        "alertmanager busybox caddy envoy flagd fluentd grafana heapster jaeger kibana kube-state-metrics "
         "maildev nginx node-exporter opentelemetry-collector opentelemetry-collector-contrib "
         "prometheus traefik zipkin"
     ),
