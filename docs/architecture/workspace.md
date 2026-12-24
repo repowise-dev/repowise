@@ -140,8 +140,9 @@ left out, and the per-repo count is `http_routes_unresolved`.
   settled. A call given no name (`login()`) stands for the function that makes the
   handler, and one given a model or a schema (`factory.getAll(Tour)`) for nothing.
   Either has to look the part: a Go function takes a request and returns nothing or an
-  error (or returns a handler), and a Node function takes a request and a response or
-  one context, and does not call `next()`, which passes the request on.
+  error, alone or after a value (or it returns a handler). A Node function takes two
+  parameters or one context, does not take an error first, and does not call `next()`,
+  which passes the request on.
 - Any other name must settle on one symbol of the file, then of the repo.
 
 When the source does not settle it, the route stays unbound: an inline handler, an

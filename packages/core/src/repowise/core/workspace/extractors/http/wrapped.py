@@ -16,7 +16,7 @@ _CALL_RE = re.compile(rf"({_NAME})\s*(?:<[^()]*>\s*)?\(")
 _FUNCTION_RE = re.compile(r"\bfunc(?:tion)?\b|=>")
 _LITERAL_RE = re.compile(r"""(?:true|false|null|nil|undefined|this|[\d.]+|(['"`])[^'"`]*\1)?""")
 _COLLECTION_RE = re.compile(r"\{.*\}|\[.*\]", re.S)
-#: ``{ handler: list }`` and ``[auth, list]``: a collection that may hold the handler.
+#: ``{ handler: list }`` and ``[auth, list]``, like one with a call in it: a collection that may hold the handler.
 _HOLDS_NAME_RE = re.compile(rf"[:\[,]\s*(?!(?:true|false|null|undefined)\b){_NAME}\s*[,}}\]]")
 #: Ends the name of a call that makes the handler, given nothing to wrap.
 MADE = "()"
@@ -52,7 +52,7 @@ def wrapped_names(code: str) -> tuple[str, ...]:
             continue
         collections = [a for a in given if _COLLECTION_RE.fullmatch(a)]
         given = [a for a in given if a not in collections]
-        if not given or any(_HOLDS_NAME_RE.search(c) for c in collections):
+        if not given or any("(" in c or _HOLDS_NAME_RE.search(c) for c in collections):
             return ()
         for argument in given:
             if _NAME_RE.fullmatch(argument):

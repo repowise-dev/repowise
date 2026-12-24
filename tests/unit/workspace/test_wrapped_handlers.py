@@ -28,6 +28,8 @@ from .test_route_handlers import _routes
         ("wrap({ handler: list })", ()),
         ("route({ handler: list }, onError)", ()),
         ("compose([auth, list], onError)", ()),
+        ("compose([wrap(auth), wrap(list)], onError)", ()),
+        ("route({ GET: wrap(list) }, onError)", ()),
         ("wrap({ window: 60, strict: true }, list)", ("list",)),
         ("wrap((req, res) => list(req))", ()),
         ("wrap(func(c echo.Context) error { return nil }, list)", ()),
@@ -62,6 +64,9 @@ def test_the_names_a_wrapper_is_given(code: str, names: tuple[str, ...]) -> None
         # Neither a handler nor a wrapper of one: options read from the request.
         ("graph(users.options)", None),
         ("wrap(users.show)", ("users.show", "users.js::show")),
+        ("wrap(users.bare)", ("users.bare", "users.js::bare")),
+        # Called for a failed request only.
+        ("route({ list }, users.fail)", None),
         ("express.static('public')", None),
     ],
 )
@@ -75,6 +80,8 @@ def test_a_wrapped_node_handler(
         "users.js": "export function list(req, res) {}\nexport function auth(req, res, next) { next(); }\n"
         "export function connect() { return new Db(); }\n"
         "export function options(req) { return {}; }\n"
+        "export const bare = async ctx => { ctx.body = 1; };\n"
+        "export function fail(err, req, res, next) {}\n"
         "export async function show(ctx) { /* never calls next() */ }\n"
         "export function make() { return (req, res) => {}; }\nexport class Tour {}\n",
         "factory.js": "export const getAll = (Model) => (req, res) => {};\n",
@@ -90,13 +97,13 @@ def test_a_wrapped_node_handler(
 def test_a_wrapped_go_handler(tmp_path: Path) -> None:
     files = {
         "go.mod": "module x\n",
-        "auth/auth.go": 'package auth\n\nconst Read = "read"\n\nfunc Check(c any) {}\n',
+        "auth/auth.go": 'package auth\n\nconst (\n\tRead = Scope("read")\n)\n\nvar Strict = true\n\nfunc Check(c any) {}\n',
         "a.go": 'package main\n\nimport (\n\t"github.com/gin-gonic/gin"\n\t"x/auth"\n)\n\n'
         "type App struct{}\n\nfunc (a *App) List(c *gin.Context) {}\n\n"
         "func (a *App) Login() gin.HandlerFunc { return nil }\n\n"
         "func (a *App) Store() *Store { return nil }\n\nfunc trim(s string) string { return s }\n\n"
         "func routes(a *App, r *gin.Engine) {\n"
-        '\tr.GET("/one", a.page(pm(a.List, auth.Read)))\n'
+        '\tr.GET("/one", a.page(pm(a.List, auth.Read, auth.Strict)))\n'
         '\tr.GET("/two", pm(a.List, auth.Check))\n\tr.GET("/three", a.Login())\n'
         '\tr.GET("/four", pm(a.Store()))\n\tr.GET("/five", serve("x", trim))\n'
         '\tr.GET("/six", a.Login(), later)\n}\n',
@@ -116,7 +123,11 @@ def test_a_wrapped_go_handler(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "handler",
     [
-        "require(isAdmin, Users)",  # a variable may hold the handler
+        "require(Answer, Users)",  # a variable may hold the handler
+        "require(Answer, Index)",
+        "require(Answer, Page)",
+        "keyed(isAdmin)",
+        "HasRole()",
         "keyed(currentUser)",
         "ListUsers(getDB)",
         "wrap(ctx.Trim)",  # the receiver is not what it takes
@@ -130,6 +141,9 @@ def test_a_go_function_that_is_no_handler(tmp_path: Path, handler: str) -> None:
         "a.go": 'package main\n\nimport "net/http"\n\ntype Context struct{}\n\n'
         "func (c *Context) Trim(s string) string { return s }\n\n"
         "var Users = http.HandlerFunc(nil)\n\n"
+        'var Index = serve("index.html")\n\nvar (\n\tPage = serve("page.html")\n)\n\n'
+        "func Answer(w http.ResponseWriter, r *http.Request) error { return nil }\n\n"
+        "func HasRole() func(*http.Request) bool { return nil }\n\n"
         "func isAdmin(r *http.Request) bool { return true }\n\n"
         'func currentUser(r *http.Request) string { return "" }\n\n'
         "func getDB(r *http.Request) *DB { return nil }\n\n"

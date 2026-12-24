@@ -73,15 +73,19 @@ _GO_REQUEST_RE = re.compile(r"\b(?:Context|\w*Ctx|ResponseWriter|Request)\b")
 _GO_ANSWER_RE = re.compile(r"$|.*[Ee]rror\b")
 #: What a Go function making a handler returns.
 _GO_HANDLER_RE = re.compile(
-    r"(?:\w+\.)?Handler(?:Func)?$|func\([^()]*\b(?:Context|\w*Ctx|ResponseWriter|Request)\b"
+    r"(?:\w+\.)?Handler(?:Func)?$"
+    r"|func\([^()]*\b(?:Context|\w*Ctx|ResponseWriter|Request)\b[^()]*\)\s*(?:$|.*[Ee]rror\b)"
 )
-#: ``const Read = "read"``, ``Read Scope = Scope("read")``, and a bare name under an ``iota``.
-_GO_LITERAL_RE = re.compile(
-    r"\s*(?:const\s+|var\s+)?\w+(?:\s*(?://.*)?$|[^=\n]*=\s*(?:[\w.]+\()?(?:[\"`\d-]|(?:iota|true|false)\b))"
-)
+#: The declaration a Go package name stands in, alone or in a block.
+_GO_DECLARES_RE = re.compile(r"(const|var|func|type)\b")
+_GO_LITERAL_RE = re.compile(r"\s*(?:var\s+)?\w+[^=\n]*=\s*(?:[\"`\d-]|(?:true|false)\b)")
 _GO_RECEIVER_RE = re.compile(r"^func \([^()]*\) ")
 #: A Node handler's parameters: a request and more, or the one context Koa and Hono pass.
-_NODE_REQUEST_RE = re.compile(r"[^(]*?\((?:[^(),]+,[^()]*|\s*(?:ctx|context|c)\b[^(),]*)\)")
+#: One that takes an error first answers only for a failed request.
+_NODE_REQUEST_RE = re.compile(
+    r"[^(]*?(?:\((?!\s*(?:_?err(?:or)?|e)\b)(?:[^(),]+,[^()]*|\s*(?:ctx|context|c)\b[^(),]*)\)"
+    r"|\b(?:ctx|context|c)\s*=>)"
+)
 #: ``next()``, with no error, is Node middleware: what answers comes after it.
 _PASSES_ON_RE = re.compile(r"\bnext\s*\(\s*\)")
 #: ``return (req, res) => ...``, ``() => async function ...``
@@ -154,10 +158,13 @@ class RouteHandlers:
         return symbol
 
     def _is_literal(self, symbol: IndexedSymbol) -> bool:
-        """Whether *symbol*, a Go package name, is declared as a string, number or flag."""
-        lines = (self._text(symbol.file_path) or "").split("\n", symbol.start_line)
-        declared = lines[symbol.start_line - 1] if len(lines) >= symbol.start_line else ""
-        return bool(_GO_LITERAL_RE.match(declared))
+        """Whether *symbol*, a Go package name, can hold no function: a constant, or a
+        variable set to a string, number or flag."""
+        lines = (self._text(symbol.file_path) or "").split("\n")[: symbol.start_line]
+        opened = next((m for line in reversed(lines) if (m := _GO_DECLARES_RE.match(line))), None)
+        if opened is None:
+            return False
+        return opened[1] == "const" or bool(_GO_LITERAL_RE.match(lines[-1]))
 
     def _answers(self, symbol: IndexedSymbol, *, made: bool, node: bool) -> bool:
         """Whether *symbol* looks like a handler, or with *made* like what returns one.
