@@ -37,6 +37,7 @@ from repowise.core.workspace.service_names import (
     GatewayRoute,
     ServiceName,
     ServiceNameMap,
+    within,
 )
 
 from .base_paths import DECLARED_PATH, put_base_path
@@ -454,29 +455,35 @@ _TARGET_KEYS = (
     "target_via",
     "target_evidence",
     "route_path",
+    "route_service",
     PREFIX_PLACED,
 )
 
 
 def _through_gateway(
-    consumer: Contract, target: str | None, names: ServiceNameMap
+    consumer: Contract, target: str | None, via: ServiceName | None, names: ServiceNameMap
 ) -> tuple[GatewayRoute, str] | None:
     """The gateway route *consumer* travels, and the path it forwards, when one applies.
 
     A call reaches a gateway when its host or base resolved to the gateway's
     repo, or when it names no host or base at all and sits in the gateway's
-    repo (pages the gateway serves itself). Ceiling: a relative call from a
-    separate frontend repo is not routed; it would need the frontend's own
-    proxy or base config to say which gateway it talks to.
+    repo (pages the gateway serves itself). To travel a route to a service of the
+    gateway's own repo, it must reach or sit in the gateway's service. Ceiling: a
+    relative call from a separate frontend repo is not routed; it would need the
+    frontend's own proxy or base config to say which gateway it talks to. One from
+    another service of the gateway's repo travels routes to other repos only.
     """
     if target is not None:
-        gateway = target
+        gateway, service = target, via.service if via is not None else None
     elif is_relative(consumer):
         gateway = consumer.repo
+        own = consumer.service or ""
+        routed = any(r.gateway == gateway and r.gateway_service == own for r in names.routes)
+        service = own if routed else None
     else:
         return None
     split = _split_http_id(normalize_contract_id(consumer.contract_id))
-    return names.route_for(gateway, split[1]) if split is not None else None
+    return names.route_for(gateway, split[1], service) if split is not None else None
 
 
 def _apply_gateway_route(
@@ -484,10 +491,13 @@ def _apply_gateway_route(
 ) -> tuple[str | None, ServiceName | None]:
     """Retarget *consumer* to the service its gateway route forwards to, stamping the
     forwarded path; unchanged when no route applies."""
-    routed = _through_gateway(consumer, target, names)
+    routed = _through_gateway(consumer, target, via, names)
     if routed is None:
         return target, via
     route, consumer.meta["route_path"] = routed
+    if route.repo == route.gateway:
+        # The repo alone does not say which of its services the route reaches.
+        consumer.meta["route_service"] = route.service or ""
     return route.repo, ServiceName(route.name, HOST, route.repo, route.source, route.file)
 
 
@@ -593,8 +603,12 @@ def accepts(provider: Contract, consumer: Contract) -> bool:
     call points elsewhere (:func:`aims_elsewhere`): every service answers
     ``/health``, so an unplaced base says nothing about which one. Any other
     path is accepted. A path is judged as the code writes it and as a gateway
-    forwards it.
+    forwards it. A call a gateway forwards inside its own repo is served by the
+    one service the route names, or by one built with it (:func:`.within`).
     """
+    named = consumer.meta.get("route_service")
+    if named is not None and not within(provider.service or "", named):
+        return False
     split = _split_http_id(normalize_contract_id(consumer.contract_id))
     if split is None:
         return True
@@ -643,7 +657,7 @@ def gateway_pass(state: MatchState) -> None:
         keys = find_matching_keys(f"http::{split[0]}::{upstream}", state.provider_index)
         providers = [p for k in keys for p in state.provider_index[k] if p.repo == target]
         for provider in providers:
-            if not internal(provider, consumer):
+            if not internal(provider, consumer) and accepts(provider, consumer):
                 state.add(consumer, provider, LinkStrategy.GATEWAY_ROUTE)
 
 
@@ -672,11 +686,11 @@ def gateway_route_links(routes: Iterable[GatewayRoute]) -> list[ContractLink]:
                 provider_repo=r.repo,
                 provider_file="",
                 provider_symbol=f"{r.name} ({r.source})",
-                provider_service=None,
+                provider_service=r.service or None,
                 consumer_repo=r.gateway,
                 consumer_file=r.file[len(r.gateway) + 1 :] if own else "",
                 consumer_symbol=f"{r.prefix}/** -> {forwarded}",
-                consumer_service=None,
+                consumer_service=r.gateway_service or None,
                 strategy=LinkStrategy.GATEWAY_ROUTE,
             )
         )
@@ -926,7 +940,7 @@ def service_pass(state: MatchState) -> None:
                 provider_repo=target,
                 provider_file="",
                 provider_symbol=f"{name} ({meta['target_via']})",
-                provider_service=None,
+                provider_service=meta.get("route_service") or None,
                 consumer_repo=consumer.repo,
                 consumer_file=consumer.file_path,
                 consumer_symbol=consumer.symbol_name,

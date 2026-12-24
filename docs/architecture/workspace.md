@@ -221,7 +221,10 @@ links are appended after it.
    `contract_links`. A target that only equals a repo alias draws none. A gateway's
    edge to each service it routes to is a `gateway_route` service link, while a
    consumer call routed through that gateway to a served route is a `gateway_route`
-   link in `contract_links`.
+   link in `contract_links`. Both ends name their service, so a gateway beside its
+   services in one repo has edges too. A call takes such a route only when it reaches
+   the gateway's own service or is made there, and only the service the route names
+   may serve it.
 6. **Manual links** from `contracts.manual_links` are appended with strategy
    `manual`. A `package` link contributes a structural `package` edge. The link
    retains manual provenance; a manual-only edge has strategy `manual`.
@@ -477,7 +480,10 @@ support a score, a cycle verdict or an empty impact set.
    the source places there). Use `base.host_of` to read address values. A gateway
    states `route=Route(prefix, upstream)` claims instead, with `base.literal_prefix`
    for its path patterns; the engine settles them into `GatewayRoute` rows the HTTP
-   matcher applies (`matching/http.py::gateway_pass`).
+   matcher applies (`matching/http.py::gateway_pass`). A name also gets the service
+   `at` is in. A route's target that no file names is the one service of the gateway's
+   repo whose folder or package name it is (`catalog-api` is `Catalog.API`); a name two
+   services share is not placed.
 4. Add `SOURCE` to `SOURCES`, keeping it sorted by `name`.
 5. Copy a real config file into `tests/fixtures/service_names/<estate>/`, with
    `.keep` files for the repo directories it names, and add a test in

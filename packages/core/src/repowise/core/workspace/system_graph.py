@@ -385,23 +385,41 @@ def resolve_service_id(
     repo: str,
     file_path: str | None,
     services_by_repo: dict[str, RepoServices],
+    known: str | None = None,
 ) -> str:
     """The node id *file_path* in *repo* belongs to: its deepest service, else the repo root.
 
-    ``file_path is None`` resolves to the repo-root node (repo-level facts
-    like a package dependency on a whole repo). The builder and every read
+    With no file it is the node of the service *known* (an end a gateway route
+    names, see :func:`gateway_file`), else the repo-root node (repo-level facts like a package dependency
+    on a whole repo). The builder and every read
     that maps a file to a service call this, so they cannot disagree.
     """
-    return node_id(repo, _service_path(repo, file_path, services_by_repo))
+    return node_id(repo, _service_path(repo, file_path, services_by_repo, known))
+
+
+def gateway_file(
+    strategy: str, provider_file: str, consumer_file: str, consumer_service: str | None
+) -> str | None:
+    """The file that places the consumer of a link: None for a gateway's own edge that
+    names the gateway's service.
+
+    The file of such an edge is where the routes are written, which may be a config
+    server's folder.
+    """
+    routes = strategy == LinkStrategy.GATEWAY_ROUTE and not provider_file
+    return None if routes and consumer_service else consumer_file
 
 
 def _service_path(
-    repo: str, file_path: str | None, services_by_repo: dict[str, RepoServices]
+    repo: str,
+    file_path: str | None,
+    services_by_repo: dict[str, RepoServices],
+    known: str | None = None,
 ) -> str | None:
-    if file_path is None:
-        return None
     services = services_by_repo.get(repo)
-    return services.service_of(file_path) if services is not None else None
+    if services is None:
+        return None
+    return services.service_of(file_path) if file_path else known
 
 
 def services_from_nodes(nodes: Iterable[dict[str, Any]]) -> dict[str, RepoServices]:
@@ -459,13 +477,13 @@ class _GraphBuilder:
 
     # -- nodes ----------------------------------------------------------------
 
-    def resolve_node(self, repo: str, file_path: str | None) -> str:
+    def resolve_node(self, repo: str, file_path: str | None, known: str | None = None) -> str:
         """Return the node id for *file_path* in *repo*, creating it if needed.
 
-        ``file_path is None`` resolves to the repo-root node (repo-level facts
-        like a package dependency on a whole repo).
+        *known* is the service a link names for an end with no file
+        (:func:`resolve_service_id`).
         """
-        service = _service_path(repo, file_path, self._services)
+        service = _service_path(repo, file_path, self._services, known)
         nid = node_id(repo, service)
         if nid not in self._nodes:
             self._nodes[nid] = SystemNode(
@@ -600,8 +618,16 @@ def build_system_graph(
     # 2. Contract edges — the consumer calls the provider (or, for a service
     # link, the provider's repo: no provider file, so its repo-root node).
     for lk in [*links, *(service_links or ())]:
-        source = builder.resolve_node(lk.consumer_repo, lk.consumer_file)
-        target = builder.resolve_node(lk.provider_repo, lk.provider_file or None)
+        source = builder.resolve_node(
+            lk.consumer_repo,
+            gateway_file(
+                lk.strategy, lk.provider_file, lk.consumer_file, lk.consumer_service
+            ),
+            lk.consumer_service,
+        )
+        target = builder.resolve_node(
+            lk.provider_repo, lk.provider_file or None, lk.provider_service
+        )
         builder.add_edge(
             source=source,
             target=target,
