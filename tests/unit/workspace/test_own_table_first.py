@@ -106,3 +106,9 @@ def test_a_reader_of_its_own_table_is_reported_as_internal() -> None:
 @pytest.mark.parametrize("word", ["TEMP", "TEMPORARY"])
 def test_a_temporary_table_is_no_declaration(word: str) -> None:
     assert ddl_targets(f"CREATE {word} TABLE users AS SELECT * FROM accounts;") == []
+
+
+def test_a_test_schema_does_not_make_a_qualified_reader_ambiguous() -> None:
+    fixture = _row("wiki", "provider", "tests/schema.sql", schema="create")
+    reader = _row("report", "consumer", "query.py", table="core.users")
+    assert _links(OTHER, fixture, reader) == {("report/query.py", "shop/migrations/1.sql")}
