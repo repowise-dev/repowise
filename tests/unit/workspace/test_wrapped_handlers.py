@@ -167,6 +167,13 @@ def test_a_go_function_that_is_no_handler(tmp_path: Path, handler: str) -> None:
         ("gin-gonic/gin", "GET", "a.Require, func(c *gin.Context) {}", None),
         ("cloudwego/hertz/pkg/route", "GET", "a.Require, a.List", "List"),
         ("gofiber/fiber/v2", "Get", "a.Require, a.List", "List"),
+        pytest.param(
+            "gin-gonic/gin",
+            "GET",
+            "a.Require, func(c *gin.Context) {" + "x()\n" * 15_000 + "}",
+            None,
+            id="too long to find its end",
+        ),
         # echo takes the handler first.
         ("labstack/echo/v4", "GET", "a.List, a.Require", "List"),
         ("labstack/echo/v4", "GET", "wrap(a.List), a.Require", "List"),

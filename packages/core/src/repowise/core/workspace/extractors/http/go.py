@@ -70,7 +70,10 @@ def _handler(ctx: ScanContext, route: RouteMatch) -> tuple[str | None, tuple[str
     """The name of *route*'s handler, or the names a wrapper around it is given
     (``pm(hasID(a.ViewList), auth.PermList)``)."""
     code = ctx._mask(strings=True) or ctx.content
-    handlers = [a for a in (call_arguments(code, route.paren_offset) or [])[1:] if a]
+    arguments = call_arguments(code, route.paren_offset)
+    if arguments is None:
+        return None, ()  # the call's end is not found, so neither is its last argument
+    handlers = [a for a in arguments[1:] if a]
     if len(handlers) > 1:
         serving = {at for router, at in _SERVING_ARGUMENT.items() if router in ctx.content}
         if len(serving) != 1:
