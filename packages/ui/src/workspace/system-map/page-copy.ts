@@ -101,7 +101,9 @@ export const SYSTEM_PAGE_COPY = {
   deployed: "Named in a deploy file",
   noDeployFile: "Can run, no deploy file found",
   readFrom: "Read from",
-  ships: (names: string) => `Ships ${names}.`,
+  /** Longer than the list of what it declares, which is direct only. */
+  ships: (names: string) => `Ships ${names}, directly or through other packages.`,
+  builtFrom: "Built from",
   noReader: "No reader found.",
   noSender: "No sender found.",
   /** Not the same as none: the server did not say. */
@@ -137,7 +139,7 @@ export const SYSTEM_PAGE_COPY = {
 
   keyLine: "Call or data use, thicker for more",
   keyMessage: "Message",
-  keyPackage: "Package import",
+  keyPackage: "Package, imported or declared",
   keyTable: "Same table name, not a call",
   keyHistory: "Files changed together",
 
@@ -169,6 +171,10 @@ export const SYSTEM_PAGE_COPY = {
   colOutside: "Outside systems, found in code",
   colChange: "If it changes",
   colReach: "What a request reaches",
+  colDeclares: "Packages it declares",
+  colDeclaredBy: "Declared by",
+  directOnly: "Named in its manifest. Packages those bring along are not listed.",
+  repoRoot: "repository root",
   colOthers: "Also linked by",
   tooLarge: "Too many services and connections to draw at a readable size. Open a system or a service to see what surrounds it.",
   tooLargeParts: "Too many services and connections to draw at a readable size. Open a service to see what surrounds it.",

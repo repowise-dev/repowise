@@ -21,7 +21,7 @@ export interface Trace {
 function waysOver(link: SystemLink, mode: TraceMode): [string, string][] {
   const { from, to, user, provider, arrows, role, facts } = link;
   if (role === "history" || role === "tables") return [];
-  if (role === "packages") return mode === "change" ? [[provider, user]] : [];
+  if (role === "packages") return mode === "change" && facts.some((f) => !f.declared) ? [[provider, user]] : [];
   if (arrows === "both") return [[from, to], [to, from]];
   if (mode === "request") return [arrows === "none" ? [user, provider] : [from, to]];
   // Which way the data goes is not known, so either end may feel a change.

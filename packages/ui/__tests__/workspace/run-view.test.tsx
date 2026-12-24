@@ -198,7 +198,7 @@ describe("system page over a run view", () => {
 
   it("names the libraries a unit ships and where the unit was read", () => {
     mount({ part: "web" });
-    expect(screen.getByText("Ships ui.")).toBeInTheDocument();
+    expect(screen.getByText("Ships ui, directly or through other packages.")).toBeInTheDocument();
     expect(screen.getByText(/^Read from/)).toHaveTextContent(/shop\/compose\.yaml:3: service web builds \.\/src\/web$/);
     expect(screen.getByText(/Named in a deploy file/)).toBeInTheDocument();
   });
@@ -223,7 +223,7 @@ describe("system page over a run view", () => {
 
   it("names a library by its folder when no graph is passed", () => {
     render(<SystemPage runView={RUN_VIEW} state={{ ...WHOLE_SYSTEM, part: "web" }} onStateChange={() => {}} />);
-    expect(screen.getByText("Ships libs/ui.")).toBeInTheDocument();
+    expect(screen.getByText("Ships libs/ui, directly or through other packages.")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "If it changes" })).toBeNull();
   });
 });

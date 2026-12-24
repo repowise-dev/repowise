@@ -10,6 +10,7 @@
  */
 
 import type { RunEdge, RunEvidence, RunNode, RunView, SystemEdge, SystemGraph } from "@repowise-dev/types/workspace";
+import type { Declarations } from "./declared";
 import { edgeFamilyOf, linkWeight } from "./edge-families";
 import { nodeKind } from "./node-kinds";
 import type { OutsideHost } from "./outside";
@@ -86,6 +87,8 @@ export interface LinkFact {
   /** Links it stands for, for order and "9 links". */
   weight: number;
   likely: boolean;
+  /** A manifest names it, and no use was seen. */
+  declared?: true;
   /** How a run-view edge joins a unit to a topic or a store. */
   relation?: RunEdge["kind"];
   /** The stored edge whose rows the host loads, or the rows themselves. */
@@ -116,6 +119,8 @@ export interface SystemView {
   systemById: ReadonlyMap<string, SystemGroup>;
   /** What the reader could not find, by reason and repository. */
   notes: RunViewNote[];
+  /** What manifests say about each part; no entry when the server did not say. */
+  declared: ReadonlyMap<string, Declarations>;
 }
 
 /** Core keeps the refs of an edge's first links only (`MAX_EDGE_REFS`); past that there may be more. */
@@ -244,7 +249,7 @@ export function assembleView(graph: Pick<SystemGraph, "groups">, unsorted: Syste
   for (const p of [...parts].sort((a, b) => background(a) - background(b))) {
     if (p.service) byService.set(p.service, [...(byService.get(p.service) ?? []), p]);
   }
-  return { parts, byId: new Map(parts.map((p) => [p.id, p])), byService, links, others, systems, systemById: new Map(systems.map((s) => [s.id, s])), notes: [] };
+  return { parts, byId: new Map(parts.map((p) => [p.id, p])), byService, links, others, systems, systemById: new Map(systems.map((s) => [s.id, s])), notes: [], declared: new Map() };
 }
 
 export function buildSystemView(graph: SystemGraph): SystemView {
@@ -320,7 +325,8 @@ export function questionsFor(kind: SystemPart["kind"]): { calledBy: boolean; cal
 export function answersFor(view: SystemView, id: string): PartAnswers {
   const out: PartAnswers = { calledBy: [], calls: [], data: [], outside: [], others: [] };
   for (const link of [...view.links, ...view.others]) {
-    if (link.user !== id && link.provider !== id) continue;
+    // What a manifest declares has its own lists.
+    if ((link.user !== id && link.provider !== id) || link.facts.every((f) => f.declared)) continue;
     const partner = link.user === id ? link.provider : link.user;
     if (!RUN_ROLES.includes(link.role)) out.others.push({ partner, link });
     else if (link.user === id && isOutside(view.byId.get(partner)!)) out.outside.push({ partner, link });

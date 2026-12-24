@@ -55,6 +55,7 @@ export function buildPartPrompt(args: PartPromptArgs): string {
   const kind = SYSTEM_PAGE_COPY.kind(part.kind);
   const asks = questionsFor(part.kind);
   const read = part.run?.evidence[0];
+  const declares = view.declared.get(part.id)?.declares ?? [];
   const links = line((r) => linkWords(r.link, SYSTEM_PAGE_COPY));
   return joinSections([
     preamble("generic", PREAMBLE),
@@ -63,6 +64,7 @@ export function buildPartPrompt(args: PartPromptArgs): string {
     asks.calls ? section("Calls", answers.calls.map(links), "No call found.") : "",
     asks.data ? section("Data and queues", [...answers.data.map(line((r) => dataWords(r.link, part.id, SYSTEM_PAGE_COPY))), ...topicGaps(part, answers.data, SYSTEM_PAGE_COPY)], "None found.") : "",
     answers.outside.length ? section("Outside systems, found in code", answers.outside.map(links), "") : "",
+    declares.length ? section("Packages its manifest declares", declares.map((d) => `**${d.name}** (\`${d.folder || "."}\`)`), "") : "",
     answers.others.length ? section("Also linked by", answers.others.map(line((r) => otherWords(r.link, part.id, SYSTEM_PAGE_COPY))), "") : "",
     impactSection(args),
     "\nAn empty section is a gap in what was read, not proof that no link exists.",

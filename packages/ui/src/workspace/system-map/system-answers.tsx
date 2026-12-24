@@ -15,6 +15,7 @@ import { AiPromptButton } from "../../health/ai-prompt-button";
 import { cn } from "../../lib/cn";
 import { Button } from "../../ui/button";
 import { Evidence, FileLink, type EvidenceHost } from "./evidence-rows";
+import type { DeclaredPackage } from "./declared";
 import { dataWords, linkWords, otherWords, providesWords, topicGaps, traceWords } from "./link-words";
 import { MICRO_LABEL, NODE_ICON, NOTE, TEXT_LINK } from "./map-styles";
 import { nodeKind } from "./node-kinds";
@@ -102,6 +103,7 @@ export function SystemAnswers(props: SystemAnswersProps) {
     [props.diagnostics, graph, part.service],
   );
   const asks = questionsFor(part.kind);
+  const declared = view.declared.get(part.id);
   const gaps = topicGaps(part, answers.data, copy);
   const column = (title: string, list: AnswerRow[], empty: string, words: (row: AnswerRow) => string, children?: ReactNode) => (
     <Column
@@ -146,6 +148,8 @@ export function SystemAnswers(props: SystemAnswersProps) {
             )),
           )}
         {answers.outside.length > 0 && column(copy.colOutside, answers.outside, "", links)}
+        {declared && <Declared title={copy.colDeclares} lede={copy.directOnly} list={declared.declares} {...props} />}
+        {declared && <Declared title={copy.colDeclaredBy} list={declared.declaredBy} {...props} />}
         {answers.others.length > 0 && column(copy.colOthers, answers.others, "", (r) => otherWords(r.link, part.id, copy))}
       </div>
     </div>
@@ -161,6 +165,8 @@ function PartHeader(props: SystemAnswersProps) {
   // A repository that is one part already gives its name in the heading.
   const where = part.path ? [part.repo, part.path].filter(Boolean).join("/") : part.repo !== part.name && part.repo;
   const { run } = part;
+  const declared = props.view.declared.get(part.id);
+  const built = declared?.manifests.length ? declared : null;
   const facts = [copy.kind(part.kind), run?.what !== part.name && run?.what, providesWords(part, copy), run?.deployed && copy.deployed, run?.noDeployFile && copy.noDeployFile].filter(Boolean);
   return (
     <header className="flex flex-col gap-2.5">
@@ -186,6 +192,17 @@ function PartHeader(props: SystemAnswersProps) {
       </div>
       {part.kind !== "unplaced" && <Actions {...props} />}
       <Ways {...props} />
+      {built && (
+        <p className={NOTE}>
+          {copy.builtFrom}{" "}
+          {built.manifests.map((file, i) => (
+            <span key={file}>
+              {i > 0 && ", "}
+              <FileLink end={{ says: "", repo: built.repo, file }} name={file} fileHref={fileHref} LinkComponent={LinkComponent} />
+            </span>
+          ))}
+        </p>
+      )}
       {run && run.libraries.length > 0 && <p className={NOTE}>{copy.ships(run.libraries.map((l) => l.name).join(", "))}</p>}
       {run?.evidence[0] && (
         <p className={NOTE}>
@@ -329,6 +346,26 @@ function LinkRow({ row, caption, open, onToggle, ...props }: LinkRowProps) {
       )}
     </li>
   );
+}
+
+/** Packages a manifest names, to or from the part. One that is no part here is a name only. */
+function Declared({ title, lede, list, copy, view, onShow }: SystemAnswersProps & { title: string; lede?: string; list: readonly DeclaredPackage[] }) {
+  if (!list.length) return null;
+  const rows = list.map(({ name, folder, part }, i) => {
+    const text = <RowText kind={(part && view.byId.get(part)?.kind) || "library"} name={name} caption={folder || copy.repoRoot} />;
+    return (
+      <li key={`${name}#${i}`} className={part ? undefined : "flex items-start gap-2 py-2"}>
+        {part ? (
+          <button type="button" onClick={() => onShow(part)} className={ROW}>
+            {text}
+          </button>
+        ) : (
+          text
+        )}
+      </li>
+    );
+  });
+  return <Column title={title} empty="" {...(lede ? { lede } : {})} copy={copy} rows={rows} />;
 }
 
 /** What a trace reaches, as a list: the same steps the map numbers. */

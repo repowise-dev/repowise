@@ -3476,7 +3476,7 @@
     "deployed": "部署文件中有此项",
     "noDeployFile": "可运行，未找到部署文件",
     "readFrom": "读取自",
-    "ships": "包含 {names}。",
+    "ships": "直接或通过其他软件包包含 {names}。",
     "noReader": "未找到读取方。",
     "noSender": "未找到发送方。",
     "readersUnknown": "读取方未知。",
@@ -3590,7 +3590,7 @@
     "bandLoose": "尚未找到连接：{n, number}",
     "keyLine": "调用或数据使用，线越粗数量越多",
     "keyMessage": "消息",
-    "keyPackage": "软件包导入",
+    "keyPackage": "软件包（导入或声明）",
     "keyTable": "同名数据表，并非调用",
     "keyHistory": "文件共同变更",
     "whatIf": "如果它变更会怎样？",
@@ -3630,7 +3630,12 @@
       "addresses": "{n, number} 个调用的地址无法读取。",
       "topics": "{n, number} 条消息的主题名称无法读取。",
       "routes": "{n, number} 条路由的完整路径无法读取。"
-    }
+    },
+    "builtFrom": "构建自",
+    "colDeclares": "它声明的软件包",
+    "colDeclaredBy": "声明它的软件包",
+    "directOnly": "在其清单文件中列出。不包括这些软件包自身带来的软件包。",
+    "repoRoot": "仓库根目录"
   },
   "linkCoverage": {
     "label": "关联到其他服务",

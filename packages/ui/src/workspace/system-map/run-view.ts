@@ -5,6 +5,7 @@
  */
 
 import type { RunEdge, RunNode, RunView, SystemGraph } from "@repowise-dev/types/workspace";
+import { withDeclared } from "./declared";
 import { groupOutside, moveEdges, type OutsideHost } from "./outside";
 import { assembleView, buildLinks, buildSystemView, compareText, labeller, type LinkFact, type LinkRole, type RunFacts, type SystemLink, type SystemPart, type SystemView } from "./system-view";
 
@@ -149,7 +150,7 @@ function withOutside(view: SystemView, graph: SystemGraph, stored: RunView): Sys
  * else the graph's services, with the outside systems of `outsideFrom`.
  */
 export function buildView(graph: SystemGraph = NO_GRAPH, run?: RunView | null, outsideFrom?: RunView | null): SystemView {
-  if (run) return buildRunSystemView(run, graph);
+  if (run) return withDeclared(buildRunSystemView(run, graph), graph);
   const view = buildSystemView(graph);
-  return outsideFrom ? withOutside(view, graph, outsideFrom) : view;
+  return withDeclared(outsideFrom ? withOutside(view, graph, outsideFrom) : view, graph);
 }

@@ -3663,7 +3663,7 @@
     "deployed": "Named in a deploy file",
     "noDeployFile": "Can run, no deploy file found",
     "readFrom": "Read from",
-    "ships": "Ships {names}.",
+    "ships": "Ships {names}, directly or through other packages.",
     "noReader": "No reader found.",
     "noSender": "No sender found.",
     "readersUnknown": "Who reads it is not known.",
@@ -3777,7 +3777,7 @@
     "bandLoose": "No connection found yet: {n, number}",
     "keyLine": "Call or data use, thicker for more",
     "keyMessage": "Message",
-    "keyPackage": "Package import",
+    "keyPackage": "Package, imported or declared",
     "keyTable": "Same table name, not a call",
     "keyHistory": "Files changed together",
     "whatIf": "What if this changes?",
@@ -3817,7 +3817,12 @@
       "addresses": "{n, plural, one {# call} other {# calls}} to an address that could not be read.",
       "topics": "{n, plural, one {# message} other {# messages}} to a topic whose name could not be read.",
       "routes": "{n, plural, one {# route} other {# routes}} whose full path could not be read."
-    }
+    },
+    "builtFrom": "Built from",
+    "colDeclares": "Packages it declares",
+    "colDeclaredBy": "Declared by",
+    "directOnly": "Named in its manifest. Packages those bring along are not listed.",
+    "repoRoot": "repository root"
   },
   "linkCoverage": {
     "label": "Linked to another service",
