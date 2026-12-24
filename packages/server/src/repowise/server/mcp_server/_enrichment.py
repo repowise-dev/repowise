@@ -925,6 +925,16 @@ class CrossRepoEnricher:
             "by_type": dict(by_type),
         }
 
+    def count_links_between_repos(self) -> int:
+        """Contract links whose two ends are in different repositories.
+
+        A link that does not name both of them is malformed and is not counted.
+        """
+        ends = (
+            (link.get("provider_repo"), link.get("consumer_repo")) for link in self._contract_links
+        )
+        return sum(bool(a and b and a != b) for a, b in ends)
+
 
 async def reload_enricher(enricher: CrossRepoEnricher, registry: Any) -> None:
     """Re-read *enricher*'s artifacts off the event loop and serve them, then drop

@@ -59,7 +59,7 @@ from repowise.core.workspace.origins import LinkStrategy, legacy_strategy
 from repowise.core.workspace.repo_index import load_services_by_repo, services_or_last
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Collection, Iterable
 
 _log = logging.getLogger("repowise.workspace.system_graph")
 
@@ -404,6 +404,14 @@ def _provided_id(contract: Contract) -> str | None:
     if contract.contract_type == "grpc" and not contract.contract_id.endswith("/*"):
         return None
     return contract.contract_id
+
+
+def names_whole_services(contract_ids: Collection[str]) -> bool:
+    """Whether every id is a gRPC service as a whole (``Service/*``): what a client is
+    known to call when no method is named."""
+    return bool(contract_ids) and all(
+        cid.startswith("grpc::") and cid.endswith("/*") for cid in contract_ids
+    )
 
 
 class _GraphBuilder:

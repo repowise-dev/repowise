@@ -11,7 +11,7 @@ const REFS_KEPT = 50;
 function edgeWords(edge: SystemEdge, copy: SystemPageCopy): string {
   const refs = edge.contract_refs ? new Set(edge.contract_refs).size : edge.ref_count;
   const n = refs || Math.max(edge.weight, 1);
-  return copy.count(edge, n, Boolean(refs) && edge.weight > REFS_KEPT);
+  return copy.count(edge.whole_services ? "grpc_service" : edge.kind, n, Boolean(refs) && edge.weight > REFS_KEPT);
 }
 
 /** Calls before messages and data; a type this list does not know goes last. */
