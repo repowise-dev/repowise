@@ -659,3 +659,27 @@ def test_an_index_file_that_is_run_is_shown_and_is_no_barrel(tmp_path: Path) -> 
     )
     assert idx.project["entry_points"] == ["public/index.php"]
     assert "barrel" not in idx.tags["public/index.php"]
+
+
+def _node_package(name: str) -> dict[str, str]:
+    return {
+        f"{name}/package.json": json.dumps({"name": name.rpartition("/")[2], "main": "index.js"}),
+        f"{name}/index.js": "export { add } from './add';\n",
+        f"{name}/add.js": "export function add(a, b) {\n  return a + b;\n}\n",
+    }
+
+
+def test_programs_come_before_fronts_and_libraries(tmp_path: Path) -> None:
+    server = "const http = require('http');\nhttp.createServer().listen(80);\n"
+    files = _node_package("libs/shared")
+    for i in range(9):
+        files |= _node_package(f"services/s{i}") | {f"services/s{i}/server.js": server}
+    shown = _index(_write(tmp_path, files)).project["entry_points"]
+    assert sorted(shown) == [f"services/s{i}/server.js" for i in range(9)]
+
+
+def test_at_most_fifteen_are_shown(tmp_path: Path) -> None:
+    files: dict[str, str] = {}
+    for i in range(20):
+        files |= _service(f"services/s{i:02}")
+    assert len(_index(_write(tmp_path, files)).project["entry_points"]) == 15

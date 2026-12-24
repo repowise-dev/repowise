@@ -369,7 +369,7 @@ def _curate_entry_points(
 
     They are the programs of the repository's known entries
     (:mod:`repowise.core.entries`) and the fronts its packages declare. Each
-    service with a program shows its best file before any shows a second, so a
+    service with a program shows its best one before any shows a second, so a
     repository with nine services shows nine; packages that start nothing come
     after them. Where nothing starts, the flagged files are shown, else those
     named like an entry.
@@ -395,8 +395,10 @@ def _curate_entry_points(
     turns: dict[str, tuple[bool, int]] = {}
     for path in ranked:
         service = service_of(path)
-        turns[path] = (service not in running, seen[service] if service in running else 0)
-        seen[service] += 1
+        # A front waits for its service's first program; one service alone needs no turns.
+        turn = seen[service] + (path not in programs) if len(running) > 1 else 0
+        turns[path] = (service not in running, turn)
+        seen[service] += path in programs
     limit = min(max(len(running), _FEWEST_ENTRY_POINTS), _MAX_ENTRY_POINTS)
     kg.project["entry_points"] = sorted(ranked, key=turns.__getitem__)[:limit]
 

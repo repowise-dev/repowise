@@ -52,12 +52,18 @@ async def refresh_knowledge_graph(
             compute_kg_fingerprint,
             should_skip_kg_rebuild,
         )
+        from repowise.core.ingestion.languages.registry import REGISTRY
 
         kg_json_path = Path(repo_path) / ".repowise" / "knowledge-graph.json"
         new_fingerprint = compute_kg_fingerprint(graph_builder)
         if should_skip_kg_rebuild(prior_fingerprint, new_fingerprint, kg_json_path):
-            patched = _patch_changed_file_nodes(
-                kg_json_path, parsed_files, graph_builder, git_meta_map, changed_paths
+            # A manifest names programs, and no node or edge shows which.
+            patched = (
+                _REBUILD
+                if any(map(REGISTRY.is_package_manifest, changed_paths))
+                else _patch_changed_file_nodes(
+                    kg_json_path, parsed_files, graph_builder, git_meta_map, changed_paths
+                )
             )
             if patched is not _REBUILD:
                 if patched is not None:

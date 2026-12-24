@@ -187,5 +187,12 @@ def test_dotenv_dotfile_is_not_production():
     assert file_population(".gitignore", is_test=False) == "production"
 
 
-def test_a_jvm_benchmark_package_is_support():
-    assert is_support_path("src/main/java/org/acme/benchmarks/MapBench.java")
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/main/java/org/acme/benchmarks/MapBench.java",
+        "documentation/spring-boot-docs/src/main/java/org/springframework/boot/docs/MyApp.java",
+    ],
+)
+def test_a_jvm_package_of_benchmarks_or_manual_snippets_is_support(path: str):
+    assert is_support_path(path)

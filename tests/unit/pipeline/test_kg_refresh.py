@@ -285,13 +285,8 @@ def _built(repo_path: Path):
     return parsed, builder, traverser.get_repo_structure(infos)
 
 
-@pytest.mark.asyncio
-async def test_a_module_that_becomes_a_program_is_shown_as_a_rebuild_shows_it(tmp_path):
-    """The main guard moves no tag and no edge of the changed file."""
-    server = "def start():\n    print('up')\n\n\nstart()\n"
-    guard = "\n\nif __name__ == '__main__':\n    pass\n"
-    (tmp_path / "server.py").write_text(server, encoding="utf-8")
-    (tmp_path / "worker.py").write_text(f"import server\n\nprint(server){guard}", encoding="utf-8")
+async def _update_and_full(tmp_path, changed, edit):
+    """The entry points an update stores after *edit* and those of a full index."""
 
     async def refresh(prior):
         parsed, builder, structure = _built(tmp_path)
@@ -303,18 +298,48 @@ async def test_a_module_that_becomes_a_program_is_shown_as_a_rebuild_shows_it(tm
             {},
             None,
             prior_fingerprint=prior,
-            changed_paths=["server.py"],
+            changed_paths=[changed],
         )
 
     before, kg = await refresh(None)
-    assert kg.project["entry_points"] == ["worker.py"]
     _write_kg_json(tmp_path, kg.to_dict())
-    (tmp_path / "server.py").write_text(server + guard, encoding="utf-8")
+    edit()
     after, updated = await refresh(before)
+    assert after == before  # the edit does not show in the graph's shape
     _, full = await refresh(None)
-    assert after == before
-    assert sorted(full.project["entry_points"]) == ["server.py", "worker.py"]
-    assert updated.project["entry_points"] == full.project["entry_points"]
+    shown = full.project["entry_points"]
+    assert shown != kg.project["entry_points"]
+    return updated.project["entry_points"], shown
+
+
+@pytest.mark.asyncio
+async def test_a_module_that_becomes_a_program_is_shown_as_a_rebuild_shows_it(tmp_path):
+    """The main guard moves no tag and no edge of the changed file."""
+    server = "def start():\n    print('up')\n\n\nstart()\n"
+    guard = "\n\nif __name__ == '__main__':\n    pass\n"
+    (tmp_path / "server.py").write_text(server, encoding="utf-8")
+    (tmp_path / "worker.py").write_text(f"import server\n\nprint(server){guard}", encoding="utf-8")
+
+    updated, full = await _update_and_full(
+        tmp_path,
+        "server.py",
+        lambda: (tmp_path / "server.py").write_text(server + guard, encoding="utf-8"),
+    )
+    assert updated == full
+    assert sorted(full) == ["server.py", "worker.py"]
+
+
+@pytest.mark.asyncio
+async def test_a_script_renamed_in_the_manifest_alone_is_shown_as_a_rebuild_shows_it(tmp_path):
+    def script(module: str) -> None:
+        text = f'[project]\nname = "tool"\n[project.scripts]\ntool = "{module}:run"\n'
+        (tmp_path / "pyproject.toml").write_text(text, encoding="utf-8")
+
+    for module in ("old", "new"):
+        (tmp_path / f"{module}.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    script("old")
+    updated, full = await _update_and_full(tmp_path, "pyproject.toml", lambda: script("new"))
+    assert updated == full == ["new.py"]
 
 
 def test_carry_forward_layer_names_and_tour():
