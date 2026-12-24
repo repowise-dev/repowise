@@ -37,6 +37,7 @@ from ..slots import SLOT_GETTING_STARTED, SLOT_HOW_IT_WORKS, SLOT_TITLES
 from ..stated_commands import StatedCommand, stated_commands
 from ..surface import Surface, Surfaces
 
+MAX_ENTRY_POINTS = 6
 _MAX_MANIFEST_SCRIPTS = 16
 _MAX_DEPS_LISTED = 12
 _DOC_CHARS = 16000
@@ -212,6 +213,12 @@ def _partition_dependencies(
     return package_managers, runtime[:_MAX_DEPS_LISTED], dev[:_MAX_DEPS_LISTED]
 
 
+def listed_entry_points(content: str) -> list[str]:
+    """The entry points a page written without a model lists."""
+    section = content.partition("\n## Entry points\n")[2].partition("\n## ")[0]
+    return re.findall(r"^- `(.+)`$", section, re.MULTILINE)
+
+
 def _user_doc_filter(path: str) -> bool:
     return is_user_doc(path) and not is_dev_doc(path)
 
@@ -255,7 +262,7 @@ def _build(signals: OnboardingSignals) -> GettingStartedContext | None:
         api=found.api,
         manifest_scripts=manifest_scripts,
         stated_commands=stated,
-        entry_points=orientation_entry_points(signals.repo_structure, limit=6),
+        entry_points=orientation_entry_points(signals.repo_structure, limit=MAX_ENTRY_POINTS),
         neighbours=neighbours,
         word_budget=_THIN_WORDS if documented < _THIN_CHARS else _WORDS,
     )

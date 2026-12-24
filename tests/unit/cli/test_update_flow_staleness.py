@@ -89,6 +89,7 @@ def run(tmp_path: Path, monkeypatch):
         stale_deterministic_ids=set(),
         degraded=[],
         parsed_files=[],
+        repo_structure=SimpleNamespace(entry_points=[]),
         graph_builder=SimpleNamespace(graph=nx.DiGraph),
     )
 
@@ -191,6 +192,11 @@ def test_a_front_page_goes_stale_when_a_file_it_quotes_changes(
     run, path, status, overview, started
 ):
     assert _front_freshness(run, path=path, status=status) == (overview, started)
+
+
+def test_a_new_entry_point_in_an_existing_file_marks_both_front_pages(run):
+    run.repo_structure.entry_points = ["src/a.py"]
+    assert _front_freshness(run, path="src/a.py") == ("stale", "stale")
 
 
 @pytest.mark.parametrize(
