@@ -128,9 +128,12 @@ log = structlog.get_logger(__name__)
 # unminified bundles as generated, a build included for its Gradle plugins as
 # tooling, and shared JVM and Robot Framework test helpers as test.
 #
+# v50 (0.66): code origin reads an ``examples``, ``samples`` or ``demos`` folder
+# at any depth, and a component's ``demo`` folder, as examples.
+#
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file.
-HEALTH_ANALYZER_VERSION = 49
+HEALTH_ANALYZER_VERSION = 50
 
 
 def _log_duplication_diagnostics(report: DuplicationReport) -> None:

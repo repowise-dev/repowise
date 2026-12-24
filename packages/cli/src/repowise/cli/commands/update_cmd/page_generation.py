@@ -182,6 +182,7 @@ def render_stale_structure(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) 
                 graph_builder=run.graph_builder,
                 repo_structure=run.repo_structure,
                 git_meta_map=run.render_git_meta,
+                git_decay_map=run.git_decay_map,
                 page_ids=page_ids,
                 cfg=run.cfg,
                 concurrency=opts.concurrency,

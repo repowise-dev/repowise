@@ -72,7 +72,9 @@ the same ones. A model explains each step, and a keyless run lists the steps
 with their line spans. Every step is cited as `path:start-end`. A step says how
 its caller runs it, such as in a loop or under a condition, and which interface
 method the code names. When several methods can answer a call, the page lists
-them as alternatives of that one step.
+them as alternatives of that one step. A function that is passed to another call,
+such as a job or a callback, is a step "handed over as a value", because whoever
+receives it decides when it runs.
 
 A flow page is titled by what a person types (`How app sync works`), by the
 request it answers, or else by the first sentence of the function's docstring.

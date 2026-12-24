@@ -70,7 +70,7 @@ def is_excluded_execution_path(path: str, *, is_test: bool | None = None) -> boo
     """
     # Generated or vendored test code has another origin first, and is still a test.
     test = is_test_related_path(path) if is_test is None else is_test
-    # ``code_origin`` reads an example folder only at the root, this at any depth.
+    # ``code_origin`` reads fewer folder names as examples than this does.
     return (
         test
         or is_test_double_path(path)

@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 #: Real files stay under 30.
 _MAX_DEPTH = 100
+#: A value Maven fills in when it builds, anywhere in a text.
+MAVEN_RE = re.compile(r"@[\w.-]+@")
+#: A bare ``@project.artifactId@``, which is not YAML yet.
+_MAVEN_VALUE_RE = re.compile(
+    r"^([ \t]*(?:-[ \t]+)?(?:[\w.-]+:[ \t]+)?)(@[\w.-]+@)[ \t]*(?:[ \t]#.*)?$", re.MULTILINE
+)
 
 
 def load_yaml_docs(text: str) -> list[Any]:
@@ -34,3 +41,13 @@ def _check_depth(yaml: Any, text: str, loader: Any) -> None:
                 raise RecursionError(f"nested deeper than {_MAX_DEPTH} levels")
         elif isinstance(event, yaml.CollectionEndEvent):
             depth -= 1
+
+
+def load_maven_docs(text: str) -> list[Any]:
+    """:func:`load_yaml_docs` for a file Maven fills in when it builds.
+
+    ``name: @project.artifactId@`` reads as the placeholder ``${@project.artifactId@}``,
+    which nothing sets.
+    """
+    docs = load_yaml_docs(text)
+    return docs or load_yaml_docs(_MAVEN_VALUE_RE.sub(r'\1"${\2}"', text) if "@" in text else "")
