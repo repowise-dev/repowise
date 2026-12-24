@@ -12,8 +12,10 @@ import logging
 import os
 import subprocess
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypeVar
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,10 +33,11 @@ from ..models import (
     _new_uuid,
     _now_utc,
 )
-from ._shared import _VALID_JOB_STATUSES
+from ._shared import _VALID_JOB_STATUSES, run_sync
 from .page_rekey import rekey_repo_level_pages
 
 _log = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 # ---------------------------------------------------------------------------
 # Repository CRUD
@@ -503,6 +506,30 @@ async def get_repository_by_path(session: AsyncSession, local_path: str) -> Repo
     if repo is not None:
         return repo
     return await _adopt_relocated_row(session, local_path)
+
+
+def read_repo_store(
+    repo_path: Path, read: Callable[[AsyncSession, Repository], Awaitable[_T]]
+) -> _T | None:
+    """What *read* gives for *repo_path*'s row, or None without a store or a row. For sync code."""
+    from ..database import (
+        create_engine,
+        create_session_factory,
+        get_session,
+        has_db_store,
+        resolve_db_url,
+    )
+
+    async def _read() -> _T | None:
+        engine = create_engine(resolve_db_url(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await get_repository_by_path(session, str(repo_path))
+                return None if repo is None else await read(session, repo)
+        finally:
+            await engine.dispose()
+
+    return run_sync(_read) if has_db_store(repo_path) else None
 
 
 async def _adopt_relocated_row(session: AsyncSession, local_path: str) -> Repository | None:

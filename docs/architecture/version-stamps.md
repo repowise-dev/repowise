@@ -43,9 +43,10 @@ of the same code agree.
   parser and every module that decides how files resolve to each other. It is
   stored on the repository row and in the graph snapshot. When it moves, the
   next `update` rebuilds the graph in full once and rewrites its edges, in a
-  workspace also for a member with no new commit. `graph_outdated()` in
-  `core/pipeline/persist/graph.py` is the one check for it. Parses stay cached. A module that ingestion starts to import must be added to
-  `GRAPH_SOURCES`, and `tests/unit/test_code_digest.py` fails until it is.
+  workspace also for a member with no new commit. `stored_graph_outdated()` in
+  `core/pipeline/persist/graph.py` is the one check for it. Parses stay cached.
+  A module that ingestion starts to import must be added to `GRAPH_SOURCES`, and
+  `tests/unit/test_code_digest.py` fails until it is.
 - The dead-code token cache and the doc-drift extraction cache name the few
   modules their results depend on.
 

@@ -59,6 +59,7 @@ from .graph import (
     prune_absent_synthetic_nodes,
     restore_stored_complexity,
     stamp_edges_parser_fingerprint,
+    stored_graph_outdated,
     stored_symbol_complexity,
 )
 from .health import (

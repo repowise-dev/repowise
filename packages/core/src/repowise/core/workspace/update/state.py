@@ -208,8 +208,8 @@ def check_repo_staleness(
     """Check if a repo has new commits since *last_commit*, or owes work without one.
 
     With HEAD unmoved, an index is still stale when a version stamp moved
-    (:func:`stamps_moved`) or a page is stale, as the single-repo update
-    treats them.
+    (:func:`stamps_moved`), other code built its graph or a page is stale, as
+    the single-repo update treats them.
 
     Returns ``(is_stale, current_head, commits_behind)``.
     """
@@ -222,42 +222,50 @@ def check_repo_staleness(
         return True, current_head, 0
 
     if current_head == last_commit:
-        if stamps_moved(repo_path):
-            return True, current_head, 0
-        # Same reconciliation as the single-repo update: a page can be stale
-        # with HEAD unmoved, and only an update clears it.
-        try:
-            from repowise.core.persistence import load_stale_structural_file_paths
-
-            if load_stale_structural_file_paths(repo_path):
-                return True, current_head, 0
-        except Exception:
-            _log.debug("stale page probe failed for %s", repo_path, exc_info=True)
-        return False, current_head, 0
+        return stamps_moved(repo_path) or _store_owes_work(repo_path), current_head, 0
 
     behind = count_commits_between(repo_path, last_commit, current_head)
     return True, current_head, behind
 
 
+def _store_owes_work(repo_path: Path) -> bool:
+    """Whether the stored graph is outdated or a page is stale, which only an update clears.
+
+    One open of the store for both: this runs for each member on every update.
+    """
+    from ...persistence.crud.pages import get_stale_structural_file_paths
+    from ...persistence.crud.repository import read_repo_store
+    from ...pipeline.persist import stored_graph_outdated
+
+    async def _owes(session: Any, repo: Any) -> bool:
+        return await stored_graph_outdated(session, repo) or bool(
+            await get_stale_structural_file_paths(session, repo.id)
+        )
+
+    try:
+        return bool(read_repo_store(repo_path, _owes))
+    except Exception:
+        _log.debug("store probe failed for %s", repo_path, exc_info=True)
+        return False
+
+
 def stamps_moved(repo_path: Path) -> bool:
-    """Whether an indexed repo's health, security, git history, extractor or graph stamp is behind.
+    """Whether an indexed repo's health, security, git history or extractor stamp is behind.
 
     Work no commit explains: rows scored by an older health analyzer, findings
     an older security scanner wrote, git rows written under older history
-    rules, documents read by another set of document extractors, or a graph
-    other code built. A repo with no recorded sync, or no local store and no
-    configured database, has no rows for a stamp to describe. The stamps in
-    ``state.json`` are read first, and only the graph's needs the store. A
-    member with a moved ``state.json`` stamp but no rows in a configured
-    database is reported stale on purpose, since the full index that update
-    falls back to writes the rows it is missing.
+    rules, or documents read by another set of document extractors. A repo
+    with no recorded sync, or no local store and no configured database, has
+    no rows for either stamp to describe. Under a configured database the repository row is not looked
+    up: this check stays offline, and a member with a moved stamp but no rows
+    there is reported stale on purpose, since the full index that update falls
+    back to writes the rows it is missing.
     """
     from ...analysis.health import health_analyzer_changed
     from ...analysis.security.patterns import security_scanner_changed
     from ...ingestion.extractor_claims import extractor_claims_moved
     from ...ingestion.git_indexer import git_history_stale
     from ...persistence.database import has_db_store
-    from ...pipeline.persist import graph_outdated
 
     state = read_repo_state(repo_path)
     if not state.get("last_sync_commit") or not has_db_store(repo_path):
@@ -267,7 +275,6 @@ def stamps_moved(repo_path: Path) -> bool:
         or security_scanner_changed(state)
         or git_history_stale(state)
         or extractor_claims_moved(state)
-        or graph_outdated(repo_path)
     )
 
 
