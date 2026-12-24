@@ -202,6 +202,7 @@ class _Builder:
         self._deployment = deployment
         self._services = services
         self._shipped = libraries
+        self._programs = Counter((u.repo, u.service) for u in deployment.units)
         self.nodes: dict[str, _Node] = {}
         self.edges: dict[tuple[str, str, str, str], _Edge] = {}
         self._units: dict[str, list[tuple[DeployedUnit, _Node]]] = defaultdict(list)
@@ -252,10 +253,13 @@ class _Builder:
         elif not _listens(unit) and _WORKER_WORD_RE.search(f"{unit.name} {started}".lower()):
             kind = "worker"
         service = unit.service
+        # The one program of a service goes by the service's name; what the deploy
+        # file calls it is in the evidence.
+        only = self._programs[(unit.repo, service)] == 1 and unit.folder == (service or "")
         node = _Node(
             _id("run", unit.repo, unit.folder, unit.name),
             kind,
-            unit.name,
+            self._service_name(unit.repo, service) if only else unit.name,
             "deploy_file" if workloads else "runnable_code",
             repo=unit.repo,
             repos={unit.repo, *(i.repo for i in unit.images)},
@@ -298,6 +302,9 @@ class _Builder:
         if workload.folder is not None:
             what = f"{workload.name} builds {workload.folder or 'the repository'}"
         node.evidence.add(workload.repo, _own_path(workload), None, what)
+
+    def _service_name(self, repo: str, service: str | None) -> str:
+        return self._services.get(repo, NO_SERVICES).name_of(service, repo)
 
     def _libraries(self, repo: str, service: str | None) -> tuple[str, ...]:
         shipped = self._shipped.get(repo, {}).get(service or "", ())
@@ -522,12 +529,11 @@ class _Builder:
         runs = _runs(contract)
         if does != "calls" and not runs:
             return None
-        services = self._services.get(repo, NO_SERVICES)
         node = self._node(
             _Node(
                 key,
                 "app" if runs else "client",
-                services.name_of(service, repo) if service else repo,
+                self._service_name(repo, service),
                 "runnable_code" if runs else "contract",
                 repo=repo,
                 repos={repo},

@@ -115,7 +115,7 @@ The same reading says which programs the workspace runs, what code each is built
 |---|---|---|
 | Compose files | A service | The `build` folder and `dockerfile`, else its image |
 | `*.yaml` under `k8s/`, `deploy/`, `charts/`, `helm/`, `config/`, ... | A Deployment, StatefulSet, DaemonSet, CronJob or Job, by its first container | Its image |
-| `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | An image: its base, command and `EXPOSE` ports | Its folder, or the nearest folder above with code of its own |
+| `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | An image: its base, command and `EXPOSE` ports | Its folder, or the nearest folder above with code of its own. For `src/main/docker` its Maven module |
 | An Aspire app host | An `AddProject` | The project's directory |
 | `Procfile` | A line. `release` runs once | The file's folder |
 | `template.yaml` or `sam.yaml` with a SAM function, `fly.toml`, `wrangler.toml`, `wrangler.jsonc`, `vercel.json`, `cdk.json` | The folder | The folder |

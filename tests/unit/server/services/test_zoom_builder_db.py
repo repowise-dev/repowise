@@ -22,9 +22,6 @@ from tests.unit._build_units import store_units_at
 
 async def _seed(session, checkout):
     """A root CLI package and a nested worker package that reaches a database."""
-    (checkout / "pyproject.toml").write_text('[project]\nname = "acme-tool"\n')
-    (checkout / "worker").mkdir()
-    (checkout / "worker" / "pyproject.toml").write_text('[project]\nname = "acme-worker"\n')
     repo = await upsert_repository(session, name="acme", local_path=str(checkout))
     files = {
         "pyproject.toml": "toml",
@@ -38,7 +35,8 @@ async def _seed(session, checkout):
         {"node_id": path, "node_type": "file", "language": lang, "symbol_count": 1}
         for path, lang in files.items()
     ]
-    await store_units_at(session, repo.id, files)
+    names = {"pyproject.toml": "acme-tool", "worker/pyproject.toml": "acme-worker"}
+    await store_units_at(session, repo.id, files, names)
     nodes.append({"node_id": "external:sqlalchemy.orm", "node_type": "file", "language": "python"})
     await batch_upsert_graph_nodes(session, repo.id, nodes)
     edges = [
@@ -86,8 +84,8 @@ async def test_build_zoom_map_serves_containers_externals_and_technologies(async
 
     by_path = {c.path: c for c in zoom.containers}
     assert set(by_path) == {"", "worker"}
-    # Named from the manifests on disk, kinds from the curated entry points.
-    assert (by_path[""].name, by_path[""].kind) == ("acme-tool", "cli")
+    # The root goes by the repository, the package by its name. Kinds are from the entry points.
+    assert (by_path[""].name, by_path[""].kind) == ("acme", "cli")
     assert (by_path["worker"].name, by_path["worker"].kind) == ("acme-worker", "worker")
     assert by_path["worker"].technologies[0] == "Python"
 

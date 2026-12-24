@@ -112,6 +112,8 @@ _NOT_RUN: frozenset[CodeOrigin] = _NOT_DEPLOYED | {"tooling"}
 #: The container an editor opens the repo in.
 _EDITOR_FOLDER = ".devcontainer"
 _CODE_SUFFIXES = tuple(REGISTRY.all_code_extensions())
+#: Where Quarkus and other Maven projects keep a module's Dockerfiles.
+_MAVEN_DOCKER = "/src/main/docker"
 _MAX_BYTES = 512_000
 
 
@@ -391,8 +393,13 @@ def _code_folder(folder: str, code_folders: set[str]) -> str:
     """The folder whose code the Dockerfile in *folder* builds: itself when it holds code.
 
     Else the nearest folder above that does (``docker/`` builds the repo), but not one
-    that only groups others: ``src`` is no program for holding ``src/cart``.
+    that only groups others: ``src`` is no program for holding ``src/cart``. A Maven
+    module's ``src/main/docker`` builds the module, whatever scripts it holds.
     """
+    if f"/{folder}".endswith(_MAVEN_DOCKER):
+        module = folder[: -len(_MAVEN_DOCKER)]
+        if _holds_code(module, code_folders):
+            return module
     above = folder
     while above and not _holds_code(above, code_folders):
         above = posixpath.dirname(above)
