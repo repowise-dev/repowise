@@ -170,7 +170,7 @@ def _onboarding_plan(
     the docs and entry points generation reads, so a slot whose gate fails
     still counts here. A deterministic gate is judged on the signals this plan
     holds (files, graph, git metadata); one reading anything else would be
-    judged without it.
+    judged without it. So a file's origin is its path's here, not its content's.
     """
     from repowise.core.generation.onboarding import OnboardingSignals
     from repowise.core.generation.onboarding import iter_specs as _iter_onboarding
