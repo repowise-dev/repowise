@@ -448,6 +448,49 @@ class TestUpdateWorkspace:
         assert _graph_rows(member.repo) == current
         assert member.update().skipped_reason == "up_to_date"
 
+    def test_rows_read_against_the_older_graph_are_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """No path changed, so only the graph's stamp says routes and sites are the older ones."""
+        from repowise.core.ingestion import GraphBuilder
+
+        with monkeypatch.context() as older:
+            older.setattr(
+                "repowise.core.ingestion.graph_fingerprint.graph_fingerprint", lambda: "older"
+            )
+            member = _QuietMember(tmp_path)
+            member.commit(
+                "web.py",
+                "import sqlite3\nfrom flask import Flask\n\napp = Flask(__name__)\n\n\n"
+                "@app.get('/users')\ndef users():\n"
+                "    return sqlite3.connect('x').execute('SELECT id FROM users')\n",
+            )
+            assert member.update().error is None
+
+        def rows() -> list:
+            with closing(sqlite3.connect(member.repo / ".repowise" / "wiki.db")) as db:
+                return [
+                    db.execute("SELECT path, handler_symbol_id FROM http_routes").fetchall(),
+                    db.execute("SELECT file_path, symbol_id FROM statement_sites").fetchall(),
+                ]
+
+        right = rows()
+        assert right == [[("/users", "web.py::users")], [("web.py", "web.py::users")]]
+        with closing(sqlite3.connect(member.repo / ".repowise" / "wiki.db")) as db, db:
+            db.execute("UPDATE http_routes SET handler_symbol_id = 'web.py::gone'")
+            db.execute("UPDATE statement_sites SET symbol_id = 'web.py::gone'")
+
+        def _fails(*_a, **_k):
+            raise RuntimeError("no memory")
+
+        # A failed rebuild leaves them owed, whatever the pass reads after it.
+        with monkeypatch.context() as failing:
+            failing.setattr(GraphBuilder, "build", _fails)
+            assert member.update().error is not None
+        assert member.update().updated is True
+        assert rows() == right
+        assert member.update().skipped_reason == "up_to_date"
+
     def test_a_graph_that_stays_short_is_rebuilt_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

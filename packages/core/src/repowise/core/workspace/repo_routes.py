@@ -134,9 +134,12 @@ def _route_config() -> Any:
     )
 
 
-def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) -> str:
+def routes_fingerprint(
+    repo_path: Path, services: RepoServices = NO_SERVICES, graph: str | None = None
+) -> str:
     """What the stored rows were read with: extractor versions, the analyzer's for its code
-    origins, the repo's excludes and services."""
+    origins, the repo's excludes and services, and the code that built the *graph* their
+    handlers were found in (``graph_fingerprint()`` of it)."""
     from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
 
     from .contracts import CONTRACTS_VERSION
@@ -149,6 +152,7 @@ def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) ->
             HEALTH_ANALYZER_VERSION,
             _repo_exclude_patterns(repo_path),
             services.fingerprint(),
+            graph,
         ]
     ).encode()
     return hashlib.sha256(raw).hexdigest()[:16]
@@ -309,13 +313,18 @@ async def refresh_route_table(
         replace_http_routes,
         stamp_routes_fingerprint,
     )
+    from repowise.core.pipeline.persist.graph import stored_graph_fingerprint
 
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
     try:
         services = await _stored_services(session, repo_id)
-        fingerprint = routes_fingerprint(repo_path, services)
+        # The stored graph's code, not this build's: rows read while a rebuild is
+        # still owed are read again after it.
+        fingerprint = routes_fingerprint(
+            repo_path, services, await stored_graph_fingerprint(session, repo_id)
+        )
         index = None
         if read is not None:
             index = await _load_index(session, repo_id, repo_path)

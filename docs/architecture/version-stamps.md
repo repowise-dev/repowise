@@ -45,6 +45,8 @@ of the same code agree.
   next `update` rebuilds the graph in full once and rewrites its edges, in a
   workspace also for a member with no new commit. `stored_graph_outdated()` in
   `core/pipeline/persist/graph.py` is the one check for it. Parses stay cached.
+  The routes and statement sites, whose rows name the graph's functions, carry
+  the fingerprint of the graph they were read against and are read again after it.
   A module that ingestion starts to import must be added to `GRAPH_SOURCES`, and
   `tests/unit/test_code_digest.py` fails until it is.
 - The dead-code token cache and the doc-drift extraction cache name the few

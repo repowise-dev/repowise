@@ -310,7 +310,7 @@ async def persist_incremental_symbols(
     # overload gaining its own id), so it widens to the whole parsed set on the
     # same check that widens edges. The stamp is written once, by
     # :func:`persist_incremental_edges`, which runs after this.
-    if await _stored_edges_parser_fingerprint(session, repo_id) != graph_fingerprint():
+    if await stored_graph_fingerprint(session, repo_id) != graph_fingerprint():
         changed_paths = [pf.file_info.path for pf in parsed_files]
     reconcile_paths, symbols = _changed_file_symbols(parsed_files, changed_paths)
     if not reconcile_paths:
@@ -574,7 +574,7 @@ async def has_graph_edges(session: Any, repo_id: str) -> bool:
     return row is not None
 
 
-async def _stored_edges_parser_fingerprint(session: Any, repo_id: str) -> str | None:
+async def stored_graph_fingerprint(session: Any, repo_id: str) -> str | None:
     """The ``graph_fingerprint()`` recorded when this repo's edges were written.
 
     ``None`` on a store written before the column existed, which is what makes
@@ -705,7 +705,7 @@ async def persist_incremental_edges(
     from repowise.core.persistence.crud import reconcile_edges_for_files
 
     fingerprint = graph_fingerprint()
-    parser_changed = await _stored_edges_parser_fingerprint(session, repo_id) != fingerprint
+    parser_changed = await stored_graph_fingerprint(session, repo_id) != fingerprint
     if parser_changed:
         logger.info("graph_edges_parser_backfill", repo_id=repo_id, files=len(parsed_files))
 

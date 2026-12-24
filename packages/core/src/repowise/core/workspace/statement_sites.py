@@ -2893,11 +2893,14 @@ def _java_text_matters(path: str, text: str, inputs: Mapping[str, Any]) -> bool:
     )
 
 
-def sites_fingerprint(repo_path: Path) -> str:
-    """What the stored rows were read with: this module's version and the repo's excludes."""
+def sites_fingerprint(repo_path: Path, graph: str | None = None) -> str:
+    """What the stored rows were read with: this module's version, the repo's excludes and
+    the code that built the *graph* whose calls and functions they name."""
     from .repo_contracts import _repo_exclude_patterns
 
-    raw = json.dumps([STATEMENT_SITES_VERSION, _repo_exclude_patterns(repo_path)]).encode()
+    raw = json.dumps(
+        [STATEMENT_SITES_VERSION, _repo_exclude_patterns(repo_path), graph]
+    ).encode()
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
@@ -3098,11 +3101,12 @@ async def refresh_statement_sites(
         stamp_sites_fingerprint,
         stored_sites_stamp,
     )
+    from repowise.core.pipeline.persist.graph import stored_graph_fingerprint
 
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
-    fingerprint = sites_fingerprint(repo_path)
+    fingerprint = sites_fingerprint(repo_path, await stored_graph_fingerprint(session, repo_id))
     if changed_paths is not None:
         stored, used = await stored_sites_stamp(session, repo_id)
         if stored == fingerprint:
