@@ -2371,9 +2371,9 @@ def test_a_refreshing_patch_renders_importers_in_full_build_order(tmp_path: Path
     full = _full(tree, tmp_path / "order-oracle")
 
     assert patched.patch_plan.refresh, patched.patch_plan.reason
-    assert {"pkg/base.py", "tests/files/strip.html"} <= set(patched.patch_plan.scope)
+    assert set(patched.patch_plan.scope) == {"pkg/__init__.py", "tests/files/strip.html"}
     target = "pkg/query.py"
-    # The raw order differs: base.py was re-resolved, manager.py was seeded.
+    # The raw order differs: __init__.py was re-resolved, the others were seeded.
     assert list(patched.graph().predecessors(target)) != list(full.graph().predecessors(target))
 
     def dependents(builder: Any) -> list[str]:
