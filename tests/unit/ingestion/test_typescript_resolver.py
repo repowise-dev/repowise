@@ -583,6 +583,8 @@ class TestWorkspaceExportsField:
             (["src/rbac/index.tsx"], "src/rbac/index.tsx"),
             # ``src`` is the rootDir, and holds a folder of the same name.
             (["src/src/rbac/index.ts", "src/rbac/index.ts"], "src/src/rbac/index.ts"),
+            # Compiled in place: the source is beside the output.
+            (["dist/src/rbac/index.ts", "src/rbac/index.ts"], "dist/src/rbac/index.ts"),
             # No source: a generated package stays outside.
             (["src/other.ts"], None),
         ],

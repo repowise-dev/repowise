@@ -8,6 +8,7 @@ JSONC ``extends`` walk). A committed build is the file itself and is never remap
 
 from __future__ import annotations
 
+import posixpath
 import re
 import subprocess
 from collections.abc import Container
@@ -152,7 +153,10 @@ def _built_source(
     if built is None:
         return None
     rest = built[1].group(1)
-    bases = [f"src/{rest}", rest] if rest.startswith("src/") else [f"src/{rest}"]
+    bases = [f"src/{rest}"]
+    if rest.startswith("src/"):
+        # ``lib/src/X.ts`` beside its output is the source before ``src/X.ts`` is.
+        bases += [built[1].string[: built[1].end(1)], rest]
     stems = [_normalize_repo_rel(f"{pkg_dir}/{base}") for base in bases]
     sources = (stem + ext for stem in stems for ext in _BUILD_SOURCE_EXTENSIONS)
     hit = next((source for source in sources if source in path_set), None)
