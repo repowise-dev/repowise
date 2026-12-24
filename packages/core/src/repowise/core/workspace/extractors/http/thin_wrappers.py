@@ -614,7 +614,8 @@ def _assumed_for(
     if written := next((m for m in read if m and "${" not in m), None):
         return written
     # `{ init: { method: 'POST' } }` may still reach the request
-    settled = None not in read and not any(METHOD_ENTRY_RE.search(arg) for arg in passed)
+    nested = any(not m and METHOD_ENTRY_RE.search(arg) for arg, m in zip(passed, read, strict=True))
+    settled = None not in read and not nested
     if settled and (holes := [m for m in read if m and verb]):
         return _own_method(holes, assumed.group("how"), verb)
     return verb or None if settled or assumed.group("how") == "||" else None
