@@ -326,6 +326,46 @@ class TestOrmProviders:
         assert "data::users" in ids
         assert "data::legacy_orders" in ids
 
+    def test_efcore_migrations_declare_the_tables_they_leave(self, tmp_path: Path) -> None:
+        def migration(name: str, up: str, down: str = "") -> None:
+            _write(
+                tmp_path,
+                f"Data/Migrations/{name}.cs",
+                "public partial class M : Migration {\n"
+                "    protected override void Up(MigrationBuilder migrationBuilder) {\n"
+                f"{up}\n    }}\n"
+                "    protected override void Down(MigrationBuilder migrationBuilder) {\n"
+                f"{down}\n    }}\n}}\n",
+            )
+
+        def create(table: str) -> str:
+            return f"migrationBuilder.CreateTable(\n    name: {table},\n    columns: t => new {{ }});\n"
+
+        migration(
+            "20240101_First",
+            create('"Users"')
+            + create('"Drafts"')
+            + create('"Buyers",\n    schema: "sales"')
+            + '// migrationBuilder.CreateTable(name: "Old", columns: t => new { });',
+            'migrationBuilder.DropTable(\n    name: "Users");',
+        )
+        migration(
+            "20240202_Second",
+            'migrationBuilder.DropTable(\n    name: "Drafts");\n'
+            'migrationBuilder.RenameTable(\n    name: "Users",\n    newName: "Accounts");',
+            create('"Drafts"'),
+        )
+        tables = {c.contract_id: c for c in DataExtractor().extract(tmp_path, "svc")}
+        assert set(tables) == {"data::accounts", "data::sales.buyers"}
+        assert {c.meta["schema"] for c in tables.values()} == {"create"}
+        assert tables["data::sales.buyers"].file_path == "Data/Migrations/20240101_First.cs"
+
+    def test_efcore_replays_each_migrations_directory_apart(self, tmp_path: Path) -> None:
+        steps = {"A/1_Add": "CreateTable", "B/1_Add": "CreateTable", "B/2_Drop": "DropTable"}
+        for name, step in steps.items():
+            _write(tmp_path, f"{name}.cs", f'void Up() {{\n    b.{step}(\n        name: "Outbox");\n}}\n')
+        assert [c.file_path for c in DataExtractor().extract(tmp_path, "svc")] == ["A/1_Add.cs"]
+
     def test_activerecord_convention_and_override(self, tmp_path: Path) -> None:
         _write(tmp_path, "app/models/blog_post.rb", "class BlogPost < ApplicationRecord\nend\n")
         _write(

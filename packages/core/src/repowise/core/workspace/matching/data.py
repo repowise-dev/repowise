@@ -38,11 +38,14 @@ def accepts(provider: Contract, consumer: Contract) -> bool:
 
     A table on an embedded database (SQLite) lives in a file its own repo
     opens, so no other repo reads it or declares it: when either side is
-    embedded, two repos sharing a table name have two databases. Within one
-    repo the name still links.
+    embedded, two repos sharing a table name have two databases. A schema a
+    test creates (a fixture) is no database another repo reads either. Within
+    one repo the name still links.
     """
+    if provider.repo == consumer.repo:
+        return True
     embedded = consumer.meta.get("embedded") or provider.meta.get("embedded")
-    return not embedded or provider.repo == consumer.repo
+    return not embedded and not in_test(provider)
 
 
 def own_schema_first(providers: list[Contract], reader: Contract) -> list[Contract]:
