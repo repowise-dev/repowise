@@ -334,6 +334,7 @@ Route::match(['get', 'post'], 'b', PingController::class);
 Route::get('c', 'UserController@show');
 Route::get('d', function () { return app(PingController::class); });
 Route::controller(UserController::class)->group(fn () => Route::get('e', 'show'));
+Route::controller(UserController::class)->group(fn () => Route::resource('f', 'P')->only('show'));
 Route::resource('photos', PhotoController::class)->only(['create', 'update']);
 """
     assert [(r.verb, r.handler, r.action) for r in laravel_routes(php)] == [
@@ -342,6 +343,7 @@ Route::resource('photos', PhotoController::class)->only(['create', 'update']);
         ("POST", "PingController", "__invoke"),
         ("GET", "UserController", None),
         ("GET", "PingController", None),
+        ("GET", "UserController", None),
         ("GET", "UserController", None),
         ("GET", "PhotoController", "create"),
         ("PUT", "PhotoController", "update"),

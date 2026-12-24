@@ -868,7 +868,8 @@ def _resource_routes(
                     handler,
                     offset,
                     call.paren,
-                    action=action,
+                    # A group's `controller(...)` never serves a resource.
+                    action=action if cls else None,
                 )
 
 
