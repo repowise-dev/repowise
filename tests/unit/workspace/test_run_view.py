@@ -774,7 +774,7 @@ const updates = new WebSocket(`wss://${host}/ws/updates`);
 
     # A link written by hand names no file, and the message still goes the same way.
     config.contracts.manual_links = [
-        ManualContractLink("web", "api", "socket", "socket::/orders#shipped", "consumer")
+        ManualContractLink("web", "api", "socket", "socket::/Orders#Shipped", "consumer")
     ]
     asyncio.run(run_cross_repo_hooks(config, tmp_path, list(names)))
     view = load_run_view(tmp_path / WORKSPACE_DATA_DIR)

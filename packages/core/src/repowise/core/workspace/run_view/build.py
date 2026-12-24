@@ -390,7 +390,7 @@ class _Builder:
         for contract in sorted(spoken, key=lambda c: not _runs(c)):
             self._first_contract.setdefault((contract.repo, contract.service), contract)
             if _is_message(contract):
-                self._messages.add(contract.contract_id)
+                self._messages.add(normalize_contract_id(contract.contract_id))
         for link in store.contract_links:
             if link.contract_type in _CALLS:
                 self._call(link, ends)
@@ -417,7 +417,7 @@ class _Builder:
         spoken = _spoken(contract_id)
         source, target = caller.node, server.node
         made = (link.consumer_repo, consumer_file, end.line if end else None, f"calls {spoken}")
-        if contract_id in self._messages:
+        if normalize_contract_id(contract_id) in self._messages:
             # A message goes from its provider, whichever end opened the socket. The system graph
             # says who depends on whom, so there the receiver stays the source.
             source, target = target, source
