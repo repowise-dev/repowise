@@ -336,7 +336,7 @@ def public_ids(parsed: Iterable[Any]) -> frozenset[str]:
         bodies = {_local(s.id) for s in symbols if s.kind in _CALLABLES and not script}
         if pf.file_info.path.endswith((".java", ".cs")):
             # A member of what the file never declares is an anonymous class's.
-            declared = {s.name for s in symbols}
+            declared = {_bare(s.name) for s in symbols}
             symbols = [s for s in symbols if _bare(s.parent_name or "") in declared | {""}]
         out.update(
             s.id
@@ -493,12 +493,18 @@ def _never_published(folder: str, manifest: Mapping[str, Any]) -> bool:
 
 
 def _unpublished(
-    source: Any, base_sha: str, base: Sequence[Any], head: Sequence[Any], public: frozenset[str]
+    source: Any, pair: Any, base: Sequence[Any], head: Sequence[Any], public: frozenset[str]
 ) -> frozenset[str]:
-    """The *public* symbols no consumer can import (:mod:`.published_names`):
-    in a private Python module no public one imports from, or in a JavaScript or
-    TypeScript file whose package never exports them. Read only for files where
-    one was removed or edited in its signature, as only those become rows. Blocking."""
+    """The *public* symbols a consumer cannot import, or still can
+    (:mod:`.published_names`): in a private Python module no public one imports
+    from, in a JavaScript or TypeScript file whose package never exports them,
+    or gone from there while the package still exports the name. Read only for
+    files where one was removed or edited in its signature, as only those become
+    rows. Blocking.
+
+    Ceiling: a name now exported from another file is not compared with the old
+    one, so a break in how it is called is missed.
+    """
     from repowise.core.changes import published_names as names
 
     kept = {(s.id, s.signature) for pf in head for s in pf.symbols or ()}
@@ -511,17 +517,26 @@ def _unpublished(
     scripts = [p for p in moved if p.endswith(JS_SUFFIXES)]
     if not (private or scripts) or not getattr(source, "repo_path", None):
         return frozenset()
-    published = names.read_python_published(source, base_sha, private) if private else {}
+    top = {s.id: _local(s.id).split("::", 1)[0] for mine in moved.values() for s in mine}
+    published = names.read_python_published(source, pair.base_sha, private) if private else {}
+    out: set[str] = set()
     if scripts:
-        manifests, package_of = _npm_packages(source, base_sha, scripts)
-        published |= names.read_npm_published(source, base_sha, package_of, manifests)
-    return frozenset(
+        manifests, package_of = _npm_packages(source, pair.base_sha, scripts)
+        published |= names.read_npm_published(source, pair.base_sha, package_of, manifests)
+        there = {sid for sid, _signature in kept}
+        gone = [s.id for p in scripts for s in moved[p] if s.id not in there and p in published]
+        if gone and pair.head_sha:
+            now, _ = _npm_packages(source, pair.head_sha, [f"{d}/package.json" for d in manifests])
+            offered = names.npm_offered(source, pair.head_sha, now)
+            out = {sid for sid in gone if top[sid] in offered}
+    out |= {
         s.id
         for path, shown in published.items()
         if shown is not None
         for s in moved[path]
-        if _local(s.id).split("::", 1)[0] not in shown
-    )
+        if top[s.id] not in shown
+    }
+    return frozenset(out)
 
 
 def _partial_left(
@@ -573,9 +588,7 @@ async def api_inputs(
     closed = await asyncio.to_thread(closed_paths, source, pair.base_sha or None, production)
     public = public_ids(base_parsed)
     open_files = [pf for pf in base_parsed if pf.file_info.path not in closed]
-    public -= await asyncio.to_thread(
-        _unpublished, source, pair.base_sha, open_files, head_parsed, public
-    )
+    public -= await asyncio.to_thread(_unpublished, source, pair, open_files, head_parsed, public)
     partial = await asyncio.to_thread(_partial_left, source, pair.head_sha, open_files, head_parsed)
     graph = await _callers_graph(session, repo_id, list(production))
     return ApiInputs(
@@ -647,13 +660,6 @@ class _Head:
     by_id: dict[str, Any]
     #: ``{(file, class name)}`` the head side declares.
     classes: frozenset[tuple[str, str]]
-    #: C# namespaces either side declares.
-    namespaces: frozenset[str]
-
-    def holder(self, sym: Any) -> str | None:
-        """What *sym* is a member of. No C# namespace, which only some files
-        write around their declarations (``namespace X;`` holds no block)."""
-        return None if sym.parent_name in self.namespaces else sym.parent_name
 
 
 def _head_view(inputs: ApiInputs) -> _Head:
@@ -680,14 +686,15 @@ def _head_view(inputs: ApiInputs) -> _Head:
         for s in pf.symbols or ()
         if s.kind in _CONTAINERS
     )
-    namespaces = frozenset(
-        s.name
-        for pf in (*inputs.base_parsed, *inputs.head_parsed)
-        if pf.file_info.path.endswith(".cs")
-        for s in pf.symbols or ()
-        if s.kind == "module"
-    )
-    return _Head(files, frozenset(by_id), members, bases, by_name, new, by_id, classes, namespaces)
+    return _Head(files, frozenset(by_id), members, bases, by_name, new, by_id, classes)
+
+
+def _holder(sym: Any, pf: Any) -> str | None:
+    """What *sym* of file *pf* is a member of. C#'s ``namespace X;`` holds the
+    whole file without being any symbol's parent, as a ``namespace X { }`` is."""
+    if sym.parent_name or pf is None or not pf.file_info.path.endswith(".cs"):
+        return sym.parent_name
+    return next((s.name for s in pf.symbols or () if s.kind == "module"), None)
 
 
 def _bare(name: str) -> str:
@@ -883,12 +890,13 @@ def _still_offered(c: Any, base: Any, head: _Head, inputs: ApiInputs) -> bool:
     """
     if base is None:
         return False
+    held_by = _holder(base, next(p for p in inputs.base_parsed if p.file_info.path == c.file))
     same = [
         s
         for path, pf in head.files.items()
         if path == c.file or _one_unit(path, c.file)
         for s in pf.symbols or ()
-        if s.name == c.name and head.holder(s) == head.holder(base)
+        if s.name == c.name and _holder(s, pf) == held_by
     ]
     if base.kind in _CONTAINERS:
         return c.name in inputs.partial or any(

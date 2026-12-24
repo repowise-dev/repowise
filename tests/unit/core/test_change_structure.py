@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -161,7 +162,9 @@ def test_a_fact_that_could_not_be_read_says_nothing_in_the_line():
     facts = st.StructureFacts(dependencies=None, dependencies_reason="could not be read")
     item = _structure(EvidenceInputs(structure=facts)).to_dict()
     assert line_text(item_line(item)) == "No file added, removed or renamed"
-    assert {"kind": "note", "fact": "dependencies", "reason": "could not be read"} in item["details"]
+    assert {"kind": "note", "fact": "dependencies", "reason": "could not be read"} in item[
+        "details"
+    ]
 
 
 @pytest.mark.asyncio
@@ -182,9 +185,7 @@ async def test_links_cross_components_through_added_files_only(monkeypatch):
 
     monkeypatch.setattr(st, "_component_of", _owner)
     monkeypatch.setattr("repowise.core.persistence.crud.get_import_edges_touching", _edges)
-    rows = await st.link_rows(
-        None, "r", Path("."), ["web/new.py"], ["web/new.py", "lib/edited.py"]
-    )
+    rows = await st.link_rows(None, "r", Path("."), ["web/new.py"], ["web/new.py", "lib/edited.py"])
     assert [(r["from"], r["to"]) for r in rows] == [
         ("lib/edited.py", "web/new.py"),
         ("web/new.py", "lib/api.py"),
@@ -193,24 +194,35 @@ async def test_links_cross_components_through_added_files_only(monkeypatch):
 
 
 def test_a_list_cut_short_says_so():
-    files = [{"kind": "file", "status": "added", "path": f"f{i}.py"} for i in range(st.MAX_ROWS + 3)]
-    facts = st.StructureFacts(files=files, dependencies=[], links=[], api=None, api_reason="too many")
+    files = [
+        {"kind": "file", "status": "added", "path": f"f{i}.py"} for i in range(st.MAX_ROWS + 3)
+    ]
+    facts = st.StructureFacts(
+        files=files, dependencies=[], links=[], api=None, api_reason="too many"
+    )
     item = _structure(EvidenceInputs(structure=facts)).to_dict()
     assert item["value"]["files"]["added"] == st.MAX_ROWS + 3
     assert sum(r["kind"] == "file" for r in item["details"]) == st.MAX_ROWS
     notes = [(r["fact"], r["reason"]) for r in item["details"] if r["kind"] == "note"]
-    assert notes == [("api", "too many"), ("files", f"listing the first {st.MAX_ROWS} of {st.MAX_ROWS + 3}")]
+    assert notes == [
+        ("api", "too many"),
+        ("files", f"listing the first {st.MAX_ROWS} of {st.MAX_ROWS + 3}"),
+    ]
 
 
 def _pf(path: str, *symbols: tuple[str, str]):
-    from types import SimpleNamespace
-
     def sym(sid: str, kind: str):
         name = sid.rsplit("::", 1)[-1]
         parent = sid.split("::")[-2] if sid.count("::") > 1 else None
         return SimpleNamespace(
-            id=sid, name=name, kind=kind, visibility="public", parent_name=parent,
-            signature=f"def {name}()", start_line=1, end_line=2,
+            id=sid,
+            name=name,
+            kind=kind,
+            visibility="public",
+            parent_name=parent,
+            signature=f"def {name}()",
+            start_line=1,
+            end_line=2,
         )
 
     return SimpleNamespace(
@@ -239,8 +251,6 @@ def test_a_move_pairs_on_the_qualified_name_not_the_bare_one():
 
 
 def test_a_dependency_another_manifest_already_declares_is_still_new_where_added():
-    from types import SimpleNamespace
-
     base = {"a/requirements.txt": b"requests\n", "b/requirements.txt": b"flask\n"}
     head = {"a/requirements.txt": b"requests\n", "b/requirements.txt": b"flask\nrequests\n"}
 
@@ -268,8 +278,6 @@ class _Sides:
 
 
 def _entry(path: str, status: str = "modified"):
-    from types import SimpleNamespace
-
     return SimpleNamespace(base_path=path, head_path=path, path=path, status=status)
 
 
@@ -365,8 +373,6 @@ def test_more_manifests_than_are_read_leave_the_dependencies_unknown():
 
 @pytest.mark.asyncio
 async def test_a_change_over_the_manifest_cap_reads_its_dependencies_as_not_measured():
-    from types import SimpleNamespace
-
     from repowise.core.changes import collect
 
     entries = [_entry(f"svc{i}/package.json") for i in range(st.MAX_MANIFESTS + 1)]
@@ -376,8 +382,11 @@ async def test_a_change_over_the_manifest_cap_reads_its_dependencies_as_not_meas
     facts = st.StructureFacts(
         dependencies=None, dependencies_reason=reason, manifests=[e.path for e in entries]
     )
-    notes = [r for r in _structure(EvidenceInputs(structure=facts)).to_dict()["details"]
-             if r["kind"] == "note"]
+    notes = [
+        r
+        for r in _structure(EvidenceInputs(structure=facts)).to_dict()["details"]
+        if r["kind"] == "note"
+    ]
     # One note, the reason: no "read the first 20" beside it.
     assert notes == [{"kind": "note", "fact": "dependencies", "reason": reason}]
 
@@ -388,7 +397,11 @@ def test_a_file_compared_on_neither_side_leaves_the_api_partly_known():
     )
     item = _structure(EvidenceInputs(structure=facts)).to_dict()
     assert item["status"] == "unknown"
-    assert {"kind": "note", "fact": "api", "reason": "1 production file(s) could not be parsed"} in item["details"]
+    assert {
+        "kind": "note",
+        "fact": "api",
+        "reason": "1 production file(s) could not be parsed",
+    } in item["details"]
 
 
 # -- might-break precision: what still reaches the old symbol, and how sure a row is
@@ -466,7 +479,9 @@ def test_a_property_that_became_an_attribute_is_no_removal():
 
 
 def test_a_keyword_argument_or_local_named_like_the_method_hides_no_removal():
-    base = {"job.py": "class Job:\n    def run(self):\n        return 1\n\n    def go(self):\n        return 2\n"}
+    base = {
+        "job.py": "class Job:\n    def run(self):\n        return 1\n\n    def go(self):\n        return 2\n"
+    }
     head = {
         "job.py": (
             "class Job:\n    def go(self):\n        run = 1\n"
@@ -496,8 +511,6 @@ def test_a_framework_handler_signature_is_uncertain_and_a_plain_one_measured():
 
 
 def test_an_unknown_signature_effect_reads_uncertain_never_breaking():
-    from types import SimpleNamespace
-
     _, inputs = _sides({"a.py": "def f(x):\n    return x\n"}, {"a.py": "def f(x):\n    return x\n"})
     change = SimpleNamespace(
         change="signature",
@@ -535,22 +548,28 @@ def _rows(base: dict[str, str], head: dict[str, str]) -> dict[str, str]:
 
 def test_members_of_a_hidden_class_or_inside_a_function_body_are_no_public_api():
     cs = "namespace N {\n public class A {\n  private class In { public In() {} public void Q() {} }\n  %s\n }\n}\n"
-    assert _rows({"A.cs": cs % "public void P() {}"}, {"A.cs": cs.replace("public void Q() {}", "") % ""}) == {
-        "A.P": "measured"
-    }
+    assert _rows(
+        {"A.cs": cs % "public void P() {}"}, {"A.cs": cs.replace("public void Q() {}", "") % ""}
+    ) == {"A.P": "measured"}
     java = "public class B {\n public Object f() { return new Object() { %s }; }\n}\n"
     assert _rows({"B.java": java % "public void run() {}"}, {"B.java": java % ""}) == {}
 
 
 def test_a_public_class_in_a_csharp_namespace_block_is_public():
-    base = {"A.cs": "namespace N {\n public class A { public void F() {} }\n public class B {}\n}\n"}
+    base = {
+        "A.cs": "namespace N {\n public class A { public void F() {} }\n public class B {}\n}\n"
+    }
     head = {"A.cs": "namespace N {\n public class B {}\n}\n"}
     assert _rows(base, head) == {"N.A": "measured"}
 
 
 def test_nullable_marks_and_an_added_overload_remove_nothing():
-    base = {"A.cs": "public class A {\n public void F(string s, int n) {}\n public void F(Foo s, int n) {}\n}\n"}
-    head = {"A.cs": "public class A {\n public void F(string? s, int n) {}\n public void F(Foo? s, int n) {}\n}\n"}
+    base = {
+        "A.cs": "public class A {\n public void F(string s, int n) {}\n public void F(Foo s, int n) {}\n}\n"
+    }
+    head = {
+        "A.cs": "public class A {\n public void F(string? s, int n) {}\n public void F(Foo? s, int n) {}\n}\n"
+    }
     assert _rows(base, head) == {}
     assert _rows(head, base) == {}
     one = {"P.java": "public class P {\n public int parse(String s) { return 1; }\n}\n"}
@@ -568,16 +587,24 @@ def test_a_csharp_or_go_name_moved_to_another_file_of_its_namespace_is_no_remova
     moved = rest.replace("}\n}", "public void F() {} }\n}")
     assert _rows({"A.One.cs": part, "A.cs": rest}, {"A.cs": moved}) == {}
     go = "package p\n\nfunc Open(name string) error {\n\treturn nil\n}\n"
-    assert _rows({"p/a.go": go, "p/b.go": "package p\n"}, {"p/a.go": "package p\n", "p/b.go": go}) == {}
+    assert (
+        _rows({"p/a.go": go, "p/b.go": "package p\n"}, {"p/a.go": "package p\n", "p/b.go": go})
+        == {}
+    )
     # Another folder is another package: its callers name it.
     assert _rows({"p/a.go": go}, {"p/a.go": "package p\n", "q/b.go": go}) == {"Open": "uncertain"}
 
 
 def test_a_csharp_namespace_written_without_its_block_moves_nothing():
-    block = "namespace N\n{\n public class A\n {\n  public void F() {}\n  public void G() {}\n }\n}\n"
+    block = (
+        "namespace N\n{\n public class A\n {\n  public void F() {}\n  public void G() {}\n }\n}\n"
+    )
     flat = "namespace N;\n\npublic class A\n{\n public void F() {}\n}\n"
     assert _rows({"A.cs": block}, {"A.cs": flat}) == {"A.G": "measured"}
     assert _rows({"A.cs": flat}, {"A.cs": block}) == {}
+    # Another namespace is another name to import.
+    moved = {"A.cs": flat.replace("N;", "N.Sub;")}
+    assert _rows({"A.cs": block.replace("N\n", "N.Old\n", 1)}, moved) == {"N.Old.A": "measured"}
 
 
 def test_a_partial_class_with_a_part_the_change_left_alone_is_not_removed(tmp_path):
@@ -630,7 +657,9 @@ def test_a_removed_constant_or_alias_is_a_row_and_an_edited_one_is_not():
 def test_a_private_python_module_counts_only_the_names_a_public_one_imports(tmp_path):
     from repowise.core.analysis.change_health.sources import GitRevisionSource
 
-    body = "".join(f"def {n}():\n    return 1\n\n\n" for n in ("shown", "passed_on", "inner", "tested"))
+    body = "".join(
+        f"def {n}():\n    return 1\n\n\n" for n in ("shown", "passed_on", "inner", "tested")
+    )
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "config", "commit.gpgsign", "false")
     files = {
@@ -644,10 +673,11 @@ def test_a_private_python_module_counts_only_the_names_a_public_one_imports(tmp_
     _git(tmp_path, "commit", "-q", "-m", "feat: seed")
     base = st.parse_files({p: t.encode() for p, t in files.items()})
     source, public = GitRevisionSource(str(tmp_path), hunks=False), st.public_ids(base)
-    hidden = st._unpublished(source, _git(tmp_path, "rev-parse", "HEAD"), base, [], public)
+    pair = SimpleNamespace(base_sha=_git(tmp_path, "rev-parse", "HEAD"), head_sha=None)
+    hidden = st._unpublished(source, pair, base, [], public)
     assert hidden == {"pkg/_impl.py::inner", "pkg/_impl.py::tested"}
     # Nothing in a private module moved: no history is read at all.
-    assert st._unpublished(None, "", base, base, public) == frozenset()
+    assert st._unpublished(None, pair, base, base, public) == frozenset()
 
 
 def test_a_star_import_publishes_what_the_private_module_lists():
@@ -655,7 +685,7 @@ def test_a_star_import_publishes_what_the_private_module_lists():
 
     star = {"pkg/__init__.py": "from ._a import *\n", "pkg/_a.py": '__all__ = ["one"]\n'}
     assert python_published(star, ["pkg/_a.py"]) == {"pkg/_a.py": frozenset({"one"})}
-    star["pkg/_a.py"] += '__all__ += extra\n'
+    star["pkg/_a.py"] += "__all__ += extra\n"
     assert python_published(star, ["pkg/_a.py"]) == {"pkg/_a.py": None}
     module = {"pkg/__init__.py": "from ._in import models\n"}
     assert python_published(module, ["pkg/_in/models.py"]) == {"pkg/_in/models.py": None}
@@ -678,9 +708,22 @@ def test_a_script_file_counts_only_the_names_its_package_entry_exports(tmp_path)
     _write(tmp_path, files)
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-q", "-m", "feat: seed")
-    source, sha = GitRevisionSource(str(tmp_path), hunks=False), _git(tmp_path, "rev-parse", "HEAD")
+    source = GitRevisionSource(str(tmp_path), hunks=False)
     base = st.parse_files({p: t.encode() for p, t in files.items() if p.endswith(".ts")})
-    assert st._unpublished(source, sha, base, [], st.public_ids(base)) == {"src/env.ts::inner"}
+    public, before = st.public_ids(base), _git(tmp_path, "rev-parse", "HEAD")
+    # ``store`` is gone, ``debug`` is declared in another file the entry reaches.
+    now = {
+        **files,
+        "src/store.ts": 'export * from "./moved";\n',
+        "src/moved.ts": "export const debug = 1;\n",
+    }
+    _write(tmp_path, now)
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "refactor: move")
+    pair = SimpleNamespace(base_sha=before, head_sha=_git(tmp_path, "rev-parse", "HEAD"))
+    head = st.parse_files({"src/index.ts": files["src/index.ts"].encode()})
+    hidden = st._unpublished(source, pair, base, head, public)
+    assert hidden == {"src/env.ts::inner", "src/env.ts::debug", "src/extra.ts::more"}
 
 
 def test_a_package_whose_entries_are_not_plain_leaves_its_files_open():
@@ -690,7 +733,9 @@ def test_a_package_whose_entries_are_not_plain_leaves_its_files_open():
     assert npm_entry_files("", {"main": "./dist/index.js"}, files) == {"src/index.ts"}
     assert npm_entry_files("", {}, files) == {"src/index.ts"}
     assert npm_entry_files("", {"exports": {"./*": "./dist/*.js"}}, files) is None
-    assert npm_entry_files("", {"exports": {".": "./dist/a.js", "./b": "./dist/b.js"}}, files) is None
+    assert (
+        npm_entry_files("", {"exports": {".": "./dist/a.js", "./b": "./dist/b.js"}}, files) is None
+    )
     styles = {"exports": {".": "./dist/index.js", "./x.css": "./dist/x.css"}}
     assert npm_entry_files("", styles, files) == {"src/index.ts"}
 
@@ -708,7 +753,9 @@ def test_a_private_root_package_that_lists_its_files_and_entry_is_published():
     paths = ["src/a.ts", "worker/src/b.ts"]
     # A script publishes the root one; a workspace member's list is what it deploys.
     assert st.closed_paths(_Source(member), "base", paths) == {"worker/src/b.ts"}
-    assert st.closed_paths(_Source(b'{"private": true, "files": ["x"]}'), "base", paths) == set(paths)
+    assert st.closed_paths(_Source(b'{"private": true, "files": ["x"]}'), "base", paths) == set(
+        paths
+    )
 
 
 def test_closed_paths_read_private_packages_go_internal_and_underscore_modules():
@@ -740,8 +787,6 @@ def test_closed_paths_read_private_packages_go_internal_and_underscore_modules()
 
 
 def test_a_missing_head_blob_reads_unknown_and_invents_no_removal():
-    from types import SimpleNamespace
-
     from repowise.core.analysis.change_health.sources import FileChange
 
     base = {"a.py": b"def keep():\n    return 1\n"}
@@ -762,8 +807,6 @@ def test_a_missing_head_blob_reads_unknown_and_invents_no_removal():
 
 
 def test_an_unreadable_or_invalid_manifest_leaves_dependencies_unknown():
-    from types import SimpleNamespace
-
     base = {"package.json": b'{"dependencies": {"left-pad": "1"}}'}
     entries = [
         SimpleNamespace(
@@ -791,8 +834,6 @@ def test_an_unreadable_or_invalid_manifest_leaves_dependencies_unknown():
 
 
 def test_a_private_symbol_named_like_a_public_class_hides_none_of_its_members():
-    from types import SimpleNamespace
-
     def sym(sid, vis, parent=None):
         return SimpleNamespace(
             id=sid, name=sid.rsplit("::", 1)[-1], visibility=vis, parent_name=parent, kind="class"
@@ -804,7 +845,7 @@ def test_a_private_symbol_named_like_a_public_class_hides_none_of_its_members():
             sym("a.py::Client", "public"),
             sym("a.py::Client::send", "public", "Client"),
             sym("a.py::Other::Client", "private", "Other"),
-        ]
+        ],
     )
     assert "a.py::Client::send" in st.public_ids([pf])
 
@@ -817,7 +858,9 @@ def test_certainty_is_derived_for_a_row_kept_before_it_was_written():
 
 
 def test_an_inherited_member_whose_signature_takes_fewer_calls_reads_uncertain():
-    base = {"c.py": "class Base:\n    pass\n\n\nclass C(Base):\n    def send(self, url):\n        return url\n"}
+    base = {
+        "c.py": "class Base:\n    pass\n\n\nclass C(Base):\n    def send(self, url):\n        return url\n"
+    }
     head = {
         "c.py": (
             "class Base:\n    def send(self, url, timeout):\n        return url\n\n\n"
@@ -864,8 +907,6 @@ def test_a_package_face_elsewhere_does_not_cover_a_move():
 
 
 def test_a_side_that_parses_with_errors_or_a_lost_deleted_blob_reads_unknown():
-    from types import SimpleNamespace
-
     from repowise.core.analysis.change_health.sources import FileChange
 
     base = {"a.py": b"def f(x):\n    return x\n", "gone.py": b"def g():\n    return 1\n"}
@@ -920,7 +961,6 @@ def test_a_change_names_the_public_symbols_it_brought_into_being():
     assert st.api_added(inputs) == ["a.py::fresh", "c.py::Plain", "c.py::Plain::go", "new.py::made"]
 
 
-
 def test_members_of_a_class_brought_in_or_once_inheriting_are_no_births():
     base = {
         "a.py": "from impl import Client\n",
@@ -964,7 +1004,6 @@ async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_br
     # removes both it and `old_api`. Only the large change is read (the
     # briefing reads the 30 largest), so the birth is in no read shape.
     from datetime import UTC, datetime
-    from types import SimpleNamespace
 
     from repowise.core.changes import ranking as rk
     from repowise.core.changes.collect import change_structure
@@ -985,7 +1024,9 @@ async def test_a_removal_of_a_function_added_inside_the_window_is_no_measured_br
     seed = _commit(root, {path: base}, "2026-01-01T00:00:00Z", "seed")
     edited = base + "\n\ndef other():\n    return 2\n"
     edit = _commit(root, {path: edited}, "2026-02-01T00:00:00Z", "edit")
-    added = edited + "\n\ndef is_test_project_dir(segment):\n    return segment.endswith('.Tests')\n"
+    added = (
+        edited + "\n\ndef is_test_project_dir(segment):\n    return segment.endswith('.Tests')\n"
+    )
     add = _commit(root, {path: added}, "2026-02-02T00:00:00Z", "add")
     removed = (
         "def is_test_path(p):\n    return _is_test_project_dir(p)\n\n\n"

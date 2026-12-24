@@ -234,16 +234,10 @@ def read_npm_published(
     *paths* (``{path: its package's directory}``). *manifests* is ``{directory:
     package.json}``. A path of a package whose entries are not known is left
     out. Blocking (git reads and parsing)."""
-    from repowise.core.analysis.git_cli import run_git
-
-    proc = run_git(["-C", source.repo_path, "ls-tree", "-r", "--name-only", "-z", sha])
-    if proc.returncode != 0:
-        return {}
-    files = set(filter(None, proc.stdout.split("\0")))
-    edges = _ScriptEdges(source, sha, files)
+    edges = _ScriptEdges(source, sha)
     out: Published = {}
     for package_dir in dict.fromkeys(paths.values()):
-        entries = npm_entry_files(package_dir, manifests[package_dir], files)
+        entries = npm_entry_files(package_dir, manifests[package_dir], edges.files)
         if not entries:
             continue
         found = _follow([(e, ALL, ALL) for e in entries], edges)
@@ -251,13 +245,40 @@ def read_npm_published(
     return out
 
 
+def npm_offered(source: Any, sha: str, manifests: Mapping[str, Mapping[str, Any]]) -> set[str]:
+    """Every name the entry files of the packages in *manifests* export at
+    commit *sha*, wherever it is declared. Blocking (git reads and parsing)."""
+    edges = _ScriptEdges(source, sha)
+    todo = [
+        entry
+        for package_dir, manifest in manifests.items()
+        for entry in npm_entry_files(package_dir, manifest, edges.files) or ()
+    ]
+    seen: set[str] = set()
+    out: set[str] = set()
+    while todo:
+        file = todo.pop()
+        if file in seen:
+            continue
+        seen.add(file)
+        todo += [target for target, there, here in edges(file) if there == here == ALL]
+        out |= edges.names.get(file, set())
+    return out
+
+
 class _ScriptEdges:
     """The names a JavaScript or TypeScript file passes on, parsed when first asked."""
 
-    def __init__(self, source: Any, sha: str, files: set[str]) -> None:
+    def __init__(self, source: Any, sha: str) -> None:
+        from repowise.core.analysis.git_cli import run_git
+
         self.source, self.sha = source, sha
-        self.scope = SimpleNamespace(path_set=files, has_sfc_files=False)
+        proc = run_git(["-C", source.repo_path, "ls-tree", "-r", "--name-only", "-z", sha])
+        self.files = set(filter(None, proc.stdout.split("\0"))) if proc.returncode == 0 else set()
+        self.scope = SimpleNamespace(path_set=self.files, has_sfc_files=False)
         self.known: dict[str, list[Edge]] = {}
+        #: ``{file: the names it exports}``, without what a star passes on.
+        self.names: dict[str, set[str]] = {}
 
     def __call__(self, path: str) -> list[Edge]:
         if path not in self.known:
@@ -272,8 +293,14 @@ class _ScriptEdges:
         parsed = parse_files(raw)
         if not parsed:
             return
-        shown = _exported_as(raw[path].decode("utf-8", "replace"), parsed[0].export_aliases or {})
+        text = raw[path].decode("utf-8", "replace")
+        shown = _exported_as(text, parsed[0].export_aliases or {})
+        names = self.names[path] = {*(parsed[0].exports or ()), *(parsed[0].export_aliases or {})}
+        names |= {n for m in _EXPORT_LIST.finditer(text) for n in _listed(m[1]).values()}
         for imp in parsed[0].imports or ():
+            passes_on = imp.raw_statement.lstrip().startswith("export")
+            if passes_on:
+                names |= {b.local_name for b in imp.bindings} - {ALL}
             target = (
                 _resolve_relative(imp.module_path, path, self.scope)
                 if imp.module_path.startswith(".")
@@ -281,7 +308,6 @@ class _ScriptEdges:
             )
             if target is None:
                 continue
-            passes_on = imp.raw_statement.lstrip().startswith("export")
             for b in imp.bindings:
                 whole = b.is_module_alias or b.exported_name in (None, "default")
                 there = ALL if whole else b.exported_name  # which one is the default is not kept
@@ -297,8 +323,13 @@ def _exported_as(text: str, aliases: Mapping[str, str]) -> Callable[[str], list[
     for exported, local in aliases.items():
         names[local].append(exported)
     for m in _EXPORT_LIST.finditer(text):
-        for item in m[1].split(","):
-            words = item.replace("type ", " ").split()
-            if len(words) == 1:
-                names[words[0]].append(words[0])
+        for local, exported in _listed(m[1]).items():
+            if exported not in names[local]:
+                names[local].append(exported)
     return lambda local: names.get(local, [])
+
+
+def _listed(names: str) -> dict[str, str]:
+    """``{name here: exported name}`` of an export list's ``a, type b as c``."""
+    items = [item.replace("type ", " ").split() for item in names.split(",")]
+    return {words[0]: words[-1] for words in items if words}
