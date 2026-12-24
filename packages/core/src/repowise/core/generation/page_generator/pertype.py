@@ -45,6 +45,7 @@ from ..models import (
     compute_source_hash,
 )
 from ..nav_titles import NAV_TITLE_KEY, split_nav_title
+from ..onboarding.starts import with_starts
 from ..overview_tables import (
     Capability,
     build_capability_table,
@@ -703,6 +704,8 @@ class PerTypeGenerationMixin:
         page = await self._onboarding_page(spec, signals, ctx)
         if page is not None and hasattr(ctx, "page_metadata"):
             page.metadata.update(ctx.page_metadata())
+        if page is not None and hasattr(ctx, "finish"):
+            page.content = ctx.finish(page.content)
         if page is not None and (next_title or "\nNext: **" in page.content):
             page.content = _onboarding.with_next_link(page.content, next_title)
         return page
@@ -792,8 +795,12 @@ class PerTypeGenerationMixin:
             stub = self._stub_onboarding_page(spec, ctx, target)
             page = _stub_fallback(stub, "onboarding", exc)
             return self._attach_source_evidence(page, page_key, evidence)
+        own = response.content
+        if hasattr(ctx, "finish"):
+            # Not the model's, and it would hide the reading list a stored page ends with.
+            own = with_starts(own, "")
         written = check_written(
-            response.content,
+            own,
             user_prompt,
             evidence.included,
             signals.page_titles,

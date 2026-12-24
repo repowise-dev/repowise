@@ -272,25 +272,30 @@ async def _mark_front_pages(run: UpdateRun, *, overview: bool, started: bool) ->
 
 
 def _graph_operations(
-    run: UpdateRun, changed: set[str], kept: dict[str, str]
+    run: UpdateRun, changed: set[str], kept: dict[str, str], how_it_works: dict
 ) -> tuple[set[str], dict[str, str], str]:
     """What the graph selects now: the flow pages that walk into *changed*, the title of
     every flow page, and what How It Works says of them.
 
-    *kept* are the titles of the pages this update does not write.
+    *kept* are the titles of the pages this update does not write, *how_it_works*
+    the stored metadata of that page.
     """
     from repowise.core.generation.flow_pages import flow_pages_of_files, plans_for_index
     from repowise.core.generation.flow_titles import titled
+    from repowise.core.generation.onboarding.starts import run_starts
     from repowise.core.generation.onboarding.subkinds.how_it_works import (
         walkthrough_digest,
         walkthroughs,
     )
 
     plans = plans_for_index(run.graph_builder, run.parsed_files or [])
-    rows = walkthroughs(titled(plans, kept), run.graph_builder.graph())
+    called = titled(plans, kept)
+    rows = walkthroughs(called, run.graph_builder.graph())
+    starts = run_starts(run.graph_builder, run.parsed_files or [], how_it_works, called)
     pages_of = flow_pages_of_files(plans)
     reached = {page_id for path in changed for page_id in pages_of.get(path, ())}
-    return reached, {plan.page_id: plan.title for plan in plans}, walkthrough_digest(rows)
+    titles = {plan.page_id: plan.title for plan in plans}
+    return reached, titles, walkthrough_digest(rows, starts)
 
 
 def _tells_other_operations(
@@ -356,6 +361,7 @@ async def _decay_flow_pages(
                     run,
                     changed,
                     {pid: title for pid, title, provider, _ in rows if provider != "template"},
+                    next((meta for pid, *_, meta in rows if pid == _how_it_works_id()), {}),
                 )
             except Exception as exc:  # the files of the stored pages still count
                 run.degraded.append(f"Flow page selection: {exc}")

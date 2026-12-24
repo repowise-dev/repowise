@@ -95,6 +95,15 @@ How It Works is told from the flow pages. Without a model it lists them: what
 each operation does, where it starts and what it calls first. `repowise update`
 renders that list again when an operation in it changes.
 
+How It Works ends with "What starts this code": the entry points found in the
+code by kind (programs, HTTP routes, CLI commands, agent tools, jobs, message
+consumers, UI pages, public API), with the number of each. Up to ten are listed
+by name. More are told by their eight largest areas (a route's first segment, a
+command's group or verb, a class), each with its size and one example, those with
+a walkthrough first. A name links to its walkthrough, or to its file when it has
+none. No model writes this part. A kind with nothing found is left out, which
+does not say that the repository has none.
+
 The repository overview carries the system map, a tiered diagram of who uses
 the system, the ways in, the server, the engine and the data store. Structure
 picks its boxes and arrows, and a configured model only names them. The same

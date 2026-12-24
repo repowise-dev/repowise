@@ -68,6 +68,8 @@ class OnboardingSignals:
     # What a user types or calls (``surface.Surfaces``), read once per run.
     # ``None`` when the run did not build it; subkinds treat that as empty.
     surfaces: Any = None
+    # What starts the code, by kind (``starts.StartGroup``).
+    starts: tuple[Any, ...] = ()
     # Titles of the stored pages a page of this run may name.
     page_titles: tuple[str, ...] = ()
 
