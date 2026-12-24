@@ -189,3 +189,17 @@ def test_the_methods_of_a_class_are_not_told_as_an_order():
     assert "in the order the code makes them" not in page
     assert "S1 --- S2" in diagram
     assert first == ""
+
+
+def test_what_is_handed_over_never_takes_the_place_of_a_call():
+    lines = ["def run():", *(f"    call{i}()" for i in range(8)), "    submit(work)"]
+    g = _graph()
+    for i in range(8):
+        g.add_node(f"app.py::call{i}", node_type="symbol", name=f"call{i}", kind="function",
+                   file_path="app.py", start_line=50 + i, end_line=50 + i)
+        g.add_edge("app.py::run", f"app.py::call{i}", edge_type="calls", confidence=1.0,
+                   call_lines=[2 + i])
+    g.add_edge("app.py::run", "app.py::work", edge_type="references", confidence=0.93)
+    out = {n: sum(1 for _ in g.successors(n)) for n in g}
+    steps, _ = trace_steps(_CallIndex(g, out), "app.py::run", lambda path: lines)
+    assert [s.name for s in steps] == ["run", *(f"call{i}" for i in range(8))]

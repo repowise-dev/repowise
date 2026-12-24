@@ -291,7 +291,15 @@ class _Walk:
             return -self.weight(callee) * _discount(site), callee
 
         fresh.sort(key=rank)
-        keep = len(fresh) if len(fresh) <= THIN_ORCHESTRATOR else FANOUT[min(depth, len(FANOUT) - 1)]
+        calls = [item for item in fresh if item[1].relation != "passes_to"]
+        if len(calls) <= THIN_ORCHESTRATOR:
+            # What is handed over takes the room that is left, never a call's.
+            room = THIN_ORCHESTRATOR - len(calls)
+            given = [item for item in fresh if item[1].relation == "passes_to"][:room]
+            fresh = sorted(calls + given, key=rank)
+            keep = len(fresh)
+        else:
+            keep = FANOUT[min(depth, len(FANOUT) - 1)]
         chosen: list[tuple[str, CallSite]] = []
         handlers = 0
         for callee, site in fresh:
