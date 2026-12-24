@@ -182,6 +182,30 @@ async def test_python_references_and_dynamic_import_edges(session, populated_db,
 
 
 @pytest.mark.asyncio
+async def test_code_starting_a_task_is_a_user_of_its_file(session, populated_db):
+    rid = populated_db
+    py = {"language": "python"}
+    lead = "app/tasks.py"
+    session.add_all(
+        [
+            _sym(rid, f"{lead}::sync_users", **py),
+            _sym(rid, "app/views.py::save_user", lines=(8, 20), **py),
+            _edge(rid, "app/views.py::save_user", f"{lead}::sync_users", edge_type="starts_job"),
+            _edge(rid, "app/views.py", lead, edge_type="imports", confidence=1.0,
+                  names=["sync_users"]),
+        ]
+    )
+    await session.flush()
+    rows = await neighbors.neighbor_evidence(session, rid, lead, [])
+    assert [(r["file"], r["edge_type"]) for r in rows] == [("app/views.py", "starts_job")]
+    payload = neighbors.attach_graph_neighbors({}, rows, lead)
+    assert payload["_graph_neighbors_answer"] == (
+        "From the graph, app/tasks.py is used by: app/views.py:8 starts sync_users as a job, "
+        "which runs separately."
+    )
+
+
+@pytest.mark.asyncio
 async def test_go_cap_and_production_first(session, populated_db):
     rid = populated_db
     go = {"language": "go"}

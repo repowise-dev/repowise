@@ -786,6 +786,10 @@ SYMBOL_USE_EDGE_TYPES: frozenset[str] = frozenset(
 CALLER_EDGE_TYPES: frozenset[str] = SYMBOL_USE_EDGE_TYPES - {"starts_job"}
 
 
+# What sets a symbol running, for "who triggers this": a call, or code that queues it.
+TRIGGER_EDGE_TYPES: frozenset[str] = frozenset({"calls", "starts_job"})
+
+
 # Symbol → symbol edges along which control can actually reach the target, for
 # the question "would running this test execute that code?". The reachability
 # view minus the two that transfer no control: `references` is a name sitting in a
