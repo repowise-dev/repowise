@@ -205,7 +205,7 @@ def _git(repo: Path, *args: str) -> None:
 def _checkout(root: Path, files: dict[str, str]) -> Path:
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text(text, encoding="utf-8")
+        (root / rel).write_text(text, encoding="utf-8", newline="")
     _git(root, "init", "-q")
     _git(root, "config", "user.email", "test@example.com")
     _git(root, "config", "user.name", "Test")
@@ -300,6 +300,9 @@ async def test_a_word_written_nowhere_is_a_missing_route(tmp_path: Path):
         pytest.param({"app/more.py": 'NAME = "Badges"\n'}, id="alone, in capitals"),
         pytest.param({"app/more.rb": "get :badges, on: :member\n"}, id="as a Rails action"),
         pytest.param({"app/more.py": 'ROUTE = r"^(badges|medals)$"\n'}, id="in a list"),
+        pytest.param(
+            {"app/old.py": 'a = 1\rb = "/teams"\rROUTE = "/badges"\r'}, id="after old line ends"
+        ),
         pytest.param({"app/badges.py": "x = 1\n"}, id="as a file name"),
         pytest.param({"app/badges/view.py": "x = 1\n"}, id="as a folder"),
     ],

@@ -192,7 +192,11 @@ def _files_writing(root: Path, words: set[str]) -> dict[str, set[str]] | None:
         w: {p for p in names.split("\0") if w in re.split(r"[/.]", p.lower())} for w in words
     }
     pieces = {w: re.compile(_piece(re.escape(w)), re.IGNORECASE) for w in words}
-    for path, _, text in (ln.partition("\0") for ln in lines.split("\n")):
+    path = ""
+    for line in lines.split("\n"):
+        head, named, text = line.partition("\0")
+        # A lone carriage return in the file is read as a line end, with no path after it.
+        path, text = (head, text) if named else (path, line)
         for word, piece in pieces.items():
             if path not in files[word] and piece.search(text):
                 files[word].add(path)
@@ -327,6 +331,8 @@ def _mentions(root: Path, names: set[str]) -> _Mentions | None:
     places: _Mentions = defaultdict(list)
     # One "path NUL line NUL name" per match.
     for row in (ln.split("\0") for ln in found.split("\n") if ln):
+        if len(row) != 3:
+            return None
         places[row[-1]].append((row[0], int(row[1])))
     return places
 
