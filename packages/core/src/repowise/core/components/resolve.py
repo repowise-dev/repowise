@@ -404,38 +404,43 @@ def _merge(
     twin by name and, with no paths, takes the twin's root. An entry with no paths
     written under a derived component's earlier name still finds it, and the
     component that has that name now goes by its folder."""
-    by_name = {c.name.lower(): c for c in derived}
-    declared_names = {c.name.lower() for c in declared}
+    left = {c.name.lower(): c for c in derived}
+    names = {c.name.lower() for c in declared}
     moved = {
-        comp.name.lower(): was
-        for comp in declared
-        if (was := _written_for(comp, derived, meant)) and was[0].name.lower() not in declared_names
+        c.name.lower(): was
+        for c in declared
+        if (was := _written_for(c, derived, meant)) and was[0].name.lower() not in names
     }
-    # The names of derived components that an entry stands for, rather than only shares.
-    claimed = declared_names - {
-        c.name.lower() for c in declared if (m := moved.get(c.name.lower())) and (m[1] or c.paths)
-    }
+    # Entries that share a derived component's name and stand for another.
+    elsewhere = {n for c in declared if (n := c.name.lower()) in moved and (moved[n][1] or c.paths)}
     merged: list[Component] = []
     for comp in declared:
-        twin = by_name.pop(comp.name.lower(), None)
-        was, recorded = moved.get(comp.name.lower(), (None, False))
-        if twin and was:
-            aside = _folder_name(twin, {*by_name, *declared_names})
-            if recorded or comp.paths:
-                by_name[aside.lower()] = replace(twin, name=aside)
-                twin = None
+        twin = left.pop(comp.name.lower(), None)
+        if twin and comp.name.lower() in moved:
+            was, recorded = moved[comp.name.lower()]
+            aside = _folder_name(twin, {*left, *names})
+            if comp.name.lower() in elsewhere:
+                left[aside.lower()] = replace(twin, name=aside)
+                twin = left.pop(was.name.lower(), None) if not comp.paths else None
             if not comp.paths:
-                named = ((was.name, was.root or ""),)
-                comp = replace(comp, renaming=Renaming(named, (aside,), kept=recorded))
-        if twin is None and not comp.paths:
-            old = was if recorded else formerly(derived, comp.name)
-            if old and old.name.lower() not in claimed:
-                left = next((k for k, c in by_name.items() if c.root == old.root), "")
-                twin = by_name.pop(left, None)
-        if twin is not None and not comp.paths:
-            comp = replace(comp, root=twin.root)
-        merged.append(comp)
-    return merged, sorted(by_name.values(), key=lambda c: c.name.lower())
+                had = ((was.name, was.root or ""),)
+                comp = replace(comp, renaming=Renaming(had, (aside,), kept=recorded))
+        merged.append(comp if comp.paths else _rooted(comp, twin, derived, left, names - elsewhere))
+    return merged, sorted(left.values(), key=lambda c: c.name.lower())
+
+
+def _rooted(
+    comp: Component,
+    twin: Component | None,
+    derived: list[Component],
+    left: dict[str, Component],
+    claimed: Collection[str],
+) -> Component:
+    """*comp* with the root of its *twin*, or of the one in *left* that used to have its name."""
+    old = formerly(derived, comp.name) if twin is None else None
+    if old and old.name.lower() not in claimed:
+        twin = left.pop(next((k for k, c in left.items() if c.root == old.root), ""), None)
+    return replace(comp, root=twin.root) if twin else comp
 
 
 def _written_for(

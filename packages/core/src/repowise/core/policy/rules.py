@@ -391,25 +391,32 @@ def _stands_for(name: str, known: list[Mapping[str, Any]]) -> tuple[str, Renamin
     """
     named = [r for r in known if r.get("name")]
     holder = next((r for r in named if str(r["name"]).lower() == name), None)
-    others = [r for r in named if r is not holder]
-
-    def had(key: str) -> list[Mapping[str, Any]]:
-        return [r for r in others if name in {str(v).lower() for v in r.get(key) or ()}]
-
     if holder and holder.get("declared"):
         # An entry that keeps its earlier meaning is what the rule was written with.
         moved = Renaming.from_dict(holder.get("renaming"))
         return name, moved if moved and not moved.kept else None
     if not holder and (at := [r for r in named if str(r.get("root", "")).lower() == name]):
         return str(at[0]["name"]).lower(), None
-    recorded = had("meant_by")
-    was = recorded or had("former")
+    recorded = _with_name(name, "meant_by", named, holder)
+    was = recorded or _with_name(name, "former", named, holder)
     if len(was) != 1:
         return name, None
-    kept = not holder or bool(recorded)
+    renaming = _renaming(was[0], holder, kept=not holder or bool(recorded))
+    return (str(was[0]["name"]).lower() if renaming.kept else name), renaming
+
+
+def _renaming(was: Mapping[str, Any], holder: Mapping[str, Any] | None, *, kept: bool) -> Renaming:
     now = (str(holder.get("root") or holder["name"]),) if holder else ()
-    renaming = Renaming(((str(was[0]["name"]), str(was[0].get("root") or "")),), now, kept)
-    return (str(was[0]["name"]).lower() if kept else name), renaming
+    return Renaming(((str(was["name"]), str(was.get("root") or "")),), now, kept)
+
+
+def _with_name(
+    name: str, key: str, rows: list[Mapping[str, Any]], holder: Mapping[str, Any] | None
+) -> list[Mapping[str, Any]]:
+    """The *rows* but *holder* that list *name* under *key*."""
+    return [
+        r for r in rows if r is not holder and name in {str(v).lower() for v in r.get(key) or ()}
+    ]
 
 
 def component_matchers(policy: Policy, evidence: Mapping[str, Any] | None) -> MatcherCheck:

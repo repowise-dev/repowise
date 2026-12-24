@@ -94,6 +94,23 @@ async def get_conformance(repo: str | None = None) -> dict[str, Any]:
     return payload
 
 
+def _matcher_notes(report: dict[str, Any]) -> str:
+    """What to say of rule names that match nothing, or that have moved."""
+    said = ""
+    empty = report.get("empty_matchers") or []
+    if empty:
+        names = sorted({one["matcher"] for one in empty})
+        named = ", ".join(f"'{name}'" for name in names[:3])
+        more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+        said += f" Rule names that match no service in the system graph: {named}{more}."
+    elif report.get("matchers_not_checked"):
+        said += f" Rule names were not checked: {report['matchers_not_checked']}."
+    renamed = report.get("renamed_matchers") or []
+    if renamed:
+        said += " " + " ".join(sorted({one["message"] for one in renamed})[:3])
+    return said
+
+
 def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict[str, Any]:
     """The ``get_conformance`` answer over a *report* that ran, without ``_meta``."""
     from repowise.core.workspace.cycles import cycle_total
@@ -136,16 +153,8 @@ def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict
         )
 
     empty = report.get("empty_matchers") or []
-    if empty:
-        names = sorted({one["matcher"] for one in empty})
-        named = ", ".join(f"'{name}'" for name in names[:3])
-        more = f" and {len(names) - 3} more" if len(names) > 3 else ""
-        summary += f" Rule names that match no service in the system graph: {named}{more}."
-    elif report.get("matchers_not_checked"):
-        summary += f" Rule names were not checked: {report['matchers_not_checked']}."
     renamed = report.get("renamed_matchers") or []
-    if renamed:
-        summary += " " + " ".join(sorted({one["message"] for one in renamed})[:3])
+    summary += _matcher_notes(report)
 
     return {
         "rules_evaluated": report.get("rules_evaluated", 0),
