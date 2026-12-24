@@ -172,7 +172,8 @@ links are appended after it.
    `base_resolved_pass`, `candidate_pass` (`unique_path`, `ambiguous_path`, `prefix_stripped`), `segment_pass` (`param_segment`) and `service_pass`; topic
    `binding_pass` (`binding_routed`); data `shared_table_pass` (`shared_table`) and
    `qualified_table_pass` (a `schema.table` consumer the exact pass missed links to a
-   bare `table` provider when exactly one repo declares it).
+   bare `table` provider when exactly one repo declares it). In the exact pass and
+   both of these, `data.own_schema_first` keeps a repo that creates a table to its own.
    HTTP's `accepts` (`matching/http.py`) holds every pass to one rule: a generic
    operational path (`/health`, `/metrics`, the root) links only to the consumer's
    resolved target repo, or with none to its own repo when its base or host does not
