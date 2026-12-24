@@ -91,7 +91,7 @@ def method_from_argument(text: str) -> str | None:
 _METHOD_KEY = Arg(keys=("method",))
 # TypeScript casts and checks after a value or an options object (`'DELETE' as
 # const`, `{ ... } as unknown as RequestInit`, `{ ... } satisfies RequestInit`).
-_TS_CAST_RE = re.compile(r"(?:\s+(?:as|satisfies)\s+[\w.<>\[\]]+)+\s*$")
+TS_CAST_RE = re.compile(r"(?:\s+(?:as|satisfies)\s+[\w.<>\[\]]+)+\s*$")
 
 
 def method_from_options(args: list[str]) -> str | None:
@@ -103,8 +103,8 @@ def method_from_options(args: list[str]) -> str | None:
     an HTTP verb counts: a body passed as the second argument may carry its
     own ``method`` field (``{ method: 'card' }``).
     """
-    methods = select_argument([_TS_CAST_RE.sub("", a) for a in args], _METHOD_KEY)
-    return method_from_argument(_TS_CAST_RE.sub("", methods[0]).strip()) if methods else None
+    methods = select_argument([TS_CAST_RE.sub("", a) for a in args], _METHOD_KEY)
+    return method_from_argument(TS_CAST_RE.sub("", methods[0]).strip()) if methods else None
 
 
 # ---------------------------------------------------------------------------
@@ -216,6 +216,7 @@ def matches_in(
 
 
 __all__ = [
+    "TS_CAST_RE",
     "VERBS",
     "ClientCallMatch",
     "consumer_contracts",

@@ -968,7 +968,7 @@ def _env_hole(read: str) -> str | None:
 
 
 # An entry that holds only comments, such as the one after a trailing comma.
-_NO_ENTRY_RE = re.compile(r"(?:\s|//[^\n]*|/\*(?:(?!\*/).)*\*/)*", re.DOTALL)
+COMMENTS_RE = re.compile(r"(?:\s|//[^\n]*|/\*(?:(?!\*/).)*\*/)*", re.DOTALL)
 
 
 def map_entry(entry: str) -> tuple[str, str, int] | None:
@@ -1013,7 +1013,7 @@ def _fold_members(
         entry = content[start + 1 : end]
         member = map_entry(entry)
         if member is None:
-            if not _NO_ENTRY_RE.fullmatch(entry):
+            if not COMMENTS_RE.fullmatch(entry):
                 # A spread, a shorthand, a method, a getter or a computed key may set any key here.
                 seen[f"{prefix}.*"] = None
                 if keep_env:
@@ -1715,6 +1715,7 @@ def syntax_for_suffix(suffix: str) -> StringSyntax | None:
 
 __all__ = [
     "APEX_SYNTAX",
+    "COMMENTS_RE",
     "CSHARP_SYNTAX",
     "ENV_HOLE",
     "ENV_READ_RE",

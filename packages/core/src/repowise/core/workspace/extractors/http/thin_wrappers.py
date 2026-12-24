@@ -34,15 +34,17 @@ template, so that wrapper is not read. A class method is left to the readers of
 setting. ``import type { E }`` settles ``E`` as a value import does. An imported constant is
 read with no scope: ``${API}`` in a template is the import also where a parameter ``API`` holds,
 so a wrapper whose own parameter has that name (``API => fetch(`${API}/x`)``) is not read.
-A wrapper that spreads its caller's options (``fetch(url, {...options, headers})``) or names them
-first (``const config = {...options}``) gives ``GET``, whatever method the caller passes.
+A call that passes its options in a name the function does not set once is not read, as
+the method may be among them.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING
 
 from repowise.core.ingestion.source_mask import mask_source
@@ -52,17 +54,19 @@ from ..base import line_at
 from ..calls import FileStrings
 from ..langs import JS_EXTENSION_RE
 from ..strings import (
+    COMMENTS_RE,
     ENV_READ_RE,
     FALLBACK_OP_RE,
     JS_SYNTAX,
     Arg,
     call_arguments,
+    js_local_value,
     match_paren,
     select_argument,
     setting_text,
     split_top_level,
 )
-from .client_calls import is_rooted_url, method_from_argument, method_from_options
+from .client_calls import TS_CAST_RE, is_rooted_url, method_from_argument
 from .dialect import build_consumer_contract
 from .express import _exported_locals
 from .wrappers import GENERIC_ARGS
@@ -85,8 +89,14 @@ _VERBS = {"get", "post", "put", "patch", "delete", "del", "head", "options"}
 # A hole naming a parameter or one of its members (``${url}``, ``${options.url}``).
 _HOLE_RE = re.compile(r"\$\{\s*([A-Za-z_$][\w$]*)(?:\s*\.\s*([A-Za-z_$][\w$]*))?\s*\}")
 _MEMBER_NAME_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?")
-# The `method` entry of an options object: `method: verb`, or the shorthand `method`.
-_METHOD_ENTRY_RE = re.compile(r"(?:^|[{,])\s*method\s*(?::\s*(?P<value>[^,}]+?))?\s*(?=[,}])")
+# An entry of an options object: `method: verb`, or the shorthand `method`.
+_ENTRY_RE = re.compile(r"""(['"]?)(?P<key>[A-Za-z_$][\w$]*)\1\s*(?::\s*(?P<value>.+))?""", re.DOTALL)
+# A method the caller names, with the one the wrapper falls back to (``${options.method||POST}``).
+_METHOD_HOLE_RE = re.compile(
+    r"\$\{(?P<param>[A-Za-z_$][\w$]*)(?:\.(?P<key>[A-Za-z_$][\w$]*))?(?:\|\|(?P<default>[A-Z]+))?\}"
+)
+# An argument that passes nothing.
+_NOT_PASSED = ("", "undefined", "null")
 _PARAM_NAME_RE = re.compile(r"\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)\s*(?:[?:=,]|$)")
 # An environment read with a literal fallback (`process.env.X || 'http://localhost/api'`).
 _ENV_FALLBACK_RE = re.compile(
@@ -123,12 +133,19 @@ _MEMBER_RE = re.compile(
 _BODY_RE = re.compile(r"\s*(?::[^{};=`]*?)?\s*(?:=>\s*)?(?P<open>\{)?")
 
 
+#: ``(method, url, lead)`` of a request.
+_Request = tuple[str, str, "str | None"]
+#: The source text a local name holds, ``None`` for one it does not know.
+Local = Callable[[str], "str | None"]
+
+
 @dataclass(frozen=True)
 class Wrapper:
     """A function that requests ``template`` with its callers' arguments put in.
 
     ``method`` is a verb, ``${param}`` or ``${param.key}`` when a caller passes
-    it, or ``""`` for the GET a request with no method makes.
+    it (``${param.key||POST}`` when the wrapper has one of its own), or ``""``
+    for the GET a request with no method makes.
     """
 
     params: tuple[str, ...]
@@ -303,21 +320,63 @@ def _value(arg: str, scope: tuple[str, ...], strings: FileStrings) -> str | None
     return strings.text(arg)
 
 
-def _method(options: str | None, scope: tuple[str, ...], local: dict[str, str]) -> str | None:
-    """The method the request options name: a verb, a parameter's hole, ``""`` for none."""
-    if options is None:
+def _verb(value: str, scope: tuple[str, ...], strings: FileStrings) -> str | None:
+    """The method *value* names: a verb, a hole of *scope*, ``""`` for none, ``None`` unread."""
+    if value in _NOT_PASSED:
         return ""
-    options = local.get(options.strip(), options).strip()
+    if _MEMBER_NAME_RE.fullmatch(value) and value.split(".")[0].strip() in scope:
+        return "${" + re.sub(r"\s+", "", value) + "}"
+    verb = method_from_argument(value) or method_from_argument(f"'{strings.text(value)}'")
+    return verb.upper() if verb else None
+
+
+def _method(
+    options: str,
+    scope: tuple[str, ...],
+    strings: FileStrings,
+    local: Local,
+    key: str = "method",
+) -> str | None:
+    """The method that entry *key* of the request *options* names, as :func:`_verb` gives it.
+
+    Entries are read in order, as they are at run time: a spread of a parameter
+    (``{ method: 'POST', ...options }``) is the caller's method where it names one.
+    """
+    options = options.strip()
+    if _MEMBER_NAME_RE.fullmatch(options) and options not in scope:
+        options = local(options) or options
+    options = TS_CAST_RE.sub("", options).strip()
+    if options in _NOT_PASSED:
+        return ""
     if options in scope:
-        return "${" + options + ".method}"  # a config object the caller passes
-    verb = method_from_options([options])
-    if verb:
-        return verb.upper()
-    entry = _METHOD_ENTRY_RE.search(options)
-    if entry is None:
-        return "" if options.startswith("{") else None
-    value = (entry.group("value") or "method").strip()
-    return _value(value, scope, FileStrings("", JS_SYNTAX)) if value.split(".")[0] in scope else None
+        return f"${{{options}.{key}}}"  # a config object the caller passes
+    if not options.startswith("{"):
+        return None
+    found: str | None = ""
+    for entry in split_top_level(options[1:-1], ","):
+        entry = COMMENTS_RE.sub("", entry, count=1).strip()
+        if entry.startswith("..."):
+            # Ceiling: what is spread from anywhere but a parameter or a local is taken to name none.
+            spread = entry[3:].strip()
+            if spread in scope or local(spread) is not None:
+                found = _overridden(found, _method(spread, scope, strings, local, key))
+        elif (named := _ENTRY_RE.fullmatch(entry)) is not None and named.group("key") == key:
+            value = TS_CAST_RE.sub("", named.group("value") or key).strip()
+            found = _verb(value, scope, strings)
+    return found
+
+
+def _overridden(method: str | None, by: str | None) -> str | None:
+    """*method* where *by*, written after it, names none."""
+    if by == "":
+        return method
+    if by is None or method is None:
+        return None
+    hole = _METHOD_HOLE_RE.fullmatch(by)
+    if hole is None or hole.group("default") or not method:
+        return by
+    # What two callers' objects may each name is not one hole.
+    return f"{by[:-1]}||{method}}}" if not method.startswith("${") else None
 
 
 # What may stand before the path a caller passes: base holes and a host, then one `/`.
@@ -344,14 +403,15 @@ def _first_param_hole(template: str, params: tuple[str, ...]) -> re.Match[str] |
 
 
 def substitute(
-    wrapper: Wrapper, args: list[str], scope: tuple[str, ...], strings: FileStrings
-) -> tuple[str, str] | None:
+    wrapper: Wrapper, args: list[str], scope: tuple[str, ...], strings: FileStrings, local: Local
+) -> _Request | None:
     """``(method, url, lead)`` a call passing *args* to *wrapper* makes, in terms of *scope*.
 
     *lead* is the text the caller's path argument gave. A parameter of *scope*
     (the function holding the call) stays a hole, so a wrapper built on
-    another reads as one. ``None`` when the argument the path starts with is
-    not readable, or a method argument names no verb.
+    another reads as one. *local* gives the value of a local name. ``None`` when
+    the argument the path starts with, or the one the method comes from, is not
+    readable.
     """
     def arg_text(param: str, key: str | None) -> str | None:
         index = wrapper.params.index(param)
@@ -376,20 +436,22 @@ def substitute(
     if first is None or lead is None:
         return None
     url = wrapper.template[: first.start()] + lead + _HOLE_RE.sub(fill, wrapper.template[first.end() :])
-    method = wrapper.method
-    hole = _HOLE_RE.fullmatch(method)
-    if hole is not None and hole.group(1) in wrapper.params:
-        text = arg_text(hole.group(1), hole.group(2))
-        if text is None:
-            method = ""  # the caller passed none: a request with no method is a GET
-        elif _HOLE_RE.fullmatch(text):
-            method = text  # the holding function's own parameter, passed on
-        else:
-            verb = method_from_argument(f"'{text}'")
-            if verb is None:
-                return None
-            method = verb.upper()
-    return method, url, lead
+    method = _passed_method(wrapper, args, scope, strings, local)
+    return (method, url, lead) if method is not None else None
+
+
+def _passed_method(
+    wrapper: Wrapper, args: list[str], scope: tuple[str, ...], strings: FileStrings, local: Local
+) -> str | None:
+    """The method *wrapper* requests with when called with *args*, ``None`` when unread."""
+    hole = _METHOD_HOLE_RE.fullmatch(wrapper.method)
+    if hole is None or hole.group("param") not in wrapper.params:
+        return wrapper.method
+    index = wrapper.params.index(hole.group("param"))
+    arg = args[index].strip() if index < len(args) else ""
+    key = hole.group("key")
+    passed = _method(arg, scope, strings, local, key) if key else _verb(arg, scope, strings)
+    return _overridden(hole.group("default") or "", passed)
 
 
 def _hole_name(hole: re.Match[str]) -> str:
@@ -435,9 +497,6 @@ def _calls(file: _File, start: int, end: int) -> list[tuple[int, str, list[str]]
     return out
 
 
-_Request = tuple[str, str, "str | None"]
-
-
 def _requests(file: _File, fn: _Function) -> list[_Request]:
     """``(method, url, lead)`` of each request *fn*'s body makes, in terms of its parameters.
 
@@ -452,7 +511,7 @@ def _requests(file: _File, fn: _Function) -> list[_Request]:
     out: list[_Request] = []
     for _offset, callee, args in file.body_calls[fn.body_start]:
         if callee in file.wrappers and callee != _qualified(fn):
-            request = _layered_request(file, fn, callee, args)
+            request = _layered_request(file, fn, callee, args, local)
         else:
             request = _sink_request(file, fn, callee, args, local)
         if request is not None:
@@ -460,9 +519,11 @@ def _requests(file: _File, fn: _Function) -> list[_Request]:
     return out
 
 
-def _layered_request(file: _File, fn: _Function, callee: str, args: list[str]) -> _Request | None:
+def _layered_request(
+    file: _File, fn: _Function, callee: str, args: list[str], local: dict[str, str]
+) -> _Request | None:
     """The request a call to another wrapper makes, its lead one of *fn*'s parameters or none."""
-    via = substitute(file.wrappers[callee], args, fn.params, file.strings)
+    via = substitute(file.wrappers[callee], args, fn.params, file.strings, local.get)
     return (via[0], via[1], _scope_lead(via[2], fn.params)) if via is not None else None
 
 
@@ -482,7 +543,7 @@ def _sink_method(
 ) -> str | None:
     """The method of a ``fetch`` or client-verb call, ``None`` when *callee* is neither."""
     if callee == "fetch":
-        return _method(args[1] if len(args) > 1 else None, fn.params, local)
+        return _method(args[1] if len(args) > 1 else "", fn.params, file.strings, local.get)
     receiver, _, verb = callee.rpartition(".")
     if receiver in file.clients and verb in _VERBS:
         return "DELETE" if verb == "del" else verb.upper()
@@ -742,12 +803,16 @@ def _call_contract(
     scope = _enclosing_params(file, offset)
     if callee.split(".")[0] in scope:
         return None  # a parameter of the same name, not the wrapper
-    request = substitute(file.wrappers[callee], args, scope, file.strings)
+    local = partial(js_local_value, ctx.content, pos=offset)
+    request = substitute(file.wrappers[callee], args, scope, file.strings, local)
     if request is None:
         return None
     method, url, lead = request
-    if method.startswith("${") or _scope_lead(lead, scope) is not None:
+    hole = _METHOD_HOLE_RE.fullmatch(method)
+    if (hole and not hole.group("key")) or _scope_lead(lead, scope) is not None:
         return None  # a layer passing its own parameters on: its callers are the calls
+    if hole:  # a route of its own, whose caller may pass more options
+        method = hole.group("default") or ""
     if not is_rooted_url(url):
         return None  # a relative path on a base this file does not show
     return build_consumer_contract(

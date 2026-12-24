@@ -253,3 +253,66 @@ def test_a_parameter_shadowing_a_wrapper_is_not_it(tmp_path: Path) -> None:
         "api.get('/orders');\n"
     )
     assert _calls(_write(tmp_path, {"a.js": text})) == {("a.js", 3, "GET", "/api/orders")}
+
+
+def _verbs(tmp_path: Path, wrapper: str, calls: str) -> list[str]:
+    repo = _write(tmp_path, {"api.js": wrapper + calls})
+    found = [c for c in HttpExtractor().extract(repo, "web") if c.meta.get("path") == "/orders"]
+    return sorted(c.meta["method"] for c in found if c.role == "consumer")
+
+
+_SPREADS = "const send = (url, options) => fetch(url, %s);\n"
+
+
+@pytest.mark.parametrize(
+    ("sent", "passed", "verbs"),
+    [
+        ("{ ...options, headers }", ", { method: 'POST' }", ["POST"]),
+        ("{ ...options, headers }", "", ["GET"]),
+        ("{ ...options, headers }", ", undefined", ["GET"]),
+        ("{ ...options, headers }", ", { body }", ["GET"]),
+        ("{ ...options, headers }", ", { method: isNew ? 'POST' : 'PUT' }", []),
+        ("{ ...options, headers }", ", options", []),
+        ("{ method: 'PUT', ...options }", "", ["PUT"]),
+        ("{ method: 'PUT', ...options }", ", { method: 'PATCH' }", ["PATCH"]),
+        ("{ ...options, method: 'PUT' }", ", { body }", ["PUT"]),
+        ("{ ...options, 'method': 'PUT' }", "", ["PUT"]),
+        ("{ // the caller's\n ...options }", ", { method: 'POST' } as RequestInit", ["POST"]),
+    ],
+)
+def test_a_method_in_options_the_wrapper_spreads(
+    tmp_path: Path, sent: str, passed: str, verbs: list[str]
+) -> None:
+    assert _verbs(tmp_path, _SPREADS % sent, f"send('/orders'{passed});\n") == verbs
+
+
+def test_options_spread_into_a_local_first_are_the_callers(tmp_path: Path) -> None:
+    wrapper = (
+        "function send(url, options = {}) {\n  const config = { ...options, headers };\n"
+        "  return fetch(url, config);\n}\n"
+    )
+    call = "function save() {\n  const opts = { method: 'POST' };\n  send('/orders', opts);\n}\n"
+    assert _verbs(tmp_path, wrapper, call) == ["POST"]
+
+
+def test_a_layer_that_hands_its_options_on_hands_the_method_on(tmp_path: Path) -> None:
+    wrapper = (
+        "const send = (url, options) => fetch(url, { ...options });\n"
+        "const authed = (url, options) => send(url, { ...options, headers });\n"
+        "const plain = (url, options) => send(url, options);\n"
+    )
+    calls = "authed('/orders', { method: 'PUT' });\nplain('/orders', { method: 'DELETE' });\n"
+    assert _verbs(tmp_path, wrapper, calls) == ["DELETE", "PUT"]
+
+
+def test_a_route_of_its_own_keeps_the_method_it_has_when_a_caller_may_add_options(
+    tmp_path: Path,
+) -> None:
+    wrapper = _SPREADS % "{ ...options }"
+    assert _verbs(tmp_path, wrapper, "const orders = (o) => send('/orders', o);\n") == ["GET"]
+
+
+def test_a_method_argument_that_names_no_verb_is_not_a_get(tmp_path: Path) -> None:
+    wrapper = "const send = (method, url) => fetch(url, { method });\n"
+    calls = "send('POST', '/orders');\nsend(verb, '/orders');\n"
+    assert _verbs(tmp_path, wrapper, calls) == ["POST"]
