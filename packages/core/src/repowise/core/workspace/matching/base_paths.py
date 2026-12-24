@@ -53,7 +53,7 @@ def put_base_path(contract: Contract, base: str, default: str = "") -> None:
     declared one starts with when no deploy file gives another."""
     declared = contract.meta.get(DECLARED_PATH, contract.meta["path"])
     own = declared.removeprefix(default)
-    path = normalize_http_path(compose_prefix(base, own)) if base or default else declared
+    path = (normalize_http_path(compose_prefix(base, own)) or "/") if base or default else declared
     contract.contract_id = f"http::{contract.meta['method']}::{path}"
     contract.meta["path"] = path
     if path != declared:

@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 from repowise.core.workspace.contracts import ContractLink, normalize_contract_id
 from repowise.core.workspace.extractors.http.paths import (
     DEFAULT_BASE_KEY,
+    HOST_ONLY_KEY,
     LOCALHOST_HOSTS,
     normalize_http_path,
 )
@@ -199,11 +200,7 @@ def _resolve_consumer_target(
         return via.repo, False, via
     if host:
         if host in service_bases:
-            return (
-                service_bases[host],
-                False,
-                ServiceName(host, HOST, service_bases[host], VIA_SERVICE_BASES, ""),
-            )
+            return service_bases[host], False, ServiceName(host, HOST, service_bases[host], VIA_SERVICE_BASES, "")
         if host in LOCALHOST_HOSTS:
             # No service identity: resolved by path uniqueness, not excluded as third-party.
             return None, False, None
@@ -411,8 +408,7 @@ def _served_routes(keys: set[_Route], by_length: dict[int, list[_Route]]) -> tup
         hits = [
             route
             for route in by_length.get(len(path), ())
-            if _methods_compatible(method, route[0])
-            and _param_hits(list(path), list(route[1])) is not None
+            if _methods_compatible(method, route[0]) and _param_hits(list(path), list(route[1])) is not None
         ]
         if hits:
             calls += 1
@@ -427,12 +423,9 @@ class _Tails:
 
 
 def _call_base_path(
-    consumer: Contract,
-    via: ServiceName | None,
-    bases: dict[str, set[str]],
-    tails: dict[str, _Tails],
+    consumer: Contract, via: ServiceName | None, bases: dict[str, set[str]], tails: dict[str, _Tails]
 ) -> str:
-    if via is None or via.kind != ENV:
+    if via is None or via.kind != ENV or HOST_ONLY_KEY in consumer.meta:
         return ""
     if via.value_path is None and via.source == VIA_SERVICE_BASES and via.repo in bases:
         # No file gives the value: the base path of the target is the guess.
@@ -480,11 +473,7 @@ def _serving_repo(calls: list[Contract], routes: _RouteIndex) -> str | None:
     every_call = {normalize_contract_id(c.contract_id) for c in calls}
     own = {c.repo for c in calls}
     scored = sorted(
-        (
-            (repo, *_served_routes(keys, by_length))
-            for repo, by_length in routes.items()
-            if repo not in own
-        ),
+        ((repo, *_served_routes(keys, by_length)) for repo, by_length in routes.items() if repo not in own),
         key=lambda row: -row[1],
     )
     if not scored:
@@ -965,12 +954,7 @@ def service_pass(state: MatchState) -> None:
         # A host that only equals a repo name is not evidence enough for an edge.
         if not target or not via or via == VIA_REPO_ALIAS or target == consumer.repo:
             continue
-        key = (
-            consumer.repo,
-            consumer.file_path,
-            normalize_contract_id(consumer.contract_id),
-            target,
-        )
+        key = (consumer.repo, consumer.file_path, normalize_contract_id(consumer.contract_id), target)
         if key in seen:
             continue
         seen.add(key)

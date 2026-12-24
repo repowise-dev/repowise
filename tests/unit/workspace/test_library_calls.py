@@ -531,6 +531,124 @@ class Members(Users):
     def all(self):
         requests.get(self.url())  # -> GET /v2/users/members
 """,
+    "app/edits.py": """
+import os
+from dataclasses import dataclass
+from urllib.parse import quote, urljoin
+
+import httpx
+import requests
+
+from app.config import API
+from app.joining import urljoin as join_all
+
+SETTING = os.getenv("ORDERS_URL", "http://orders/root")
+PATH = "/api/users"
+EMPTY = ""
+
+
+def trimmed_later(path):
+    requests.get(f"{API}/trim/{path.lstrip('/')}")
+
+
+def cut_later(path):
+    requests.get(f"{API}/cut/{path[1:]}")
+
+
+def replaced_later(name):
+    requests.get(API + "/" + name.replace("_", "-"))
+
+
+def shortened_later(path):
+    requests.get(API + path.removeprefix("/api"))
+
+
+def callers():
+    trimmed_later("/users/list")  # -> GET /v2/trim/users/list
+    cut_later("/users/list")  # -> GET /v2/cut/users/list
+    replaced_later("user_groups/all")  # -> GET /v2/user-groups/all
+    shortened_later("/api/users")  # -> GET /v2/users
+
+
+def known(uid, n):
+    requests.get(API + PATH[len("/api") :])  # -> ?
+    requests.get(f"{API}/{PATH[n:]}")  # -> GET /v2/{param}
+    requests.get(API + quote("/a b/c", safe="/"))  # -> GET /v2/a%20b/c
+    requests.get(urljoin(f"{API}/more", f"/users/{uid}"))  # -> GET /users/{param}
+    requests.get(join_all(API, "/users"))  # -> ?
+    httpx.Client(base_url=API).get(f"{EMPTY}/users")  # -> GET /v2/users
+
+
+def settings(uid):
+    requests.get(SETTING.replace("/root", "") + "/edited")  # -> GET /edited
+    requests.get(urljoin(SETTING + "/v1", f"/rooted/{uid}"))  # -> GET /rooted/{param}
+
+
+def one_of_two(kind):
+    if kind == "users":
+        return API + "/users"
+    return API + "/orders"
+
+
+def chosen(kind):
+    requests.get(one_of_two("users"))  # -> GET /v2/users
+    requests.get(one_of_two("orders"))  # -> GET /v2/orders
+    requests.get(one_of_two(kind))  # -> GET /v2/users|/v2/orders
+
+
+def belong_together(prod):
+    if prod:
+        host, prefix = "http://a.example.com", "/v1"
+    else:
+        host, prefix = "http://b.example.com", "/v2"
+    requests.get(host + prefix + "/x")  # -> ?
+    for row in [{"host": "http://a", "path": "/a"}, {"host": "http://b", "path": "/b"}]:
+        requests.get(row["host"] + row["path"])  # -> ?
+    send(host, prefix + "/sent")  # -> ?
+
+
+def send(host, path):
+    requests.get(host + path)
+
+
+def chosen_apart(prod, new):
+    base = API if prod else "http://b.example.com/v1"
+    path = "/new" if new else "/old"
+    requests.get(base + path)  # -> GET /v2/new|/v2/old|/v1/new|/v1/old
+    send(base, path)  # -> GET /v2/new|/v2/old|/v1/new|/v1/old
+
+
+def scheme_apart(url):
+    base = f"{url.scheme}://{url.netloc}/a"
+    requests.get(urljoin(base, f"/register/{url.x}"))  # -> GET /register/{param}
+
+
+@dataclass
+class Target:
+    url: str = "http://localhost/v1"
+
+
+def made(options):
+    requests.get(Target(url="http://orders/v5").url + "/x")  # -> GET /v5/x
+    requests.get(Target().url + "/x")  # -> GET /v1/x
+    requests.get(Target("http://orders/v5").url + "/x")  # -> GET /x
+    requests.get(Target(**options).url + "/x")  # -> GET /x
+
+
+class Ordered:
+    base = "http://localhost/v1"
+
+    def __init__(self):
+        self.base = "http://orders"
+        self.base += "/v5"
+
+    def go(self):
+        requests.get(self.base + "/y")  # -> GET /v5/y
+""",
+    "app/joining.py": """
+def urljoin(*parts):
+    return "/".join(part.strip("/") for part in parts)
+""",
 }
 
 
@@ -592,6 +710,9 @@ async def test_a_setting_keeps_its_name_beside_its_default(resolved: list[Resolv
     by_path = {c.contract.meta["path"]: c.contract.meta for c in resolved if c.contract}
     keys = ("base_token", "default_base", "host")
     assert [by_path["/v9/x"].get(k) for k in keys] == ["BASE_URL", "/v9", "localhost"]
+    # A deployed value would come without the edit, or with a path that `urljoin` drops.
+    assert "base_token" not in by_path["/edited"]
+    assert by_path["/rooted/{param}"]["base_host_only"] is True
     assert [by_path["/v7/pay"].get(k) for k in keys] == ["BILLING_URL", "/v7", "localhost"]
 
 

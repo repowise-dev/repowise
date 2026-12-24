@@ -9,6 +9,7 @@ own request helper gives one contract at each place it is used.
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 from collections import defaultdict, deque
 from collections.abc import Collection, Iterator, Mapping, Sequence
@@ -22,6 +23,7 @@ from ..http.client_calls import VERBS
 from ..http.dialect import build_consumer_contract
 from ..http.paths import (
     DEFAULT_BASE_KEY,
+    HOST_ONLY_KEY,
     extract_path_from_url,
     is_unusable_consumer_path,
     normalize_http_path,
@@ -36,7 +38,6 @@ from .templates import (
     Param,
     Template,
     filled,
-    or_else,
     starts_with,
     trimmed,
     url_joined,
@@ -54,6 +55,8 @@ _VERB_FIRST = frozenset({"request", "stream", "build_request"})
 #: ``meta`` key: how many callers above the library call the contract sits.
 HOPS_KEY = "hops"
 _MAX_HOPS = 9
+# Requests one library call is followed into, the nearest callers first.
+_MAX_REQUESTS = 5000
 # Values a call's arguments can have together before the request counts as unknown.
 _MAX_OPTIONS = 16
 # What a library can send a request to: an ``http`` URL, or one that opens with an unknown part.
@@ -109,7 +112,7 @@ def with_resolved_calls(
     A text reader's row stays, except where the same call resolved to a longer
     path that ends with the row's: the base it could not read holds the rest.
     """
-    added = {(c.file_path, c.line, c.contract_id): c for r in resolved if (c := r.contract)}
+    added = {_key(c): c for r in resolved if (c := r.contract)}
     at_line: dict[tuple[str, int], list[Contract]] = defaultdict(list)
     for call in resolved:
         if call.contract is not None:
@@ -123,8 +126,12 @@ def with_resolved_calls(
         elif not all(_completes(c, row) for c in same):
             kept.append(row)
             for c in same:
-                added.pop((c.file_path, c.line, c.contract_id), None)
+                added.pop(_key(c), None)
     return [*kept, *added.values()]
+
+
+def _key(call: Contract) -> tuple[object, ...]:
+    return call.file_path, call.line, call.contract_id, call.meta.get("host")
 
 
 def _same_verb(a: Contract, b: Contract) -> bool:
@@ -198,7 +205,8 @@ class _Resolver:
         for sink, at, request in found:
             method, *others = methods[request.fn, request.call, _url(request.url)]
             contract = self._contract(request, sink, "*" if others else method)
-            key = (at, request.fn, request.call, contract.contract_id if contract else None)
+            leads = (contract.contract_id, contract.meta.get("host")) if contract else None
+            key = (at, request.fn, request.call, leads)
             if key in seen:
                 continue
             seen.add(key)
@@ -308,7 +316,7 @@ class _Resolver:
         """
         waiting = deque([(start, frozenset({start.call}))])
         seen: set[_Request] = set()
-        while waiting:
+        while waiting and len(seen) < _MAX_REQUESTS:
             request, passed = waiting.popleft()
             if (known := request._replace(hops=0)) in seen:
                 continue
@@ -335,7 +343,7 @@ class _Resolver:
             return []
         above = [(g, call) for g, call in self._project.callers(owner) if call not in passed]
         # A verb is the caller's to say, and so is what `urljoin` may put in the place of the path.
-        asked = [*request.verb, *(p for p in request.params if p.joined == "path")]
+        asked = [*request.verb, *(p for p in request.params if p.joined)]
         written = _names_a_path(request.url) and not any(isinstance(p, Param) for p in asked)
         if written and not self._passes_a_path(request, owner, above):
             return []
@@ -351,24 +359,26 @@ class _Resolver:
         if given is None:
             return self._default(param)
         texts = self._values.texts(given, Frame(caller, call.lines[0]))
-        return list(dict.fromkeys(or_else(t, param.unset) for t in texts))
+        return list(dict.fromkeys(param.given(t) for t in texts))
 
     def _default(self, param: Param) -> list[Template]:
         default = None if param.own else param.fn.params.get(param.name)
         texts = self._values.texts(default, Frame(param.fn)) if default else [(Hole(param.name),)]
-        return list(dict.fromkeys(or_else(t, param.unset) for t in texts))
+        return list(dict.fromkeys(param.given(t) for t in texts))
 
     def _given(
         self, request: _Request, owner: Function, caller: Function, call: Call
     ) -> list[dict[Param, Template]]:
         """What *call*, written in *caller*, passes for *request*'s parameters of *owner*."""
-        options: list[dict[Param, Template]] = [{}]
-        for p in dict.fromkeys(p for p in request.params if p.fn is owner):
-            texts = self._passed(p, caller, call)
-            options = [{**o, p: t} for o in options for t in texts]
-            if len(options) > _MAX_OPTIONS:
-                return [dict.fromkeys(request.params, (UNSETTLED,))]
-        return options
+        params = [p for p in dict.fromkeys(request.params) if p.fn is owner]
+        texts = [self._passed(p, caller, call) for p in params]
+        frame, bound = Frame(caller, call.lines[0]), owner.bind(call)
+        parts = [(bound.get(p.name) or Name(p.name), frame) for p in params]
+        if math.prod(map(len, texts)) > _MAX_OPTIONS:
+            return [dict.fromkeys(request.params, (UNSETTLED,))]
+        return [
+            dict(zip(params, chosen, strict=True)) for chosen in self._values.together(parts, texts)
+        ]
 
     def _passes_a_path(
         self, request: _Request, owner: Function, above: list[tuple[Function, Call]]
@@ -404,7 +414,7 @@ class _Resolver:
                 given[p] = self._constructed(p, request.this, _MAX_HOPS)
             elif p.unset is not None:
                 given[p] = p.unset
-            elif p.joined == "path":
+            elif p.joined:
                 # Whether it keeps the base's own path is only known with its text.
                 texts = self._default(p)
                 given[p] = texts[0] if len(texts) == 1 and starts_with(texts[0]) else (UNSETTLED,)
@@ -451,6 +461,8 @@ class _Resolver:
         meta = {**contract.meta, EXTRACTION_LAYER_KEY: LAYER_INDEX, HOPS_KEY: request.hops}
         if base:
             meta |= {"base_token": setting, DEFAULT_BASE_KEY: base}
+        if isinstance(request.url[0], Hole) and request.url[0].host_only:
+            meta[HOST_ONLY_KEY] = True
         return replace(contract, meta=meta)
 
 

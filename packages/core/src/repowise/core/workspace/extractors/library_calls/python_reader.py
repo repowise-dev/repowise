@@ -100,7 +100,8 @@ def _lower(node: ast.AST) -> Expr:
         case ast.BoolOp(op=ast.Or(), values=values):
             return Either(tuple(_expr(v) for v in values))
         case ast.Subscript(value=value, slice=ast.Slice(lower=lower, upper=upper, step=None)):
-            return _call(Member(_expr(value), "slice"), [lower, upper], [], node)
+            bounds = [bound or ast.Constant(None) for bound in (lower, upper)]
+            return _call(Member(_expr(value), "slice"), bounds, [], node)
         case ast.Subscript(value=value, slice=key):
             return Item(_expr(value), _expr(key))
         case ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=int() as value)):
@@ -160,7 +161,8 @@ def _call(
     return Call(
         callee,
         tuple(_expr(a) for a in args[:starred]),
-        {k.arg: _expr(k.value) for k in keywords if k.arg},
+        {k.arg or "**": _expr(k.value) for k in keywords}
+        | ({"*": _expr(args[starred])} if starred < len(args) else {}),
         (node.lineno, node.end_lineno or node.lineno),
     )
 
@@ -192,6 +194,7 @@ def _assign(
             fn.assigned.setdefault(name, []).append(Assigned(line, value))
         case ast.Attribute(value=ast.Name(id=owner), attr=name) if owner == _THIS and fn.owner:
             fn.owner.fields.setdefault(name, []).append(Given(fn, line, value))
+            fn.assigned.setdefault(f".{name}", []).append(Assigned(line, value))
         case ast.Subscript(value=of, slice=ast.Constant(value=str() as key)):
             if isinstance(of, ast.Attribute) and of.attr == "config":
                 module.config.setdefault(key, []).append((fn, value))
@@ -204,6 +207,7 @@ def _read(node: ast.AST, module: Module, cls: Class | None, fn: Function) -> Non
             _import(node, fn)
         case ast.ClassDef():
             found = Class(node.name, module.path, tuple(_expr(b) for b in node.bases))
+            found.is_dataclass = any("dataclass" in ast.unparse(d) for d in node.decorator_list)
             module.classes[node.name] = found
             found.setting_prefix = _setting_prefix(node, found, module)
             for child in node.body:
@@ -327,8 +331,9 @@ def _ignored(target: ast.expr) -> bool:
 
 def _branch(node: ast.AST) -> Branch | None:
     match node:
-        case ast.If(body=body, orelse=orelse):
-            return Branch((_arm(body), *([_arm(orelse)] if orelse else [])), bool(orelse))
+        case ast.If(test=test, body=body, orelse=orelse):
+            arms = (_arm(body), *([_arm(orelse)] if orelse else []))
+            return Branch(arms, bool(orelse), _expr(test))
         case ast.Match(cases=cases):
             last = cases[-1]
             rest = isinstance(last.pattern, ast.MatchAs) and last.pattern.pattern is None

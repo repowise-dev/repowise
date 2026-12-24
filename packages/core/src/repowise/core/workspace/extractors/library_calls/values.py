@@ -10,10 +10,11 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import islice, product
 
 from ..http.python_libraries import PYTHON_HTTP_LIBRARIES
+from .choices import go_together
 from .expressions import (
     Call,
     Choice,
@@ -45,6 +46,7 @@ from .templates import (
     Template,
     is_setting,
     is_unknown,
+    merged,
     or_else,
     quoted,
     replaced,
@@ -114,6 +116,10 @@ class Frame:
     this: Instance | None = None
     #: The class whose body the expression is written in.
     body: Class | None = None
+
+    def at(self, fn: Function, line: int) -> Frame:
+        """*line* of *fn*, which is this frame's function or one around it."""
+        return Frame(fn, line, self.args if fn is self.fn else {}, self.this)
 
 
 _CLIENTS = {f"{lib.module}.{name}" for lib in PYTHON_HTTP_LIBRARIES for name in lib.clients}
@@ -201,6 +207,11 @@ class Values:
             case Table():
                 return [Container(expr, frame)]
             case Member(of=of, name=name):
+                if of == This():
+                    live, settled = frame.fn.reaching(f".{name}", frame.line)
+                    if settled:
+                        at = [(a.value, replace(frame, line=a.line)) for a in live]
+                        return self._one_of(at, depth) or [(Hole(name),)]
                 owners = self._of(of, frame, depth)
                 return [v for owner in owners for v in self._member(owner, name, depth)]
             case Item(of=Member(name="config"), key=Text(text=key)):
@@ -229,6 +240,7 @@ class Values:
         An empty value after a ``/`` is the unset state of a segment, not one that is sent.
         """
         options: list[list[Template]] = []
+        parts = tuple(parts)
         for part in parts:
             texts = self._templates(part, frame, depth)
             if options and all(
@@ -236,8 +248,20 @@ class Values:
             ):
                 texts = [t for t in texts if any(t)] or texts
             options.append(texts)
-        for chosen in product(*options):
-            yield tuple(piece for template in chosen for piece in template)
+        for chosen in self.together([(part, frame) for part in parts], options):
+            yield merged(piece for template in chosen for piece in template)
+
+    def together(
+        self, parts: Iterable[tuple[Expr, Frame]], options: list[list[Template]]
+    ) -> Iterable[tuple[Template, ...]]:
+        """One of the *options* of each of *parts*, in every way.
+
+        Not known when two that have several are chosen together.
+        """
+        several = [at for at, texts in zip(parts, options, strict=True) if len(texts) > 1]
+        if len(several) > 1 and go_together(self._project, several):
+            return [((UNSETTLED,),) * len(options)]
+        return product(*options)
 
     def _either(self, options: tuple[Expr, ...], frame: Frame, depth: int) -> list[Value]:
         """The values ``a or b or c`` can have: an unset or unknown one leaves it to the next."""
@@ -455,14 +479,15 @@ class Values:
 
     def _field(self, this: Instance, name: str, depth: int) -> list[Value]:
         """What the attribute *name* of *this* is given, in its class or the nearest base."""
-        return self._inherited(this.cls, name, this, depth)
+        found = self._inherited(this.cls, name, this, depth)
+        return (self._from_constructor(this, name, depth) if found else []) or found
 
     def _inherited(self, cls: Class, name: str, this: Instance, depth: int) -> list[Value]:
         module = self._project.module(cls.path)
         if module is None or depth > _MAX_DEPTH:
             return []
         out: list[Value] = []
-        for given in cls.fields.get(name, ()):
+        for given in self._given(cls, name):
             if given.value != _NOTHING and id(given) not in self._open:
                 self._open.add(id(given))
                 out += self._of(given.value, self._where(given, cls, module, this), depth)
@@ -472,6 +497,36 @@ class Values:
                 if isinstance(found, Class) and found is not cls and not out:
                     out = self._inherited(found, name, this, depth + 1)
         return out
+
+    def _given(self, cls: Class, name: str) -> list[Given]:
+        """What the attribute *name* can hold: not a value that its constructor writes over."""
+        given = cls.fields.get(name, [])
+        fn = next((m for m in cls.methods.values() if m.constructs), None)
+        if fn is None:
+            return given
+        live, settled = fn.reaching(f".{name}", _END)
+        kept = {id(a.value) for a in live}
+        return [g for g in given if (id(g.value) in kept if g.fn is fn else g.fn or not settled)]
+
+    def _from_constructor(self, this: Instance, name: str, depth: int) -> list[Value]:
+        """What the field *name* is given by the call that made *this*, of a class that writes no
+        constructor: a dataclass, a settings class, a pydantic model."""
+        call = this.call
+        if call is None or this.frame is None or self._constructor(this.cls) is not None:
+            return []
+        if name in call.keywords:
+            return self._of(call.keywords[name], this.frame, depth)
+        in_order = this.cls.is_dataclass and (call.args or "*" in call.keywords)
+        return [(Hole(name),)] if in_order or "**" in call.keywords else []
+
+    def _constructor(self, cls: Class | None) -> Function | None:
+        for _ in range(_MAX_DEPTH):
+            if cls is None:
+                break
+            if fn := next((m for m in cls.methods.values() if m.constructs), None):
+                return fn
+            cls = next(iter(self._bases(cls)), None)
+        return None
 
     def _where(self, given: Given, cls: Class, module: Module, this: Instance) -> Frame:
         if given.fn is None:
@@ -518,15 +573,21 @@ class Values:
 
     def _built(self, call: Call, frame: Frame, depth: int) -> list[Value]:
         """The text a function builds from its arguments: ``str(x)``, ``urljoin(base, path)``."""
+        if self._project.callees(frame.fn, call):  # the repo's own of that name
+            return []
         if call.name in _SAME_ARGUMENT and call.args:
             return self._of(call.args[0], frame, depth)
         if call.name in _QUOTES and call.args:
-            whole = len(call.args) > 1 or "safe" in call.keywords
+            given = call.keywords.get("safe", call.args[1] if len(call.args) > 1 else None)
+            safe = given.text if isinstance(given, Text) else None
+            if given is None:
+                safe = "/" if call.name == "quote" else ""
             texts = self._templates(call.args[0], frame, depth)
-            return [quoted(t, "" if whole else "/") for t in texts]
+            return [quoted(t, safe) if safe is not None else (Hole("quoted"),) for t in texts]
         if call.name == "urljoin" and len(call.args) == 2:
             bases, paths = (self._templates(a, frame, depth) for a in call.args)
-            return [url_joined(base, path) for base, path in product(bases, paths)]
+            pairs = self.together([(a, frame) for a in call.args], [bases, paths])
+            return [url_joined(base, path) for base, path in pairs]
         return []
 
     def _made(self, call: Call, frame: Frame, depth: int) -> list[Value]:
@@ -556,7 +617,25 @@ class Values:
         defaults = {name: value for name, value in fn.params.items() if value is not None}
         args = {k: (v, Frame(fn)) for k, v in defaults.items()}
         args |= {k: (v, frame) for k, v in fn.bind(call).items()}
-        return self._one_of(((r.value, Frame(fn, r.line, args, this)) for r in fn.returns), depth)
+        returns = [
+            r for r in fn.returns if self._runs(r.line, Frame(fn, r.line, args, this), depth)
+        ]
+        return self._one_of(((r.value, Frame(fn, r.line, args, this)) for r in returns), depth)
+
+    def _runs(self, line: int, frame: Frame, depth: int) -> bool:
+        """Whether the tests that what is passed settles let the function of *frame* reach *line*."""
+        at = frame.fn.block(line)
+        for b, branch in enumerate(frame.fn.branches):
+            before = tuple(x for x in frame.fn.block(branch.arms[0].start) if x[0] != b)
+            if branch.test is None or branch.arms[0].start > line or at[: len(before)] != before:
+                continue
+            holds = self._holds(branch.test, replace(frame, line=branch.arms[0].start), depth)
+            in_first = (b, 0) in at
+            if holds is False and in_first:
+                return False
+            if holds and not in_first and ((b, 1) in at or branch.arms[0].leaves):
+                return False
+        return True
 
     def _method(self, this: Instance, fn: Function) -> Function | None:
         """What *this* has in the place of *fn*, a method its class or a base of it declares.
@@ -587,6 +666,8 @@ class Values:
                 texts, cuts = (self._templates(x, frame, depth) for x in (receiver, what))
                 return [trimmed(t, call.name, cut) for t, cut in product(texts, cuts)]
             case (start, stop) if call.name == "slice":
+                if any(x != _NOTHING and _number(x) is None for x in (start, stop)):
+                    return [(Hole("slice"),)]
                 texts = self._templates(receiver, frame, depth)
                 return [sliced(t, _number(start) or 0, _number(stop)) for t in texts]
             case (old, new) if call.name == "replace":

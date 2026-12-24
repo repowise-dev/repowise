@@ -7,6 +7,7 @@ an ``.env`` file of its own repo.
 
 from __future__ import annotations
 
+import posixpath
 from collections import defaultdict
 from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
@@ -15,7 +16,7 @@ from repowise.core.workspace.deployed import APP, deployed_units
 from repowise.core.workspace.service_names import ENV, ServiceName, ServiceNameMap
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from repowise.core.workspace.contracts import Contract
 
@@ -38,23 +39,26 @@ class SettingValues:
         self._place = place
 
     @cached_property
-    def _set(self) -> dict[tuple[str, str], list[_Set]]:
-        """By repo and setting, what each program of the repo is given."""
+    def _set(self) -> tuple[dict[tuple[str, str], list[_Set]], dict[str, set[str]]]:
+        """By repo and setting what each program of the repo is given, and the programs' folders."""
         out: dict[tuple[str, str], list[_Set]] = defaultdict(list)
+        folders: dict[str, set[str]] = defaultdict(set)
         for unit in deployed_units(self._names, {}).units:
-            for w in unit.workloads if unit.kind == APP else ():
+            if unit.kind != APP:
+                continue
+            folders[unit.repo].add(unit.folder)
+            for w in unit.workloads:
                 for key, host in w.hosts:
                     out[unit.repo, key.lower()].append(_Set(unit.folder, host, w.source, w.file))
-        return out
+        return out, folders
 
     def of(self, call: Contract) -> ServiceName | None:
         """Where the setting *call* starts with leads, None when no file says so for its program."""
         key = str(call.meta.get("base_token") or "").lower()
         known = self._names.lookup(key, ENV)
-        rows = self._nearest(self._set.get((call.repo, key), []), call.file_path)
+        rows = self._rows(call.repo, key, call.file_path)
         if not rows:
-            in_env_file = known is not None and known.source == "env_file"
-            return known if in_env_file and known.file.startswith(f"{call.repo}/") else None
+            return known if known is not None and self._is_own_env_file(known, call) else None
         repos = {self._place(row.host) for row in rows}
         repo = repos.pop() if len(repos) == 1 else None
         if repo is None:
@@ -63,9 +67,31 @@ class SettingValues:
         path = known.value_path if known is not None and known.repo == repo else None
         return ServiceName(key, ENV, repo, rows[0].source, rows[0].file, path)
 
-    @staticmethod
-    def _nearest(rows: list[_Set], file: str) -> list[_Set]:
-        """The *rows* of the program *file* is in; all of them for code no one program holds."""
-        around = [r for r in rows if not r.folder or file.startswith(f"{r.folder}/")]
-        deepest = max((len(r.folder) for r in around), default=0)
-        return [r for r in around if len(r.folder) == deepest] or rows
+    def _rows(self, repo: str, key: str, file: str) -> list[_Set]:
+        """What the program *file* is in is given; what all are for code no one program holds."""
+        given, folders = self._set
+        rows = given.get((repo, key), [])
+        own = _around(folders.get(repo, ()), file)
+        return rows if own is None else [r for r in rows if r.folder == own]
+
+    def _is_own_env_file(self, known: ServiceName, call: Contract) -> bool:
+        """Whether *known* is from an ``.env`` file around *call*, in the same program.
+
+        Ceiling: the map keeps one value a key, so two repos whose ``.env`` files
+        disagree leave each call its default.
+        """
+        repo, _, file = known.file.partition("/")
+        folder = posixpath.dirname(file)
+        if known.source != "env_file" or repo != call.repo or not _holds(folder, call.file_path):
+            return False
+        programs = self._set[1].get(repo, ())
+        return not folder or _around(programs, call.file_path) in (None, _around(programs, file))
+
+
+def _holds(folder: str, file: str) -> bool:
+    return not folder or file.startswith(f"{folder}/")
+
+
+def _around(folders: Iterable[str], file: str) -> str | None:
+    """The deepest of *folders* that holds *file*."""
+    return max((f for f in folders if _holds(f, file)), key=len, default=None)

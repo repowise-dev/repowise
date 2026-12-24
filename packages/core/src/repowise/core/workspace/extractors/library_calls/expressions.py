@@ -178,6 +178,8 @@ class Branch:
 
     arms: tuple[Arm, ...]
     total: bool
+    #: What has to hold for the first arm to run.
+    test: Expr | None = None
 
 
 #: The arms a line is in, outermost first: which branch of its function, and which arm of it.
@@ -200,6 +202,7 @@ class Function:
     positional: int = 0
     #: The type written on a parameter, without ``Optional`` or ``| None`` around it.
     types: dict[str, Expr] = field(default_factory=dict)
+    #: By name, and by ``.name`` for an attribute of the method's own object.
     assigned: dict[str, list[Assigned]] = field(default_factory=dict)
     returns: list[Assigned] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
@@ -211,9 +214,14 @@ class Function:
     constructs: bool = False
 
     def bind(self, call: Call) -> dict[str, Expr]:
-        """The argument *call* gives each parameter it names."""
-        named = {k: v for k, v in call.keywords.items() if k in self.params}
-        return dict(zip(list(self.params)[: self.positional], call.args, strict=False)) | named
+        """The argument *call* gives each parameter it names, or may give in a ``*`` or ``**``."""
+        positional = list(self.params)[: self.positional]
+        given = dict(zip(positional, call.args, strict=False))
+        given |= {k: v for k, v in call.keywords.items() if k in self.params}
+        # A constructor's `**` holds settings; another function's is mostly passed on as it came.
+        spread = [*(positional if "*" in call.keywords else ())]
+        spread += self.params if self.constructs and "**" in call.keywords else ()
+        return {name: Unread(name) for name in spread if name not in given} | given
 
     def around(self) -> set[Function]:
         """This function and those it is nested in."""
@@ -239,9 +247,10 @@ class Function:
         the branch once every arm that goes on has one.
         """
         here, out = self.block(line), list[Assigned]()
+        read = Member(This(), name[1:]) if name.startswith(".") else Name(name)
         settled: set[Block] = set()
         for a in reversed(self.assigned.get(name, ())):
-            before = a.line < line or (a.line == line and Name(name) not in within(a.value))
+            before = a.line < line or (a.line == line and read not in within(a.value))
             at = self.block(a.line)
             if not before or not self._leads(at, here):
                 continue
@@ -278,6 +287,8 @@ class Class:
     #: Attribute -> each value it is given.
     fields: dict[str, list[Given]] = field(default_factory=dict)
     methods: dict[str, Function] = field(default_factory=dict)
+    #: Its fields are the arguments of its constructor, in the order they are written.
+    is_dataclass: bool = False
     #: What the environment puts in front of its fields' names; None when it gives them no value.
     setting_prefix: str | None = None
 

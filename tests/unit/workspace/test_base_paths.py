@@ -406,6 +406,48 @@ def test_a_default_gives_way_to_the_address_set_on_the_calls_own_program(
     assert {call.meta["path"] for call in calls} == {"/v1/x"}
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "web/compose.yml": "services:\n  a:\n    build: ./a\n    environment:\n"
+            "      API_URL: http://orders/v2\n  b:\n    build: ./b\n"
+        },
+        {"web/a/.env": "API_URL=http://orders/v2\n"},
+    ],
+)
+def test_the_address_of_one_program_is_not_its_neighbours(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    for rel in ("web/a/main.py", "web/b/main.py", "orders/main.py"):
+        _write(tmp_path, rel, "")
+    for rel, text in files.items():
+        _write(tmp_path, rel, text)
+    names = build_service_name_map({r: tmp_path / r for r in ("web", "orders")})
+    meta = {"host": "localhost", "base_token": "API_URL", "default_base": "/v1"}
+    own, other = (_http("web", "consumer", "/v1/x", file=f"{p}/main.py", **meta) for p in "ab")
+    annotate_consumer_targets([own, other], {}, names)
+    assert (own.meta.get("target_repo"), own.meta["path"]) == ("orders", "/v2/x")
+    assert (other.meta.get("target_repo"), other.meta["path"]) == (None, "/v1/x")
+
+
+def test_a_deployed_address_and_what_the_call_keeps_of_it(tmp_path: Path) -> None:
+    _write(tmp_path, "web/main.py", "")
+    _write(tmp_path, "web/compose.yml", _compose("build: .", "http://orders"))
+    names = build_service_name_map({"web": tmp_path / "web", "orders": tmp_path / "orders"})
+    token = {"base_token": "API_URL"}
+    root = _http("web", "consumer", "/v1", file="main.py", default_base="/v1", **token)
+    annotate_consumer_targets([root], {}, names)
+    assert root.contract_id == "http::GET::/"
+
+    # `urljoin(API_URL, "/x")` keeps the host of the address, not its path.
+    _write(tmp_path, "web/compose.yml", _WEB)
+    names = build_service_name_map({"web": tmp_path / "web", "orders": tmp_path / "orders"})
+    call = _http("web", "consumer", "/x", file="main.py", base_host_only=True, **token)
+    annotate_consumer_targets([call], {}, names)
+    assert (call.meta["target_repo"], call.meta["path"]) == ("orders", "/x")
+
+
 @pytest.mark.parametrize("bases", [{"API_URL": "users"}, {"api.example.com": "users"}])
 def test_service_bases_place_a_call_with_a_default_address(
     tmp_path: Path, bases: dict[str, str]

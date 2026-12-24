@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
+from functools import partial
+from typing import Any
 from urllib.parse import quote, urljoin
 
 from .expressions import Call, Expr, Function, Item, Text, Unread
@@ -26,6 +28,8 @@ class Hole:
 
     name: str
     unset: Template | None = None
+    #: Only its host is used: ``urljoin`` with a rooted path drops the path of its value.
+    host_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,8 +44,16 @@ class Param:
     name: str
     unset: Template | None = None
     own: bool = False
-    #: What ``urljoin`` makes of it: ``base`` keeps its host, ``path`` may replace the base's own.
-    joined: str = ""
+    #: ``urljoin`` puts it after a base, whose own path it may replace.
+    joined: bool = False
+    #: What the code does to the passed text, first to last. *unset* has it done already.
+    edits: tuple[Edit, ...] = ()
+
+    def given(self, text: Template) -> Template:
+        """What stands for the parameter when its caller passes *text*."""
+        for operation, args in self.edits:
+            text = _EDITS[operation](text, *args)
+        return or_else(text, self.unset)
 
 
 #: What stands for a value with too many alternatives. A path that holds it is not known.
@@ -49,6 +61,19 @@ UNSETTLED = Hole("")
 
 #: A text: written parts, and a hole for each part the code does not settle.
 Template = tuple[str | Hole | Param, ...]
+#: The name of one of :data:`_EDITS`, and its arguments after the text.
+Edit = tuple[str, tuple[Any, ...]]
+
+
+def merged(pieces: Iterable[str | Hole | Param]) -> Template:
+    """*pieces* as one template: written parts next to each other are one, and none is empty."""
+    out: list[str | Hole | Param] = []
+    for piece in pieces:
+        if isinstance(piece, str) and out and isinstance(out[-1], str):
+            out[-1] += piece
+        elif piece != "":
+            out.append(piece)
+    return tuple(out)
 
 
 def starts_with(template: Template) -> str:
@@ -96,30 +121,59 @@ def written_out(template: Template) -> Template:
     )
 
 
+def _edited(piece: Hole | Param, operation: str, *args: Any) -> Template:
+    """*piece* after *operation* of :data:`_EDITS`.
+
+    A parameter keeps it for the text its caller passes. A setting whose path it
+    changes is its default from here on: a deployed value would come without the change.
+    """
+    if piece == UNSETTLED:
+        return (piece,)
+    unset = _EDITS[operation](piece.unset, *args) if piece.unset is not None else None
+    if isinstance(piece, Param):
+        written = all(isinstance(x, str) for a in args if isinstance(a, tuple) for x in a)
+        edits = (*piece.edits, (operation, args))
+        return (replace(piece, unset=unset, edits=edits),) if written else (UNSETTLED,)
+    if operation == "host":
+        return (replace(piece, unset=unset, host_only=True),)
+    if not is_setting(piece.name):
+        return (piece,)
+    same = unset is None or unset == trimmed(piece.unset or (), "rstrip", ("/",))
+    if (operation == "folder" and same) or (operation in TRIMS and args == (("/",),)):
+        return (replace(piece, unset=unset),)
+    return unset if unset is not None else (Hole("value"),)
+
+
 def quoted(template: Template, safe: str) -> Template:
-    """*template* with its written parts percent-encoded."""
-    return tuple(quote(p, safe=safe) if isinstance(p, str) else p for p in template)
+    """*template* percent-encoded."""
+    return merged(
+        x
+        for piece in template
+        for x in (
+            (quote(piece, safe=safe),) if isinstance(piece, str) else _edited(piece, "quote", safe)
+        )
+    )
 
 
 def sliced(template: Template, start: int, stop: int | None) -> Template:
     """``template[start:stop]``, where the cut falls inside the written ends."""
-    match template:
-        case (Hole(unset=tuple() as unset) | Param(unset=tuple() as unset),):
-            return (replace(template[0], unset=sliced(unset, start, stop)),)
-    if len(template) == 1 and isinstance(template[0], str):
-        return (template[0][start:stop],)
-    return _cut(template, start, stop)
-
-
-def _cut(template: Template, start: int, stop: int | None) -> Template:
-    first, last = starts_with(template), template[-1] if template else ""
-    if start >= 0 and stop is None and len(first) > start:
-        return (first[start:], *template[1:])
-    if not start and stop is not None and stop < 0 and isinstance(last, str) and len(last) >= -stop:
-        return (*template[:-1], last[:stop])
+    if len(template) == 1:
+        piece = template[0]
+        if isinstance(piece, str):
+            return merged((piece[start:stop],))
+        return _edited(piece, "slice", start, stop)
+    if start and stop is not None:
+        return sliced(sliced(template, start, None), 0, stop) if stop < 0 < start else (UNSETTLED,)
+    if not template or not (start or stop):
+        return template if stop is None else ()
+    end = template[0 if start else -1]
+    if start < 0 or (stop or 0) > 0:
+        return (UNSETTLED,)
+    if isinstance(end, str) and len(end) < abs(start or stop or 0):
+        return (UNSETTLED,)
     # An unknown end stays unknown, so ``base[:-1]`` is still a base.
-    known = first if start else isinstance(last, str)
-    return (UNSETTLED,) if known else template
+    cut = sliced((end,), start, stop)
+    return merged((*cut, *template[1:]) if start else (*template[:-1], *cut))
 
 
 def slots(call: Call, text: str) -> Iterator[Expr]:
@@ -143,47 +197,54 @@ def slots(call: Call, text: str) -> Iterator[Expr]:
     yield Text(text[at:])
 
 
-def _host_and_path(url: str) -> tuple[str, str]:
-    """*url* cut after its host: ``http://h/a`` is ``http://h`` and ``/a``."""
-    end = url.find("/", url.find("://") + 3) if "://" in url else 0
-    return (url[:end], url[end:]) if end >= 0 else (url, "")
-
-
 def url_joined(base: Template, path: Template) -> Template:
     """``urljoin(base, path)``: a rooted path replaces the base's own, any other its last part."""
     if all(isinstance(piece, str) for piece in (*base, *path)):
         try:
-            return (urljoin("".join(map(str, base)), "".join(map(str, path))),)
+            return merged((urljoin("".join(map(str, base)), "".join(map(str, path))),))
         except ValueError:  # an invalid host
             return (UNSETTLED,)
     match path:
         case (Param() as piece, *rest):
-            return (*_folder(base), "/", replace(piece, joined="path"), *rest)
+            return merged((*_folder(base), "/", replace(piece, joined=True), *rest))
     start = starts_with(path)
     if start.startswith("."):
         return (UNSETTLED,)
     if start.startswith("?") or not any(path):
-        return (*base, *path)
+        return merged((*base, *path))
     if re.match(r"\w+://", start):
         return path
     if start.startswith("/"):
-        return (*_host(base), *path)
-    return (*_folder(base), "/", *path)
+        return merged((*_host(base), *path))
+    return merged((*_folder(base), "/", *path))
 
 
 def _host(base: Template) -> Template:
     """*base* up to its path. One that ends in a hole may be all host."""
-    match base:
-        case (Hole(unset=tuple() as unset) as setting,):
-            return (replace(setting, unset=_host(unset)),)
-        case (Param() as piece,):
-            return (replace(piece, joined="base"),)
-    if not base or not isinstance(base[-1], str):
-        return base
-    host, own = _host_and_path(starts_with(base))
-    if own or len(base) == 1:
-        return (host,)
-    return base[: 2 if host else 1]
+    out: list[str | Hole | Param] = []
+    for i, piece in enumerate(base):
+        if not isinstance(piece, str):
+            out += [piece] if i else _edited(piece, "host")
+            continue
+        after = piece.find("://") + 3 if "://" in piece else 0  # `${scheme}://h` too
+        end = piece.find("/", after)
+        out.append(piece if end < 0 else piece[:end])
+        if end >= 0:
+            break
+    return merged(out)
+
+
+def _folder(base: Template) -> Template:
+    """*base* up to the last ``/`` of its path."""
+    for i in range(len(base) - 1, -1, -1):
+        piece = base[i]
+        if isinstance(piece, str):
+            after = piece.find("://") + 3 if not i and "://" in piece else 0
+            if (end := piece.rfind("/", after)) >= 0:
+                return merged((*base[:i], piece[:end]))
+        elif not i and len(base) == 1:
+            return _edited(piece, "folder")
+    return base
 
 
 def filled(template: Template, given: Mapping[Param, Template]) -> Template:
@@ -193,22 +254,9 @@ def filled(template: Template, given: Mapping[Param, Template]) -> Template:
         text = given.get(piece) if isinstance(piece, Param) else None
         if text is None or not isinstance(piece, Param):
             out = (*out, piece)
-        elif piece.joined == "path":
-            out = url_joined(out, text)
         else:
-            out = (*out, *(_host(text) if piece.joined else text))
-    return out
-
-
-def _folder(base: Template) -> Template:
-    """*base* up to the last ``/`` of its path."""
-    match base:
-        case (Hole(unset=tuple() as unset) as setting,):
-            return (replace(setting, unset=_folder(unset)),)
-        case (*before, str() as last):
-            host, own = _host_and_path(last) if not before else ("", last)
-            return (*before, host + own[: max(own.rfind("/"), 0)])
-    return base
+            out = url_joined(out, text) if piece.joined else (*out, *text)
+    return merged(out)
 
 
 def trimmed(template: Template, operation: str, what: Template) -> Template:
@@ -219,23 +267,38 @@ def trimmed(template: Template, operation: str, what: Template) -> Template:
         return template
     first = operation in _AT_START
     end = template[0 if first else -1]
-    if not isinstance(end, str) and end.unset:
-        end = replace(end, unset=trimmed(end.unset, operation, what))
-        return (end, *template[1:]) if first else (*template[:-1], end)
+    rest = template[1:] if first else template[:-1]
     if not isinstance(end, str):
-        return template
-    if not all(isinstance(piece, str) for piece in what):
+        cut = _edited(end, operation, what)
+    elif not all(isinstance(piece, str) for piece in what):
         return (UNSETTLED,)
-    cut: str = getattr(end, operation)("".join(map(str, what)))
-    return (cut, *template[1:]) if first else (*template[:-1], cut)
+    else:
+        cut = merged((getattr(end, operation)("".join(map(str, what))),))
+        if not cut and operation in ("lstrip", "rstrip"):
+            return trimmed(rest, operation, what)
+    return merged((*cut, *rest) if first else (*rest, *cut))
 
 
 def replaced(template: Template, old: str, new: Template) -> Template:
-    """*template* with *new* for each *old* in its written parts."""
+    """*template* with *new* for each *old* in it."""
     out: list[str | Hole | Param] = []
     for piece in template:
-        first, *rest = piece.split(old) if old and isinstance(piece, str) else [piece]
+        if not isinstance(piece, str):
+            out += _edited(piece, "replace", old, new)
+            continue
+        first, *rest = piece.split(old) if old else [piece]
         out.append(first)
         for part in rest:
             out += [*new, part]
-    return tuple(out)
+    return merged(out)
+
+
+#: What the code can do to a text, by name: each takes the text, then its own arguments.
+_EDITS: dict[str, Callable[..., Template]] = {
+    "quote": quoted,
+    "slice": sliced,
+    "replace": replaced,
+    "host": _host,
+    "folder": _folder,
+    **{name: partial(lambda name, t, what: trimmed(t, name, what), name) for name in TRIMS},
+}
