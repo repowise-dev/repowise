@@ -610,9 +610,10 @@ def _vitest_json_options(data: object) -> dict[str, Any] | None:
 
 def _json_config(name: str, text: str) -> tuple[bool, dict[str, Any] | None]:
     try:
-        data = json.loads(text)
+        data = json.loads(text.removeprefix("\ufeff"))
     except (ValueError, RecursionError):
-        return name != "package.json", None
+        # A manifest that does not parse may still hold a Jest config.
+        return name != "package.json" or '"jest"' in text, None
     if name == "package.json":
         if not isinstance(data, Mapping) or "jest" not in data:
             return False, None

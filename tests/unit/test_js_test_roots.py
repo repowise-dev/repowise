@@ -106,6 +106,20 @@ def test_options_extracted_from_parsed_package_json() -> None:
     assert js_test_config("README.md", "hello") == (False, None)
 
 
+def test_a_manifest_that_does_not_parse_leaves_its_folder_unknown() -> None:
+    root = ("jest.config.json", '{"testMatch": ["**/*.it.ts"]}')
+    jest = '{"jest": {"testMatch": ["**/*.unit.ts"]}'
+    broken = read_js_test_roots([root, ("app/package.json", jest)])
+    assert broken.collects("app/a.it.ts") is None
+    assert broken.collects("b.it.ts") is True
+    # A byte order mark is no error.
+    marked = read_js_test_roots([root, ("app/package.json", "\ufeff" + jest + "}")])
+    assert marked.collects("app/a.unit.ts") is True
+    # Nor does a broken manifest without a Jest key hide the config above it.
+    other = read_js_test_roots([root, ("app/package.json", '{"name": ')])
+    assert other.collects("app/a.it.ts") is True
+
+
 def test_a_test_key_inside_a_plugin_option_is_not_the_test_block() -> None:
     config = (
         "export default defineConfig({\n"
