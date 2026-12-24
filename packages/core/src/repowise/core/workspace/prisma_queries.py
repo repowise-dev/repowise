@@ -734,7 +734,12 @@ class _Reader:
         out: list[StatementSite] = []
         for scope in self._call_scopes(node, file, delegate, first):
             out.extend(self._scope_sites(file, line, delegate, op, first, scope))
-        return out
+        # The helper holds the sites of every caller's model, and one run sends one of them.
+        if delegate.type == "property_identifier" or not _depends(
+            self.value(delegate, _Scope(file, _named_function_of(node, file), None))
+        ):
+            return out
+        return [replace(s, via="passed") if s.via == "model" else s for s in out]
 
     def _call_scopes(self, node: Any, file: _File, delegate: Any, first: Any) -> list[_Scope]:
         """The scopes a call is read in: its function's own, or one per caller
@@ -761,8 +766,7 @@ class _Reader:
                 return []  # not a model of this schema: not a Prisma call
         if model is None:
             return [_open(file.path, line, None, None, "select" if _OPS[op] in _READS else None)]
-        call = _Call(self.schema, model, file.path, line, self.hooked)
-        return call.sites(_OPS[op], args_val)
+        return _Call(self.schema, model, file.path, line, self.hooked).sites(_OPS[op], args_val)
 
     def escapes(self, file: _File) -> list[StatementSite]:
         """``recv.<delegate>`` handed on, not called (``repo = prisma.user``),
