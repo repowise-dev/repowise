@@ -281,7 +281,8 @@ def test_an_indexed_or_defined_name_keeps_its_similar_names(names, kind, kept):
     assert len(out["results"]) == kept
 
 
-def test_a_symbol_with_the_last_name_of_a_dotted_query_is_never_cut():
+@pytest.mark.parametrize("query", ["lib.Open", "open(", '"open"'])
+def test_a_symbol_with_the_last_name_of_the_query_is_never_cut(query):
     names = ["open_a", "open_b", "open_c", "open_d", "open"]
     out = {
         "results": [{"name": n, "path": f"{n}.py"} for n in names],
@@ -289,7 +290,7 @@ def test_a_symbol_with_the_last_name_of_a_dotted_query_is_never_cut():
         "exact_match": False,
     }
 
-    _cut_loose_symbols(out, "lib.Open", {"open"})
+    _cut_loose_symbols(out, query, {"open"})
 
     assert [r["name"] for r in out["results"]] == ["open_a", "open_b", "open_c", "open"]
     assert out["fuzzy_omitted"] == 1

@@ -440,7 +440,7 @@ def _cut_loose_symbols(response: dict, query: str, names: set[str]) -> None:
         or any(line.get("kind") == "definition" for line in lines)
     ):
         return
-    last = re.split(r"[.:/]", query.strip().lower())[-1]
+    last = (re.findall(r"\w+", query.lower()) or [""])[-1]
     kept, cut = rows[:_MAX_LOOSE_SYMBOLS], []
     for row in rows[_MAX_LOOSE_SYMBOLS:]:
         (kept if (row.get("name") or "").lower() == last else cut).append(row)
