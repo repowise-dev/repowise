@@ -18,6 +18,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import networkx as nx
@@ -25,6 +26,7 @@ import networkx as nx
 from repowise.core.analysis.execution_graph import is_excluded_execution_path
 from repowise.core.analysis.execution_roles import seed_roles
 from repowise.core.build_units.services import NO_SERVICES, RepoServices, services_of_build
+from repowise.core.code_origin import UNMAINTAINED_ORIGINS
 from repowise.core.entry_candidacy import GLUE_STEMS, has_python_main_guard
 from repowise.core.git_refs import project_name
 from repowise.core.ingestion.languages.registry import REGISTRY
@@ -71,9 +73,17 @@ def collect_entries(
     read: LineReader,
     repo_root: Path | str | None,
     services: RepoServices = NO_SERVICES,
+    origins: Mapping[str, str] = MappingProxyType({}),
 ) -> EntryList:
-    """Every known entry of the repository. *files* are its ``FileInfo``."""
-    programs = list(_programs(graph, list(files), read, repo_root, services))
+    """Every known entry of the repository. *files* are its ``FileInfo``, *origins*
+    their ``code_origin``: what is generated or vendored has no entry of ours."""
+
+    def ours(path: str) -> bool:
+        return origins.get(path) not in UNMAINTAINED_ORIGINS
+
+    # Left out before the names are given: the program they tell apart may be ours.
+    own = [f for f in files if not f.is_entry_point or ours(f.path)]
+    programs = list(_programs(graph, own, read, repo_root, services))
     started = {e.node for e in programs}
     named = {e.file for e in programs if e.source != e.file}
     program = program_name(repo_root, graph)
@@ -91,7 +101,9 @@ def collect_entries(
     ]
     unique: dict[tuple[Any, ...], Entry] = {}
     for entry in found:
-        if not is_test_symbol(graph, entry.node):
+        # A route is where the server registers it, also when its function is generated.
+        declared_in = entry.source.rpartition(":")[0] if entry.kind == ROUTE else entry.node
+        if ours(file_of_symbol(declared_in)) and not is_test_symbol(graph, entry.node):
             placed = _placed(graph, entry, services)
             # With no known function two declarations share the file, not the line.
             key = (entry.kind, entry.name, entry.node, placed.line, placed.program)
@@ -407,6 +419,8 @@ def entries_of_build(
 def _collect(
     graph_builder: Any, parsed_files: Collection[Any], routes: Iterable[Route]
 ) -> EntryList:
+    from repowise.core.pipeline.held_routes import origins_of_build
+
     # The builder's own win: framework rules mark entry points on them.
     parsed: Mapping[str, Any] = {
         **{p.file_info.path: p for p in parsed_files},
@@ -424,6 +438,7 @@ def _collect(
         read=line_reader(root, getattr(graph_builder, "_source_map", None)),
         repo_root=root,
         services=services_of_build(graph_builder),
+        origins=origins_of_build(graph_builder, parsed.values()),
     )
 
 

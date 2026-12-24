@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
-class _RunOrigins(Mapping[str, str]):
+class RunOrigins(Mapping[str, str]):
     """``code_origin`` of the files a run parsed, as its health pass stores it."""
 
     def __init__(
@@ -40,7 +40,7 @@ class _RunOrigins(Mapping[str, str]):
         repo_path: Path,
         parsed_files: Iterable[Any],
         source_map: Mapping[str, bytes],
-        generated: Iterable[str],
+        generated: Iterable[str] = (),
     ) -> None:
         from repowise.core.git_refs import project_name
 
@@ -115,7 +115,7 @@ def _run_index(
         repo_path.name,
         symbols,
         repo_id="",
-        origins=_RunOrigins(repo_path, parsed_files, source_map, generated),
+        origins=RunOrigins(repo_path, parsed_files, source_map, generated),
         externals=externals,
         graph=graph,
     )
@@ -291,6 +291,17 @@ async def hold_stored_routes(session: Any, repo_id: str, graph_builder: Any) -> 
     except Exception as exc:
         return _hold_none(graph_builder, repr(exc))
     graph_builder.held_routes = HeldRoutes(tuple(routes), fingerprint, fresh=False)
+
+
+def origins_of_build(graph_builder: Any, parsed_files: Iterable[Any]) -> Mapping[str, str]:
+    """The origins the run judged its routes by, else those of *parsed_files*."""
+    held = getattr(graph_builder, "held_routes", None)
+    if held is not None and held.origins is not None:
+        return held.origins
+    root = getattr(graph_builder, "_repo_path", None)
+    if root is None:
+        return {}
+    return RunOrigins(Path(root), parsed_files, getattr(graph_builder, "_source_map", None) or {})
 
 
 def routes_to_store(graph_builder: Any) -> HeldRoutes | None:
