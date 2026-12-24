@@ -236,7 +236,8 @@ class _JsModules:
             return self._function(file_path, ref.name[0], depth + 1)
         if not ref.name:
             return None
-        return self._path(self._value(file_path, ref.name[0], depth + 1), list(ref.name[1:]))
+        value = self._value(file_path, ref.name[0], depth + 1)
+        return self._path(value, list(ref.name[1:]), depth + 1)
 
     def _export(self, file_path: str, name: str, depth: int = 0) -> tuple[str, Ref] | None:
         """What *file_path* exports as *name*, and the file that says so, past re-exports."""
@@ -294,23 +295,25 @@ class _JsModules:
             return None
         return self._value(target, ref.name[0], depth + 1)
 
-    def _path(self, value: _JsValue | None, members: list[str]) -> IndexedSymbol | None:
+    def _path(
+        self, value: _JsValue | None, members: list[str], depth: int = 0
+    ) -> IndexedSymbol | None:
         """The function *members* lead to from *value* (``controllers`` + ``users.list``)."""
         for member in members[:-1]:
             if value is None or value[1] is not None:
                 return None
-            value = self._exported_value(value[0], member)
-        return None if value is None or not members else self._method(value, members[-1])
+            value = self._exported_value(value[0], member, depth)
+        return None if value is None or not members else self._method(value, members[-1], depth)
 
-    def _method(self, value: _JsValue, name: str) -> IndexedSymbol | None:
+    def _method(self, value: _JsValue, name: str, depth: int = 0) -> IndexedSymbol | None:
         """The function *name* is on a module, object or class."""
         file_path, owner = value
         if owner is not None:
             return self.declared(file_path, f"{owner}::{name}", _JS_MEMBER_KINDS)
-        if self._export(file_path, name) is not None:
-            return self._exported_function(file_path, name)
-        whole = self._exported_value(file_path, DEFAULT)
-        return self._method(whole, name) if whole is not None and whole[1] is not None else None
+        if self._export(file_path, name, depth) is not None:
+            return self._exported_function(file_path, name, depth)
+        whole = self._exported_value(file_path, DEFAULT, depth)
+        return self._method(whole, name, depth) if whole is not None and whole[1] is not None else None
 
     def _imports(self, file_path: str) -> dict[str, tuple[str, str]]:
         if file_path not in self._bindings:

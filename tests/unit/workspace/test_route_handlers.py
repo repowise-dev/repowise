@@ -218,6 +218,15 @@ def test_a_barrel_with_no_function_of_its_own_is_followed(tmp_path: Path) -> Non
     assert (found["/a"], found["/b"]) == ("c/u.js::list", "c/u.js::list")
 
 
+def test_modules_exporting_each_others_member_end_the_search(tmp_path: Path) -> None:
+    files = {
+        "app.js": _APP + "import users from './a';\napp.get('/x', users.list);\n",
+        "a.js": "const b = require('./b');\nmodule.exports = { list: b.list };\n",
+        "b.js": "const a = require('./a');\nmodule.exports = { list: a.list };\n",
+    }
+    assert _handlers(tmp_path, files) == {"/x": None}
+
+
 def test_a_long_minified_module_is_read_in_linear_time(tmp_path: Path) -> None:
     started = time.process_time()
     exports = js_exports("export default {" + "e:x," * 60000 + "}")
