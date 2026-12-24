@@ -16,8 +16,8 @@ _CALL_RE = re.compile(rf"({_NAME})\s*(?:<[^()]*>\s*)?\(")
 _FUNCTION_RE = re.compile(r"\bfunc(?:tion)?\b|=>")
 _LITERAL_RE = re.compile(r"""(?:true|false|null|nil|undefined|this|[\d.]+|(['"`])[^'"`]*\1)?""")
 _COLLECTION_RE = re.compile(r"\{.*\}|\[.*\]", re.S)
-#: ``{ handler: list }`` and ``[auth, list]``, like one with a call in it: a collection that may hold the handler.
-_HOLDS_NAME_RE = re.compile(rf"[:\[,]\s*(?!(?:true|false|null|undefined)\b){_NAME}\s*[,}}\]]")
+#: ``{ handler: list }``, ``{ list }`` and ``[auth, list]``, like one with a call in it: a collection that may hold the handler.
+_HOLDS_NAME_RE = re.compile(rf"[:\[{{,]\s*(?!(?:true|false|null|undefined)\b){_NAME}\s*[,}}\]]")
 #: Ends the name of a call that makes the handler, given nothing to wrap.
 MADE = "()"
 #: ``this.list.bind(this)`` is ``this.list`` itself.

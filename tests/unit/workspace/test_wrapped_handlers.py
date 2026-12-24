@@ -19,13 +19,13 @@ from .test_route_handlers import _routes
         ("a.page(pm(hasID(a.List), auth.Read), 3)", ("auth.Read", "a.List")),
         ("wrap<Req>(list)", ("list",)),
         ("this.list.bind(this)", ("this.list",)),
-        ("wrap({ schema }, list)", ("list",)),
         ("login()", ("login()",)),
         ("log(serve('admin.css', 3, nil))", ("serve()",)),
         # An argument this cannot read may be the handler.
         ("wrap(controllers['x'].list)", ()),
         ("wrap(Service{}.List)", ()),
         ("wrap({ handler: list })", ()),
+        ("wrap({ list }, users.show)", ()),
         ("route({ handler: list }, onError)", ()),
         ("compose([auth, list], onError)", ()),
         ("compose([wrap(auth), wrap(list)], onError)", ()),
@@ -136,6 +136,8 @@ def test_a_wrapped_go_handler(tmp_path: Path) -> None:
         "wrap(ctx.Trim)",  # the receiver is not what it takes
         "Conv()",
         "Middleware()",
+        "timed(ListItems)",  # every service method takes a context
+        "wrap(Answer).Handle",  # what is called last is not read
     ],
 )
 def test_a_go_function_that_is_no_handler(tmp_path: Path, handler: str) -> None:
@@ -151,6 +153,7 @@ def test_a_go_function_that_is_no_handler(tmp_path: Path, handler: str) -> None:
         'func currentUser(r *http.Request) string { return "" }\n\n'
         "func getDB(r *http.Request) *DB { return nil }\n\n"
         "func Conv() func(string) string { return nil }\n\n"
+        "func ListItems(ctx context.Context) ([]Item, error) { return nil, nil }\n\n"
         "func Middleware() func(http.Handler) http.Handler { return nil }\n\n"
         "func routes(mux *http.ServeMux, ctx *Context) {\n"
         f'\tmux.Handle("/x", {handler})\n}}\n',

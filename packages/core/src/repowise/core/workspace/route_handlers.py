@@ -67,14 +67,15 @@ _MADE_FROM_REQUIRE_RE = re.compile(
     r"\b(?:const|let|var)\s+(?:([\w$]+)\s*=\s*require\s*\([^()\n]*\)\s*(?:\(|\.\s*[\w$]+\s*[.(])"
     r"|\{([^{}]*)\}\s*=\s*require\s*\([^()\n]*\)\s*[.(])"
 )
-#: What a Go handler takes, in any of the routers read or behind an adapter
-#: (``json(func(ctx context.Context, ...) error)``), and what one returns.
-_GO_REQUEST_RE = re.compile(r"\b(?:Context|\w*Ctx|ResponseWriter|Request)\b")
+#: What a Go handler takes, in any of the routers read, and what one returns. A
+#: ``context.Context`` is not a request: every service method takes one.
+_GO_REQUEST = r"(?:(?<!\bcontext\.)\bContext|\b(?:\w*Ctx|ResponseWriter|Request))\b"
+_GO_REQUEST_RE = re.compile(_GO_REQUEST)
 _GO_ANSWER_RE = re.compile(r"$|.*[Ee]rror\b")
 #: What a Go function making a handler returns.
 _GO_HANDLER_RE = re.compile(
     r"(?:\w+\.)?Handler(?:Func)?$"
-    r"|func\([^()]*\b(?:Context|\w*Ctx|ResponseWriter|Request)\b[^()]*\)\s*(?:$|.*[Ee]rror\b)"
+    rf"|func\([^()]*{_GO_REQUEST}[^()]*\)\s*(?:$|.*[Ee]rror\b)"
 )
 #: The declaration a Go package name stands in, alone or in a block.
 _GO_DECLARES_RE = re.compile(r"(const|var|func|type)\b")

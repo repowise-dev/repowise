@@ -63,6 +63,8 @@ _SERVING_ARGUMENT = {
     "github.com/gofiber/fiber": -1,
     "github.com/labstack/echo": 0,
 }
+#: What follows a handler that is a call; anything else (``.Handle``) is called after it.
+_ENDS_RE = re.compile(r"\s*(?:\.\.\.\s*)?[,)]")
 _HANDLER_RE = re.compile(r"(?!(?:func|struct)\b)(?P<name>[A-Za-z_][\w.]*)\s*(?P<after>[({]|$)")
 
 
@@ -86,7 +88,9 @@ def _handler(ctx: ScanContext, route: RouteMatch) -> tuple[str | None, tuple[str
     if not route.handler_call or route.handler_offset is None:
         return route.handler, ()
     close = match_paren(code, code.index("(", route.handler_offset))
-    return None, wrapped_names(code[route.handler_offset : close + 1]) if close > 0 else ()
+    if close < 0 or not _ENDS_RE.match(code, close + 1):
+        return None, ()
+    return None, wrapped_names(code[route.handler_offset : close + 1])
 
 
 def _method(verb: str) -> str | None:
