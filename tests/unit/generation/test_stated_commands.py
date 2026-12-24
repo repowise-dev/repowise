@@ -92,6 +92,7 @@ def test_ci_gives_the_lines_a_contributor_can_type(tmp_path: Path) -> None:
         "          cargo test --all \\\n"
         "            --locked\n"
         "          npm test && npm publish\n"
+        "          black --version\n"
         "          pytest tests/ &&\n"
         "          npm test\n"
         "          go test ./...\n"

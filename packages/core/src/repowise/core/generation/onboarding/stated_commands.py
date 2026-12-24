@@ -73,8 +73,8 @@ _CI_WORK = re.compile(
     r"|format|verify|typecheck|type-check|mypy|ruff|flake8|pylint|black|eslint|tox|nox)(?![\w=])",
     re.IGNORECASE,
 )
-#: Values and pipes only the CI run has, and a line that goes on below.
-_CI_ONLY = re.compile(r"[$|`]|<<|>>|\\$")
+#: Values and pipes only the CI run has, a line that goes on below, and a look at a version.
+_CI_ONLY = re.compile(r"[$|`]|<<|>>|\\$|\s--version\b")
 #: An install of the project's own dependencies, not of a tool the runner lacks.
 _INSTALLS = re.compile(r"\b(?:install|clean-install)\b(.*)")
 _OWN_INSTALL = re.compile(r"(?:\s+(?:-r|-e|--group|--extra|--with|-c)[ =]\S+|\s+-\S+|\s+\.\S*)*\s*")
