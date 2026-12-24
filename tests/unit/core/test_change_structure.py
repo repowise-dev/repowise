@@ -346,6 +346,24 @@ def test_a_sibling_package_counts_the_same_whichever_manifests_the_change_touche
         assert [(r["change"], r["name"]) for r in rows] == [("added", "@org/core")]
 
 
+def test_a_crate_inherits_from_the_workspace_root_the_change_did_not_touch():
+    root = (
+        b'[workspace]\nmembers = ["crates/*"]\n[workspace.dependencies]\n'
+        b'core = { path = "crates/core" }\n'
+        b'pg = { package = "tokio-postgres", version = "0.7" }\n'
+    )
+    app = "crates/app/Cargo.toml"
+    before = b'[package]\nname = "app"\n[dependencies]\nserde = "1"\n'
+    after = before + b"core.workspace = true\npg.workspace = true\n"
+    sides = _Sides({"Cargo.toml": root, app: before}, {"Cargo.toml": root, app: after})
+    # The path dependency is the repo's own code, and the renamed one goes by its crate name.
+    for entries in ([_entry(app)], [_entry("Cargo.toml"), _entry(app)]):
+        rows = st.dependency_rows(sides, "base", "head", entries)
+        assert [(r["change"], r["name"], r["manifest"]) for r in rows] == [
+            ("added", "tokio-postgres", app)
+        ]
+
+
 def test_only_a_manifest_naming_itself_is_dropped_by_its_ecosystems_rules():
     assert st._names_itself("pypi", "App_Grammars", "app-grammars")
     # npm names are not PyPI names: ``foo.bar`` depending on ``foo-bar`` is a dependency.

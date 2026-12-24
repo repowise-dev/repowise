@@ -3,7 +3,9 @@
 Captures ``[dependencies]``, ``[dev-dependencies]``, ``[build-dependencies]``,
 both at the top level and under every ``[target.<cfg or triple>]`` table.
 Workspace members and path/git dependencies are skipped — those are
-first-party containers, not external systems.
+first-party containers, not external systems. A ``{ workspace = true }``
+dependency takes its version, rename and path or git source from the
+``[workspace.dependencies]`` entry of its name.
 """
 
 from __future__ import annotations
@@ -15,12 +17,19 @@ try:
 except ModuleNotFoundError:  # pragma: no cover — Python <3.11
     import tomli as tomllib  # type: ignore[no-redef]
 
+import structlog
+
 from .base import ExternalSystemRecord
 from .classifier import classify, display_name_for
 from .io_kind import classify_io_kind
 
+log = structlog.get_logger(__name__)
+
 filenames: tuple[str, ...] = ("Cargo.toml",)
 ecosystem: str = "cargo"
+
+# The parsed ``Cargo.toml`` of each directory looked at, None when unreadable.
+_Manifests = dict[Path, "dict | None"]
 
 _SECTIONS: tuple[tuple[str, bool], ...] = (
     ("dependencies", False),
@@ -32,13 +41,27 @@ _SECTIONS: tuple[tuple[str, bool], ...] = (
 
 
 def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
-    try:
-        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        return []
-    if not isinstance(data, dict):
+    return parse_many([manifest_path], repo_root)
+
+
+def parse_many(manifest_paths: list[Path], repo_root: Path) -> list[ExternalSystemRecord]:
+    """Declared crates of several manifests, each workspace root read once."""
+    cache: _Manifests = {}
+    records: list[ExternalSystemRecord] = []
+    for path in manifest_paths:
+        try:
+            records.extend(_parse(path, repo_root, cache))
+        except Exception as exc:  # one unreadable file must not lose the others' crates
+            log.warning("Cargo manifest skipped", path=str(path), error=str(exc))
+    return records
+
+
+def _parse(manifest_path: Path, repo_root: Path, cache: _Manifests) -> list[ExternalSystemRecord]:
+    data = _read(manifest_path.parent, cache)
+    if data is None:
         return []
 
+    inherited = _workspace_dependencies(manifest_path.parent, repo_root, cache)
     declared_in = manifest_path.relative_to(repo_root).as_posix()
     records: list[ExternalSystemRecord] = []
     seen: set[str] = set()
@@ -55,10 +78,11 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
     for block, is_dev in blocks:
         if not isinstance(block, dict):
             continue
-        for raw_name, spec in block.items():
+        for raw_name, raw_spec in block.items():
+            name = str(raw_name).strip()
+            spec = inherited.get(name, raw_spec) if _is_inherited(raw_spec) else raw_spec
             if _is_path_or_git(spec):
                 continue
-            name = str(raw_name).strip()
             if not name or name in seen:
                 continue
             seen.add(name)
@@ -80,6 +104,32 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
                 )
             )
     return records
+
+
+def _read(directory: Path, cache: _Manifests) -> dict | None:
+    if directory not in cache:
+        try:
+            text = (directory / "Cargo.toml").read_text(encoding="utf-8")
+            cache[directory] = tomllib.loads(text)
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+            cache[directory] = None
+    return cache[directory]
+
+
+def _workspace_dependencies(directory: Path, repo_root: Path, cache: _Manifests) -> dict:
+    """``[workspace.dependencies]`` of the nearest workspace at or above *directory*."""
+    for folder in (directory, *directory.parents):
+        workspace = (_read(folder, cache) or {}).get("workspace")
+        if isinstance(workspace, dict):
+            dependencies = workspace.get("dependencies")
+            return dependencies if isinstance(dependencies, dict) else {}
+        if folder == repo_root:
+            break
+    return {}
+
+
+def _is_inherited(spec: object) -> bool:
+    return isinstance(spec, dict) and spec.get("workspace") is True
 
 
 def _renamed_package(spec: object) -> str | None:
