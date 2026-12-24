@@ -381,6 +381,16 @@ export interface UnmatchedConsumer {
   contract_id: string;
   contract_type: string;
   reason: UnmatchedReason;
+  /** Places in the file that make this same call. */
+  sites?: number;
+}
+
+/** Consumers that matched no provider; calls to outside hosts are counted apart. */
+export interface UnmatchedCounts {
+  total: number;
+  /** Per contract type: `http` calls, `data` table reads and so on. */
+  by_type: Record<string, number>;
+  outside_hosts: number;
 }
 
 export interface OrphanProvider {
@@ -400,6 +410,8 @@ export interface ExtractionDiagnostics {
   repo_breakdown: RepoDiagnostics[];
   unmatched_consumers: UnmatchedConsumer[];
   unmatched_by_reason: Record<string, number>;
+  /** The one count every surface shows; absent on an older artifact read as stored. */
+  unmatched_counts?: UnmatchedCounts | null;
   orphan_providers: OrphanProvider[];
   /** Consumers served by their own repo + service, kept out of `unmatched_consumers`. */
   in_service_consumers?: UnmatchedConsumer[];

@@ -395,22 +395,6 @@ export function inServiceConsumers(
   ];
 }
 
-/** Consumers that matched no provider, never counting in-service calls. */
-export function unmatchedOutsideService(
-  diag: Pick<ExtractionDiagnostics, "unmatched_consumers">,
-): UnmatchedConsumer[] {
-  return diag.unmatched_consumers.filter((u) => u.reason !== "internal_only");
-}
-
-/** `unmatched_by_reason` without `internal_only`, which an older artifact still counts there. */
-export function unmatchedReasonsOutsideService(
-  byReason: Record<string, number> | null | undefined,
-): Record<string, number> {
-  return Object.fromEntries(
-    Object.entries(byReason ?? {}).filter(([reason, n]) => n > 0 && reason !== "internal_only"),
-  );
-}
-
 /** One consumer's unmatched state as a paragraph, with the concrete next step. */
 export function unmatchedConsumerProse(reason: string | null, contract: ContractEntry): string {
   const host = contractMetaString(contract.meta, "host");

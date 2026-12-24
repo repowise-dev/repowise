@@ -6869,6 +6869,7 @@ export interface WorkspaceExtractionDiagnostics {
   repo_breakdown?: WorkspaceRepoDiagnostics[];
   unmatched_consumers?: WorkspaceUnmatchedConsumer[];
   unmatched_by_reason?: Record<string, number>;
+  unmatched_counts?: WorkspaceUnmatchedCounts | null;
   orphan_providers?: WorkspaceOrphanProvider[];
   in_service_consumers?: WorkspaceUnmatchedConsumer[];
   providers_by_layer?: Record<string, number>;
@@ -7306,6 +7307,14 @@ export interface WorkspaceUnmatchedConsumer {
   contract_id: string;
   contract_type: string;
   reason: string;
+  sites?: number;
+}
+
+/** Consumers that matched no provider; calls to outside hosts are counted apart. */
+export interface WorkspaceUnmatchedCounts {
+  total?: number;
+  by_type?: Record<string, number>;
+  outside_hosts?: number;
 }
 
 /** A contract link the join could not follow, and why. */
