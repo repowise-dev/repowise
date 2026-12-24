@@ -11,6 +11,10 @@ strings, and nothing writes to it. A value that depends on the environment or a 
 (``process.env.X || 'api'``, ``getPrefix()``) stays unread. Modules are read from their
 syntax tree: a value read wrongly would put every route of an app at the wrong path.
 
+Ceiling: a member is checked for writes in the file that uses it and the file that
+declares it. One assigned in a third file (``config.API.prefix = process.env.X``) reads as
+declared; seeing it takes a search of the whole repository per name.
+
 Ceiling: only relative specifiers and ``src/...`` (TypeScript's ``baseUrl`` at the
 package) are followed. ``@/constants`` needs the ``paths`` of a tsconfig; reading those is
 the upgrade.
