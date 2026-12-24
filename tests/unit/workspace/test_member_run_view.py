@@ -145,6 +145,14 @@ def test_a_call_leads_where_the_workspace_says(tmp_path: Path) -> None:
     store = ContractStore(contracts=rows, contract_links=links, service_names=names.to_dict())
     assert store.contract_links == one_repo_store(store, "shop", services).contract_links == []
 
+    # Also when the member's index cannot be read, and its rows are all that names the folders.
+    member._builds.clear()
+    save_contract_store(store, tmp_path)
+    (repo / ".repowise").mkdir()
+    (repo / ".repowise" / "wiki.db").write_text("not a database", encoding="utf-8")
+    view = asyncio.run(member_run_view(tmp_path, "shop", repo))
+    assert view is not None and not [e for e in view["edges"] if e["kind"] == "calls"]
+
 
 @pytest.fixture
 def builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
