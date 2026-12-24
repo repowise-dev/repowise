@@ -134,7 +134,7 @@ from .stale_targets import (
     structure_ids_to_render,
 )
 from .wiki_rebuild import record_wiki_rebuilt, resolve_wiki_rebuild
-from .workspace import _workspace_update
+from .workspace import _print_member_error, _workspace_update
 
 log = structlog.get_logger(__name__)
 
@@ -524,33 +524,62 @@ def update_command(
     workspace exists upstream of the working directory. Use --no-workspace to
     force single-repo mode and --workspace to force workspace mode.
     """
-    outcome = run_update(
-        path=path,
+    options: dict[str, Any] = dict(
         provider_name=provider_name,
         model=model,
-        since=since,
         reasoning=reasoning,
         cascade_budget=cascade_budget,
-        dry_run=dry_run,
-        workspace=workspace,
-        no_workspace=no_workspace,
-        repo_alias=repo_alias,
         index_only=index_only,
         docs_flag=docs_flag,
-        full=full,
         yes=yes,
         agents_md=agents_md,
         concurrency=concurrency,
         no_cost_tracking=no_cost_tracking,
         verbose=verbose,
-        progress=progress,
         include_working_tree=include_working_tree,
         defer_docs=defer_docs,
-        refresh_git=refresh_git,
     )
-    if outcome == UpdateOutcome.PRUNE_REFUSED:
+    outcomes = [
+        run_update(
+            path=path,
+            since=since,
+            dry_run=dry_run,
+            workspace=workspace,
+            no_workspace=no_workspace,
+            repo_alias=repo_alias,
+            full=full,
+            progress=progress,
+            refresh_git=refresh_git,
+            **options,
+        )
+    ]
+    if outcomes[0] in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP) and not dry_run:
+        from repowise.core.workspace.update import member_error
+
+        from .pending import update_pending_commits
+
+        def update_again(repo_path: Path, covered: bool) -> None:
+            # Without ``progress``: under JSON the first run sent the one ``done``
+            # event, and left the console on stderr.
+            given = options if covered else {"verbose": verbose, "concurrency": concurrency}
+            try:
+                outcomes.append(run_update(path=str(repo_path), no_workspace=True, **given))
+            except Exception as exc:
+                if repo_path == target.repo_path:
+                    raise
+                outcomes.append(UpdateOutcome.MEMBERS_FAILED)
+                _print_member_error(repo_path.name, member_error(exc))
+
+        target = resolve_command_target(
+            path=path,
+            workspace_flag=workspace,
+            no_workspace_flag=no_workspace,
+            repo_alias=repo_alias,
+        )
+        update_pending_commits(target, update_again)
+    if UpdateOutcome.PRUNE_REFUSED in outcomes:
         raise failed_exit("prune_held")
-    if outcome == UpdateOutcome.MEMBERS_FAILED:
+    if UpdateOutcome.MEMBERS_FAILED in outcomes:
         raise IntendedExit(EXIT_DEGRADED, "degraded")
 
 
@@ -1565,8 +1594,8 @@ def _report_workspace_lock_held(run: UpdateRun, existing_lock: dict) -> None:
 
     Mirrors :func:`_report_lock_held`: the member's HEAD is written to the
     pending marker and this run exits instead of racing the workspace update.
-    The workspace update indexes the HEAD it read when it started, so a commit
-    that landed after that is caught up by the next update of this repo.
+    The workspace update indexes the HEAD it read when it started, then runs once
+    more for each repo that has a newer commit waiting.
     """
     from repowise.core.update_lock import (
         UPDATE_LOCK_SUSPECT_AFTER_SECONDS,
@@ -1592,7 +1621,7 @@ def _report_workspace_lock_held(run: UpdateRun, existing_lock: dict) -> None:
         )
     console.print(
         f"[dim]HEAD {head[:8] if head else 'HEAD'} marked as pending; "
-        "the next update of this repo picks it up. This run regenerated "
+        "the running update picks it up when it ends. This run regenerated "
         "nothing.[/dim]"
     )
 
@@ -2929,15 +2958,15 @@ def _fail_if_embed_failed(run: UpdateRun, docs: DocsPass) -> None:
 
 def run_update(
     path: str | None,
-    provider_name: str | None,
-    model: str | None,
-    since: str | None,
-    reasoning: str | None,
-    cascade_budget: int | None,
-    dry_run: bool,
-    workspace: bool,
-    no_workspace: bool,
-    repo_alias: str | None,
+    provider_name: str | None = None,
+    model: str | None = None,
+    since: str | None = None,
+    reasoning: str | None = None,
+    cascade_budget: int | None = None,
+    dry_run: bool = False,
+    workspace: bool = False,
+    no_workspace: bool = False,
+    repo_alias: str | None = None,
     index_only: bool = False,
     docs_flag: bool | None = None,
     full: bool = False,

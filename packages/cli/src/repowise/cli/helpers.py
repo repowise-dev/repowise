@@ -145,6 +145,9 @@ from repowise.cli._helpers.markers import (
     consume_update_pending as consume_update_pending,
 )
 from repowise.cli._helpers.markers import (
+    pending_commit_ahead as pending_commit_ahead,
+)
+from repowise.cli._helpers.markers import (
     read_update_pending as read_update_pending,
 )
 from repowise.cli._helpers.markers import (

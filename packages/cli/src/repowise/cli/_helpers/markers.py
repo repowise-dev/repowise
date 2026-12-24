@@ -160,6 +160,15 @@ def _pending_commit_still_ahead(
         return False
 
 
+def pending_commit_ahead(repo_path: Path, indexed_head: str | None) -> str | None:
+    """The commit ``.update.pending`` names when it is newer than *indexed_head*, else None."""
+    pending_head = read_update_pending(repo_path)
+    if pending_head is None:
+        return None
+    ahead = _pending_commit_still_ahead(repo_path, pending_head, indexed_head)
+    return pending_head if ahead else None
+
+
 def consume_update_pending(repo_path: Path, indexed_head: str | None) -> None:
     """Clear the ``.update.pending`` marker once the index has caught up to it.
 
@@ -171,10 +180,7 @@ def consume_update_pending(repo_path: Path, indexed_head: str | None) -> None:
     exact ``pending == head`` match, so once HEAD advanced past the pending
     commit (or that commit was rebased away) the marker leaked indefinitely.
     """
-    pending_head = read_update_pending(repo_path)
-    if pending_head is None:
-        return
-    if not _pending_commit_still_ahead(repo_path, pending_head, indexed_head):
+    if pending_commit_ahead(repo_path, indexed_head) is None:
         clear_update_pending(repo_path)
 
 
