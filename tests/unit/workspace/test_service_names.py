@@ -342,7 +342,7 @@ def test_an_env_entry_keeps_the_path_its_value_carries(tmp_path: Path) -> None:
         "      A_URL: http://orders/a/\n      D_URL: http://orders/d\n"
     )
     (deploy / ".env").write_text("B_URL=http://orders\nD_URL=http://orders/other\n")
-    (deploy / "Dockerfile").write_text("ENV C_URL=http://orders/c\n")
+    (deploy / "Dockerfile").write_text("FROM scratch\nENV C_URL=http://orders/c\n")
     (deploy / "main.tf").write_text(
         'resource "aws_lambda_function" "w" {\n  environment {\n    variables = {\n'
         '      E_URL = "http://orders/e"\n    }\n  }\n}\n'

@@ -31,7 +31,12 @@ from repowise.core.workspace.contracts import (
     same_service,
 )
 from repowise.core.workspace.matching import MATCHERS
-from repowise.core.workspace.matching.common import AMBIGUOUS_PROVIDER, shared_idl
+from repowise.core.workspace.matching.common import (
+    AMBIGUOUS_PROVIDER,
+    declared_grpc_names,
+    match_id,
+    shared_idl,
+)
 from repowise.core.workspace.network_probe import (
     UNRECOGNISED_CALL_FILES_STAT,
     UNRECOGNISED_MESSAGE_FILES_STAT,
@@ -580,14 +585,13 @@ def _contract_key(repo: str, file_path: str, contract_id: str) -> tuple[str, str
 
 def _classify_unmatched(
     consumer: Contract,
-    providers_by_norm_id: dict[str, list[Contract]],
+    candidates: list[Contract],
 ) -> str:
-    """Return the :class:`UnmatchedReason` for an unmatched *consumer*."""
+    """The :class:`UnmatchedReason` of a *consumer* with no link; *candidates* serve its id."""
     if consumer.meta.get("external"):
         return UnmatchedReason.EXTERNAL_HOST
     if consumer.meta.get(AMBIGUOUS_PROVIDER):
         return UnmatchedReason.AMBIGUOUS_PROVIDER
-    candidates = providers_by_norm_id.get(normalize_contract_id(consumer.contract_id))
     if not candidates:
         return UnmatchedReason.NO_PROVIDER
     # A matching provider exists. If every one shares this consumer's repo AND
@@ -666,12 +670,8 @@ def build_diagnostics(
             )
         )
 
-    providers_by_norm_id: dict[str, list[Contract]] = defaultdict(list)
-    for p in providers:
-        providers_by_norm_id[normalize_contract_id(p.contract_id)].append(p)
-
     unmatched, in_service = _unmatched_consumers(
-        consumers, matched_consumers, providers_by_norm_id
+        consumers, matched_consumers, providers, declared_grpc_names(contracts)
     )
     by_reason: dict[str, int] = defaultdict(int)
     for u in unmatched:
@@ -800,9 +800,14 @@ def _runtime_contracts(
 def _unmatched_consumers(
     consumers: list[Contract],
     matched_consumers: set[tuple[str, str, str]],
-    providers_by_norm_id: dict[str, list[Contract]],
+    providers: list[Contract],
+    grpc_names: dict[tuple[str, str], str],
 ) -> tuple[list[UnmatchedConsumer], list[UnmatchedConsumer]]:
     """Consumers that formed no link: (unmatched, served in their own service)."""
+    # On the ids matching reads, or a service of another repo would count as its server.
+    by_id: dict[str, list[Contract]] = defaultdict(list)
+    for p in providers:
+        by_id[match_id(p, grpc_names)].append(p)
     unmatched: list[UnmatchedConsumer] = []
     in_service: list[UnmatchedConsumer] = []
     for c in consumers:
@@ -810,7 +815,7 @@ def _unmatched_consumers(
         # A binding is wiring its queue's consumers are matched through, not a call.
         if key in matched_consumers or c.meta.get("kind") == TOPIC_KIND_BINDING:
             continue
-        reason = _classify_unmatched(c, providers_by_norm_id)
+        reason = _classify_unmatched(c, by_id.get(match_id(c, grpc_names), []))
         row = UnmatchedConsumer(
             repo=c.repo,
             file_path=c.file_path,

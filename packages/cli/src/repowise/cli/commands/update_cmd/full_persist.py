@@ -20,6 +20,7 @@ from repowise.core.pipeline.incremental.persist_index import (
     BUILD_UNITS_STEP,
     DEAD_CODE_FAILED_STEP,
     EXTERNAL_CALLS_STEP,
+    OPEN_CALLS_STEP,
     IncrementalPersist,
     capture_commits,
     index_doc_sections_fts,
@@ -406,6 +407,7 @@ FULL_UPDATE_STEPS: tuple[Step, ...] = (
     Step("Graph edges persist", persist_edges, range_scoped=True),
     BUILD_UNITS_STEP,
     EXTERNAL_CALLS_STEP,
+    OPEN_CALLS_STEP,
     Step("External systems refresh", refresh_externals, range_scoped=True),
     # Last of the store writes: the steps above upsert rows for deleted paths
     # too. Reports its own failures, one sub-step at a time.
