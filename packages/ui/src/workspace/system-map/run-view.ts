@@ -56,8 +56,7 @@ function factOf(edge: RunEdge, outside: boolean): LinkFact {
 
 /** What kind of part it is, in the graph's words, when the server says; else its role. */
 function kindOf(n: RunNode): string {
-  const { part_kind } = n as RunNode & { part_kind?: string };
-  return n.kind === "unplaced" ? n.kind : (part_kind ?? n.kind);
+  return n.kind === "unplaced" ? n.kind : (n.part_kind ?? n.kind);
 }
 
 /** One link per pair and role. The unit is the user of the topic or store it writes to or reads from. */
