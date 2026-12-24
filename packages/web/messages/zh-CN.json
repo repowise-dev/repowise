@@ -3510,7 +3510,6 @@
     "packagesOnly": "仅作为软件包关联：{names}。",
     "nothingRead": "在 {repos} 中未找到任何调用或被调用的内容",
     "gone": "此链接指向的内容不在此地图上。",
-    "exact": "已找到",
     "candidate": "可能，请查看证据",
     "noDirection": "没有箭头：方向未知",
     "evidencePartial": "证据不完整",
@@ -3623,6 +3622,8 @@
     "colOutside": "外部系统（在代码中找到）",
     "callsNoneInside": "未找到对其他部分的调用。",
     "stepsMissing": "步骤可能不完整：并非所有连接都已找到。",
+    "mayBeMissing": "这里有文件无法读取，因此可能存在遗漏。",
+    "atStep": "第 {n, number} 步",
     "notRead": "{repo} 中有些文件无法读取",
     "unread": {
       "messages": "{n, number} 个文件中的消息写法无法读取。",

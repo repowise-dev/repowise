@@ -17,8 +17,8 @@ export interface Trace {
   beside: { id: string; name: string; distance: number }[];
 }
 
-/** The ways a trace runs over a link. A shared history or table name carries nothing, and a request does not run over an import. */
-function waysOver(link: SystemLink, mode: TraceMode): [string, string][] {
+/** The ways a trace from `start` runs over a link. A shared history or table name carries nothing, and a request does not run over an import. */
+function waysOver(link: SystemLink, mode: TraceMode, start: string): [string, string][] {
   const { from, to, user, provider, arrows, role, facts } = link;
   if (role === "history" || role === "tables") return [];
   if (role === "packages") return mode === "change" && facts.some((f) => !f.declared) ? [[provider, user]] : [];
@@ -27,8 +27,10 @@ function waysOver(link: SystemLink, mode: TraceMode): [string, string][] {
   // Which way the data goes is not known, so either end may feel a change.
   if (arrows === "none") return [[from, to], [to, from]];
   // A message, or data in a store, carries a change along. A call or a table is felt by whoever uses it.
-  const carried = role === "messages" || (role === "data" && facts.some((f) => f.relation));
-  return [carried ? [from, to] : [provider, user]];
+  const ofItsOwn = facts.some((f) => f.relation);
+  if (role !== "messages" && !(role === "data" && ofItsOwn)) return [[provider, user]];
+  // A change to the topic or the store itself is felt by whoever writes to it too.
+  return ofItsOwn && provider === start && to === start ? [[from, to], [to, from]] : [[from, to]];
 }
 
 const answered = (impact: Impact): impact is CrossRepoBlastRadius => typeof impact !== "string";
@@ -48,7 +50,7 @@ function walk(start: string, ways: readonly [string, string][]): string[][] {
 }
 
 export function traceFrom(view: SystemView, start: string, mode: TraceMode, impact: Impact = "none"): Trace {
-  const ways = [...view.links, ...view.others].flatMap((link) => waysOver(link, mode));
+  const ways = [...view.links, ...view.others].flatMap((link) => waysOver(link, mode, start));
   const steps = walk(start, ways);
   const seen = new Set(steps.flat());
   const beside: Trace["beside"] = [];
@@ -74,7 +76,8 @@ export function stepsUpTo(trace: Trace, at: number): Map<string, number> {
   return new Map(trace.steps.slice(0, at + 1).flatMap((ids, step) => ids.map((id) => [id, step] as const)));
 }
 
-/** Whether the trace has gone over a line: from a part to one it first reached at the next step. */
+/** Whether the trace has gone over a line: from a part to one it first reached at the next step. `reached` begins with the start. */
 export function wentOver(links: readonly SystemLink[], mode: TraceMode, reached: ReadonlyMap<string, number>): boolean {
-  return links.some((link) => waysOver(link, mode).some(([a, b]) => reached.has(a) && reached.get(b) === reached.get(a)! + 1));
+  const [start = ""] = reached.keys();
+  return links.some((link) => waysOver(link, mode, start).some(([a, b]) => reached.has(a) && reached.get(b) === reached.get(a)! + 1));
 }

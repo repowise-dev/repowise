@@ -149,6 +149,8 @@ export const SYSTEM_PAGE_COPY = {
   traceChange: (name: string) => `If ${name} changes`,
   traceRequest: (name: string) => `A request from ${name}`,
   traceStart: "It starts here.",
+  /** At which step of a trace a box is reached, for a screen reader. */
+  atStep: (n: number) => `step ${formatNumber(n)}`,
   traceStep: (at: number, last: number) => `Step ${formatNumber(at)} of ${formatNumber(last)}`,
   traceNone: "Nothing found further on. A link that was not read would not show here.",
   stepsMissing: "Steps may be missing: not every connection is found.",
@@ -204,10 +206,11 @@ export const SYSTEM_PAGE_COPY = {
   /** What the reader of the running parts could not find, by its code; null for a code this build does not know. */
   note: (code: string, names: string): string | null => NOTE[code]?.(names) ?? null,
   /** Opens the list of what was not read near a part. */
+  /** Beside "none found", when files of the repository were not read. */
+  mayBeMissing: "Not every file here could be read, so there may be some.",
   notRead: (repo: string) => `Some files in ${repo} could not be read`,
   unread: (what: UnreadWhat, n: number) => UNREAD[what](n),
   gone: "What this link names is not on this map.",
-  exact: "Found",
   candidate: "Likely, check the evidence",
   noDirection: "No arrow: direction not known",
   evidencePartial: "Partial evidence",

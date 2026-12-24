@@ -102,7 +102,10 @@ export function SystemCanvas({ view, selected, filter, onFilter, tracing, onStep
         {panel &&
           (wide ? (
             <div className="relative shrink-0 border-l border-[var(--color-border-default)]" style={{ width: PANEL }}>
-              <div className="absolute inset-0 overflow-y-auto p-4">{panel}</div>
+              {/* Another part starts at its top. */}
+              <div key={selected} className="absolute inset-0 overflow-y-auto p-4">
+                {panel}
+              </div>
             </div>
           ) : (
             <div className="border-t border-[var(--color-border-default)] p-4">{panel}</div>

@@ -26,6 +26,8 @@ export interface PartPromptArgs {
   view: SystemView;
   answers: PartAnswers;
   impact: Impact;
+  /** What was not read in the part's repository, one sentence each. */
+  unread?: readonly string[];
 }
 
 function section(title: string, lines: readonly string[], none: string): string {
@@ -50,7 +52,7 @@ function impactSection({ part, impact, view, answers }: PartPromptArgs): string 
 const named = (p: SystemPart) => (p.service ? `**${p.label}** (\`${p.service}\`)` : `**${p.label}**`);
 
 export function buildPartPrompt(args: PartPromptArgs): string {
-  const { part, view, answers } = args;
+  const { part, view, answers, unread = [] } = args;
   const line = (words: (r: AnswerRow) => string) => (r: AnswerRow) => `${named(view.byId.get(r.partner)!)}, ${words(r)}`;
   const kind = SYSTEM_PAGE_COPY.kind(part.kind);
   const asks = questionsFor(part.kind);
@@ -67,6 +69,7 @@ export function buildPartPrompt(args: PartPromptArgs): string {
     declares.length ? section("Packages its manifest declares", declares.map((d) => `**${d.name}** (\`${d.folder || "."}\`)`), "") : "",
     answers.others.length ? section("Also linked by", answers.others.map(line((r) => otherWords(r.link, part.id, SYSTEM_PAGE_COPY))), "") : "",
     impactSection(args),
+    unread.length ? section("Not read in its repository", unread, "") : "",
     "\nAn empty section is a gap in what was read, not proof that no link exists.",
     "\n## Task\n\nBefore anyone changes it, map what it exposes and who would feel a change. Do not edit code.",
     `\n## What I expect back\n\n${numbered([

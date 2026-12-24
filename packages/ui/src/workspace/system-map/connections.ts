@@ -38,10 +38,14 @@ export function connectionsOf(links: readonly SystemLink[]): Connection[] {
   return [...out.values()];
 }
 
+const isDeclared = (l: SystemLink) => l.facts.every((f) => f.declared);
+
 /** Links it folds, one way and the other. */
 export function connectionCounts({ from, links }: Connection): { there: number; back: number } {
   let [there, back] = [0, 0];
-  for (const l of links) {
+  // A package that is declared and seen in use is one link, not two.
+  const used = links.filter((l) => !isDeclared(l));
+  for (const l of used.length ? used : links) {
     if (l.from === from) there += linkCount(l);
     else back += linkCount(l);
   }
@@ -61,6 +65,17 @@ export interface MapFilter {
   /** Words of the kinds left out. Two kinds with one word are one filter. */
   hidden: ReadonlySet<string>;
   roles: ReadonlySet<LinkRole>;
+}
+
+/** Past this many linked parts, or lines, a drawing is a tangle. */
+export const DRAWN_PARTS = 80;
+export const DRAWN_LINES = 200;
+
+/** Whether what the map starts with is small enough to draw; else the page lists systems. */
+export function isDrawable(view: SystemView): boolean {
+  const { roles } = startingFilter(view);
+  const lines = connectionsOf([...linksInside(view), ...view.others.filter((l) => roles.has(l.role))]);
+  return new Set(lines.flatMap((l) => [l.from, l.to])).size <= DRAWN_PARTS && lines.length <= DRAWN_LINES;
 }
 
 /** Everything found at run time; what is linked by packages alone would show no line at all, so it starts with those. */
@@ -83,7 +98,8 @@ export function filterOptions(view: SystemView, copy: SystemPageCopy): FilterOpt
   }
   const lines = connectionsOf([...linksInside(view), ...view.others]);
   const roles = LINK_ROLES.map((role) => ({ role, count: lines.filter((l) => l.role === role).length }));
-  return { kinds: [...kinds.values()].sort((a, b) => b.count - a.count), roles: roles.filter((r) => r.count > 0) };
+  // What joins too many parts to draw is only listed, part by part.
+  return { kinds: [...kinds.values()].sort((a, b) => b.count - a.count), roles: roles.filter((r) => r.count > 0 && (RUN_ROLES.includes(r.role) || r.count <= DRAWN_LINES)) };
 }
 
 /** The parts the map draws. An image that matched no code is named in the note instead. */
@@ -111,6 +127,9 @@ export interface Band {
 /** The band of outside systems, and the place its lines go to while it is a row of names. */
 export const OUTSIDE = "outside";
 export const OUTSIDE_ROW = "outside:row";
+
+/** Shared code that is shown unfolded. */
+const SHARED_SHOWN = 24;
 
 /** The repositories with files that could not be read. */
 type Unread = { has(repo: string): boolean } | undefined;
@@ -231,7 +250,7 @@ export function mapContent(view: SystemView, filter: MapFilter, copy: SystemPage
       ...programBands(on.filter((p) => place(p) === "program" || place(p) === "code"), lines, view, copy, unread),
       ...band("data", on.filter((p) => place(p) === "data"), copy.colData),
       ...band(OUTSIDE, outside, copy.bandOutside(outside.length)),
-      ...band("shared", shared, copy.bandShared(shared.length, rolesOf(shared))),
+      ...band("shared", shared, copy.bandShared(shared.length, rolesOf(shared)), shared.length > SHARED_SHOWN),
       ...band("hidden", others, copy.bandHidden(others.length, rolesOf(others)), true),
       ...band("loose", loose, copy.bandLoose(loose.length), true),
     ],

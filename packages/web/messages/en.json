@@ -3697,7 +3697,6 @@
     "packagesOnly": "Linked only as packages: {names}.",
     "nothingRead": "nothing that calls or is called was found in {repos}",
     "gone": "What this link names is not on this map.",
-    "exact": "Found",
     "candidate": "Likely, check the evidence",
     "noDirection": "No arrow: direction not known",
     "evidencePartial": "Partial evidence",
@@ -3810,6 +3809,8 @@
     "colOutside": "Outside systems, found in code",
     "callsNoneInside": "No call to another part found.",
     "stepsMissing": "Steps may be missing: not every connection is found.",
+    "mayBeMissing": "Not every file here could be read, so there may be some.",
+    "atStep": "step {n, number}",
     "notRead": "Some files in {repo} could not be read",
     "unread": {
       "messages": "{n, plural, one {# file} other {# files}} with messages in a form that could not be read.",

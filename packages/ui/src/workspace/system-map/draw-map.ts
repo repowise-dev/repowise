@@ -5,7 +5,7 @@
  */
 
 import { OUTSIDE, OUTSIDE_ROW, mapContent, type Connection, type MapFilter } from "./connections";
-import { folderBeside, linksInside, type SystemPart, type SystemView } from "./system-view";
+import { folderBeside, type SystemPart, type SystemView } from "./system-view";
 import { providesWords } from "./link-words";
 import { nodeKind, type NodeKind } from "./node-kinds";
 import type { SystemPageCopy } from "./page-copy";
@@ -32,10 +32,6 @@ export const TITLE_TOP = 8;
 /** Between a title and the boxes under it. */
 const TITLE_GAP = 14;
 
-/** Past this many linked parts, or lines, a drawing is a tangle and the page lists systems instead. */
-export const DRAWN_PARTS = 80;
-export const DRAWN_LINES = 200;
-
 export interface DrawnPart {
   part: SystemPart;
   kind: NodeKind;
@@ -53,7 +49,7 @@ export interface DrawnBand {
   x: number;
   y: number | null;
   parts: DrawnPart[];
-  /** Parts left out until the band is opened. */
+  /** Parts the band's button shows or hides. */
   more: number;
   open: boolean;
   /** Set for outside systems while they are folded: their names, as text. */
@@ -87,12 +83,6 @@ export function boxDetail(part: SystemPart, copy: SystemPageCopy): string {
   if (repo) return repo + (parent || part.path);
   if (provides) return `${kind}, ${provides}`;
   return parent || kind;
-}
-
-/** Whether the whole system is small enough to draw. */
-export function isDrawable(view: SystemView): boolean {
-  const links = linksInside(view);
-  return new Set(links.flatMap((l) => [l.user, l.provider])).size <= DRAWN_PARTS && links.length <= DRAWN_LINES;
 }
 
 /** A part's words at `width`, and the box they need. */
@@ -185,7 +175,7 @@ export function drawSystem(view: SystemView, { filter, room, measure, copy, open
     const open = !folds || Boolean(opened?.has(band.key));
     const shown = open ? fitted : fitted.filter((f, i) => i < per || keep?.has(f.drawn.part.id));
     return {
-      band: { key: band.key, title: band.title, titleLines, x: 0, y: null, parts: shown.map((f) => f.drawn), more: band.key === OUTSIDE ? fitted.length : folds ? fitted.length - per : 0, open } satisfies DrawnBand,
+      band: { key: band.key, title: band.title, titleLines, x: 0, y: null, parts: shown.map((f) => f.drawn), more: band.key === OUTSIDE ? fitted.length : folds ? fitted.length - (open ? per : shown.length) : 0, open } satisfies DrawnBand,
       sizes: {
         key: band.key,
         titleHeight,

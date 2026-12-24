@@ -47,6 +47,7 @@ export function useSystemPageCopy(): SystemPageCopy {
       bandLoose: (n) => t("bandLoose", { n }),
       traceChange: (name) => t("traceChange", { name }),
       traceRequest: (name) => t("traceRequest", { name }),
+      atStep: (n) => t("atStep", { n }),
       traceStep: (at, last) => t("traceStep", { at, last }),
       namesOrHistory: (names) => t("namesOrHistory", { names }),
       note: (code, names) => (NOTES.has(code) ? t(`note.${code}`, { names }) : null),

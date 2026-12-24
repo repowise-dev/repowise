@@ -42,7 +42,7 @@ export interface MapStage {
   fit: () => void;
   onPointerDown: (e: PointerEvent<HTMLDivElement>) => void;
   onPointerMove: (e: PointerEvent<HTMLDivElement>) => void;
-  /** True once after a drag, so the click that ends it chooses nothing. */
+  /** True once after a drag. */
   dragged: () => boolean;
 }
 

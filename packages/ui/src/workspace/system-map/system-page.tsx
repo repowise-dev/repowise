@@ -12,8 +12,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { GraphEvidence, RunView, SystemGraph } from "@repowise-dev/types/workspace";
 import { claimCommandPaletteShortcut } from "../../lib/command-palette-scope";
-import { startingFilter, type MapFilter } from "./connections";
-import { isDrawable } from "./draw-map";
+import { isDrawable, startingFilter, type MapFilter } from "./connections";
 import { traceWords } from "./link-words";
 import { NOTE, TEXT_LINK } from "./map-styles";
 import { SYSTEM_PAGE_COPY, type SystemPageCopy } from "./page-copy";
@@ -206,6 +205,7 @@ interface TraceState {
 function useTrace(view: SystemView, part: SystemPart | undefined, answers: PartAnswers | null, impact: Impact, copy: SystemPageCopy) {
   const [state, setState] = useState<TraceState | null>(null);
   const live = state && state.part === part?.id ? state : null;
+  if (state && !live) setState(null);
   const mode = live?.mode ?? null;
   const trace = useMemo(() => (mode && part ? traceFrom(view, part.id, mode, impact) : null), [view, part, mode, impact]);
   const tracing: ShownTrace | null =
@@ -301,7 +301,11 @@ export function SystemPage({ graph = NO_GRAPH, runView, outsideFrom, state, onSt
           }}
           tracing={tracing}
           onStep={trace.step}
-          onDone={trace.stop}
+          onDone={() => {
+            trace.stop();
+            // The button that ends it goes away with it.
+            if (selected && root.current) boxOf(root.current, selected)?.focus({ preventScroll: true });
+          }}
           // Choosing the same part again clears it.
           onSelect={(id) => (id === selected ? clear() : go({ part: id }, true))}
           onClear={clear}

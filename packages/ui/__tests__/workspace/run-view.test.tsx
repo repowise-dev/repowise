@@ -11,6 +11,7 @@ import { drawSystem } from "../../src/workspace/system-map/draw-map";
 import { estimateText } from "../../src/workspace/system-map/text-fit";
 import { buildPartPrompt } from "../../src/workspace/system-map/part-prompt";
 import { answersFor } from "../../src/workspace/system-map/system-view";
+import { stepsUpTo, traceFrom, wentOver } from "../../src/workspace/system-map/trace";
 import type { Impact } from "../../src/workspace/system-map/use-impact";
 import { buildSearchIndex } from "../../src/workspace/system-map/search-index";
 import { RUN_GRAPH, RUN_VIEW } from "./fixtures/run-view";
@@ -26,7 +27,9 @@ describe("the prompt of one part", () => {
 
   it("lists what the map traces, with the ids the tools take", () => {
     expect(impactOf("orders", "none")).toBe("- **audit**, directly");
-    expect(impactOf("audit", "none")).toMatch(/^Nothing found that depends on it/);
+    // A change to a topic is felt by whoever sends to it as well, though not by what sends to them.
+    expect(impactOf("audit", "none")).toBe("- **orders**, directly");
+    expect(impactOf("web", "none")).toMatch(/^Nothing found that depends on it/);
   });
 });
 
@@ -41,6 +44,13 @@ describe("run view model", () => {
       ["web", "cache", "none"],
       ["web", "orders", "to"],
     ]);
+  });
+
+  it("shows the lines a change to a topic goes over, both to its reader and to its sender", () => {
+    const trace = traceFrom(view, "paid", "change");
+    expect(trace.steps[1]!.sort()).toEqual(["mailer", "orders"]);
+    const over = view.links.filter((l) => wentOver([l], "change", stepsUpTo(trace, 1)));
+    expect(over.map((l) => [l.from, l.to])).toEqual([["paid", "mailer"], ["orders", "paid"]]);
   });
 
   it("drops 'direction not known' once another entry gives the direction", () => {

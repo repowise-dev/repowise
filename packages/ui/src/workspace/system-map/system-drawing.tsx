@@ -88,8 +88,11 @@ export function SystemDrawing({ drawing, stage, selected: chosen, trace, onSelec
       aria-label={copy.mapLabel}
       onPointerDown={stage.onPointerDown}
       onPointerMove={stage.onPointerMove}
+      onClickCapture={(e) => {
+        // The click that ends a drag chooses nothing.
+        if (stage.dragged()) e.stopPropagation();
+      }}
       onClick={(e) => {
-        if (stage.dragged()) return;
         const on = (e.target as HTMLElement).closest("button");
         if (!on && selected) onClear();
       }}
@@ -113,6 +116,7 @@ export function SystemDrawing({ drawing, stage, selected: chosen, trace, onSelec
                     pressed={drawn.part.id === (trace?.start ?? selected)}
                     faded={lit !== null && !lit.parts.has(drawn.part.id)}
                     step={trace?.reached.get(drawn.part.id) ?? 0}
+                    copy={copy}
                     onUnder={setUnder}
                     onSelect={onSelect}
                   />
@@ -285,16 +289,17 @@ interface PartBoxProps {
   pressed: boolean;
   faded: boolean;
   step: number;
+  copy: SystemPageCopy;
   onUnder: (id: string | null) => void;
   onSelect: (id: string) => void;
 }
 
-const PartBox = memo(function PartBox({ drawn: { part, kind: look, name, detail, said }, at, kind, pressed, faded, step, onUnder, onSelect }: PartBoxProps) {
+const PartBox = memo(function PartBox({ drawn: { part, kind: look, name, detail, said }, at, kind, pressed, faded, step, copy, onUnder, onSelect }: PartBoxProps) {
   const { outline, back, detail: over, inset } = PART_SHAPES[look.shape];
   const { width, height } = at;
   const Icon = look.icon;
   // The kind is said once, also when the second line starts with it.
-  const words = [part.label, said.startsWith(kind) ? null : kind, said, step ? String(step) : null].filter(Boolean).join(", ");
+  const words = [part.label, said.startsWith(kind) ? null : kind, said, step ? copy.atStep(step) : null].filter(Boolean).join(", ");
   const solid = look.place === "data" || look.place === "outside";
   return (
     <button

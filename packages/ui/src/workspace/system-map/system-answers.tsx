@@ -119,6 +119,7 @@ export function SystemAnswers(props: SystemAnswersProps) {
     </Column>
   );
   const links = (r: AnswerRow) => linkWords(r.link, copy);
+  const none = (said: string) => (props.unread.length ? `${said} ${copy.mayBeMissing}` : said);
 
   return (
     <div className="flex flex-col gap-5">
@@ -126,12 +127,12 @@ export function SystemAnswers(props: SystemAnswersProps) {
       <NotRead {...props} />
       <div className={cn("grid grid-cols-1 gap-x-8 gap-y-5", !narrow && "sm:grid-cols-2 lg:grid-cols-3")}>
         {tracing && <Reached {...props} tracing={tracing} />}
-        {asks.calledBy && column(copy.colCalledBy, answers.calledBy, copy.calledByNone, links)}
+        {asks.calledBy && column(copy.colCalledBy, answers.calledBy, none(copy.calledByNone), links)}
         {asks.calls &&
           column(
             copy.colCalls,
             answers.calls,
-            answers.outside.length ? copy.callsNoneInside : copy.callsNone,
+            none(answers.outside.length ? copy.callsNoneInside : copy.callsNone),
             links,
             speaks && unmatched.unmatched > 0 && <p className={NOTE}>{copy.unmatchedCalls(unmatched.unmatched, reasonList(unmatched.unmatchedByReason, copy))}</p>,
           )}
@@ -228,7 +229,7 @@ function NotRead({ part, unread, copy }: SystemAnswersProps) {
   );
 }
 
-function Actions({ part, view, answers, impact, tracing, onTrace, copy }: SystemAnswersProps) {
+function Actions({ part, view, answers, impact, unread, tracing, onTrace, copy }: SystemAnswersProps) {
   const act = (mode: TraceMode) => ({ "aria-pressed": tracing?.mode === mode, onClick: () => onTrace(mode) });
   return (
     <div className="flex flex-wrap gap-2">
@@ -244,7 +245,7 @@ function Actions({ part, view, answers, impact, tracing, onTrace, copy }: System
         label={copy.copyPrompt}
         copiedLabel={copy.promptCopied}
         failedLabel={copy.promptFailed}
-        copyText={() => buildPartPrompt({ part, view, answers, impact })}
+        copyText={() => buildPartPrompt({ part, view, answers, impact, unread })}
       />
     </div>
   );

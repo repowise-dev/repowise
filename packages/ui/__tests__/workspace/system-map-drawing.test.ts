@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SystemEdge, SystemGraph, SystemNode } from "@repowise-dev/types/workspace";
-import { connectionsOf, countView, filterOptions, startingFilter, type MapFilter } from "../../src/workspace/system-map/connections";
-import { boxDetail, drawSystem, isDrawable, type Drawing } from "../../src/workspace/system-map/draw-map";
+import { connectionsOf, countView, filterOptions, isDrawable, startingFilter, type MapFilter } from "../../src/workspace/system-map/connections";
+import { boxDetail, drawSystem, type Drawing } from "../../src/workspace/system-map/draw-map";
 import { dataWords } from "../../src/workspace/system-map/link-words";
 import { SYSTEM_PAGE_COPY as copy } from "../../src/workspace/system-map/page-copy";
 import { clearLeft, pointOn, type LaidLine } from "../../src/workspace/system-map/system-layout";
@@ -166,6 +166,9 @@ describe("bands and filters", () => {
     expect(draw(viewOf([], [])).bands).toEqual([]);
     expect(titles(draw(viewOf([node("a"), node("b")], [])))).toEqual([["No connection found yet: 2", ["a", "b"]]]);
     expect(isDrawable(buildSystemView(makeSyntheticSystemGraph({ services: 140, edges: 400, groups: 20 })))).toBe(false);
+    // Joined by packages alone, which is what the map would start with.
+    const packages = Array.from({ length: 90 }, (_, i) => node(`mono::packages/p${i}`));
+    expect(isDrawable(viewOf(packages, packages.slice(1).map((p) => edge(p.id, "mono::packages/p0", "package"))))).toBe(false);
   });
 });
 

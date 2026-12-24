@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { PackageDeclaration, SystemGraph } from "@repowise-dev/types/workspace";
 import { SystemPage, WHOLE_SYSTEM } from "../../src/workspace/system-map";
-import { connectionsOf, filterOptions, startingFilter } from "../../src/workspace/system-map/connections";
+import { connectionCounts, connectionsOf, filterOptions, startingFilter } from "../../src/workspace/system-map/connections";
 import { SYSTEM_PAGE_COPY as copy } from "../../src/workspace/system-map/page-copy";
 import { buildView } from "../../src/workspace/system-map/run-view";
 import { traceFrom } from "../../src/workspace/system-map/trace";
@@ -29,6 +29,13 @@ describe("packages a manifest declares", () => {
     expect(startingFilter(view).roles.has("packages")).toBe(false);
     expect(filterOptions(view, copy).roles).toContainEqual({ role: "packages", count: 1 });
     expect(traceFrom(view, "mono::packages/shared", "change").steps).toEqual([["mono::packages/shared"]]);
+  });
+
+  it("count once when the import was found too", () => {
+    const imported = { id: "p", source: "mono::apps/ws", target: "mono::packages/shared", kind: "package", match_type: "exact", weight: 1, contract_refs: [], ref_count: 1 };
+    const both = graph(rows);
+    const view = buildView({ ...both, edges: [...both.edges, imported] } as unknown as SystemGraph);
+    expect(connectionsOf(view.others).map(connectionCounts)).toEqual([{ there: 1, back: 0 }]);
   });
 
   it("are listed in the panel, those that are no part here by name only, with the manifest the part is built from", () => {

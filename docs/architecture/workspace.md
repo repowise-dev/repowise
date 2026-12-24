@@ -376,7 +376,7 @@ How the System Map words it:
 
 - The map uses the run view when it finds at least two connected services.
 - When it does not, the map shows the system graph's services with the outside systems of the
-  run view, each beside the service whose code calls it.
+  run view in one folded row, each linked to the service whose code calls it.
 - A line without an arrow head means the configuration names a store but not which way the
   data goes.
 - A call opens to the file and line it was read from, on both sides when the code that

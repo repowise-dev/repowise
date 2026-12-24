@@ -2,6 +2,7 @@
 
 /** The steps of a trace under the map: which step is shown, who it reaches, and the way on. */
 
+import { cn } from "../../lib/cn";
 import { Button } from "../../ui/button";
 import type { SystemPageCopy } from "./page-copy";
 
@@ -18,6 +19,8 @@ export interface TraceBarProps {
   copy: SystemPageCopy;
 }
 
+/** A step button at its end keeps the focus, so it is not `disabled`. */
+const ENDS = "aria-disabled:cursor-default aria-disabled:opacity-50";
 const STEP = "h-8 bg-[var(--color-bg-wash)] hover:bg-[var(--color-bg-wash-hover)]";
 
 export function TraceBar({ title, names, empty, at, last, onStep, onDone, copy }: TraceBarProps) {
@@ -31,10 +34,10 @@ export function TraceBar({ title, names, empty, at, last, onStep, onDone, copy }
       <div className="flex shrink-0 gap-2">
         {last > 0 && (
           <>
-            <Button size="sm" variant="ghost" className={STEP} disabled={at === 0} onClick={() => onStep(at - 1)}>
+            <Button size="sm" variant="ghost" className={cn(STEP, ENDS)} aria-disabled={at === 0} onClick={() => at > 0 && onStep(at - 1)}>
               {copy.traceBack}
             </Button>
-            <Button size="sm" className="h-8" disabled={at === last} onClick={() => onStep(at + 1)}>
+            <Button size="sm" className={cn("h-8", ENDS)} aria-disabled={at === last} onClick={() => at < last && onStep(at + 1)}>
               {copy.traceNext}
             </Button>
           </>

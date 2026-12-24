@@ -170,6 +170,29 @@ describe("system page", () => {
     expect(changed).toHaveBeenLastCalledWith(WHOLE_SYSTEM, false);
   });
 
+  it("does not take up a walk again when its part is opened once more", () => {
+    mount({}, { part: "web" });
+    fireEvent.click(screen.getByRole("button", { name: "Follow a request" }));
+    const map = within(screen.getByRole("group", { name: "Map" }));
+    expect(map.getByRole("button", { name: /^cart, Service, step 1$/ })).toBeInTheDocument();
+    fireEvent.click(map.getByRole("button", { name: /^cart,/ }));
+    fireEvent.click(map.getByRole("button", { name: /^web,/ }));
+    expect(screen.getByRole("heading", { level: 2, name: "web" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "What a request reaches" })).toBeNull();
+  });
+
+  it("chooses nothing with the click that ends a drag", () => {
+    const changed = mount();
+    const map = screen.getByRole("group", { name: "Map" });
+    const box = within(map).getByRole("button", { name: /^cart,/ });
+    fireEvent.pointerDown(box, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(box, { buttons: 1, clientX: 60, clientY: 10 });
+    fireEvent.click(box);
+    expect(changed).not.toHaveBeenCalled();
+    fireEvent.click(box);
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
   it("follows a request to what it reaches, and says when it goes nowhere", () => {
     mount({}, { part: "web" });
     fireEvent.click(screen.getByRole("button", { name: "Follow a request" }));
