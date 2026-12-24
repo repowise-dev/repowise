@@ -45,6 +45,10 @@ _SHORT_VAR = "short_var_declaration"
 _VAR_DECL_KINDS = frozenset({"var_declaration", "const_declaration"})
 # A grouped ``var ( ... )`` holds its specs in a list; a grouped ``const`` does not.
 _VAR_SPEC_LIST = "var_spec_list"
+_TYPE_DECL = "type_declaration"
+_TYPE_SPEC_KINDS = frozenset({"type_spec", "type_alias"})
+_TYPE_IDENT = "type_identifier"
+_QUALIFIED_TYPE = "qualified_type"
 _INC_DEC_KINDS = frozenset({"inc_statement", "dec_statement"})
 _EXPRESSION_LIST = "expression_list"
 _RANGE_CLAUSE = "range_clause"
@@ -179,6 +183,15 @@ class GoDefUseDialect(BaseDefUseDialect):
                 for one in grouped:
                     self._var_spec(one, defs, uses)
             return
+        if t == _TYPE_DECL:  # ``type T struct { ... }`` / ``type T = U``
+            for spec in node.named_children:
+                if spec.type not in _TYPE_SPEC_KINDS:
+                    continue
+                name = spec.child_by_field_name("name")
+                if name is not None and name.type == _TYPE_IDENT and name.text != b"_":
+                    defs.append(replace(self._occ(name), imports=True))
+                self._collect_type_uses(spec.child_by_field_name("type"), uses)
+            return
         if t in _INC_DEC_KINDS:  # ``x++`` / ``x--`` -- read-modify-write
             for child in node.named_children:
                 self._targets(child, defs, uses)
@@ -205,6 +218,10 @@ class GoDefUseDialect(BaseDefUseDialect):
         if t in self.member_access_kinds:
             self.collect_reads(node, uses)  # receiver is a read; field name is not
             return
+        if t == _TYPE_IDENT:
+            if not _is_qualified_type_name(node):
+                uses.append(self._occ(node))
+            return
         if t in self.identifier_kinds:
             uses.append(self._occ(node))
             return
@@ -230,6 +247,27 @@ class GoDefUseDialect(BaseDefUseDialect):
             defs.extend(written)
             uses.extend(echoes(written))
 
+    def _collect_type_uses(self, node: Node | None, uses: list[Occurrence]) -> None:
+        """Collect ``type_identifier`` uses inside a type subtree without walking
+        named parameter identifiers in ``function_type`` signatures or field
+        names in ``struct_type`` bodies."""
+        if node is None:
+            return
+        if node.type == _QUALIFIED_TYPE:
+            return
+        if node.type == "array_type":
+            # The length is a constant expression, not a type subtree.
+            length = node.child_by_field_name("length")
+            if length is not None:
+                self.collect_reads(length, uses)
+            self._collect_type_uses(node.child_by_field_name("element"), uses)
+            return
+        if node.type == _TYPE_IDENT:
+            uses.append(self._occ(node))
+            return
+        for child in node.named_children:
+            self._collect_type_uses(child, uses)
+
     def _var_spec(self, spec: Node, defs: list[Occurrence], uses: list[Occurrence]) -> None:
         """A ``var_spec`` / ``const_spec``: its direct ``identifier`` children are
         the bound names (defs); its ``value`` is a read."""
@@ -238,6 +276,11 @@ class GoDefUseDialect(BaseDefUseDialect):
             if child.type in self.identifier_kinds and child.text != b"_":
                 defs.append(self._occ(child))
         self._declare(defs, start, spec)
+        if spec.type == "const_spec":
+            # A helper parameter or return value cannot stand in for a
+            # compile-time constant (e.g. a local array bound).
+            defs[start:] = [replace(d, imports=True) for d in defs[start:]]
+        self._collect_type_uses(spec.child_by_field_name("type"), uses)
         self._process(spec.child_by_field_name("value"), defs, uses)
 
     # -- write-target extraction ----------------------------------------------
@@ -267,6 +310,15 @@ class GoDefUseDialect(BaseDefUseDialect):
 def _is_address_of(unary: Node) -> bool:
     op = unary.child_by_field_name("operator")
     return op is not None and op.text == b"&"
+
+
+def _is_qualified_type_name(node: Node) -> bool:
+    parent = node.parent
+    return (
+        parent is not None
+        and parent.type == _QUALIFIED_TYPE
+        and parent.child_by_field_name("name") == node
+    )
 
 
 DIALECT = GoDefUseDialect()
