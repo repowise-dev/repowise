@@ -233,9 +233,10 @@ def resolve_wiki_links(
     Deduplicates by ``target_page_id`` — a page that mentions
     ``foo/bar.py`` ten times yields one link, not ten. A page's title gets its
     own link beside a code reference to it: the reader matches each by its text.
+    *max_links_per_page* bounds the code references only.
     """
     text = _strip_code_fences(page.content or "")
-    links = _title_links(text, page, index)
+    links: list[WikiLink] = []
     seen_targets: set[str] = set()
     for raw_ref in _BACKTICK_REF_RE.findall(text):
         ref = raw_ref.strip()
@@ -254,7 +255,7 @@ def resolve_wiki_links(
             else "symbol"
         )
         links.append(WikiLink(anchor=ref, target_page_id=target, kind=kind))
-    return links
+    return _title_links(text, page, index) + links
 
 
 def _title_links(text: str, page: GeneratedPage, index: LinkIndex) -> list[WikiLink]:

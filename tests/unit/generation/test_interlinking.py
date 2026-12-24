@@ -9,6 +9,7 @@ import pytest
 from repowise.core.generation.interlinking import (
     LinkIndex,
     attach_wiki_links_and_backlinks,
+    resolve_wiki_links,
     stored_titles,
 )
 from repowise.core.generation.models import GeneratedPage
@@ -358,6 +359,15 @@ def test_a_page_named_and_referenced_as_code_gets_a_link_for_each():
         ("src/api", module.page_id, "file"),
     ]
     assert len(module.metadata["backlinks"]) == 1
+
+
+def test_page_names_take_no_code_reference_out_of_the_cap():
+    flow = _flow()
+    files = [_make_page("file_page", f"src/f{i}.py") for i in range(3)]
+    text = f"**{flow.title}** " + " ".join(f"`{f.target_path}`" for f in files)
+    home = _make_page("onboarding", "onboarding/how_it_works", text)
+    links = resolve_wiki_links(home, LinkIndex.build([home, flow, *files]), max_links_per_page=2)
+    assert [link.kind for link in links] == ["page", "file", "file"]
 
 
 def test_bold_words_that_are_not_names_of_wiki_pages_get_no_link():
