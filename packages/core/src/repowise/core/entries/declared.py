@@ -65,7 +65,7 @@ def text_commands(
         python = path.endswith(".py")
         lines = read(path)
         rx = _ARGPARSE if python else _COMMANDER
-        found = [(i, m) for i, line in enumerate(lines) if (m := rx.search(line))]
+        found = [(i, m) for i, line in enumerate(lines) for m in rx.finditer(line)]
         if not found:
             continue
         # A declaration quoted in a comment or a string is none.

@@ -165,7 +165,7 @@ def test_a_commander_command_in_a_comment_is_none(tmp_path: Path) -> None:
     source = (
         "const { program } = require('commander');\n"
         "const quote = (s) => s.replace(/\"/g, '');\n/*\nprogram.command('retired');\n*/\n"
-        "program.command('sync');\nprogram.parse(quote);\n"
+        "/* program.command('old'); */ program.command('sync');\nprogram.parse(quote);\n"
     )
     listed = _listed(tmp_path, {"package.json": '{"name": "kit"}', "src/cli.js": source})
     assert [name for kind, name in listed if kind == "command"] == ["sync"]
@@ -209,6 +209,7 @@ def test_a_file_another_program_loads_is_not_a_program(tmp_path: Path) -> None:
     [
         ("new Server().listen();\n", True),
         ("module.exports = Server;\n", False),
+        ("// if (require.main === module) start();\nmodule.exports = Server;\n", False),
         ("module.exports = function start(app) { app.listen(3000) };\n", False),
         ("const app = new Server();\napp.listen(3000);\nmodule.exports = app;\n", True),
     ],

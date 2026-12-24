@@ -56,7 +56,7 @@ _JS_EXPORT = re.compile(r"\s*export\b|.*\bexports\b")
 # guard Node scripts run behind.
 _JS_RUNS = re.compile(
     r"(?!(?:async\s+)?function\b|.*\bexports?\b.*(?:=>|\bfunction\b).*\.listen\()"
-    r"[^\s/*].*\.listen\(|.*\brequire\.main\s*===?\s*module\b"
+    r"[^\s/*].*\.listen\(|(?!\s*[/*]).*\brequire\.main\s*===?\s*module\b"
 )
 _PHP_LOADS = re.compile(r"(?!\s*(?://|\*|#)).*\b(?:require|include)(?:_once)?\b")
 # ``Startup.cs`` is loaded by the ``Program.cs`` beside it.
