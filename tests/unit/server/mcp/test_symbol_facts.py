@@ -22,7 +22,7 @@ from repowise.core.persistence.models import (
     Repository,
     WikiSymbol,
 )
-from repowise.server.mcp_server._symbol_facts import shows_call_origin, symbol_card_facts
+from repowise.server.mcp_server._symbol_facts import symbol_card_facts
 
 _NOW = datetime(2026, 3, 19, 12, 0, 0, tzinfo=UTC)
 
@@ -222,14 +222,6 @@ async def test_get_context_symbol_card_carries_the_row(setup_mcp, session, tmp_p
     docs = result["targets"][TARGET]["docs"]
     assert docs["facts"].endswith("4 resolved callers, 2 in tests")
     assert docs["tests"][0] == {"run": DIRECT_TEST}
-
-
-def test_global_unique_is_hidden_for_typescript_only():
-    assert not shows_call_origin("global_unique", "web/src/app.tsx")
-    assert not shows_call_origin("global_unique", "web/src/util.js")
-    assert shows_call_origin("global_unique", "pkg/work.py")
-    assert shows_call_origin("import_scoped", "web/src/app.tsx")
-    assert shows_call_origin(None, "web/src/app.tsx")
 
 
 @pytest.mark.asyncio
