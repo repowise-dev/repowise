@@ -272,6 +272,24 @@ def test_an_edit_to_an_ignored_service_name_file_re_extracts(mono: Path) -> None
     assert _run(mono).extracted
 
 
+def test_a_changed_ecs_task_is_read_as_a_full_run_reads_it(mono: Path) -> None:
+    task = mono / "aws" / "task-definition.json"
+    task.parent.mkdir()
+    rows = '{"containerDefinitions": [{"name": "%s", "image": "redis:7"}]}'
+    task.write_text(rows % "cache")
+    _commit(mono, "task")
+    _run(mono)
+    assert not _run(mono).extracted
+    task.write_text(rows % "sessions")
+
+    assert _run(mono).extracted
+    updated = _store(mono)["service_names"]["workloads"]
+    repo_contracts_path(mono).unlink()
+    _run(mono)
+    assert [w["name"] for w in updated] == ["sessions"]
+    assert _store(mono)["service_names"]["workloads"] == updated
+
+
 def test_rows_read_before_the_index_existed_are_read_again(
     mono: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

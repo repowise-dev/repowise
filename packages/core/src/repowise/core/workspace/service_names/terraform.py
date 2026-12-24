@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Iterator
+from typing import Any
 
 from .base import Claim, ServiceNameSource, SourceFile, env_claims
 
@@ -33,7 +34,8 @@ _TYPES = {
 }
 
 
-def _tokens(text: str) -> list[str]:
+def _tokens(text: str, heredocs: bool = False) -> list[str]:
+    """*heredocs* keeps their text, which the readers of single values refuse."""
     tokens: list[str] = []
     for match in _TOKEN.finditer(text):
         if match[0] == '"':
@@ -41,7 +43,7 @@ def _tokens(text: str) -> list[str]:
         if match.lastgroup in {"comment", "space"}:
             continue
         if match.lastgroup == "heredoc":
-            tokens.append("<unsupported>")
+            tokens.append(match[0] if heredocs else "<unsupported>")
         elif match[0].startswith("<<"):
             return []  # Unterminated heredoc: its contents must never become code.
         else:
@@ -86,7 +88,8 @@ def _expression_end(tokens: list[str], start: int) -> int:
     return i
 
 
-def _fields(tokens: list[str]) -> Iterator[tuple[str, list[str]]]:
+def _fields(tokens: list[str], *signs: str) -> Iterator[tuple[str, list[str]]]:
+    """``key = value`` pairs, and those written with one of *signs* instead."""
     i = 0
     while i < len(tokens):
         if tokens[i] in _PAIRS:
@@ -94,7 +97,7 @@ def _fields(tokens: list[str]) -> Iterator[tuple[str, list[str]]]:
             if end < 0:
                 return
             i = end + 1
-        elif i + 1 < len(tokens) and tokens[i + 1] == "=":
+        elif i + 1 < len(tokens) and tokens[i + 1] in ("=", *signs):
             key = _literal(tokens[i]) if tokens[i].startswith('"') else tokens[i]
             start = i + 2
             i = _expression_end(tokens, start)
@@ -205,8 +208,9 @@ def _resource(kind: str, tokens: list[str]) -> Iterator[Claim]:
         yield from _kubernetes(tokens)
 
 
-def read(file: SourceFile) -> Iterable[Claim]:
-    tokens = _tokens(file.text)
+def _resources(text: str, heredocs: bool = False) -> Iterator[tuple[str, str, list[str]]]:
+    """``(type, label, body)`` of each resource, up to one that does not parse."""
+    tokens = _tokens(text, heredocs)
     i = 0
     while i + 3 < len(tokens):
         if tokens[i] == "resource" and tokens[i + 3] == "{":
@@ -215,7 +219,7 @@ def read(file: SourceFile) -> Iterable[Claim]:
             if end < 0:
                 return
             if kind in _TYPES:
-                yield from _resource(kind, tokens[i + 4 : end])
+                yield kind, _literal(tokens[i + 2]) or "", tokens[i + 4 : end]
             i = end + 1
         elif tokens[i] in _PAIRS:
             end = _close(tokens, i)
@@ -224,6 +228,58 @@ def read(file: SourceFile) -> Iterable[Claim]:
             i = end + 1
         else:
             i += 1
+
+
+def read(file: SourceFile) -> Iterable[Claim]:
+    for kind, _, body in _resources(file.text):
+        yield from _resource(kind, body)
+
+
+def _value(tokens: list[str]) -> Any:
+    """An expression as the JSON it encodes: text, a list, an object, else its source."""
+    while tokens[:1] == ["\n"]:
+        tokens = tokens[1:]
+    while tokens[-1:] == ["\n"]:
+        tokens = tokens[:-1]
+    if len(tokens) == 1 and tokens[0].startswith('"'):
+        try:
+            return json.loads(tokens[0])
+        except ValueError:
+            return ""
+    if tokens[:1] == ["{"] and _close(tokens, 0) == len(tokens) - 1:
+        return {key: _value(expr) for key, expr in _fields(tokens[1:-1], ":")}
+    if tokens[:1] == ["["] and _close(tokens, 0) == len(tokens) - 1:
+        return [_value(item) for item in _items(tokens[1:-1])]
+    # A number as it is, a reference as a template would write it.
+    written = "".join(tokens)
+    return written if written.isdecimal() else f"${{{written}}}"
+
+
+def _items(tokens: list[str]) -> Iterator[list[str]]:
+    start = 0
+    while start < len(tokens):
+        end = _expression_end(tokens, start)
+        if end < 0:
+            return
+        if end > start:
+            yield tokens[start:end]
+        start = end + 1
+
+
+def ecs_containers(text: str) -> Iterator[tuple[str, Any]]:
+    """``(label, containers)`` of each ECS task definition: the JSON text of a heredoc, or
+    what ``jsonencode`` is given."""
+    for kind, label, body in _resources(text, heredocs=True):
+        if kind != "aws_ecs_task_definition":
+            continue
+        for key, expr in _fields(body):
+            encoded = expr[:2] == ["jsonencode", "("] and _close(expr, 1) == len(expr) - 1
+            if key != "container_definitions":
+                continue
+            if encoded:
+                yield label, _value(expr[2:-1])
+            elif len(expr) == 1 and expr[0].startswith("<<"):
+                yield label, "\n".join(expr[0].splitlines()[1:-1])
 
 
 SOURCE = ServiceNameSource(name="terraform", filenames=("*.tf",), marker="resource", read=read)

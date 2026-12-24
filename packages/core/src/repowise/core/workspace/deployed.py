@@ -9,7 +9,8 @@ workspace, a program is one :class:`DeployedUnit`:
   Dockerfile's folder or a service's.
 - Several programs of one file on one folder (a server and its worker) are several
   units. Copies that start the same command of the same image are one.
-- A Dockerfile no deploy file starts is a unit only in a repo with no deploy file.
+- A Dockerfile no deploy file starts is a unit only in a repo with no deploy file, or with
+  ECS tasks alone that start no program that is known.
 - A name that fits two places is not placed, and an image from elsewhere is not ours.
 - A workload whose image is a variable or a template is one more start of the unit or
   store with its name, or is only counted.
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 import posixpath
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 
@@ -30,12 +31,17 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from .service_names import BuiltImage, DeployedWorkload, ServiceNameMap
 from .service_names.base import image_name, known_image_name
 from .service_names.code_folders import folder_in
+from .service_names.ecs import ECS_SOURCES, own_image
 from .service_names.images import IMAGE_KINDS, RUNTIMES, WEB_SERVERS
 
 #: A unit that is code of the workspace; the other kinds are those of ``IMAGE_KINDS``.
 APP = "app"
 
 _PROGRAM_PATH_RE = re.compile(r"[\w./-]*/([\w-]+)")
+#: ``shop-prod`` and ``shop-staging`` are one image.
+_STAGE_RE = re.compile(
+    r"[-_](?:dev|development|prod|production|qa|release|stage|staging|test|uat)$"
+)
 #: Folders that say nothing about the program in them.
 _PLAIN_FOLDERS = frozenset({"", "docker"})
 
@@ -122,6 +128,30 @@ def _image_names(image: BuiltImage, folder: str) -> Iterator[str]:
         yield file.partition(".")[2]
 
 
+def _built_programs(images: Mapping[tuple[str, str], _Place]) -> dict[str, dict[str, _Place]]:
+    """Per repo, the programs its Dockerfiles build, by folder."""
+    found: dict[str, dict[str, _Place]] = defaultdict(dict)
+    for (repo, _), place in images.items():
+        if place.kind == APP:
+            found[repo].setdefault(place.folder, place)
+    return found
+
+
+def _own_images(names: ServiceNameMap) -> tuple[dict[str, set[str]], Counter[str]]:
+    """The account's own images the ECS tasks of each repo start, and how many containers
+    of each file start one of those or one that is not known."""
+    by_repo: dict[str, set[str]] = defaultdict(set)
+    in_file: Counter[str] = Counter()
+    for w in names.workloads:
+        if w.source not in ECS_SOURCES or not own_image(w.image):
+            continue
+        in_file[w.file] += 1
+        name = _STAGE_RE.sub("", known_image_name(w.image))
+        if w.repo and name and name not in IMAGE_KINDS:
+            by_repo[w.repo].add(name)
+    return by_repo, in_file
+
+
 class _Places:
     """Where a workload's program is, from what it builds or what its image is called."""
 
@@ -146,6 +176,9 @@ class _Places:
                 self._by_name[posixpath.basename(path).lower()].setdefault(
                     (repo, path), _Place(repo, path)
                 )
+
+        self._programs = _built_programs(self._by_file)
+        self._own_images, self._own_in_file = _own_images(names)
 
     def _named_builds(self, names: ServiceNameMap) -> dict[str, dict[tuple[str, str], _Place]]:
         found: dict[str, dict[tuple[str, str], _Place]] = defaultdict(dict)
@@ -179,8 +212,25 @@ class _Places:
         if workload.code_repo is not None and workload.folder is not None:
             return self._built(workload.code_repo, workload.folder, workload.dockerfile)
         name = known_image_name(workload.image)
-        if not name:
+        if workload.source in ECS_SOURCES and own_image(workload.image):
+            return self._called(name or workload.name) or self._only_image(workload)
+        return self._called(name) if name else None
+
+    def _only_image(self, workload: DeployedWorkload) -> _Place | None:
+        """The one program its repo has a Dockerfile for, where its tasks start one image.
+
+        An image that is not known may be a sidecar's, unless the file starts no other.
+        """
+        name = known_image_name(workload.image)
+        if (name or workload.name) in IMAGE_KINDS:
             return None
+        if not name and self._own_in_file[workload.file] > 1:
+            return None
+        built = self._programs.get(workload.repo or "", {})
+        started = self._own_images.get(workload.repo or "", set())
+        return next(iter(built.values())) if len(built) == 1 and len(started) <= 1 else None
+
+    def _called(self, name: str) -> _Place | None:
         # ``shop-cart`` is ``cart`` of ``shop`` only when nothing is called ``shop-cart``.
         found = self._named(name) or {
             key: place
@@ -357,9 +407,11 @@ def deployed_units(
         programs, others = _programs(on_folder)
         unmatched += others
         for rows in programs:
-            name = min((w.name for w, _ in rows), key=lambda n: (len(n), n))
+            called = {w.name for w, _ in rows if w.name} or {posixpath.basename(place.folder)}
+            name = min(called, key=lambda n: (len(n), n)) or place.repo
             units.append(_unit(place, name, services_by_repo, rows))
-    with_deploys = {w.repo for w in names.workloads if w.repo}
+    # An ECS task whose image is not known here says nothing of the Dockerfiles beside it.
+    with_deploys = {w.repo for w in names.workloads if w.repo and w.source not in ECS_SOURCES}
     with_deploys |= {unit.repo for unit in units}
     units += [
         _unit(place, name, services_by_repo, images=images)

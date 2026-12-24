@@ -116,6 +116,7 @@ The same reading says which programs the workspace runs, what code each is built
 | Compose files | A service | The `build` folder and `dockerfile`, else its image |
 | `*.yaml` under `k8s/`, `deploy/`, `charts/`, `helm/`, `config/`, ... | A Deployment, StatefulSet, DaemonSet, CronJob or Job, by its first container | Its image |
 | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | An image: its base, command and `EXPOSE` ports | Its folder when that holds a package, code or a script of its own. Else the one package folder it copies in, or the nearest folder above with code of its own |
+| An ECS task definition: `*task*.json`, `*container*def*.json` and `Dockerrun.aws.json`, `aws_ecs_task_definition` in Terraform, `AWS::ECS::TaskDefinition` in a `*.template` or in a YAML named after a stack, a service, a task, a template or the like | A container of the task | Its image |
 | An Aspire app host | An `AddProject` | The project's directory |
 | `Procfile` | A line. `release` runs once | The file's folder |
 | `template.yaml` or `sam.yaml` with a SAM function, `fly.toml`, `wrangler.toml`, `wrangler.jsonc`, `vercel.json`, `cdk.json` with code beside it | The folder | The folder |
@@ -127,10 +128,11 @@ The same reading says which programs the workspace runs, what code each is built
 - Files and services named after tests (`docker-compose.test.yml`, `Dockerfile.e2e`) run nothing of the system.
 - Known stores, brokers and tools (PostgreSQL, Kafka, Grafana) are listed apart, as are images that are no code of the workspace.
 - A workload whose image name is a variable or a template is one more start of the program or store with its own name, when exactly one has it. Otherwise it is left out and counted (`unread`).
-- A Dockerfile that no deploy file names is a program only in a repo with no deploy file.
+- An ECS container whose image is in the account's own ECR, or is filled in by the deploy job, is placed by the image's name, or by its own name when the image is not known. When neither fits, the repo builds one program and its tasks start one image, it is that program. A container whose image is not known is that program only where its file starts no other. An `aws_ecr_repository` reference is written `ecr/<its name in Terraform>`.
+- A Dockerfile that no deploy file names is a program only in a repo with no deploy file, or with ECS tasks alone that start no known program.
 - A port or an image name with a variable or a Helm template in it is not known, and nothing is placed by it. In a command it stays unread, a template as `$value`. The exception is what Compose fills in itself: a default (`${PORT:-8080}`), and the `.env` file beside the Compose file for `build`, `image`, `ports` and `expose`.
 
-Not read: ECS and Terraform task definitions, Kubernetes manifests outside the folders above, a second container of a pod, a port set only in code or in `launchSettings.json`.
+Not read: ECS tasks written with the CDK, in a `.json` CloudFormation file or through a Terraform module, Kubernetes manifests outside the folders above, a second container of a pod, a port set only in code or in `launchSettings.json`.
 
 ## Contracts over REST
 

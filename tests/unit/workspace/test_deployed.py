@@ -543,3 +543,152 @@ def test_a_file_nested_too_deep_is_left_out(tmp_path: Path) -> None:
     deep = "[" * 20000
     found = _deployment(tmp_path, {"k8s/a.yaml": f"kind: Deployment\ncontainers: {deep}\n"})
     assert found == Deployment()
+
+
+_ECR = "1.dkr.ecr.eu-west-1.amazonaws.com"
+_BUILT = {"a.py": "x = 1\n", "Dockerfile": "FROM python\nCMD x\n"}
+
+
+def _task(*containers: tuple[str, str], command: str = "") -> str:
+    rows = ", ".join(
+        f'{{"name": "{name}", "image": "{image}", "command": ["{command}"]}}'
+        for name, image in containers
+    )
+    return f'{{"containerDefinitions": [{rows}]}}'
+
+
+def test_ecs_tasks_are_read_in_each_way_they_are_written(tmp_path: Path) -> None:
+    places = ("api", "jobs", "site", "mail", "billing")
+    found = _deployment(
+        tmp_path,
+        {
+            **{f"{at}/{name}": text for at in places for name, text in _BUILT.items()},
+            # A migration, a store, a tool and an unquoted variable.
+            "aws/task-definition.json": """{"family": "api", "containerDefinitions": [
+              {"name": "web", "image": "ACCOUNT/shop/api:${TAG}", "command": ["serve"],
+               "portMappings": [{"containerPort": 8000}], "cpu": ${CPU},
+               "dependsOn": [{"containerName": "tables", "condition": "SUCCESS"}],
+               "environment": [{"name": "MAIL_URL", "value": "http://mail:80"}]},
+              {"name": "tables", "image": "ACCOUNT/shop/api:1", "command": ["make"]},
+              {"name": "cache", "image": "redis:7"},
+              {"name": "xray", "image": "public.ecr.aws/xray/daemon"}]}""".replace("ACCOUNT", _ECR),
+            # The deploy job fills the image in.
+            "aws/worker-task.json": '{"containerDefinitions": [{"name": "shop-api", "command": ["work"]}]}',
+            "aws/site-stack.yaml": """
+Parameters:
+  SiteImage: {Type: String, Default: 'org/site:2'}
+  Password: {Type: String, NoEcho: true, Default: hunter2}
+Resources:
+  Task:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub "${AWS::StackName}"
+      ContainerDefinitions:
+        - Name: front
+          Image: !Ref SiteImage
+          Command: [serve, --password, !Ref Password]
+          PortMappings: [{ContainerPort: 80}]
+""",
+            "infra/ecs.tf": """
+resource "aws_ecs_task_definition" "this" {
+  container_definitions = jsonencode([
+    {
+      name    = local.name
+      image   = "${aws_ecr_repository.jobs[0].repository_url}:latest"
+      command = ["run", "--all"]
+      portMappings = [
+        {
+          containerPort = 9000
+        }
+      ]
+    },
+    { "name" : "bills", "image" : "${aws_ecr_repository.all["billing"].repository_url}:1" }
+  ])
+}
+resource "aws_ecs_task_definition" "mail" {
+  container_definitions = <<EOF
+[{"name": "mail", "image": "${var.image}", "portMappings": [{"containerPort": ${var.port}}]}]
+EOF
+}
+/* resource "aws_ecs_task_definition" "gone" {
+  container_definitions = <<EOF
+[{"name": "gone", "image": "mysql"}]
+EOF
+} */
+""",
+        },
+        *places,
+    )
+    assert [(u.folder, u.name, u.once, u.ports) for u in found.units] == [
+        ("api", "tables", True, ()),
+        ("api", "web", False, (8000,)),
+        ("billing", "bills", False, ()),
+        ("jobs", "jobs", False, (9000,)),
+        ("mail", "mail", False, ()),
+        ("site", "front", False, (80,)),
+    ]
+    [web] = [u for u in found.units if u.name == "web"]
+    assert {w.name for w in web.workloads} == {"web", "shop-api"}
+    assert ("MAIL_URL", "mail") in [h for w in web.workloads for h in w.hosts]
+    [front] = [u for u in found.units if u.name == "front"]
+    assert front.workloads[0].command == "serve --password ${Password}"
+    assert [o.name for o in found.outside] == ["redis"]
+    assert [w.name for w in found.not_placed] == ["xray"]
+
+
+def test_an_own_image_with_another_name_is_the_one_program_of_the_repo(tmp_path: Path) -> None:
+    def units(name: str, **tasks: str) -> tuple[list[tuple[str, str]], int]:
+        files = {f"{task}-task.json": text for task, text in tasks.items()}
+        found = _deployment(tmp_path / name, {**_BUILT, **files})
+        started = [(u.name, w.name) for u in found.units for w in u.workloads]
+        return started, len(found.not_placed) + found.unread
+
+    own = f"{_ECR}/acme-prod:1"
+    assert units("one", a=_task(("web", own), ("agent", "org/agent"))) == ([("web", "web")], 1)
+    # Another stage of the program, with other arguments.
+    stages = {
+        "dev": _task(("web", f"{_ECR}/acme-dev"), command="dev"),
+        "prod": _task(("web", own), command="prod"),
+    }
+    assert units("stages", **stages) == ([("web", "web")] * 2, 0)
+    ends = _task(("web", f"{_ECR}/x-test-runner"), ("b", f"{_ECR}/x-runner"))
+    assert units("inside", a=ends) == ([], 2)
+    # Two images of the account say not which is this one, nor does a cache of someone else's.
+    assert units("two", a=_task(("web", own), ("b", f"{_ECR}/other"))) == ([], 2)
+    assert units("cached", a=_task(("web", f"{_ECR}/ecr-public/org/agent"))) == ([], 1)
+    # An image that is not known is a sidecar's as well as the program's.
+    assert units("filled", a=_task(("web", ""))) == ([("web", "web")], 0)
+    assert units("sidecar", a=_task(("web", own), ("logs", "${LOGS}"))) == ([("web", "web")], 1)
+    assert units("unknown", a=_task(("web", "${WEB}"), ("logs", "${LOGS}"))) == ([], 2)
+
+
+def test_odd_ecs_files_are_left_out(tmp_path: Path) -> None:
+    rule = 'resource "aws_ecs_task_definition" "x" {\n container_definitions = %s\n}\n'
+    stack = "Resources: {T: {Type: AWS::ECS::TaskDefinition, Properties: %s}}\n"
+    found = _deployment(
+        tmp_path,
+        {
+            "a/task.json": '{"containerDefinitions": 3, "family": ["x"]}',
+            "b/task.json": '{"containerDefinitions": [4, {"name": 5, "image": null, "command": "x"}',
+            "c/tasks.json": '[{"image": "cat.png"}, "x"]',
+            "d/task.json": '{"image": 1, "name": ' + "[" * 100000,
+            "e/stack.yaml": "Resources: [AWS::ECS::TaskDefinition]\n",
+            "f/stack.yaml": stack % "!Ref X",
+            "g/stack.yaml": stack % "{ContainerDefinitions: !If [A, !Ref B, C]}",
+            "h/stack.yaml": stack % ("[" * 5000),
+            "i/ecs.tf": rule % "var.x",
+            "j/ecs.tf": rule % "<<EOF\n[{\nEOF",
+        },
+    )
+    assert found == Deployment()
+    # An alias inside itself, and one that repeats many times over.
+    many = "".join(f"x{i}: &x{i} [{', '.join([f'*x{i - 1}'] * 9)}]\n" for i in range(1, 12))
+    names = _deployment(
+        tmp_path / "aliases",
+        {
+            "stack.yaml": "x0: &x0 [a]\n"
+            + many
+            + stack % "{ContainerDefinitions: [{Name: a, Command: &c [*c], EntryPoint: *x11}]}"
+        },
+    )
+    assert names.unread == 1
