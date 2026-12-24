@@ -1756,10 +1756,21 @@ def _language_family(language: str) -> tuple[str, ...]:
     return _JVM if language in _JVM else (language,)
 
 
+# ``{ a: b } = await import(...)`` and ``export { a as b } from``, on one line or several.
+_FOREIGN_NAMES = re.compile(
+    r"\{([^{}]*)\}\s*(?:from\b|=\s*(?:await\s+)?(?:require|import)\b)"
+)
+
+
 def _imports_renamed(rel: str, lines: list[str], name: str) -> bool:
-    """Whether an import of this file gives *name* another name."""
+    """Whether this file takes *name* from another file under another name."""
     python = Path(rel).suffix in _PYTHON_EXTENSIONS
-    return bool(_renames(lines, name, _import_lines(lines), python)[1])
+    imports = _import_lines(lines) - _import_lines(lines, _EXPORT_START)
+    if _renames(lines, name, imports, python)[1]:
+        return True
+    esc = re.escape(name)
+    other = re.compile(rf"(?<![\w$.]){esc}\s*(?::|\bas\b)\s*(?!{esc}\b)[\w$]")
+    return any(other.search(m[1]) for m in _FOREIGN_NAMES.finditer("\n".join(lines)))
 
 
 def _defines_own(lines: list[str], name: str) -> bool:
@@ -1829,7 +1840,11 @@ def _unscanned_hits(
         if member_exts is not None and PurePosixPath(rel).suffix in member_exts:
             # The first such file is enough to say why, and keeps the reason short.
             member_hit = member_hit or rel
-        elif lines is not None and _defines_own(lines, name) and not _imports_renamed(rel, lines, name):
+        elif (
+            lines is not None
+            and _defines_own(lines, name)
+            and not _imports_renamed(rel, lines, name)
+        ):
             continue
         else:
             others.append(rel)

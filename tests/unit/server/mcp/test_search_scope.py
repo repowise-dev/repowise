@@ -190,28 +190,37 @@ async def test_another_symbol_of_the_name_in_the_scope_is_listed_whole(monorepo,
     assert {r["line"] for r in result["lines"]} == {1, 3}
 
 
+_OWN_JS = "function settle_account() {}\n"
+
+
 @pytest.mark.parametrize(
-    ("path", "text"),
+    ("path", "text", "renamed"),
     [
         (
-            "packages/ui/own.py",
+            "own.py",
             "from api.ledger import settle_account as g\ndef settle_account():\n    return g()\n",
+            True,
         ),
-        (
-            "packages/ui/own.js",
-            "const { settle_account: g } = require('../api');\nfunction settle_account() {\n  g(); }\n",
-        ),
+        ("own.js", "const { settle_account: g } = require('../api');\n" + _OWN_JS, True),
+        ("own.js", "const {\n  settle_account: g,\n} = require('../api');\n" + _OWN_JS, True),
+        ("own.js", "const { settle_account: g } = await import('../api');\n" + _OWN_JS, True),
+        ("own.js", "export {\n  settle_account as g,\n} from '../api';\n" + _OWN_JS, True),
+        ("own.js", _OWN_JS + "export { settle_account as g };\n", False),
+        ("own.js", _OWN_JS + "const all = { settle_account: g };\n", False),
     ],
 )
 async def test_a_file_with_its_own_symbol_may_import_the_other_under_another_name(
-    monorepo, tmp_path, path, text
+    monorepo, tmp_path, path, text, renamed
 ):
-    _commit_files(tmp_path, {path: text})
+    _commit_files(tmp_path, {f"packages/ui/{path}": text})
 
     result = await _search("settle_account", scope="packages/ui")
 
-    assert {r["line"] for r in result["lines"]} == {1, 2}
-    assert result["reasons"] == [f"an unscanned file names it: {path}"]
+    assert len(result["lines"]) == 2
+    assert result["complete"] is not renamed
+    assert result.get("reasons", []) == (
+        [f"an unscanned file names it: packages/ui/{path}"] if renamed else []
+    )
 
 
 async def test_a_name_many_symbols_share_may_be_used_under_another(monorepo, session, tmp_path):
