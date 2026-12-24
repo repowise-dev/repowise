@@ -122,7 +122,11 @@ def is_guess(origin: str | None, caller: str) -> bool:
 
 
 def guessed_share(origins: Mapping[str | None, int]) -> float | None:
-    """Share of calls that are guessed, or None with no call."""
+    """Share of calls that are guessed, or None with no call.
+
+    By kind alone, whatever the language: dead code weighs its findings by this share, and a
+    deletion needs more than a kind that is right 99% of the time.
+    """
     total = sum(origins.values())
     if not total:
         return None

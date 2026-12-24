@@ -178,6 +178,47 @@ async def _links_into(
     return out
 
 
+def _test_link(selector: str, guess: bool, **via: str) -> dict[str, Any]:
+    return {"run": selector, **via, **({"guess": True} if guess else {})}
+
+
+def _guessed_selectors(into: dict[str, bool]) -> set[str | None]:
+    """The selectors whose every call is a guess: *into* is ``{caller: guess}``.
+
+    Several symbols of a file can share one selector (its test macros).
+    """
+    from repowise.core.analysis.function_test_map import runnable_selector
+
+    known = {runnable_selector(s) for s, guess in into.items() if not guess}
+    return {runnable_selector(s) for s, guess in into.items() if guess} - known
+
+
+async def _two_hop_links(
+    session: AsyncSession,
+    repo_id: str,
+    symbol_id: str,
+    selectors: list[str],
+    middles: dict[str, bool],
+) -> list[dict[str, Any]]:
+    """Links of the tests that call the symbol through one of *middles*, ``{caller: guess}``."""
+    if not selectors or not middles:
+        return []
+    chains = await _links_into(session, repo_id, middles, {_test_node(t) for t in selectors})
+    links = []
+    for selector in selectors:
+        # A known chain first; then sorted, so the same index always names the same function.
+        found = sorted(
+            (guess or middles[x], x)
+            for (s, x), guess in chains.items()
+            if s == _test_node(selector)
+        )
+        if found:
+            guess, x = found[0]
+            via = _short_via(symbol_identity(x), selector, symbol_id)
+            links.append(_test_link(selector, guess, via=via))
+    return links
+
+
 async def _test_links(
     session: AsyncSession,
     repo_id: str,
@@ -191,7 +232,7 @@ async def _test_links(
     with no such function found is left out rather than shown unlabelled. ``guess`` marks a
     link that rests on a guessed call.
     """
-    from repowise.core.analysis.function_test_map import decode_tests, runnable_selector
+    from repowise.core.analysis.function_test_map import decode_tests
 
     mapped = decode_tests(fact.tests_json if fact is not None else None) or ()
     # A test in a file the repo rules exclude is not one to run.
@@ -199,31 +240,18 @@ async def _test_links(
     if not mapped:
         return []
     into = {s: g for (s, _), g in (await _links_into(session, repo_id, [symbol_id], None)).items()}
-
-    def link(selector: str, guess: bool, **via: str) -> dict[str, Any]:
-        return {"run": selector, **via, **({"guess": True} if guess else {})}
-
-    direct = [t.selector for t in mapped if t.hops == 1]
-    # Several symbols of a file can share one selector (its test macros): one known call will do.
-    known = {runnable_selector(s) for s, guess in into.items() if not guess}
-    guessed = {runnable_selector(s) for s, guess in into.items() if guess} - known
-    links = [link(t, t in guessed) for t in direct[:MAX_TEST_LINKS]]
+    guessed = _guessed_selectors(into)
+    direct = [t.selector for t in mapped if t.hops == 1][:MAX_TEST_LINKS]
+    links = [_test_link(t, t in guessed) for t in direct]
+    if len(links) == MAX_TEST_LINKS:
+        return links
     # Every two-hop test is looked up, so one with no chain found never takes
     # the slot of a later one that has it. At most k=5 are stored.
     two_hop = [t.selector for t in mapped if t.hops == 2]
-    middles = {s for s in into if s != symbol_id and not node_is_excluded(s, exclude_spec)}
-    if len(links) == MAX_TEST_LINKS or not two_hop or not middles:
-        return links
-    chains = await _links_into(session, repo_id, middles, {_test_node(t) for t in two_hop})
-    for selector in two_hop:
-        # A known chain first; then sorted, so the same index always names the same function.
-        found = sorted(
-            (guess or into[x], x) for (s, x), guess in chains.items() if s == _test_node(selector)
-        )
-        if found:
-            guess, x = found[0]
-            via = _short_via(symbol_identity(x), selector, symbol_id)
-            links.append(link(selector, guess, via=via))
+    middles = {
+        s: g for s, g in into.items() if s != symbol_id and not node_is_excluded(s, exclude_spec)
+    }
+    links += await _two_hop_links(session, repo_id, symbol_id, two_hop, middles)
     return links[:MAX_TEST_LINKS]
 
 
