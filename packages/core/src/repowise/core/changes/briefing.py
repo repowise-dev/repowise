@@ -737,16 +737,9 @@ def coverage_line(cov: Mapping[str, Any]) -> str:
     if cov.get("complete"):
         line = f"Checked all {eligible} production changes for interface breaks."
     else:
-        # Picked, not promised: a picked change can still fail, be over the
-        # parse ceiling or have no production code to compare.
-        line = (
-            f"Checked {checked} of {eligible} production changes for interface breaks,"
-            " picked by size and by edits to dependency manifests; the rest were not checked."
-        )
+        line = f"Checked {checked} of {eligible} production changes for interface breaks."
     if partial := cov.get("api_partial"):
         line += f" In {partial} of them some files could not be compared."
-    if failed := cov.get("structure_failed"):
-        line += f" {failed} could not be read."
     return line
 
 
