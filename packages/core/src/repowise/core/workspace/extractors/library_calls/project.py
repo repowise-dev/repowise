@@ -174,10 +174,16 @@ class Project:
             c.callee != call.callee for c in fn.calls if c.name == call.name
         ):
             return False
-        if reached[0].owner is None and isinstance(call.callee, Member):  # `module.load`
-            of = call.callee.of
+        if not isinstance(call.callee, Member):
+            return True
+        of = call.callee.of
+        if reached[0].owner is None:  # `module.load`
             return isinstance(of, Name) and self.taken(fn, of.name) is not None
-        return True
+        # A variable has to be one object, of a class that the code names.
+        given = len(fn.assigned.get(of.name, ())) if isinstance(of, Name) else 1
+        if isinstance(of, Name) and of.name in fn.params:
+            return not given and of.name in fn.types
+        return given < 2
 
     def callers(self, fn: Function) -> Iterator[tuple[Function, Call]]:
         """Each call that reaches *fn*, with the function it is written in."""

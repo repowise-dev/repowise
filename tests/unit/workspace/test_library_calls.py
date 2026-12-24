@@ -960,6 +960,28 @@ def of_another_object(pool, cache):
     pool.submit(cache.load, "/unknown")
 
 
+def and_a_callback(url, log):
+    log(url)
+    return requests.post(url)
+
+
+def with_a_callback():
+    and_a_callback(API + "/logged", print)  # -> POST /v2/logged
+
+
+def of_an_object_no_one_names(pool, bus, other):
+    first = First()
+    bus.on("x", first.fetch)
+    pool.submit(other.fetch, "/other")
+
+
+def of_a_name_used_twice(pool, jobs):
+    first = First()
+    first.fetch("/again")  # -> GET /v2/again
+    for first in jobs:
+        pool.submit(first.fetch, "/looped")
+
+
 class First:
     def fetch(self, path):
         return requests.get(API + path)

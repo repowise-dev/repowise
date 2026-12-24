@@ -233,11 +233,13 @@ class _Resolver:
         self._read_held_functions()
         found = _well_slashed(list(dict.fromkeys(self._requests())))
         methods: dict[tuple[Function, Call, str], set[str]] = defaultdict(set)
-        for _, _, request in found:
+        for sink, _, request in found:
+            if sink.verbs and _is_no_verb(request.verb):
+                continue  # a callback that is given the URL too, as `log(url)` is
             methods[request.fn, request.call, _url(request.url)].add(request.method)
         seen: set[tuple[object, ...]] = set()
         for sink, at, request in found:
-            method, *others = methods[request.fn, request.call, _url(request.url)]
+            method, *others = methods[request.fn, request.call, _url(request.url)] or {"*"}
             made = partial(self._contract, request, sink, "*" if others else method)
             contract = self._or_skip(made, request.fn, request.call.lines[0], None)
             leads = (contract.contract_id, contract.meta.get("host")) if contract else None
