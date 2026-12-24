@@ -90,6 +90,7 @@ def test_doc_dirs_are_support_but_not_examples(path: str):
 )
 def test_a_jvm_package_named_after_examples_is_not_an_example_project(path: str):
     assert not is_example_project_path(path)
+    assert not is_support_path(path)
     # Grouping and findings keep the folder-name answer.
     assert is_example_path(path)
 

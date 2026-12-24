@@ -248,7 +248,6 @@ def test_fixture_pkg_under_tests(tmp_path: Path) -> None:
     for hidden in ("tests/e2e/pkg/tool.js", "examples/demo/start.js"):
         assert idx.info[hidden].is_manifest_entry
         assert is_reachability_root(idx.graph.nodes[hidden])
-        assert hidden not in idx.project["entry_candidates"]
     assert not idx.info["tests/e2e/pkg/tool.js"].is_entry_point
     assert not idx.graph.nodes["tests/e2e/pkg/tool.js"].get("is_entry_point")
     assert idx.graph.nodes["examples/demo/start.js"]["is_entry_point"]
@@ -582,3 +581,41 @@ def test_nested_main_key_is_not_the_plugin_main(tmp_path: Path) -> None:
         },
     )
     assert not any(p.startswith("shop/") for p in _structure(repo).application_mains)
+
+
+def _service(name: str, *more: str) -> dict[str, str]:
+    guard = "\n\nif __name__ == '__main__':\n    run()\n"
+    files = {f"{name}/Dockerfile": 'FROM python:3\nCMD ["python", "server.py"]\n'}
+    for stem in ("server", *more):
+        files[f"{name}/{stem}.py"] = f"def run():\n    print('{name}'){guard}"
+    return files
+
+
+def test_each_service_shows_its_best_program_first(tmp_path: Path) -> None:
+    files = _service("services/s0", "seed", "worker")
+    for i in range(1, 9):
+        files |= _service(f"services/s{i}")
+    shown = _index(_write(tmp_path, files)).project["entry_points"]
+    # Nine services, nine places to start: no service takes a second before.
+    assert sorted(shown) == [f"services/s{i}/server.py" for i in range(9)]
+
+
+def test_a_repo_of_one_service_shows_its_other_programs(tmp_path: Path) -> None:
+    shown = _index(_write(tmp_path, _service("app", "seed", "worker"))).project["entry_points"]
+    assert shown[0] == "app/server.py"
+    assert sorted(shown) == ["app/seed.py", "app/server.py", "app/worker.py"]
+
+
+def test_a_java_application_in_a_package_named_samples_is_shown(tmp_path: Path) -> None:
+    root = "src/main/java/org/acme/samples/shop"
+    text = """package org.acme.samples.shop;
+
+@SpringBootApplication
+public class ShopApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(ShopApplication.class, args);
+    }
+}
+"""
+    repo = _write(tmp_path, {f"{root}/ShopApplication.java": text})
+    assert _index(repo).project["entry_points"] == [f"{root}/ShopApplication.java"]

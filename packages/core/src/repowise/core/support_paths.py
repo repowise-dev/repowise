@@ -241,6 +241,8 @@ def is_support_path(path: str) -> bool:
 
     Support files never seed or anchor a tour and never surface as entry
     points: a reader orienting in the repo must land in the system itself,
-    not in its documentation or sample harnesses.
+    not in its documentation or sample harnesses. A JVM package named
+    ``samples`` or ``docs`` is the system itself.
     """
+    path = without_jvm_package(path)
     return is_example_path(path) or _has_dir_token(path, DOC_DIR_TOKENS)

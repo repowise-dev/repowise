@@ -81,9 +81,7 @@ def collect_entries(
     def ours(path: str) -> bool:
         return origins.get(path) not in UNMAINTAINED_ORIGINS
 
-    # Left out before the names are given: the program they tell apart may be ours.
-    own = [f for f in files if not f.is_entry_point or ours(f.path)]
-    programs = list(_programs(graph, own, read, repo_root, services))
+    programs = _our_programs(graph, files, read, repo_root, services, origins)
     started = {e.node for e in programs}
     named = {e.file for e in programs if e.source != e.file}
     program = program_name(repo_root, graph)
@@ -143,6 +141,21 @@ def _excluded(graph: Any, path: str) -> bool:
 
 
 # -- programs ------------------------------------------------------------------
+
+
+def _our_programs(
+    graph: Any,
+    files: Iterable[Any],
+    read: LineReader,
+    repo_root: Path | str | None,
+    services: RepoServices,
+    origins: Mapping[str, str],
+) -> list[Entry]:
+    # Left out before the names are given: the program they tell apart may be ours.
+    own = [
+        f for f in files if not f.is_entry_point or origins.get(f.path) not in UNMAINTAINED_ORIGINS
+    ]
+    return list(_programs(graph, own, read, repo_root, services))
 
 
 def _programs(
@@ -450,9 +463,30 @@ def entries_of_build(
     return cached[2]
 
 
+def programs_by_service(
+    graph_builder: Any, parsed_files: Collection[Any]
+) -> dict[str | None, list[str]]:
+    """The files of the programs of a built index, under the service each belongs to.
+
+    Asks for no routes, so it answers before they are read.
+    """
+    inputs = _inputs(graph_builder, parsed_files)
+    services = inputs["services"]
+    found: dict[str | None, dict[str, None]] = {}
+    for entry in _our_programs(**inputs):
+        path = file_of_symbol(entry.node)
+        found.setdefault(services.service_of(path), {})[path] = None
+    return {service: list(files) for service, files in found.items()}
+
+
 def _collect(
     graph_builder: Any, parsed_files: Collection[Any], routes: Iterable[Route]
 ) -> EntryList:
+    return collect_entries(routes=routes, **_inputs(graph_builder, parsed_files))
+
+
+def _inputs(graph_builder: Any, parsed_files: Collection[Any]) -> dict[str, Any]:
+    """What a built index gives :func:`collect_entries`, its routes aside."""
     from repowise.core.run_origins import origins_of_build
 
     # The builder's own win: framework rules mark entry points on them.
@@ -464,16 +498,14 @@ def _collect(
     if (restore := getattr(graph_builder, "restore_parse_only_attrs", None)) is not None:
         restore(parsed.values())
     root = getattr(graph_builder, "_repo_path", None)
-    graph = graph_builder.graph()
-    return collect_entries(
-        graph,
-        files=[p.file_info for p in parsed.values()],
-        routes=routes,
-        read=line_reader(root, getattr(graph_builder, "_source_map", None)),
-        repo_root=root,
-        services=services_of_build(graph_builder),
-        origins=origins_of_build(graph_builder, parsed.values()),
-    )
+    return {
+        "graph": graph_builder.graph(),
+        "files": [p.file_info for p in parsed.values()],
+        "read": line_reader(root, getattr(graph_builder, "_source_map", None)),
+        "repo_root": root,
+        "services": services_of_build(graph_builder),
+        "origins": origins_of_build(graph_builder, parsed.values()),
+    }
 
 
 def entries_of_run(graph_builder: Any, parsed_files: Collection[Any]) -> EntryList | None:

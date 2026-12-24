@@ -16,7 +16,7 @@ log = structlog.get_logger(__name__)
 # ``index.ts``) carries the ``index`` stem heuristic's ``entry_point`` flag but
 # teaches a reader nothing, so it is demoted in the presentation view. Runtime
 # entries that survive are ranked by ``pagerank + betweenness`` and the surfaced
-# set is capped — the full ranked list is kept as ``entry_candidates``.
+# set is capped; the whole list is the stored known entries.
 # Only *shallow* barrels reach here now: ingestion's candidacy rule drops the
 # deep ones before the flag is set. Demotion still earns its keep, because a
 # package-root ``index.ts`` is a legal entry by candidacy and still a poor

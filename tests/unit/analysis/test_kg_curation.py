@@ -413,7 +413,6 @@ class TestEntryPointPrecision:
     def test_no_barrel_in_surfaced_set(self, entry_repo):
         kg = _curate(entry_repo, enabled=True)
         assert all(not p.endswith("index.ts") for p in _project(kg)["entry_points"])
-        assert all(not p.endswith("index.ts") for p in _project(kg)["entry_candidates"])
 
     def test_surfaced_set_capped(self, entry_repo):
         kg = _curate(entry_repo, enabled=True)
@@ -423,11 +422,6 @@ class TestEntryPointPrecision:
         kg = _curate(entry_repo, enabled=True)
         # app0 has the highest PageRank among reals → ranks first.
         assert _project(kg)["entry_points"][0] == "src/app0/main.py"
-
-    def test_full_candidate_list_kept(self, entry_repo):
-        kg = _curate(entry_repo, enabled=True)
-        # All 12 real entries survive as candidates; 5 barrels excluded.
-        assert len(_project(kg)["entry_candidates"]) == 12
 
     def test_ast_is_entry_point_flag_untouched(self, entry_repo):
         """Demotion is presentation-only — the graph flag stays for dead-code."""
@@ -441,11 +435,10 @@ class TestEntryPointPrecision:
         a = _curate(entry_repo, enabled=True)
         b = _curate(entry_repo, enabled=True)
         assert a.project["entry_points"] == b.project["entry_points"]
-        assert a.project["entry_candidates"] == b.project["entry_candidates"]
 
     def test_flag_off_leaves_entry_points_untouched(self, entry_repo):
         kg = _curate(entry_repo, enabled=False)
-        assert "entry_candidates" not in kg.project
+        assert "entry_points" not in kg.project
 
     def test_ruby_spec_dir_entry_excluded_via_language(self):
         # A Ruby file under spec/ is RSpec material whatever its name; ruby
@@ -458,9 +451,7 @@ class TestEntryPointPrecision:
             entries={"src/main.rb", "spec/dummy/config.rb"},
         )
         kg = _curate(repo, enabled=True)
-        assert "spec/dummy/config.rb" not in kg.project["entry_points"]
-        assert "spec/dummy/config.rb" not in kg.project["entry_candidates"]
-        assert "src/main.rb" in kg.project["entry_candidates"]
+        assert kg.project["entry_points"] == ["src/main.rb"]
 
 
 # ---------------------------------------------------------------------------
