@@ -547,6 +547,15 @@ def test_a_fetch_on_a_base_from_another_file(
     assert _tokens(_write(tmp_path, files)) == {("src/a.ts", path, token)}
 
 
+def test_a_call_on_a_base_its_function_takes(tmp_path: Path) -> None:
+    text = (
+        "export async function authFetch(url, options) { return fetch(url, { ...options }); }\n"
+        "export const models = (baseUrl = API) => authFetch(`${baseUrl}/api/models`);\n"
+        "export const child = (path, id) => authFetch(`${path}/${id}`);\n"
+    )
+    assert _calls(_write(tmp_path, {"a.js": text})) == {("a.js", 2, "GET", "/api/models")}
+
+
 def test_a_constant_of_the_file_wins_over_an_import_elsewhere(tmp_path: Path) -> None:
     files = {
         "src/config.ts": "export const E = '/api/v1';\n",
