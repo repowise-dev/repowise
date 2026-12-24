@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.workspace.contracts import Contract
 from repowise.core.workspace.matching import match_contracts
 
@@ -100,3 +102,19 @@ def test_a_query_does_not_link_to_the_model_of_a_service_on_the_other_database()
     assert _scripts_of("settings", other)["biz"] == {CONFIG}
     same = [*rows, *_reads("report", "settings", "role", "favorite")]
     assert _scripts_of("settings", same)["report"] == {PORTAL, "portal/settings.py"}
+
+
+@pytest.mark.parametrize("extra", ["src/test/resources/schema.sql", "sql/delta/v2.sql"])
+def test_a_test_schema_or_a_partial_script_decides_nothing(extra: str) -> None:
+    models = [
+        _row("provider", f"portal/{t}.py", t, "portal") for t in ("settings", "role", "favorite")
+    ]
+    reads = _reads("biz", "settings", "cluster", "release")
+    rows = [*TWO_DATABASES, *_script(extra, "settings"), *models, *reads]
+    assert _scripts_of("settings", rows)["biz"] == {CONFIG, extra}
+
+
+def test_a_qualified_reader_takes_the_script_of_its_own_database() -> None:
+    reader = _row("consumer", "biz/q.py", "app.settings", "biz")
+    rows = [*TWO_DATABASES, reader, *_reads("biz", "cluster", "release")]
+    assert _scripts_of("settings", rows) == {"biz": {CONFIG}}

@@ -27,7 +27,9 @@ def in_test(c: Contract) -> bool:
 
 def _is_script(c: Contract) -> bool:
     """Whether *c* is created by a whole schema script: migrations build one database in steps."""
-    return c.meta.get("schema") == "create" and not is_migration_path(c.file_path)
+    return (
+        c.meta.get("schema") == "create" and not is_migration_path(c.file_path) and not in_test(c)
+    )
 
 
 class SchemaScripts:
@@ -36,6 +38,7 @@ class SchemaScripts:
     def __init__(self, rows: Iterable[Contract]) -> None:
         self._created: dict[tuple[str, str], set[str]] = defaultdict(set)
         self._used: dict[tuple[str, str | None], set[str]] = defaultdict(set)
+        self._own: dict[tuple[str, str | None, frozenset[str]], set[str]] = {}
         for c in rows:
             if c.contract_type != "data" or in_test(c):
                 continue
@@ -48,9 +51,10 @@ class SchemaScripts:
         """*providers* without those of a database *reader*'s service does not use.
 
         That is another database's script, and a model in a service that reads
-        only such scripts. One script always stays.
+        only such scripts. One script always stays, and so does one creating
+        only part of what another does: it does not say whose it is.
         """
-        scripts = {p.file_path for p in providers if p.repo == reader.repo and _is_script(p)}
+        scripts = self._whole(reader.repo, providers)
         if len(scripts) < 2:
             return providers
         own = self._scripts_of(reader, scripts)
@@ -58,18 +62,38 @@ class SchemaScripts:
             p
             for p in providers
             if p.repo != reader.repo
-            or (p.file_path in own if _is_script(p) else own & self._scripts_of(p, scripts))
+            or (
+                p.file_path in own or p.file_path not in scripts
+                if p.meta.get("schema") == "create"
+                else own & self._scripts_of(p, scripts)
+            )
         ]
 
-    def _scripts_of(self, c: Contract, scripts: set[str]) -> set[str]:
-        """Those of *scripts* that can build the database of *c*'s service."""
-        used = self._used.get((c.repo, c.service), set())
-        created = {path: self._created.get((c.repo, path), set()) for path in scripts}
-        return {
-            path
-            for path in scripts
-            if not any(_two_databases(used, created[own], created[path]) for own in scripts)
+    def _whole(self, repo: str, providers: list[Contract]) -> frozenset[str]:
+        """The files of *providers* that are schema scripts of *repo*, without partial ones."""
+        created = {
+            p.file_path: self._created[(repo, p.file_path)]
+            for p in providers
+            if p.repo == repo and _is_script(p)
         }
+        return frozenset(
+            path
+            for path, tables in created.items()
+            if not any(tables < o for o in created.values())
+        )
+
+    def _scripts_of(self, c: Contract, scripts: frozenset[str]) -> set[str]:
+        """Those of *scripts* that can build the database of *c*'s service."""
+        key = (c.repo, c.service, scripts)
+        if key not in self._own:
+            used = self._used.get(key[:2], set())
+            created = {path: self._created[(c.repo, path)] for path in scripts}
+            self._own[key] = {
+                path
+                for path in scripts
+                if not any(_two_databases(used, created[own], created[path]) for own in scripts)
+            }
+        return self._own[key]
 
 
 def _two_databases(used: set[str], own: set[str], other: set[str]) -> bool:

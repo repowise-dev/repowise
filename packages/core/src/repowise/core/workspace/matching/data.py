@@ -116,8 +116,8 @@ def qualified_table_pass(state: MatchState) -> None:
         schema, dot, bare = own[len("data::") :].partition(".")
         if not dot or not schema or not bare:
             continue
-        declared = [p for p in state.provider_index.get(f"data::{bare}", []) if not _in_test(p)]
-        providers = own_schema_first(declared, consumer)
+        declared = [p for p in state.provider_index.get(f"data::{bare}", []) if not in_test(p)]
+        providers = own_scripts(state, own_schema_first(declared, consumer), consumer)
         if len({p.repo for p in providers}) != 1:
             continue
         for provider in providers:
