@@ -150,7 +150,7 @@ _HTML_MENU = re.compile(
 #: A word, or two letters of a script that may put no space between words.
 _PLAIN_WORD = re.compile(r"(?<![\w:/.])[A-Za-z][a-z'-]+(?![\w:/])|[^\W\d_A-Za-z]{2}")
 _NOT_PROSE = re.compile(r"[>|]|[-*+] |\d+[.)] |\.\. |\[[^\]]+\]:")
-_DETAILS = re.compile(r"^[ \t]*<details\b|(?<!`)(</details>)", re.MULTILINE | re.IGNORECASE)
+_DETAILS = re.compile(r"^[ \t]*<details\b|(</details>)(?!`)", re.MULTILINE | re.IGNORECASE)
 _SENTENCE_END = re.compile(r"[.!?](?=\s)|。")
 _LIST = re.compile(r"[-*+] |\d+[.)] ")
 _MENU = re.compile(r" [|·•] ")

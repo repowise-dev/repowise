@@ -43,6 +43,7 @@ _GENERIC = "Lens gives you a `Vec<T>` of images, documented at <https://lens.dev
             _SAYS,
             (13, 13),
         ),
+        (f"<details>\nRun `lens`</details>\n\n{_SAYS}\n", _SAYS, (4, 4)),
         (f"# News Reader\n\n{_SAYS}\n", _SAYS, (3, 3)),
         (f"{_SAYS} It folds `<details>` and `</details>` too.\n", f"{_SAYS} It folds `<details>` and `</details>` too.", (1, 1)),
         (f"# Lens\n\n{_SAYS}\n***\n", _SAYS, (3, 3)),
