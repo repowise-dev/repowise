@@ -38,9 +38,7 @@ def declaring_type(member: Symbol, types: Sequence[Symbol]) -> Symbol | None:
 
     The innermost whose lines hold it, or the only one there is.
     """
-    around = [
-        t for t in types if t.start_line <= member.start_line and member.end_line <= t.end_line
-    ]
+    around = [t for t in types if _holds(t, member)]
     if around:
         return max(around, key=lambda t: (t.start_line, -t.end_line))
     return types[0] if len({t.id for t in types}) == 1 else None
@@ -197,6 +195,128 @@ def declaring_types(symbols: Iterable[Symbol]) -> dict[str, str]:
     return {member: types.pop() for member, types in owners.items() if len(types) == 1}
 
 
+class _Owners:
+    """The type, namespace or module that declares each symbol of one file.
+
+    The id does not say it: a type's holds the scope around the type, a member's
+    only the type.
+    """
+
+    def __init__(self, symbols: Iterable[Symbol]) -> None:
+        self._symbols = list(symbols)
+        self._ids = {s.id for s in self._symbols}
+        self._types: dict[str, list[Symbol]] = defaultdict(list)
+        #: Rust ``impl`` blocks and Swift extensions: they stand for a type of another file.
+        self._blocks: dict[str, list[Symbol]] = defaultdict(list)
+        for symbol in self._symbols:
+            if symbol.kind in _SCOPE_KINDS and not is_type_forward_declaration(vars(symbol)):
+                named = self._blocks if symbol.kind == "impl" else self._types
+                named[_own_segment(symbol)].append(symbol)
+
+    def by_id(self) -> dict[str, str]:
+        """``{symbol id: owner id}``. A declaration inside the type decides over a body
+        outside it that shares its id, and an id that two types declare has no owner."""
+        inside: dict[str, set[str]] = defaultdict(set)
+        outside: dict[str, set[str]] = defaultdict(set)
+        for symbol in self._symbols:
+            if not symbol.parent_name:
+                continue
+            around = self._around(symbol)
+            block = next(iter(_innermost(self._blocks.get(symbol.parent_name, ()), symbol)), None)
+            # A Rust module may bear the name of the type an ``impl`` in it is for.
+            if around and (block is None or not _holds(around[0], block)):
+                inside[symbol.id].update(t.id for t in around)
+            elif (written := self._written_for(symbol, block)) is not None:
+                outside[symbol.id].add(written)
+        return {
+            member: next(iter(owners))
+            for member, owners in {**outside, **inside}.items()
+            if len(owners) == 1 and member not in owners
+        }
+
+    def _around(self, symbol: Symbol) -> list[Symbol]:
+        """The innermost type of the parent's name whose lines hold *symbol*."""
+        return _innermost(self._types.get(symbol.parent_name or "", ()), symbol)
+
+    def _written_for(self, symbol: Symbol, block: Symbol | None) -> str | None:
+        """The owner of a member no type of its parent's name is around: by name.
+
+        A C++ body, a Go method and an ``impl`` name a type declared elsewhere in the file.
+        """
+        parent = symbol.parent_name or ""
+        written = make_symbol_id(file_of_symbol(symbol.id), parent)
+        # A path names a class in a function, a written ``A::B``, or an anonymous class,
+        # which is no symbol: its members are not those of the class around it.
+        if SYMBOL_SEP in parent:
+            return next((i for i in (outer_scope(symbol.id), written) if i in self._ids), None)
+        types = self._types.get(parent, [])
+        if block is not None:
+            return self._written_in_block(symbol, block, types, written)
+        if visible := self._visible(types, symbol):
+            return next(iter(visible)) if len(visible) == 1 else None
+        # What holds a method need not be a type: a JavaScript object, a script.
+        return written if written in self._ids else None
+
+    def _written_in_block(
+        self, symbol: Symbol, block: Symbol, types: list[Symbol], written: str
+    ) -> str | None:
+        """The owner of *symbol*, a member of the ``impl`` or extension *block*.
+
+        A block has the id of the type it stands beside. Another one is for the type of
+        the plain id, which heritage is drawn from as well, or for one of another file.
+        """
+        modules = {t.id for t in types if t.kind == "module"}
+        types = [t for t in types if t.kind != "module"]
+        if any(t.id == block.id for t in types):
+            return block.id
+        if written in self._ids and written not in modules:
+            return written
+        visible = self._visible(types, symbol) or {block.id}
+        return next(iter(visible)) if len(visible) == 1 else None
+
+    def _visible(self, types: Iterable[Symbol], symbol: Symbol) -> set[str]:
+        """The ids of those *types* in the innermost scope that holds both them and *symbol*."""
+        visible: dict[tuple[int, int], set[str]] = defaultdict(set)
+        for one in types:
+            scope = self._around(one)
+            if not one.parent_name:
+                visible[0, 0].add(one.id)
+            elif scope and _holds(scope[0], symbol):
+                visible[scope[0].start_line, -scope[0].end_line].add(one.id)
+        return visible[max(visible)] if visible else set()
+
+
+def _holds(scope: Symbol, symbol: Symbol) -> bool:
+    return scope.start_line <= symbol.start_line and symbol.end_line <= scope.end_line
+
+
+def _innermost(types: Iterable[Symbol], symbol: Symbol) -> list[Symbol]:
+    """The innermost of *types* around *symbol*: several where one line holds them all."""
+    # A C++ template and the class it declares are two symbols of one id.
+    around = [
+        t
+        for t in types
+        if _holds(t, symbol)
+        and t is not symbol
+        and (t.id != symbol.id or t.end_line != symbol.end_line)
+    ]
+
+    # Of a namespace and its namesake type on the same lines, the type is the inner one.
+    def depth(one: Symbol) -> tuple[int, int, bool]:
+        return one.start_line, -one.end_line, one.kind != "module"
+
+    deepest = max(map(depth, around), default=None)
+    return [t for t in around if depth(t) == deepest]
+
+
+def owners_by_id(symbols: Iterable[Symbol]) -> dict[str, str]:
+    """``{symbol id: id of what declares it}`` for the symbols of one file.
+
+    Left out: what stands at the top level, has no owner in the file, or could have two.
+    """
+    return _Owners(symbols).by_id()
+
+
 def member_scopes(symbols: Iterable[Symbol]) -> dict[str, str]:
     """``{member id: "A::Inner"}``: the scope each member :func:`declaring_types` places is in.
 
@@ -228,6 +348,7 @@ __all__ = [
     "member_scopes",
     "members_of_shared_names",
     "move_held",
+    "owners_by_id",
     "owning_type_id",
     "split_nested_namesakes",
     "types_of_shared_names",

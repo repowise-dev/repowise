@@ -124,6 +124,13 @@ def by_id(item_id):
     return requests.get(f"{BASE}items/{item_id}")  # -> GET /api/v1/items/{param}
 
 
+def doubled():
+    import os
+
+    requests.get(f"{BASE}/items")  # -> GET /api/v1/items
+    requests.get(os.getenv("STOCK_URL", "http://stock/api/") + "/items")  # -> GET /api/items
+
+
 def with_parts(path, *parts, suffix="/all"):
     return requests.get(BASE + path + suffix)
 """,

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection
 
-from ..strings import match_paren
+from ..strings import fallback_operands, match_paren
 
 # `{id?}`, `{id:int?}`, `{*rest?}`: a route parameter marked optional.
 _OPTIONAL_PARAM_RE = re.compile(r"\{(\*{0,2}[A-Za-z_]\w*(?::[^{}?]*)?)\?\}")
@@ -193,7 +193,7 @@ def strip_leading_base_expr(path: str) -> tuple[str, str]:
     if m.group(2) is None:
         return new_path, m.group(1).strip()
     # ``${env.API_HOST || location.host}``: the configured name comes first.
-    return new_path, re.split(r"\|\||\?\?", m.group(2))[0].strip()
+    return new_path, fallback_operands(m.group(2))[0]
 
 
 # A trailing interpolated suffix, e.g. ``/repos${qs}``. Anchored, and required

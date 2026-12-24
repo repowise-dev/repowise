@@ -132,6 +132,9 @@ class ScanContext:
     ``index`` is the repo's read-only symbol table, when the repo has one.
     Every dialect may ignore it and read ``content`` exactly as before.
 
+    ``imports`` says which file of the repo a JS or TS import names, from the importing
+    file and the specifier as written; None for a package or a module nobody has.
+
     Gates and comments are read here once per file, however many dialects
     ask: :meth:`has_any` memoizes each token, and the comment mask is built
     the first time a match asks about it, so a file nothing matches in never
@@ -146,6 +149,7 @@ class ScanContext:
     index: RepoIndex | None = None
     repo_root: Path | None = None
     sql_dialect: str | None = None
+    imports: Callable[[str, str], str | None] | None = None
     _memo: _FileMemo = field(default_factory=_FileMemo, init=False, repr=False, compare=False)
 
     def has_any(self, tokens: tuple[str, ...]) -> bool:
