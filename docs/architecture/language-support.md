@@ -511,8 +511,8 @@ vocabulary, not "unknown".
 
 How far a link can be trusted is a second question with one owner:
 `link_level(origin, caller_language)` in `ingestion/resolution_basis.py` answers
-`guess` (a name match with no scope evidence), `proven` (the origin's calls were checked
-by hand and were right) or `unmeasured` (everything else, a `NULL` origin included). The
+`guess` (a name match with no scope evidence), `proven` (the origin's calls were checked,
+by hand or against a compiler, and were right) or `unmeasured` (everything else, a `NULL` origin included). The
 level says how a link was found; what to do with it is each reader's own policy.
 
 A statement about the code (a changed function's callers, what a benchmark measures,
@@ -521,6 +521,27 @@ guess may stand there, and a change's callers count guesses apart. One kind may 
 most of its links were wrong when read: `global_unique` from TypeScript, JavaScript or a component file
 (`.svelte`, `.vue`), where the name usually belongs to a library the graph does not hold.
 Dead code keeps every guess as a use, and so does the choice of what to run again.
+
+A tool that shows a link marks it when `is_guess(origin, caller)` says so (see
+[guessed calls](../reference/MCP_RESPONSE_FIELDS.md#guessed-calls)). A kind of guess counts as
+`proven` in a language when at least 99% of 200 or more of its calls, from at least 3
+repositories, are the calls the compiler resolved:
+
+| Calling language | Kind | Right | |
+|---|---|---:|---|
+| Swift | `receiver_typed_global` | 773 of 774 | proven |
+| Swift | `receiver_global` | 486 of 487 | proven |
+| Swift | `receiver_field_global` | 260 of 260 | proven |
+| Swift | `global_unique` | 871 of 887 | guess |
+| Go | `receiver_typed_global` | 264 of 265 | guess: 2 repositories |
+| C | `global_unique` | 1,094 of 1,124 | guess |
+| C++ | `receiver_field_global` | 1,065 of 1,100 | guess |
+| C++ | `receiver_typed_global` | 2,584 of 2,708 | guess |
+| C++ | `global_unique` | 790 of 1,425 | guess |
+| Java | `receiver_field_global` | 351 of 363 | guess |
+| Java | `receiver_typed_global` | 2,025 of 2,326 | guess |
+
+Every other language and kind had fewer than 200 such calls, and stays a guess.
 
 Every origin, highest evidence first:
 

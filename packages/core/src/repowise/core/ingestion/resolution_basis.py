@@ -55,7 +55,10 @@ STRONG_CALL_ORIGINS: frozenset[str] = frozenset(
 
 #: Origins that count as strong for one calling language only. A Java package needs no
 #: import, so its same-package forms bind as exactly as the import forms above; Kotlin,
-#: Go, C# and Apex write ``same_package`` too and were not measured.
+#: Go, C# and Apex write ``same_package`` too and were not measured. A Swift module needs
+#: no import either: a method found by its receiver was the compiler's in 1,519 of 1,521
+#: calls of 5 repos. A guess of another language gets in at 99% right over at least 200
+#: calls of 3 repos; Java (88%), C++ (96%) and Go (2 repos) did not.
 STRONG_CALL_ORIGINS_BY_LANGUAGE: Mapping[str, frozenset[str]] = {
     "java": frozenset(
         {
@@ -66,9 +69,11 @@ STRONG_CALL_ORIGINS_BY_LANGUAGE: Mapping[str, frozenset[str]] = {
             "return_type_same_package",
         }
     ),
+    "swift": frozenset({"receiver_global", "receiver_typed_global", "receiver_field_global"}),
 }
 
-#: ``guess``: a name match with no scope evidence. ``proven``: checked by hand and right.
+#: ``guess``: a name match with no scope evidence. ``proven``: checked and right, by hand or
+#: against a compiler.
 #: ``unmeasured``: everything else. A language rule resolved it, but no sample shows it is
 #: right; ``import_merged`` is known to be wrong at times.
 LinkLevel = Literal["guess", "unmeasured", "proven"]

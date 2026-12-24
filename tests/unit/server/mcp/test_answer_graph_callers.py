@@ -722,4 +722,4 @@ async def test_a_guessed_caller_is_marked_in_its_row_and_its_sentence(session, p
     assert said.count(GUESS_PHRASE) == 1
     assert f"run (src/job.ts:10) calls flushAll ({GUESS_PHRASE})" in said
     # The synthesis prompt reads the same words.
-    assert callers.caller_lines(rows).count(GUESS_PHRASE) == 1
+    assert "\n".join(callers.caller_lines(rows)).count(GUESS_PHRASE) == 1
