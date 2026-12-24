@@ -421,6 +421,7 @@ def test_system_graph_json_shape_is_locked():
         "nodes",
         "edges",
         "diagnostics",
+        "declared_packages",
     }
     assert set(data["nodes"][0]) == {
         "id",

@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from repowise.core.build_units.model import BuildUnit
     from repowise.core.build_units.services import RepoServices
     from repowise.core.workspace.contracts import Contract
 
@@ -521,13 +522,36 @@ async def load_libraries_by_repo(
     async def load(alias: str, session: Any, repo_id: str) -> dict[str, tuple[str, ...]]:
         return await load_libraries(session, repo_id, services_by_repo[alias])
 
-    # A repo of one service has no other to ship.
-    split = {
+    return await _read_each(_split(repo_paths, services_by_repo), load, no_index=None)
+
+
+async def load_package_dependencies_by_repo(
+    repo_paths: Mapping[str, Path], services_by_repo: Mapping[str, RepoServices]
+) -> dict[str, dict[tuple[str, str], BuildUnit]]:
+    """What the services of each repo declare of each other
+    (:func:`..build_units.services.load_package_dependencies`).
+
+    A repo with services that is not in it could not be read, or has no index.
+    """
+    from repowise.core.build_units.services import load_package_dependencies
+
+    async def load(
+        alias: str, session: Any, repo_id: str
+    ) -> dict[tuple[str, str], BuildUnit]:
+        return await load_package_dependencies(session, repo_id, services_by_repo[alias])
+
+    return await _read_each(_split(repo_paths, services_by_repo), load, no_index=None)
+
+
+def _split(
+    repo_paths: Mapping[str, Path], services_by_repo: Mapping[str, RepoServices]
+) -> dict[str, Path]:
+    """The repos with services below their root; one of a single service has no other in it."""
+    return {
         alias: path
         for alias, path in repo_paths.items()
         if alias in services_by_repo and services_by_repo[alias].paths
     }
-    return await _read_each(split, load, no_index=None)
 
 
 async def _read_each(

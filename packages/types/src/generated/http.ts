@@ -7002,6 +7002,24 @@ export interface WorkspaceOrphanProvider {
   other_files?: string[];
 }
 
+/**
+ * A package whose manifest declares a dependency on another package of its repo.
+ *
+ * Declared, not seen in use: for npm, shipped code also imports it.
+ */
+export interface WorkspacePackageDeclaration {
+  repo: string;
+  source: string | null;
+  source_service: string;
+  source_package: string;
+  source_folder: string;
+  target: string | null;
+  target_service: string;
+  target_package: string;
+  target_folder: string;
+  manifest: string;
+}
+
 /** One manifest dependency of one repo on another, as ``cross_repo_edges.json`` stores it. */
 export interface WorkspacePackageDepEntry {
   source_repo: string;
@@ -7189,6 +7207,7 @@ export interface WorkspaceSystemGraphMapResponse {
   nodes?: WorkspaceSystemNode[];
   edges?: WorkspaceSystemMapEdge[];
   groups?: WorkspaceServiceGroup[];
+  declared_packages?: WorkspacePackageDeclaration[];
 }
 
 export interface WorkspaceSystemGraphResponse {
@@ -7198,6 +7217,7 @@ export interface WorkspaceSystemGraphResponse {
   edges?: WorkspaceSystemEdge[];
   diagnostics?: WorkspaceExtractionDiagnostics;
   groups?: WorkspaceServiceGroup[];
+  declared_packages?: WorkspacePackageDeclaration[];
 }
 
 /** An edge of the map's lean view. Mirrors ``core.workspace.system_map_view``. */

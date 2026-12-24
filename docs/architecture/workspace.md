@@ -272,6 +272,15 @@ between one pair stay separate, so a caller can tell an `event` leg
 shape (parallel edges kept, `impact` flips direction, `behavioral` adds co-change
 both ways).
 
+`SystemGraph.declared_packages` holds what the packages inside one repo declare of
+each other, one row per pair, with the folder, name and service id of both and the
+manifest that says it. The rows are not edges, and no walk, score, rule or grouping
+reads them. `source` and `target` are None where the graph has no node for the package:
+the rows add none. They come from the stored build units through
+`load_package_dependencies` (`build_units/services.py`), which also decides what a
+service ships in the run view, so an npm dependency counts only when shipped code
+imports it. A repo that cannot be read keeps its last rows.
+
 #### Service names
 
 A service is named by `RepoServices.name_of` ([build units](build-units.md#services)):

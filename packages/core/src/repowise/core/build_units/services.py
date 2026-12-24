@@ -313,7 +313,22 @@ async def load_libraries(
 ) -> dict[str, tuple[str, ...]]:
     """The other services whose code each service ships, by path (``""`` for the repo itself).
 
-    What a package depends on inside the repo, and what that depends on. An npm
+    What a package depends on inside the repo, and what that depends on
+    (:func:`load_package_dependencies`).
+    """
+    deps: dict[str, set[str]] = {}
+    for source, target in await load_package_dependencies(session, repository_id, services):
+        deps.setdefault(source, set()).add(target)
+    return {path: tuple(sorted(found)) for path in deps if (found := _reachable(path, deps))}
+
+
+async def load_package_dependencies(
+    session: AsyncSession, repository_id: str, services: RepoServices
+) -> dict[tuple[str, str], BuildUnit]:
+    """``(service, another its manifest declares a dependency on)``, with the package declaring it.
+
+    By path, ``""`` for the repo itself, which is never the one depended on. A
+    package that is no service, a test or an example, is on neither side. An npm
     manifest names its linter settings and test helpers beside what it runs, so
     there a dependency counts when shipped code imports it.
     """
@@ -326,21 +341,18 @@ async def load_libraries(
     ]
     at = {u.id: u.manifest if u.manifest in services.paths else u.root for u in packages}
     known = {"", *services.paths}
-    deps: dict[str, set[str]] = {}
-    by_import: set[tuple[str, str]] = set()
-    for unit in packages:
-        for target in {at[d] for d in unit.deps if d in at} & known - {at[unit.id], ""}:
-            deps.setdefault(at[unit.id], set()).add(target)
-            if unit.ecosystem == "npm":
-                by_import.add((at[unit.id], target))
+    declared: dict[tuple[str, str], BuildUnit] = {}
+    # An npm manifest first: what it and another both declare needs the import too.
+    for unit in sorted(packages, key=lambda u: (u.ecosystem != "npm", u.id)):
+        source = at[unit.id]
+        if source not in known:
+            continue
+        for target in {at[d] for d in unit.deps if d in at} & known - {source, ""}:
+            declared.setdefault((source, target), unit)
+    by_import = {pair for pair, unit in declared.items() if unit.ecosystem == "npm"}
     if by_import:
-        for source, target in by_import - await _imports_between(session, repository_id, services):
-            deps[source].discard(target)
-    return {
-        path: tuple(sorted(found))
-        for path in deps
-        if path in known and (found := _reachable(path, deps))
-    }
+        by_import -= await _imports_between(session, repository_id, services)
+    return {pair: declared[pair] for pair in sorted(declared.keys() - by_import)}
 
 
 async def _imports_between(
@@ -386,6 +398,7 @@ __all__ = [
     "RepoServices",
     "dockerfile_folders",
     "load_libraries",
+    "load_package_dependencies",
     "load_repo_services",
     "services_from_units",
     "services_of_index",
