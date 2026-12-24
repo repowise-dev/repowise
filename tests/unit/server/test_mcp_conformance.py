@@ -342,6 +342,9 @@ def test_the_summary_names_the_new_name_of_a_service_a_rule_uses():
     payload = conformance_payload({"rules_evaluated": 1, "renamed_matchers": renamed})
     assert "'src' is now 'cart'" in payload["summary"]
     assert payload["renamed_matchers"] == renamed
+    renamed[0]["still_covered"] = False
+    payload = conformance_payload({"rules_evaluated": 1, "renamed_matchers": renamed})
+    assert "'src' no longer covers 'cart'" in payload["summary"]
 
 
 def test_the_summary_counts_a_name_that_matches_nothing_once():

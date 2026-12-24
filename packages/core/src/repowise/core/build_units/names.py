@@ -1,8 +1,8 @@
 """What a service or component is called: the one rule every surface reads.
 
 A package goes by the last part of the name its manifest declares. Without one it
-goes by its folder, or by the folder above when its own only says that it holds
-code (``cart/src``). A name another folder already has falls back to the folder's
+goes by its folder, or by the folder above when its own is only ``src`` or
+``source`` (``cart/src``). A name another folder already has falls back to the folder's
 own, then to that name with an ancestor's added. The shallowest folder keeps the
 bare name, so a new folder deeper down renames nothing.
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 
 from repowise.core.ingestion.languages.registry import REGISTRY
 
@@ -24,28 +24,22 @@ ROUTE_SEGMENT = re.compile(r"^(\[.*\]|\(.*\)|\{[\w.-]+\}|[:$][\w-]+)$")
 _LAYOUT_SEGMENTS = frozenset({"src", "lib", "app", "apps", "packages", "pkg", "internal", "source"})
 #: Layout directories that hold one codebase (``packages`` or ``apps`` hold several).
 CODEBASE_SEGMENTS = frozenset({"src", "source", "lib", "app"})
+#: Folders whose name never says what is in them.
+_NAMELESS_SEGMENTS = frozenset({"src", "source"})
 
 
-def assign_names(
-    packages: Mapping[str, str], avoid: Iterable[str] = (), taken: Iterable[str] = ()
-) -> dict[str, str]:
+def assign_names(packages: Mapping[str, str], taken: Iterable[str] = ()) -> dict[str, str]:
     """A name per path of *packages*: a folder or a manifest, to the package name it declares.
 
-    No two paths share a name, and none gets one in *taken*. A name in *avoid* is
-    given only to a path that has no other of its own.
+    No two paths share a name, and none gets one in *taken*.
     """
-    avoided = {_fold(name) for name in avoid}
     used = {_fold(name) for name in taken}
     out: dict[str, str] = {}
     for path in sorted(packages, key=lambda p: (REGISTRY.is_package_manifest(p), p.count("/"), p)):
-        wanted = _candidates(path, packages[path])
-        out[path] = _first_free(wanted, used | avoided) or _first_free(wanted, used) or hashed_name(path)
+        free = (n for n in _candidates(path, packages[path]) if _fold(n) not in used)
+        out[path] = next(free, "") or hashed_name(path)
         used.add(_fold(out[path]))
     return out
-
-
-def _first_free(names: Iterable[str], used: Collection[str]) -> str:
-    return next((name for name in names if _fold(name) not in used), "")
 
 
 def _candidates(path: str, package: str) -> list[str]:
@@ -53,14 +47,22 @@ def _candidates(path: str, package: str) -> list[str]:
     if REGISTRY.is_package_manifest(path):  # a second package in a folder
         return [own, path] if own else [path]
     *above, leaf = path.split("/")
-    if not own and leaf.lower() in CODEBASE_SEGMENTS and above:
-        own = "" if above[-1].lower() in _LAYOUT_SEGMENTS else package_slug(above[-1])
-    return [n for n in (own or package_slug(leaf), *folder_names(path)) if n]
+    folders = folder_names(path)
+    # A manifest that declares no name has its folder's as the unit's name.
+    nameless = leaf.lower() in _NAMELESS_SEGMENTS and own.lower() in ("", leaf.lower())
+    if nameless and above and above[-1].lower() not in _LAYOUT_SEGMENTS:
+        own, folders = package_slug(above[-1]), folders[1:]
+    return [n for n in (own or package_slug(leaf), *folders) if n]
 
 
 def former_names(root: str, package: str) -> tuple[str, ...]:
-    """What earlier releases called the component at *root*: its folder, or its whole package name."""
-    names = [*(folder_names(root) if root else ()), package_slug(package)]
+    """What earlier releases called the component at *root*: by its folder, or by its
+    package's name, whole or (in a workspace) the last part."""
+    names = [
+        *(folder_names(root) if root else ()),
+        package_slug(package),
+        package_slug(short_package_name(package)),
+    ]
     return tuple(dict.fromkeys(n for n in names if n))
 
 

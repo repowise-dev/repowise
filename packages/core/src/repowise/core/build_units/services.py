@@ -61,7 +61,7 @@ class RepoServices:
     names: Mapping[str, str] = field(default_factory=dict)
     manifests: Mapping[str, str] = field(default_factory=dict, compare=False)
     packages: Mapping[str, str] = field(default_factory=dict, compare=False)
-    _assigned: dict[str, dict[str, str]] = field(
+    _assigned: dict[str, str] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
     _folders: frozenset[str] = field(init=False, repr=False, compare=False)
@@ -105,17 +105,17 @@ class RepoServices:
     def name_of(self, service: str | None, repo: str = "") -> str:
         """What to call the service at *service* (:mod:`.names`), on every surface.
 
-        The repo itself goes by *repo*, and no other service does while it has
-        another name of its own.
+        The repo itself goes by *repo*. A second package at the repo root that has
+        the repo's name goes by its manifest.
         """
         if not service:
             return repo
         if service in self.names:
             return self.names[service]
-        if repo not in self._assigned:
-            packages = {p: self.packages.get(p, "") for p in self.paths}
-            self._assigned[repo] = assign_names(packages, avoid=[repo])
-        return self._assigned[repo].get(service) or posixpath.basename(service)
+        if not self._assigned:
+            self._assigned.update(assign_names({p: self.packages.get(p, "") for p in self.paths}))
+        name = self._assigned.get(service) or posixpath.basename(service)
+        return service if name == repo and REGISTRY.is_package_manifest(service) else name
 
     def fingerprint(self) -> str:
         """Changes when a file could be placed in another service."""

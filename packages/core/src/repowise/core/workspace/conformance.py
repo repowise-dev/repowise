@@ -303,30 +303,49 @@ def _compile(
 ) -> _CompiledRule:
     return _CompiledRule(
         rule=rule,
-        source_pred=_covering(rule.source, nodes, tags_by_repo)[0],
-        target_pred=_covering(rule.target, nodes, tags_by_repo)[0],
+        source_pred=_covering(rule.source, nodes, tags_by_repo).covers,
+        target_pred=_covering(rule.target, nodes, tags_by_repo).covers,
     )
+
+
+@dataclass
+class _Covering:
+    """What a matcher covers, and the services it was written for by an earlier name."""
+
+    covers: MatcherPredicate
+    renamed: tuple[SystemNode, ...] = ()
+    #: Whether it still covers the renamed ones.
+    still: bool = True
 
 
 def _covering(
     raw: str, nodes: Collection[SystemNode], tags_by_repo: dict[str, list[str]]
-) -> tuple[MatcherPredicate, tuple[SystemNode, ...]]:
-    """What *raw* covers among *nodes*, and the services it covers only by an earlier name.
+) -> _Covering:
+    """What *raw* covers among *nodes*.
 
     Services were named by their folder up to 0.65. A matcher that covers nothing
-    by a current name still covers the folders it was written for.
+    by a current name still covers the folders it was written for. One that covers
+    something keeps to that, and the folders it lost are only named.
     """
     covers = compile_matcher(raw)
-    if any(covers(node, tags_by_repo) for node in nodes):
-        return covers, ()
     pattern = raw.strip()
-    folders = tuple(
+    renamed = tuple(
         n
         for n in nodes
-        if n.service_path and fnmatchcase(posixpath.basename(n.service_path), pattern)
+        if n.service_path
+        and fnmatchcase(posixpath.basename(n.service_path), pattern)
+        and not covers(n, tags_by_repo)
     )
-    ids = {n.id for n in folders}
-    return (lambda node, _tags: node.id in ids) if ids else covers, folders
+    if not renamed or any(covers(node, tags_by_repo) for node in nodes):
+        return _Covering(covers, renamed, still=False)
+    ids = {n.id for n in renamed}
+    return _Covering(lambda node, _tags: node.id in ids, renamed)
+
+
+def _known_nodes(graph: SystemGraph, tags_by_repo: dict[str, list[str]]) -> list[SystemNode]:
+    """Every service a rule may name: a repo no link was found for has no node, but it exists."""
+    alone = sorted(set(tags_by_repo) - {n.repo for n in graph.nodes})
+    return [*graph.nodes, *(SystemNode(id=r, repo=r, service_path=None, name=r) for r in alone)]
 
 
 def check_conformance(
@@ -342,8 +361,9 @@ def check_conformance(
     service-granular so that stays small.
     """
     tags_by_repo = tags_by_repo or {}
-    deny = [_compile(r, graph.nodes, tags_by_repo) for r in rules if not r.allow]
-    allow = [_compile(r, graph.nodes, tags_by_repo) for r in rules if r.allow]
+    nodes = _known_nodes(graph, tags_by_repo)
+    deny = [_compile(r, nodes, tags_by_repo) for r in rules if not r.allow]
+    allow = [_compile(r, nodes, tags_by_repo) for r in rules if r.allow]
     if not deny:
         return []
 
@@ -390,28 +410,24 @@ def rule_matchers(
     """The matchers of *rules* that cover no service of *graph*. None is named while a repo
     of the workspace is unread: the service could be in it."""
     tags_by_repo = tags_by_repo or {}
-    # A repo no link was found for has no node. It exists, so a rule may name it.
-    alone = set(tags_by_repo) - {n.repo for n in graph.nodes}
-    nodes = [
-        *graph.nodes,
-        *(SystemNode(id=r, repo=r, service_path=None, name=r) for r in sorted(alone)),
-    ]
+    nodes = _known_nodes(graph, tags_by_repo)
     names = {text for n in nodes for text in (n.id, n.repo, n.name)}
     tags = {f"tag:{tag}" for n in nodes for tag in tags_by_repo.get(n.repo, ())}
 
     def matcher(rule: ConformanceRule, side: str) -> Matcher[SystemNode]:
         text = getattr(rule, side).strip()
-        covers, renamed = _covering(getattr(rule, side), nodes, tags_by_repo)
+        found = _covering(getattr(rule, side), nodes, tags_by_repo)
         return Matcher(
             f"Rule {rule.source} {'->' if rule.allow else '!->'} {rule.target}",
             text,
-            lambda node: covers(node, tags_by_repo),
+            lambda node: found.covers(node, tags_by_repo),
             tags if text.startswith("tag:") else names,
-            ", ".join(sorted({f"'{n.name}'" for n in renamed})),
+            ", ".join(sorted({f"'{n.name}'" for n in found.renamed})),
+            found.still,
         )
 
     matchers = [matcher(rule, side) for rule in rules for side in ("source", "target")]
-    unread = sorted(alone - set(graph.repo_provenance))
+    unread = sorted(set(tags_by_repo) - {n.repo for n in graph.nodes} - set(graph.repo_provenance))
     missing = f"the last workspace update did not read {', '.join(unread)}" if unread else None
     return check_matchers(matchers, nodes, noun="service in the system graph", missing=missing)
 

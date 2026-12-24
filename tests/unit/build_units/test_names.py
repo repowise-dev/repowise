@@ -20,6 +20,9 @@ from repowise.core.build_units.services import RepoServices
         ("services/sign_up", "", "sign_up"),
         ("services/front", ".", "front"),
         ("services/cart/src", "", "cart"),
+        ("services/cart/src", "src", "cart"),  # a manifest with no name of its own
+        ("services/cart/lib", "", "lib"),
+        ("packages/src", "", "src"),
         ("src", "", "src"),
     ],
 )
@@ -48,12 +51,19 @@ def test_two_packages_with_one_name_are_told_apart_by_their_folders() -> None:
     assert assign_names(dict(reversed(packages.items()))) == names
 
 
-def test_only_a_service_with_no_other_name_shares_the_repo_s() -> None:
-    services = RepoServices(("app", "shop"), packages={"app": "shop"})
-    assert services.name_of("app", "shop") == "app"
-    assert services.name_of("shop", "shop") == "shop"
-    assert services.name_of("app", "store") == "shop"
+def test_a_service_has_the_same_name_whatever_the_repo_is_called() -> None:
+    services = RepoServices(
+        ("app", "pyproject.toml"), packages={"app": "shop", "pyproject.toml": "redash"}
+    )
+    assert services.name_of("app", "shop") == services.name_of("app", "store") == "shop"
     assert services.name_of(None, "store") == "store"
+    # Two programs at the repo root are told apart by a manifest.
+    assert services.name_of("pyproject.toml", "redash") == "pyproject.toml"
+    assert services.name_of("pyproject.toml", "store") == "redash"
+
+
+def test_a_folder_that_only_holds_code_steps_aside_for_the_service_above_it() -> None:
+    assert assign_names({"cart": "", "cart/src": ""}) == {"cart": "cart", "cart/src": "src-cart"}
 
 
 def test_a_name_a_stored_graph_shows_is_kept() -> None:

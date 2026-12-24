@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 import pytest
 from sqlalchemy import select
 
+from repowise.core.components.catalog import Component
+from repowise.core.components.resolve import resolve_components
 from repowise.core.components.store import load_repo_components
 from repowise.core.persistence.models import Repository
 from repowise.core.workspace.registry import open_repo_db
@@ -90,9 +92,31 @@ def test_an_earlier_name_still_finds_its_component(shop: Path) -> None:
     )
     found = asyncio.run(load())
     assert found.get("github.com-acme-shop-src-cart").name == "cart"
+    assert found.get("v2") is None
     assert found.get("nobody") is None
     # A catalog entry under the earlier name keeps its files and its own name.
     declared = found.get("github.com-acme-shop-billing-v2")
     assert declared.owner == "group:pay"
     assert found.files[declared.name] == ["src/billing/main.go"]
     assert "billing" not in {c.name for c in found.components}
+
+
+def _derived(name: str, *former: str) -> Component:
+    return Component(name=name, source="build-unit", root=name, former=former)
+
+
+def test_an_entry_with_its_own_files_takes_no_component_by_an_earlier_name() -> None:
+    entry = Component(name="src", paths=("web/**",))
+    files = ["cart/a.go", "web/b.ts"]
+    found = resolve_components([entry], [_derived("cart", "src")], files)
+    assert found.files == {"src": ["web/b.ts"], "cart": ["cart/a.go"]}
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_an_earlier_name_two_components_had_finds_neither_in_any_order(flip: bool) -> None:
+    entries = [Component(name="cart", owner="group:a"), Component(name="src", owner="group:b")]
+    derived = [_derived("cart", "src"), _derived("pay", "src")]
+    found = resolve_components(
+        entries[::-1] if flip else entries, derived, ["cart/a.go", "pay/b.go"]
+    )
+    assert found.files == {"cart": ["cart/a.go"], "src": [], "pay": ["pay/b.go"]}

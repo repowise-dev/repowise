@@ -262,7 +262,9 @@ async def _run_phases(
     system_graph = await _system_graph_phase(
         ws_config, workspace_root, timings, store, overlay, services_by_repo
     )
-    view_ok = await _run_view_phase(ws_config, workspace_root, timings, store, services_by_repo)
+    view_ok = await _run_view_phase(
+        ws_config, workspace_root, timings, store, services_by_repo, system_graph
+    )
     breaking_ok = _breaking_change_phase(
         workspace_root, timings, previous_store, store, extraction_ok
     )
@@ -449,10 +451,12 @@ async def _run_view_phase(
     timings: PhaseTimingRecorder,
     store: ContractStore,
     services_by_repo: dict[str, RepoServices],
+    system_graph: SystemGraph | None,
 ) -> bool:
     """What runs and what it talks to, from the contracts just stored; False when not built."""
     from ..config import WORKSPACE_DATA_DIR
     from ..run_view import write_run_view
+    from ..system_graph import services_from_nodes
 
     timings.on_phase_start("run_view", None)
     view = await write_run_view(
@@ -460,6 +464,7 @@ async def _run_view_phase(
         services_by_repo,
         {r.alias: (workspace_root / r.path).resolve() for r in ws_config.repos},
         workspace_root / WORKSPACE_DATA_DIR,
+        services_from_nodes(n.to_dict() for n in system_graph.nodes) if system_graph else None,
     )
     timings.on_phase_done("run_view")
     _log_phase(

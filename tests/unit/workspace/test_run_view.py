@@ -676,6 +676,22 @@ def test_a_program_needs_every_repo_it_was_read_from(tmp_path: Path) -> None:
     assert visible_run_view(view, ["cart"])["nodes"] == []
 
 
+def test_a_repo_that_could_not_be_read_keeps_the_last_names_of_its_services(tmp_path: Path) -> None:
+    files = {
+        "shop/cart/src/main.go": "package main\n",
+        "shop/cart/src/Dockerfile": "FROM scratch\nCOPY main.go /\nCMD cart\n",
+        "shop/compose.yml": "services:\n  cart: {build: cart/src}\n",
+    }
+    _write(tmp_path, files)
+    contract = _contract("shop", "cart/src", "http::GET::/cart", "provider")
+    last = {"shop": RepoServices(("cart/src",), {"cart/src": "cartservice"})}
+    repos = {"shop": tmp_path / "shop"}
+    names = build_service_name_map(repos, tmp_path)
+    store = ContractStore(contracts=[contract], service_names=names.to_dict())
+    view = asyncio.run(write_run_view(store, {}, repos, tmp_path, last))
+    assert view is not None and set(_nodes(view)) == {"cartservice"}
+
+
 def test_a_view_is_stored_and_a_failed_build_removes_the_old_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

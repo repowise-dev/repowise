@@ -10,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from repowise.core.workspace.config import (
     ConformanceConfig,
     ConformanceRule,
@@ -501,13 +503,36 @@ def test_a_rule_under_the_folder_name_still_covers_the_service():
     assert [v.source_name for v in report.violations] == ["cart"]
     assert report.matchers["empty_matchers"] == []
     assert report.matchers["renamed_matchers"] == [
-        {"where": "Rule src !-> db", "matcher": "src", "suggestion": "'cart'"}
+        {
+            "where": "Rule src !-> db",
+            "matcher": "src",
+            "suggestion": "'cart'",
+            "still_covered": True,
+        }
     ]
-    # A service with the name now is the only one the rule means.
-    graph.nodes[1].name = "src"
+    # An exception written that way still holds too.
+    exception = ConformanceRule(source="src", target="db", allow=True)
+    rules = [ConformanceRule(source="*", target="db"), exception]
+    assert [v.source for v in check_conformance(graph, rules)] == ["shop::web"]
+
+
+@pytest.mark.parametrize("text", ["src", "sr*"])
+def test_a_rule_that_covers_another_service_now_names_the_one_it_lost(text):
+    cart = SystemNode(id="shop::cart/src", repo="shop", service_path="cart/src", name="cart")
+    graph = _graph(
+        [cart, _node("shop::web", name="src"), _node("shop::db", name="db")],
+        [_edge("shop::cart/src", "shop::db"), _edge("shop::web", "shop::db")],
+    )
+    rules = [ConformanceRule(source=text, target="db")]
     report = build_conformance_report(graph, rules, {"shop": []})
     assert [v.source for v in report.violations] == ["shop::web"]
-    assert report.matchers["renamed_matchers"] == []
+    [lost] = report.matchers["renamed_matchers"]
+    assert (lost["suggestion"], lost["still_covered"]) == ("'cart'", False)
+    said = rule_matchers(graph, rules, {"shop": []}).lines()
+    assert len(said) == 1 and f"'{text}' no longer covers 'cart'" in said[0]
+    # A rule for every service lost none.
+    everything = rule_matchers(graph, [ConformanceRule(source="*", target="*")], {"shop": []})
+    assert everything.renamed == ()
 
 
 def test_a_repo_the_update_did_not_read_holds_every_name_back():

@@ -374,15 +374,16 @@ def _merge(
     declared: list[Component], derived: list[Component]
 ) -> tuple[list[Component], list[Component]]:
     """``(declared, derived left)``: a declared component replaces its derived
-    twin by name and, with no paths, takes the twin's root. An entry written
-    under a derived component's earlier name still finds it."""
+    twin by name and, with no paths, takes the twin's root. An entry with no paths
+    written under a derived component's earlier name still finds it."""
     by_name = {c.name.lower(): c for c in derived}
     declared_names = {c.name.lower() for c in declared}
     merged: list[Component] = []
     for comp in declared:
         twin = by_name.pop(comp.name.lower(), None)
-        if twin is None and (old := formerly(by_name.values(), comp.name)):
-            twin = None if old.name.lower() in declared_names else by_name.pop(old.name.lower())
+        old = formerly(derived, comp.name) if twin is None and not comp.paths else None
+        if old and old.name.lower() not in declared_names:
+            twin = by_name.pop(old.name.lower(), None)
         if twin is not None and not comp.paths:
             comp = replace(comp, root=twin.root)
         merged.append(comp)

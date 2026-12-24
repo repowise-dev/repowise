@@ -46,14 +46,16 @@ async def write_run_view(
     services_by_repo: Mapping[str, RepoServices],
     repos: Mapping[str, Path],
     folder: Path,
+    named: Mapping[str, RepoServices] | None = None,
 ) -> dict[str, Any] | None:
     """Build the view of *repos* (alias to checkout) and store it in *folder*; None when that failed.
 
     It is made from what the caller has just stored, so a failure here is logged
     and never fails the caller. The view from before is then removed, as it no
-    longer says what the contracts beside it say.
+    longer says what the contracts beside it say. *named* holds the last names of
+    the services of a repo that could not be read.
     """
-    services = services_or_last(services_by_repo, repos, store.contracts)
+    services = services_or_last(services_by_repo, repos, store.contracts, named)
     try:
         libraries = await load_libraries_by_repo(repos, services)
         view = build_run_view(store, services, libraries, repos)
