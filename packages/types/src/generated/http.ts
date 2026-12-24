@@ -7250,6 +7250,11 @@ export interface ZoomContainerResponse {
   file_count?: number;
 }
 
+export interface ZoomEntryFileResponse {
+  path: string;
+  walkthrough_page_id?: string | null;
+}
+
 export interface ZoomExternalResponse {
   id: string;
   name: string;
@@ -7307,6 +7312,7 @@ export interface ZoomNodeResponse {
   on_flow?: boolean;
   technologies?: string[];
   container_ids?: string[];
+  entry_files?: ZoomEntryFileResponse[];
 }
 
 export interface ZoomRelationResponse {
