@@ -206,8 +206,6 @@ class SeenStore {
   private seen = new Set<string>();
   clear() { return this.seen.delete(ordersTable); }
 }
-export function cacheDelete(state) { return state.cache.delete(ordersTable); }
-export function untypedHandle(obj) { return obj.db.delete(ordersTable); }
 """
     texts = {"src/schema.ts": SCHEMA, "src/orders.ts": query}
     assert read_sites(texts) == []
@@ -225,10 +223,17 @@ class Store {
   remove() { return this.db.delete(ordersTable); }
   removeTx() { return this.tx.delete(ordersTable); }
 }
-export function cacheDelete(state) { return state.cache.delete(ordersTable); }
+export function untypedHandle(deps) { return deps.db.delete(ordersTable); }
+export function factoryHandle() { return getDb().delete(ordersTable); }
+export function contextHandle(ctx) { return ctx.db.delete(ordersTable); }
+export function objectHandle(obj) { return obj.db.delete(ordersTable); }
 """
     texts = {"src/schema.ts": SCHEMA, "src/orders.ts": query}
     assert _sites(texts) == [
         ("delete", "orders", "src/orders.ts", 9, "model"),
         ("delete", "orders", "src/orders.ts", 10, "model"),
+        ("delete", "orders", "src/orders.ts", 12, "model"),
+        ("delete", "orders", "src/orders.ts", 13, "model"),
+        ("delete", "orders", "src/orders.ts", 14, "model"),
+        ("delete", "orders", "src/orders.ts", 15, "model"),
     ]
