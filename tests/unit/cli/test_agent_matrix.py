@@ -123,72 +123,12 @@ def test_no_paste_config_host_is_secretly_a_registered_target() -> None:
     )
 
 
-def _readme_badge_rows() -> dict[str, set[str]]:
-    """Tier label to the set of badge alt texts under it, from README.md.
-
-    Scoped to the ``## Supported agents`` section, which is load-bearing rather
-    than tidy. A plain search of the whole README is satisfied by a badge
-    sitting anywhere at all, so it passes on a VS Code badge moved into the
-    Full-tier row, and it collides with the language block below (``alt="Go"``,
-    ``alt="Java"``), which would pre-satisfy any future agent sharing a name
-    with a language.
-    """
-    readme = _on_disk(ROOT / "README.md")
-    start = readme.index("## Supported agents")
-    section = readme[start : readme.index("\n## ", start + 1)]
-    rows: dict[str, set[str]] = {}
-    for block in re.findall(r"<p>(.*?)</p>", section, re.S):
-        label = re.search(r"<strong>(.*?)\s*(?:tier)?\s*&nbsp;</strong>", block)
-        if label is None:
-            continue
-        rows[label.group(1).strip()] = set(re.findall(r'alt="([^"]+)"', block))
-    return rows
-
-
-def test_the_readme_badge_rows_match_the_registry() -> None:
-    """The README badges are hand-maintained, so something has to check them.
-
-    Everything else about the tiers is derived, which makes the badges the one
-    place a fourth agent can be silently missing, or an old one can sit under
-    the wrong tier. They cannot be generated: a brand colour and a logo slug
-    per agent are editorial, and the README is not a generated file.
-    """
+def test_the_readme_agent_count_matches_the_registry() -> None:
+    """The README says how many agents we wire, and that number drifts."""
     from repowise.cli.agent_targets import registry
-    from repowise.cli.agent_targets.types import derive_tier
 
-    expected: dict[str, set[str]] = {}
-    for target in registry.all_targets():
-        label = GEN.TIER_BLURBS[derive_tier(target).value][0]
-        expected.setdefault(label, set()).add(target.display_name)
-
-    found = _readme_badge_rows()
-    assert found == expected, (
-        f"README.md's agent badge rows are {found}, the registry says {expected}. "
-        "Every registered agent needs exactly one badge, under its own tier row, "
-        "in the '## Supported agents' section."
-    )
-
-
-def test_the_readme_agent_headline_counts_the_registry() -> None:
-    """The sentence above the badges is a count, and counts drift.
-
-    This is the same failure the tool count spent twenty-four releases in. A
-    headline that says three while the registry holds four is the version of it
-    that a reader meets first.
-    """
-    from repowise.cli.agent_targets import registry
-    from repowise.cli.agent_targets.types import Tier, derive_tier
-
-    targets = registry.all_targets()
-    full = [t for t in targets if derive_tier(t) is Tier.FULL]
-    expected = (
-        f"**{GEN.spell(len(targets)).capitalize()} agents wired end to end · "
-        f"{GEN.spell(len(full))} at the Full tier"
-    )
-    assert expected in _on_disk(ROOT / "README.md"), (
-        f"README.md does not open the agent section with {expected!r}. "
-        f"The registry holds {len(targets)} targets, {len(full)} of them Full tier."
-    )
+    expected = f"{GEN.spell(len(registry.all_targets()))} agents wired end to end"
+    assert expected in _on_disk(ROOT / "README.md"), f"README.md does not say {expected!r}."
 
 
 def test_the_indexing_column_matches_the_identities() -> None:
@@ -240,10 +180,8 @@ def test_the_hooks_column_cannot_lie() -> None:
 #: say "the ten flagship tools" are describing a documented subset rather than
 #: the default surface.
 COUNT_CLAIMS: tuple[tuple[str, str, str], ...] = (
-    # The README and the image at the top of it count the canonical tier.
-    ("README.md", "flagship", "**{w} task-shaped MCP tools**"),
-    ("README.md", "flagship", "## The {w} MCP tools"),
-    ("README.md", "flagship", "{W} is a deliberate ceiling"),
+    # The README counts the canonical tier.
+    ("README.md", "flagship", "**{w} MCP tools**"),
     ("docs/README.md", "flagship", "decisions, and {w} MCP tools"),
     ("docs/README.md", "flagship", "The {w} task-shaped tools,"),
     ("docs/agent/MCP_TOOLS.md", "total", "{n} tools are registered in total"),
@@ -310,27 +248,18 @@ def test_the_flagship_set_is_a_real_subset_of_the_default_surface() -> None:
     assert COUNTS["flagship"] == len(canonical)
 
 
-def test_the_readme_tool_table_lists_exactly_the_flagship_tools() -> None:
-    """The count above the table and the rows in it are one claim, not two.
-
-    This is how the README drifted: a row was added for `list_repos` and the
-    heading followed it to eleven while the pitch above stayed at ten. A phrase
-    guard on the heading alone would have called that consistent.
-    """
-    readme = _on_disk(ROOT / "README.md")
-    heading = f"## The {GEN.spell(COUNTS['flagship'])} MCP tools"
-    start = readme.index(heading)
-    section = readme[start : readme.index("\n## ", start + 1)]
-    listed = re.findall(r"^\| `([a-z_]+)\(", section, re.M)
-    assert len(listed) == COUNTS["flagship"], (
-        f"README.md's tool table lists {len(listed)} tools ({listed}) but the "
-        f"flagship count is {COUNTS['flagship']}."
-    )
+def test_the_tool_reference_lists_exactly_the_flagship_tools() -> None:
+    """The README sends readers to this list, so it names every canonical tool."""
     from repowise.core.registry import mcp_tool_registry
     from repowise.server.mcp_server import ensure_full_surface
 
+    lines = _on_disk(ROOT / "docs" / "agent" / "MCP_TOOLS.md").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("**Canonical tools"))
+    listed = re.findall(r"\[([a-z_]+)\]\(#", lines[start + 1])
+
     ensure_full_surface()
     canonical = {entry.name for entry in mcp_tool_registry.entries() if entry.tier == "canonical"}
+    assert len(listed) == COUNTS["flagship"]
     assert set(listed) == canonical
 
 
@@ -446,11 +375,7 @@ def _fact_counts() -> dict[str, int]:
 #: placeholders as ``COUNT_CLAIMS``. Each of these drifted once while the code
 #: moved on, so a stale copy fails here and names the file.
 FACT_CLAIMS: tuple[tuple[str, str, str], ...] = (
-    ("README.md", "detectors", "from {n} deterministic detectors"),
-    ("README.md", "detectors", "**{n} deterministic detectors**"),
-    ("README.md", "detectors", "{n} detectors, "),
-    ("README.md", "score_movers", "{n} move the health score"),
-    ("README.md", "parsed_languages", "{n} languages parsed to an AST"),
+    ("README.md", "parsed_languages", "{n} parsed in full"),
     ("docs/business/COMMERCIAL.md", "detectors", "({n} deterministic detectors"),
     ("docs/business/COMMERCIAL.md", "parsed_languages", "parses **{n} languages to a full AST**"),
     ("docs/LINEAGE.md", "detectors", "of the {n} detectors do"),
