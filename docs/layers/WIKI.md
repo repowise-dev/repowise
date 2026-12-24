@@ -65,6 +65,13 @@ The onboarding reading order is Project Overview (the repository overview),
 Getting Started and How It Works. Active Landscape sits in the project activity
 section and is rendered from git history with no model, keyed or not.
 
+Getting Started is written from the top of the README, the user guides, the
+contributor guide and the commands the repository states: Makefile and justfile
+targets, tox environments, task tables in `pyproject.toml`, `package.json`
+scripts, and the lines a pull request's GitHub or GitLab CI runs. Each command
+is cited with the line that states it. Without a model the page lists the same
+commands and quotes the same documents.
+
 A flow page follows one operation, such as a CLI command, a route handler or
 an MCP tool, from the function that starts it through the calls that carry it.
 The steps are traced from the call graph, so a keyed and a keyless index pick

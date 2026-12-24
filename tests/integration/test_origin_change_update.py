@@ -101,11 +101,13 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _index_under_the_old_rule(repo: Path) -> None:
-    with pytest.MonkeyPatch.context() as before:
-        before.setattr(code_origin, "_is_nested_example", lambda _path: False)
+    try:
+        with pytest.MonkeyPatch.context() as before:
+            before.setattr(code_origin, "_is_nested_example", lambda _path: False)
+            _forget_paths()
+            _run("init", repo)
+    finally:
         _forget_paths()
-        _run("init", repo)
-    _forget_paths()
     state_path = repo / ".repowise" / "state.json"
     state = json.loads(state_path.read_text(encoding="utf-8"))
     state["health_analyzer_version"] -= 1
