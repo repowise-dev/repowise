@@ -184,7 +184,7 @@ class _Walk:
             if site.context == "with" or is_plumbing(self.index.attrs(callee), callee):
                 self._skip(callee)
                 continue
-            runs = self.answer(callee)
+            runs = callee if site.on_base else self.answer(callee)
             if runs not in self.kept and runs not in fresh:
                 fresh[runs] = site
         return list(fresh.items())

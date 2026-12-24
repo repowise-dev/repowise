@@ -46,7 +46,16 @@ _CLOSURE = re.compile(
     r"=>|\bfunction\b|\blambda\b|\bfunc\s*\(|\s->\s|->\s*\{|(?<=[(,])\s*(?:move\s*)?\|"
 )
 _MAX_CALL_LINES = 60
-_MULTILINE_QUOTE = re.compile(r"(?<!\\)`|\"\"\"|'''")
+# A quoted string on one line; not a Rust lifetime (``&'a str``).
+_STRING = re.compile(r"\"(?:\\.|[^\"\\])*\"|(?<![&<\w])'(?:\\.|[^'\\])*'")
+_MULTILINE_QUOTES = ('\"\"\"', "'''", "`")
+# What can hold a quote mark that opens nothing: strings, comments, a regex literal.
+_TOKEN = re.compile(
+    rf"\"\"\"|'''|{_STRING.pattern}|`|/\*.*?\*/|^\s*\*.*|(?:^|(?<=\s))(?://|#).*"
+    r"|(?<=[(,=])\s*/(?![/*])(?:\\.|[^/\\])+/"
+)
+# ``super().save()``, ``base.Save()``: the method of the base itself, never an override.
+_ON_BASE = re.compile(r"\b(?:super(?:\([^()]*\))?\s*(?:\.|::)|base\.|parent::)\s*$")
 
 
 @dataclass(frozen=True)
@@ -56,6 +65,8 @@ class CallSite:
     line: int | None
     context: str = "always"
     order: tuple[int, int, int] = (0, 0, 0)
+    # The call names the base class's own method, so no override answers it.
+    on_base: bool = False
 
 
 #: A callee with no recorded line comes after every call whose place is known.
@@ -126,10 +137,18 @@ def _same_line(text: str, col: int) -> str | None:
     return kind if opened or "{" in rest or re.search(r":\s", rest) else None
 
 
-def _find_call(text: str, names: Iterable[str]) -> re.Match[str] | None:
+def _without_strings(text: str) -> str:
+    """*text* with its quoted strings blanked, every column kept."""
+    return _STRING.sub(lambda m: " " * len(m.group()), text)
+
+
+def _find_call(text: str, names: Collection[str]) -> re.Match[str] | None:
+    """Where *text* calls one of *names*; a string counts only when the code does not."""
+    code = _without_strings(text)
     for name in names:
-        call = re.search(rf"(?<!\w){re.escape(name)}\s*(?:(?:::)?<[^()]*>)?\s*\(", text)
-        found = call or re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text)
+        word = rf"(?<!\w){re.escape(name)}"
+        call = re.compile(rf"{word}\s*(?:(?:::)?<[^()]*>)?\s*\(")
+        found = call.search(code) or call.search(text) or re.search(rf"{word}(?!\w)", code)
         if found:
             return found
     return None
@@ -157,14 +176,22 @@ def _place_call(
 
 def _string_start(lines: list[str], line: int, def_line: int) -> int | None:
     """Line where the string around *line* opens: words of a query are not blocks."""
-    quote, opened = None, None
+    quote, opened = "", 0
     for number in range(def_line, line):
-        for mark in _MULTILINE_QUOTE.findall(lines[number - 1]):
-            if quote is None:
-                quote, opened = mark, number
-            elif mark == quote:
-                quote, opened = None, None
-    return opened
+        text, at = lines[number - 1], 0
+        while True:
+            if quote:
+                close = text.find(quote, at)
+                if close < 0:
+                    break
+                quote, at = "", close + len(quote)
+            token = _TOKEN.search(text, at)
+            if token is None:
+                break
+            at = token.end()
+            if token.group() in _MULTILINE_QUOTES:
+                quote, opened = token.group(), number
+    return opened if quote else None
 
 
 def call_end(lines: list[str], line: int, start: re.Match[str] | None) -> tuple[int, int]:
@@ -179,16 +206,14 @@ def call_end(lines: list[str], line: int, start: re.Match[str] | None) -> tuple[
         return line, start.end()
     depth, col = 0, start.end() - 1
     for number in range(line, min(len(lines), line + _MAX_CALL_LINES) + 1):
-        text = lines[number - 1]
+        text = _without_strings(lines[number - 1])
+        if number == line and text[col] != "(":  # the call is itself inside a string
+            text = lines[number - 1]
         closure = _CLOSURE.search(text, col)
         while col < len(text):
             if closure and col >= closure.start():
                 return number, col
-            char = text[col]
-            if char in "\"'`":  # skip a string that closes on this line
-                close = text.find(char, col + 1)
-                col = close if close > 0 else col
-            depth += (char == "(") - (char == ")")
+            depth += (text[col] == "(") - (text[col] == ")")
             col += 1
             if depth == 0:
                 return number, col
@@ -245,10 +270,18 @@ def call_site(
             order = (1, -line, 0)  # deferred calls run last, in reverse
         else:
             order = (0, *call_end(lines, at, start))
-        sites.append(CallSite(line, context, order))
+        on_base = bool(start and _ON_BASE.search(lines[at - 1][: start.start()]))
+        sites.append(CallSite(line, context, order, on_base))
     return min(sites, key=lambda s: CONTEXTS.index(s.context), default=UNPLACED)
 
 
+# Languages whose bodies need no brace: Ruby ``def``, Pascal ``procedure``.
+_KEYWORD_BODY = re.compile(
+    r"(?:class\s+)?(?:def|procedure|function|constructor|destructor)\b", re.IGNORECASE
+)
+_BODY_FRAME = re.compile(r"(?:begin|end)?[;.]?", re.IGNORECASE)
+_COLON_BODY = re.compile(r"(?:static\s+|async\s+)*(?:def|func)\b")
+_TYPE = re.compile(r"\s*[A-Z][\w.\[\], ]*")
 _EMPTY_BODY = re.compile(
     r"(?:pass|\.\.\.|raise NotImplementedError\b.*|throw new \w*NotImplemented\w*\b.*"
     r"|(?:unimplemented|todo)!\(.*\);?)?"
@@ -274,10 +307,16 @@ def has_body(lines: list[str], start: int | None, end: int | None) -> bool:
     span = [t.strip() for t in lines[start - 1 : max(end or start, start)]]
     text = "\n".join(t for t in span if t and not t.startswith(("//", "#", "*", "/*", "@")))
     flat = _outside_brackets(text)
-    if re.match(r"(?:static\s+|async\s+)*(?:def|func)\b.*:", flat, re.DOTALL) and "{" not in flat:
-        body = text[text.index(":", _signature_end(text)) + 1 :]
+    colon = text.find(":", _signature_end(text))
+    brace = text.find("{")
+    if _COLON_BODY.match(text) and colon >= 0 and not 0 <= brace < colon:
+        body = text[colon + 1 :]
+        if _TYPE.fullmatch(body):  # Scala ``def x(): Int``
+            return False
     elif "{" in flat:
         body = text[text.index("{") + 1 :].rstrip("} \n")
+    elif _KEYWORD_BODY.match(flat):
+        body = "\n".join(t for t in flat.splitlines()[1:] if not _BODY_FRAME.fullmatch(t.strip()))
     else:
         return "=" in flat  # ``fun x() = y``; a bare signature has no body
     statements = (s.strip() for s in _DOCSTRING.sub("", body).splitlines())

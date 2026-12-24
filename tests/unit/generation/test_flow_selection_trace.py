@@ -320,7 +320,8 @@ _INTERFACE = {
 def _with_implementations(*names: str, base: str = "app/store.py") -> nx.DiGraph:
     g = nx.DiGraph()
     _add(g, "app/run.py::run", 1, 2, decorators=['@cli.command("run")'])
-    _add(g, f"{base}::Store::save", 2, 3)
+    _add(g, f"{base}::Store::save", 2, 3, parent_name="Store")
+    g.nodes[f"{base}::Store::save"]["name"] = "save"
     _call(g, "app/run.py::run", f"{base}::Store::save", 2)
     for name in names:
         node = f"app/{name}.py::{name}::save"
@@ -358,6 +359,15 @@ def test_a_base_method_with_its_own_work_stays_the_step():
     _wide(g, "app/run.py::run", "other")
     step = _steps(g)["app/base.py::Store::save"]
     assert step.via is None and [i.path for i in step.one_of] == ["app/disk.py"]
+
+
+def test_a_call_to_super_runs_the_base_and_no_override():
+    g = _with_implementations("disk", "cloud", base="app/base.py")
+    _wide(g, "app/run.py::run", "other")
+    source = {**_INTERFACE, "app/run.py": ["def run(self):", "    super().save()"]}
+    (plan,) = select_flow_plans(g, read=lambda path: source.get(path, []))
+    step = next(s for s in plan.steps if s.symbol_id == "app/base.py::Store::save")
+    assert step.one_of == () and step.via is None
 
 
 def test_the_files_of_the_alternatives_make_the_page_stale():

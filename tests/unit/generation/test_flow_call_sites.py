@@ -31,6 +31,10 @@ def _context(source: str, call: str = "work(") -> str:
         # The words of a query are not blocks of the code around it.
         ("function run() {\n  return q(`\n    select\n      ${work(x)},\n    from t\n  `);\n}", "always"),
         ("function run() {\n  if (ok) {\n    q(`\n  select\n    ${work(x)}\n  `);\n  }\n}", "conditional"),
+        # A quote mark in a comment, a string or a regex opens no string.
+        ("function run() {\n  // a ` mark\n  for (const v of xs) {\n    work(v);\n  }\n}", "loop"),
+        ("function run() {\n  s = s.replace(/`/g, '');\n  if (ok) {\n    work();\n  }\n}", "conditional"),
+        ("def run():\n    q = \"'''\"\n    for v in xs:\n        work(v)", "loop"),
     ],
 )
 def test_the_block_around_a_call_names_how_it_runs(source, context):
@@ -53,6 +57,18 @@ def test_a_chain_runs_link_by_link_though_its_links_share_one_recorded_line():
     source = "func run() {\n\tq := db.New(user(r)).\n\t\tWithFeed(id).\n\t\tWithEntry(id)\n}"
     calls = {"WithEntry": 2, "WithFeed": 2, "New": 2, "user": 2}
     assert _order(source, calls) == ["user", "New", "WithFeed", "WithEntry"]
+
+
+def test_the_text_of_a_string_does_not_move_a_call():
+    assert _order('def run():\n    log("x => y", build())', {"log": 2, "build": 2}) == ["build", "log"]
+    source = "fn run() {\n    open(x as &'a str, cut('c'));\n}"
+    assert _order(source, {"open": 2, "cut": 2}) == ["cut", "open"]
+
+
+def test_a_call_on_the_base_is_told_apart():
+    lines = ["def save(self):", "    super().save()", "    self.save()"]
+    assert call_site(lines, [2], 1, ["save"]).on_base
+    assert not call_site(lines, [3], 1, ["save"]).on_base
 
 
 def test_a_closure_runs_after_the_call_that_takes_it_has_begun():
@@ -82,6 +98,13 @@ def test_the_most_direct_of_several_calls_stands_for_the_step():
         ("fn save(&self) {\n    unimplemented!()\n}", False),
         ("default void save() {\n    log();\n}", True),
         ("fun name() = \"x\"", True),
+        ("def reset(self):\n    self.db.clear()\n    self.cache = {}", True),
+        ("def total: Int", False),
+        ("def save(order)\n  db.add(order)\nend", True),
+        ("def save(order)\n  raise NotImplementedError\nend", False),
+        ("procedure TJob.Run;\nbegin\n  DoIt;\nend;", True),
+        ("procedure Run; virtual; abstract;", False),
+        ("function save(Order $o): void;", False),
     ],
 )
 def test_a_method_that_only_names_an_operation_has_no_body(source, body):
