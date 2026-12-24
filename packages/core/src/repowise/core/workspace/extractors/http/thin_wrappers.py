@@ -93,6 +93,7 @@ _HOLE_RE = re.compile(r"\$\{\s*([A-Za-z_$][\w$]*)(?:\s*\.\s*([A-Za-z_$][\w$]*))?
 _MEMBER_NAME_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?")
 # An entry of an options object: `method: verb`, or the shorthand `method`.
 _ENTRY_RE = re.compile(r"""(['"]?)(?P<key>[A-Za-z_$][\w$]*)\1\s*(?::\s*(?P<value>.+))?""", re.DOTALL)
+_WORD_RE = re.compile(r"[A-Za-z_$][\w$]*")
 # A method the caller names, with the one the wrapper falls back to (``${options.method||POST}``).
 _METHOD_HOLE_RE = re.compile(
     r"\$\{(?P<param>[A-Za-z_$][\w$]*)(?:\.(?P<key>[A-Za-z_$][\w$]*))?(?:\|\|(?P<default>[A-Z]+))?\}"
@@ -383,21 +384,47 @@ def _without(name: str, local: Local) -> Local:
     return lambda other: None if other == name else local(other)
 
 
-def _may_set(spread: str, key: str, scope: tuple[str, ...]) -> bool:
-    """Whether *spread* names *key*, or holds what a caller passed (``options.init``).
+# ``cond && {`` and ``cond ? {``. A condition with a choice of its own is not read.
+_CONDITION_RE = re.compile(r"""(?:[^{}?|'"`]|\?\.|'[^'{}]*'|"[^"{}]*")+?(?P<op>&&|\?(?!\.))\s*(?=\{)""")
 
-    An object written out, on a condition or not, sets the entries it shows:
-    ``...(body && { body: JSON.stringify(body) })`` has no method.
+
+def _written_out(spread: str) -> list[str] | None:
+    """The objects ``cond && { .. }`` or ``cond ? { .. } : { .. }`` may spread, else ``None``."""
+    head = _CONDITION_RE.match(spread)
+    if head is None:
+        return None
+    end = _close(spread, head.end())
+    rest = spread[end + 1 :].strip()
+    if end < 0 or (head["op"] == "&&") != (not rest):
+        return None
+    objects = [spread[head.end() : end + 1]]
+    if rest:
+        other = rest.removeprefix(":").strip()
+        if other not in ("undefined", "null"):
+            if not other.startswith("{") or _close(other, 0) != len(other) - 1:
+                return None
+            objects.append(other)
+    return objects
+
+
+def _may_set(spread: str, key: str, scope: tuple[str, ...]) -> bool:
+    """Whether *spread* names *key*, or a parameter that may hold it (``options.init``).
+
+    An object written out sets the entries it shows, so in
+    ``...(body && { body: JSON.stringify(body) })`` no parameter gives a method.
     """
-    if re.search(rf"(?<![\w$]){re.escape(key)}(?![\w$])", spread):
-        return True
-    nested = " ".join(re.findall(r"\.\.\.[^,}]*", spread))
-    outside = spread
-    while (shorter := re.sub(r"\{[^{}]*\}", " ", outside)) != outside:
-        outside = shorter
-    # What a condition tests is not spread: only what follows ``&&`` or ``?`` is.
-    text = f"{nested} {re.split(r'&&|(?<![?])[?](?![?.])', outside)[-1]}"
-    return any(word in scope for word in re.findall(r"[A-Za-z_$][\w$]*", text))
+    names = {key, *scope}
+    objects = _written_out(spread)
+    if objects is None:
+        return any(word in names for word in _WORD_RE.findall(spread))
+    for entry in (e.strip() for o in objects for e in split_top_level(o[1:-1], ",")):
+        named = _ENTRY_RE.fullmatch(entry)
+        if named is not None:
+            if named.group("key") == key:
+                return True
+        elif any(word in names for word in _WORD_RE.findall(entry)):
+            return True
+    return False
 
 
 def _spread_value(text: str) -> str:
