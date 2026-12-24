@@ -524,7 +524,13 @@ def _unpublished(
         manifests, package_of = _npm_packages(source, pair.base_sha, scripts)
         published |= names.read_npm_published(source, pair.base_sha, package_of, manifests)
         there = {sid for sid, _signature in kept}
-        gone = [s.id for p in scripts for s in moved[p] if s.id not in there and p in published]
+        # A member removed from a class that stayed is a removal, wherever it is exported.
+        gone = [
+            s.id
+            for p in scripts
+            for s in moved[p]
+            if p in published and f"{p}::{top[s.id]}" not in there
+        ]
         if gone and pair.head_sha:
             now, _ = _npm_packages(source, pair.head_sha, [f"{d}/package.json" for d in manifests])
             offered = names.npm_offered(source, pair.head_sha, now)
@@ -586,7 +592,7 @@ async def api_inputs(
         _parsed_sides, source, pair, production
     )
     closed = await asyncio.to_thread(closed_paths, source, pair.base_sha or None, production)
-    public = public_ids(base_parsed)
+    public = await asyncio.to_thread(public_ids, base_parsed)
     open_files = [pf for pf in base_parsed if pf.file_info.path not in closed]
     public -= await asyncio.to_thread(_unpublished, source, pair, open_files, head_parsed, public)
     partial = await asyncio.to_thread(_partial_left, source, pair.head_sha, open_files, head_parsed)

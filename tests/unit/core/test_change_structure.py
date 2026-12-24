@@ -698,7 +698,8 @@ def test_a_script_file_counts_only_the_names_its_package_entry_exports(tmp_path)
     env = "export const debug = 1;\nexport function inner() {}\nexport function named() {}\n"
     files = {
         "package.json": '{"name": "p", "main": "./dist/index.js", "exports": {".": "./dist/index.js", "./extra": "./dist/extra.js"}}',
-        "src/index.ts": 'export * from "./store";\nimport { named } from "./env";\nexport { named as shown };\n',
+        "src/index.ts": 'export * from "./store";\nimport { named } from "./env";\nexport { named as shown };\nexport * from "./box";\n',
+        "src/box.ts": "export class Box {\n  open() {}\n  shut() {}\n}\n",
         "src/store.ts": 'import { inner } from "./env";\nexport { debug } from "./env";\nexport function store() {}\n',
         "src/extra.ts": "export function more() {}\n",
         "src/env.ts": env,
@@ -712,8 +713,10 @@ def test_a_script_file_counts_only_the_names_its_package_entry_exports(tmp_path)
     base = st.parse_files({p: t.encode() for p, t in files.items() if p.endswith(".ts")})
     public, before = st.public_ids(base), _git(tmp_path, "rev-parse", "HEAD")
     # ``store`` is gone, ``debug`` is declared in another file the entry reaches.
+    # ``Box`` stays and loses a method, so its export hides nothing.
     now = {
         **files,
+        "src/box.ts": "export class Box {\n  open() {}\n}\n",
         "src/store.ts": 'export * from "./moved";\n',
         "src/moved.ts": "export const debug = 1;\n",
     }
@@ -721,7 +724,7 @@ def test_a_script_file_counts_only_the_names_its_package_entry_exports(tmp_path)
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-q", "-m", "refactor: move")
     pair = SimpleNamespace(base_sha=before, head_sha=_git(tmp_path, "rev-parse", "HEAD"))
-    head = st.parse_files({"src/index.ts": files["src/index.ts"].encode()})
+    head = st.parse_files({p: now[p].encode() for p in ("src/index.ts", "src/box.ts")})
     hidden = st._unpublished(source, pair, base, head, public)
     assert hidden == {"src/env.ts::inner", "src/env.ts::debug", "src/extra.ts::more"}
 
