@@ -12,6 +12,7 @@ from repowise.core.workspace.contracts import TOPIC_NAMES_UNRESOLVED_STAT
 
 from ..dialect import ContractDialect, DialectExtractor
 from .aws import SNS, SQS
+from .azure_eventhubs import AZURE_EVENT_HUBS
 from .azure_servicebus import AZURE_SERVICE_BUS
 from .bullmq import BULLMQ
 from .csharp_events import CSHARP_EVENTS
@@ -39,6 +40,7 @@ DIALECTS: tuple[ContractDialect, ...] = (
     SQS,
     SNS,
     AZURE_SERVICE_BUS,
+    AZURE_EVENT_HUBS,
     NESTJS,
     DAPR,
     DAPR_SUBSCRIPTIONS,
