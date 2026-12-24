@@ -830,6 +830,26 @@ def test_requested_evidence_is_trimmed_not_dropped(setup_mcp: str) -> None:
     assert budget["serialized_chars"] <= budget["limit_chars"] == EXPANDED_RESPONSE_CHARS
 
 
+def test_callers_of_changed_symbols_go_before_the_tests(setup_mcp: str) -> None:
+    callers = [{"symbol_id": f"src/{'long_' * 30}{i}.py::caller"} for i in range(5)]
+    rows = [
+        {"symbol": f"f{i}", "callers": list(callers), "callers_total": 9} for i in range(50)
+    ]
+    tests = {"tests_to_run": ["tests/test_a.py"], "summary": "1 test(s) to run."}
+    payload = {
+        "directive": {"status": "review", "action": "Run the tests."},
+        "health_delta": {"status": "available", "changed_symbols": rows},
+        "impacted_tests": tests,
+    }
+
+    result = _enforce("get_change_risk", payload, include=["findings"])
+
+    assert result["impacted_tests"] == tests
+    left = result["health_delta"]["changed_symbols"]
+    assert [row["callers_total"] for row in left] == [9] * 50
+    assert sum(len(row.get("callers", ())) for row in left) < 250
+
+
 def test_a_small_requested_evidence_block_is_untouched(setup_mcp: str) -> None:
     rows = [_evidence_row("owners", 2), _evidence_row("decisions_crossed", 1)]
     payload = {
