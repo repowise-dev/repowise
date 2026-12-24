@@ -238,7 +238,7 @@ Fetch it with `GET /api/workspace/system-graph`, or explore it in the [Live Syst
 
 ### What runs
 
-The system graph is about code: which service depends on which. The **run view** is about programs: what the deploy files start, and what each program talks to. It is saved to `.repowise-workspace/run_view.json` on every workspace update and read with `GET /api/workspace/run-view`.
+The system graph is about code: which service depends on which. The **run view** is about programs: what the deploy files start, and what each program talks to. A call goes from the program that makes it, and a socket message from the program that sends it. It is saved to `.repowise-workspace/run_view.json` on every workspace update and read with `GET /api/workspace/run-view`.
 
 | Kind | What it is |
 |------|------------|
